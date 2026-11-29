@@ -4607,6 +4607,7 @@ dependencies = [
  "pl-output",
  "pl-patch",
  "pl-protocol",
+ "pl-provider-fixture",
  "pl-remote-helper",
  "pl-skill-core",
  "pl-tool-bots",

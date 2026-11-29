@@ -24,6 +24,9 @@ use std::sync::{
 const THREAD_ID: &str = "task-query-after-relocation";
 const TASK_ID: &str = "task:original-call";
 
+#[path = "task_control/wait_wire.rs"]
+mod wait_wire;
+
 #[derive(Debug)]
 struct SavedOriginal {
     fact: Option<DurableToolTask>,
@@ -254,15 +257,28 @@ async fn task_query_distinguishes_running_from_missing_terminal_original() {
 
 #[tokio::test]
 async fn interrupted_batch_pairs_calls_then_delivers_completed_background_result_once() {
-    check_wait_plan(true).await;
+    check_wait_plan(true, None).await;
 }
 
 #[tokio::test]
 async fn completed_wait_releases_dependent_call_once_even_when_input_arrives_after_start() {
-    check_wait_plan(false).await;
+    check_wait_plan(false, None).await;
 }
 
-async fn check_wait_plan(redirect_while_waiting: bool) {
+fn wait_plan_calls() -> [(&'static str, &'static str, Value); 4] {
+    [
+        ("a", "work", json!({"marker":"a"})),
+        ("b", "work", json!({"marker":"b"})),
+        (
+            "w",
+            "wait",
+            json!({"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}),
+        ),
+        ("c", "work", json!({"marker":"c"})),
+    ]
+}
+
+async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModelSession>) {
     use pl_agent_tool::{Tool, ToolDefinition};
     use pl_core::{
         context::{ContextContent, ContextSource, OpaquePayload},
@@ -279,29 +295,32 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
     struct PlanModel {
         requests: mpsc::UnboundedSender<ModelRequest>,
         dispatched: bool,
+        provider: Option<DynModelSession>,
     }
     impl ModelSession for PlanModel {
         async fn prepare(
             &mut self,
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
+            self.requests.send(request.clone()).unwrap();
+            if let Some(provider) = &mut self.provider {
+                return provider.prepare(request).await;
+            }
             let tool_calls = if std::mem::replace(&mut self.dispatched, true) {
                 vec![]
             } else {
-                [
-                    ("a", "work", json!("a")),
-                    ("b", "work", json!("b")),
-                    ("w", "wait", json!({"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]})),
-                    ("c", "work", json!("c")),
-                ].into_iter().map(|(id, name, args)| ModelToolCall {
-                    call_id: id.into(),
-                    tool_id: name.into(),
-                    arguments: OpaquePayload::new("application/json", 1, args.to_string()).unwrap(),
-                    presentation_contract: None,
-                    rejection: None,
-                }).collect()
+                wait_plan_calls()
+                    .into_iter()
+                    .map(|(id, name, args)| ModelToolCall {
+                        call_id: id.into(),
+                        tool_id: name.into(),
+                        arguments: OpaquePayload::new("application/json", 1, args.to_string())
+                            .unwrap(),
+                        presentation_contract: None,
+                        rejection: None,
+                    })
+                    .collect()
             };
-            self.requests.send(request.clone()).unwrap();
             Ok(PreparedModelCall::new(async move {
                 Ok(ModelStepOutput {
                     attempt_id: request.attempt_id,
@@ -315,6 +334,9 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
             }))
         }
         async fn close(&mut self) -> Result<(), ModelError> {
+            if let Some(provider) = &mut self.provider {
+                provider.close().await?;
+            }
             Ok(())
         }
     }
@@ -340,7 +362,8 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
             input: OpaquePayload,
             _: CallContext,
         ) -> Result<ToolOutput, ToolError> {
-            let marker: String = serde_json::from_str(input.content()).unwrap();
+            let args: Value = serde_json::from_str(input.content()).unwrap();
+            let marker = args["marker"].as_str().unwrap().to_owned();
             self.started.send(marker.clone()).unwrap();
             match marker.as_str() {
                 "a" => self.slow.notified().await,
@@ -361,26 +384,32 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
             DynModelSession::new(PlanModel {
                 requests,
                 dispatched: false,
+                provider,
             }),
         )
         .unwrap();
         let definition = pl_tool::task_control::wait_definition();
         let registration =
             prepare_registration("wait", &definition, ToolCallPolicy::DirectOnly).unwrap();
+        let work = ToolDefinition::json(
+            "work",
+            "Run one batch test task",
+            json!({"type":"object","properties":{"marker":{"type":"string"}},"required":["marker"]}),
+        )
+        .unwrap();
         thread
             .register_tools(vec![
-                pl_core::tool::opaque::Registration::prepare(
-                    "work".into(),
-                    OpaquePayload::text("work"),
-                )
+                prepare_registration("work", &work, ToolCallPolicy::DirectOnly)
                 .unwrap()
                 .attach(RuntimeTool::new(Work {
-                    definition: ToolDefinition::text("work", "work").unwrap(),
+                    definition: work,
                     slow: slow.clone(),
                     dependent: dependent.clone(),
                     started,
                 }))
-                .with_background_request(|input| input.content() != "\"c\""),
+                .with_background_request(|input| {
+                    serde_json::from_str::<Value>(input.content()).unwrap()["marker"] != "c"
+                }),
                 TaskControlTool::new(TaskControlKind::Wait, definition).registration(registration),
             ])
             .await
@@ -406,16 +435,17 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
         let mut both = [starts.recv().await.unwrap(), starts.recv().await.unwrap()];
         both.sort();
         assert_eq!(both, ["a", "b"]);
-        while let Some(snapshot) = snapshots.next().await {
+        loop {
+            let snapshot = snapshots.next().await.expect("thread still open");
             if snapshot
                 .tasks
-                .get("task:w")
-                .is_some_and(|task| task.status == TaskStatus::Running)
+                .values()
+                .any(|task| task.tool_id == "wait" && task.status == TaskStatus::Running)
                 && snapshot
                     .tasks
                     .values()
                     .chain(snapshot.terminal_tasks.iter())
-                    .any(|task| task.id == "task:b" && task.status == TaskStatus::Succeeded)
+                    .any(|task| is_work(task, "b") && task.status == TaskStatus::Succeeded)
             {
                 break;
             }
@@ -427,11 +457,24 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
             slow.notify_one();
             assert_eq!(starts.recv().await.unwrap(), "c");
         }
-        thread
+        let redirect = thread
             .submit_input(input("redirect", "use only B"), driver())
             .await
             .unwrap();
+        let repeated = thread
+            .submit_input(input("redirect", "use only B"), driver())
+            .await
+            .unwrap();
+        assert_eq!(repeated.ordinal, redirect.ordinal);
+        assert!(matches!(
+            thread.submit_input(input("redirect", "conflicting input"), driver()).await,
+            Err(ThreadError::InvalidIdentity)
+        ));
         if !redirect_while_waiting {
+            thread
+                .submit_input(input("follow-up", "include a summary"), driver())
+                .await
+                .unwrap();
             dependent.notify_one();
         }
         let next = observed.recv().await.unwrap();
@@ -448,7 +491,12 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
                 other => panic!("expected tool result, got {other:?}"),
             })
             .collect::<Vec<_>>();
-        assert_eq!(pairs, ["a", "b", "w", "c"]);
+        let calls = &records[assistant].tool_calls;
+        assert_eq!(pairs, calls.iter().map(|call| call.call_id.as_str()).collect::<Vec<_>>());
+        for (call, (_, tool, arguments)) in calls.iter().zip(wait_plan_calls()) {
+            assert_eq!(call.tool_id, tool);
+            assert_eq!(serde_json::from_str::<Value>(call.arguments.content()).unwrap(), arguments);
+        }
         let content = |record: &pl_core::context::ContextRecord| {
             serde_json::to_string(&record.content).unwrap()
         };
@@ -480,6 +528,13 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
             .unwrap();
         assert!(b >= 4 && b < redirect);
         assert_eq!(
+            suffix.iter().filter(|record| content(record).contains("use only B")).count(),
+            1
+        );
+        if !redirect_while_waiting {
+            assert!(content(&suffix[redirect + 1]).contains("include a summary"));
+        }
+        assert_eq!(
             suffix
                 .iter()
                 .filter(|record| content(record).contains("result-a"))
@@ -487,17 +542,21 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
             usize::from(!redirect_while_waiting),
         );
         if redirect_while_waiting {
-            assert_eq!(
-                thread.snapshot().tasks["task:a"].status,
-                TaskStatus::Running
-            );
+            assert!(thread.snapshot().tasks.values().any(|task| {
+                is_work(task, "a") && task.status == TaskStatus::Running
+            }));
+            // Let the production adapter finish sending the redirect before releasing A.
+            while thread.snapshot().execution.is_some() {
+                snapshots.next().await.expect("thread still open");
+            }
             slow.notify_one();
-            while let Some(snapshot) = snapshots.next().await {
+            loop {
+                let snapshot = snapshots.next().await.expect("thread still open");
                 if snapshot
                     .tasks
                     .values()
                     .chain(snapshot.terminal_tasks.iter())
-                    .any(|task| task.id == "task:a" && task.status == TaskStatus::Succeeded)
+                    .any(|task| is_work(task, "a") && task.status == TaskStatus::Succeeded)
                 {
                     break;
                 }
@@ -508,4 +567,11 @@ async fn check_wait_plan(redirect_while_waiting: bool) {
     })
     .await
     .expect("the thread should redirect without waiting for A");
+}
+
+fn is_work(task: &TaskRecord, marker: &str) -> bool {
+    task.invocation.as_ref().is_some_and(|call| {
+        task.tool_id == "work"
+            && serde_json::from_str::<Value>(call.arguments.content()).unwrap()["marker"] == marker
+    })
 }
