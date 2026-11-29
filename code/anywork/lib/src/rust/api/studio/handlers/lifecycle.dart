@@ -11,7 +11,7 @@ import '../types/shutdown.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `attempt_active`, `begin_shutdown`, `begin_start`, `bridge_early_issues_slot`, `bridge_issue`, `bridge_startup_stage`, `complete_early_exit`, `disarm`, `fail_start`, `finish_start`, `handoff_error`, `handoff_failure`, `handoff_outcome_unknown`, `handoff_update`, `lock`, `new`, `new`, `prepare`, `publish_stage`, `publish_startup_stage`, `record_bridge_early_issues`, `record_shutdown_report`, `remaining_ms_u32`, `startup_attempt_active`, `subscribe_startup_attempt`, `subscribe`, `take_bridge_early_issues`
+// These functions are ignored because they are not marked as `pub`: `attempt_active`, `begin_shutdown`, `begin_start`, `bridge_early_issues_slot`, `bridge_issue`, `bridge_startup_stage`, `complete_early_exit`, `disarm`, `fail_start`, `finish_start`, `handoff_error`, `handoff_failure`, `handoff_outcome_unknown`, `handoff_update`, `lock`, `new`, `new`, `observe_handoff`, `prepare`, `publish_stage`, `publish_startup_stage`, `record_bridge_early_issues`, `record_shutdown_report`, `remaining_ms_u32`, `startup_attempt_active`, `subscribe_startup_attempt`, `subscribe`, `take_bridge_early_issues`, `update_error_code`
 // These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `StartClaim`, `StartupDemote`, `StartupFrame`, `StartupOwner`, `StartupPhase`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `drop`
 
