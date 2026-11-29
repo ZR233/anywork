@@ -135,6 +135,7 @@ impl Owner {
         self.state = state;
         self.published = self.state.clone();
         self.current_call = current.model_call.clone();
+        self.current_plan_wait = current.state.plan_wait.clone();
         self.current_task_start_ordinal = current.state.task_start_ordinal;
         self.current_retired_previews = current.state.tool_previews.clone();
         self.current_snapshot_missing = false;
@@ -290,6 +291,7 @@ impl Owner {
         let mut state = ThreadCurrentState::from_snapshot(&self.state, self.runtime_epoch)?;
         state.tasks = self.state.tasks.clone();
         state.task_start_ordinal = self.current_task_start_ordinal;
+        state.plan_wait = self.current_plan_wait.clone();
         if let Some(lifecycle) = self.current_saved_lifecycle {
             if self.state.lifecycle == ThreadLifecycle::Open {
                 state.lifecycle = lifecycle;
@@ -307,12 +309,7 @@ impl Owner {
             thread_id: self.id.clone(),
             saved_runtime_epoch: self.runtime_epoch,
             snapshot_revision: *self.current_dirty.borrow(),
-            saved_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|_| CurrentError::ClockRange)?
-                .as_millis()
-                .try_into()
-                .map_err(|_| CurrentError::ClockRange)?,
+            saved_at: wall_clock_ms()?,
             state,
             model_call,
         };

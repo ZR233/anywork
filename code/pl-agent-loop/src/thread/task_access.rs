@@ -55,7 +55,8 @@ impl CompletedTaskLedger {
 }
 
 /// Wake policy for an explicitly authorized task wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum TaskWaitMode {
     #[default]
     AnyOrMessage,
@@ -89,6 +90,8 @@ pub struct TaskAccess {
     caller: String,
     may_wait: bool,
     may_cancel: bool,
+    pub(super) prepared_plan_wait:
+        Option<Result<super::plan_wait::PreparedPlanWait, Arc<crate::tool::opaque::ToolError>>>,
     nested_catalog: Arc<[NestedToolDeclaration]>,
     pub(super) nested_invocations: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -202,6 +205,7 @@ impl TaskAccess {
             caller: format!("task:{caller}"),
             may_wait: permissions.wait,
             may_cancel: permissions.cancel,
+            prepared_plan_wait: None,
             nested_catalog: Arc::from([]),
             nested_invocations: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
@@ -557,17 +561,6 @@ impl TaskAccess {
             .await
     }
 
-    /// Resolves a strictly earlier top-level call in the caller's own model response.
-    pub fn preceding_task_id(&self, index: usize) -> Option<String> {
-        let publication = self.snapshots.borrow();
-        let snapshot = &publication.snapshot;
-        let caller = snapshot.tasks.get(&self.caller)?;
-        snapshot
-            .context
-            .preceding_call(&caller.call_id, index)
-            .map(|call| format!("task:{}", call.call_id))
-    }
-
     /// Waits for the requested condition without consuming task results or user input.
     pub async fn wait_for(
         &self,
@@ -576,15 +569,26 @@ impl TaskAccess {
         timeout: Duration,
         cancellation: CancellationToken,
     ) -> Result<TaskWaitSnapshot, ThreadError> {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(timeout)
+            .ok_or(ThreadError::InvalidWaitTimeout)?;
+        self.wait_for_task_deadline(ids, mode, deadline, cancellation)
+            .await
+    }
+
+    pub(super) async fn wait_for_task_deadline(
+        &self,
+        ids: &[String],
+        mode: TaskWaitMode,
+        deadline: tokio::time::Instant,
+        cancellation: CancellationToken,
+    ) -> Result<TaskWaitSnapshot, ThreadError> {
         if !self.may_wait {
             return Err(ThreadError::TaskAccessDenied);
         }
         if ids.iter().any(|id| id == &self.caller) {
             return Err(ThreadError::TaskSelfWait);
         }
-        let deadline = tokio::time::Instant::now()
-            .checked_add(timeout)
-            .ok_or(ThreadError::InvalidWaitTimeout)?;
         let mut snapshots = self.snapshots.clone();
         // Only immutable terminal facts are retained locally, for this wait alone. Live task and
         // inbox state always come from the same owner observation, never from a second registry.
@@ -728,16 +732,13 @@ impl TaskAccess {
     pub(super) async fn wait_for_plan_signal(
         &self,
         inbox: Option<(u64, Option<&str>)>,
-        duration: Duration,
+        deadline: tokio::time::Instant,
         cancellation: CancellationToken,
     ) -> Result<super::plan_wait::PlanSignal, ThreadError> {
         use super::plan_wait::PlanSignal;
         if !self.may_wait {
             return Err(ThreadError::TaskAccessDenied);
         }
-        let deadline = tokio::time::Instant::now()
-            .checked_add(duration)
-            .ok_or(ThreadError::InvalidWaitTimeout)?;
         let mut snapshots = self.snapshots.clone();
         loop {
             tokio::select! {

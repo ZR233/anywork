@@ -151,6 +151,25 @@ impl Owner {
         }
         self.task_metadata.insert(id.clone(), metadata);
         let call = self.pending.remove(&id).ok_or(ThreadError::MissingCall)?;
+        let inline = call.executor.is_plan_wait();
+        let plan_wait = inline.then(|| {
+            if self.current_plan_wait.is_some() {
+                return Err(Arc::new(
+                    super::plan_wait::PreparedPlanWait::already_active(),
+                ));
+            }
+            super::plan_wait::PreparedPlanWait::register(
+                id.clone(),
+                &call.call.arguments,
+                |index| {
+                    self.state
+                        .context
+                        .preceding_call(&id, index)
+                        .map(|call| format!("task:{}", call.call_id))
+                },
+            )
+            .map_err(Arc::new)
+        });
         if let Err(error) = self.start_task(&call) {
             if let Some(metadata) = self.task_metadata.remove(&id) {
                 metadata.release();
@@ -164,8 +183,12 @@ impl Owner {
             } else {
                 self.interrupt.background_token()
             };
-        let tasks = TaskAccess::new(self, &id, &call.executor, cancellation.clone())
+        let mut tasks = TaskAccess::new(self, &id, &call.executor, cancellation.clone())
             .with_nested_plan(call.nested_plan.clone());
+        if let Some(Ok(wait)) = &plan_wait {
+            self.current_plan_wait = Some(wait.clone());
+        }
+        tasks.prepared_plan_wait = plan_wait;
         if let Some(plan) = &call.nested_plan {
             self.nested_plans.insert(
                 format!("task:{id}"),
@@ -200,7 +223,6 @@ impl Owner {
         );
         let failed_call = call.clone();
         let failed_cancellation = cancellation.clone();
-        let inline = call.executor.is_plan_wait();
         let token = cancellation.clone();
         let work = async move {
             let output = if authorized {
@@ -262,6 +284,13 @@ impl Owner {
         let id = completion.call.call.call_id.clone();
         let operation = tool_output_operation(&id);
         let committed = self.stage_tool_execution(completion)?;
+        if self
+            .current_plan_wait
+            .as_ref()
+            .is_some_and(|wait| wait.call_id == id)
+        {
+            self.current_plan_wait = None;
+        }
         self.pending_output_claim = Some(operation.clone());
         // Known context, effects and usage are accepted once. History owns its pending export;
         // publication failure can never restore pre-completion business state or rerun the tool.

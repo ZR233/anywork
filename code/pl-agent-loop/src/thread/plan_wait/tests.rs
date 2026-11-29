@@ -130,6 +130,29 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
     let thread = a_wait(json!({"kind":"delay","durationMs":5000}), true).await;
     let run = run_wait(&thread);
     wait_started(&thread).await;
+    let current = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    let encoded = serde_json::to_value(&current).unwrap();
+    assert_eq!(encoded["state"]["planWait"]["callId"], "wait");
+    assert_eq!(encoded["state"]["planWait"]["condition"]["kind"], "delay");
+    let until_ms = encoded["state"]["planWait"]["untilMs"].as_i64().unwrap();
+    assert!(until_ms > current.saved_at);
+    let decoded: super::super::current::ThreadCurrent = serde_json::from_value(encoded).unwrap();
+    let restored = ThreadHandle::restore_current(decoded, None).unwrap();
+    assert_ne!(restored.runtime_epoch(), thread.runtime_epoch());
+    let resumed = restored
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    let bound = resumed.state.plan_wait.as_ref().unwrap();
+    assert_eq!(bound.until_ms, until_ms);
+    assert_eq!(
+        bound.deadline(until_ms + 1).unwrap(),
+        tokio::time::Instant::now()
+    );
+    restored.close().await.unwrap();
     tokio::time::advance(Duration::from_secs(4)).await;
     assert!(!run.is_finished());
     assert!(
@@ -145,6 +168,11 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
         result_of(&thread, "dependent").await["status"],
         "delay_elapsed"
     );
+    let current = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(current.state.plan_wait.is_none());
     thread.close().await.unwrap();
 }
 

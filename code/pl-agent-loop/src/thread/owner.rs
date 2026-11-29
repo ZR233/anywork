@@ -54,6 +54,7 @@ pub(super) struct Owner {
     pub(super) drain_waiters: Vec<oneshot::Sender<Result<(), ThreadError>>>,
     pub(super) runtime_epoch: current::RuntimeEpoch,
     pub(super) current_call: Option<current::CurrentModelCall>,
+    pub(super) current_plan_wait: Option<plan_wait::PreparedPlanWait>,
     pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,

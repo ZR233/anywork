@@ -30,6 +30,15 @@ pub(crate) use capture::{CapturedStream, CurrentRead};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
+pub(super) fn wall_clock_ms() -> Result<i64, CurrentError> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| CurrentError::ClockRange)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| CurrentError::ClockRange)
+}
+
 /// Authorization generation of one live owner, not a cursor into execution history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RuntimeEpoch(Uuid);
@@ -150,6 +159,8 @@ pub struct ThreadCurrentState {
     #[serde(with = "serde_views::tasks")]
     pub tasks: BTreeMap<String, task::TaskRecord>,
     pub task_start_ordinal: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_wait: Option<super::plan_wait::PreparedPlanWait>,
     pub tool_previews: BTreeMap<String, SavedToolProgress>,
     pub deliveries: Arc<[ToolDelivery]>,
     pub discovered_tools: Arc<[ModelToolDeclaration]>,
@@ -421,6 +432,7 @@ impl ThreadCurrentState {
             private_context: state.private_context.clone(),
             tasks,
             task_start_ordinal,
+            plan_wait: None,
             tool_previews,
             deliveries: state.deliveries.clone(),
             discovered_tools: state.discovered_tools.clone(),
@@ -534,7 +546,20 @@ impl ThreadCurrent {
                 return Err(CurrentError::InvalidIdentity);
             }
         }
-        self.state.context.pending_calls()?;
+        let pending_calls = self.state.context.pending_calls()?;
+        if let Some(wait) = &self.state.plan_wait
+            && (!wait.has_deadline()
+                || !pending_calls
+                    .iter()
+                    .any(|call| call.call_id == wait.call_id)
+                || !self.state.tasks.values().any(|task| {
+                    task.call_id == wait.call_id
+                        && task.status == task::TaskStatus::Running
+                        && task.parent_call_id.is_none()
+                }))
+        {
+            return Err(CurrentError::InvalidIdentity);
+        }
         for preview in self.state.tool_previews.values() {
             preview.validate()?;
         }
@@ -790,6 +815,7 @@ impl ThreadCurrent {
             }
         }
         next.context.validate_complete()?;
+        next.plan_wait = None;
         self.state = next;
         Ok(())
     }

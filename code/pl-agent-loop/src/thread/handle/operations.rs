@@ -179,6 +179,9 @@ impl ThreadHandle {
             drain_waiters: Vec::new(),
             runtime_epoch,
             current_call: None,
+            current_plan_wait: restored_current
+                .as_ref()
+                .and_then(|current| current.state.plan_wait.clone()),
             current_capture: None,
             current_dirty,
             current_model_running: false,

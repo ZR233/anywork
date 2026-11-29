@@ -15,7 +15,7 @@ use crate::{
 use pl_agent_tool::{ToolDefinition, ToolHandle};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 #[derive(Debug)]
 pub struct PlanWait(ToolDefinition);
@@ -139,6 +139,8 @@ pub enum WaitStatus {
 enum WaitError {
     #[error("wait requires its execution context")]
     MissingRuntime,
+    #[error("the plan already has an active wait")]
+    AlreadyActive,
     #[error("wait timeout must be between 1 and 300000 milliseconds")]
     Timeout,
     #[error("task wait requires kind=task, mode=all or any, and nonempty unique refs")]
@@ -163,98 +165,50 @@ impl pl_agent_tool::Tool for PlanWait {
 
     async fn execute(
         &self,
-        input: OpaquePayload,
+        _input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
         let access = context
             .tasks
             .as_ref()
             .ok_or_else(|| ToolError::new(WaitError::MissingRuntime))?;
-        let input: WaitSpec =
-            pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-        if matches!(input.kind, Some(WaitKind::Delay)) {
-            let duration = input
-                .duration_ms
-                .filter(|ms| (1..=86_400_000).contains(ms))
-                .ok_or_else(|| ToolError::new(WaitError::Delay))?;
-            if input.timeout_ms.is_some() || input.has_task_fields() || input.has_event_fields() {
-                return Err(ToolError::new(WaitError::Delay));
+        let wait = access
+            .prepared_plan_wait
+            .as_ref()
+            .ok_or_else(|| ToolError::new(WaitError::MissingRuntime))?
+            .as_ref()
+            .map_err(|error| ToolError::new(Arc::clone(error)))?;
+        let deadline = wait.deadline(super::current::wall_clock_ms().map_err(ToolError::new)?)?;
+        let (result, mode) = match &wait.condition {
+            WaitCondition::Delay => {
+                return access
+                    .wait_for_plan_signal(None, deadline, context.cancellation)
+                    .await
+                    .map_err(ToolError::new)?
+                    .output();
             }
-            let signal = access
-                .wait_for_plan_signal(None, Duration::from_millis(duration), context.cancellation)
-                .await
-                .map_err(ToolError::new)?;
-            return signal.output();
-        }
-        let timeout = input.timeout_ms.unwrap_or(60_000);
-        if !(1..=300_000).contains(&timeout) {
-            return Err(ToolError::new(WaitError::Timeout));
-        }
-        if matches!(input.kind, Some(WaitKind::Event)) {
-            let (Some(WaitEventSource::Inbox), Some(cursor)) = (&input.source, input.after_cursor)
-            else {
-                return Err(ToolError::new(WaitError::Event));
-            };
-            let source = input
-                .matcher
-                .as_ref()
-                .and_then(|criteria| criteria.source_id.as_deref());
-            if input.has_task_fields() || input.duration_ms.is_some() || source == Some("") {
-                return Err(ToolError::new(WaitError::Event));
+            WaitCondition::Inbox {
+                after_cursor,
+                source_id,
+            } => {
+                return access
+                    .wait_for_plan_signal(
+                        Some((*after_cursor, source_id.as_deref())),
+                        deadline,
+                        context.cancellation,
+                    )
+                    .await
+                    .map_err(ToolError::new)?
+                    .output();
             }
-            let signal = access
-                .wait_for_plan_signal(
-                    Some((cursor, source)),
-                    Duration::from_millis(timeout),
-                    context.cancellation,
-                )
-                .await
-                .map_err(ToolError::new)?;
-            return signal.output();
-        }
-        if input.duration_ms.is_some() || input.has_event_fields() {
-            return Err(ToolError::new(WaitError::WaitTargets));
-        }
-        let (ids, mode) = match (input.kind, input.mode) {
-            (Some(WaitKind::Task), Some(mode))
-                if input.task_ids.is_empty() && !input.refs.is_empty() =>
-            {
-                let ids = input
-                    .refs
-                    .into_iter()
-                    .map(|reference| match reference {
-                        WaitTaskRef::Call { call_index } => access
-                            .preceding_task_id(call_index)
-                            .ok_or(WaitError::WaitCallIndex(call_index)),
-                        WaitTaskRef::Task { task_id } => Ok(task_id),
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .map_err(ToolError::new)?;
-                if ids.iter().any(String::is_empty)
-                    || ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
-                {
-                    return Err(ToolError::new(WaitError::WaitTargets));
-                }
-                (
-                    ids,
-                    match mode {
-                        WaitMode::All => TaskWaitMode::All,
-                        WaitMode::Any => TaskWaitMode::Any,
-                    },
-                )
-            }
-            (None, None) if input.refs.is_empty() => (input.task_ids, TaskWaitMode::AnyOrMessage),
-            _ => return Err(ToolError::new(WaitError::WaitTargets)),
+            WaitCondition::Tasks { ids, mode } => (
+                access
+                    .wait_for_task_deadline(ids, *mode, deadline, context.cancellation)
+                    .await
+                    .map_err(ToolError::new)?,
+                *mode,
+            ),
         };
-        let result = access
-            .wait_for(
-                &ids,
-                mode,
-                Duration::from_millis(timeout),
-                context.cancellation.clone(),
-            )
-            .await
-            .map_err(ToolError::new)?;
         let status = if result.user_inputs_ready {
             Some(WaitStatus::InterruptedByInput)
         } else if result.timed_out {
@@ -304,7 +258,149 @@ impl pl_agent_tool::Tool for PlanWait {
     }
 }
 
+/// Logical wait state contains portable facts only. A live timer is derived from its fixed
+/// wall-clock deadline and then observes the monotonic clock until it settles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreparedPlanWait {
+    pub(super) call_id: String,
+    until_ms: i64,
+    condition: WaitCondition,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum WaitCondition {
+    Delay,
+    Inbox {
+        after_cursor: u64,
+        source_id: Option<String>,
+    },
+    Tasks {
+        ids: Vec<String>,
+        mode: TaskWaitMode,
+    },
+}
+
+impl PreparedPlanWait {
+    pub(super) fn already_active() -> ToolError {
+        ToolError::new(WaitError::AlreadyActive)
+    }
+
+    pub(super) fn has_deadline(&self) -> bool {
+        self.until_ms > 0
+    }
+
+    pub(super) fn register(
+        call_id: String,
+        arguments: &OpaquePayload,
+        preceding_task: impl Fn(usize) -> Option<String>,
+    ) -> Result<Self, ToolError> {
+        let input: WaitSpec =
+            pl_agent_tool::typed::decode_json(arguments.content()).map_err(ToolError::new)?;
+        let (condition, duration_ms) = input.prepare(preceding_task)?;
+        let now_ms = super::current::wall_clock_ms().map_err(ToolError::new)?;
+        let until_ms = now_ms
+            .checked_add(i64::try_from(duration_ms).expect("validated wait duration"))
+            .ok_or_else(|| ToolError::new(WaitError::Timeout))?;
+        Ok(Self {
+            call_id,
+            until_ms,
+            condition,
+        })
+    }
+
+    fn deadline(&self, now_ms: i64) -> Result<tokio::time::Instant, ToolError> {
+        let remaining_ms = self.until_ms.saturating_sub(now_ms).max(0).unsigned_abs();
+        tokio::time::Instant::now()
+            .checked_add(Duration::from_millis(remaining_ms))
+            .ok_or_else(|| ToolError::new(WaitError::Timeout))
+    }
+}
+
 impl WaitSpec {
+    fn prepare(
+        self,
+        preceding_task: impl Fn(usize) -> Option<String>,
+    ) -> Result<(WaitCondition, u64), ToolError> {
+        let input = self;
+        if matches!(input.kind, Some(WaitKind::Delay)) {
+            let duration = input
+                .duration_ms
+                .filter(|ms| (1..=86_400_000).contains(ms))
+                .ok_or_else(|| ToolError::new(WaitError::Delay))?;
+            if input.timeout_ms.is_some() || input.has_task_fields() || input.has_event_fields() {
+                return Err(ToolError::new(WaitError::Delay));
+            }
+            return Ok((WaitCondition::Delay, duration));
+        }
+        let timeout = input.timeout_ms.unwrap_or(60_000);
+        if !(1..=300_000).contains(&timeout) {
+            return Err(ToolError::new(WaitError::Timeout));
+        }
+        if matches!(input.kind, Some(WaitKind::Event)) {
+            let (Some(WaitEventSource::Inbox), Some(after_cursor)) =
+                (&input.source, input.after_cursor)
+            else {
+                return Err(ToolError::new(WaitError::Event));
+            };
+            if input.has_task_fields() || input.duration_ms.is_some() {
+                return Err(ToolError::new(WaitError::Event));
+            }
+            let source_id = input.matcher.and_then(|criteria| criteria.source_id);
+            if source_id.as_deref() == Some("") {
+                return Err(ToolError::new(WaitError::Event));
+            }
+            return Ok((
+                WaitCondition::Inbox {
+                    after_cursor,
+                    source_id,
+                },
+                timeout,
+            ));
+        }
+        if input.duration_ms.is_some() || input.has_event_fields() {
+            return Err(ToolError::new(WaitError::WaitTargets));
+        }
+        let (ids, mode) = match (input.kind, input.mode) {
+            (Some(WaitKind::Task), Some(mode))
+                if input.task_ids.is_empty() && !input.refs.is_empty() =>
+            {
+                let ids = input
+                    .refs
+                    .into_iter()
+                    .map(|reference| match reference {
+                        WaitTaskRef::Call { call_index } => {
+                            preceding_task(call_index).ok_or(WaitError::WaitCallIndex(call_index))
+                        }
+                        WaitTaskRef::Task { task_id } => Ok(task_id),
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(ToolError::new)?;
+                if ids.iter().any(String::is_empty)
+                    || ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
+                {
+                    return Err(ToolError::new(WaitError::WaitTargets));
+                }
+                (
+                    ids,
+                    match mode {
+                        WaitMode::All => TaskWaitMode::All,
+                        WaitMode::Any => TaskWaitMode::Any,
+                    },
+                )
+            }
+            (None, None) if input.refs.is_empty() => (input.task_ids, TaskWaitMode::AnyOrMessage),
+            _ => return Err(ToolError::new(WaitError::WaitTargets)),
+        };
+        Ok((WaitCondition::Tasks { ids, mode }, timeout))
+    }
+
     fn has_task_fields(&self) -> bool {
         self.mode.is_some() || !self.refs.is_empty() || !self.task_ids.is_empty()
     }
