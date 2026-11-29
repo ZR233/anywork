@@ -115,6 +115,7 @@ impl Owner {
         &mut self,
         id: String,
         cancellation: CancellationToken,
+        guarded_plan: bool,
     ) -> Result<ToolExecutionFuture, ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
@@ -161,6 +162,7 @@ impl Owner {
             super::plan_wait::PreparedPlanWait::register(
                 id.clone(),
                 &call.call.arguments,
+                guarded_plan,
                 |index| {
                     self.state
                         .context

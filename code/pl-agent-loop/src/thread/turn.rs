@@ -61,9 +61,7 @@ impl Owner {
                 return Err(ThreadError::MissingCall);
             };
             let output = match skip {
-                Some(reason) => crate::tool::ToolOutput::json(
-                    serde_json::json!({"status": "skipped", "reason": reason}),
-                ),
+                Some(reason) => skipped_output(reason),
                 None => crate::tool::ToolOutput::new(pl_agent_tool::ToolResult::new(
                     pl_agent_tool::ToolData::Absent,
                     vec![ContextContent::Text {
@@ -110,6 +108,10 @@ impl Owner {
         self.state.deliveries = deliveries.into();
         Ok(())
     }
+}
+
+pub(super) fn skipped_output(reason: crate::tool::PlanSkipReason) -> crate::tool::ToolOutput {
+    crate::tool::ToolOutput::json(serde_json::json!({"status": "skipped", "reason": reason}))
 }
 
 pub(super) fn failed_turn(error: &ThreadError) -> TurnState {

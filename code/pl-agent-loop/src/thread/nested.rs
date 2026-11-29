@@ -74,7 +74,7 @@ impl Owner {
                 nested_plan: None,
             },
         );
-        match self.begin_tool_execution(id.clone(), cancellation) {
+        match self.begin_tool_execution(id.clone(), cancellation, false) {
             Ok(execution) => {
                 invocations
                     .lock()

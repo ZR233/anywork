@@ -194,7 +194,11 @@ impl Owner {
         let CurrentRead::Complete(mut current) = self.read_current(None)? else {
             return Err(CurrentError::NotPaused);
         };
-        current.reconcile_saved_local_state()?;
+        if self.has_pending_immediate_inputs() {
+            current.reconcile_redirected_plan()?;
+        } else {
+            current.reconcile_saved_local_state()?;
+        }
         self.install_current_business_state(&current)?;
         self.publish_snapshot();
         current.check_model_waits()?;

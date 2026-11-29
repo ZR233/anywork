@@ -746,6 +746,66 @@ impl ThreadCurrent {
         Ok(())
     }
 
+    /// Calls with a recorded dispatch intent and no formal result or locally saved delivery.
+    /// The host may look up these identities in its reliable store during cold activation.
+    pub fn pending_plan_tail_results(&self) -> Result<Vec<String>, CurrentError> {
+        let Some(tail) = &self.state.plan_tail else {
+            return Ok(Vec::new());
+        };
+        let pending = self.state.context.pending_calls()?;
+        Ok(tail
+            .call_ids
+            .iter()
+            .filter(|id| {
+                pending.iter().any(|call| &call.call_id == *id)
+                    && !self
+                        .state
+                        .deliveries
+                        .iter()
+                        .any(|delivery| &delivery.call_id == *id)
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Transfers the committed original and never schedules an invocation. Inbox deliveries
+    /// missing their saved scheduling receipt require separate reconciliation.
+    pub fn add_plan_tail_result(
+        &mut self,
+        original: super::cold::DurableToolTask,
+    ) -> Result<(), CurrentError> {
+        let Some(delivery) = original.delivery else {
+            return Ok(());
+        };
+        let task = original.task;
+        if !self.pending_plan_tail_results()?.contains(&task.call_id)
+            || !matches!(delivery.target, ToolDeliveryTarget::CallResult)
+        {
+            return Ok(());
+        }
+        let invocation = self.state.context.records.iter().find_map(|record| {
+            record
+                .tool_calls
+                .iter()
+                .find(|call| call.call_id == task.call_id)
+                .map(|call| (call, record.turn_id.as_deref()))
+        });
+        if task.call_id != delivery.call_id
+            || task.tool_id != delivery.tool_id
+            || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
+            || task.parent_call_id.is_some()
+            || !invocation.is_some_and(|(call, turn_id)| {
+                turn_id == Some(task.turn_id.as_str()) && task.invocation.as_ref() == Some(call)
+            })
+        {
+            return Err(CurrentError::InvalidIdentity);
+        }
+        let mut deliveries = self.state.deliveries.to_vec();
+        deliveries.push(delivery);
+        self.state.deliveries = deliveries.into();
+        Ok(())
+    }
+
     /// Known local results are applied before unknown-call pairing. A paired result moves into
     /// context. A pending inbox report retains its original delivery until the report is consumed.
     pub fn apply_saved_local_deliveries_once(&mut self) -> Result<(), CurrentError> {
@@ -883,6 +943,55 @@ impl ThreadCurrent {
     /// historical terminal publication occurs; an unavailable provider cannot undo these facts.
     pub fn reconcile_saved_local_state(&mut self) -> Result<(), CurrentError> {
         self.apply_saved_local_deliveries_once()?;
+        self.normalize_unpaired_old_calls_as_unknown()
+    }
+
+    pub(super) fn reconcile_redirected_plan(&mut self) -> Result<(), CurrentError> {
+        self.apply_saved_local_deliveries_once()?;
+        if let Some(wait) = &self.state.plan_wait
+            && wait.guarded_tail
+            && let Some((turn_id, calls)) = self.state.context.records.iter().find_map(|record| {
+                record
+                    .tool_calls
+                    .iter()
+                    .position(|call| call.call_id == wait.call_id)
+                    .map(|index| (record.turn_id.clone(), record.tool_calls[index..].to_vec()))
+            })
+        {
+            let pending = self.state.context.pending_calls()?;
+            if pending.iter().any(|call| call.call_id == wait.call_id) {
+                for (index, call) in calls.into_iter().enumerate() {
+                    if !pending
+                        .iter()
+                        .any(|pending| pending.call_id == call.call_id)
+                    {
+                        continue;
+                    }
+                    let result = if index == 0 {
+                        super::plan_wait::PlanSignal::Interrupted.output()?
+                    } else {
+                        super::turn::skipped_output(crate::tool::PlanSkipReason::InterruptedByInput)
+                    };
+                    pair_known_call_result(
+                        &mut self.state.context,
+                        ContextRecord {
+                            id: format!("current:redirect:{}", call.call_id),
+                            turn_id: turn_id.clone(),
+                            source: ContextSource::ToolResult {
+                                call_id: call.call_id,
+                                tool_id: call.tool_id,
+                            },
+                            content: result.content().to_vec(),
+                            tool_data: result.result().tool_data().clone(),
+                            tool_calls: Vec::new(),
+                        },
+                    )?;
+                }
+                if let Some(task) = self.state.tasks.get_mut(&format!("task:{}", wait.call_id)) {
+                    task.status = task::TaskStatus::Interrupted;
+                }
+            }
+        }
         self.normalize_unpaired_old_calls_as_unknown()
     }
 

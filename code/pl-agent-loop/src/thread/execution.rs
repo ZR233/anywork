@@ -652,7 +652,7 @@ impl Owner {
                 return Err(ThreadError::StoragePressure);
             }
             self.try_reserve_operation_output(&super::tool_execution::tool_output_operation(&id))?;
-            self.begin_tool_execution(id.clone(), cancellation)
+            self.begin_tool_execution(id.clone(), cancellation, false)
         })();
         match result {
             Ok(execution) => {
@@ -818,8 +818,9 @@ impl Owner {
                 return Ok(false);
             }
             let operation = super::tool_execution::tool_output_operation(&call.call_id);
+            let guarded_plan = self.current_save_gate.is_some();
             let execution = self.try_reserve_operation_output(&operation).and_then(|_| {
-                self.begin_tool_execution(call.call_id.clone(), cancellation.clone())
+                self.begin_tool_execution(call.call_id.clone(), cancellation.clone(), guarded_plan)
             });
             let execution = match execution {
                 Ok(execution) => execution,

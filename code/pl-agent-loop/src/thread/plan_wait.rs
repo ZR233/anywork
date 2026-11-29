@@ -185,7 +185,8 @@ impl pl_agent_tool::Tool for PlanWait {
                     .wait_for_plan_signal(None, deadline, context.cancellation)
                     .await
                     .map_err(ToolError::new)?
-                    .output();
+                    .output()
+                    .map_err(ToolError::new);
             }
             WaitCondition::Inbox {
                 after_cursor,
@@ -199,7 +200,8 @@ impl pl_agent_tool::Tool for PlanWait {
                     )
                     .await
                     .map_err(ToolError::new)?
-                    .output();
+                    .output()
+                    .map_err(ToolError::new);
             }
             WaitCondition::Tasks { ids, mode } => (
                 access
@@ -264,6 +266,8 @@ impl pl_agent_tool::Tool for PlanWait {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PreparedPlanWait {
     pub(super) call_id: String,
+    #[serde(default)]
+    pub(super) guarded_tail: bool,
     until_ms: i64,
     condition: WaitCondition,
 }
@@ -299,6 +303,7 @@ impl PreparedPlanWait {
     pub(super) fn register(
         call_id: String,
         arguments: &OpaquePayload,
+        guarded_tail: bool,
         preceding_task: impl Fn(usize) -> Option<String>,
     ) -> Result<Self, ToolError> {
         let input: WaitSpec =
@@ -310,6 +315,7 @@ impl PreparedPlanWait {
             .ok_or_else(|| ToolError::new(WaitError::Timeout))?;
         Ok(Self {
             call_id,
+            guarded_tail,
             until_ms,
             condition,
         })
@@ -419,7 +425,7 @@ pub(super) enum PlanSignal {
 }
 
 impl PlanSignal {
-    fn output(self) -> Result<ToolOutput, ToolError> {
+    pub(super) fn output(self) -> Result<ToolOutput, serde_json::Error> {
         let (status, event_cursor, skip) = match self {
             Self::Interrupted => (
                 WaitStatus::InterruptedByInput,
@@ -447,7 +453,7 @@ impl PlanSignal {
             status: Some(status),
             event_cursor,
         };
-        let output = ToolOutput::json(serde_json::to_value(view).map_err(ToolError::new)?);
+        let output = ToolOutput::json(serde_json::to_value(view)?);
         Ok(match skip {
             Some(reason) => output.skipping_remaining(reason),
             None => output,

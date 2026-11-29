@@ -226,7 +226,7 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
 async fn saved_tail_intent_gates_the_first_dependent_call() {
     use super::super::{
         ThreadError,
-        cold::ColdStoreError,
+        cold::{ColdStoreError, DurableToolTask},
         current::{CurrentSaveGate, ThreadCurrent},
     };
 
@@ -235,7 +235,7 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
         let marker = directory.path().join("effect");
         let thread = start_plan(
             vec![
-                call("wait", "wait", json!({"kind":"delay","durationMs":12})),
+                call("wait", "wait", json!({"kind":"delay","durationMs":60000})),
                 call("dependent", "append_marker", json!({})),
             ],
             vec![append_marker(marker.clone())],
@@ -254,6 +254,11 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
             .await
             .unwrap();
         let run = run_wait(&thread);
+        wait_started(&thread).await;
+        let waiting = thread
+            .capture_current(CancellationToken::new())
+            .await
+            .unwrap();
         let (epoch, revision, confirm) = requests.recv().await.unwrap();
         assert_eq!(epoch, thread.runtime_epoch());
         let captured = thread
@@ -276,6 +281,48 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
         );
 
         if permit {
+            let redirected =
+                ThreadHandle::restore_current(waiting, Some(DynModelSession::new(OnePlan(vec![]))))
+                    .unwrap();
+            redirected
+                .register_tools(vec![append_marker(marker.clone())])
+                .await
+                .unwrap();
+            redirected
+                .submit_input(
+                    ThreadInput {
+                        id: "after-restart".into(),
+                        purpose: InputPurpose::Message,
+                        payload: OpaquePayload::text("skip old plan"),
+                        context: vec![],
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+            redirected
+                .resume_current(
+                    "redirected".into(),
+                    ModelStepLimit::Limited(1.try_into().unwrap()),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            let state = redirected.snapshot();
+            let receipts: Vec<_> = state
+                .context
+                .records
+                .iter()
+                .filter(|record| record.id.starts_with("current:redirect:"))
+                .map(|record| record.id.as_str())
+                .collect();
+            assert_eq!(
+                receipts,
+                ["current:redirect:wait", "current:redirect:dependent"]
+            );
+            redirected.close().await.unwrap();
+            assert!(!marker.exists());
+
             confirm.send(Ok(())).unwrap();
             run.await.unwrap().unwrap();
             assert_eq!(result_of(&thread, "dependent").await["status"], "written");
@@ -284,6 +331,38 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
             let mut recovered: ThreadCurrent =
                 serde_json::from_slice(&serde_json::to_vec(&captured).unwrap()).unwrap();
             recovered.validate("plan-wait").unwrap();
+            let effects = thread.effects().await.unwrap();
+            let original = effects
+                .iter()
+                .find_map(|effect| {
+                    let delivery = effect
+                        .deliveries
+                        .iter()
+                        .find(|delivery| delivery.call_id == "dependent")?;
+                    let task = effect
+                        .tasks
+                        .iter()
+                        .find(|task| task.call_id == "dependent")?;
+                    Some(DurableToolTask {
+                        task: task.clone(),
+                        delivery: Some(delivery.clone()),
+                    })
+                })
+                .unwrap();
+            let mut known = recovered.clone();
+            assert_eq!(known.pending_plan_tail_results().unwrap(), ["dependent"]);
+            known.add_plan_tail_result(original.clone()).unwrap();
+            known.add_plan_tail_result(original).unwrap();
+            assert!(known.pending_plan_tail_results().unwrap().is_empty());
+            known.reconcile_saved_local_state().unwrap();
+            assert!(
+                known
+                    .state
+                    .context
+                    .records
+                    .iter()
+                    .any(|record| record.id == "current:result:dependent")
+            );
             let restored = ThreadHandle::restore_current(
                 recovered.clone(),
                 Some(DynModelSession::new(OnePlan(vec![]))),
