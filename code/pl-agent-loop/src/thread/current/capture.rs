@@ -1,9 +1,16 @@
 //! Two-phase owner reads. Producer capture is awaited by the caller, not inside dispatch_mailbox.
 
+use super::super::{execution::ToolBatch, owner::PendingCall};
 use super::*;
 use crate::model::CurrentCaptureHandle;
 use crate::thread::{Owner, StepInput, ThreadError, ThreadHandle, TurnInput};
 use tokio::sync::oneshot;
+
+struct ReboundWaitPlan {
+    source_turn_id: String,
+    batch: ToolBatch,
+    calls: Vec<PendingCall>,
+}
 
 #[derive(Debug)]
 pub(crate) struct CapturedStream {
@@ -177,6 +184,9 @@ impl Owner {
         if self.current_saved_lifecycle.is_none() {
             return Err(CurrentError::NotPaused);
         }
+        if self.active.is_some() || self.primary.is_some() {
+            return Err(CurrentError::NotPaused);
+        }
         if self.interrupt.is_closing() {
             return Err(CurrentError::Closed);
         }
@@ -194,14 +204,34 @@ impl Owner {
         let CurrentRead::Complete(mut current) = self.read_current(None)? else {
             return Err(CurrentError::NotPaused);
         };
-        if self.has_pending_immediate_inputs() {
+        let plan = if self.has_pending_immediate_inputs() {
             current.reconcile_redirected_plan()?;
+            None
         } else {
-            current.reconcile_saved_local_state()?;
-        }
+            current.apply_saved_local_deliveries_once()?;
+            let plan = self.rebuild_saved_wait_plan(&current)?;
+            if plan.is_none() {
+                current.normalize_unpaired_old_calls_as_unknown()?;
+            }
+            plan
+        };
         self.install_current_business_state(&current)?;
         self.publish_snapshot();
         current.check_model_waits()?;
+        if let Some(ReboundWaitPlan {
+            source_turn_id,
+            batch,
+            calls,
+        }) = plan
+        {
+            for call in calls {
+                self.state
+                    .live_calls
+                    .insert(call.call.call_id.clone(), source_turn_id.clone());
+                self.pending.insert(call.call.call_id.clone(), call);
+            }
+            self.restored_tool_batch = Some((source_turn_id, batch));
+        }
         let direct = current
             .model_call
             .as_ref()
@@ -215,6 +245,93 @@ impl Owner {
         self.current_saved_execution = None;
         self.current_saved_lifecycle = None;
         Ok(input)
+    }
+
+    fn rebuild_saved_wait_plan(
+        &self,
+        current: &ThreadCurrent,
+    ) -> Result<Option<ReboundWaitPlan>, CurrentError> {
+        let Some(wait) = &current.state.plan_wait else {
+            return Ok(None);
+        };
+        let Some(base_context_revision) = wait.base_context_revision else {
+            return Ok(None);
+        };
+        if !wait.guarded_tail
+            || self.current_save_gate.is_none()
+            || current
+                .state
+                .plan_tail
+                .as_ref()
+                .is_some_and(|tail| tail.wait_call_id == wait.call_id)
+        {
+            return Ok(None);
+        }
+        let records = &current.state.context.records;
+        let Some((source_index, first)) =
+            records
+                .iter()
+                .enumerate()
+                .find_map(|(source_index, record)| {
+                    record
+                        .tool_calls
+                        .iter()
+                        .position(|call| call.call_id == wait.call_id)
+                        .map(|first| (source_index, first))
+                })
+        else {
+            return Ok(None);
+        };
+        let source = &records[source_index];
+        let (Some(turn_id), Some(attempt_id)) =
+            (&source.turn_id, source.id.strip_suffix(":output"))
+        else {
+            return Ok(None);
+        };
+        let calls = &source.tool_calls[first..];
+        let pending = current.state.context.pending_calls()?;
+        if pending.len() != calls.len() || !calls.iter().all(|call| pending.contains(call)) {
+            return Ok(None);
+        }
+        let context = ContextSnapshot {
+            revision: base_context_revision,
+            records: records[..source_index].into(),
+        };
+        context.validate_complete()?;
+        let tools = self.tools.freeze();
+        let mut bindings = Vec::with_capacity(calls.len());
+        for (index, call) in calls.iter().enumerate() {
+            let Some(executor) = tools.get(&call.tool_id) else {
+                return Ok(None);
+            };
+            if index == 0 && !executor.is_plan_wait() {
+                return Ok(None);
+            }
+            bindings.push(PendingCall {
+                context: context.clone(),
+                model_projection: wait.tool_projection.clone(),
+                turn_id: turn_id.clone(),
+                call: call.clone(),
+                executor: executor.clone(),
+                parent_call_id: None,
+                nested_plan: executor.may_call_nested().then(|| Arc::new(tools.clone())),
+                restored_wait: (index == 0).then(|| wait.clone()),
+            });
+        }
+        let batch = ToolBatch::new(crate::model::ModelStepOutput {
+            turn_action: Default::default(),
+            attempt_id: attempt_id.to_owned(),
+            base_context_revision,
+            content: source.content.clone(),
+            tool_calls: calls.to_vec(),
+            private_context: current.state.private_context.clone(),
+            usage: Default::default(),
+        });
+        Ok(Some(ReboundWaitPlan {
+            source_turn_id: turn_id.clone(),
+            batch,
+            calls: bindings,
+        }))
     }
 
     pub(in crate::thread) fn finish_current_work_if_idle(&mut self) {

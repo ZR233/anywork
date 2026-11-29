@@ -106,6 +106,7 @@ pub(super) struct ActiveRun {
     pub(super) operation_id: Option<String>,
     pub(super) start_stops: u64,
     pub(super) restored: bool,
+    pub(super) source_plan_turn: Option<String>,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
@@ -147,6 +148,20 @@ pub(super) struct ToolBatch {
     pub(super) plan_wait: Option<String>,
     pub(super) control: Option<crate::tool::ToolControl>,
     pub(super) receipt_operation: Option<String>,
+}
+
+impl ToolBatch {
+    pub(super) fn new(output: ModelStepOutput) -> Self {
+        Self {
+            output,
+            next: 0,
+            waiting: Default::default(),
+            foreground: false,
+            plan_wait: None,
+            control: None,
+            receipt_operation: None,
+        }
+    }
 }
 
 pub(super) struct ToolWaiter {
@@ -1097,6 +1112,10 @@ impl Owner {
             operation_id: None,
             start_stops: self.interrupt.stops(),
             restored: false,
+            source_plan_turn: self
+                .restored_tool_batch
+                .as_ref()
+                .map(|(turn, _)| turn.clone()),
             next_attempt: Some(first.attempt_id),
             recovery_used: false,
             _cancellation: cancellation,
@@ -1162,12 +1181,21 @@ impl Owner {
                     self.state.turns = turns.into();
                 }
                 self.enter_running_execution(&run.input.turn_id);
-                let content = std::mem::take(&mut run.input.content);
-                run.phase = RunPhase::NextStep {
-                    content,
-                    retry_of: None,
+                run.phase = if let Some((_, batch)) = self.restored_tool_batch.take() {
+                    RunPhase::ToolBatch(batch)
+                } else {
+                    RunPhase::NextStep {
+                        content: std::mem::take(&mut run.input.content),
+                        retry_of: None,
+                    }
                 };
                 self.active = Some(run);
+                if matches!(
+                    self.active.as_ref().map(|run| &run.phase),
+                    Some(RunPhase::ToolBatch(_))
+                ) {
+                    self.mark_resume_effective();
+                }
                 self.publish()?;
                 Ok(true)
             }
@@ -1574,15 +1602,7 @@ impl Owner {
                         }));
                     }
                 } else {
-                    run.phase = RunPhase::ToolBatch(ToolBatch {
-                        output,
-                        next: 0,
-                        waiting: Default::default(),
-                        foreground: false,
-                        plan_wait: None,
-                        control: None,
-                        receipt_operation: None,
-                    });
+                    run.phase = RunPhase::ToolBatch(ToolBatch::new(output));
                 }
             }
             Err(ThreadError::ModelOutput(reason))
@@ -1655,6 +1675,7 @@ impl Owner {
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
         let turn_id = &run.input.turn_id;
+        self.restored_tool_batch = None;
         self.current_plan_tail = None;
         self.current_tail_save = None;
         if let Some(attempt_id) = self
@@ -1667,9 +1688,24 @@ impl Owner {
         if run.restored && result.is_err() {
             self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
             self.pause_execution();
+            if run.source_plan_turn.is_some()
+                && let Some(wait) = &self.current_plan_wait
+                && self.pending.contains_key(&wait.call_id)
+            {
+                let task_id = format!("task:{}", wait.call_id);
+                if let Some(task) = self.state.tasks.get_mut(&task_id) {
+                    task.status = task::TaskStatus::Interrupted;
+                }
+                self.current_plan_wait = None;
+            }
         }
         let result = if result.is_err() {
-            match self.cancel_pending_calls(Some(turn_id)) {
+            let pending = self.cancel_pending_calls(Some(turn_id)).and_then(|()| {
+                run.source_plan_turn
+                    .as_deref()
+                    .map_or(Ok(()), |source| self.cancel_pending_calls(Some(source)))
+            });
+            match pending {
                 Ok(()) => result,
                 Err(error) => Err(error),
             }

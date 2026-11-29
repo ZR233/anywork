@@ -187,6 +187,7 @@ impl ThreadHandle {
                 .and_then(|current| current.state.plan_tail.clone()),
             current_save_gate: None,
             current_tail_save: None,
+            restored_tool_batch: None,
             current_capture: None,
             current_dirty,
             current_model_running: false,

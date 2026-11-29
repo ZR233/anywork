@@ -86,6 +86,18 @@ pub struct TaskRecord {
 
 impl Owner {
     pub(super) fn start_task(&mut self, call: &PendingCall) -> Result<(), ThreadError> {
+        if call.restored_wait.is_some() {
+            let task_id = format!("task:{}", call.call.call_id);
+            return if self.state.tasks.get(&task_id).is_some_and(|task| {
+                task.status == TaskStatus::Running
+                    && task.turn_id == call.turn_id
+                    && task.invocation.as_ref() == Some(&call.call)
+            }) {
+                Ok(())
+            } else {
+                Err(ThreadError::InvalidIdentity)
+            };
+        }
         let started_order = self
             .current_task_start_ordinal
             .checked_add(1)

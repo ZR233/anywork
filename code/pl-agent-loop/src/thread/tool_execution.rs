@@ -154,6 +154,9 @@ impl Owner {
         let call = self.pending.remove(&id).ok_or(ThreadError::MissingCall)?;
         let inline = call.executor.is_plan_wait();
         let plan_wait = inline.then(|| {
+            if let Some(wait) = &call.restored_wait {
+                return Ok(wait.clone());
+            }
             if self.current_plan_wait.is_some() {
                 return Err(Arc::new(
                     super::plan_wait::PreparedPlanWait::already_active(),
@@ -170,6 +173,13 @@ impl Owner {
                         .map(|call| format!("task:{}", call.call_id))
                 },
             )
+            .map(|mut wait| {
+                if guarded_plan {
+                    wait.tool_projection = call.model_projection.clone();
+                    wait.base_context_revision = Some(call.context.revision);
+                }
+                wait
+            })
             .map_err(Arc::new)
         });
         if let Err(error) = self.start_task(&call) {
@@ -191,6 +201,7 @@ impl Owner {
             self.current_plan_wait = Some(wait.clone());
         }
         tasks.prepared_plan_wait = plan_wait;
+        tasks.restored_plan_wait = call.restored_wait.is_some();
         if let Some(plan) = &call.nested_plan {
             self.nested_plans.insert(
                 format!("task:{id}"),

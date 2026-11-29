@@ -92,6 +92,7 @@ pub struct TaskAccess {
     may_cancel: bool,
     pub(super) prepared_plan_wait:
         Option<Result<super::plan_wait::PreparedPlanWait, Arc<crate::tool::opaque::ToolError>>>,
+    pub(super) restored_plan_wait: bool,
     nested_catalog: Arc<[NestedToolDeclaration]>,
     pub(super) nested_invocations: Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -206,6 +207,7 @@ impl TaskAccess {
             may_wait: permissions.wait,
             may_cancel: permissions.cancel,
             prepared_plan_wait: None,
+            restored_plan_wait: false,
             nested_catalog: Arc::from([]),
             nested_invocations: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
@@ -612,6 +614,9 @@ impl TaskAccess {
                     let known = snapshot
                         .tasks
                         .get(id)
+                        .filter(|task| {
+                            !self.restored_plan_wait || task.status != task::TaskStatus::Running
+                        })
                         .or_else(|| {
                             snapshot
                                 .terminal_tasks
@@ -691,6 +696,9 @@ impl TaskAccess {
                 )
             };
             if ready {
+                return Ok(observed);
+            }
+            if self.restored_plan_wait && observed.timed_out {
                 return Ok(observed);
             }
             if self.storage.is_none()

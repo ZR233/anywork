@@ -268,6 +268,10 @@ pub struct PreparedPlanWait {
     pub(super) call_id: String,
     #[serde(default)]
     pub(super) guarded_tail: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) tool_projection: Option<OpaquePayload>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) base_context_revision: Option<u64>,
     until_ms: i64,
     condition: WaitCondition,
 }
@@ -316,6 +320,8 @@ impl PreparedPlanWait {
         Ok(Self {
             call_id,
             guarded_tail,
+            tool_projection: None,
+            base_context_revision: None,
             until_ms,
             condition,
         })

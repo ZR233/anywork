@@ -197,11 +197,21 @@ impl Owner {
     }
 
     pub(super) fn cancel_turn_tasks(&mut self, turn_id: &str) -> Result<(), ThreadError> {
+        let original = self
+            .active
+            .as_ref()
+            .filter(|run| run.input.turn_id == turn_id)
+            .and_then(|run| run.source_plan_turn.as_deref());
         let tasks: Vec<_> = self
             .state
             .tasks
             .values()
-            .filter(|task| task.turn_id == turn_id && task.status == task::TaskStatus::Running)
+            .filter(|task| {
+                task.status == task::TaskStatus::Running
+                    && (task.turn_id == turn_id
+                        || (original == Some(task.turn_id.as_str())
+                            && self.executions.token(&task.id).is_some()))
+            })
             .map(|task| task.id.clone())
             .collect();
         for task in tasks {
@@ -271,11 +281,14 @@ impl Owner {
             .turns
             .iter()
             .any(|turn| &turn.turn_id == turn_id && turn.state == TurnState::Running)
-            || self
-                .state
-                .tasks
-                .values()
-                .any(|task| &task.turn_id == turn_id && task.status == task::TaskStatus::Running)
+            || self.state.tasks.values().any(|task| {
+                task.status == task::TaskStatus::Running
+                    && (&task.turn_id == turn_id
+                        || self
+                            .executions
+                            .token(&task.id)
+                            .is_some_and(|token| token.is_cancelled()))
+            })
         {
             return false;
         }

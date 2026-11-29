@@ -59,6 +59,7 @@ impl Owner {
         self.pending.insert(
             id.clone(),
             PendingCall {
+                restored_wait: None,
                 context,
                 model_projection,
                 turn_id: parent.turn_id,

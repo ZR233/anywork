@@ -16,6 +16,7 @@ pub(super) struct PendingCall {
     pub(super) executor: crate::tool::opaque::FrozenTool,
     pub(super) parent_call_id: Option<String>,
     pub(super) nested_plan: Option<Arc<crate::tool::opaque::ToolPlan>>,
+    pub(super) restored_wait: Option<plan_wait::PreparedPlanWait>,
 }
 
 pub(super) struct NestedScope {
@@ -58,6 +59,7 @@ pub(super) struct Owner {
     pub(super) current_plan_tail: Option<current::PlanTailDispatch>,
     pub(super) current_save_gate: Option<current::CurrentSaveGate>,
     pub(super) current_tail_save: Option<current::PlanTailSave>,
+    pub(super) restored_tool_batch: Option<(String, super::execution::ToolBatch)>,
     pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,

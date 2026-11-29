@@ -412,6 +412,133 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn cold_resume_rechecks_saved_deadline_and_inbox_before_releasing_the_original_tail() {
+    use super::super::{
+        ContinuationDisposition, ResumeRequest,
+        current::{CurrentSaveGate, ThreadCurrent},
+        input::InputDriverOptions,
+    };
+
+    for (parameters, expected, executes_tail) in [
+        (
+            json!({"kind":"delay","durationMs":60000}),
+            "delay_elapsed",
+            true,
+        ),
+        (
+            json!({"kind":"event","source":"inbox","afterCursor":0}),
+            "event_source_gap",
+            false,
+        ),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("effect");
+        let source = start_plan(
+            vec![
+                call("wait", "wait", parameters),
+                call("dependent", "append_marker", json!({})),
+            ],
+            vec![append_marker(marker.clone())],
+        )
+        .await;
+        source
+            .attach_current_save_gate(CurrentSaveGate::new(|_, _| Box::pin(async { Ok(()) })))
+            .await
+            .unwrap();
+        let original = run_wait(&source);
+        wait_started(&source).await;
+        let waiting = source
+            .capture_current(CancellationToken::new())
+            .await
+            .unwrap();
+        source.close().await.unwrap();
+        assert!(original.await.unwrap().is_err());
+        assert!(!marker.exists());
+
+        let mut waiting_json = serde_json::to_value(&waiting).unwrap();
+        if executes_tail {
+            waiting_json["state"]["planWait"]["untilMs"] = json!(waiting.saved_at - 1);
+        } else {
+            waiting_json["state"]["consumedMessages"] = json!(1);
+            waiting_json["state"]["inboxSequence"] = json!(1);
+        }
+        let restored = ThreadHandle::restore_current(
+            serde_json::from_value::<ThreadCurrent>(waiting_json).unwrap(),
+            Some(DynModelSession::new(OnePlan(vec![]))),
+        )
+        .unwrap();
+        let definition = ToolDefinition::json(
+            "wait",
+            "Native waiting",
+            pl_agent_tool::typed::input_schema_for::<WaitSpec>(),
+        )
+        .unwrap();
+        let prepared = Registration::prepare("wait".into(), OpaquePayload::text("wait")).unwrap();
+        restored
+            .register_tools(vec![
+                PlanWait::registration(definition, prepared),
+                append_marker(marker.clone()),
+            ])
+            .await
+            .unwrap();
+        restored
+            .attach_current_save_gate(CurrentSaveGate::new(|_, _| Box::pin(async { Ok(()) })))
+            .await
+            .unwrap();
+        assert_ne!(restored.runtime_epoch(), source.runtime_epoch());
+        let token = restored
+            .snapshot()
+            .continuation
+            .as_ref()
+            .unwrap()
+            .id
+            .clone();
+        let resume = ResumeRequest {
+            expected_continuation_token: token,
+            operation_id: "resume-after-restart".into(),
+            request_digest: None,
+        };
+        let options = InputDriverOptions {
+            max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+        };
+        let accepted = restored
+            .resume_execution(resume.clone(), options)
+            .await
+            .unwrap();
+        assert_ne!(accepted.turn_id, "turn");
+        let mut snapshots = restored.subscribe();
+        let terminal = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if snapshot.execution.is_none() {
+                    break snapshot;
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|error| {
+            let state = restored.snapshot();
+            panic!(
+                "{error}: {:?} {:?} {:?}",
+                state.execution, state.input_execution, state.tasks
+            );
+        });
+        assert_eq!(result_of(&restored, "wait").await["status"], expected);
+        let repeated = restored.resume_execution(resume, options).await.unwrap();
+        assert_eq!(repeated.execution_id, accepted.execution_id);
+        assert_eq!(repeated.disposition, ContinuationDisposition::Effective);
+        terminal.context.validate_complete().unwrap();
+        if executes_tail {
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "started\n");
+        } else {
+            assert_eq!(result_of(&restored, "dependent").await["status"], "skipped");
+            assert!(!marker.exists());
+        }
+        restored.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn user_input_interrupts_delay_and_skips_its_dependency_once() {
     let thread = a_wait(json!({"kind":"delay","durationMs":5000}), true).await;
     let run = run_wait(&thread);
