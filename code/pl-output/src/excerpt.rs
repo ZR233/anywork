@@ -82,9 +82,9 @@ impl OutputExcerpt {
             );
         }
         let payload = max_bytes - MARKER.len();
-        let head_budget = payload / 2;
+        let head_budget = payload * 3 / 10;
         let tail_budget = payload - head_budget;
-        let head_end = self
+        let mut head_end = self
             .head
             .floor_char_boundary(head_budget.min(self.head.len()));
         let tail_source = if self.omitted_bytes == 0 {
@@ -92,8 +92,25 @@ impl OutputExcerpt {
         } else {
             &self.tail
         };
-        let tail_start =
+        let mut tail_start =
             tail_source.ceil_char_boundary(tail_source.len().saturating_sub(tail_budget));
+        if payload >= 128 {
+            if head_end < self.head.len()
+                && let Some(pos) = self.head[..head_end].rfind('\n')
+                && pos + 1 >= head_end / 2
+            {
+                head_end = pos + 1;
+            }
+            if tail_start > 0
+                && let Some(rel) = tail_source[tail_start..].find('\n')
+            {
+                let aligned = tail_start + rel + 1;
+                let kept_tail = tail_source.len().saturating_sub(tail_start);
+                if tail_source.len().saturating_sub(aligned) >= kept_tail / 2 {
+                    tail_start = aligned;
+                }
+            }
+        }
         let mut content =
             String::with_capacity(head_end + MARKER.len() + tail_source.len() - tail_start);
         content.push_str(&self.head[..head_end]);

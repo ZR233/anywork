@@ -186,7 +186,19 @@ async fn workflow_mutations_declare_distinct_acceptance_and_cas_rejection() {
     let rejection = rejected.data().unwrap();
     assert_eq!(rejection["accepted"], false);
     assert_eq!(rejection["error"]["code"], "staleRevision");
-    assert_eq!(rejection["snapshot"], data["snapshot"]);
+    for key in [
+        "revision",
+        "modeId",
+        "runId",
+        "lifecycle",
+        "currentStateId",
+        "allowedTransitions",
+    ] {
+        assert_eq!(rejection["snapshot"][key], data["snapshot"][key], "{key}");
+    }
+    assert!(data["snapshot"].get("allStates").is_none());
+    assert!(data["snapshot"].get("currentState").is_none());
+    assert!(data["snapshot"].get("graphHash").is_none());
     assert!(rejected.extension_mutations().is_empty());
     let schema = definition.output_schema().unwrap();
     let shape = declared_shape(schema, rejection);

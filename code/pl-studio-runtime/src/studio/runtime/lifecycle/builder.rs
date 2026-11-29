@@ -25,6 +25,7 @@ pub(super) struct RuntimeAssemblyParts {
     pub(super) ssh_config: Option<crate::SshConfigFile>,
     pub(super) skill_search: pl_tool::skill::SkillSearchOptions,
     pub(super) run_export: Option<std::sync::Arc<super::super::run_export::RunExportCoordinator>>,
+    pub(super) non_interactive: bool,
 }
 
 impl StudioRuntime {
@@ -38,6 +39,7 @@ impl StudioRuntime {
             ssh_config,
             skill_search,
             run_export,
+            non_interactive,
         } = parts;
         let local_executor = pl_remote_helper::Executor::local()?;
         let owner_epoch = crate::studio::ids::new_id("runtime");
@@ -112,6 +114,7 @@ impl StudioRuntime {
                 ssh_manager: ssh_manager.clone(),
                 bots: bots.clone(),
                 run_export: run_export.clone(),
+                non_interactive,
             },
         );
         let sessions = crate::session::SessionTable::new();

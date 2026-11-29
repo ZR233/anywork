@@ -304,6 +304,7 @@ impl StudioRuntime {
             ssh_config: resolved.ssh_config.clone(),
             skill_search: resolved.skill_search.clone(),
             run_export: resolved.run_export.clone(),
+            non_interactive: resolved.host == crate::StudioHostKind::Cli,
         })
         .await;
         let runtime = match assembled {

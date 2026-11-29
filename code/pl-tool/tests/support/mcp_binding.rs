@@ -138,13 +138,13 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         assert_eq!(tool.definition(), &definition);
         let checks = match mode {
             "success" => {
-                "assert(ok and r.count==3 and #r.empty==0 and r.optional==json.null and r.content==nil and r.isError==nil)"
+                "assert(ok and type(r)=='string'); local d=json.decode(r); assert(d.count==3 and #d.empty==0 and d.optional==json.null and d.content==nil and d.isError==nil)"
             }
             "error" => {
                 "assert(not ok and r.output==nil and r.message:find('tool execution error', 1, true))"
             }
             "structured_error" => {
-                "assert(not ok and r.output.reason=='invalid remote input' and r.output.count==nil and r.message:find('tool execution error', 1, true))"
+                "assert(not ok and type(r.output)=='string'); local d=json.decode(r.output); assert(d.reason=='invalid remote input' and d.count==nil and r.message:find('tool execution error', 1, true))"
             }
             "missing_structure" => {
                 "assert(not ok and r.output==nil and r.message:find('structuredContent', 1, true))"
@@ -152,8 +152,9 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             "unarchived" => "assert(not ok and r.output==nil)",
             _ => unreachable!(),
         };
+        let raw_mode_json = format!(r#"{{"mode":{:?}}}"#, mode);
         let code = format!(
-            "local ok,r=pcall(tools[{:?}], args); {checks}; return 'checked'",
+            "local ok,r=pcall(mcp.call, {:?}, args_json); {checks}; return 'checked'",
             definition.name()
         );
         let thread = ThreadHandle::start(
@@ -161,7 +162,10 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             DynModelSession::new(binding_host::Calls {
                 calls: [(
                     "exec".into(),
-                    serde_json::json!({"code":code, "args":{"mode":mode}}).to_string(),
+                    format!(
+                        r#"{{"code":{},"args":{raw_mode_json}}}"#,
+                        serde_json::json!(code)
+                    ),
                 )]
                 .into(),
                 requests: Arc::new(Mutex::new(Vec::new())),
@@ -259,24 +263,43 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
     assert!(tool.definition().output_schema().is_none());
     let declaration =
         prepare_registration("binding.mcp", tool.definition(), ToolCallPolicy::DirectOnly)?;
+    let untyped_code = format!(
+        "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, args_json); assert(res == nil); return 'text-only-nil'",
+        descriptor.exposed_name
+    );
+    let lua = pl_tool::lua::LuaTool::new("");
+    let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?
+        .attach(ToolHandle::new(lua))
+        .with_nested_calls()
+        .foreground();
     let thread = ThreadHandle::start(
         "peer-untyped".into(),
         DynModelSession::new(binding_host::Calls {
             calls: [(
-                "binding.mcp".into(),
-                r#"{"mode":"missing_structure"}"#.into(),
+                "exec".into(),
+                serde_json::json!({"code": untyped_code, "args": {"mode": "missing_structure"}})
+                    .to_string(),
             )]
             .into(),
             requests: Default::default(),
         }),
     )?;
     thread
-        .register_tools(vec![declaration.attach(ToolHandle::new(tool))])
+        .register_tools(vec![
+            lua,
+            declaration.attach(ToolHandle::new(tool)).nested(false),
+        ])
         .await?;
     thread
         .run_turn(binding_host::turn("untyped text-only success"))
         .await?;
     let effects = thread.effects().await?;
+    let parent = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .find(|delivery| delivery.tool_id == "exec")
+        .unwrap();
+    assert_eq!(parent.output.data().unwrap()["output"], "text-only-nil");
     let delivery = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())

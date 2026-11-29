@@ -330,6 +330,8 @@ impl StudioThreadFactory {
                 mode: None,
                 delegation: None,
                 resources: &prepared_tools,
+                non_interactive: self.services.non_interactive,
+                delegation_available: false,
             })
             .await?;
         initial_context.push(ContextRecord {

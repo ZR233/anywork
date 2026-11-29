@@ -86,6 +86,20 @@ pub(crate) enum WorkflowHistorySnapshot<'a> {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct WorkflowAcceptedSnapshot {
+    pub revision: u64,
+    pub mode_id: ThreadModeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<WorkflowRunLifecycle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_state_id: Option<String>,
+    pub allowed_transitions: Vec<WorkflowAllowedTransition>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged, rename_all_fields = "camelCase", deny_unknown_fields)]
 pub(crate) enum WorkflowMutationResponse {
     Accepted {
@@ -94,7 +108,7 @@ pub(crate) enum WorkflowMutationResponse {
         code: &'static str,
         forced: bool,
         operation_revision: u64,
-        snapshot: WorkflowCurrentSnapshot,
+        snapshot: WorkflowAcceptedSnapshot,
     },
     Rejected {
         #[schemars(extend("const" = false))]

@@ -38,6 +38,8 @@ pub struct InstructionAssemblyRequest<'a> {
     /// Runtime facts for the command execution target. When absent, the local
     /// resolver is used; no login-shell environment variable is consulted.
     pub execution_environment: Option<&'a ExecutionEnvironment>,
+    pub non_interactive: bool,
+    pub delegation_available: bool,
 }
 
 /// 产品层为一次 Turn 提供的 Mode 执行方式指令。

@@ -21,3 +21,28 @@ fn project_keeps_byte_budget_original_length_and_single_omission() {
         }
     }
 }
+
+#[test]
+fn project_prefers_tail_seventy_percent_and_aligns_on_line_boundaries() {
+    let lines: String = (0..60)
+        .map(|idx| format!("line-{idx:02}: abcdefghijklmnopqrstuvwxyz0123456789\n"))
+        .collect();
+    let excerpt = OutputExcerpt::from_parts(lines.into_bytes(), Vec::new(), 0);
+    let visible = excerpt.project(600);
+    assert!(visible.was_truncated);
+    assert!(visible.content.len() <= 600);
+    let (head, tail) = visible
+        .content
+        .split_once("\n\n... [output omitted] ...\n\n")
+        .expect("omission marker present");
+    assert!(tail.len() > head.len(), "tail should receive larger budget");
+    assert!(
+        head.ends_with('\n'),
+        "head should align on newline: {head:?}"
+    );
+    assert!(
+        tail.starts_with("line-"),
+        "tail should align on line start: {tail:?}"
+    );
+    assert!(tail.contains("line-59:"));
+}

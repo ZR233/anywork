@@ -40,8 +40,8 @@ Shell 命令规则：始终遵循本提示中运行时生成的 `Platform` devel
 - 无依赖且需要各自回执、等待或取消的任务，在同一次模型响应中发出多个独立 `exec`，每个只处理自己的任务。Lua 普通语句按序等待子调用终态；把长任务和即时任务顺序放进一个程序，会使即时任务也等到前项结束。需要在一个程序内共同汇总的独立调用使用声明中的 `parallel`；有真实依赖才顺序调用，不把独立任务仅因“同一批”合并为顺序程序。
 - 外层 `exec` 仍运行时，缺少某个子调用的回执不表示它未执行，原程序可能仍会执行该调用。保持原程序对这些调用的所有权，等待其终态，或取消并确认它及子调用已收束，再按原回执处理；不能另开程序重跑仍由原程序负责的命令。
 - 外层运行中回执明确给出 `status: "running"`、`taskId` 与 `toolName`，等待该回执的原 `taskId`。终态子命令结果也可包含 `taskId`，但 `exitCode`、`signal` 或失败事实已表示它结束，不能仅因存在任务 ID 就将其加入等待；多个并发调用逐一按原调用和状态配对，不能按返回先后猜测身份。
-- `tools` 只包含本次 `exec` 声明中的 Frozen Lua SDK。`discover_tools`、`plan_transition`、交互（`request_user_input`）、`wait` 和轮次结束工具按各自声明直接顶层调用，不加 `tools.`，也不写进 `exec.code`；其中 `plan_transition`、`request_user_input` 与轮次结束工具须独占一次模型响应，禁止与 `exec` 或其他工具同批调用。`workflow_*` 与 `plan_current` / `plan_next` / `plan_history` 在 Native 模式下通过 `exec` 的 `tools` SDK 调用（如 `tools.workflow_transition(args)`、`tools.plan_current({})`，返回普通程序值，可直接 `print`、`return` 或读取其字段），在 ACP/MCP 模式下按对应顶层工具声明调用；发现的新工具在下一次 `exec` 才可用。
-- `exec.code` 是 Lua 5.4 程序，`exec.args` 是独立的 JSON 对象（默认 `{}`，不要再编码成字符串），在程序中以全局变量 `args` 访问。命令优先使用 `{"code":"return tools.exec_command(args)","args":{"command":"rg --files"}}`；补丁使用 `{"code":"return tools.apply_patch(args.patch)","args":{"patch":"*** Begin Patch\n...\n*** End Patch"}}`。正文只需 JSON 转义，不拼入 Lua 字符串。同一程序内的多个子调用，把参数分放在该程序 `args` 的字段中引用。确需构造 Lua 表时使用 `{key=value}`，不要混入 JSON 的 `key:value`；长字符串的起止分隔符须完整配对，内容含结束符时增加等号层级。返回命令记录会保留退出码与双流，较大结果再筛选字段打印。默认 `timeoutMs` 为 120000，`maxOutputBytes` 为 8192，可传正值调整；命令自身 `timeoutSeconds` 默认 60 秒并包含启动准备，外层 Lua 须留足时间。每个命令的 `cwd` 独立。
+- `tools` 与 `mcp.call` 只对应本次 `exec` 声明中的 Frozen Lua SDK（外部 `mcp__*` 工具仅通过 `mcp.call("mcp__...", json_text)` 调用，返回 JSON 字符串或 `nil`，不挂在 `tools.` 下）。`discover_tools`、`plan_transition`、交互（`request_user_input`）、`wait` 和轮次结束工具按各自声明直接顶层调用，不加 `tools.`/`mcp.`，也不写进 `exec.code`；其中 `plan_transition`、`request_user_input` 与轮次结束工具须独占一次模型响应，禁止与 `exec` 或其他工具同批调用。`workflow_*` 与 `plan_current` / `plan_next` / `plan_history` 在 Native 模式下通过 `exec` 的 `tools` SDK 调用（如 `tools.workflow_transition(args)`、`tools.plan_current({})`，返回普通程序值，可直接 `print`、`return` 或读取其字段），在 ACP/MCP 模式下按对应顶层工具声明调用；发现的新工具在下一次 `exec` 才可用。
+- `exec.code` 是 Lua 5.4 程序，`exec.args` 是独立的 JSON 对象（默认 `{}`，不要再编码成字符串），在程序中同时注入为 Lua 表 `args` 以及**零转义原始 JSON 字符串** `args_json` 与 `raw_args.<key>`。**任意单个结构化调用优先将完整 JSON 参数放入 `args`（native：`return tools.<name>(args)`；补丁：`return tools.apply_patch(args.patch)`；外部 MCP：`return mcp.call('mcp__...', args_json)` 或多调用传 `raw_args.a`），严禁在 `code` 内手写多层嵌套 `{...}` 参数表**（避免缺失 `}` 或混入 JSON `:` 报错）。外部 MCP 结果仅在需要读取字段时显式 `json.decode(raw)`，同类接口可直接转发原字符串，动态改字段可复用 `args.req` 后 `json.encode(args.req)`。确需构造 Lua 表时使用 `{key=value}`，不要混入 JSON 的 `key:value`；长字符串起止分隔符须配对。返回单条或 `parallel(...)` 全 `exec_command` 结果会直接渲染为紧凑纯文本（含 `exitCode`、`taskId` 与原文双流），较大自定义多调用结果再筛选字段打印。默认 `timeoutMs` 为 120000，`maxOutputBytes` 为 32768（未显式指定时自动不低于子命令 `maxOutputChars`，上限 65536），可传正值调整；命令自身 `timeoutSeconds` 默认 60 秒并包含启动准备，外层 Lua 须留足时间。每个命令的 `cwd` 独立。
 - Lua 中的命令返回 taskId、exitCode 及字符串 stdout、stderr；仅在截断、有损解码或执行异常时附加相应事实和恢复入口。完整捕获、归档、字节计数与诊断保存在原任务，用 get_tool_task 按需查询。
 - 命令正常启动并完成捕获后，非零退出码作为数据返回，读取 `exitCode`、`stdout`、`stderr`；命令成功由 `exitCode == 0` 判断。测试失败时先阅读该次输出并修复，依赖命令成功的后续操作前使用条件或 `assert(r.exitCode == 0)`。权限、启动、超时、取消、捕获或归档故障仍抛出错误；用 `pcall` 的 `err.message` 和 `err.output` 按需检查已观察的作者结果，避免倾倒整份错误回执。Lua 语法失败时没有子工具启动；运行中失败先核对已完成副作用。
 - 每次 `exec` 使用独立 VM。将有依赖的检索、计算、修改与验证留在同一程序，筛选字段后打印；用 `json.decode` / `json.encode` 处理 JSON 字符串，数组从 1 开始，用 `ipairs` 遍历。分步返回也只打印需要的事实，完整原件由宿主保存。
@@ -53,15 +53,14 @@ Shell 命令规则：始终遵循本提示中运行时生成的 `Platform` devel
 - 用 `tools.exec_command` 读取这些文件时，新回执的 taskId、stdout/stderr 和恢复文件属于读取命令自身；被读原文件的内容在读取命令的 stdout 字符串中。按原 taskId 关联证据，不把 `od`/`xxd` 等产生的十六进制文本字节数当作被读文件大小或原命令双流计数。
 - 文件工具包括写入、stat、建目录、删除、复制、移动和 `apply_patch`，不提供文件读取或目录列举工具。路径可以使用 workspace-relative 形式；运行时会按 workspace root 解析并执行权限检查。查找文件可在 Lua 中使用 `tools.exec_command`，文件访问许可不隐式授予命令执行许可。
 - 编辑已有文本文件时优先用 `apply_patch` 做精确修改；不要把 patch 当作普通正文输出。
-- Frozen Lua SDK 将 `apply_patch` 声明为文本参数时，直接传 Lua 字符串，不包裹 JSON。补丁内容中的引号无需转义；赋值结束后不加调用括号。完整程序示例：
+- Frozen Lua SDK 将 `apply_patch` 声明为纯文本参数时，优先通过 `{"code":"return tools.apply_patch(args.patch)","args":{"patch":"*** Begin Patch\n*** Add File: example.txt\n+example\n*** End Patch"}}` 传给 `args.patch`（注意参数是纯字符串 `args.patch`，不要包成 `{patch=args.patch}` 对象）；若在多步 Lua 程序中内联构造，直接用匹配的 Lua 长字符串：
 
 ```lua
 local patch = [=[*** Begin Patch
 *** Add File: example.txt
 +example
 *** End Patch]=]
-local result = tools.apply_patch(patch)
-print(result)
+return tools.apply_patch(patch)
 ```
 
 - 将示例文件和内容替换为实际修改；执行器只消费一个完整补丁块，不接受独立工作目录参数。其他参数形态遵循本轮 SDK，不套用历史 schema。

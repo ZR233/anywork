@@ -193,7 +193,7 @@ async fn query(access: &TaskAccess, input: QueryTaskInput) -> Result<ToolOutput,
         if start > text.len() || !text.is_char_boundary(start) {
             return Err(ToolError::new(ControlError::Cursor));
         }
-        let mut end = start.saturating_add(8192).min(text.len());
+        let mut end = start.saturating_add(QUERY_PAGE_BYTES).min(text.len());
         while !text.is_char_boundary(end) {
             end -= 1;
         }
@@ -210,6 +210,8 @@ async fn query(access: &TaskAccess, input: QueryTaskInput) -> Result<ToolOutput,
         result,
     })
 }
+
+const QUERY_PAGE_BYTES: usize = 32 * 1024;
 
 fn output(view: &impl Serialize) -> Result<ToolOutput, ToolError> {
     serde_json::to_value(view)
