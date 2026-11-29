@@ -7,12 +7,12 @@ use tokio::sync::{OnceCell, SetError};
 use tokio_util::sync::CancellationToken;
 
 use super::subscription::factory::BridgeObservationFactory;
-use super::types::BridgeError;
+use super::types::{BridgeError, BridgeExitIntent};
 
 static BRIDGE: OnceCell<BridgeRuntime> = OnceCell::const_new();
 
 /// 单向退出终止闩：一旦应用退出决定不安装 runtime，本进程余下生命周期内拒绝任何迟到安装。
-static EXIT_LATCH: AtomicBool = AtomicBool::new(false);
+static EXIT_LATCH: OnceLock<BridgeExitIntent> = OnceLock::new();
 
 /// 迟到安装被拒的回执：初始化确曾启动并创建过资源，退出不能伪报 `NotStarted`。
 static LATE_INSTALL_REFUSED: AtomicBool = AtomicBool::new(false);
@@ -71,7 +71,7 @@ pub(crate) fn lifecycle_gate() -> &'static tokio::sync::Mutex<()> {
 }
 
 pub(crate) fn exit_latch_armed() -> bool {
-    EXIT_LATCH.load(Ordering::SeqCst)
+    EXIT_LATCH.get().is_some()
 }
 
 /// 封闭单向退出闩，并与封闭决定原子地观察「已发布 runtime 或被拒绝保留的 runtime owner」。
@@ -80,12 +80,21 @@ pub(crate) fn exit_latch_armed() -> bool {
 /// 的 runtime，也可能是迟到安装被拒绝后由 `RETAINED_REFUSED_RUNTIME` 强持有的 owner；两者都必须
 /// 纳入同一 owned 关闭编排。返回 `None` 表示关闭胜出且当时没有任何已创建 owner：此后任何安装都
 /// 不会再被发布（发布与封闭在 `PUBLICATION_GATE` 上线性化），因此 `None` 是稳定的。
-pub(crate) fn arm_exit_latch() -> Option<&'static BridgeRuntime> {
+pub(crate) fn arm_exit_latch(
+    intent: BridgeExitIntent,
+    remaining_ms: u32,
+) -> (
+    &'static BridgeExitIntent,
+    Option<&'static BridgeRuntime>,
+    Instant,
+) {
     let _guard = publication_gate()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    EXIT_LATCH.store(true, Ordering::SeqCst);
-    BRIDGE.get().or_else(|| RETAINED_REFUSED_RUNTIME.get())
+    let deadline = fix_exit_deadline(remaining_ms);
+    let intent = EXIT_LATCH.get_or_init(|| intent);
+    let bridge = BRIDGE.get().or_else(|| RETAINED_REFUSED_RUNTIME.get());
+    (intent, bridge, deadline)
 }
 
 pub(crate) fn late_install_refused() -> bool {
@@ -216,7 +225,7 @@ fn publish_bridge_runtime(
     let _guard = publication_gate()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if EXIT_LATCH.load(Ordering::SeqCst) {
+    if exit_latch_armed() {
         return Err(Box::new(built));
     }
     match BRIDGE.set(built) {

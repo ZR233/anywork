@@ -9,11 +9,12 @@ $workspace = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $root = [IO.Path]::GetFullPath($EvidenceDirectory)
 if (Test-Path -LiteralPath $root) { throw "Evidence directory already exists: $root" }
 New-Item -ItemType Directory -Path $root | Out-Null
-$payload = New-Item -ItemType Directory -Path (Join-Path $root 'payload')
 $installed = Join-Path $root 'installed'
+$oldVersion = '1.2.2'
+$newVersion = '1.2.3'
 
-# Exercise the production installer code with a tiny executable that holds its
-# image open until released, and records whether Setup restarts it. Isolate only
+# Exercise the production installer code with two versions of a tiny executable
+# that holds its image open until released and reports its version. Isolate only
 # OS registration and shortcuts; keep the update/wait/run code unchanged.
 $script = Get-Content (Join-Path $workspace 'code/anywork/windows/installer/anywork.iss') -Raw
 $script = [regex]::Replace($script, '(?ms)^\[(Icons|Dirs|Registry)\]\r?\n.*?(?=^\[|\z)', '')
@@ -32,20 +33,25 @@ $script = $script.Replace('MessagesFile: "Languages\ChineseSimplified.isl"',
   ('MessagesFile: "' + (Join-Path $workspace 'code/anywork/windows/installer/Languages/ChineseSimplified.isl') + '"'))
 $scriptPath = Join-Path $root 'installer.iss'
 Set-Content -LiteralPath $scriptPath -Value $script -Encoding utf8
-$fixtureSource = Join-Path $root 'fixture.cs'
-@'
+$fixtureSourceTemplate = @'
 using System;
 using System.IO;
+using System.Reflection;
 using System.Threading;
+[assembly: AssemblyVersion("__VERSION__.0")]
+[assembly: AssemblyFileVersion("__VERSION__.0")]
 class Fixture {
   static int Main(string[] args) {
     string root = AppDomain.CurrentDomain.BaseDirectory;
+    string version = typeof(Fixture).Assembly.GetName().Version.ToString();
     if (args.Length == 0) {
-      File.WriteAllText(Path.Combine(root, "restarted"), "yes");
+      File.WriteAllText(Path.Combine(root, "restarted"), version);
       return 0;
     }
-    File.WriteAllText(Path.Combine(root, "ready"), "yes");
-    var deadline = DateTime.UtcNow.AddSeconds(25);
+    File.WriteAllText(Path.Combine(root, "ready"), version);
+    // Bound failures while allowing the current client to outlive its 30s
+    // shutdown watchdog. The controller explicitly releases normal cases.
+    var deadline = DateTime.UtcNow.AddSeconds(75);
     while (!File.Exists(Path.Combine(root, "release"))) {
       if (DateTime.UtcNow >= deadline) return 2;
       Thread.Sleep(20);
@@ -53,33 +59,62 @@ class Fixture {
     return 0;
   }
 }
-'@ | Set-Content -LiteralPath $fixtureSource -Encoding utf8
+'@
 $csc = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-& $csc /nologo /target:winexe "/out:$($payload.FullName)/anywork.exe" $fixtureSource
-if ($LASTEXITCODE -ne 0) { throw 'Could not compile the executable fixture' }
-New-Item -ItemType Directory -Path (Join-Path $payload.FullName 'bin') | Out-Null
-Copy-Item (Join-Path $payload.FullName 'anywork.exe') (Join-Path $payload.FullName 'bin/anywk.exe')
-Set-Content (Join-Path $payload.FullName 'LICENSE') 'Synthetic updater test payload'
-Set-Content (Join-Path $payload.FullName 'version.txt') 'new'
-& $Compiler /Q '/DMyAppVersion=1.2.3' "/DSourceDir=$payload" "/DOutputDir=$root" '/DOutputBase=setup' $scriptPath
-if ($LASTEXITCODE -ne 0) { throw 'Could not compile the production installer script' }
-$setup = Join-Path $root 'setup.exe'
+$fixtures = @{}
+foreach ($version in @($oldVersion, $newVersion)) {
+  $payload = New-Item -ItemType Directory -Path (Join-Path $root "payload-$version")
+  $fixtureSource = Join-Path $root "fixture-$version.cs"
+  $fixtureSourceTemplate.Replace('__VERSION__', $version) |
+    Set-Content -LiteralPath $fixtureSource -Encoding utf8
+  & $csc /nologo /target:winexe "/out:$($payload.FullName)/anywork.exe" $fixtureSource
+  if ($LASTEXITCODE -ne 0) { throw "Could not compile executable fixture $version" }
+  New-Item -ItemType Directory -Path (Join-Path $payload.FullName 'bin') | Out-Null
+  Copy-Item (Join-Path $payload.FullName 'anywork.exe') (Join-Path $payload.FullName 'bin/anywk.exe')
+  Set-Content (Join-Path $payload.FullName 'LICENSE') 'Synthetic updater test payload'
+  Set-Content (Join-Path $payload.FullName 'version.txt') $version
+  & $Compiler /Q "/DMyAppVersion=$version" "/DSourceDir=$payload" "/DOutputDir=$root" "/DOutputBase=setup-$version" $scriptPath
+  if ($LASTEXITCODE -ne 0) { throw "Could not compile production installer for $version" }
+  $fixtures[$version] = @{
+    Setup = Join-Path $root "setup-$version.exe"
+    Hash = (Get-FileHash -Algorithm SHA256 (Join-Path $payload.FullName 'anywork.exe')).Hash
+  }
+}
+$setup = $fixtures[$newVersion].Setup
 $common = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/NORESTARTAPPLICATIONS',
   '/NOCLOSEAPPLICATIONS', "/DIR=`"$installed`"")
-function Start-Setup([string[]]$Extra) {
-  Start-Process -FilePath $setup -ArgumentList ($common + $Extra) -WindowStyle Hidden -PassThru
+function Start-Setup([string[]]$Extra, [string]$Installer = $setup) {
+  Start-Process -FilePath $Installer -ArgumentList ($common + $Extra) -WindowStyle Hidden -PassThru
 }
 function Wait-Setup($Process) {
-  if (-not $Process.WaitForExit(40000)) { throw 'Installer exceeded its process-wait budget' }
+  if (-not $Process.WaitForExit(75000)) {
+    & "$env:SystemRoot/System32/taskkill.exe" /PID $Process.Id /T /F | Out-Host
+    $null = $Process.WaitForExit(5000)
+    throw 'Installer exceeded its process-wait budget'
+  }
   $Process.Refresh()
 }
-function Wait-File([string]$Path, $Process) {
+function Wait-File([string]$Path, $Process, [string]$ExpectedVersion) {
   $deadline = [DateTime]::UtcNow.AddSeconds(10)
-  while (-not (Test-Path -LiteralPath $Path)) {
+  while (-not ((Test-Path -LiteralPath $Path) -and
+    ((Get-Content -LiteralPath $Path -Raw) -ceq $ExpectedVersion))) {
     if ($Process.HasExited -or [DateTime]::UtcNow -ge $deadline) {
-      throw "Process did not create $Path"
+      throw "Process did not write version $ExpectedVersion to $Path"
     }
     Start-Sleep -Milliseconds 20
+  }
+}
+
+function Assert-InstalledVersion([string]$Version) {
+  if ((Get-Content (Join-Path $installed 'version.txt')).Trim() -cne $Version) {
+    throw "Installed payload marker does not match $Version"
+  }
+  foreach ($name in @('anywork.exe', 'bin/anywk.exe')) {
+    $path = Join-Path $installed $name
+    if ((Get-Item -LiteralPath $path).VersionInfo.FileVersion -cne "$Version.0" -or
+      (Get-FileHash -Algorithm SHA256 $path).Hash -cne $fixtures[$Version].Hash) {
+      throw "Installed $name does not match compiled fixture $Version"
+    }
   }
 }
 
@@ -109,26 +144,28 @@ $cliPath = Join-Path $installed 'bin'
 $expectedPath = "$basePath;$cliPath"
 try {
   Write-TestPath $basePath
-  $process = Start-Setup @()
-  Wait-Setup $process
-  if ($process.ExitCode -ne 0) { throw "Initial install failed: $($process.ExitCode)" }
-  Assert-TestPath $expectedPath
-  if (-not (Test-Path (Join-Path $installed 'bin/anywk.exe') -PathType Leaf)) { throw 'Installed CLI is missing' }
   foreach ($mode in @('exit', '1')) {
-    Set-Content (Join-Path $installed 'version.txt') 'old'
+    $process = Start-Setup -Extra @() -Installer ($fixtures[$oldVersion].Setup)
+    Wait-Setup $process
+    if ($process.ExitCode -ne 0) { throw "Old-version install failed: $($process.ExitCode)" }
+    Assert-InstalledVersion $oldVersion
+    Assert-TestPath $expectedPath
     $process = Start-Setup @("/ANYWORKUPDATE=$mode", '/ANYWORKWAITPID=invalid', "/LOG=`"$root/invalid-$mode.log`"")
     Wait-Setup $process
-    if ($process.ExitCode -eq 0 -or (Get-Content (Join-Path $installed 'version.txt')).Trim() -ne 'old') {
+    if ($process.ExitCode -eq 0) {
       throw "Update mode $mode ignored an invalid old-process identity"
     }
+    Assert-InstalledVersion $oldVersion
 
     foreach ($marker in @('ready', 'release', 'restarted')) {
       $path = Join-Path $installed $marker
       if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
+    $process = $null
+    $held = $null
     $oldProcess = Start-Process (Join-Path $installed 'anywork.exe') -ArgumentList 'hold' -WindowStyle Hidden -PassThru
     try {
-      Wait-File (Join-Path $installed 'ready') $oldProcess
+      Wait-File (Join-Path $installed 'ready') $oldProcess "$oldVersion.0"
       $log = Join-Path $root "wait-$mode.log"
       $process = Start-Setup @("/ANYWORKUPDATE=$mode", "/ANYWORKWAITPID=$($oldProcess.Id)", "/LOG=`"$log`"")
       # Keep the old image loaded until Setup has observed it. The installer must
@@ -141,30 +178,50 @@ try {
         }
         Start-Sleep -Milliseconds 20
       }
-      if ((Get-Content (Join-Path $installed 'version.txt')).Trim() -ne 'old') {
-        throw 'Installer replaced files before the old application exited'
+      # Only the current restart mode crosses the old 30s installer limit.
+      # Start from Setup's wait acknowledgement so scheduling/startup time
+      # cannot shorten the interval. A 35s hold leaves 25s below the new limit.
+      $held = [Diagnostics.Stopwatch]::StartNew()
+      if ($mode -eq '1') {
+        while ($held.Elapsed.TotalSeconds -lt 35) {
+          if ($process.HasExited -or $oldProcess.HasExited) {
+            throw 'Installer or old application exited before the watchdog-boundary release'
+          }
+          if ((Get-Content (Join-Path $installed 'version.txt')).Trim() -cne $oldVersion -or
+            (Test-Path (Join-Path $installed 'restarted'))) {
+            throw 'Installer replaced or restarted the application before the old process exited'
+          }
+          Start-Sleep -Milliseconds 100
+        }
       }
+      Assert-InstalledVersion $oldVersion
     } finally {
+      if ($null -ne $held) { $held.Stop() }
       Set-Content (Join-Path $installed 'release') 'yes'
-      if (-not $oldProcess.WaitForExit(5000)) { throw 'Old application fixture did not exit' }
+      if (-not $oldProcess.WaitForExit(5000)) {
+        Stop-Process -Id $oldProcess.Id -Force
+        $null = $oldProcess.WaitForExit(5000)
+        throw 'Old application fixture did not exit'
+      }
       if ($null -ne $process -and -not $process.HasExited) { Wait-Setup $process }
     }
-    if ($process.ExitCode -ne 0 -or (Get-Content (Join-Path $installed 'version.txt')).Trim() -ne 'new') {
+    if ($oldProcess.ExitCode -ne 0) { throw 'Old application fixture exceeded its release deadline' }
+    if ($process.ExitCode -ne 0) {
       throw "Update mode $mode failed to upgrade after the old application exited"
     }
+    Assert-InstalledVersion $newVersion
     $restarted = Join-Path $installed 'restarted'
     if ($mode -eq '1') {
-      Wait-File $restarted ([Diagnostics.Process]::GetCurrentProcess())
+      Wait-File $restarted ([Diagnostics.Process]::GetCurrentProcess()) "$newVersion.0"
     } elseif ((Test-Path -LiteralPath $restarted) -or
       (Select-String -LiteralPath $log -SimpleMatch '-- Run entry --' -Quiet)) {
       throw 'The published exit-only client unexpectedly restarted'
     }
     Assert-TestPath $expectedPath
-    Write-Output "PASS: mode=$mode rejects invalid PID, waits for real exit, upgrades, restart=$($mode -eq '1')"
+    Write-Output "PASS: mode=$mode rejects invalid PID, waits for real exit (held $($held.Elapsed.TotalSeconds.ToString('F1'))s), upgrades $oldVersion to $newVersion, restart=$($mode -eq '1')"
+    Uninstall-Fixture
+    Assert-TestPath $basePath
   }
-
-  Uninstall-Fixture
-  Assert-TestPath $basePath
 
   # An equivalent pre-existing entry belongs to the user, even when its case,
   # quotes and trailing slash differ from the installation directory.

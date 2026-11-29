@@ -94,6 +94,41 @@ class PlanFromPathsTest(unittest.TestCase):
                 self.assertIn("platform-rust-checks", plan["required_jobs"])
                 self.assertNotIn("linux-inputs", plan["required_jobs"])
 
+    def test_windows_updater_covers_installer_handoff_and_test_inputs(self):
+        for path in (
+            "code/anywork/windows/installer/anywork.iss",
+            "code/anywork/windows/installer/Languages/ChineseSimplified.isl",
+            "code/anywork/windows/runner/main.cpp",
+            "code/anywork/runner_common/studio_host_lifecycle.cc",
+            "code/anywork/lib/src/app/studio_host_lifecycle.dart",
+            "code/anywork/rust/src/api/studio/handlers/updater.rs",
+            "code/anywork/test/unit/studio_shutdown_scope_test.dart",
+            "code/pl-studio-update/src/install.rs",
+            "code/pl-studio-update/tests/windows_handoff.rs",
+            "code/pl-studio-runtime/src/studio/runtime/updater/tests.rs",
+            "code/pl-studio-runtime/tests/integration/updater_handoff.rs",
+            "code/pl-studio-runtime/src/studio/runtime/lifecycle/shutdown/run.rs",
+            ".github/scripts/test-windows-updater.ps1",
+            ".github/scripts/studio-package-tools.ps1",
+            ".github/workflows/pr-quality.yml",
+        ):
+            for event in ("pull_request", "push", "merge_group"):
+                with self.subTest(path=path, event=event):
+                    plan = self.plan(path, event=event)
+                    self.assertTrue(plan["windows_updater"])
+                    self.assertIn("windows-updater", plan["required_jobs"])
+        installer = self.plan("code/anywork/windows/installer/anywork.iss")
+        self.assertFalse(installer["linux_desktop"])
+        self.assertFalse(installer["linux_native"])
+        for path in (
+            "design/24-testing.md",
+            "code/pl-core/tests/chat_page.rs",
+            "code/anywork/test/ui/example_test.dart",
+            "studio-version.txt",
+        ):
+            with self.subTest(unrelated=path):
+                self.assertFalse(self.plan(path)["windows_updater"])
+
     def test_rust_desktop_dependencies_require_the_replacement_suite(self):
         for path in (
             "code/pl-core/src/thread/runner.rs",
@@ -218,7 +253,7 @@ class PlanFromPathsTest(unittest.TestCase):
             ("code/anywork/linux/CMakeLists.txt", {
                 "linux_desktop", "linux_native", "linux_inputs", "remote_helpers",
             }),
-            ("code/anywork/windows/runner/main.cpp", set()),
+            ("code/anywork/windows/runner/main.cpp", {"windows_updater"}),
             ("code/anywork/macos/Runner/AppDelegate.swift", set()),
         ):
             with self.subTest(path=path):

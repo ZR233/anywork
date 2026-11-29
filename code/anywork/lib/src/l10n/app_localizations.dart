@@ -872,7 +872,7 @@ abstract class AppLocalizations {
   /// No description provided for @shutdownUpdateTitle.
   ///
   /// In en, this message translates to:
-  /// **'Installing update {version}'**
+  /// **'Closing to install update {version}'**
   String shutdownUpdateTitle(String version);
 
   /// No description provided for @shutdownUpdateSaving.
@@ -884,14 +884,56 @@ abstract class AppLocalizations {
   /// No description provided for @shutdownUpdateRestartHint.
   ///
   /// In en, this message translates to:
-  /// **'Installation progress will appear after saving. The app will reopen automatically.'**
+  /// **'The installer can finish the update after the app closes and then reopen it.'**
   String get shutdownUpdateRestartHint;
 
-  /// No description provided for @shutdownUpdateExitHint.
+  /// No description provided for @shutdownUpdateHandoffFailed.
   ///
   /// In en, this message translates to:
-  /// **'Installation progress will appear after saving. The app will stay closed.'**
-  String get shutdownUpdateExitHint;
+  /// **'Couldn’t start the installer for version {version} ({reason}). Reopen the app and use Update to try again.'**
+  String shutdownUpdateHandoffFailed(String version, String reason);
+
+  /// No description provided for @shutdownUpdateHandoffUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The installation outcome for version {version} is unknown. Wait for the installer to finish, then check the installed version.'**
+  String shutdownUpdateHandoffUnknown(String version);
+
+  /// No description provided for @shutdownUpdateVersionUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'unknown'**
+  String get shutdownUpdateVersionUnknown;
+
+  /// No description provided for @shutdownUpdateNotReady.
+  ///
+  /// In en, this message translates to:
+  /// **'the verified update is no longer ready'**
+  String get shutdownUpdateNotReady;
+
+  /// No description provided for @shutdownUpdateHandoffTimedOut.
+  ///
+  /// In en, this message translates to:
+  /// **'starting the installer timed out'**
+  String get shutdownUpdateHandoffTimedOut;
+
+  /// No description provided for @shutdownUpdateInstallerLaunchFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'the system could not start it'**
+  String get shutdownUpdateInstallerLaunchFailed;
+
+  /// No description provided for @shutdownUpdateInstallerWaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'The installer for version {version} has started and will wait for the app to close.'**
+  String shutdownUpdateInstallerWaiting(String version);
+
+  /// No description provided for @shutdownIncomplete.
+  ///
+  /// In en, this message translates to:
+  /// **'The app could not finish shutting down cleanly.'**
+  String get shutdownIncomplete;
 
   /// No description provided for @shutdownFinalizing.
   ///

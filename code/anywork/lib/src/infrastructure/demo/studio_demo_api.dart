@@ -1305,17 +1305,25 @@ class DemoStudioTransport extends StudioTransport
   }
 
   @override
-  Future<void> beginRuntimeExit({required int remainingMs}) async {
+  Future<StudioUpdateHandoff> beginRuntimeExit({
+    required int remainingMs,
+    StudioExitIntent intent = StudioExitIntent.exit,
+    String? updateVersion,
+  }) async {
     sealForShutdown();
     await _joinDemoBusiness().timeout(Duration(milliseconds: remainingMs));
+    return observedUpdateHandoff;
   }
+
+  @override
+  StudioUpdateHandoff get observedUpdateHandoff =>
+      const NoStudioUpdateHandoff();
 
   @override
   Future<StudioExitReport> shutdownRuntime({
     required int remainingMs,
     List<StudioShutdownIssue> externalIssues = const [],
     bool externalDartResourcesReported = false,
-    StudioExitIntent intent = StudioExitIntent.exit,
   }) {
     if (_demoShutdown case final closing?) return closing;
     if (externalDartResourcesReported && _demoCloseBudget == null) {

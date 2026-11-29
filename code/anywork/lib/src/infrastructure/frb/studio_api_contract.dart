@@ -1515,9 +1515,22 @@ class FrbStudioTransport
   }
 
   @override
-  Future<void> beginRuntimeExit({required int remainingMs}) async {
+  Future<StudioUpdateHandoff> beginRuntimeExit({
+    required int remainingMs,
+    StudioExitIntent intent = StudioExitIntent.exit,
+    String? updateVersion,
+  }) async {
     runtime.sealForShutdown();
-    final outcome = await runtime._runBeginRuntimeExit(remainingMs);
+    final outcome = await runtime._runBeginRuntimeExit(
+      remainingMs,
+      intent: switch (intent) {
+        StudioExitIntent.exit => const frb_shutdown.BridgeExitIntent.exit(),
+        StudioExitIntent.updateRestart =>
+          frb_shutdown.BridgeExitIntent.updateRestart(
+            version: updateVersion ?? '',
+          ),
+      },
+    );
     final error = outcome.error;
     if (error != null) {
       // 原始错误/堆栈抛给协调器：协调器据 memoized issue（同一 correlation）作为 external
@@ -1527,21 +1540,24 @@ class FrbStudioTransport
         outcome.stackTrace ?? StackTrace.current,
       );
     }
+    return observedUpdateHandoff;
   }
+
+  @override
+  StudioUpdateHandoff get observedUpdateHandoff =>
+      runtime._observedUpdateHandoff;
 
   @override
   Future<StudioExitReport> shutdownRuntime({
     required int remainingMs,
     List<StudioShutdownIssue> externalIssues = const [],
     bool externalDartResourcesReported = false,
-    StudioExitIntent intent = StudioExitIntent.exit,
   }) {
     // The declaration never replaces the runtime's final root acknowledgement
     // and is not part of the native FRB wire.
     return runtime.shutdownAndDispose(
       remainingMs: remainingMs,
       externalIssues: externalIssues,
-      intent: intent,
     );
   }
 

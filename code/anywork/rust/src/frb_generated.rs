@@ -2004,6 +2004,9 @@ fn wire__crate__api__studio__handlers__lifecycle__begin_runtime_exit_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_remaining_ms = <u32>::sse_decode(&mut deserializer);
+            let api_intent = <crate::api::studio::types::shutdown::BridgeExitIntent>::sse_decode(
+                &mut deserializer,
+            );
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
@@ -2011,6 +2014,7 @@ fn wire__crate__api__studio__handlers__lifecycle__begin_runtime_exit_impl(
                         let output_ok =
                             crate::api::studio::handlers::lifecycle::begin_runtime_exit(
                                 api_remaining_ms,
+                                api_intent,
                             )
                             .await?;
                         std::result::Result::Ok(output_ok)
@@ -14469,12 +14473,21 @@ impl SseDecode for crate::api::studio::types::error::BridgeErrorCode {
 impl SseDecode for crate::api::studio::types::shutdown::BridgeExitIntent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
-        let mut inner = <i32>::sse_decode(deserializer);
-        return match inner {
-            0 => crate::api::studio::types::shutdown::BridgeExitIntent::Exit,
-            1 => crate::api::studio::types::shutdown::BridgeExitIntent::UpdateRestart,
-            _ => unreachable!("Invalid variant for BridgeExitIntent: {}", inner),
-        };
+        let mut tag_ = <i32>::sse_decode(deserializer);
+        match tag_ {
+            0 => {
+                return crate::api::studio::types::shutdown::BridgeExitIntent::Exit;
+            }
+            1 => {
+                let mut var_version = <String>::sse_decode(deserializer);
+                return crate::api::studio::types::shutdown::BridgeExitIntent::UpdateRestart {
+                    version: var_version,
+                };
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 
@@ -34474,9 +34487,15 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::studio::types::error::BridgeE
 impl flutter_rust_bridge::IntoDart for crate::api::studio::types::shutdown::BridgeExitIntent {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         match self {
-            Self::Exit => 0.into_dart(),
-            Self::UpdateRestart => 1.into_dart(),
-            _ => unreachable!(),
+            crate::api::studio::types::shutdown::BridgeExitIntent::Exit => {
+                [0.into_dart()].into_dart()
+            }
+            crate::api::studio::types::shutdown::BridgeExitIntent::UpdateRestart { version } => {
+                [1.into_dart(), version.into_into_dart().into_dart()].into_dart()
+            }
+            _ => {
+                unimplemented!("");
+            }
         }
     }
 }
@@ -49800,16 +49819,18 @@ impl SseEncode for crate::api::studio::types::error::BridgeErrorCode {
 impl SseEncode for crate::api::studio::types::shutdown::BridgeExitIntent {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
-        <i32>::sse_encode(
-            match self {
-                crate::api::studio::types::shutdown::BridgeExitIntent::Exit => 0,
-                crate::api::studio::types::shutdown::BridgeExitIntent::UpdateRestart => 1,
-                _ => {
-                    unimplemented!("");
-                }
-            },
-            serializer,
-        );
+        match self {
+            crate::api::studio::types::shutdown::BridgeExitIntent::Exit => {
+                <i32>::sse_encode(0, serializer);
+            }
+            crate::api::studio::types::shutdown::BridgeExitIntent::UpdateRestart { version } => {
+                <i32>::sse_encode(1, serializer);
+                <String>::sse_encode(version, serializer);
+            }
+            _ => {
+                unimplemented!("");
+            }
+        }
     }
 }
 

@@ -219,7 +219,8 @@ begin
     Exit;
   end;
   Log(Format('Waiting for application process %d to exit.', [ProcessId]));
-  WaitResult := WaitForSingleObject(ProcessHandle, 30000);
+  { Handoff precedes shutdown; allow the application's 30s watchdog to exit. }
+  WaitResult := WaitForSingleObject(ProcessHandle, 60000);
   CloseHandle(ProcessHandle);
   Result := WaitResult = 0; { WAIT_OBJECT_0 }
   if not Result then Log('The old application did not exit; refusing installation.');

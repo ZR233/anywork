@@ -137,7 +137,7 @@
   "sidebarLoadingMore": "Loading more sessions…",
   "sidebarLoadError": "Failed to load more sessions",
   "shutdownTitle": "Shutting down safely",
-  "shutdownUpdateTitle": "Installing update {version}",
+  "shutdownUpdateTitle": "Closing to install update {version}",
   "@shutdownUpdateTitle": {
     "placeholders": {
       "version": {
@@ -146,8 +146,27 @@
     }
   },
   "shutdownUpdateSaving": "Stopping chats and saving data…",
-  "shutdownUpdateRestartHint": "Installation progress will appear after saving. The app will reopen automatically.",
-  "shutdownUpdateExitHint": "Installation progress will appear after saving. The app will stay closed.",
+  "shutdownUpdateRestartHint": "The installer can finish the update after the app closes and then reopen it.",
+  "shutdownUpdateHandoffFailed": "Couldn’t start the installer for version {version} ({reason}). Reopen the app and use Update to try again.",
+  "@shutdownUpdateHandoffFailed": {
+    "placeholders": {
+      "version": {"type": "String"},
+      "reason": {"type": "String"}
+    }
+  },
+  "shutdownUpdateHandoffUnknown": "The installation outcome for version {version} is unknown. Wait for the installer to finish, then check the installed version.",
+  "@shutdownUpdateHandoffUnknown": {
+    "placeholders": {"version": {"type": "String"}}
+  },
+  "shutdownUpdateVersionUnknown": "unknown",
+  "shutdownUpdateNotReady": "the verified update is no longer ready",
+  "shutdownUpdateHandoffTimedOut": "starting the installer timed out",
+  "shutdownUpdateInstallerLaunchFailed": "the system could not start it",
+  "shutdownUpdateInstallerWaiting": "The installer for version {version} has started and will wait for the app to close.",
+  "@shutdownUpdateInstallerWaiting": {
+    "placeholders": {"version": {"type": "String"}}
+  },
+  "shutdownIncomplete": "The app could not finish shutting down cleanly.",
   "shutdownFinalizing": "Finishing up",
   "shutdownFinalizingHint": "Necessary diagnostics were recorded; the app will exit automatically.",
   "shutdownPhaseStoppingSubscriptions": "Stopping subscriptions",

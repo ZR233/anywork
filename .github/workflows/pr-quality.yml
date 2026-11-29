@@ -37,6 +37,7 @@ jobs:
       remote_helpers: ${{ steps.plan.outputs.remote_helpers }}
       linux_desktop: ${{ steps.plan.outputs.linux_desktop }}
       linux_native: ${{ steps.plan.outputs.linux_native }}
+      windows_updater: ${{ steps.plan.outputs.windows_updater }}
       pages_preview: ${{ steps.plan.outputs.pages_preview }}
       rust_scale: ${{ steps.plan.outputs.rust_scale }}
       required_jobs: ${{ steps.plan.outputs.required_jobs }}
@@ -777,6 +778,38 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  windows-updater:
+    name: Windows installer handoff
+    needs: changes
+    if: needs.changes.outputs.windows_updater == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the tested source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare Inno Setup compiler
+        shell: pwsh
+        run: |
+          . .github/scripts/studio-package-tools.ps1
+          Install-StudioInnoSetup
+      - name: Verify isolated updates from published and current clients
+        shell: pwsh
+        run: .github/scripts/test-windows-updater.ps1 -Compiler $env:ISCC_PATH -EvidenceDirectory (Join-Path $env:RUNNER_TEMP 'windows-updater')
+      - name: Upload installer evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-updater
+          path: |
+            ${{ runner.temp }}/windows-updater/*.log
+            ${{ runner.temp }}/windows-updater/*-report.json
+          if-no-files-found: warn
+          retention-days: 7
+
   platform-rust-checks:
     name: Rust Check and Clippy (${{ matrix.platform }})
     needs: changes
@@ -831,6 +864,7 @@ jobs:
       - gui-generated
       - linux-desktop
       - linux-native
+      - windows-updater
       - platform-rust-checks
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -859,5 +893,6 @@ jobs:
           GUI_GENERATED_RESULT: ${{ needs.gui-generated.result }}
           LINUX_DESKTOP_RESULT: ${{ needs.linux-desktop.result }}
           LINUX_NATIVE_RESULT: ${{ needs.linux-native.result }}
+          WINDOWS_UPDATER_RESULT: ${{ needs.windows-updater.result }}
           PLATFORM_RUST_CHECKS_RESULT: ${{ needs.platform-rust-checks.result }}
         run: python3 .github/scripts/pr_quality_gate.py

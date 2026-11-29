@@ -8,11 +8,11 @@ use serde::{Deserialize, Serialize};
 use super::runtime::BridgeStateError;
 
 /// The first desktop exit request fixes whether a prepared update restarts the app.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum BridgeExitIntent {
     Exit,
-    UpdateRestart,
+    UpdateRestart { version: String },
 }
 
 /// Installer handoff is independent of the reliable runtime shutdown result.

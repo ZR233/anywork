@@ -46,7 +46,7 @@ final class StudioShutdownProgressStateProvider
 }
 
 String _$studioShutdownProgressStateHash() =>
-    r'4ab7f80d7a10cbbacc7fb977d010178967171db3';
+    r'81c1c1f398ece4a580360e422e7bc3b2e1ee5a93';
 
 /// 当前关机进度或失败状态；两者均为空表示未在关机。
 

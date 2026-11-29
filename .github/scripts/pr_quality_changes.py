@@ -24,6 +24,7 @@ OUTPUT_FLAGS = (
     "remote_helpers",
     "linux_desktop",
     "linux_native",
+    "windows_updater",
     "pages_preview",
     "rust_scale",
 )
@@ -155,6 +156,27 @@ _NATIVE_EXACT = frozenset(
     }
 )
 
+# The synthetic installer job also protects its production launch/shutdown
+# boundary. Keep existing Rust/frontend selections for these paths intact.
+_WINDOWS_UPDATER_EXACT = frozenset({
+    ".github/scripts/test-windows-updater.ps1",
+    ".github/scripts/studio-package-tools.ps1",
+    "code/anywork/lib/src/app/studio_host_lifecycle.dart",
+    "code/anywork/lib/src/app/studio_shutdown.dart",
+    "code/anywork/rust/src/api/studio/handlers/updater.rs",
+    "code/anywork/rust/src/api/studio/handlers/lifecycle.rs",
+    "code/anywork/test/unit/studio_shutdown_scope_test.dart",
+})
+_WINDOWS_UPDATER_PREFIXES = (
+    "code/anywork/windows/",
+    "code/anywork/runner_common/",
+    "code/pl-studio-update/",
+    "code/pl-studio-runtime/src/studio/runtime/updater/",
+    "code/pl-studio-runtime/src/studio/runtime/lifecycle/",
+    "code/pl-studio-runtime/tests/runtime_updater",
+    "code/pl-studio-runtime/tests/integration/updater",
+)
+
 
 def _posix(path: str) -> str:
     normalized = path.replace("\\", "/")
@@ -216,10 +238,12 @@ def classify_path(path: str) -> frozenset[str]:
     # nor its Docker task environments belong to the product PR CI.
     if path.startswith("integrations/harbor/"):
         return frozenset({"docs" if path.endswith("README.md") else "manual"})
-    if path in _RELEASE_EXACT or path.startswith(".github/scripts/studio-"):
-        return frozenset({"release"})
-
     tags: set[str] = set()
+    if path in _WINDOWS_UPDATER_EXACT or _has_prefix(path, _WINDOWS_UPDATER_PREFIXES):
+        tags.add("windows_updater")
+    if path in _RELEASE_EXACT or path.startswith(".github/scripts/studio-"):
+        return frozenset(tags | {"release"})
+
     if path in _POLICY_EXACT or _has_prefix(path, _POLICY_PREFIXES):
         tags.add("policy")
     if _has_prefix(path, _FULL_PREFIXES):
@@ -316,6 +340,8 @@ def plan_from_paths(paths: Iterable[str], *, event_name: str) -> dict[str, objec
         flags["docs_policy"] = True
     if "release" in tags:
         flags["release_configuration"] = True
+    if "windows_updater" in tags:
+        flags["windows_updater"] = True
     if "rust" in tags:
         flags["rust_checks"] = True
     if "desktop" in tags:
@@ -381,6 +407,7 @@ def _finish(
         ("remote_helpers", "remote-helpers"),
         ("linux_desktop", "linux-desktop"),
         ("linux_native", "linux-native"),
+        ("windows_updater", "windows-updater"),
         ("pages_preview", "pages-preview"),
         ("rust_scale", "rust-scale"),
     )

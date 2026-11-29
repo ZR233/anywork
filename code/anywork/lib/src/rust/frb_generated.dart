@@ -399,8 +399,9 @@ abstract class RustLibApi extends BaseApi {
     required AuthenticateSshServerRequest request,
   });
 
-  Future<void> crateApiStudioHandlersLifecycleBeginRuntimeExit({
+  Future<BridgeUpdateHandoff> crateApiStudioHandlersLifecycleBeginRuntimeExit({
     required int remainingMs,
+    required BridgeExitIntent intent,
   });
 
   Future<BridgeAccountAuthenticationIntent>
@@ -3141,14 +3142,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiStudioHandlersLifecycleBeginRuntimeExit({
+  Future<BridgeUpdateHandoff> crateApiStudioHandlersLifecycleBeginRuntimeExit({
     required int remainingMs,
+    required BridgeExitIntent intent,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(remainingMs, serializer);
+          sse_encode_box_autoadd_bridge_exit_intent(intent, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -3157,11 +3160,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_bridge_update_handoff,
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiStudioHandlersLifecycleBeginRuntimeExitConstMeta,
-        argValues: [remainingMs],
+        argValues: [remainingMs, intent],
         apiImpl: this,
       ),
     );
@@ -3170,7 +3173,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiStudioHandlersLifecycleBeginRuntimeExitConstMeta =>
       const TaskConstMeta(
         debugName: "begin_runtime_exit",
-        argNames: ["remainingMs"],
+        argNames: ["remainingMs", "intent"],
       );
 
   @override
@@ -7575,7 +7578,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(remainingMs, serializer);
           sse_encode_list_bridge_shutdown_issue(externalIssues, serializer);
-          sse_encode_bridge_exit_intent(intent, serializer);
+          sse_encode_box_autoadd_bridge_exit_intent(intent, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -9788,6 +9791,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeError dco_decode_box_autoadd_bridge_error(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_bridge_error(raw);
+  }
+
+  @protected
+  BridgeExitIntent dco_decode_box_autoadd_bridge_exit_intent(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_exit_intent(raw);
   }
 
   @protected
@@ -15155,7 +15164,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   BridgeExitIntent dco_decode_bridge_exit_intent(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
-    return BridgeExitIntent.values[raw as int];
+    switch (raw[0]) {
+      case 0:
+        return BridgeExitIntent_Exit();
+      case 1:
+        return BridgeExitIntent_UpdateRestart(
+          version: dco_decode_String(raw[1]),
+        );
+      default:
+        throw Exception("unreachable");
+    }
   }
 
   @protected
@@ -24589,6 +24607,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeExitIntent sse_decode_box_autoadd_bridge_exit_intent(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_exit_intent(deserializer));
+  }
+
+  @protected
   BridgeFailedResource sse_decode_box_autoadd_bridge_failed_resource(
     SseDeserializer deserializer,
   ) {
@@ -31418,8 +31444,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   BridgeExitIntent sse_decode_bridge_exit_intent(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    var inner = sse_decode_i_32(deserializer);
-    return BridgeExitIntent.values[inner];
+
+    var tag_ = sse_decode_i_32(deserializer);
+    switch (tag_) {
+      case 0:
+        return BridgeExitIntent_Exit();
+      case 1:
+        var var_version = sse_decode_String(deserializer);
+        return BridgeExitIntent_UpdateRestart(version: var_version);
+      default:
+        throw UnimplementedError('');
+    }
   }
 
   @protected
@@ -43846,6 +43881,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_bridge_exit_intent(
+    BridgeExitIntent self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_exit_intent(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_bridge_failed_resource(
     BridgeFailedResource self,
     SseSerializer serializer,
@@ -49567,7 +49611,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
-    sse_encode_i_32(self.index, serializer);
+    switch (self) {
+      case BridgeExitIntent_Exit():
+        sse_encode_i_32(0, serializer);
+      case BridgeExitIntent_UpdateRestart(version: final version):
+        sse_encode_i_32(1, serializer);
+        sse_encode_String(version, serializer);
+    }
   }
 
   @protected

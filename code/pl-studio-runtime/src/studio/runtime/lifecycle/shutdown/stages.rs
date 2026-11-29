@@ -340,13 +340,14 @@ pub(super) mod stage_order {
     pub(in crate::studio::runtime::lifecycle::shutdown) const PERSISTENCE_OBSERVER: usize = 14;
     pub(in crate::studio::runtime::lifecycle::shutdown) const SSH: usize = 15;
     pub(in crate::studio::runtime::lifecycle::shutdown) const AGENT_PROFILES: usize = 16;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_AUTH: usize = 17;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const BOTS: usize = 18;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_INSTALL: usize = 19;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const ACCOUNT_USAGE: usize = 20;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_LOCAL_DETECTION: usize = 21;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const EXECUTOR: usize = 22;
-    pub(in crate::studio::runtime::lifecycle::shutdown) const STORE: usize = 23;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const CHATGPT_AUTH: usize = 17;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_AUTH: usize = 18;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const BOTS: usize = 19;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_INSTALL: usize = 20;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const ACCOUNT_USAGE: usize = 21;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const ACP_LOCAL_DETECTION: usize = 22;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const EXECUTOR: usize = 23;
+    pub(in crate::studio::runtime::lifecycle::shutdown) const STORE: usize = 24;
 }
 
 /// 在常驻槽位上只启动一次真正的 stop 工作；已存在则返回同一共享句柄。

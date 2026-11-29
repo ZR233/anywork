@@ -21,6 +21,8 @@
 
 Windows 和 macOS 的静态检查独立于 Linux 构件准备。两平台的完整应用构建与打包由 [RC 和正式发布](23-release-update.md) 承担，原生行为可按场景单独验证。
 
+Windows 更新相关变更在 PR 质量门禁中运行隔离安装场景。测试用 Inno Setup 编译生产安装脚本，安装两份合成版本，验证旧进程存活期间仍保留旧安装，退出后完成替换并按更新模式启动新版。
+
 Linux 的工程工具与 helper 分开准备：`linux-inputs` 只构建并共享同次运行的 xtask，`gui-generated` 在工具就绪后即可执行；`remote-helpers` 恢复该工具并构建两个 Linux musl 架构的 helper，与生成检查并行。桌面与原生集成同时等待工具、helper 和 `linux-test-inputs` 的共享测试输入。各作业继续校验构件的来源及适用环境，最终门禁要求路径计划选中的 helper 作业成功；仅生成相关变更不触发 helper。Rust、Flutter 与规模检查不等待 helper。
 
 桌面集成测试通过动态发现与确定性分片执行，各分片无重叠且完整覆盖同一待测集合，不另行维护第二份场景清单。桌面 `smoke` 子集保留基础跨层等待场景；`full` 子集覆盖全部受控桌面集成场景；需要真实外部账号与网络的场景（`acp_real_login`、`chatgpt_real_login`、`acp_agy_conversation`）仅在提供对应环境变量与授权条件时显式启用，不依赖运行期跳过伪装通过。

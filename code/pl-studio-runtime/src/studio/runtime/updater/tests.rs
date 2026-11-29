@@ -5,7 +5,7 @@ use crate::{StudioProductEventKind, StudioProductTopic};
 use pl_studio_update::{StudioUpdateAsset, StudioUpdateError};
 use std::{
     collections::VecDeque,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 pub(super) enum CheckStep {
@@ -27,6 +27,7 @@ pub(super) struct TestIo {
     download_started: tokio::sync::Notify,
     live_downloads: AtomicUsize,
     path: std::path::PathBuf,
+    installer: Arc<TestInstallerCalls>,
 }
 impl TestIo {
     async fn scripted_check(&self) -> Result<StudioUpdateCheck, StudioUpdateError> {
@@ -100,6 +101,7 @@ impl TestIo {
         events.send(StudioUpdateEvent::Verifying).unwrap();
         Ok(Box::new(TestInstaller {
             _lease: std::fs::File::open(&self.path).unwrap(),
+            calls: Arc::clone(&self.installer),
         }))
     }
 }
@@ -120,20 +122,36 @@ impl UpdateIo for TestIo {
 
 struct TestInstaller {
     _lease: std::fs::File,
+    calls: Arc<TestInstallerCalls>,
+}
+
+#[derive(Default)]
+struct TestInstallerCalls {
+    launch_succeeds: AtomicBool,
+    launch: AtomicUsize,
+    abort: AtomicUsize,
 }
 
 impl UpdateInstaller for TestInstaller {
     fn launch(&mut self) -> BoxFuture<'_, Result<(), StudioUpdateError>> {
         Box::pin(async {
-            Err(StudioUpdateError::new(
-                StudioUpdateErrorCode::UnsupportedPlatform,
-                "fixture installer has no platform process",
-            ))
+            self.calls.launch.fetch_add(1, Ordering::SeqCst);
+            if self.calls.launch_succeeds.load(Ordering::SeqCst) {
+                Ok(())
+            } else {
+                Err(StudioUpdateError::new(
+                    StudioUpdateErrorCode::InstallerLaunchFailed,
+                    "injected installer launch failure",
+                ))
+            }
         })
     }
 
     fn abort_install(&mut self) -> BoxFuture<'_, Result<(), StudioUpdateError>> {
-        Box::pin(async { Ok(()) })
+        Box::pin(async {
+            self.calls.abort.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
     }
 
     fn prepare_install<'a>(
@@ -176,6 +194,7 @@ async fn fixture(
         download_started: tokio::sync::Notify::new(),
         live_downloads: AtomicUsize::new(0),
         path,
+        installer: Arc::default(),
     });
     let owner = StudioUpdateRuntime::with_publisher(
         Arc::new(|_| {}),
@@ -539,6 +558,70 @@ async fn updater_stale_selection_is_a_command_failure_and_leaves_no_failed_resou
         owner.read().await.activity,
         StudioUpdateActivity::UpToDate(_)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn installer_handoff_consumes_only_the_frozen_selection_and_survives_abort() -> Result<()> {
+    let (_temp, owner, io) = fixture(vec![available("2.0.0")], vec![DownloadStep::Ready]).await?;
+    io.installer.launch_succeeds.store(true, Ordering::SeqCst);
+    let selection = StudioUpdateCancellation::new();
+    owner.check_cancellable(&selection).await?;
+    assert_eq!(
+        owner
+            .prepare_selected(0, "2.0.0", selection.clone())
+            .await?,
+        StudioUpdatePreparationResult::Ready {
+            version: "2.0.0".into()
+        }
+    );
+    assert_eq!(owner.launch_ready_on_exit("3.0.0").await?, None);
+    assert_eq!(io.installer.launch.load(Ordering::SeqCst), 0);
+
+    let (first, repeated) = tokio::join!(
+        owner.launch_ready_on_exit("2.0.0"),
+        owner.launch_ready_on_exit("2.0.0"),
+    );
+    assert_eq!(first?, Some("2.0.0".into()));
+    assert_eq!(repeated?, Some("2.0.0".into()));
+    selection.cancel();
+    owner.abort_cancelled_installation().await?;
+    owner.abort_installation().await?;
+    assert_eq!(owner.launch_ready_on_exit("3.0.0").await?, None);
+    assert_eq!(io.installer.launch.load(Ordering::SeqCst), 1);
+    assert_eq!(io.installer.abort.load(Ordering::SeqCst), 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn cancelled_or_failed_handoff_does_not_report_a_launch() -> Result<()> {
+    for cancel in [true, false] {
+        let (_temp, owner, io) =
+            fixture(vec![available("2.0.0")], vec![DownloadStep::Ready]).await?;
+        let selection = StudioUpdateCancellation::new();
+        owner.check_cancellable(&selection).await?;
+        assert!(matches!(
+            owner
+                .prepare_selected(0, "2.0.0", selection.clone())
+                .await?,
+            StudioUpdatePreparationResult::Ready { .. }
+        ));
+        if cancel {
+            selection.cancel();
+            assert_eq!(owner.launch_ready_on_exit("2.0.0").await?, None);
+            assert_eq!(io.installer.launch.load(Ordering::SeqCst), 0);
+        } else {
+            let error = owner.launch_ready_on_exit("2.0.0").await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<StudioUpdateError>().unwrap().code(),
+                StudioUpdateErrorCode::InstallerLaunchFailed
+            );
+            assert_eq!(io.installer.launch.load(Ordering::SeqCst), 1);
+        }
+        owner.abort_installation().await?;
+        assert_eq!(io.installer.abort.load(Ordering::SeqCst), 1);
+        assert_eq!(owner.launch_ready_on_exit("2.0.0").await?, None);
+    }
     Ok(())
 }
 
