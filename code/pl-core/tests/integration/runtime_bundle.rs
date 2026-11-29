@@ -349,9 +349,15 @@ impl pl_agent_tool::Tool for CommandTool {
 }
 
 fn command(id: &str, tool: CommandTool) -> Registration {
-    Registration::prepare(id.into(), OpaquePayload::text(id))
+    let background = matches!(&tool, CommandTool::Wait { .. });
+    let tool = Registration::prepare(id.into(), OpaquePayload::text(id))
         .unwrap()
-        .attach(RuntimeTool::new(tool))
+        .attach(RuntimeTool::new(tool));
+    if background {
+        tool.with_background_request(|_| true)
+    } else {
+        tool
+    }
 }
 
 #[tokio::test(start_paused = true)]

@@ -1309,7 +1309,8 @@ async fn current_keeps_preview_until_background_inbox_delivery_is_consumed() {
         .register_tools(vec![
             Registration::prepare("tool".into(), OpaquePayload::text("background"))
                 .unwrap()
-                .attach(RuntimeTool::new(PreviewTool::Background(finish.clone()))),
+                .attach(RuntimeTool::new(PreviewTool::Background(finish.clone())))
+                .with_background_request(|_| true),
         ])
         .await
         .unwrap();

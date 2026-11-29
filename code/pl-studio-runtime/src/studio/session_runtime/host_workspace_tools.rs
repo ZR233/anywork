@@ -43,6 +43,7 @@ pub(crate) enum HostJsonInput {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum HostScheduling {
     Default,
+    Background,
     Foreground,
     ForegroundCoexisting,
 }
@@ -126,6 +127,7 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         let exec = sink.prepare(&exec_definition, metadata)?;
         let mut metadata = HostToolMetadata::plain();
         metadata.presentation = Some("builtin.write_stdin@1");
+        metadata.scheduling = HostScheduling::Background;
         let stdin = sink.prepare(&stdin_definition, metadata)?;
         let processes = match existing {
             Some(existing) if existing.backend().is_same_binding(&backend) => existing,

@@ -471,7 +471,8 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(HeldBgTool(
                     bg_release.clone(),
-                ))),
+                )))
+                .with_background_request(|_| true),
             Registration::prepare("AccessTool".into(), OpaquePayload::text("access"))
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(AccessTool {

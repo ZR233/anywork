@@ -1,7 +1,7 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
 use super::model_step::StepWork;
 use super::*;
-use futures::{FutureExt, future::BoxFuture};
+use futures::future::BoxFuture;
 use std::future::Future;
 
 pub(super) struct PrimaryWork {
@@ -143,7 +143,6 @@ pub(super) struct ToolBatch {
     pub(super) output: ModelStepOutput,
     pub(super) next: usize,
     pub(super) waiting: std::collections::BTreeSet<String>,
-    pub(super) deadline: Option<tokio::time::Instant>,
     pub(super) foreground: bool,
     pub(super) plan_wait: Option<String>,
     pub(super) control: Option<crate::tool::ToolControl>,
@@ -151,7 +150,6 @@ pub(super) struct ToolBatch {
 }
 
 pub(super) struct ToolWaiter {
-    pub(super) deadline: Option<tokio::time::Instant>,
     pub(super) reply: oneshot::Sender<Result<ToolDispatch, ThreadError>>,
 }
 
@@ -644,10 +642,11 @@ impl Owner {
         cancellation: CancellationToken,
         reply: oneshot::Sender<Result<ToolDispatch, ThreadError>>,
     ) {
-        let foreground = self
-            .pending
-            .get(&id)
-            .is_some_and(|call| call.executor.requires_foreground_execution());
+        let background = self.pending.get(&id).is_some_and(|pending| {
+            pending
+                .executor
+                .requests_background(&pending.call.arguments)
+        });
         let result = (|| {
             if !self.storage_admission_ready() {
                 return Err(ThreadError::StoragePressure);
@@ -657,48 +656,20 @@ impl Owner {
         })();
         match result {
             Ok(execution) => {
-                let deadline = (!foreground)
-                    .then(|| tokio::time::Instant::now() + std::time::Duration::from_secs(1));
-                self.tool_waiters.insert(id, ToolWaiter { deadline, reply });
                 self.background.push(execution);
+                if background {
+                    let _ = reply.send(
+                        self.acknowledge_task(&id, super::background::TaskReceiptKind::Scheduled)
+                            .map(|task| ToolDispatch::Running(Box::new(task))),
+                    );
+                } else {
+                    self.tool_waiters.insert(id, ToolWaiter { reply });
+                }
             }
             Err(error) => {
                 let _ = reply.send(Err(error));
             }
         }
-    }
-
-    fn expire_tool_waiters(&mut self) -> Result<(), ThreadError> {
-        let now = tokio::time::Instant::now();
-        let expired: Vec<_> = self
-            .tool_waiters
-            .iter()
-            .filter(|(_, waiter)| waiter.deadline.is_some_and(|d| d <= now))
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in expired {
-            let ToolWaiter { reply, .. } = self.tool_waiters.remove(&id).unwrap();
-            let _ = reply.send(
-                self.acknowledge_task(&id, false)
-                    .map(|task| ToolDispatch::Running(Box::new(task))),
-            );
-        }
-        Ok(())
-    }
-
-    pub(super) fn batch_deadline(&self) -> Option<tokio::time::Instant> {
-        let batch = match self.active.as_ref().map(|r| &r.phase) {
-            Some(RunPhase::ToolBatch(batch)) if !batch.waiting.is_empty() => batch.deadline,
-            _ => None,
-        };
-        batch
-            .into_iter()
-            .chain(
-                self.tool_waiters
-                    .values()
-                    .filter_map(|waiter| waiter.deadline),
-            )
-            .min()
     }
 
     fn dispatch_tool_batch(
@@ -708,38 +679,7 @@ impl Owner {
     ) -> Result<bool, ThreadError> {
         use crate::tool::{PlanSkipReason, ToolControl};
 
-        if let Some(ToolControl::SkipRemaining(reason)) = batch.control {
-            let remaining = &batch.output.tool_calls[batch.next..];
-            if !remaining.is_empty() {
-                let ids = remaining
-                    .iter()
-                    .map(|call| call.call_id.clone())
-                    .collect::<Vec<_>>();
-                self.settle_undispatched_calls(&ids, Some(reason))?;
-                self.claim_output(
-                    batch
-                        .receipt_operation
-                        .clone()
-                        .ok_or(ThreadError::InvalidIdentity)?,
-                );
-                batch.next = batch.output.tool_calls.len();
-                self.publish()?;
-            }
-            return Ok(false);
-        }
-        let expired = batch
-            .deadline
-            .is_some_and(|d| d <= tokio::time::Instant::now());
-        if expired {
-            // Already-admitted tasks keep their original window even when History is blocked.
-            // Only new dispatch waits for storage; these funded local receipts retire the timer.
-            for call in &batch.output.tool_calls[..batch.next] {
-                if batch.waiting.remove(&call.call_id) {
-                    self.acknowledge_task(&call.call_id, false)?;
-                }
-            }
-        }
-        if !self.storage_admission_ready() {
+        if batch.receipt_operation.is_none() && !self.storage_admission_ready() {
             return Ok(false);
         }
         if batch.receipt_operation.is_none() && !batch.output.tool_calls.is_empty() {
@@ -796,6 +736,28 @@ impl Owner {
             batch.receipt_operation = Some(operation);
             self.output_capacity_admitted();
         }
+        if let Some(ToolControl::SkipRemaining(reason)) = batch.control {
+            let remaining = &batch.output.tool_calls[batch.next..];
+            if !remaining.is_empty() {
+                let ids = remaining
+                    .iter()
+                    .map(|call| call.call_id.clone())
+                    .collect::<Vec<_>>();
+                self.settle_undispatched_calls(&ids, Some(reason))?;
+                self.claim_output(
+                    batch
+                        .receipt_operation
+                        .clone()
+                        .ok_or(ThreadError::InvalidIdentity)?,
+                );
+                batch.next = batch.output.tool_calls.len();
+                self.publish()?;
+            }
+            return Ok(false);
+        }
+        if !self.storage_admission_ready() {
+            return Ok(false);
+        }
         if batch.control.is_some() {
             batch.next = batch.output.tool_calls.len();
             return Ok(false);
@@ -806,7 +768,6 @@ impl Owner {
         if batch.foreground {
             batch.foreground = false;
             batch.plan_wait = None;
-            batch.deadline = None;
         }
         for _ in 0..8 {
             let Some(call) = batch.output.tool_calls.get(batch.next) else {
@@ -826,7 +787,7 @@ impl Owner {
             let execution = self.try_reserve_operation_output(&operation).and_then(|_| {
                 self.begin_tool_execution(call.call_id.clone(), cancellation.clone())
             });
-            let mut execution = match execution {
+            let execution = match execution {
                 Ok(execution) => execution,
                 Err(ThreadError::StoragePressure) => {
                     self.finish_operation_output(&operation);
@@ -850,24 +811,13 @@ impl Owner {
                     return Err(error);
                 }
             };
-            // A completion already available after the segment deadline needs no Running receipt.
-            if expired
-                && !background
-                && let Some(completion) = (&mut execution).now_or_never()
-            {
-                let completion = self.commit_tool_execution(completion)?;
-                if let Some(output) = completion.successful_output()
-                    && output.control() != crate::tool::ToolControl::Continue
-                {
-                    batch.control = Some(output.control());
-                }
-                batch.next += 1;
-                continue;
-            }
             self.background.push(execution);
             batch.next += 1;
             if background {
-                self.acknowledge_task(&call.call_id, true)?;
+                self.acknowledge_task(
+                    &call.call_id,
+                    super::background::TaskReceiptKind::Scheduled,
+                )?;
                 continue;
             }
             batch.waiting.insert(call.call_id.clone());
@@ -876,15 +826,7 @@ impl Owner {
                     batch.plan_wait = Some(call.call_id.clone());
                 }
                 batch.foreground = true;
-                batch.deadline = None;
                 return Ok(false);
-            }
-            batch.deadline.get_or_insert_with(|| {
-                tokio::time::Instant::now() + std::time::Duration::from_secs(1)
-            });
-            if expired {
-                self.acknowledge_task(&call.call_id, false)?;
-                batch.waiting.remove(&call.call_id);
             }
         }
         Ok(batch.next < batch.output.tool_calls.len())
@@ -1129,7 +1071,6 @@ impl Owner {
 
     /// Only bounded, local transitions run here. Returning true requests another fair loop tick.
     pub(super) fn start_ready_work(&mut self) -> Result<bool, ThreadError> {
-        self.expire_tool_waiters()?;
         self.retire_revoked_runtime_tools()?;
         let pending_input_model = self.pending_input_model();
         self.install_ready_bundle();
@@ -1250,10 +1191,23 @@ impl Owner {
                 Ok(false)
             }
             RunPhase::ToolBatch(mut batch) => {
-                if batch.plan_wait.is_some()
-                    && batch.waiting.is_empty()
+                if batch.control.is_none()
+                    && (!batch.foreground || batch.waiting.is_empty())
                     && self.has_pending_immediate_inputs()
                 {
+                    for call in &batch.output.tool_calls[..batch.next] {
+                        if batch.waiting.contains(&call.call_id) {
+                            if let Err(error) = self.acknowledge_task(
+                                &call.call_id,
+                                super::background::TaskReceiptKind::DetachedToBackground,
+                            ) {
+                                run.phase = RunPhase::ToolBatch(batch);
+                                self.active = Some(run);
+                                return Err(error);
+                            }
+                            batch.waiting.remove(&call.call_id);
+                        }
+                    }
                     batch.control = Some(crate::tool::ToolControl::SkipRemaining(
                         crate::tool::PlanSkipReason::InterruptedByInput,
                     ));
@@ -1587,7 +1541,6 @@ impl Owner {
                         output,
                         next: 0,
                         waiting: Default::default(),
-                        deadline: None,
                         foreground: false,
                         plan_wait: None,
                         control: None,

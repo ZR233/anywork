@@ -1,11 +1,16 @@
 //! Background ownership and immutable result delivery through the Thread inbox.
 use super::*;
 
+pub(super) enum TaskReceiptKind {
+    Scheduled,
+    DetachedToBackground,
+}
+
 impl Owner {
     pub(super) fn acknowledge_task(
         &mut self,
         call_id: &str,
-        scheduled: bool,
+        kind: TaskReceiptKind,
     ) -> Result<task::TaskRecord, ThreadError> {
         let mut task = self
             .state
@@ -30,14 +35,16 @@ impl Owner {
                 .iter()
                 .map(|record| record.id.as_str()),
         )?;
-        let mut receipt = serde_json::json!({
+        let disposition = match kind {
+            TaskReceiptKind::Scheduled => "scheduled",
+            TaskReceiptKind::DetachedToBackground => "detached_to_background",
+        };
+        let receipt = serde_json::json!({
             "taskId": task.id,
             "toolName": task.tool_id,
             "status": task.status,
+            "disposition": disposition,
         });
-        if scheduled {
-            receipt["disposition"] = serde_json::json!("scheduled");
-        }
         let content = vec![ContextContent::Text {
             text: Arc::from(receipt.to_string()),
         }];
@@ -102,7 +109,7 @@ impl Owner {
                 batch.control = Some(output.control());
             }
         }
-        if let Some(super::execution::ToolWaiter { reply, .. }) = self.tool_waiters.remove(&id) {
+        if let Some(super::execution::ToolWaiter { reply }) = self.tool_waiters.remove(&id) {
             let _ = reply.send(
                 result
                     .and_then(ToolCompletion::into_result)

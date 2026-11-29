@@ -9,8 +9,9 @@ use std::sync::{
 use pl_core::context::{ContextContent, ContextSource, OpaquePayload};
 use pl_core::model::DynModelSession;
 use pl_core::thread::{
-    ModelStepLimit, ThreadError, ThreadHandle, TurnOutcome, TurnState, inbox::ThreadMessage,
-    input::InputDriverOptions,
+    ModelStepLimit, ThreadError, ThreadHandle, TurnOutcome, TurnState,
+    inbox::ThreadMessage,
+    input::{InputDriverOptions, InputPurpose, ThreadInput},
 };
 use pl_core::tool::{
     ToolOutput,
@@ -326,7 +327,7 @@ impl Drop for InFlightTool {
 }
 
 #[tokio::test(start_paused = true)]
-async fn ordinary_tool_segment_starts_together_before_its_shared_deadline() {
+async fn direct_tool_segment_starts_together_before_waiting_for_results() {
     let (model, _) = ScriptedModel::new(&["first", "second"]);
     let thread =
         ThreadHandle::start("concurrent-segment".into(), DynModelSession::new(model)).unwrap();
@@ -361,14 +362,14 @@ async fn ordinary_tool_segment_starts_together_before_its_shared_deadline() {
     thread.close().await.unwrap();
     assert!(result.is_ok(), "{result:?}");
     assert!(
-        spread < std::time::Duration::from_secs(1),
+        spread == std::time::Duration::ZERO,
         "second task only started after {spread:?}"
     );
 }
 
 #[tokio::test(start_paused = true)]
-async fn mixed_batch_receipts_distinguish_running_calls_from_an_instant_result() {
-    let (model, requests) = ScriptedModel::new(&["slow-first", "quick", "slow-last"]);
+async fn new_input_detaches_direct_calls_and_skips_the_unstarted_serial_call() {
+    let (model, requests) = ScriptedModel::new(&["slow-first", "quick", "slow-last", "serial"]);
     let thread = ThreadHandle::start("mixed-receipts".into(), DynModelSession::new(model)).unwrap();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
@@ -383,6 +384,15 @@ async fn mixed_batch_receipts_distinguish_running_calls_from_an_instant_result()
         })
         .into_iter()
         .collect::<Vec<_>>();
+    let serial_started = Arc::new(AtomicBool::new(false));
+    registrations.push(
+        Registration::prepare("serial".into(), OpaquePayload::text("serial"))
+            .unwrap()
+            .attach(pl_core::tool::opaque::RuntimeTool::new(SideEffectTool(
+                serial_started.clone(),
+            )))
+            .foreground_coexisting(),
+    );
     registrations.push(
         Registration::prepare("quick".into(), OpaquePayload::text("quick"))
             .unwrap()
@@ -397,12 +407,50 @@ async fn mixed_batch_receipts_distinguish_running_calls_from_an_instant_result()
     };
     assert_eq!(received.recv().await, Some("executing"));
     assert_eq!(received.recv().await, Some("executing"));
-    let result = running.await.unwrap();
+    let mut snapshots = thread.subscribe();
+    loop {
+        let snapshot = snapshots.next().await.unwrap();
+        if snapshot
+            .terminal_tasks
+            .iter()
+            .any(|task| task.tool_id == "quick")
+        {
+            break;
+        }
+    }
+    thread
+        .submit_input(
+            ThreadInput {
+                id: "redirect".into(),
+                purpose: InputPurpose::Message,
+                payload: OpaquePayload::text("use the quick result"),
+                context: vec![support::text("use the quick result")],
+            },
+            Some(InputDriverOptions {
+                max_model_steps: ModelStepLimit::Unlimited,
+            }),
+        )
+        .await
+        .unwrap();
+    running.await.unwrap().unwrap();
     let snapshot = thread.snapshot();
-    thread.interrupt();
+    assert!(!serial_started.load(Ordering::SeqCst));
     release.notify_waiters();
+    for task in snapshot
+        .tasks
+        .values()
+        .filter(|task| task.tool_id.starts_with("slow-"))
+    {
+        let delivery = thread
+            .wait_task(&task.id, tokio_util::sync::CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(matches!(
+            delivery.target,
+            pl_core::thread::ToolDeliveryTarget::Inbox { .. }
+        ));
+    }
     thread.close().await.unwrap();
-    result.unwrap();
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let records = requests[1]
@@ -417,7 +465,12 @@ async fn mixed_batch_receipts_distinguish_running_calls_from_an_instant_result()
             _ => unreachable!(),
         })
         .collect::<Vec<_>>();
-    assert_eq!(order, ["slow-first", "quick", "slow-last"]);
+    assert_eq!(order, ["slow-first", "quick", "slow-last", "serial"]);
+    assert!(
+        serde_json::to_string(&records[3].content)
+            .unwrap()
+            .contains("interrupted_by_input")
+    );
     for record in [records[0], records[2]] {
         let ContextSource::ToolResult { call_id, tool_id } = &record.source else {
             unreachable!();
@@ -429,6 +482,7 @@ async fn mixed_batch_receipts_distinguish_running_calls_from_an_instant_result()
             .expect("a running receipt must state its identity and status structurally");
         let task = &snapshot.tasks[&format!("task:{call_id}")];
         assert_eq!(receipt["status"], "running");
+        assert_eq!(receipt["disposition"], "detached_to_background");
         assert_eq!(receipt["taskId"], task.id);
         assert_eq!(receipt["toolName"], *tool_id);
     }

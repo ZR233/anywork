@@ -432,7 +432,6 @@ impl Owner {
                 return;
             }
             let cancelled = self.interrupt.active_token().filter(|t| !t.is_cancelled());
-            let deadline = self.batch_deadline();
             tokio::select! {
                 biased;
                 // Tier 0: immediate cancellation
@@ -476,7 +475,6 @@ impl Owner {
                     if let Some(refusal) = refusal && self.operation_budgets.contains_key(&refusal.operation_id) { self.latch_output_budget_fault(&refusal.operation_id, refusal.accepted, refusal.limit); }
                 },
                 () = self.tools.next_cleanup(), if self.tools.has_cleanup() => self.publish_snapshot(),
-                () = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => (),
                 changed = async { match pressure_updates.as_mut() { Some(updates) => updates.changed().await.is_ok(), None => std::future::pending::<bool>().await } } => {
                     if !changed { pressure_updates = None; self.pressure_watch_closed = true; }
                     self.admit_cold(); self.refresh_storage_pressure();

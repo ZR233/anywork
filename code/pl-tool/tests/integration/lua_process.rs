@@ -374,7 +374,8 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
-        .with_nested_calls();
+        .with_nested_calls()
+        .with_background_request(pl_tool::lua::LuaTool::requests_background);
     let list = pl_tool::task_control::ListTasksTool::declaration();
     let list = prepare_registration("list_tool_tasks", &list, ToolCallPolicy::DirectOnly)
         .unwrap()
@@ -398,7 +399,8 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
                 .unwrap()
                 .attach(pl_tool::session::SleepTool),
         ))
-        .top_level_only();
+        .top_level_only()
+        .with_background_request(pl_tool::session::SleepTool::requests_background);
     let mut registrations = command
         .into_iter()
         .map(|tool| tool.nested(false))
@@ -423,7 +425,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         (
             "slow-program",
             "exec",
-            json!({"code": "local r=tools.exec_command({command=[=[python3 -u business.py]=],timeoutSeconds=15}); assert(r.exitCode==0); return r", "timeoutMs":20000}),
+            json!({"code": "local r=tools.exec_command({command=[=[python3 -u business.py]=],timeoutSeconds=15}); assert(r.exitCode==0); return r", "timeoutMs":20000,"background":true}),
         ),
         (
             "wait-slow-program",
@@ -448,7 +450,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         (
             "interactive-start",
             "exec",
-            json!({"code": "return tools.exec_command({command=[=[printf 'ready\\n'; IFS= read -r value; printf 'received:%s\\n' \"$value\"]=], timeoutSeconds=15,interactive=true})"}),
+            json!({"code": "return tools.exec_command({command=[=[printf 'ready\\n'; IFS= read -r value; printf 'received:%s\\n' \"$value\"]=], timeoutSeconds=15,interactive=true})","background":true}),
         ),
         (
             "interactive-input",
@@ -533,10 +535,6 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         .unwrap()
         .unwrap();
     let pid: u32 = identity.trim().parse().unwrap();
-    // Only the Thread's delivery clock advances. The original process stays behind its gate.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_millis(1200)).await;
-    tokio::time::resume();
     let mut snapshots = thread.subscribe();
     let running = tokio::time::timeout(Duration::from_secs(5), async {
         loop {

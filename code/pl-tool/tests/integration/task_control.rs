@@ -521,14 +521,11 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
         if preempt_preparation {
             preparation_entered.notified().await;
         }
-        if !redirect_while_waiting || preempt_preparation {
+        if preempt_preparation {
             thread
                 .submit_input(input("follow-up", "include a summary"), driver())
                 .await
                 .unwrap();
-        }
-        if !redirect_while_waiting {
-            dependent.notify_one();
         }
         let next = observed.recv().await.unwrap();
         let records = &next.context.records;
@@ -562,7 +559,19 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
             assert!(content(&suffix[3]).contains("interrupted_by_input"));
         } else {
             assert!(content(&suffix[2]).contains("all_succeeded"));
-            assert!(content(&suffix[3]).contains("result-c"));
+            assert!(content(&suffix[3]).contains("detached_to_background"));
+            assert!(thread.snapshot().tasks.values().any(|task| {
+                is_work(task, "c") && task.status == TaskStatus::Running
+            }));
+            dependent.notify_one();
+            loop {
+                let snapshot = snapshots.next().await.expect("thread still open");
+                if snapshot.tasks.values().chain(snapshot.terminal_tasks.iter())
+                    .any(|task| is_work(task, "c") && task.status == TaskStatus::Succeeded)
+                {
+                    break;
+                }
+            }
         }
         assert_eq!(
             suffix
@@ -584,7 +593,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
             suffix.iter().filter(|record| content(record).contains("use only B")).count(),
             1
         );
-        if !redirect_while_waiting || preempt_preparation {
+        if preempt_preparation {
             assert!(content(&suffix[redirect + 1]).contains("include a summary"));
         }
         if preempt_preparation {

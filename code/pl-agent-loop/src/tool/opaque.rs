@@ -149,7 +149,7 @@ impl PreparedRegistration {
                 plan_barrier: false,
                 background_requested: None,
                 may_cancel_tasks: false,
-                scheduling: ToolScheduling::Task,
+                scheduling: ToolScheduling::Direct,
                 nested: None,
                 may_call_nested: false,
                 nested_catalog_projection: None,
@@ -351,7 +351,7 @@ impl ToolAuthorization {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum ToolScheduling {
     #[default]
-    Task,
+    Direct,
     Foreground,
     ForegroundSolo,
 }
@@ -657,7 +657,7 @@ impl FrozenTool {
             || self.may_cancel_tasks
     }
     pub(crate) fn requires_foreground_execution(&self) -> bool {
-        self.scheduling != ToolScheduling::Task || self.requires_solo_call()
+        self.scheduling != ToolScheduling::Direct || self.requires_solo_call()
     }
 
     pub(crate) fn is_plan_wait(&self) -> bool {

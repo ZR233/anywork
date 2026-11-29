@@ -22,6 +22,11 @@ pub struct SleepInput {
 }
 
 impl SleepTool {
+    pub fn requests_background(input: &pl_core::context::OpaquePayload) -> bool {
+        pl_agent_tool::typed::decode_json::<SleepInput>(input.content())
+            .is_ok_and(|sleep| valid_duration(sleep.duration_ms))
+    }
+
     pub fn declaration() -> pl_agent_tool::ToolDefinition {
         sleep_tool_definition()
     }
@@ -39,7 +44,7 @@ impl pl_agent_tool::typed::TypedTool for SleepTool {
         input: Self::Args,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        if !(1..=86_400_000).contains(&input.duration_ms) {
+        if !valid_duration(input.duration_ms) {
             return Err(ToolError::new(tool_error(
                 "sleep",
                 "durationMs must be between 1 and 86400000",
@@ -67,5 +72,9 @@ pub fn sleep_tool_definition() -> pl_agent_tool::ToolDefinition {
     .expect("static timer data schema")
 }
 
+fn valid_duration(duration_ms: u64) -> bool {
+    (1..=86_400_000).contains(&duration_ms)
+}
+
 const SLEEP_TOOL_NAME: &str = "sleep";
-const SLEEP_TOOL_DESCRIPTION: &str = "Start a cancellable timer using the Thread task lifecycle. If it exceeds the one-second delivery window, use the returned taskId with wait alongside other tasks; any selected task or Thread message can wake wait first.";
+const SLEEP_TOOL_DESCRIPTION: &str = "Start a cancellable timer using the Thread task lifecycle. Use the returned taskId with wait alongside other tasks; any selected task or Thread message can wake wait first.";
