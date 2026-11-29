@@ -1748,7 +1748,7 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
 }
 
 #[tokio::test]
-async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -> Result<()> {
+async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("child-history.sqlite");
     let store = HistoryStore::open(&db_path, "child-1", HistoryLimits::default()).await?;
@@ -1781,6 +1781,22 @@ async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -
         inbox: std::sync::Arc::from([inbox.clone()]),
         ..Default::default()
     };
+    // An observer installed after receipt may see the live consumption commit before replay
+    // supplies the older admission. Only the original admission owns the message identity.
+    let consumed = std::sync::Arc::new(pl_core::thread::HistoryExport {
+        effect: std::sync::Arc::new(pl_core::thread::ThreadEffectBatch {
+            thread_id: "child-1".into(),
+            sequence: 2,
+            committed_at: 2_000,
+            consumed_messages: Some(1),
+            ..Default::default()
+        }),
+        state: state.clone(),
+        output_claim: None,
+    });
+    bus.ensure_durable_commit("child-1", consumed);
+    bus.wait_admitted_commit(2).await?;
+
     let effect = pl_core::thread::ThreadEffectBatch {
         thread_id: "child-1".into(),
         sequence: 1,
@@ -1818,11 +1834,14 @@ async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -
             crate::history::HistoryDemand::default(),
         )
         .await?;
+    let item_id = crate::studio::thread_projection::order::message_id("msg-1");
     let inbox_events: Vec<_> = originals
         .iter()
-        .filter(|ev| ev.kind == HistoryEventKind::InboxMessageReceived)
+        .filter(|ev| ev.entity_id.as_deref() == Some(item_id.as_str()))
         .collect();
     assert_eq!(inbox_events.len(), 1);
+    assert_eq!(inbox_events[0].kind, HistoryEventKind::InboxMessageReceived);
+    assert_eq!(inbox_events[0].occurred_at, Some(1_000_000));
     assert!(matches!(
         inbox_events[0].source,
         Some(ChatSourceId::InboxMessage { ref message_id, .. }) if message_id == "msg-1"

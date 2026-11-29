@@ -1056,7 +1056,14 @@ fn translate_commit(
             continue;
         }
 
-        if matches!(item.state(), ExecutionShape::Turn(_)) {
+        // The inbox admission owns this completion. A newly attached observer may receive the
+        // consumption first; sealing it here would replace the original parent source and time.
+        if matches!(item.state(), ExecutionShape::Turn(_))
+            || crate::studio::thread_projection::order::is_inbox_message_item(
+                &item.id,
+                snapshot.inbox.iter().chain(effect.inbox.iter()),
+            )
+        {
             continue;
         }
 
