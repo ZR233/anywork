@@ -276,7 +276,8 @@ pub fn gui_call_lifecycle_recovery_script() -> Vec<Step> {
                             item_id: "wait-item",
                             call_id: "wait-call",
                             name: "wait",
-                            arguments: json!({"taskIds":[],"timeoutMs":300000}).to_string(),
+                            arguments: json!({"kind":"event","source":"inbox","timeoutMs":300000})
+                                .to_string(),
                         }],
                     )
                 } else {

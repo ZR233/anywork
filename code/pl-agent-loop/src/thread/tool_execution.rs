@@ -166,6 +166,7 @@ impl Owner {
                 id.clone(),
                 &call.call.arguments,
                 guarded_plan,
+                self.state.consumed_messages,
                 |index| {
                     self.state
                         .context

@@ -705,6 +705,74 @@ async fn cold_resume_with_one_completed_task_preserves_its_body_and_does_not_rep
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_paused_direct_join_reuses_the_completed_call_and_preserves_its_tail() {
+    use super::super::{ResumeRequest, input::InputDriverOptions};
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("effect");
+    let release = Arc::new(tokio::sync::Notify::new());
+    let thread = start_plan(
+        vec![
+            call("direct", "direct_probe", json!({})),
+            call("dependent", "append_marker", json!({})),
+        ],
+        vec![
+            deferred_result("direct_probe", release.clone()).with_background_request(|_| false),
+            append_marker(marker.clone()),
+        ],
+    )
+    .await;
+    let running = run_wait(&thread);
+    let mut snapshots = thread.subscribe();
+    let execution = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let view = snapshots.next().await.unwrap();
+            if view.tasks.contains_key("task:direct") {
+                break view.execution.as_ref().unwrap().id.clone();
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(thread.interrupt_execution(execution.clone()).await.unwrap());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+    assert!(!marker.exists());
+    let token = thread.snapshot().continuation.as_ref().unwrap().id.clone();
+    let resumed = thread
+        .resume_execution(
+            ResumeRequest {
+                expected_continuation_token: token,
+                operation_id: "direct-resume".into(),
+                request_digest: None,
+            },
+            InputDriverOptions {
+                max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+            },
+        )
+        .await
+        .unwrap();
+    assert_ne!(resumed.execution_id, execution);
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if snapshots.next().await.unwrap().execution.is_none() {
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(result_of(&thread, "direct").await["status"], "released");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "started\n");
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_paused_plan_accepts_new_input_or_stops_without_dispatching_the_tail() {
     use super::super::input::InputDriverOptions;
     for stop in [true, false] {
@@ -931,15 +999,15 @@ async fn user_input_interrupts_delay_and_skips_its_dependency_once() {
 
 #[tokio::test(start_paused = true)]
 async fn inbox_wait_uses_a_matching_event_or_reports_an_expired_cursor() {
-    for expired in [false, true] {
-        let thread = a_wait(
-            json!({
+    for (expired, anchored) in [(false, false), (true, false), (false, true)] {
+        let mut arguments = json!({
                 "kind":"event","source":"inbox","afterCursor":0,"match":{"sourceId":"wanted"}
-            }),
-            false,
-        )
-        .await;
-        if expired {
+        });
+        if anchored {
+            arguments.as_object_mut().unwrap().remove("afterCursor");
+        }
+        let thread = a_wait(arguments, false).await;
+        if expired || anchored {
             send(&thread, "before-wait", "wanted").await;
         }
         let run = run_wait(&thread);

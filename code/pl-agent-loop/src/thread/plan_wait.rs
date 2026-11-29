@@ -36,7 +36,7 @@ impl PlanWait {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitSpec {
-    /// Use "task" for an ordered dependency barrier. Omit for inbox/legacy task readiness.
+    /// Use "task", "delay", or "event". Older task-readiness calls can omit the kind.
     #[serde(default)]
     pub kind: Option<WaitKind>,
     #[serde(default)]
@@ -44,8 +44,7 @@ pub struct WaitSpec {
     /// Exact task IDs or zero-based references to an earlier call in this response.
     #[serde(default)]
     pub refs: Vec<WaitTaskRef>,
-    /// Exact receipt task IDs to observe, including sleep timers. Any selected terminal task or new
-    /// Thread message wakes the wait; an empty list observes messages only.
+    /// Older task-readiness calls may supply exact receipt task IDs.
     #[serde(default)]
     pub task_ids: Vec<String>,
     /// Maximum wait in milliseconds; defaults to sixty seconds.
@@ -57,6 +56,7 @@ pub struct WaitSpec {
     pub source: Option<WaitEventSource>,
     #[serde(rename = "match")]
     pub matcher: Option<InboxMatch>,
+    /// An inbox cursor to resume from. Omit to start at the current consumed-message cursor.
     pub after_cursor: Option<u64>,
 }
 
@@ -149,7 +149,7 @@ enum WaitError {
     WaitCallIndex(usize),
     #[error("delay wait requires only durationMs between 1 and 86400000 milliseconds")]
     Delay,
-    #[error("event wait requires source=inbox, afterCursor and an optional match.sourceId")]
+    #[error("event wait requires source=inbox and accepts afterCursor and match.sourceId")]
     Event,
 }
 
@@ -308,11 +308,12 @@ impl PreparedPlanWait {
         call_id: String,
         arguments: &OpaquePayload,
         guarded_tail: bool,
+        inbox_cursor: u64,
         preceding_task: impl Fn(usize) -> Option<String>,
     ) -> Result<Self, ToolError> {
         let input: WaitSpec =
             pl_agent_tool::typed::decode_json(arguments.content()).map_err(ToolError::new)?;
-        let (condition, duration_ms) = input.prepare(preceding_task)?;
+        let (condition, duration_ms) = input.prepare(inbox_cursor, preceding_task)?;
         let now_ms = super::current::wall_clock_ms().map_err(ToolError::new)?;
         let until_ms = now_ms
             .checked_add(i64::try_from(duration_ms).expect("validated wait duration"))
@@ -338,6 +339,7 @@ impl PreparedPlanWait {
 impl WaitSpec {
     fn prepare(
         self,
+        inbox_cursor: u64,
         preceding_task: impl Fn(usize) -> Option<String>,
     ) -> Result<(WaitCondition, u64), ToolError> {
         let input = self;
@@ -356,9 +358,7 @@ impl WaitSpec {
             return Err(ToolError::new(WaitError::Timeout));
         }
         if matches!(input.kind, Some(WaitKind::Event)) {
-            let (Some(WaitEventSource::Inbox), Some(after_cursor)) =
-                (&input.source, input.after_cursor)
-            else {
+            let Some(WaitEventSource::Inbox) = input.source else {
                 return Err(ToolError::new(WaitError::Event));
             };
             if input.has_task_fields() || input.duration_ms.is_some() {
@@ -370,7 +370,7 @@ impl WaitSpec {
             }
             return Ok((
                 WaitCondition::Inbox {
-                    after_cursor,
+                    after_cursor: input.after_cursor.unwrap_or(inbox_cursor),
                     source_id,
                 },
                 timeout,
@@ -406,6 +406,15 @@ impl WaitSpec {
                         WaitMode::Any => TaskWaitMode::Any,
                     },
                 )
+            }
+            (None, None) if input.refs.is_empty() && input.task_ids.is_empty() => {
+                return Ok((
+                    WaitCondition::Inbox {
+                        after_cursor: inbox_cursor,
+                        source_id: None,
+                    },
+                    timeout,
+                ));
             }
             (None, None) if input.refs.is_empty() => (input.task_ids, TaskWaitMode::AnyOrMessage),
             _ => return Err(ToolError::new(WaitError::WaitTargets)),

@@ -194,7 +194,7 @@ fn child_report(flow: &Flow<'_>, label: &str, child: &Spawn) -> Progress<(Report
         let _ = flow.raw(
             &format!("worktree-{label}-wait-{retry}"),
             "wait",
-            json!({"taskIds":[],"timeoutMs":300000}),
+            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
         )?;
     }
     Err(anyhow::anyhow!("no completed worktree report after eight bounded waits").into())

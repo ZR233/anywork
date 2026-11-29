@@ -91,8 +91,13 @@ impl Owner {
             return;
         }
         let result = self.commit_tool_execution(completion);
-        if let Some(run) = self.active.as_mut()
-            && let super::execution::RunPhase::ToolBatch(batch) = &mut run.phase
+        let active_batch = self.active.as_mut().and_then(|run| match &mut run.phase {
+            super::execution::RunPhase::ToolBatch(batch) => Some(batch),
+            _ => None,
+        });
+        if let Some(batch) = active_batch
+            .or_else(|| self.suspended_tool_batch.as_mut().map(|(_, batch)| batch))
+            .or_else(|| self.restored_tool_batch.as_mut().map(|(_, batch)| batch))
         {
             let belongs_to_batch = batch.waiting.remove(&id);
             if belongs_to_batch

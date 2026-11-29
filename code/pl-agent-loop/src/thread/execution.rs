@@ -725,7 +725,7 @@ impl Owner {
         if batch.receipt_operation.is_none() && !self.storage_admission_ready() {
             return Ok(false);
         }
-        if batch.receipt_operation.is_none() && !batch.output.tool_calls.is_empty() {
+        if batch.receipt_operation.is_none() && batch.next < batch.output.tool_calls.len() {
             let operation = format!("batch-receipts:{}", batch.output.attempt_id);
             let mut bytes = 0_u64;
             for call in &batch.output.tool_calls[batch.next..] {
@@ -1867,24 +1867,45 @@ impl Owner {
 
     /// Suspension drops the wait's live subscription while retaining its unpaired invocation.
     /// Already dispatched independent tasks keep the existing owners and capabilities.
-    pub(super) fn suspend_active_plan_wait(
+    pub(super) fn suspend_active_tool_plan(
         &mut self,
         execution: &ActiveExecution,
     ) -> Option<Result<bool, ThreadError>> {
         if self.suspending_wait.is_some() {
             return Some(Ok(false));
         }
-        let wait = self.current_plan_wait.as_ref()?;
         let run = self.active.as_mut()?;
-        let RunPhase::ToolBatch(batch) = &run.phase else {
+        let RunPhase::ToolBatch(batch) = &mut run.phase else {
             return None;
         };
-        if batch.plan_wait.as_ref() != Some(&wait.call_id) || !batch.waiting.contains(&wait.call_id)
-        {
+        if batch.waiting.is_empty() || (batch.foreground && batch.plan_wait.is_none()) {
             return None;
         }
-        let token = self.executions.token(&format!("task:{}", wait.call_id))?;
-        self.suspending_wait = Some(wait.call_id.clone());
+        if let Some(call_id) = &batch.plan_wait {
+            if self
+                .current_plan_wait
+                .as_ref()
+                .is_none_or(|wait| &wait.call_id != call_id)
+            {
+                return None;
+            }
+            let token = self.executions.token(&format!("task:{call_id}"))?;
+            self.suspending_wait = Some(call_id.clone());
+            token.cancel();
+        } else {
+            let RunPhase::ToolBatch(mut batch) = std::mem::replace(
+                &mut run.phase,
+                RunPhase::Settling(Err(ThreadError::Cancelled)),
+            ) else {
+                unreachable!("active tool plan")
+            };
+            batch.receipt_operation = None;
+            let source = run
+                .source_plan_turn
+                .clone()
+                .unwrap_or_else(|| run.input.turn_id.clone());
+            self.suspended_tool_batch = Some((source, batch));
+        }
         run.suspended_plan = true;
         self.current_saved_execution = Some(execution.clone());
         self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
@@ -1895,7 +1916,6 @@ impl Owner {
             .as_ref()
             .map_or_else(|| "execution".to_owned(), |id| format!("turn:{id}"));
         self.form_continuation(ContinuationReason::UserStop, turn_id, &source);
-        token.cancel();
         Some(self.publish().map(|()| true))
     }
 

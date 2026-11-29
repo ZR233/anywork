@@ -613,7 +613,7 @@ impl Owner {
                 let current = self.state.execution.clone();
                 let result = match current {
                     Some(execution) if execution.id == expected => {
-                        if let Some(result) = self.suspend_active_plan_wait(&execution) {
+                        if let Some(result) = self.suspend_active_tool_plan(&execution) {
                             let _ = reply.send(result);
                             return;
                         }
