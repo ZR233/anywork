@@ -382,7 +382,7 @@ class StudioExitCoordinator {
     }
     await notice;
     // Cleanup may have timed out after native returned its independent handoff.
-    if (handoff is NoStudioUpdateHandoff) handoff = _api.earlyUpdateHandoff;
+    if (handoff is NoStudioUpdateHandoff) handoff = _api.observedUpdateHandoff;
     StudioDriverState.publishShutdownReport(report);
     final showFailure = onFailure;
     if (!report.allowsCleanExit || handoff is FailedStudioUpdateHandoff) {
@@ -412,7 +412,7 @@ class StudioExitCoordinator {
       _api.finishShutdownDiagnostics,
       _remainingDiagnosticsDuration(),
     );
-    final lateHandoff = _api.earlyUpdateHandoff;
+    final lateHandoff = _api.observedUpdateHandoff;
     if (handoff is NoStudioUpdateHandoff &&
         lateHandoff is! NoStudioUpdateHandoff) {
       handoff = lateHandoff;

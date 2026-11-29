@@ -262,8 +262,8 @@ abstract class StudioTransport
     String? updateVersion,
   });
 
-  /// The real early handoff receipt, including a response that arrived after the seal wait timed out.
-  StudioUpdateHandoff get earlyUpdateHandoff;
+  /// The observed installer handoff from either native exit receipt, including late responses.
+  StudioUpdateHandoff get observedUpdateHandoff;
 
   /// 关闭 runtime 并返回 typed 报告。
   ///

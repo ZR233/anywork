@@ -16,7 +16,7 @@ final class FrbRuntimeOwner {
   // 绝不重复并行封闭，也绝不延长单一期限。
   Future<_BeginExitOutcome>? _beginExitOutcome;
   frb_shutdown.BridgeExitIntent? _exitIntent;
-  StudioUpdateHandoff _earlyUpdateHandoff = const NoStudioUpdateHandoff();
+  StudioUpdateHandoff _observedUpdateHandoff = const NoStudioUpdateHandoff();
   // 早期退出封闭失败时的 memoized 原始错误与 typed issue：协调器据此复用同一 correlation，
   // 避免重复生成 / 重复记录；成功或无 owner 时均为 null。
   Object? _beginExitFailure;
@@ -304,7 +304,6 @@ final class FrbRuntimeOwner {
     }
     final rustBudget = _remainingAfter(remainingMs, stopwatch);
     StudioShutdownReport report;
-    StudioUpdateHandoff updateHandoff = const NoStudioUpdateHandoff();
     var bridgeConsulted = false;
     if (_rustInitialized) {
       bridgeConsulted = true;
@@ -321,8 +320,8 @@ final class FrbRuntimeOwner {
             ],
           ),
         );
+        _observeUpdateHandoff(exitReport.updateHandoff);
         report = _shutdownReportFromFrb(exitReport.shutdown);
-        updateHandoff = _updateHandoffFromFrb(exitReport.updateHandoff);
       } on Object catch (error, stackTrace) {
         // 同一次失败只生成一次 correlation：report issue 与同步诊断共用同一编号。
         final correlationId = _correlationOf(error);
@@ -383,22 +382,23 @@ final class FrbRuntimeOwner {
         _lifecycleClosed;
     return StudioExitReport(
       shutdown: report,
-      updateHandoff: updateHandoff is NoStudioUpdateHandoff
-          ? _earlyUpdateHandoff
-          : updateHandoff,
+      updateHandoff: _observedUpdateHandoff,
     );
   }
 
-  StudioUpdateHandoff _updateHandoffFromFrb(
-    frb_shutdown.BridgeUpdateHandoff handoff,
-  ) => switch (handoff) {
-    frb_shutdown.BridgeUpdateHandoff_NotRequested() =>
-      const NoStudioUpdateHandoff(),
-    frb_shutdown.BridgeUpdateHandoff_Launched(:final version) =>
-      LaunchedStudioUpdateHandoff(version: version),
-    frb_shutdown.BridgeUpdateHandoff_Failed(:final error) =>
-      FailedStudioUpdateHandoff(code: error.code, message: error.message),
-  };
+  void _observeUpdateHandoff(frb_shutdown.BridgeUpdateHandoff handoff) {
+    switch (handoff) {
+      case frb_shutdown.BridgeUpdateHandoff_NotRequested():
+        break;
+      case frb_shutdown.BridgeUpdateHandoff_Launched(:final version):
+        _observedUpdateHandoff = LaunchedStudioUpdateHandoff(version: version);
+      case frb_shutdown.BridgeUpdateHandoff_Failed(:final error):
+        _observedUpdateHandoff = FailedStudioUpdateHandoff(
+          code: error.code,
+          message: error.message,
+        );
+    }
+  }
 
   int _remainingAfter(int remainingMs, Stopwatch watch) {
     if (remainingMs <= 0) return 0;
@@ -447,11 +447,9 @@ final class FrbRuntimeOwner {
               intent: firstIntent,
             ),
           );
-          // Keep the original result observable when the bounded seal wait expires.
+          // Observe the original receipt even when the bounded seal wait expires.
           await original
-              .then((handoff) {
-                _earlyUpdateHandoff = _updateHandoffFromFrb(handoff);
-              })
+              .then(_observeUpdateHandoff)
               .timeout(Duration(milliseconds: bound));
           return const _BeginExitOutcome.success();
         } on Object catch (error, stackTrace) {

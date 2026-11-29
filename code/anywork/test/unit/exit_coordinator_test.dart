@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:anywork/src/app/studio_host_lifecycle.dart';
 import 'package:anywork/src/app/studio_shutdown.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/rust/api/studio/types/runtime.dart' as frb_runtime;
 import 'package:anywork/src/rust/api/studio/types/shutdown.dart' as native;
 import 'package:anywork/src/rust/frb_generated.dart';
 import 'package:anywork/src/shared/studio_driver_state.dart';
@@ -28,7 +29,7 @@ final class _ExitTransport extends RecordingDemoTransport {
   int shutdownCalls = 0;
 
   @override
-  StudioUpdateHandoff earlyUpdateHandoff = const NoStudioUpdateHandoff();
+  StudioUpdateHandoff observedUpdateHandoff = const NoStudioUpdateHandoff();
 
   @override
   Future<StudioUpdateHandoff> beginRuntimeExit({
@@ -41,9 +42,9 @@ final class _ExitTransport extends RecordingDemoTransport {
     earlyVersion = updateVersion;
     beginCalls++;
     if (intent == StudioExitIntent.updateRestart) {
-      earlyUpdateHandoff = updateResult;
+      observedUpdateHandoff = updateResult;
     }
-    return earlyUpdateHandoff;
+    return observedUpdateHandoff;
   }
 
   @override
@@ -72,9 +73,13 @@ const _clean = StudioShutdownReport(
 );
 
 final class _EarlyExitBridge implements RustLibApi {
-  _EarlyExitBridge({this.admission});
+  _EarlyExitBridge({this.admission, this.finalReply, this.diagnosticsReply});
 
   final Completer<void>? admission;
+  final Completer<native.BridgeExitReport>? finalReply;
+  final Completer<void>? diagnosticsReply;
+  final finalEntered = Completer<void>();
+  final diagnosticsStarted = Completer<void>();
   final entered = <native.BridgeExitIntent>[];
   final finalized = <native.BridgeExitIntent>[];
   final receipt = Completer<native.BridgeUpdateHandoff>();
@@ -104,6 +109,8 @@ final class _EarlyExitBridge implements RustLibApi {
     required native.BridgeExitIntent intent,
   }) async {
     finalized.add(intent);
+    finalEntered.complete();
+    if (finalReply case final reply?) return reply.future;
     return native.BridgeExitReport(
       shutdown: native.BridgeShutdownReport(
         outcome: native.BridgeShutdownOutcome.degraded,
@@ -112,6 +119,13 @@ final class _EarlyExitBridge implements RustLibApi {
       ),
       updateHandoff: _accept(intent),
     );
+  }
+
+  @override
+  Future<void>
+  crateApiStudioHandlersLifecycleFinishShutdownDiagnostics() async {
+    diagnosticsStarted.complete();
+    await diagnosticsReply?.future;
   }
 
   native.BridgeUpdateHandoff _accept(native.BridgeExitIntent intent) {
@@ -250,7 +264,7 @@ void main() {
                 firstIntent == StudioExitIntent.updateRestart ? '2.0.0' : null,
               );
               expect(
-                transport.earlyUpdateHandoff,
+                transport.observedUpdateHandoff,
                 firstIntent == StudioExitIntent.updateRestart
                     ? same(_launched)
                     : isA<NoStudioUpdateHandoff>(),
@@ -360,7 +374,7 @@ void main() {
           updateVersion: '2.0.0',
         );
         await transport.entered.future;
-        expect(transport.earlyUpdateHandoff, same(transport.updateResult));
+        expect(transport.observedUpdateHandoff, same(transport.updateResult));
         transport.result.complete(StudioExitReport(shutdown: failure));
         await exit.timeout(const Duration(seconds: 4));
         expect(failures, hasLength(1));
@@ -410,7 +424,7 @@ void main() {
           updateVersion: '2.0.0',
         );
         await transport.entered.future;
-        expect(transport.earlyUpdateHandoff, same(handoff));
+        expect(transport.observedUpdateHandoff, same(handoff));
         await exit;
         transport.result.complete(const StudioExitReport(shutdown: _clean));
         expect(exitCode, 1);
@@ -446,7 +460,7 @@ void main() {
       ),
       throwsA(isA<TimeoutException>()),
     );
-    expect(transport.earlyUpdateHandoff, isA<NoStudioUpdateHandoff>());
+    expect(transport.observedUpdateHandoff, isA<NoStudioUpdateHandoff>());
     bridge.receipt.complete(
       const native.BridgeUpdateHandoff.launched(version: '2.0.0'),
     );
@@ -455,7 +469,7 @@ void main() {
       throwsA(isA<TimeoutException>()),
     );
     expect(
-      transport.earlyUpdateHandoff,
+      transport.observedUpdateHandoff,
       isA<LaunchedStudioUpdateHandoff>().having(
         (handoff) => handoff.version,
         'version',
@@ -532,6 +546,126 @@ void main() {
       },
     );
   }
+
+  test('final handoff arriving in diagnostics reaches onFailure after cleanup timeout', () async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    int? exitCode;
+    messenger.setMockMethodCallHandler(StudioHostLifecycle.channel, (
+      call,
+    ) async {
+      if (call.method == 'beginExit') return 3000;
+      if (call.method == 'finishExit') {
+        exitCode = (call.arguments as Map)['exitCode'] as int;
+      }
+      return null;
+    });
+    addTearDown(
+      () =>
+          messenger.setMockMethodCallHandler(StudioHostLifecycle.channel, null),
+    );
+    final finalReply = Completer<native.BridgeExitReport>();
+    final diagnosticsReply = Completer<void>();
+    final bridge = _EarlyExitBridge(
+      finalReply: finalReply,
+      diagnosticsReply: diagnosticsReply,
+    );
+    bridge.receipt.complete(const native.BridgeUpdateHandoff.notRequested());
+    final transport = TestFrbStudioTransport(mockApi: bridge);
+    transport.runtime.debugOverrideInitialization(
+      () async {},
+      rustInitialized: true,
+    );
+    transport.runtime.recordLifecycleCloseReport(CloseReport());
+    final failures = <StudioExitReport>[];
+    StudioExitCoordinator.install(
+      StudioExitCoordinator(transport, (_) {}, onFailure: failures.add),
+    );
+
+    final exit = StudioExitCoordinator.requestExit(
+      intent: StudioExitIntent.updateRestart,
+      updateVersion: '2.0.0',
+    );
+    await bridge.finalEntered.future;
+    await bridge.diagnosticsStarted.future;
+    final timedOut = failures.single;
+    expect(timedOut.updateHandoff, isA<NoStudioUpdateHandoff>());
+    expect(timedOut.shutdown.outcome, StudioShutdownOutcome.degraded);
+    expect(
+      timedOut.shutdown.persistence,
+      isA<UnknownStudioPendingPersistence>(),
+    );
+    expect(timedOut.shutdown.issues.single.code, 'shutdownTimeout');
+
+    finalReply.complete(
+      const native.BridgeExitReport(
+        shutdown: native.BridgeShutdownReport(
+          outcome: native.BridgeShutdownOutcome.clean,
+          issues: [],
+          persistence: native.BridgePendingPersistence.drained(),
+        ),
+        updateHandoff: native.BridgeUpdateHandoff.failed(
+          error: frb_runtime.BridgeStateError(
+            code: 'installerOutcomeUnknown',
+            message: 'No commit acknowledgement',
+            retryable: false,
+          ),
+        ),
+      ),
+    );
+    await Future<void>.delayed(Duration.zero);
+    diagnosticsReply.complete();
+    await exit;
+
+    expect(failures, hasLength(2));
+    expect(failures.last.shutdown, same(timedOut.shutdown));
+    expect(
+      failures.last.updateHandoff,
+      isA<FailedStudioUpdateHandoff>().having(
+        (handoff) => handoff.code,
+        'code',
+        'installerOutcomeUnknown',
+      ),
+    );
+    expect(exitCode, 1);
+    expect(bridge.entered, hasLength(1));
+    expect(bridge.finalized, hasLength(1));
+  });
+
+  test('final NotRequested preserves the early native handoff', () async {
+    final finalReply = Completer<native.BridgeExitReport>();
+    final bridge = _EarlyExitBridge(finalReply: finalReply);
+    bridge.receipt.complete(
+      const native.BridgeUpdateHandoff.launched(version: '2.0.0'),
+    );
+    final transport = TestFrbStudioTransport(mockApi: bridge);
+    transport.runtime.debugOverrideInitialization(
+      () async {},
+      rustInitialized: true,
+    );
+    transport.runtime.recordLifecycleCloseReport(CloseReport());
+
+    final early = await transport.beginRuntimeExit(
+      remainingMs: 1000,
+      intent: StudioExitIntent.updateRestart,
+      updateVersion: '2.0.0',
+    );
+    expect(early, isA<LaunchedStudioUpdateHandoff>());
+    finalReply.complete(
+      const native.BridgeExitReport(
+        shutdown: native.BridgeShutdownReport(
+          outcome: native.BridgeShutdownOutcome.degraded,
+          issues: [],
+          persistence: native.BridgePendingPersistence.unknown(),
+        ),
+        updateHandoff: native.BridgeUpdateHandoff.notRequested(),
+      ),
+    );
+    final report = await transport.shutdownRuntime(remainingMs: 1000);
+
+    expect(transport.observedUpdateHandoff, same(early));
+    expect(report.updateHandoff, same(early));
+  });
 
   test('repeated exit joins the first native deadline and all custom cleanup owners', () async {
     final messenger =

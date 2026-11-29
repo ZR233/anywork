@@ -39,11 +39,12 @@ final class _Transport extends Fake implements StudioTransport {
     String? updateVersion,
   }) async {
     beginBudget = remainingMs;
-    return earlyUpdateHandoff;
+    return observedUpdateHandoff;
   }
 
   @override
-  StudioUpdateHandoff get earlyUpdateHandoff => const NoStudioUpdateHandoff();
+  StudioUpdateHandoff get observedUpdateHandoff =>
+      const NoStudioUpdateHandoff();
 
   @override
   Stream<StudioShutdownProgress> subscribeShutdownProgress() => progress.stream;

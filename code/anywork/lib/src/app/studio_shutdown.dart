@@ -348,7 +348,7 @@ Future<StudioExitReport> runStudioShutdown(
   return StudioExitReport(
     shutdown: result.shutdown,
     updateHandoff: earlyHandoff is NoStudioUpdateHandoff
-        ? api.earlyUpdateHandoff
+        ? api.observedUpdateHandoff
         : earlyHandoff,
   );
 }

@@ -1540,11 +1540,12 @@ class FrbStudioTransport
         outcome.stackTrace ?? StackTrace.current,
       );
     }
-    return earlyUpdateHandoff;
+    return observedUpdateHandoff;
   }
 
   @override
-  StudioUpdateHandoff get earlyUpdateHandoff => runtime._earlyUpdateHandoff;
+  StudioUpdateHandoff get observedUpdateHandoff =>
+      runtime._observedUpdateHandoff;
 
   @override
   Future<StudioExitReport> shutdownRuntime({

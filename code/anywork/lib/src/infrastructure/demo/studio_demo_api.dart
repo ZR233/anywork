@@ -1312,11 +1312,12 @@ class DemoStudioTransport extends StudioTransport
   }) async {
     sealForShutdown();
     await _joinDemoBusiness().timeout(Duration(milliseconds: remainingMs));
-    return earlyUpdateHandoff;
+    return observedUpdateHandoff;
   }
 
   @override
-  StudioUpdateHandoff get earlyUpdateHandoff => const NoStudioUpdateHandoff();
+  StudioUpdateHandoff get observedUpdateHandoff =>
+      const NoStudioUpdateHandoff();
 
   @override
   Future<StudioExitReport> shutdownRuntime({
