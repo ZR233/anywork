@@ -61,6 +61,7 @@ pub(in crate::studio) struct StudioThreadServices {
     pub ssh_manager: Arc<pl_tool::remote::SshManager>,
     pub bots: crate::bots::BotRuntime,
     pub run_export: Option<Arc<crate::studio::runtime::run_export::RunExportCoordinator>>,
+    pub non_interactive: bool,
 }
 
 /// Assembles fresh model and tool instances from product inputs.

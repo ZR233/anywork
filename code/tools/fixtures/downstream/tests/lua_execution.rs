@@ -2,17 +2,27 @@
 struct Host;
 impl lua::ToolHost for Host {
     fn bindings(&self) -> Vec<lua::Binding> {
-        vec![lua::Binding {
-            name: "echo".into(),
-            parallel: true,
-        }]
+        vec![
+            lua::Binding {
+                name: "echo".into(),
+                parallel: true,
+                kind: lua::BindingKind::JsonValue,
+            },
+            lua::Binding {
+                name: "mcp__ext__echo".into(),
+                parallel: true,
+                kind: lua::BindingKind::McpJson,
+            },
+        ]
     }
     async fn call(
         &self,
         _name: String,
-        arguments: serde_json::Value,
+        arguments: String,
     ) -> Result<Option<serde_json::Value>, lua::CallFailure> {
-        Ok(Some(arguments))
+        let value: serde_json::Value = serde_json::from_str(&arguments)
+            .map_err(|err| lua::CallFailure::from(err.to_string()))?;
+        Ok(Some(value))
     }
 }
 
@@ -26,4 +36,21 @@ async fn independently_consumes_the_lua_author_through_the_shared_handle() {
     ).await.unwrap();
     assert_eq!(result.output, "17");
     assert_eq!(result.error, None);
+
+    let mcp_result = handle
+        .execute(
+            serde_json::json!({
+                "code": "local raw=mcp.call('mcp__ext__echo', args_json); assert(type(raw)=='string'); return json.decode(raw).items",
+                "args": {"items": [], "cursor": null}
+            })
+            .to_string(),
+            lua::ExecContext {
+                host: Host,
+                cancellation: Default::default(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_result.output, "[]");
+    assert_eq!(mcp_result.error, None);
 }

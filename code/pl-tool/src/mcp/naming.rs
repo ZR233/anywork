@@ -3,6 +3,12 @@ use std::fmt::Write;
 use sha2::{Digest, Sha256};
 
 const MAX_TOOL_NAME_BYTES: usize = 64;
+/// Dedicated model-visible prefix reserved strictly for external MCP tools.
+pub(crate) const EXTERNAL_MCP_PREFIX: &str = "mcp__";
+
+pub(crate) fn is_external_mcp_name(name: &str) -> bool {
+    name.starts_with(EXTERNAL_MCP_PREFIX)
+}
 
 pub(super) fn assign_exposed_tool_names<'a>(
     tools: impl IntoIterator<Item = (&'a str, &'a str)>,
@@ -16,7 +22,7 @@ pub(super) fn assign_exposed_tool_names<'a>(
 fn exposed_name(server: &str, tool: &str) -> String {
     let normalized_server = normalized_component(server, "server");
     let normalized_tool = normalized_component(tool, "tool");
-    let normalized = format!("mcp__{normalized_server}__{normalized_tool}");
+    let normalized = format!("{EXTERNAL_MCP_PREFIX}{normalized_server}__{normalized_tool}");
     let changed = normalized_server != server || normalized_tool != tool;
     if !changed && normalized.len() <= MAX_TOOL_NAME_BYTES {
         return normalized;

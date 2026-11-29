@@ -143,6 +143,13 @@ impl pl_core::model::ModelSession for LifecycleModel {
                     let pl_core::context::ContextContent::Text { text } = part else {
                         return None;
                     };
+                    if let Some((header, body)) = text.split_once('\n')
+                        && header.starts_with("exitCode: ")
+                        && let Some((_, tid)) = header.split_once(" taskId: ")
+                        && body == expected
+                    {
+                        return Some(tid.trim().to_owned());
+                    }
                     let start = text.find('{')?;
                     let value: serde_json::Value =
                         serde_json::Deserializer::from_str(&text[start..])
@@ -214,14 +221,14 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
             .nested(true);
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let finish = if diagnostic_only {
-            "error('EXPECTED_FAILURE'..string.rep('中',8192))"
+            "error('EXPECTED_FAILURE'..string.rep('中',12288))"
         } else if fails {
             "print(text); error('EXPECTED_FAILURE')"
         } else {
             "return text"
         };
         let code = format!(
-            "local r=tools.exec_command({{command=[=[printf 'once\\n' >> invocation-count]=]}}); assert(r.exitCode==0); local text='BEGIN'..string.rep('中',8192)..'FINAL SUMMARY END'; {finish}"
+            "local r=tools.exec_command({{command=[=[printf 'once\\n' >> invocation-count]=]}}); assert(r.exitCode==0); local text='BEGIN'..string.rep('中',12288)..'FINAL SUMMARY END'; {finish}"
         );
         let status = if fails { "failed" } else { "succeeded" };
         let recovery = format!(
@@ -242,7 +249,7 @@ local multibyte=assert(original:find('中',1,true))
 local ok,err=pcall(function() tools.get_tool_task({{taskId=RECOVER_TASK_ID,resultCursor=multibyte}}) end)
 assert(not ok and err.message:find('UTF-8 character',1,true))
 local saved=json.decode(original).data.value
-local expected='BEGIN'..string.rep('中',8192)..'FINAL SUMMARY END'
+local expected='BEGIN'..string.rep('中',12288)..'FINAL SUMMARY END'
 assert(saved.output=={expected_output})
 {error_check}
 return {{pages=#chunks,bytes=#saved.output}}
@@ -1125,7 +1132,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
 #[tokio::test]
 async fn unhandled_command_archive_failure_retains_stderr_and_its_original_identity() {
     let root = tempfile::tempdir().unwrap();
-    let diagnostic = "BEGIN_DIAGNOSTIC\n".to_owned() + &"诊断\n".repeat(4096) + "END_DIAGNOSTIC";
+    let diagnostic = "BEGIN_DIAGNOSTIC\n".to_owned() + &"诊断\n".repeat(6144) + "END_DIAGNOSTIC";
     std::fs::write(root.path().join("diagnostic"), &diagnostic).unwrap();
     let archive = root.path().join("archive");
     std::fs::write(&archive, "occupied").unwrap();

@@ -26,17 +26,35 @@ impl InstructionAssembler {
     pub fn assemble(request: InstructionAssemblyRequest<'_>) -> Result<InstructionSnapshot> {
         let config_instructions = request.instructions;
         let agent = request.agent;
+        let mut base = base_block(config_instructions, request.model);
+        if !request.delegation_available && base.source.kind == InstructionSourceKind::BuiltInBase {
+            base.content = trim_base_delegation_contract(&base.content);
+        }
         let mut snapshot = InstructionSnapshot {
             agent: agent.identity().clone(),
             agent_shape: AgentInstructionShape::Absent,
-            base: base_block(config_instructions, request.model),
+            base,
             developer: Vec::new(),
             user: Vec::new(),
         };
 
+        let has_project_comm = request
+            .skill_catalog
+            .and_then(|catalog| catalog.find("project-communication"))
+            .is_some();
+        let has_subagent_workflow = request
+            .skill_catalog
+            .and_then(|catalog| catalog.find("subagent-workflow"))
+            .is_some();
+        let agent_instructions = trim_agent_skill_guidance(
+            agent.instructions(),
+            has_project_comm,
+            has_subagent_workflow,
+            request.delegation_available,
+        );
         snapshot.push_developer(
             InstructionSource::new(InstructionSourceKind::AgentDefinition, agent.label()),
-            agent.instructions(),
+            &agent_instructions,
         );
         snapshot.agent_shape = AgentInstructionShape::from_agent_blocks(&snapshot.developer)?;
         if let Some(mode) = request.mode {
@@ -63,7 +81,7 @@ impl InstructionAssembler {
                 InstructionSourceKind::Platform,
                 platform_label(&environment),
             ),
-            &platform_instructions(&environment),
+            &platform_instructions(&environment, request.non_interactive),
         );
         if let Some(config) = config_instructions {
             snapshot.push_developer(
@@ -149,7 +167,7 @@ fn platform_label(environment: &ExecutionEnvironment) -> String {
     )
 }
 
-fn platform_instructions(environment: &ExecutionEnvironment) -> String {
+fn platform_instructions(environment: &ExecutionEnvironment, non_interactive: bool) -> String {
     let target = match environment.transport {
         ExecutionTransport::Local => "local process",
         ExecutionTransport::Ssh => "SSH remote helper",
@@ -180,8 +198,13 @@ fn platform_instructions(environment: &ExecutionEnvironment) -> String {
         }
         ShellDialect::Cmd => "Use Windows cmd.exe syntax; commands are started as `cmd /C`.",
     };
+    let cli_rule = if non_interactive {
+        "\n- Session interactivity: non-interactive CLI (`anywk exec`); no user is attached to approve routine plans or answer routine questions. For clear, authorized tasks, execute directly without calling `plan_transition(awaitingConfirmation)` or `request_user_input`; only request user input if genuinely blocked by missing critical requirements or an irreconcilable design conflict."
+    } else {
+        ""
+    };
     format!(
-        "{}\n\n{}\n\n## Runtime execution environment\n- Tool orchestration: `exec.code` is Lua 5.4; `exec.args` is a JSON object exposed as global `args` (default {{}}); pass an object, not JSON-encoded text. For a shell command use code `return tools.exec_command(args)` with args `{{\"command\":\"your command\"}}`. For a patch use code `return tools.apply_patch(args.patch)` with the patch string in the args.patch field. JSON-escape data once; do not interpolate it into Lua source. Lua table fields use `=`, not JSON `:`. A returned command record includes exitCode and both streams; print selected fields for larger results. Combine dependent calls in one program; unprinted intermediate results remain in durable tool history.\n- Execution target: {target}\n- Target OS: {}\n- Shell dialect: {}\n- Shell executable: `{}`\n- {shell_rules}\n- {cwd_rule}\n- Follow this runtime shell exactly. Do not infer syntax from the controller OS, your model defaults, or `$SHELL`.",
+        "{}\n\n{}\n\n## Runtime execution environment\n- Tool orchestration: `exec.code` is Lua 5.4; `exec.args` is a JSON object exposed as global `args` (default {{}}); pass an object, not JSON-encoded text. For a shell command use code `return tools.exec_command(args)` with args `{{\"command\":\"your command\"}}`. For a patch use code `return tools.apply_patch(args.patch)` with the patch string in the args.patch field. JSON-escape data once; do not interpolate it into Lua source. Lua table fields use `=`, not JSON `:`. A returned command record includes exitCode and both streams; print selected fields for larger results. Combine dependent calls in one program; unprinted intermediate results remain in durable tool history.\n- Execution target: {target}\n- Target OS: {}\n- Shell dialect: {}\n- Shell executable: `{}`\n- {shell_rules}\n- {cwd_rule}\n- Follow this runtime shell exactly. Do not infer syntax from the controller OS, your model defaults, or `$SHELL`.{cli_rule}",
         PLATFORM_COMMON_INSTRUCTIONS.trim(),
         os_specific.trim(),
         environment.os.as_str(),
@@ -190,6 +213,46 @@ fn platform_instructions(environment: &ExecutionEnvironment) -> String {
     )
     .trim()
     .to_string()
+}
+
+fn trim_agent_skill_guidance(
+    instructions: &str,
+    has_project_comm: bool,
+    has_subagent_workflow: bool,
+    delegation_available: bool,
+) -> String {
+    instructions
+        .split("\n\n")
+        .filter(|para| {
+            let trimmed = para.trim();
+            if trimmed.is_empty() {
+                return false;
+            }
+            if !has_project_comm && trimmed.contains("`project-communication`") {
+                return false;
+            }
+            if (!delegation_available || !has_subagent_workflow)
+                && trimmed.contains("`subagent-workflow`")
+            {
+                return false;
+            }
+            true
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+fn trim_base_delegation_contract(base: &str) -> String {
+    const START_MARKER: &str = "\n子代理协作（跨角色合同）：";
+    const END_MARKER: &str = "\n## 增量验证建议";
+    let Some(start) = base.find(START_MARKER) else {
+        return base.to_string();
+    };
+    let Some(rel_end) = base[start..].find(END_MARKER) else {
+        return base.to_string();
+    };
+    let end = start + rel_end;
+    format!("{}{}", &base[..start], &base[end..])
 }
 
 fn add_project_documents(
@@ -220,4 +283,43 @@ fn add_project_documents(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
+    use pl_model::model::ModelDefinition;
+    use pl_tool::environment::{ExecutionEnvironment, ExecutionOs, ShellDialect};
+
+    #[test]
+    fn assembler_trims_unavailable_skills_delegation_and_marks_non_interactive_cli() {
+        let model = ModelDefinition::compatible("gpt-6-luna");
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let env =
+            ExecutionEnvironment::for_ssh(ExecutionOs::Linux, ShellDialect::Bash, "/bin/bash");
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
+            instructions: None,
+            skills: None,
+            skill_catalog: None,
+            agent: &agent,
+            mode: None,
+            model: &model,
+            workspace_root: dir.path(),
+            current_dir: dir.path(),
+            workspace_documents: None,
+            delegation_preference: None,
+            execution_environment: Some(&env),
+            non_interactive: true,
+            delegation_available: false,
+        })
+        .unwrap();
+        assert!(!snapshot.base.content.contains("子代理协作（跨角色合同）："));
+        assert!(snapshot.base.content.contains("## 增量验证建议"));
+        let text = snapshot.trusted_text();
+        assert!(!text.contains("`project-communication`"));
+        assert!(!text.contains("`subagent-workflow`"));
+        assert!(text.contains("non-interactive CLI (`anywk exec`)"));
+    }
 }

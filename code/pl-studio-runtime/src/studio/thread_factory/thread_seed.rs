@@ -21,6 +21,8 @@ pub(super) struct ThreadInstructionSeed<'a> {
     pub mode: Option<ModeInstructionProfile<'a>>,
     pub delegation: Option<crate::DelegationSettings>,
     pub resources: &'a PreparedThreadTools,
+    pub non_interactive: bool,
+    pub delegation_available: bool,
 }
 
 pub(super) async fn capture(
@@ -60,6 +62,8 @@ pub(super) async fn capture(
     let environment = seed.resources.environment.clone();
     let catalog = seed.resources.catalog.clone();
     let skills = seed.config.skills.clone();
+    let non_interactive = seed.non_interactive;
+    let delegation_available = seed.delegation_available;
     let snapshot = tokio::task::spawn_blocking(move || {
         let mode = mode
             .as_ref()
@@ -81,6 +85,8 @@ pub(super) async fn capture(
             delegation_preference: seed
                 .delegation
                 .and_then(crate::studio::delegation::preference_prompt),
+            non_interactive,
+            delegation_available,
         })
     })
     .await??;

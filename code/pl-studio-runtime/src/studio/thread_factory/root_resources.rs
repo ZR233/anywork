@@ -299,6 +299,14 @@ impl StudioThreadFactory {
         if is_new {
             let instructions_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id = id, stage = "instructions", "starting");
+            let delegation_available = self
+                .services
+                .config_runtime
+                .agent_profiles_snapshot()
+                .ok()
+                .and_then(|snapshot| snapshot.catalog.executable(delegation.mode).ok())
+                .map(|catalog| !catalog.profiles.is_empty())
+                .unwrap_or(true);
             let (context, sources) = thread_seed::capture(ThreadInstructionSeed {
                 thread_id: id,
                 config: &config,
@@ -311,6 +319,8 @@ impl StudioThreadFactory {
                 }),
                 delegation: Some(delegation),
                 resources: &prepared,
+                non_interactive: self.services.non_interactive,
+                delegation_available,
             })
             .await?;
             tracing::debug!(target: "thread_preparation", thread_id = id, stage = "instructions", elapsed_ms = instructions_started.elapsed().as_millis() as u64, "completed");

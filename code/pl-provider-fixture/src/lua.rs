@@ -17,6 +17,10 @@ pub(crate) fn catalogue(body: &Value) -> Vec<String> {
                         line.split_once("](args)")
                             .or_else(|| line.split_once("](text)"))
                     })
+                    .or_else(|| {
+                        line.strip_prefix("mcp.call(")
+                            .and_then(|line| line.split_once(", json_text)"))
+                    })
                     .map(|(name, _)| name)
                     && let Ok(name) = serde_json::from_str::<String>(name)
                 {
@@ -42,6 +46,18 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
 }
 
 pub(crate) fn arguments(name: &str, arguments: &Value) -> Value {
+    if name.starts_with("mcp__") {
+        let mut args = arguments.clone();
+        if !args.is_object() {
+            args = json!({});
+        }
+        return json!({
+            "code": format!("return mcp.call({}, args_json)", value(&Value::String(name.into()))),
+            "args": args,
+            "timeoutMs": 600000,
+            "maxOutputBytes": 65536
+        });
+    }
     json!({"code":format!("return tools[{}]({})", value(&Value::String(name.into())), value(arguments)),"timeoutMs":600000,"maxOutputBytes":65536})
 }
 

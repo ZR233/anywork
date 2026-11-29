@@ -9,8 +9,8 @@ use std::fmt::Write as _;
 
 use super::new_run;
 use super::output::{
-    WorkflowCurrentSnapshot, WorkflowGraphSnapshot, WorkflowHistorySnapshot,
-    WorkflowMutationResponse, WorkflowNextSnapshot,
+    WorkflowAcceptedSnapshot, WorkflowCurrentSnapshot, WorkflowGraphSnapshot,
+    WorkflowHistorySnapshot, WorkflowMutationResponse, WorkflowNextSnapshot,
 };
 use super::state::{
     archive_run, commit_operation_receipt, lifecycle_for_state, operation_receipt, trim_history,
@@ -328,13 +328,35 @@ impl WorkflowMachine {
         Ok(self.accepted("restarted", false))
     }
 
+    fn accepted_snapshot(&self) -> WorkflowAcceptedSnapshot {
+        let state = &self.state;
+        match &state.current_run {
+            Some(run) => WorkflowAcceptedSnapshot {
+                revision: state.revision,
+                mode_id: run.mode_id.clone(),
+                run_id: Some(run.run_id.clone()),
+                lifecycle: Some(run.lifecycle),
+                current_state_id: Some(run.current_state_id.clone()),
+                allowed_transitions: self.allowed_transitions_for_state(&run.current_state_id),
+            },
+            None => WorkflowAcceptedSnapshot {
+                revision: state.revision,
+                mode_id: self.binding.mode_id.clone(),
+                run_id: None,
+                lifecycle: None,
+                current_state_id: None,
+                allowed_transitions: Vec::new(),
+            },
+        }
+    }
+
     fn accepted(&self, code: &'static str, forced: bool) -> WorkflowMutationResponse {
         WorkflowMutationResponse::Accepted {
             accepted: true,
             code,
             forced,
             operation_revision: self.state.revision,
-            snapshot: self.current_snapshot(),
+            snapshot: self.accepted_snapshot(),
         }
     }
 

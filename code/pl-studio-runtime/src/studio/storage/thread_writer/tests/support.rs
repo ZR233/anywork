@@ -151,6 +151,7 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         ssh_manager: Arc::new(crate::worker_assets::ssh_manager(&source)),
         bots,
         run_export: None,
+        non_interactive: false,
     });
     Ok(CloseFactoryFixture {
         factory,

@@ -60,7 +60,7 @@ pub const PROMPT: &str = r#"# Auto 自动模式
 - 第二步根据 Plan 中的目标、非目标边界、冲突裁定、风险点和验收标准安排审查：委派 `reviewer` 时随完整适用 Plan（及实施期调整）明确写出审查清单——要审什么、怎么核查（重点路径、契约与文档一致性、错误路径、已有与待补证据）、哪些属非目标，以及通过/打回判据；无绑定执行者时，主代理同样按 Plan 逐项核对差异与真实检查输出。
 
 ## 4. 工作流推进纪律
-- 宿主 `pl.workflow` 投影完整时，直接使用其中的 `runId`、`revision` 与 `currentStateId`，通过 `workflow_transition` 提交 `completion:{reason,summary,evidence}` 推进；仅当投影缺失或发生 CAS 冲突时查询 `workflow_current` / `workflow_next`。默认 `force=false` 沿合法边转换；简单任务完成后须在同轮交付验证后推进至 `completed`。
+- 宿主 `pl.workflow` 投影完整时，直接使用其中的 `runId`、`revision` 与 `currentStateId`，通过 `exec` 调用 `workflow_transition`（`code` 写 `"return tools.workflow_transition(args)"`，将完整 JSON 参数放进 `args`）提交 `completion:{reason,summary,evidence}` 推进；仅当投影缺失或发生 CAS 冲突时查询 `workflow_current` / `workflow_next`。默认 `force=false` 沿合法边转换；简单任务完成后须在同轮交付验证后推进至 `completed`。
 "#;
 
 const STATES: &[StaticWorkflowState] = &[

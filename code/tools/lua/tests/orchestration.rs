@@ -1,7 +1,7 @@
-use pl_tool_lua::{Binding, ExecInput, ToolHost, execute};
+use pl_tool_lua::{Binding, BindingKind, ExecInput, ExecTool, ToolHost, execute};
 use serde_json::{Value, json};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicUsize, Ordering},
 };
 use tokio::sync::{Notify, mpsc, oneshot};
@@ -12,6 +12,7 @@ struct Host {
     active: Arc<AtomicUsize>,
     peak: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
+    recorded_raw_args: Arc<Mutex<Vec<(String, String)>>>,
     started: Arc<Notify>,
     gate: Option<mpsc::UnboundedSender<oneshot::Sender<()>>>,
 }
@@ -55,19 +56,40 @@ impl ToolHost for Host {
             Binding {
                 name: "read".into(),
                 parallel: true,
+                kind: BindingKind::JsonValue,
             },
             Binding {
                 name: "write".into(),
                 parallel: false,
+                kind: BindingKind::JsonValue,
+            },
+            Binding {
+                name: "patch_text".into(),
+                parallel: false,
+                kind: BindingKind::Text,
+            },
+            Binding {
+                name: "mcp__srv__read".into(),
+                parallel: true,
+                kind: BindingKind::McpJson,
+            },
+            Binding {
+                name: "mcp__srv__write".into(),
+                parallel: false,
+                kind: BindingKind::McpJson,
             },
         ]
     }
     async fn call(
         &self,
         name: String,
-        value: Value,
+        raw_arguments: String,
     ) -> Result<Option<Value>, pl_tool_lua::CallFailure> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.recorded_raw_args
+            .lock()
+            .unwrap()
+            .push((name.clone(), raw_arguments.clone()));
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(active, Ordering::SeqCst);
         self.started.notify_one();
@@ -78,6 +100,34 @@ impl ToolHost for Host {
             wait.await.expect("the test releases the admitted call");
         }
         self.active.fetch_sub(1, Ordering::SeqCst);
+        if name.starts_with("mcp__") {
+            if raw_arguments.contains("\"fail\"") {
+                return Err(pl_tool_lua::CallFailure {
+                    message: "deliberate mcp failure".into(),
+                    output: Some(json!({"reason":"bad mcp payload","empty":[]})),
+                });
+            }
+            if raw_arguments.contains("\"fail_no_output\"") {
+                return Err(pl_tool_lua::CallFailure {
+                    message: "deliberate mcp failure without output".into(),
+                    output: None,
+                });
+            }
+            if raw_arguments.contains("\"absent\"") {
+                return Ok(None);
+            }
+            if raw_arguments.contains("\"json_null\"") {
+                return Ok(Some(Value::Null));
+            }
+            let parsed: Value = serde_json::from_str(&raw_arguments)
+                .map_err(|err| pl_tool_lua::CallFailure::from(format!("bad json: {err}")))?;
+            return Ok(Some(json!({"echo": parsed, "ok": true})));
+        }
+        if name == "patch_text" {
+            return Ok(Some(json!({"text": raw_arguments})));
+        }
+        let value: Value = serde_json::from_str(&raw_arguments)
+            .map_err(|err| pl_tool_lua::CallFailure::from(format!("bad json: {err}")))?;
         if value == json!("fail") {
             return Err(pl_tool_lua::CallFailure {
                 message: "deliberate tool failure".into(),
@@ -460,4 +510,154 @@ async fn source_context_is_bounded_and_does_not_relabel_methods_strings_or_runti
         error.len()
     );
     assert_eq!(host.calls.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn json_colon_in_table_and_definition_promote_args_pattern() {
+    let def = pl_tool_lua::definition("tools.workflow_transition(args)");
+    let pl_agent_tool::InputFormat::JsonSchema(schema) = def.input() else {
+        panic!("expected json schema");
+    };
+    assert!(def.description().contains("return tools.<name>(args)"));
+    assert!(
+        def.description()
+            .contains("tools.workflow_transition(args)")
+    );
+    assert!(
+        schema["properties"]["code"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("return tools.<name>(args)")
+    );
+
+    let host = Host::default();
+    let result = execute(
+        input("return tools.read({timeoutSeconds:60})"),
+        host.clone(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    let error = result.error.expect("colon field must fail parsing");
+    assert!(error.contains("key=value"), "{error}");
+    assert!(error.contains("return tools.<name>(args)"), "{error}");
+    assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mcp_call_raw_json_passthrough_args_json_and_error_contract() {
+    use pl_agent_tool::Tool;
+
+    let host = Host::default();
+    let exec_tool = ExecTool::new(pl_tool_lua::definition(
+        "mcp.call(\"mcp__srv__read\", json_text)",
+    ));
+    let exact_raw_payload = "{\n  \"k with space\": \"雪\\\"line\\n\",\n  \"emptyArr\": [],\n  \"emptyObj\": {},\n  \"cursor\": null,\n  \"num\": 1e5\n}";
+    let request_json = format!(
+        r#"{{"code":"local raw = mcp.call('mcp__srv__read', args_json); assert(type(raw)=='string'); local d = json.decode(raw); assert(d.ok==true and #d.echo.emptyArr==0 and d.echo.cursor==json.null); return mcp.call('mcp__srv__write', raw)","args":{exact_raw_payload}}}"#
+    );
+    let result = exec_tool
+        .execute(
+            request_json,
+            pl_tool_lua::ExecContext {
+                host: host.clone(),
+                cancellation: CancellationToken::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.error, None, "{:?}", result.error);
+    let recorded = host.recorded_raw_args.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].0, "mcp__srv__read");
+    assert_eq!(recorded[0].1, exact_raw_payload);
+    assert_eq!(recorded[1].0, "mcp__srv__write");
+    let second_echo: Value = serde_json::from_str(&recorded[1].1).unwrap();
+    assert_eq!(second_echo["ok"], true);
+    assert_eq!(second_echo["echo"]["emptyArr"], json!([]));
+    assert_eq!(second_echo["echo"]["cursor"], Value::Null);
+
+    // raw_args.<key>, dynamic skeleton mutation, null vs nil, and pcall err.output as JSON string
+    let multi_json = serde_json::json!({
+        "code": r#"
+            local res = parallel({
+                function() return mcp.call('mcp__srv__read', raw_args.q) end,
+                function() return mcp.call('mcp__srv__read', raw_args.absent) end
+            })
+            local a, b = res[1], res[2]
+            assert(type(a)=='string' and b==json.null)
+            local c = mcp.call('mcp__srv__read', raw_args.json_null)
+            assert(c == 'null')
+            local ok, err = pcall(mcp.call, 'mcp__srv__read', raw_args.fail)
+            assert(not ok and type(err.output)=='string')
+            assert(json.decode(err.output).reason == 'bad mcp payload')
+            local ok2, err2 = pcall(mcp.call, 'mcp__srv__read', raw_args.fail_no_output)
+            assert(not ok2 and err2.output == nil)
+            local tpl = args.tpl
+            tpl.id = 'updated'
+            return mcp.call('mcp__srv__write', json.encode(tpl))
+        "#,
+        "args": {
+            "q": {"query": "Rust", "filters": [], "cursor": null},
+            "absent": {"kind": "absent"},
+            "json_null": {"kind": "json_null"},
+            "fail": {"kind": "fail"},
+            "fail_no_output": {"kind": "fail_no_output"},
+            "tpl": {"id": "", "filters": [], "cursor": null}
+        }
+    })
+    .to_string();
+    let multi = exec_tool
+        .execute(
+            multi_json,
+            pl_tool_lua::ExecContext {
+                host: host.clone(),
+                cancellation: CancellationToken::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(multi.error, None, "{:?}", multi.error);
+    let out: Value = serde_json::from_str(&multi.output).unwrap();
+    assert_eq!(
+        out["echo"],
+        json!({"id": "updated", "filters": [], "cursor": null})
+    );
+
+    // Reject non-string args, unknown MCP name, mcp.other, and old tools.mcp__* before host calls
+    let calls_before = host.calls.load(Ordering::SeqCst);
+    for bad in [
+        "return mcp.call('mcp__srv__read', '{malformed')",
+        "return mcp.call('mcp__srv__read', {query='x'})",
+        "return mcp.call('mcp__srv__read', 123)",
+        "return mcp.call('mcp__srv__read', nil)",
+        "return mcp.call('mcp__srv__missing', '{}')",
+        "return mcp.list()",
+        "return tools.mcp__srv__read({})",
+    ] {
+        let res = execute(input(bad), host.clone(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(res.error.is_some(), "expected failure for {bad}");
+    }
+    assert_eq!(host.calls.load(Ordering::SeqCst), calls_before);
+
+    // Custom Text tool binding still receives raw string without JSON wrapping
+    let patched = execute(
+        ExecInput {
+            code: "return tools.patch_text(args.patch)".into(),
+            args: serde_json::from_value(json!({"patch": "RAW_PATCH_TEXT"})).unwrap(),
+            timeout_ms: None,
+            max_output_bytes: None,
+        },
+        host.clone(),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(patched.error, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&patched.output).unwrap()["text"],
+        "RAW_PATCH_TEXT"
+    );
 }

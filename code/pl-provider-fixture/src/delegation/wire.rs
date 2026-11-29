@@ -185,6 +185,7 @@ impl Request {
                 tool.name() == Some("exec")
                     && tool.description.as_ref().is_some_and(|description| {
                         description.contains(&format!("tools[{name:?}]("))
+                            || description.contains(&format!("mcp.call({name:?},"))
                     })
             })
     }
