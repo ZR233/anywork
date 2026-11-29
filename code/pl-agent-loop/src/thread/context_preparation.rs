@@ -210,21 +210,7 @@ impl Owner {
             return Ok(None);
         };
         let previous_phase = self.state.model_execution;
-        let mut preview_records = self.state.context.records.to_vec();
-        preview_records.extend_from_slice(frozen_input);
-        let preview = ContextSnapshot {
-            revision: if frozen_input.is_empty() {
-                self.state.context.revision
-            } else {
-                self.state
-                    .context
-                    .revision
-                    .checked_add(1)
-                    .ok_or(ThreadError::RevisionExhausted)?
-            },
-            records: preview_records.into(),
-        };
-        preview.validate_complete()?;
+        let preview = self.freeze_request_context(frozen_input)?;
         let expected_context_revision = self.state.context.revision;
         let expected_extension_sequence = self.state.extension_sequence;
         let (compacting_sender, receiver) = tokio::sync::mpsc::channel(1);

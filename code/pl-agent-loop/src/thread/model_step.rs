@@ -245,6 +245,36 @@ impl Owner {
         })
     }
 
+    pub(super) fn freeze_request_context(
+        &mut self,
+        input: &[ContextRecord],
+    ) -> Result<ContextSnapshot, ThreadError> {
+        let mut context = self.state.context.clone();
+        if !input.is_empty() {
+            context.revision = context
+                .revision
+                .checked_add(1)
+                .ok_or(ThreadError::RevisionExhausted)?;
+            let mut records = context.records.to_vec();
+            records.extend_from_slice(input);
+            context.records = records.into();
+            context.validate_complete()?;
+            return Ok(context);
+        }
+
+        let records = Arc::downgrade(&context.records);
+        // Restores and replacements can reuse a revision. Validate the immutable allocation.
+        if !self
+            .validated_context
+            .as_ref()
+            .is_some_and(|validated| validated.ptr_eq(&records))
+        {
+            context.validate_complete()?;
+            self.validated_context = Some(records);
+        }
+        Ok(context)
+    }
+
     pub(super) fn build_model_request(&mut self, mut step: StepWork) -> Result<(), ThreadError> {
         let StepWork {
             ref input,
@@ -253,23 +283,7 @@ impl Owner {
             ..
         } = step;
         self.enter_model_execution(ModelExecutionPhase::BuildingRequest);
-        let mut records = self.state.context.records.to_vec();
-        let changed = !frozen_input.is_empty();
-        records.extend_from_slice(frozen_input);
-        let input_revision = if changed {
-            self.state
-                .context
-                .revision
-                .checked_add(1)
-                .ok_or(ThreadError::RevisionExhausted)?
-        } else {
-            self.state.context.revision
-        };
-        let context = ContextSnapshot {
-            revision: input_revision,
-            records: records.into(),
-        };
-        context.validate_complete()?;
+        let context = self.freeze_request_context(frozen_input)?;
         // Reserving the reliable output budget waits for capacity/storage admission, which is a wait
         // on the host, not on the model implementation.
         self.enter_model_execution(ModelExecutionPhase::Admitting);

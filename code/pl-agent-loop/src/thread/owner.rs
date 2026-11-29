@@ -77,6 +77,7 @@ pub(super) struct Owner {
         std::collections::BTreeMap<String, crate::tool::opaque::ExecutionAuthority>,
     pub(super) pending_runtime_facts: std::collections::BTreeMap<String, RuntimeFact>,
     pub(super) context_preparation: Option<context_preparation::ContextPreparer>,
+    pub(super) validated_context: Option<std::sync::Weak<[ContextRecord]>>,
     pub(super) compaction_call: Option<context_preparation::CompactionCall>,
     pub(super) pending_context_compactions: Vec<ContextCompactionEvent>,
     pub(super) model_progress: Option<(String, watch::Receiver<crate::model::ModelProgress>)>,

@@ -172,6 +172,7 @@ impl ThreadHandle {
         let (current_dirty, current_dirty_rx) = watch::channel(0);
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut owner = Owner {
+            validated_context: None,
             active: None,
             primary: None,
             lifecycle: crate::thread::execution::LifecycleControl::Open,
