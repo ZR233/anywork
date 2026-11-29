@@ -188,7 +188,7 @@ pub(super) fn review_report(
         flow.raw(
             &format!("{label}-wait-{index}"),
             "wait",
-            json!({"taskIds":[],"timeoutMs":300000}),
+            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
         )?;
     }
     Err(anyhow::anyhow!("controlled reviewer has no completed report after bounded waits").into())
@@ -436,7 +436,7 @@ fn processed(flow: &Flow<'_>, child: &Spawn, initial: &Report) -> Progress<Repor
         flow.raw(
             &format!("rf-process-wait-{index}"),
             "wait",
-            json!({"taskIds":[],"timeoutMs":300000}),
+            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
         )?;
     }
     Err(anyhow::anyhow!("feedback did not finish a new executor Turn").into())

@@ -667,7 +667,7 @@ pub(super) async fn responses(
                 {
                     tool_call = Some(planned(
                         "wait",
-                        json!({"taskIds": [], "timeoutMs": 120000}),
+                        json!({"kind":"event","source":"inbox", "timeoutMs": 120000}),
                         "child-wait",
                         generation("wait"),
                     ));

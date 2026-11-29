@@ -45,6 +45,12 @@ pub(crate) fn arguments(name: &str, arguments: &Value) -> Value {
     json!({"code":format!("return tools[{}]({})", value(&Value::String(name.into())), value(arguments)),"timeoutMs":600000,"maxOutputBytes":65536})
 }
 
+pub(crate) fn background_arguments(name: &str, input: &Value) -> Value {
+    let mut call = arguments(name, input);
+    call["background"] = Value::Bool(true);
+    call
+}
+
 fn value(input: &Value) -> String {
     match input {
         Value::Null => "json.null".into(),

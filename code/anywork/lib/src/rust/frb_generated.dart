@@ -10504,6 +10504,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadWaitTaskRule dco_decode_box_autoadd_bridge_thread_wait_task_rule(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_thread_wait_task_rule(raw);
+  }
+
+  @protected
   BridgeTimelinePatch dco_decode_box_autoadd_bridge_timeline_patch(
     dynamic raw,
   ) {
@@ -19024,12 +19032,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BridgeThreadWaitPresentation(
       intent: dco_decode_bridge_thread_wait_intent(arr[0]),
       state: dco_decode_bridge_thread_wait_state(arr[1]),
       messagesReady: dco_decode_opt_box_autoadd_bool(arr[2]),
+      taskRule: dco_decode_opt_box_autoadd_bridge_thread_wait_task_rule(arr[3]),
     );
   }
 
@@ -19062,6 +19071,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return BridgeThreadWaitTargetStatus.values[raw as int];
+  }
+
+  @protected
+  BridgeThreadWaitTaskRule dco_decode_bridge_thread_wait_task_rule(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeThreadWaitTaskRule.values[raw as int];
   }
 
   @protected
@@ -22334,6 +22351,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadWaitTaskRule?
+  dco_decode_opt_box_autoadd_bridge_thread_wait_task_rule(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_bridge_thread_wait_task_rule(raw);
+  }
+
+  @protected
   BridgeTodoListSnapshot? dco_decode_opt_box_autoadd_bridge_todo_list_snapshot(
     dynamic raw,
   ) {
@@ -25442,6 +25468,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_thread_wait_target_status(deserializer));
+  }
+
+  @protected
+  BridgeThreadWaitTaskRule sse_decode_box_autoadd_bridge_thread_wait_task_rule(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_thread_wait_task_rule(deserializer));
   }
 
   @protected
@@ -36420,10 +36454,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_intent = sse_decode_bridge_thread_wait_intent(deserializer);
     var var_state = sse_decode_bridge_thread_wait_state(deserializer);
     var var_messagesReady = sse_decode_opt_box_autoadd_bool(deserializer);
+    var var_taskRule = sse_decode_opt_box_autoadd_bridge_thread_wait_task_rule(
+      deserializer,
+    );
     return BridgeThreadWaitPresentation(
       intent: var_intent,
       state: var_state,
       messagesReady: var_messagesReady,
+      taskRule: var_taskRule,
     );
   }
 
@@ -36465,6 +36503,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return BridgeThreadWaitTargetStatus.values[inner];
+  }
+
+  @protected
+  BridgeThreadWaitTaskRule sse_decode_bridge_thread_wait_task_rule(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeThreadWaitTaskRule.values[inner];
   }
 
   @protected
@@ -41296,6 +41343,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadWaitTaskRule?
+  sse_decode_opt_box_autoadd_bridge_thread_wait_task_rule(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_thread_wait_task_rule(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   BridgeTodoListSnapshot? sse_decode_opt_box_autoadd_bridge_todo_list_snapshot(
     SseDeserializer deserializer,
   ) {
@@ -44760,6 +44823,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_thread_wait_target_status(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_bridge_thread_wait_task_rule(
+    BridgeThreadWaitTaskRule self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_thread_wait_task_rule(self, serializer);
   }
 
   @protected
@@ -53370,6 +53442,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bridge_thread_wait_intent(self.intent, serializer);
     sse_encode_bridge_thread_wait_state(self.state, serializer);
     sse_encode_opt_box_autoadd_bool(self.messagesReady, serializer);
+    sse_encode_opt_box_autoadd_bridge_thread_wait_task_rule(
+      self.taskRule,
+      serializer,
+    );
   }
 
   @protected
@@ -53400,6 +53476,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @protected
   void sse_encode_bridge_thread_wait_target_status(
     BridgeThreadWaitTargetStatus self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_thread_wait_task_rule(
+    BridgeThreadWaitTaskRule self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -57568,6 +57653,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_thread_wait_target_status(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_thread_wait_task_rule(
+    BridgeThreadWaitTaskRule? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_thread_wait_task_rule(self, serializer);
     }
   }
 

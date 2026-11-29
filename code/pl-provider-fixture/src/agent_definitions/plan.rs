@@ -297,7 +297,8 @@ pub(super) fn reply(
                     item_id: &phase.wait_call(),
                     call_id: &phase.wait_call(),
                     name: "wait",
-                    arguments: json!({"taskIds": [], "timeoutMs": 45000}).to_string(),
+                    arguments: json!({"kind":"event","source":"inbox", "timeoutMs": 45000})
+                        .to_string(),
                 }],
             )));
         }

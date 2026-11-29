@@ -356,48 +356,7 @@ DateTime? _millisToDateTime(int? ms) =>
 ThreadWaitPresentationView? _decodeWaitJson(String? waitJson) {
   if (waitJson == null || waitJson.trim().isEmpty) return null;
   try {
-    final wait = jsonDecode(waitJson);
-    if (wait is! Map<String, dynamic>) return null;
-    final stateName = wait['state'];
-    final state = ThreadWaitStateView.values
-        .where((value) => value.name == stateName)
-        .firstOrNull;
-    final intent = wait['intent'];
-    if (state == null || intent is! Map<String, dynamic>) return null;
-    final intentKind = intent['kind'];
-    final data = intent['data'];
-    if (data is! Map<String, dynamic>) return null;
-    final ThreadWaitIntentView? parsedIntent = switch (intentKind) {
-      'timer' when data['durationMs'] is int => ThreadWaitTimerIntentView(
-        durationMs: data['durationMs'] as int,
-      ),
-      'events' when data['timeoutMs'] is int && data['targets'] is List =>
-        ThreadWaitEventsIntentView(
-          timeoutMs: data['timeoutMs'] as int,
-          targets: [
-            for (final entry in data['targets'] as List)
-              if (entry is Map<String, dynamic> && entry['taskId'] is String)
-                ThreadWaitTargetView(
-                  taskId: entry['taskId'] as String,
-                  toolName: entry['toolName'] as String?,
-                  summary: entry['summary'] as String?,
-                  summaryTruncated: entry['summaryTruncated'] as bool? ?? false,
-                  status: entry['status'] is String
-                      ? ThreadWaitTargetStatusView.values
-                            .where((value) => value.name == entry['status'])
-                            .firstOrNull
-                      : null,
-                ),
-          ],
-        ),
-      _ => null,
-    };
-    if (parsedIntent == null) return null;
-    return ThreadWaitPresentationView(
-      state: state,
-      messagesReady: wait['messagesReady'] as bool?,
-      intent: parsedIntent,
-    );
+    return readThreadWaitPresentation(jsonDecode(waitJson));
   } on FormatException {
     return null;
   }

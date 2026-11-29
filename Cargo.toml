@@ -24,6 +24,7 @@ members = [
     "code/pl-skill-core",
     "code/pl-lifecycle",
     "code/pl-core",
+    "code/pl-agent-loop",
     "code/pl-dev-support",
     "code/pl-tool",
     "code/tools/filesystem",
@@ -179,6 +180,7 @@ pl-patch = { path = "code/pl-patch" }
 pl-skill-core = { path = "code/pl-skill-core" }
 pl-lifecycle = { path = "code/pl-lifecycle" }
 pl-core = { path = "code/pl-core" }
+pl-agent-loop = { path = "code/pl-agent-loop" }
 pl-dev-support = { path = "code/pl-dev-support" }
 pl-tool = { path = "code/pl-tool" }
 pl-tool-filesystem = { path = "code/tools/filesystem" }

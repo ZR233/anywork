@@ -1312,6 +1312,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_thread_wait_target_status(dynamic raw);
 
   @protected
+  BridgeThreadWaitTaskRule dco_decode_box_autoadd_bridge_thread_wait_task_rule(
+    dynamic raw,
+  );
+
+  @protected
   BridgeTimelinePatch dco_decode_box_autoadd_bridge_timeline_patch(dynamic raw);
 
   @protected
@@ -3380,6 +3385,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadWaitTaskRule dco_decode_bridge_thread_wait_task_rule(dynamic raw);
+
+  @protected
   BridgeTimelineItem dco_decode_bridge_timeline_item(dynamic raw);
 
   @protected
@@ -4567,6 +4575,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeThreadWaitTargetStatus?
   dco_decode_opt_box_autoadd_bridge_thread_wait_target_status(dynamic raw);
+
+  @protected
+  BridgeThreadWaitTaskRule?
+  dco_decode_opt_box_autoadd_bridge_thread_wait_task_rule(dynamic raw);
 
   @protected
   BridgeTodoListSnapshot? dco_decode_opt_box_autoadd_bridge_todo_list_snapshot(
@@ -6212,6 +6224,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeThreadWaitTargetStatus
   sse_decode_box_autoadd_bridge_thread_wait_target_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeThreadWaitTaskRule sse_decode_box_autoadd_bridge_thread_wait_task_rule(
     SseDeserializer deserializer,
   );
 
@@ -8854,6 +8871,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadWaitTaskRule sse_decode_bridge_thread_wait_task_rule(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeTimelineItem sse_decode_bridge_timeline_item(
     SseDeserializer deserializer,
   );
@@ -10341,6 +10363,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeThreadWaitTargetStatus?
   sse_decode_opt_box_autoadd_bridge_thread_wait_target_status(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeThreadWaitTaskRule?
+  sse_decode_opt_box_autoadd_bridge_thread_wait_task_rule(
     SseDeserializer deserializer,
   );
 
@@ -12205,6 +12233,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_thread_wait_target_status(
     BridgeThreadWaitTargetStatus self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_thread_wait_task_rule(
+    BridgeThreadWaitTaskRule self,
     SseSerializer serializer,
   );
 
@@ -15392,6 +15426,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_thread_wait_task_rule(
+    BridgeThreadWaitTaskRule self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_timeline_item(
     BridgeTimelineItem self,
     SseSerializer serializer,
@@ -17108,6 +17148,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_thread_wait_target_status(
     BridgeThreadWaitTargetStatus? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_thread_wait_task_rule(
+    BridgeThreadWaitTaskRule? self,
     SseSerializer serializer,
   );
 

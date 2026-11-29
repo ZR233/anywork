@@ -235,8 +235,15 @@ String? timelineWaitSubtitle(
 String _waitRule(BuildContext context, ThreadWaitPresentationView wait) {
   final l10n = context.l10n;
   return switch (wait.intent) {
-    ThreadWaitEventsIntentView(:final timeoutMs) =>
-      '${l10n.timelineWaitAnyReadyRule} · ${l10n.timelineWaitMaxDuration(_formatDuration(timeoutMs))}',
+    ThreadWaitEventsIntentView(:final timeoutMs) => [
+      switch (wait.taskRule) {
+        ThreadWaitTaskRuleView.allSucceeded =>
+          l10n.timelineWaitAllSucceededRule,
+        ThreadWaitTaskRuleView.anyTerminal => l10n.timelineWaitAnyTerminalRule,
+        null => l10n.timelineWaitAnyReadyRule,
+      },
+      l10n.timelineWaitMaxDuration(_formatDuration(timeoutMs)),
+    ].join(' · '),
     ThreadWaitTimerIntentView(:final durationMs) =>
       l10n.timelineWaitTimerDuration(_formatDuration(durationMs)),
   };
@@ -255,13 +262,14 @@ List<_WaitSource> _waitSources(
           title: _waitTargetLabel(context, target),
           status: _waitTargetStatus(context, target.status),
         ),
-      _WaitSource(
-        icon: Icons.chat_bubble_outline,
-        title: l10n.timelineWaitMessageSource,
-        status: wait.messagesReady == true
-            ? l10n.timelineWaitMessagesReady
-            : l10n.timelineWaitMessagesMayWake,
-      ),
+      if (wait.taskRule == null)
+        _WaitSource(
+          icon: Icons.chat_bubble_outline,
+          title: l10n.timelineWaitMessageSource,
+          status: wait.messagesReady == true
+              ? l10n.timelineWaitMessagesReady
+              : l10n.timelineWaitMessagesMayWake,
+        ),
     ],
     ThreadWaitTimerIntentView(:final durationMs) => [
       _WaitSource(

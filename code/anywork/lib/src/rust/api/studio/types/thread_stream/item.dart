@@ -9,7 +9,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'item.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class BridgeThreadWaitIntent with _$BridgeThreadWaitIntent {
@@ -28,15 +28,21 @@ class BridgeThreadWaitPresentation {
   final BridgeThreadWaitIntent intent;
   final BridgeThreadWaitState state;
   final bool? messagesReady;
+  final BridgeThreadWaitTaskRule? taskRule;
 
   const BridgeThreadWaitPresentation({
     required this.intent,
     required this.state,
     this.messagesReady,
+    this.taskRule,
   });
 
   @override
-  int get hashCode => intent.hashCode ^ state.hashCode ^ messagesReady.hashCode;
+  int get hashCode =>
+      intent.hashCode ^
+      state.hashCode ^
+      messagesReady.hashCode ^
+      taskRule.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -45,7 +51,8 @@ class BridgeThreadWaitPresentation {
           runtimeType == other.runtimeType &&
           intent == other.intent &&
           state == other.state &&
-          messagesReady == other.messagesReady;
+          messagesReady == other.messagesReady &&
+          taskRule == other.taskRule;
 }
 
 enum BridgeThreadWaitState {
@@ -100,3 +107,5 @@ enum BridgeThreadWaitTargetStatus {
   cancelled,
   interrupted,
 }
+
+enum BridgeThreadWaitTaskRule { anyTerminal, allSucceeded }

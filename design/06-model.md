@@ -17,6 +17,8 @@
 
 ### 流式归一化与历史推理回放
 
+智谱 Responses 有时把 `wait` 的 `kind: "task"` 和 `mode: "all" | "any"` 输出为无引号枚举。智谱适配器只在已完成的函数参数中补全这些顶层值的引号，流结束时的回放沿用同一结果。其他值和函数保持原样，修正后的参数仍经过常规工具校验。
+
 - **统一流式事件**：OpenAI Responses WebSocket、Responses HTTP/SSE、OpenAI Chat Completions、DeepSeek 及智谱/GLM 等兼容接口，在进入唯一累积器（accumulator）前必须先归一化为统一的规范事件：响应开始及 ID、正文增量、思考内容、推理概要（reasoning summary）、工具参数增量、工具就绪/完成、用量报告以及完成/失败终态。`pl-core`、Studio 时间线与外部集成方均不解析厂商原始 JSON。
 - **单点类型化归一化**：同一协议族的用量字段别名、缓存明细、推理明细与工具身份只能由共享的类型化归一化器（normalizer）解析一次；SSE、WebSocket 与非流式测试解析器仅负责提取各自的外层传输信封（envelope），不得各自维护字段优先级或回退逻辑——相同的用量或工具报文无论经由哪种传输通道进入，都必须产出完全一致的规范用量与工具身份。底层事件流、解码器与累积器仅服务于单模型运行时及只读诊断投影，不作为宿主公共 API；外部宿主通过运行时的路由构造入口获取模型绑定或辅助请求客户端，执行器接收已构造的运行时及冻结的推理参数。
 - **Responses 正文开始边界**：原生可见协议按官方 [`response.content_part.added`](https://developers.openai.com/api/reference/resources/responses/streaming-events#response.content_part.added) 的真实 `output_text` part 建立规范正文开始；即使 `text` 为空且尚无 delta，也立即沿既有 item 身份、频道及 `content_index` 发出原 `BlockOpened`，进入原可靠 start 接纳链，不等 item done 才补开始。SSE 与 WebSocket 复用同一解码器；同一未闭合 part 的重复 added、后续 delta 和 done 沿原身份归并，不重复开始、复制正文或伪造空 delta。message added 本身不证明存在正文 part，refusal／reasoning part 也不冒充正文；缺失或非法的已知正文 part 结构、身份或索引按原 `invalid_response` 路径失败，已接纳内容仍保留。完成事实继续由原终态路径交付，空正文不产生可见空卡，零字符结构开始不构成首内容延迟或吞吐内容样本。
@@ -33,7 +35,7 @@ Responses 托管调用需要对象载体，使用 `{"data": <作者值>}` 并配
 
 完成模块内部的流状态机负责生成稳定的工具调用身份。工具调用一经解码即具备必填的双重标识（条目标识 `item_id` 与调用标识 `call_id`）：
 - **Responses 协议**：直接使用事件携带的 `item_id` 与 `call_id`，两者同时缺失视为协议错误。由于 Responses 可能先下发仅含上游 `item_id` 的 `output_item.added` 事件，在后续增量或完成事件中才补齐独立的 `call_id`，因此同一工具调用一旦通过任一非空标识进入累积器，后续迟到的元数据必须原地升级该累积器并归并至同一未闭合的工具调用中，严禁拆分为第二个工具调用或第二个模型成员。
-- **Chat Completions 协议**：按分块索引（chunk index）确定性构造流内标识与 `item_id`，并令 `call_id = item_id`。系统不存在可选的 `call_id` 或将两个标识互作回退的归一化路径。
+- **Chat Completions 协议**：按工具调用分块中的数字索引识别并重组同一响应的调用；下发给执行器与后续模型回放都按数字索引顺序。上游工具项 ID 作为 `item_id`，并令 `call_id = item_id`。系统不存在可选的 `call_id` 或将两个标识互作回退的归一化路径。
 - **Gemini GenerateContent 协议**：完整 `functionCall` 按原始 `parts` 的出现顺序归一化为参数完成与调用就绪事实，不能等响应结束后从无序集合恢复调用顺序。上游 `functionCall.id` 可选；缺省或空串不构成可用的上游身份，内部仍须有稳定的调用标识。解码、回放校验和工具结果投影使用相同的身份规则；出站 `functionResponse.id` 由对应原始调用决定，不通过内部标识的字符串前缀推断。
 - **观察锚点**：模型成员与 Current 中的工具输入保留最早稳定的上游条目标识及实际接纳的身份升级；原始 `item_id` 与 `call_id` 继续进入回执，用于协议回放和工具结果匹配。
 

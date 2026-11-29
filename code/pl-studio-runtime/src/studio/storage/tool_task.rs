@@ -79,19 +79,26 @@ pub(crate) fn upgrade_v1_body(bytes: &[u8], call_id: &str) -> Result<HistoryBody
     body(&old.task, &delivery)
 }
 
+pub(crate) async fn read_by_call(
+    reader: &HistoryReader,
+    call_id: &str,
+) -> Result<Option<DurableToolTask>> {
+    let original_id = crate::studio::thread_projection::order::tool_id(call_id);
+    let Some(bytes) = reader
+        .read_committed_tool_receipt(call_id.to_owned(), original_id, BODY_KEY)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let saved: StoredToolTask = serde_json::from_slice(&bytes)?;
+    saved.validate(call_id)?;
+    Ok(Some(DurableToolTask {
+        task: saved.task,
+        delivery: Some(saved.delivery),
+    }))
+}
+
 pub(crate) async fn read(reader: &HistoryReader, id: &str) -> Result<Option<DurableToolTask>> {
-    async fn by_call(reader: &HistoryReader, call_id: &str) -> Result<Option<StoredToolTask>> {
-        let original_id = crate::studio::thread_projection::order::tool_id(call_id);
-        let Some(bytes) = reader
-            .read_committed_tool_receipt(call_id.to_owned(), original_id, BODY_KEY)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let saved: StoredToolTask = serde_json::from_slice(&bytes)?;
-        saved.validate(call_id)?;
-        Ok(Some(saved))
-    }
     if id.is_empty() {
         return Ok(None);
     }
@@ -99,17 +106,14 @@ pub(crate) async fn read(reader: &HistoryReader, id: &str) -> Result<Option<Dura
         .strip_prefix("task:")
         .filter(|call_id| !call_id.is_empty())
     {
-        Some(call_id) => by_call(reader, call_id).await?,
+        Some(call_id) => read_by_call(reader, call_id).await?,
         None => None,
     };
-    let by_exact_call = by_call(reader, id).await?;
+    let by_exact_call = read_by_call(reader, id).await?;
     if by_task.is_some() && by_exact_call.is_some() {
         return Err(HistoryError::Integrity(
             "ambiguous task and call identities".into(),
         ));
     }
-    Ok(by_task.or(by_exact_call).map(|saved| DurableToolTask {
-        task: saved.task,
-        delivery: Some(saved.delivery),
-    }))
+    Ok(by_task.or(by_exact_call))
 }

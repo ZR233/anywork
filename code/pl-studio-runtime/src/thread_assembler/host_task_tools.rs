@@ -4,7 +4,7 @@ use pl_agent_tool::ToolDefinition;
 use pl_core::tool::opaque::Registration;
 use pl_tool::{
     binding::{PreparedNativeTool, ToolCallPolicy, prepare_native_tool, prepare_registration},
-    task_control::{ListTasksTool, TaskControlKind, TaskControlTool},
+    task_control::{ListTasksTool, TaskControlKind},
 };
 
 pub(crate) trait HostTaskSink {
@@ -19,7 +19,7 @@ pub(crate) trait HostTaskSink {
 
 pub(crate) fn list<S: HostTaskSink>(sink: &mut S) -> Result<(), S::Error> {
     sink.list(prepare_native_tool::<ListTasksTool>()?.with_output_schema(
-        pl_agent_tool::typed::output_schema_for::<Vec<pl_tool::task_control::TaskStatusView>>(),
+        pl_agent_tool::typed::output_schema_for::<Vec<pl_core::thread::task::TaskStatusView>>(),
     )?)
 }
 
@@ -56,8 +56,7 @@ impl HostTaskSink for NativeTaskTools<'_> {
     ) -> Result<(), Self::Error> {
         let prepared =
             prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        self.0
-            .push(TaskControlTool::new(kind, definition).registration(prepared));
+        self.0.push(kind.registration(definition, prepared));
         Ok(())
     }
 }

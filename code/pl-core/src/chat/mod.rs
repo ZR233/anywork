@@ -25,6 +25,8 @@ pub use error::ChatError;
 pub use history::ChatHistory;
 pub use item::{
     ChatContents, ChatDraft, ChatItem, ChatItemHeader, ChatKey, ChatPublicationSeed, ChatQuery,
+};
+pub use pl_agent_loop::model::presentation::{
     PresentationPart, presentation_item_id, presentation_prefix,
 };
 pub use session::{ChatAdmission, Session, WeakSession};

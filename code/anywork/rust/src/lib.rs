@@ -1,3 +1,6 @@
+// The generated handler's Send proof traverses the runtime's storage lifecycle futures.
+#![recursion_limit = "256"]
+
 pub mod api;
 mod desktop_instance;
 mod diagnostics;

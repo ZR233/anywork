@@ -1692,7 +1692,7 @@ fn externalize_delivery(
                 extracted,
             )
         }),
-        ToolControl::Continue | ToolControl::EndTurn => None,
+        ToolControl::Continue | ToolControl::EndTurn | ToolControl::SkipRemaining(_) => None,
     };
     let delivered_context = delivery
         .delivered_context
@@ -1981,6 +1981,7 @@ fn rebuild_tool_output(
     match source.control() {
         ToolControl::Continue => {}
         ToolControl::EndTurn => output = output.ending_turn(),
+        ToolControl::SkipRemaining(reason) => output = output.skipping_remaining(reason),
         ToolControl::AwaitInteraction => {
             let interaction = interaction.ok_or(CheckpointBodyError::InvalidBody)?;
             output = output.with_interaction(interaction);

@@ -1,5 +1,5 @@
 use anyhow::Result;
-use pl_core::thread::{CoreEvent, CoreEventSink, CoreLiveEvent};
+use pl_core::thread::{CoreEvent, CoreLiveEvent};
 use tokio::time::Duration;
 
 use crate::history::{
@@ -369,13 +369,14 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
     assert_eq!(store.read_query_count(), baseline_reads);
 
     // 3. TextStreamStarted only changes live status; Work stays pending until Boundary.
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-1".into(),
             item_id: "text-1".into(),
             generation: 0,
         },
-    ));
+    ))
+    .await;
 
     // The status frame is an ordering barrier: no Timeline patch may precede it.
     loop {
@@ -786,14 +787,15 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     }
 
     // Check dual-feed coalesced StreamingText delivery.
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-1".into(),
             item_id: "item-1".into(),
             generation: 0,
         },
-    ));
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    ))
+    .await;
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamDelta {
             attempt_id: "att-1".into(),
             item_id: "item-1".into(),
@@ -801,7 +803,8 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
             text: "abc".into(),
             replace: false,
         },
-    ));
+    ))
+    .await;
     for f in [&feed1, &feed2] {
         let mut saw_stream = false;
         let mut saw_delta = false;
@@ -837,13 +840,14 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     bus.admit_and_broadcast(vec![w_t1]).await?;
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-2".into(),
             item_id: "item-2".into(),
             generation: 0,
         },
-    ));
+    ))
+    .await;
     bus.admit_and_broadcast(vec![make_text_event(
         "ans-t1",
         HistoryEventKind::TextCompleted,
@@ -924,7 +928,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let w_t3_seq = seqs_t3[0];
 
     // Mid-turn cold open while `LiveStatusPhase::Working` merges pre-open & post-open work into ONE WorkGroup.
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::ReasoningDelta {
             attempt_id: "att-3".into(),
             item_id: "reason-3".into(),
@@ -933,7 +937,8 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
             replace: false,
             is_summary: false,
         },
-    ));
+    ))
+    .await;
     // Wait until LiveStatus becomes Working before opening feed3.
     loop {
         if matches!(
@@ -978,13 +983,14 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     bus.admit_and_broadcast(vec![w_t2_b]).await?;
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-3".into(),
             item_id: "item-3".into(),
             generation: 0,
         },
-    ));
+    ))
+    .await;
     bus.admit_and_broadcast(vec![make_text_event(
         "ans-t3",
         HistoryEventKind::TextCompleted,
@@ -1111,13 +1117,15 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     assert!(store.durable_head() >= early_seq);
     let reads_before_attach = store.read_query_count();
     bus_tx.send(Some(live_bus.clone()))?;
-    live_bus.emit(pl_core::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-live".into(),
-            item_id: "item-live".into(),
-            generation: 0,
-        },
-    ));
+    live_bus
+        .emit_core_event(pl_core::thread::CoreEvent::Live(
+            CoreLiveEvent::TextStreamStarted {
+                attempt_id: "att-live".into(),
+                item_id: "item-live".into(),
+                generation: 0,
+            },
+        ))
+        .await;
 
     let mut saw_new_user = false;
     let mut saw_stream = false;
@@ -1230,11 +1238,13 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         pl_core::thread::current::RuntimeEpoch::new(),
     );
     bus_tx.send(Some(restarted_bus.clone()))?;
-    restarted_bus.emit(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
-        attempt_id: "att-restarted".into(),
-        item_id: "item-restarted".into(),
-        generation: 0,
-    }));
+    restarted_bus
+        .emit_core_event(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
+            attempt_id: "att-restarted".into(),
+            item_id: "item-restarted".into(),
+            generation: 0,
+        }))
+        .await;
     loop {
         if let Some(ConversationEvent::LiveStatus(snapshot)) =
             tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?
@@ -1748,7 +1758,89 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
 }
 
 #[tokio::test]
-async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -> Result<()> {
+async fn meta_bus_admits_history_only_from_the_ordered_handoff() -> Result<()> {
+    use pl_core::{
+        context::{AgentMessageKind, OpaquePayload},
+        thread::{ThreadHandle, inbox::ThreadMessage},
+    };
+    use std::num::NonZeroUsize;
+
+    let temp = tempfile::tempdir()?;
+    let id = "ordered-handoff";
+    let store = HistoryStore::open(
+        &temp.path().join("history.sqlite"),
+        id,
+        HistoryLimits::default(),
+    )
+    .await?;
+    tokio::time::pause();
+    let thread = ThreadHandle::start_current(id.into(), None)?;
+    let mut child = test_thread(id);
+    child.parent_thread_id = Some("source".into());
+    let bus = MetaEventBus::open(child, store.clone(), thread.runtime_epoch());
+    bus.observe_loop(thread.clone());
+    for message in ["first", "second"] {
+        thread
+            .send_message(ThreadMessage {
+                id: message.into(),
+                source_id: "agent:source".into(),
+                kind: AgentMessageKind::Unclassified,
+                payload: OpaquePayload::text(message),
+                context: Vec::new(),
+            })
+            .await?;
+    }
+    let exports = thread.history_export_page(0, NonZeroUsize::new(8).unwrap())?;
+    let last = exports.last().unwrap().effect.sequence;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), bus.wait_admitted_commit(last))
+            .await
+            .is_err(),
+        "the lossy observer must not admit an export while the ordered handoff is held"
+    );
+    tokio::time::resume();
+    for export in exports {
+        bus.ensure_durable_commit(id, export).await;
+    }
+    bus.flush_through_commit(last).await?;
+    let (_, originals, _) = store
+        .reader()
+        .events_window(
+            crate::history::HistoryEventsQuery::Originals {
+                scope: crate::ChatScope {
+                    query_class: crate::ChatClassFilter::All {},
+                    parent_id: None,
+                },
+            },
+            None,
+            None,
+            true,
+            crate::history::HistoryDemand::default(),
+        )
+        .await?;
+    let received = originals
+        .iter()
+        .filter_map(|record| match &record.source {
+            Some(ChatSourceId::InboxMessage { message_id, .. })
+                if record.kind == HistoryEventKind::InboxMessageReceived =>
+            {
+                Some((record.seq, message_id.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        received.into_values().collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    thread.close().await?;
+    bus.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("child-history.sqlite");
     let store = HistoryStore::open(&db_path, "child-1", HistoryLimits::default()).await?;
@@ -1781,6 +1873,22 @@ async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -
         inbox: std::sync::Arc::from([inbox.clone()]),
         ..Default::default()
     };
+    // An observer installed after receipt may see the live consumption commit before replay
+    // supplies the older admission. Only the original admission owns the message identity.
+    let consumed = std::sync::Arc::new(pl_core::thread::HistoryExport {
+        effect: std::sync::Arc::new(pl_core::thread::ThreadEffectBatch {
+            thread_id: "child-1".into(),
+            sequence: 2,
+            committed_at: 2_000,
+            consumed_messages: Some(1),
+            ..Default::default()
+        }),
+        state: state.clone(),
+        output_claim: None,
+    });
+    bus.ensure_durable_commit("child-1", consumed).await;
+    bus.wait_admitted_commit(2).await?;
+
     let effect = pl_core::thread::ThreadEffectBatch {
         thread_id: "child-1".into(),
         sequence: 1,
@@ -1793,14 +1901,14 @@ async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -
         state,
         output_claim: None,
     });
-    bus.sink()
-        .emit(pl_core::thread::CoreEvent::Durable(std::sync::Arc::new(
-            pl_core::thread::CoreCommitEvent {
-                thread_id: "child-1".into(),
-                sequence: 1,
-                export,
-            },
-        )));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(std::sync::Arc::new(
+        pl_core::thread::CoreCommitEvent {
+            thread_id: "child-1".into(),
+            sequence: 1,
+            export,
+        },
+    )))
+    .await;
     bus.wait_admitted_commit(1).await?;
 
     let reader = store.reader();
@@ -1818,11 +1926,14 @@ async fn meta_bus_translates_child_inbox_message_without_duplicate_event_ids() -
             crate::history::HistoryDemand::default(),
         )
         .await?;
+    let item_id = crate::studio::thread_projection::order::message_id("msg-1");
     let inbox_events: Vec<_> = originals
         .iter()
-        .filter(|ev| ev.kind == HistoryEventKind::InboxMessageReceived)
+        .filter(|ev| ev.entity_id.as_deref() == Some(item_id.as_str()))
         .collect();
     assert_eq!(inbox_events.len(), 1);
+    assert_eq!(inbox_events[0].kind, HistoryEventKind::InboxMessageReceived);
+    assert_eq!(inbox_events[0].occurred_at, Some(1_000_000));
     assert!(matches!(
         inbox_events[0].source,
         Some(ChatSourceId::InboxMessage { ref message_id, .. }) if message_id == "msg-1"
@@ -1919,7 +2030,8 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
     });
     let mut rx = bus.subscribe();
     let reads = store.read_query_count();
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit.clone()));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit.clone()))
+        .await;
     let error = tokio::time::timeout(Duration::from_secs(2), bus.wait_admitted_commit(1))
         .await?
         .expect_err("capacity failure must not be acknowledged");
@@ -1933,7 +2045,8 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
     );
     drop(paused);
     store.flush().await?;
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
+        .await;
     let admitted = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let super::meta_bus::ThreadMetaEvent::History { record, .. } = rx.recv().await? {
@@ -2042,7 +2155,8 @@ async fn meta_bus_records_hidden_input_lifecycle_and_step_preemption_events() ->
             output_claim: None,
         }),
     });
-    bus.sink().emit(pl_core::thread::CoreEvent::Durable(commit));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
+        .await;
     bus.wait_admitted_commit(1).await?;
 
     let reader = store.reader();
@@ -2181,7 +2295,8 @@ async fn meta_bus_streaming_soft_preemption_keeps_partial_text_and_suppresses_in
             output_claim: None,
         }),
     });
-    bus.sink().emit(pl_core::thread::CoreEvent::Durable(commit));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
+        .await;
     bus.wait_admitted_commit(1).await?;
 
     let (_, originals, _) = store

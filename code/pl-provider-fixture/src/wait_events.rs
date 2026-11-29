@@ -265,7 +265,7 @@ fn sleep_args(duration_ms: u64) -> Value {
 }
 
 fn exec_args(command: &str) -> Value {
-    crate::lua::arguments("exec_command", &json!({ "command": command }))
+    crate::lua::background_arguments("exec_command", &json!({ "command": command }))
 }
 
 fn wait_args(call_ids: &[&str], timeout_ms: u64) -> Value {

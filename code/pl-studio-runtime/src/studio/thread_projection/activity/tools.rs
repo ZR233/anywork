@@ -139,7 +139,13 @@ pub(super) fn wait_presentation(
             crate::ThreadToolState::Running(crate::RunningThreadTool::new(String::new()))
         }
     };
-    super::super::wait::project_wait(Some(state), &task.tool_id, arguments, &tool_lifecycle)
+    super::super::wait::project_wait(
+        Some(state),
+        &task.call_id,
+        &task.tool_id,
+        arguments,
+        &tool_lifecycle,
+    )
 }
 
 /// 工具条目的参数事实：完整性判断与摘要。

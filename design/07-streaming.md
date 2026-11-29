@@ -13,10 +13,12 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 
 ## 7.2 单一元事件总线与零真空拼接
 
-Core 线程主循环通过单一通道发射无状态 `CoreEvent`，由 `pl-studio-runtime` 的单点翻译器归类后进入 `MetaEventBus`：
+原生会话主循环通过 `LoopEventBus` 发布领域事件。订阅原子取得运行代次、最后序号及内存视图，后续事件按同一代次续接。`MetaEventBus` 通过领域广播接收瞬态信号，追不上时重新订阅当前视图。历史事实由独立交接按提交顺序交给同一个翻译器，广播缺口不会让靠后的事实先写入历史：
 
 1. **规范历史事实（`Durable`）**：翻译器按 `history_events.timeline_role`（`0=hidden` / `1=work` / `2=boundary`）与 16 KiB 混合正文规则组装不可变历史事件，**纯内存**同步追加到 `HistoryStore` 的未入库内存日志（`UnflushedLog`）并立即分配单调 `seq`（严禁在热路径查询 SQLite），随后向 `MetaEventBus` 广播；后台持久化工作者异步批量 `INSERT` 写入 `history.sqlite` 并在事务提交后安全回收已落盘内存。
-2. **瞬态实时信号（`Ephemeral`）**：流式文本开始/增量/结束、思考摘要增量、工具进度增量、压缩开始与模型断连重连恢复态不写历史库，由元事件所有者更新实时状态机，再发布 typed `LiveStatusSnapshot`；不额外把原始瞬态事件转发给主时间线。
+2. **瞬态实时信号（`Live`）**：流式文本开始/增量/结束、思考摘要增量、工具进度增量、压缩开始与模型断连重连恢复态不写历史库，由元事件所有者更新实时状态机，再发布 typed `LiveStatusSnapshot`；不额外把原始瞬态事件转发给主时间线。
+
+模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。Studio 用同一次实际传输的累计用量差计算实时速度。该通道独享容量与序号，逐次费用仍由可靠结算确认。
 
 由此保证：**已产生但尚未落盘 SQLite 的内存历史**与**已落盘历史**在同一个进程内对时间线数据处理层立即可见，彻底消除批处理窗口真空。
 
@@ -36,7 +38,7 @@ Core 线程主循环通过单一通道发射无状态 `CoreEvent`，由 `pl-stud
   - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
-若后端广播消费者发生滞后，`ConversationFeed` 发出 `ResyncRequired`。桌面时间线关闭旧句柄，打开新句柄并从首个 `TimelinePatch::Reset` 重建对应窗口。
+若后端广播消费者发生滞后，`ConversationFeed` 重新订阅元事件，刷新实时视图并从已应用序号补读内存历史。补读会核对是否连续并忽略重复记录。历史缺口超出保留范围时，Feed 发出 `ResyncRequired`，桌面时间线重新打开句柄并用第一个 `TimelinePatch::Reset` 重建窗口。
 
 ## 7.4 HTTP 与 FRB 边界
 

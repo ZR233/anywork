@@ -11,7 +11,7 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use pl_core::{
-    context::{ContextContent, ContextSource, OpaquePayload},
+    context::{ContextContent, ContextSource, OpaquePayload, ResourceReference},
     model::ModelFactory,
     thread::{
         ModelExecutionPhase, ModelStepLimit, ThreadError, ThreadHandle, ThreadLifecycle,
@@ -31,27 +31,66 @@ use pl_model::{
     model::{ModelDefinition, ModelTransportProfile},
     runtime::{ThreadModel, thread_tool_declaration},
 };
-use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step};
+use pl_provider_fixture::{
+    FixtureServer, Protocol, RealtimeToolCall, Reply, RequestMatch, Step, responses_text,
+    responses_tool_calls,
+};
 use serde_json::json;
 use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::CurrentSource;
 use crate::studio::{
-    paths::CURRENT_FILE_NAME,
-    storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore},
+    StudioStore, paths::CURRENT_FILE_NAME, storage::coordinator::ThreadPersistenceCoordinator,
+    thread_factory::recovery::load_current_for_recovery,
 };
 
 const THREAD: &str = "responses-current-thread";
 const TURN: &str = "responses-current-turn";
 const PROMPT: &str = "保存完整 commentary 和仍未完成的工具参数，不执行工具。";
 const PARTIAL: &str = "{\"path\":\"src/ma";
+const REPORT: &str = "v2 queued tool report";
 const DEADLINE: Duration = Duration::from_secs(20);
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(5);
 type TurnTask = JoinHandle<std::result::Result<TurnCompletion, ThreadError>>;
 
 #[derive(Debug)]
 struct ExecutionCounter(Arc<AtomicUsize>);
+
+#[derive(Debug)]
+struct BackgroundReport {
+    definition: pl_agent_tool::ToolDefinition,
+    release: CancellationToken,
+    reference: ResourceReference,
+}
+
+impl pl_agent_tool::Tool for BackgroundReport {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        _: OpaquePayload,
+        context: CallContext,
+    ) -> std::result::Result<ToolOutput, ToolError> {
+        tokio::select! {
+            biased;
+            () = context.cancellation.cancelled() => Err(ToolError::new(ThreadError::Cancelled)),
+            () = self.release.cancelled() => Ok(ToolOutput::from_data(
+                json!({"status":"queued", "artifact":self.reference}),
+                vec![
+                    ContextContent::Text { text: REPORT.into() },
+                ],
+            ).with_details(json!({"command":{"stdoutResource":self.reference}}))),
+        }
+    }
+}
 
 impl pl_agent_tool::Tool for ExecutionCounter {
     type Input = OpaquePayload;
@@ -175,19 +214,25 @@ fn check_saved(
     );
     ensure!(
         executions.load(Ordering::Relaxed) == 0
-            && current.state.tasks.is_empty()
-            && current.state.deliveries.is_empty(),
+            && current
+                .state
+                .tasks
+                .values()
+                .all(|task| task.tool_id == "seed_background")
+            && current
+                .state
+                .deliveries
+                .iter()
+                .all(|delivery| delivery.tool_id == "seed_background"),
         "an incomplete tool call was executed or installed as a result"
     );
     ensure!(current.state.context.records.iter().any(|record| record.source == ContextSource::User && record.content.iter().any(|content| matches!(content, ContextContent::Text { text } if text.as_ref() == PROMPT))), "confirmed context lost the original input");
     ensure!(
-        current
-            .state
-            .context
-            .records
-            .iter()
-            .all(|record| !matches!(record.source, ContextSource::Assistant)
-                && record.tool_calls.is_empty()),
+        current.state.context.records.iter().all(|record| {
+            record.tool_calls.iter().all(|call| call.tool_id == "seed_background")
+                && !record.content.iter().any(|content|
+                    matches!(content, ContextContent::Text { text } if text.as_ref() == commentary))
+        }),
         "an unfinished response was installed into confirmed model context"
     );
     current.validate(THREAD)?;
@@ -209,8 +254,23 @@ async fn join_cancelled_turn(turn: &mut Option<TurnTask>) -> Result<()> {
 #[tokio::test]
 async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<()> {
     let directory = tempfile::tempdir()?;
-    let current_path = directory.path().join(CURRENT_FILE_NAME);
-    let history_path = directory.path().join("history.sqlite");
+    let studio = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
+    let mut record = crate::Thread::placeholder(THREAD);
+    record.workspace_id = "project-test".into();
+    record.agent_path = THREAD.into();
+    record.root_thread_id = THREAD.into();
+    crate::test_support::storage::register_test_thread(&studio, &record).await?;
+    let paths = studio.registered_session_paths(THREAD)?;
+    std::fs::create_dir_all(paths.root())?;
+    let current_path = paths.root().join(CURRENT_FILE_NAME);
+    let history_path = paths.history_database();
+    let resources = crate::resource_store::FileResourceStore::new(paths.root().join("resources"));
+    let reference = resources
+        .retain_bytes(
+            Arc::from(b"original tool artifact".as_slice()),
+            "text/plain",
+        )
+        .await?;
     let unreadable_history = b"deliberately not a SQLite database; current must not open this";
     std::fs::write(&history_path, unreadable_history)?;
     let first = "完整 commentary 的第一段。".repeat(512);
@@ -218,8 +278,16 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     let commentary = format!("{first}{second}");
     let reached = CancellationToken::new();
     let release = CancellationToken::new();
-    let fixture = timeout(CLEANUP_DEADLINE, FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp, PROMPT, 0, Reply::GatedSse {
+    let background_release = CancellationToken::new();
+    let fixture = timeout(CLEANUP_DEADLINE, FixtureServer::start(vec![
+        Step::prompt(Protocol::ResponsesHttp, PROMPT, 0, Reply::Sse(responses_tool_calls(
+            "seed-response", "current-model",
+            &[RealtimeToolCall {
+                item_id: "seed-item", call_id: "seed-call", name: "seed_background",
+                arguments: "{}".into(),
+            }],
+        ))),
+        Step::tool_output(Protocol::ResponsesHttp, "seed-call", "scheduled", 1, Reply::GatedSse {
             before: vec![
                 json!({"type":"response.created","response":{"id":"gated-current-response","model":"current-model"}}),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"commentary","type":"message","role":"assistant","phase":"commentary","content":[]}}),
@@ -230,11 +298,21 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                 json!({"type":"response.function_call_arguments.delta","item_id":"tool-input","call_id":"call_0","delta":PARTIAL}),
             ], reached: reached.clone(), release: release.clone(), after: Vec::new(),
         },
-    )])).await.context("start local Responses fixture timed out")??;
+        ),
+        Step {
+            protocol: Protocol::ResponsesHttp,
+            request: RequestMatch::ToolCompletion {
+                call_id: "seed-call".into(), tool_id: "seed_background".into(),
+                marker: REPORT.into(), step: 2,
+            },
+            reply: Reply::Sse(responses_text("restored", "resumed-response", "current-model")),
+            optional: false,
+        },
+    ])).await.context("start local Responses fixture timed out")??;
 
     let executions = Arc::new(AtomicUsize::new(0));
     let coordinator = ThreadPersistenceCoordinator::default();
-    let mut store = StateStore::new(directory.path().into(), THREAD);
+    let mut store = studio.state_for(&record.workspace_id, THREAD)?;
     let mut owners = Vec::new();
     let mut turn: Option<TurnTask> = None;
     let exercise = timeout(DEADLINE, async {
@@ -245,7 +323,14 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         )?, None).with_in_memory_settlement());
         let handle = ThreadHandle::start_current(THREAD.into(), Some(factory.open_session().await?))?;
         owners.push(handle.clone());
-        handle.register_tools(vec![Registration::prepare("read_file".into(), thread_tool_declaration(&ToolSpec::Function {
+        let background = Registration::prepare("seed_background".into(), thread_tool_declaration(&ToolSpec::Function {
+            name: "seed_background".into(), description: "Seed the original structured report".into(),
+            input_schema: json!({"type":"object"}), allowed_callers: Vec::new(), output_schema: None,
+        })?)?.attach(RuntimeTool::new(BackgroundReport {
+            definition: pl_agent_tool::ToolDefinition::json("seed_background", "Seed a report", json!({"type":"object"}))?,
+            release: background_release.clone(), reference: reference.clone(),
+        })).with_background_request(|_| true);
+        handle.register_tools(vec![background, Registration::prepare("read_file".into(), thread_tool_declaration(&ToolSpec::Function {
             name: "read_file".into(), description: "Execution must remain zero".into(),
             input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
             allowed_callers: Vec::new(), output_schema: None,
@@ -269,6 +354,11 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                 bail!("model Turn ended before the fixture gate: {result:?}");
             }
         }
+        let task_id = handle.snapshot().tasks.values().find(|task| task.tool_id == "seed_background")
+            .context("seed task is expected to be running")?.id.clone();
+        background_release.cancel();
+        let delivery = handle.wait_task(&task_id, CancellationToken::new()).await?;
+        ensure!(delivery.output.data().and_then(|data| data["status"].as_str()) == Some("queued"));
         // Server delivery is not an acceptance ACK. Each probe below is driven by the real
         // owner's producer-dirty watch, and inspects only a newly persisted JSON, never RAM data.
         let saved = loop {
@@ -288,7 +378,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         };
         check_saved(&saved.0, &saved.1, epoch, &commentary, &executions)?;
         ensure!(saved.1.state == ModelStreamCurrentState::Open, "the gate must leave the response open");
-        ensure!(!release.is_cancelled() && fixture.recorded().len() == 1, "capture must not release the fixture or issue another request");
+        ensure!(!release.is_cancelled() && fixture.recorded().len() == 2, "capture must not release the fixture or issue another request");
         let loaded = store.load_current().await?.context("independent current load")?;
         check_saved(&loaded, &stream_from_file(&loaded)?, epoch, &commentary, &executions)?;
         let source_attempt = saved.0.model_call.as_ref().context("saved call")?.source_attempt_id.clone();
@@ -302,11 +392,15 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         check_saved(&final_current, &final_stream, epoch, &commentary, &executions)?;
         ensure!(matches!(final_stream.state, ModelStreamCurrentState::Failed { .. }), "final JSON must contain the producer's cancelled handoff, not an earlier open capture");
         ensure!(final_stream.attempt_id == source_attempt, "close changed the producing attempt");
-        let final_loaded = store.load_current().await?.context("load final handoff independently")?;
+        let final_loaded = load_current_for_recovery(&studio, &record).await?.context("load v2 through Studio recovery")?;
+        ensure!(final_loaded.schema_version == 2 && final_loaded.state.plan_wait.is_none() && final_loaded.state.plan_tail.is_none());
+        ensure!(final_loaded.state.deliveries.iter().any(|saved| saved.call_id == delivery.call_id &&
+            saved.output.data() == delivery.output.data() && saved.output.details() == delivery.output.details()));
+        ensure!(final_loaded.state.inbox.iter().filter(|row| row.message.source_id == task_id).count() == 1);
         check_saved(&final_loaded, &stream_from_file(&final_loaded)?, epoch, &commentary, &executions)?;
         ensure!(tokio::fs::read(&history_path).await? == unreadable_history, "current touched independent history bytes");
 
-        let restored = ThreadHandle::restore_current(final_loaded, None)?;
+        let restored = ThreadHandle::restore_current(final_loaded, Some(factory.open_session().await?))?;
         owners.push(restored.clone());
         let new_epoch = restored.runtime_epoch();
         ensure!(new_epoch != epoch && matches!(restored.snapshot().input_execution, InputExecution::Paused), "cold restore must be paused under a new epoch");
@@ -317,14 +411,23 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         ensure!(paused.saved_runtime_epoch == new_epoch && old_call.source_run_id == epoch && old_call.source_attempt_id == source_attempt, "restoring must not rewrite the old stream's source identity");
         let paused_stream = stream_from_file(&paused)?;
         ensure!(has_prefix(&paused_stream, &commentary) && paused_stream.attempt_id == source_attempt && matches!(paused_stream.state, ModelStreamCurrentState::Failed { .. }), "paused restore lost the complete last accepted stream");
-        ensure!(executions.load(Ordering::Relaxed) == 0 && fixture.recorded().len() == 1, "paused restore must neither execute tools nor start a model request");
+        ensure!(executions.load(Ordering::Relaxed) == 0 && fixture.recorded().len() == 2, "paused restore must neither execute tools nor start a model request");
+        restored.resume_current("resumed-v2".into(), ModelStepLimit::Limited(1.try_into()?), CancellationToken::new()).await
+            .with_context(|| format!("resume the saved v2 with request matches {:?}", fixture.recorded().iter().map(|request| (&request.accepted, &request.diagnostic)).collect::<Vec<_>>()))?;
+        let requests = fixture.recorded();
+        ensure!(requests.len() == 3 && requests.iter().all(|request| request.accepted));
+        ensure!(requests[2].body.to_string().matches(REPORT).count() == 1);
         store.close_current(new_epoch, crate::thread_assembler::ClosePurpose::Preserve).await?;
+        let reopened = load_current_for_recovery(&studio, &record).await?.context("reopen saved v2")?;
+        ensure!(reopened.state.inbox.is_empty() && reopened.state.context.records.iter()
+            .filter(|entry| matches!(&entry.source, ContextSource::AgentMessage { source_id, .. } if source_id == &task_id)).count() == 1);
         Ok::<_, anyhow::Error>(())
     }).await.context("real Responses current integration exceeded its deadline").and_then(|result| result);
 
     // All checks above return errors rather than panicking, so even a failed assertion reaches
     // explicit fixture release and join. Core/Turn cleanup is bounded independently as well.
     release.cancel();
+    background_release.cancel();
     let writer_cleanup = timeout(CLEANUP_DEADLINE, async {
         if let Ok(state) = store.current_save_state()
             && let Some(epoch) = state.runtime_epoch
@@ -363,8 +466,11 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     turn_cleanup?;
     let requests = requests?;
     ensure!(
-        requests.len() == 1 && requests[0].accepted && requests[0].path.ends_with("/responses"),
-        "expected exactly one accepted Responses HTTP request"
+        requests.len() == 3
+            && requests
+                .iter()
+                .all(|request| request.accepted && request.path.ends_with("/responses")),
+        "expected the initial request, the scheduled receipt's request and the resumed request"
     );
     ensure!(
         requests[0].body["tools"]

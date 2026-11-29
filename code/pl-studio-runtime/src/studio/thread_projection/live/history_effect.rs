@@ -420,11 +420,10 @@ impl LiveProjection {
                     }
                     pl_core::thread::input::InputChange::Transition { id, .. } => id == &item.id,
                 })
-                || state
-                    .inbox
-                    .iter()
-                    .chain(effect.inbox.iter())
-                    .any(|record| super::super::order::message_id(&record.message.id) == item.id)
+                || super::super::order::is_inbox_message_item(
+                    &item.id,
+                    state.inbox.iter().chain(effect.inbox.iter()),
+                )
             {
                 continue;
             }

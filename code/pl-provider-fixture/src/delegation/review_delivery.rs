@@ -188,7 +188,7 @@ pub(super) fn wait_exception(flow: &Flow<'_>, report: &Report, target: &Spawn) -
         flow.raw(
             &format!("rf-exception-wait-{index}"),
             "wait",
-            json!({"taskIds":[],"timeoutMs":300000}),
+            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
         )?;
     }
     Err(anyhow::anyhow!(

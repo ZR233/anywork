@@ -17,7 +17,7 @@ use pl_core::{
 };
 use pl_tool::{
     exec::TOOL_EXEC,
-    task_control::{TaskControlKind, TaskControlTool, query_definition},
+    task_control::{TaskControlKind, query_definition},
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -111,11 +111,10 @@ impl pl_agent_tool::Tool for CommandResult {
 }
 
 fn query_registration() -> Result<Registration> {
-    Ok(
-        TaskControlTool::new(TaskControlKind::Query, query_definition()).registration(
-            Registration::prepare(QUERY.into(), OpaquePayload::text(QUERY))?,
-        ),
-    )
+    Ok(TaskControlKind::Query.registration(
+        query_definition(),
+        Registration::prepare(QUERY.into(), OpaquePayload::text(QUERY))?,
+    ))
 }
 
 async fn run_turn(owner: &ThreadHandle, turn: &str) -> Result<()> {

@@ -72,6 +72,8 @@ pub(super) async fn run(
 ) {
     use futures::FutureExt;
     let mut updates = thread.subscribe();
+    let mut api_stats = thread.subscribe_api_stats();
+    let mut live_telemetry = super::telemetry::LiveTelemetry::default();
     let mut handoff = state.channel.subscribe();
     let mut persistence = projector.store.thread_persistence().subscribe();
     let mut settings = projector.settings_updates.clone();
@@ -167,11 +169,16 @@ pub(super) async fn run(
         } else {
             None
         };
-        let mut result =
-            std::panic::AssertUnwindSafe(worker.project(&current, products, detail.as_ref()))
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread product projection panicked")));
+        let live_usage = live_telemetry.project(&current);
+        let mut result = std::panic::AssertUnwindSafe(worker.project(
+            &current,
+            products,
+            detail.as_ref(),
+            live_usage.as_ref(),
+        ))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("Thread product projection panicked")));
         if current.lifecycle == ThreadLifecycle::Closed
             && current_close.is_none()
             && let Some(live) = worker.live.as_ref()
@@ -296,7 +303,10 @@ pub(super) async fn run(
                 // Archive faults do not revoke the original Current publisher. Its latest RAM
                 // preview and State keep following this physical owner without a history read.
                 if let Some(live) = worker.live.as_mut() {
-                    if let Err(current_error) = live.stream(&current, detail.as_ref()).await {
+                    if let Err(current_error) = live
+                        .stream(&current, detail.as_ref(), live_usage.as_ref())
+                        .await
+                    {
                         worker.state.progress.send_modify(|progress| {
                             progress.error = Some(Arc::new(current_error));
                         });
@@ -345,6 +355,17 @@ pub(super) async fn run(
                     }
                     Err(broadcast::error::RecvError::Closed) => {}
                 }
+            }
+            change = api_stats.receiver.recv(), if !api_stats.receiver.is_closed() => {
+                match change {
+                    Ok(batch) => live_telemetry.observe(&batch),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        live_telemetry = super::telemetry::LiveTelemetry::default();
+                        api_stats = worker.thread.subscribe_api_stats();
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {}
+                }
+                current = worker.thread.snapshot();
             }
             update = updates.next() => match update {
                 Some(snapshot) => current = snapshot,
@@ -499,6 +520,7 @@ impl ProjectionWorker {
         snapshot: &ThreadSnapshot,
         products: bool,
         persistence: Option<&crate::ThreadPersistenceSnapshot>,
+        live_usage: Option<&crate::ThreadRuntimeLiveUsage>,
     ) -> Result<()> {
         let Self {
             services,
@@ -535,7 +557,7 @@ impl ProjectionWorker {
         let live = live
             .as_mut()
             .expect("live projection owner was just installed");
-        live.stream(snapshot, persistence).await?;
+        live.stream(snapshot, persistence, live_usage).await?;
         live.observe_storage(snapshot, persistence);
         live.first_send &= *continuous;
         // The projection owner is the single producer of realtime content: it folds every admitted
@@ -607,7 +629,7 @@ impl ProjectionWorker {
             transfer_terminal(services, state).await?;
         }
         // Streaming previews change without a commit and belong to the same publisher.
-        live.stream(snapshot, persistence).await?;
+        live.stream(snapshot, persistence, live_usage).await?;
         // The typed storage state is one owner fact: it is republished here whether this pass was
         // triggered by a commit, a preview or the coordinator's own typed status changing.
         live.observe_storage(snapshot, persistence);

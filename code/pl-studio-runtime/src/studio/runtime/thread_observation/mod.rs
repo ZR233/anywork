@@ -13,6 +13,7 @@ mod live_owner;
 mod registry;
 mod reports;
 mod slot;
+mod telemetry;
 mod worker;
 pub(in crate::studio) use live_owner::RetainedProjection;
 pub(crate) use registry::Observation;

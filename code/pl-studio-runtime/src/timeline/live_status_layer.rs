@@ -371,6 +371,25 @@ impl LiveStatusDataLayer {
             .snapshot()
     }
 
+    pub(super) fn replace_from_baseline(&self, events: &[CoreLiveEvent]) -> LiveStatusSnapshot {
+        let replacement = Self::default();
+        for event in events {
+            replacement.on_live_event(event);
+        }
+        replacement.flush_coalesced();
+        let mut replacement = replacement
+            .state
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        replacement.revision = state.revision.saturating_add(1);
+        *state = replacement;
+        state.snapshot()
+    }
+
     /// Applies an ephemeral `CoreLiveEvent`. Returns `Some(snapshot)` if listeners should be
     /// notified immediately (`None` when a delta was buffered for 16ms coalescing).
     pub fn on_live_event(&self, event: &CoreLiveEvent) -> Option<LiveStatusSnapshot> {

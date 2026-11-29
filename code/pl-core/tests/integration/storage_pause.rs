@@ -768,8 +768,8 @@ impl pl_agent_tool::Tool for HeldTool {
     }
 }
 
-#[tokio::test]
-async fn concurrent_tool_results_remain_owned_until_storage_recovers() {
+#[tokio::test(start_paused = true)]
+async fn concurrent_direct_tools_wait_for_results_and_preserve_them_during_storage_failure() {
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
     let (model, requests) = ScriptedModel::new(&["first", "second"]);
@@ -802,7 +802,7 @@ async fn concurrent_tool_results_remain_owned_until_storage_recovers() {
 
     let mut input = turn("two-in-flight");
     input.max_model_steps = ModelStepLimit::Limited(1.try_into().unwrap());
-    let mut runner = tokio::spawn({
+    let runner = tokio::spawn({
         let thread = thread.clone();
         async move { thread.run_turn(input).await }
     });
@@ -812,36 +812,22 @@ async fn concurrent_tool_results_remain_owned_until_storage_recovers() {
     })
     .await
     .expect("both tools started before either completed");
-    // The original one-second window still ends while History refuses admission. Its already
-    // funded Running receipts are local facts, not new work that must wait for storage recovery.
-    store.fail_now();
-    let dispatched = tokio::time::timeout(Duration::from_secs(5), &mut runner).await;
-    if dispatched.is_err() {
-        for release in &releases {
-            release.notify_one();
-        }
-        store.repair();
-        within(thread.close()).await.unwrap();
-        let _ = within(runner).await.unwrap();
-        panic!("the shared tool deadline was blocked by History admission");
-    }
-    assert_eq!(
-        dispatched
-            .expect("turn dispatch completed")
-            .unwrap()
-            .unwrap()
-            .outcome,
-        TurnOutcome::StepLimit
-    );
-    let acknowledged = thread.snapshot();
-    assert_eq!(acknowledged.tasks.len(), 2);
+    // A held direct call remains part of this batch even after the old handoff window.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    within(thread.set_capacity(Default::default()))
+        .await
+        .unwrap();
+    let running = thread.snapshot();
+    assert_eq!(running.tasks.len(), 2);
     assert!(
-        acknowledged
+        running
             .tasks
             .values()
-            .all(|task| { task.status == TaskStatus::Running && task.acknowledgement.is_some() })
+            .all(|task| { task.status == TaskStatus::Running && task.acknowledgement.is_none() })
     );
-    assert!(acknowledged.persistence.error.is_some());
+    assert!(!runner.is_finished());
+
+    store.fail_now();
 
     for release in &releases {
         release.notify_one();
@@ -889,6 +875,10 @@ async fn concurrent_tool_results_remain_owned_until_storage_recovers() {
         snapshot.persistence.durable_sequence >= pending.commit_sequence
     })
     .await;
+    assert_eq!(
+        within(runner).await.unwrap().unwrap().outcome,
+        TurnOutcome::StepLimit
+    );
     thread.close().await.unwrap();
 }
 
@@ -1612,7 +1602,8 @@ async fn archive_retry_keeps_polling_the_original_model_future() {
                 .attach(pl_core::tool::opaque::RuntimeTool::new(FaultDuringModel {
                     active: active.clone(),
                     obligation: obligation.clone(),
-                })),
+                }))
+                .with_background_request(|_| true),
         ])
         .await
         .unwrap();

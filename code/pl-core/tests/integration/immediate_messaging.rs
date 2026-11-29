@@ -17,9 +17,8 @@ use pl_core::{
         ObservedPartIdentity, ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
     },
     thread::{
-        ContinuationReason, CoreEvent, CoreEventSink, CoreLiveEvent, ExecutionPhase,
-        ModelStepLimit, PreemptedStepPhase, ResumeRequest, ThreadError, ThreadHandle, TurnOutcome,
-        TurnState,
+        ContinuationReason, CoreEvent, CoreLiveEvent, ExecutionPhase, ModelStepLimit,
+        PreemptedStepPhase, ResumeRequest, ThreadError, ThreadHandle, TurnOutcome, TurnState,
         context_preparation::{
             ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
         },
@@ -472,7 +471,8 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(HeldBgTool(
                     bg_release.clone(),
-                ))),
+                )))
+                .with_background_request(|_| true),
             Registration::prepare("AccessTool".into(), OpaquePayload::text("access"))
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(AccessTool {
@@ -706,16 +706,6 @@ async fn explicit_stop_sets_interrupted_and_resume_continues() {
         }
     }
 
-    #[derive(Debug, Default)]
-    struct StopEventLog(Mutex<Vec<CoreLiveEvent>>);
-    impl CoreEventSink for StopEventLog {
-        fn emit(&self, event: CoreEvent) {
-            if let CoreEvent::Live(live) = event {
-                self.0.lock().unwrap().push(live);
-            }
-        }
-    }
-
     let entered = Arc::new(Notify::new());
     let thread = ThreadHandle::start(
         "explicit-stop".into(),
@@ -725,8 +715,7 @@ async fn explicit_stop_sets_interrupted_and_resume_continues() {
         }),
     )
     .unwrap();
-    let live_log = Arc::new(StopEventLog::default());
-    thread.attach_event_sink(live_log.clone()).await.unwrap();
+    let mut live = thread.subscribe_events();
     thread
         .submit_input(msg("m1", "stop me"), Some(driver()))
         .await
@@ -739,12 +728,14 @@ async fn explicit_stop_sets_interrupted_and_resume_continues() {
     })
     .await;
     assert!(
-        live_log.0.lock().unwrap().iter().any(|ev| matches!(
-            ev,
-            CoreLiveEvent::RunActivity {
-                execution: Some(exec)
-            } if exec.id == exec_id && exec.phase == ExecutionPhase::Stopping
-        )),
+        support::drain_loop_events(&mut live)
+            .iter()
+            .any(|ev| matches!(
+                ev,
+                CoreEvent::Live(CoreLiveEvent::RunActivity {
+                    execution: Some(exec)
+                }) if exec.id == exec_id && exec.phase == ExecutionPhase::Stopping
+            )),
         "explicit stop must emit CoreLiveEvent::RunActivity(ExecutionPhase::Stopping)"
     );
     let snap = thread.snapshot();
