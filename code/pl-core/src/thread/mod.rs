@@ -31,7 +31,7 @@ pub use runtime_bundle::{
 mod subscription;
 pub mod task;
 mod task_access;
-pub use task_access::{NestedToolDeclaration, TaskAccess, TaskWaitSnapshot};
+pub use task_access::{NestedToolDeclaration, TaskAccess, TaskWaitMode, TaskWaitSnapshot};
 mod nested;
 mod turn;
 pub(crate) mod usage;

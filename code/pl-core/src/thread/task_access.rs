@@ -54,6 +54,15 @@ impl CompletedTaskLedger {
     }
 }
 
+/// Wake policy for an explicitly authorized task wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TaskWaitMode {
+    #[default]
+    AnyOrMessage,
+    Any,
+    All,
+}
+
 /// A coherent wait result; pending messages remain unconsumed until model admission.
 #[derive(Debug, Clone)]
 pub struct TaskWaitSnapshot {
@@ -544,6 +553,29 @@ impl TaskAccess {
         timeout: Duration,
         cancellation: CancellationToken,
     ) -> Result<TaskWaitSnapshot, ThreadError> {
+        self.wait_for(ids, TaskWaitMode::AnyOrMessage, timeout, cancellation)
+            .await
+    }
+
+    /// Resolves a strictly earlier top-level call in the caller's own model response.
+    pub fn preceding_task_id(&self, index: usize) -> Option<String> {
+        let publication = self.snapshots.borrow();
+        let snapshot = &publication.snapshot;
+        let caller = snapshot.tasks.get(&self.caller)?;
+        snapshot
+            .context
+            .preceding_call(&caller.call_id, index)
+            .map(|call| format!("task:{}", call.call_id))
+    }
+
+    /// Waits for the requested condition without consuming task results or user input.
+    pub async fn wait_for(
+        &self,
+        ids: &[String],
+        mode: TaskWaitMode,
+        timeout: Duration,
+        cancellation: CancellationToken,
+    ) -> Result<TaskWaitSnapshot, ThreadError> {
         if !self.may_wait {
             return Err(ThreadError::TaskAccessDenied);
         }
@@ -619,11 +651,28 @@ impl TaskAccess {
                     .inputs
                     .iter()
                     .any(|record| record.state == input::InputState::Pending);
-                let ready = messages_ready
-                    || user_inputs_ready
-                    || tasks
+                let any_terminal = || {
+                    tasks
                         .iter()
-                        .any(|task| task.status != task::TaskStatus::Running);
+                        .any(|task| task.status != task::TaskStatus::Running)
+                };
+                let ready = user_inputs_ready
+                    || match mode {
+                        TaskWaitMode::AnyOrMessage => messages_ready || any_terminal(),
+                        TaskWaitMode::Any => any_terminal() && missing.is_empty(),
+                        TaskWaitMode::All => {
+                            missing.is_empty()
+                                && (tasks
+                                    .iter()
+                                    .all(|task| task.status == task::TaskStatus::Succeeded)
+                                    || tasks.iter().any(|task| {
+                                        !matches!(
+                                            task.status,
+                                            task::TaskStatus::Running | task::TaskStatus::Succeeded
+                                        )
+                                    }))
+                        }
+                    };
                 (
                     TaskWaitSnapshot {
                         tasks,

@@ -146,6 +146,8 @@ impl PreparedRegistration {
                 may_reveal_tools: false,
                 may_request_interaction: false,
                 may_wait_tasks: false,
+                plan_barrier: false,
+                background_requested: None,
                 may_cancel_tasks: false,
                 scheduling: ToolScheduling::Task,
                 nested: None,
@@ -369,6 +371,8 @@ pub(crate) struct FrozenTool {
     may_wait_tasks: bool,
     may_cancel_tasks: bool,
     scheduling: ToolScheduling,
+    plan_barrier: bool,
+    background_requested: Option<fn(&OpaquePayload) -> bool>,
     nested: Option<NestedToolPolicy>,
     may_call_nested: bool,
     nested_catalog_projection: Option<fn(&[ModelToolDeclaration]) -> OpaquePayload>,
@@ -387,6 +391,7 @@ pub(crate) struct ExecutionAuthority {
     may_wait_tasks: bool,
     may_cancel_tasks: bool,
     solo: bool,
+    plan_barrier: bool,
     nested: Option<NestedToolPolicy>,
     may_call_nested: bool,
 }
@@ -413,6 +418,7 @@ impl ExecutionAuthority {
                 && (!self.may_reveal_tools || current.may_reveal_tools)
                 && (!self.may_request_interaction || current.may_request_interaction)
                 && (!self.may_wait_tasks || current.may_wait_tasks)
+                && (!self.plan_barrier || current.plan_barrier)
                 && (!self.may_cancel_tasks || current.may_cancel_tasks)
                 && self.nested == current.nested
                 && (!self.may_call_nested || current.may_call_nested)
@@ -514,6 +520,19 @@ impl Registration {
         self.binding.may_wait_tasks = true;
         self
     }
+    /// Grants read-only waiting at an ordered barrier in the model's tool plan.
+    pub fn with_plan_wait(mut self) -> Self {
+        self.binding.may_wait_tasks = true;
+        self.binding.plan_barrier = true;
+        self.foreground_coexisting()
+    }
+
+    /// Selects explicit background execution from the tool author's validated input.
+    pub fn with_background_request(mut self, requested: fn(&OpaquePayload) -> bool) -> Self {
+        self.binding.background_requested = Some(requested);
+        self
+    }
+
     /// Grants task cancellation and requires foreground exclusive execution.
     pub fn with_task_cancellation(mut self) -> Self {
         self.binding.may_cancel_tasks = true;
@@ -615,6 +634,7 @@ impl FrozenTool {
             may_wait_tasks: self.may_wait_tasks,
             may_cancel_tasks: self.may_cancel_tasks,
             solo: self.requires_solo_call(),
+            plan_barrier: self.plan_barrier,
             nested: self.nested,
             may_call_nested: self.may_call_nested,
         }
@@ -633,15 +653,28 @@ impl FrozenTool {
             || self.may_update_extensions
             || self.may_reveal_tools
             || self.may_request_interaction
-            || self.may_wait_tasks
+            || (self.may_wait_tasks && !self.plan_barrier)
             || self.may_cancel_tasks
     }
     pub(crate) fn requires_foreground_execution(&self) -> bool {
         self.scheduling != ToolScheduling::Task || self.requires_solo_call()
     }
 
+    pub(crate) fn is_plan_wait(&self) -> bool {
+        self.plan_barrier
+    }
+
+    pub(crate) fn requests_background(&self, input: &OpaquePayload) -> bool {
+        !self.requires_foreground_execution()
+            && self
+                .background_requested
+                .is_some_and(|requested| requested(input))
+    }
+
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
         if (output.control() == super::ToolControl::EndTurn && !self.may_end_turn)
+            || (matches!(output.control(), super::ToolControl::SkipRemaining(_))
+                && !self.plan_barrier)
             || (!output.extension_mutations().is_empty() && !self.may_update_extensions)
             || (!output.revealed_tools().is_empty() && !self.may_reveal_tools)
             || (output.control() == super::ToolControl::AwaitInteraction
@@ -986,6 +1019,9 @@ impl ToolPlan {
                         && previous.may_reveal_tools == next.may_reveal_tools
                         && previous.may_request_interaction == next.may_request_interaction
                         && previous.may_wait_tasks == next.may_wait_tasks
+                        && previous.plan_barrier == next.plan_barrier
+                        && previous.background_requested.is_some()
+                            == next.background_requested.is_some()
                         && previous.may_cancel_tasks == next.may_cancel_tasks
                         && previous.scheduling == next.scheduling
                         && previous.nested == next.nested

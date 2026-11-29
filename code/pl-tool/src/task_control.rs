@@ -1,9 +1,9 @@
 //! Model-callable task controls over the Thread's restricted task capability.
 use pl_core::{
     context::OpaquePayload,
-    thread::{TaskAccess, ThreadError, ToolOutcome},
+    thread::{TaskAccess, TaskWaitMode, ThreadError, ToolOutcome},
     tool::{
-        ToolOutput,
+        PlanSkipReason, ToolOutput,
         opaque::{CallContext, Registration, ToolError},
     },
 };
@@ -47,7 +47,7 @@ impl TaskControlTool {
                 .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
                     "builtin.wait@1",
                 ))
-                .with_task_waiting(),
+                .with_plan_wait(),
             TaskControlKind::Cancel => registration.with_task_cancellation(),
             TaskControlKind::Query => registration,
         }
@@ -57,6 +57,14 @@ impl TaskControlTool {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WaitTasksInput {
+    /// Use "task" for an ordered dependency barrier. Omit for inbox/legacy task readiness.
+    #[serde(default)]
+    pub kind: Option<WaitKind>,
+    #[serde(default)]
+    pub mode: Option<WaitMode>,
+    /// Exact task IDs or zero-based references to an earlier call in this response.
+    #[serde(default)]
+    pub refs: Vec<WaitTaskRef>,
     /// Exact receipt task IDs to observe, including sleep timers. Any selected terminal task or new
     /// Thread message wakes the wait; an empty list observes messages only.
     #[serde(default)]
@@ -65,6 +73,28 @@ pub struct WaitTasksInput {
     #[serde(default)]
     #[schemars(range(min = 1, max = 300000))]
     pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    Task,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitMode {
+    All,
+    Any,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum WaitTaskRef {
+    #[serde(rename_all = "camelCase")]
+    Call { call_index: usize },
+    #[serde(rename_all = "camelCase")]
+    Task { task_id: String },
 }
 
 /// Committed task, inbox, and immediate user-input readiness without consuming bodies.
@@ -87,6 +117,18 @@ pub struct WaitTasksView {
     #[serde(default)]
     pub user_inputs_ready: bool,
     pub timed_out: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<WaitStatus>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitStatus {
+    AllSucceeded,
+    AnyTerminal,
+    TimedOut,
+    InterruptedByInput,
+    Failed,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -110,6 +152,10 @@ enum ControlError {
     MissingRuntime,
     #[error("wait timeout must be between 1 and 300000 milliseconds")]
     Timeout,
+    #[error("task wait requires kind=task, mode=all or any, and nonempty unique refs")]
+    WaitTargets,
+    #[error("callIndex {0} must refer to an earlier call in this response")]
+    WaitCallIndex(usize),
     #[error("result cursor is outside the result or splits a UTF-8 character")]
     Cursor,
     #[error(
@@ -183,14 +229,68 @@ impl pl_agent_tool::Tool for TaskControlTool {
                 if !(1..=300_000).contains(&timeout) {
                     return Err(ToolError::new(ControlError::Timeout));
                 }
+                let (ids, mode) = match (input.kind, input.mode) {
+                    (Some(WaitKind::Task), Some(mode))
+                        if input.task_ids.is_empty() && !input.refs.is_empty() =>
+                    {
+                        let ids = input
+                            .refs
+                            .into_iter()
+                            .map(|reference| match reference {
+                                WaitTaskRef::Call { call_index } => access
+                                    .preceding_task_id(call_index)
+                                    .ok_or(ControlError::WaitCallIndex(call_index)),
+                                WaitTaskRef::Task { task_id } => Ok(task_id),
+                            })
+                            .collect::<Result<Vec<_>, _>>()
+                            .map_err(ToolError::new)?;
+                        if ids.iter().any(String::is_empty)
+                            || ids.iter().collect::<std::collections::BTreeSet<_>>().len()
+                                != ids.len()
+                        {
+                            return Err(ToolError::new(ControlError::WaitTargets));
+                        }
+                        (
+                            ids,
+                            match mode {
+                                WaitMode::All => TaskWaitMode::All,
+                                WaitMode::Any => TaskWaitMode::Any,
+                            },
+                        )
+                    }
+                    (None, None) if input.refs.is_empty() => {
+                        (input.task_ids, TaskWaitMode::AnyOrMessage)
+                    }
+                    _ => return Err(ToolError::new(ControlError::WaitTargets)),
+                };
                 let result = access
-                    .wait(
-                        &input.task_ids,
+                    .wait_for(
+                        &ids,
+                        mode,
                         Duration::from_millis(timeout),
                         context.cancellation.clone(),
                     )
                     .await
                     .map_err(ToolError::new)?;
+                let status = if result.user_inputs_ready {
+                    Some(WaitStatus::InterruptedByInput)
+                } else if result.timed_out {
+                    Some(WaitStatus::TimedOut)
+                } else {
+                    match mode {
+                        TaskWaitMode::AnyOrMessage => None,
+                        TaskWaitMode::Any => Some(WaitStatus::AnyTerminal),
+                        TaskWaitMode::All
+                            if result
+                                .tasks
+                                .iter()
+                                .all(|task| task.status == TaskStatus::Succeeded) =>
+                        {
+                            Some(WaitStatus::AllSucceeded)
+                        }
+                        TaskWaitMode::All => Some(WaitStatus::Failed),
+                    }
+                };
                 let payload = WaitTasksOutput {
                     tasks: result.tasks,
                     messages_ready: result.messages_ready,
@@ -202,9 +302,22 @@ impl pl_agent_tool::Tool for TaskControlTool {
                     messages_ready: payload.messages_ready,
                     user_inputs_ready: payload.user_inputs_ready,
                     timed_out: payload.timed_out,
+                    status,
                 };
                 let details = serde_json::to_value(payload).map_err(ToolError::new)?;
-                Ok(output(&view)?.with_details(details))
+                let output = output(&view)?.with_details(details);
+                let skip = match status {
+                    Some(WaitStatus::InterruptedByInput) => {
+                        Some(PlanSkipReason::InterruptedByInput)
+                    }
+                    Some(WaitStatus::TimedOut) => Some(PlanSkipReason::WaitTimedOut),
+                    Some(WaitStatus::Failed) => Some(PlanSkipReason::WaitFailed),
+                    _ => None,
+                };
+                Ok(match skip {
+                    Some(reason) => output.skipping_remaining(reason),
+                    None => output,
+                })
             }
             TaskControlKind::Query => {
                 let input: QueryTaskInput =
@@ -360,7 +473,7 @@ const LIST_TASKS_TOOL_DESCRIPTION: &str = "List this Thread active and resident 
 
 pub fn wait_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json("wait",
-                "Call wait ALONE in a model response. Observe exact receipt taskIds (including sleep timers): {\"taskIds\":[\"task:call-id\"]}. Any selected terminal task OR new Thread message returns first, not all tasks; already-ready events return immediately. Empty taskIds wait only for messages, including child reports: {\"taskIds\":[],\"timeoutMs\":300000}. Returns readiness without consuming results; full background results and child Turn reports arrive in your next model context. Match childId, turn and input identity before accepting child work. Never put agentId or bare callId in taskIds. Timeout or cancelling wait does not cancel the selected tasks.", pl_agent_tool::typed::input_schema_for::<crate::task_control::WaitTasksInput>()).expect("static tool definition")
+                r#"Top-level dependency barrier. In ONE model response you may declare background exec calls, then wait with {"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}, then a dependent tool. callIndex is zero-based, strictly earlier in this response; across responses use {"taskId":"task:..."} from the receipt. all continues only after every target succeeds; any continues at a terminal target. Failure, timeout or new user input can skip dependent calls. Wait never cancels background tasks and returns statuses only; results arrive separately. With kind, mode and refs omitted, taskIds observes any listed terminal task or inbox message; omit taskIds to wait for inbox messages only."#, pl_agent_tool::typed::input_schema_for::<crate::task_control::WaitTasksInput>()).expect("static tool definition")
         .with_output_schema(crate::binding::program_schema::<WaitTasksView>()).expect("static wait schema")
 }
 

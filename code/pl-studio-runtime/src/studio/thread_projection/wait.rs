@@ -14,7 +14,7 @@ use pl_core::thread::{
     task::{TaskRecord, TaskStatus},
 };
 use pl_tool::session::SleepInput;
-use pl_tool::task_control::{WaitTasksInput, WaitTasksView};
+use pl_tool::task_control::{WaitStatus, WaitTaskRef, WaitTasksInput, WaitTasksView};
 
 /// Projects one wait/sleep call from its canonical arguments, resident tasks and terminal result.
 ///
@@ -22,12 +22,13 @@ use pl_tool::task_control::{WaitTasksInput, WaitTasksView};
 /// wait/sleep payload, or when a succeeded wait has no decodable `WaitTasksView`.
 pub(in crate::studio) fn project_wait(
     snapshot: Option<&ThreadSnapshot>,
+    call_id: &str,
     name: &str,
     arguments: &str,
     state: &ThreadToolState,
 ) -> Option<ThreadWaitPresentation> {
     match name {
-        "wait" => project_event_wait(snapshot, arguments, state),
+        "wait" => project_event_wait(snapshot, call_id, arguments, state),
         "sleep" => project_timer(arguments, state),
         _ => None,
     }
@@ -35,6 +36,7 @@ pub(in crate::studio) fn project_wait(
 
 fn project_event_wait(
     snapshot: Option<&ThreadSnapshot>,
+    call_id: &str,
     arguments: &str,
     state: &ThreadToolState,
 ) -> Option<ThreadWaitPresentation> {
@@ -55,8 +57,26 @@ fn project_event_wait(
             .and_then(|output| decode_wait_view(output.result())),
         _ => None,
     };
-    let mut targets = Vec::with_capacity(input.task_ids.len());
-    for task_id in &input.task_ids {
+    let ids = if let Some(view) = &view {
+        // The committed response retains even targets whose original call has left the live window.
+        view.tasks.iter().map(|task| task.task_id.clone()).collect()
+    } else if input.refs.is_empty() {
+        input.task_ids
+    } else {
+        input
+            .refs
+            .into_iter()
+            .filter_map(|reference| match reference {
+                WaitTaskRef::Task { task_id } => Some(task_id),
+                WaitTaskRef::Call { call_index } => snapshot?
+                    .context
+                    .preceding_call(call_id, call_index)
+                    .map(|call| format!("task:{}", call.call_id)),
+            })
+            .collect()
+    };
+    let mut targets = Vec::with_capacity(ids.len());
+    for task_id in &ids {
         let recovered = view
             .as_ref()
             .and_then(|view| view.tasks.iter().find(|task| task.task_id == *task_id));
@@ -77,7 +97,15 @@ fn project_event_wait(
         ));
     }
     let success = match state {
-        ThreadToolState::Succeeded(_) if view.as_ref()?.timed_out => ThreadWaitState::TimedOut,
+        ThreadToolState::Succeeded(_) => {
+            let view = view.as_ref()?;
+            match view.status {
+                Some(WaitStatus::InterruptedByInput) => ThreadWaitState::Interrupted,
+                Some(WaitStatus::Failed) => ThreadWaitState::Failed,
+                _ if view.timed_out => ThreadWaitState::TimedOut,
+                _ => ThreadWaitState::Ready,
+            }
+        }
         _ => ThreadWaitState::Ready,
     };
     let wait_state = wait_state(state, success);

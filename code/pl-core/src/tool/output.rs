@@ -14,6 +14,16 @@ pub enum ToolControl {
     Continue,
     EndTurn,
     AwaitInteraction,
+    SkipRemaining(PlanSkipReason),
+}
+
+/// Why a dependency barrier prevented the undispatched suffix from starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlanSkipReason {
+    InterruptedByInput,
+    WaitFailed,
+    WaitTimedOut,
 }
 
 /// Complete tool data and the exact content selected for the original model delivery.
@@ -107,6 +117,12 @@ impl ToolOutput {
     pub fn ending_turn(mut self) -> Self {
         self.control = ToolControl::EndTurn;
         self.interaction = None;
+        self
+    }
+
+    /// Prevents dispatch of the remaining plan. Requires a registered plan wait.
+    pub fn skipping_remaining(mut self, reason: PlanSkipReason) -> Self {
+        self.control = ToolControl::SkipRemaining(reason);
         self
     }
 

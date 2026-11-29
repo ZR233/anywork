@@ -145,6 +145,7 @@ pub(super) struct ToolBatch {
     pub(super) waiting: std::collections::BTreeSet<String>,
     pub(super) deadline: Option<tokio::time::Instant>,
     pub(super) foreground: bool,
+    pub(super) plan_wait: Option<String>,
     pub(super) control: Option<crate::tool::ToolControl>,
     pub(super) receipt_operation: Option<String>,
 }
@@ -678,7 +679,7 @@ impl Owner {
         for id in expired {
             let ToolWaiter { reply, .. } = self.tool_waiters.remove(&id).unwrap();
             let _ = reply.send(
-                self.acknowledge_task(&id)
+                self.acknowledge_task(&id, false)
                     .map(|task| ToolDispatch::Running(Box::new(task))),
             );
         }
@@ -705,6 +706,27 @@ impl Owner {
         batch: &mut ToolBatch,
         cancellation: &CancellationToken,
     ) -> Result<bool, ThreadError> {
+        use crate::tool::{PlanSkipReason, ToolControl};
+
+        if let Some(ToolControl::SkipRemaining(reason)) = batch.control {
+            let remaining = &batch.output.tool_calls[batch.next..];
+            if !remaining.is_empty() {
+                let ids = remaining
+                    .iter()
+                    .map(|call| call.call_id.clone())
+                    .collect::<Vec<_>>();
+                self.settle_undispatched_calls(&ids, Some(reason))?;
+                self.claim_output(
+                    batch
+                        .receipt_operation
+                        .clone()
+                        .ok_or(ThreadError::InvalidIdentity)?,
+                );
+                batch.next = batch.output.tool_calls.len();
+                self.publish()?;
+            }
+            return Ok(false);
+        }
         let expired = batch
             .deadline
             .is_some_and(|d| d <= tokio::time::Instant::now());
@@ -713,7 +735,7 @@ impl Owner {
             // Only new dispatch waits for storage; these funded local receipts retire the timer.
             for call in &batch.output.tool_calls[..batch.next] {
                 if batch.waiting.remove(&call.call_id) {
-                    self.acknowledge_task(&call.call_id)?;
+                    self.acknowledge_task(&call.call_id, false)?;
                 }
             }
         }
@@ -783,16 +805,20 @@ impl Owner {
         }
         if batch.foreground {
             batch.foreground = false;
+            batch.plan_wait = None;
             batch.deadline = None;
         }
         for _ in 0..8 {
             let Some(call) = batch.output.tool_calls.get(batch.next) else {
                 return Ok(false);
             };
-            let foreground = self
+            let pending = self
                 .pending
                 .get(&call.call_id)
-                .is_some_and(|p| p.executor.requires_foreground_execution());
+                .ok_or(ThreadError::MissingCall)?;
+            let foreground = pending.executor.requires_foreground_execution();
+            let plan_wait = pending.executor.is_plan_wait();
+            let background = pending.executor.requests_background(&call.arguments);
             if foreground && !batch.waiting.is_empty() {
                 return Ok(false);
             }
@@ -812,6 +838,11 @@ impl Owner {
                             .ok_or(ThreadError::InvalidIdentity)?,
                     )?;
                     batch.next += 1;
+                    if plan_wait {
+                        batch.control =
+                            Some(ToolControl::SkipRemaining(PlanSkipReason::WaitFailed));
+                        return Ok(true);
+                    }
                     continue;
                 }
                 Err(error) => {
@@ -820,7 +851,10 @@ impl Owner {
                 }
             };
             // A completion already available after the segment deadline needs no Running receipt.
-            if expired && let Some(completion) = (&mut execution).now_or_never() {
+            if expired
+                && !background
+                && let Some(completion) = (&mut execution).now_or_never()
+            {
                 let completion = self.commit_tool_execution(completion)?;
                 if let Some(output) = completion.successful_output()
                     && output.control() != crate::tool::ToolControl::Continue
@@ -831,9 +865,16 @@ impl Owner {
                 continue;
             }
             self.background.push(execution);
-            batch.waiting.insert(call.call_id.clone());
             batch.next += 1;
+            if background {
+                self.acknowledge_task(&call.call_id, true)?;
+                continue;
+            }
+            batch.waiting.insert(call.call_id.clone());
             if foreground {
+                if plan_wait {
+                    batch.plan_wait = Some(call.call_id.clone());
+                }
                 batch.foreground = true;
                 batch.deadline = None;
                 return Ok(false);
@@ -842,7 +883,7 @@ impl Owner {
                 tokio::time::Instant::now() + std::time::Duration::from_secs(1)
             });
             if expired {
-                self.acknowledge_task(&call.call_id)?;
+                self.acknowledge_task(&call.call_id, false)?;
                 batch.waiting.remove(&call.call_id);
             }
         }
@@ -1209,6 +1250,14 @@ impl Owner {
                 Ok(false)
             }
             RunPhase::ToolBatch(mut batch) => {
+                if batch.plan_wait.is_some()
+                    && batch.waiting.is_empty()
+                    && self.has_pending_immediate_inputs()
+                {
+                    batch.control = Some(crate::tool::ToolControl::SkipRemaining(
+                        crate::tool::PlanSkipReason::InterruptedByInput,
+                    ));
+                }
                 let dispatch = self.dispatch_tool_batch(&mut batch, &run.input.cancellation);
                 let more = match dispatch {
                     Ok(more) => more,
@@ -1540,6 +1589,7 @@ impl Owner {
                         waiting: Default::default(),
                         deadline: None,
                         foreground: false,
+                        plan_wait: None,
                         control: None,
                         receipt_operation: None,
                     });

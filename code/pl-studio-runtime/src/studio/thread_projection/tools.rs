@@ -262,6 +262,7 @@ fn project_invocation(
     }
     let wait = super::wait::project_wait(
         Some(snapshot),
+        &id,
         invocation.name(),
         invocation.arguments(),
         &state,

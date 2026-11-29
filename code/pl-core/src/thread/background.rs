@@ -5,6 +5,7 @@ impl Owner {
     pub(super) fn acknowledge_task(
         &mut self,
         call_id: &str,
+        scheduled: bool,
     ) -> Result<task::TaskRecord, ThreadError> {
         let mut task = self
             .state
@@ -29,15 +30,16 @@ impl Owner {
                 .iter()
                 .map(|record| record.id.as_str()),
         )?;
+        let mut receipt = serde_json::json!({
+            "taskId": task.id,
+            "toolName": task.tool_id,
+            "status": task.status,
+        });
+        if scheduled {
+            receipt["disposition"] = serde_json::json!("scheduled");
+        }
         let content = vec![ContextContent::Text {
-            text: Arc::from(
-                serde_json::json!({
-                    "taskId": task.id,
-                    "toolName": task.tool_id,
-                    "status": task.status,
-                })
-                .to_string(),
-            ),
+            text: Arc::from(receipt.to_string()),
         }];
         let mut context = self.state.context.clone();
         current::pair_known_call_result(
@@ -82,6 +84,16 @@ impl Owner {
             && let super::execution::RunPhase::ToolBatch(batch) = &mut run.phase
         {
             let belongs_to_batch = batch.waiting.remove(&id);
+            if belongs_to_batch
+                && batch.plan_wait.as_deref() == Some(id.as_str())
+                && result
+                    .as_ref()
+                    .is_ok_and(|completion| completion.successful_output().is_none())
+            {
+                batch.control = Some(crate::tool::ToolControl::SkipRemaining(
+                    crate::tool::PlanSkipReason::WaitFailed,
+                ));
+            }
             if belongs_to_batch
                 && let Ok(completion) = &result
                 && let Some(output) = completion.successful_output()

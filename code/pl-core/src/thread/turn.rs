@@ -43,20 +43,37 @@ impl Owner {
             .filter(|(_, call)| turn_id.is_none_or(|turn| call.turn_id == turn))
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
+        self.settle_undispatched_calls(&selected, None)
+    }
+
+    pub(super) fn settle_undispatched_calls(
+        &mut self,
+        selected: &[String],
+        skip: Option<crate::tool::PlanSkipReason>,
+    ) -> Result<(), ThreadError> {
         if selected.is_empty() {
             return Ok(());
         }
         let mut context = self.state.context.clone();
         let mut deliveries = self.state.deliveries.to_vec();
-        for call_id in &selected {
+        for call_id in selected {
             let Some(call) = self.pending.get(call_id) else {
                 return Err(ThreadError::MissingCall);
             };
-            let content = vec![ContextContent::Text {
-                text: Arc::from(
-                    "Tool call was cancelled before execution. No tool side effects were started.",
+            let output = match skip {
+                Some(reason) => crate::tool::ToolOutput::json(
+                    serde_json::json!({"status": "skipped", "reason": reason}),
                 ),
-            }];
+                None => crate::tool::ToolOutput::new(pl_agent_tool::ToolResult::new(
+                    pl_agent_tool::ToolData::Absent,
+                    vec![ContextContent::Text {
+                        text: Arc::from(
+                            "Tool call was cancelled before execution. No tool side effects were started.",
+                        ),
+                    }],
+                )),
+            };
+            let content = output.content().to_vec();
             let id = super::background::unique_id(
                 &format!("cancelled:{}:{call_id}", context.revision),
                 context.records.iter().map(|record| record.id.as_str()),
@@ -71,7 +88,7 @@ impl Owner {
                         tool_id: call.call.tool_id.clone(),
                     },
                     content: content.clone(),
-                    tool_data: Default::default(),
+                    tool_data: output.result().tool_data().clone(),
                     tool_calls: Vec::new(),
                 },
             )
@@ -80,17 +97,14 @@ impl Owner {
                 target: ToolDeliveryTarget::CallResult,
                 call_id: call_id.clone(),
                 tool_id: call.call.tool_id.clone(),
-                output: crate::tool::ToolOutput::new(pl_agent_tool::ToolResult::new(
-                    pl_agent_tool::ToolData::Absent,
-                    content.clone(),
-                )),
+                output,
                 delivered_context: content,
                 outcome: ToolOutcome::Cancelled,
                 cancellation_cause: None,
             });
         }
         for call_id in selected {
-            self.pending.remove(&call_id);
+            self.pending.remove(call_id);
         }
         self.state.context = context;
         self.state.deliveries = deliveries.into();

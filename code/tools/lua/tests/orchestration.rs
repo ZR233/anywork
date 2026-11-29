@@ -125,6 +125,7 @@ async fn parallel_failure_stops_queued_side_effects_before_explicit_recovery() {
 }
 fn input(code: &str) -> ExecInput {
     ExecInput {
+        background: false,
         code: code.into(),
         args: Default::default(),
         timeout_ms: None,

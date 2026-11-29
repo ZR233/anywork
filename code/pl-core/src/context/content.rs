@@ -209,6 +209,21 @@ pub enum ContextError {
 }
 
 impl ContextSnapshot {
+    /// Finds an earlier call in the same assistant response as the given call.
+    pub fn preceding_call(
+        &self,
+        call_id: &str,
+        index: usize,
+    ) -> Option<&crate::model::ModelToolCall> {
+        let (calls, ordinal) = self.records.iter().find_map(|record| {
+            record
+                .tool_calls
+                .iter()
+                .position(|call| call.call_id == call_id)
+                .map(|ordinal| (&record.tool_calls, ordinal))
+        })?;
+        (index < ordinal).then(|| &calls[index])
+    }
     /// Validates framework relationships without decoding text, resources or opaque payloads.
     ///
     /// # Errors

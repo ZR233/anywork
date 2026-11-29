@@ -421,7 +421,8 @@ fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
     result.push(
         prepared
             .attach(ToolHandle::new(tool))
-            .with_nested_catalog(pl_tool::lua::project_catalog),
+            .with_nested_catalog(pl_tool::lua::project_catalog)
+            .with_background_request(pl_tool::lua::LuaTool::requests_background),
     );
     result
 }
