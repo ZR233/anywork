@@ -771,12 +771,11 @@ async fn websocket_permanent_failure_preserves_usage_and_does_not_replay() {
     assert_eq!(fixture.finish().await.unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn websocket_retry_after_usage_keeps_both_settlements_and_success_usage_separate() {
+async fn billed_retry_fixture() -> FixtureServer {
     let mut success = responses_text("recovered", "after-billed", "recovery-model");
     success.last_mut().unwrap()["response"]["usage"] =
         json!({"input_tokens":5,"output_tokens":3,"total_tokens":8});
-    let fixture = FixtureServer::start(vec![
+    FixtureServer::start(vec![
         Step::prompt(
             Protocol::ResponsesWebSocket,
             "billed retry",
@@ -794,7 +793,12 @@ async fn websocket_retry_after_usage_keeps_both_settlements_and_success_usage_se
         ),
     ])
     .await
-    .unwrap();
+    .unwrap()
+}
+
+#[tokio::test]
+async fn websocket_retry_after_usage_keeps_both_settlements_and_success_usage_separate() {
+    let fixture = billed_retry_fixture().await;
     let session = ModelSession::default();
     let response = runtime(&fixture)
         .complete(
@@ -845,6 +849,73 @@ async fn websocket_retry_after_usage_keeps_both_settlements_and_success_usage_se
             .as_deref(),
         Some("upstream_error")
     );
+    assert_eq!(fixture.finish().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() {
+    use pl_core::thread::{ApiAttemptOutcome, ApiStatsObservation, AttemptOutcome, CoreEvent};
+
+    let fixture = billed_retry_fixture().await;
+    let thread = thread(&fixture).await;
+    let mut domain = thread.subscribe_events();
+    let mut api = thread.subscribe_api_stats();
+    let outcome = thread
+        .run_turn(turn("billed retry", "billed", 1))
+        .await
+        .unwrap();
+    assert_eq!(outcome.model_steps, 1);
+
+    let mut submitted = Vec::new();
+    let mut usage = Vec::new();
+    let mut finished = Vec::new();
+    while let Ok(batch) = api.receiver.try_recv() {
+        assert_eq!(&*batch.request_id, "billed:0");
+        assert_eq!(batch.runtime_epoch, api.runtime_epoch);
+        match &batch.observation {
+            ApiStatsObservation::Submitted => submitted.push(batch.transport_attempt),
+            ApiStatsObservation::Usage {
+                totals,
+                terminal: true,
+            } => {
+                usage.push((batch.transport_attempt, totals.total_tokens));
+            }
+            ApiStatsObservation::Finished(outcome) => {
+                finished.push((batch.transport_attempt, *outcome));
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(submitted.len(), 2);
+    assert_ne!(submitted[0], submitted[1]);
+    assert_eq!(usage, [(submitted[0], Some(14)), (submitted[1], Some(8))]);
+    assert_eq!(
+        finished,
+        [
+            (submitted[0], ApiAttemptOutcome::Failed),
+            (submitted[1], ApiAttemptOutcome::Succeeded),
+        ]
+    );
+
+    let mut commits = Vec::new();
+    while let Ok(batch) = domain.receiver.try_recv() {
+        for event in &batch.events {
+            if let CoreEvent::Durable(commit) = event
+                && let Some(attempt) = &commit.export.effect.attempt
+                && let AttemptOutcome::Committed(output) = &attempt.outcome
+            {
+                commits.push(
+                    pl_model::runtime::model_response_receipt(output)
+                        .unwrap()
+                        .unwrap(),
+                );
+            }
+        }
+    }
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].response.content.as_deref(), Some("recovered"));
+    assert_eq!(commits[0].response.accounting.usage.total_tokens, Some(8));
+    thread.close().await.unwrap();
     assert_eq!(fixture.finish().await.unwrap().len(), 2);
 }
 
