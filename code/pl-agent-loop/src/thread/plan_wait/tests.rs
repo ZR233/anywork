@@ -28,6 +28,31 @@ struct DeferredResult {
     release: Arc<tokio::sync::Notify>,
 }
 
+fn deferred_result(tool_id: &str, release: Arc<tokio::sync::Notify>) -> Registration {
+    let definition =
+        ToolDefinition::json(tool_id, "Deferred result", json!({"type":"object"})).unwrap();
+    Registration::prepare(tool_id.into(), OpaquePayload::text(tool_id))
+        .unwrap()
+        .attach(ToolHandle::new(DeferredResult {
+            definition,
+            release,
+        }))
+        .with_background_request(|_| true)
+}
+
+struct RecordNextRequest(Arc<std::sync::Mutex<Vec<crate::context::ContextSnapshot>>>);
+
+impl ModelSession for RecordNextRequest {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        self.0.lock().unwrap().push(request.context.clone());
+        OnePlan(Vec::new()).prepare(request).await
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
 impl pl_agent_tool::Tool for DeferredResult {
     type Input = OpaquePayload;
     type Context = CallContext;
@@ -448,18 +473,7 @@ async fn interrupt_preserves_wait_and_background_task_until_the_new_execution_re
     let directory = tempfile::tempdir().unwrap();
     let marker = directory.path().join("effect");
     let release = Arc::new(tokio::sync::Notify::new());
-    let background = Registration::prepare("deferred".into(), OpaquePayload::text("deferred"))
-        .unwrap()
-        .attach(ToolHandle::new(DeferredResult {
-            definition: ToolDefinition::json(
-                "deferred",
-                "Deferred result",
-                json!({"type":"object"}),
-            )
-            .unwrap(),
-            release: release.clone(),
-        }))
-        .with_background_request(|_| true);
+    let background = deferred_result("deferred", release.clone());
     let thread = start_plan(
         vec![
             call("background", "deferred", json!({})),
@@ -537,6 +551,157 @@ async fn interrupt_preserves_wait_and_background_task_until_the_new_execution_re
     assert_eq!(repeat.disposition, ContinuationDisposition::Effective);
     assert_eq!(repeat.execution_id, accepted.execution_id);
     thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_resume_with_one_completed_task_preserves_its_body_and_does_not_repeat_unknown_work() {
+    use super::super::current::{CurrentSaveGate, ThreadCurrent};
+    use crate::context::{ContextContent, ContextSource};
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("unexpected-tail");
+    let quick = Arc::new(tokio::sync::Notify::new());
+    quick.notify_one();
+    let source = start_plan(
+        vec![
+            call("a", "slow", json!({})),
+            call("b", "quick", json!({})),
+            call(
+                "wait",
+                "wait",
+                json!({"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}),
+            ),
+            call("dependent", "append_marker", json!({})),
+        ],
+        vec![
+            deferred_result("slow", Arc::new(tokio::sync::Notify::new())),
+            deferred_result("quick", quick),
+            append_marker(marker.clone()),
+        ],
+    )
+    .await;
+    source
+        .attach_current_save_gate(CurrentSaveGate::new(|_, _| Box::pin(async { Ok(()) })))
+        .await
+        .unwrap();
+    let run = run_wait(&source);
+    wait_started(&source).await;
+    source
+        .wait_task("task:b", CancellationToken::new())
+        .await
+        .unwrap();
+    let saved = source
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    let domain_epoch = source.subscribe_events().runtime_epoch;
+    assert!(
+        saved
+            .state
+            .tasks
+            .values()
+            .any(|task| task.call_id == "a" && task.status == TaskStatus::Running)
+    );
+    assert!(
+        saved
+            .state
+            .inbox
+            .iter()
+            .any(|record| record.message.source_id == "task:b")
+    );
+    let encoded = serde_json::to_vec(&saved).unwrap();
+    source.close().await.unwrap();
+    assert!(run.await.unwrap().is_err());
+
+    for add_input in [false, true] {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let restored = ThreadHandle::restore_current(
+            serde_json::from_slice::<ThreadCurrent>(&encoded).unwrap(),
+            Some(DynModelSession::new(RecordNextRequest(seen.clone()))),
+        )
+        .unwrap();
+        let definition = ToolDefinition::json(
+            "wait",
+            "Native waiting",
+            pl_agent_tool::typed::input_schema_for::<WaitSpec>(),
+        )
+        .unwrap();
+        let prepared = Registration::prepare("wait".into(), OpaquePayload::text("wait")).unwrap();
+        restored
+            .register_tools(vec![
+                PlanWait::registration(definition, prepared),
+                append_marker(marker.clone()),
+            ])
+            .await
+            .unwrap();
+        restored
+            .attach_current_save_gate(CurrentSaveGate::new(|_, _| Box::pin(async { Ok(()) })))
+            .await
+            .unwrap();
+        assert_ne!(restored.runtime_epoch(), source.runtime_epoch());
+        assert_ne!(restored.subscribe_events().runtime_epoch, domain_epoch);
+        assert!(restored.snapshot().continuation.is_some());
+        assert!(
+            restored
+                .snapshot()
+                .inbox
+                .iter()
+                .any(|record| record.message.source_id == "task:b")
+        );
+        if add_input {
+            restored
+                .submit_input(
+                    ThreadInput {
+                        id: "only-b".into(),
+                        purpose: InputPurpose::Message,
+                        payload: OpaquePayload::text("only use B"),
+                        context: vec![ContextContent::Text {
+                            text: Arc::from("only use B"),
+                        }],
+                    },
+                    None,
+                )
+                .await
+                .unwrap();
+        }
+        restored
+            .resume_current(
+                "resumed".into(),
+                ModelStepLimit::Limited(1.try_into().unwrap()),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let context = seen.lock().unwrap().pop().unwrap();
+        let paired: Vec<_> = context
+            .records
+            .iter()
+            .filter_map(|record| {
+                let ContextSource::ToolResult { call_id, .. } = &record.source else {
+                    return None;
+                };
+                Some(call_id.as_str())
+            })
+            .collect();
+        assert_eq!(paired, ["a", "b", "wait", "dependent"]);
+        let b: Vec<_> = context.records.iter().enumerate().filter(|(_, record)| {
+            matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == "task:b")
+        }).collect();
+        assert_eq!(b.len(), 1);
+        assert!(b[0].1.content.iter().any(|content| matches!(content,
+            ContextContent::Text { text } if text.contains("released"))));
+        if add_input {
+            assert!(
+                b[0].0
+                    < context
+                        .records
+                        .iter()
+                        .position(|record| record.source == ContextSource::User)
+                        .unwrap()
+            );
+        }
+        assert!(!marker.exists());
+        restored.close().await.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]
