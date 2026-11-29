@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use pl_core::thread::{
+    ThreadError, ThreadLifecycle,
     cold::ColdStoreError,
     current::{CurrentSaveGate, RuntimeEpoch, ThreadCurrent},
 };
@@ -64,7 +65,7 @@ impl StateStore {
         writer.activate(previous_epoch, epoch, source).await?;
         if let Some(handle) = handle {
             let writer = Arc::downgrade(&writer);
-            handle
+            let gate = handle
                 .attach_current_save_gate(CurrentSaveGate::new(move |epoch, revision| {
                     let writer = writer.clone();
                     Box::pin(async move {
@@ -78,7 +79,15 @@ impl StateStore {
                         })
                     })
                 }))
-                .await?;
+                .await;
+            match gate {
+                Ok(()) => {}
+                // The projection may reattach solely to save the already closed owner's
+                // final handoff. No future tool plan can request its admission gate.
+                Err(ThreadError::Closed)
+                    if handle.snapshot().lifecycle == ThreadLifecycle::Closed => {}
+                Err(error) => return Err(error.into()),
+            }
         }
         Ok(())
     }
