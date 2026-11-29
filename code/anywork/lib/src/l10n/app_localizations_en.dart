@@ -450,6 +450,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String shutdownUpdateHandoffUnknown(String version) {
+    return 'The installation outcome for version $version is unknown. Wait for the installer to finish, then check the installed version.';
+  }
+
+  @override
   String get shutdownUpdateVersionUnknown => 'unknown';
 
   @override

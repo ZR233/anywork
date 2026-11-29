@@ -420,6 +420,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String shutdownUpdateHandoffUnknown(String version) {
+    return '暂未确认 $version 版的安装结果。请等待安装程序完成，再查看已安装的版本。';
+  }
+
+  @override
   String get shutdownUpdateVersionUnknown => '未知';
 
   @override

@@ -13,6 +13,7 @@ use crate::api::studio::types::{
 use anyhow::Context;
 use flutter_rust_bridge::frb;
 use pl_studio_runtime::StudioRuntimeStateKind;
+use pl_studio_update::{StudioUpdateError, StudioUpdateErrorCode};
 use std::time::Instant;
 
 use super::updater::{
@@ -273,16 +274,17 @@ async fn windows_update_handoff_precedes_the_runtime_fence() {
 pub async fn shutdown_runtime(
     remaining_ms: u32,
     external_issues: Vec<BridgeShutdownIssue>,
+    intent: BridgeExitIntent,
 ) -> Result<BridgeExitReport, BridgeError> {
     // Close the exit latch synchronously first (and observe the published runtime atomically with
     // that decision): never wait on the gate before refusing late installs, and never miss a
     // runtime that a concurrent install published first.
-    let (intent, bridge, deadline) = arm_exit_latch(BridgeExitIntent::Exit, remaining_ms);
+    let (intent, bridge, deadline) = arm_exit_latch(intent, remaining_ms);
     // Invalidate the startup token and wake a pre-active observer before the first await (the
     // bounded lifecycle-gate lock below): once exit has begun no attempt may still publish.
     STARTUP.begin_shutdown();
     crate::api::studio::subscription::close_startup_scope();
-    // If Dart's bounded seal wait expired, join the same Windows attempt before finalization.
+    // Both entries carry the same intent. This may start the handoff if finalization arrived first.
     if let BridgeExitIntent::UpdateRestart { version } = intent
         && cfg!(windows)
     {
@@ -392,7 +394,8 @@ pub async fn shutdown_runtime(
                 _ => report.outcome != BridgeShutdownOutcome::Clean,
             };
             if abort_uncommitted {
-                // Only abort a failed attempt or a preparation that required Clean and never committed.
+                // The lease can abort only before commit. After a lost acknowledgement the
+                // installer may already own the handoff and must continue independently.
                 match tokio::time::timeout(
                     remaining_until(deadline),
                     bridge.studio.abort_studio_update_installation(),
@@ -400,6 +403,14 @@ pub async fn shutdown_runtime(
                 .await
                 {
                     Ok(Ok(())) => {}
+                    Ok(Err(error))
+                        if update_error_code(&error)
+                            == Some(StudioUpdateErrorCode::CancellationTooLate) =>
+                    {
+                        tracing::warn!(
+                            "update handoff can no longer be cancelled; installer retains ownership"
+                        );
+                    }
                     Ok(Err(error)) => tracing::error!(%error, "update handoff cancellation failed"),
                     Err(error) => {
                         tracing::error!(%error, "update handoff cancellation exceeded shutdown budget")
@@ -492,34 +503,76 @@ async fn handoff_update(version: &str, deadline: Instant) -> &'static BridgeUpda
                     "The prepared update is no longer available",
                 );
             };
-            match tokio::time::timeout(
-                remaining_until(deadline),
+            observe_handoff(
+                version,
+                deadline,
+                cfg!(target_os = "linux"),
                 bridge.studio.launch_studio_update_on_exit(version),
             )
             .await
-            {
-                Ok(Ok(Some(version))) => {
-                    tracing::info!(version, "Studio update installer handed off");
-                    BridgeUpdateHandoff::Launched { version }
-                }
-                Ok(Ok(None)) => handoff_failure(
-                    version,
-                    "updateNotReady",
-                    "The prepared update is no longer available",
-                ),
-                Ok(Err(_)) => handoff_failure(
-                    version,
-                    "installerLaunchFailed",
-                    "The system could not start the update installer",
-                ),
-                Err(_) => handoff_failure(
-                    version,
-                    "deadlineExceeded",
-                    "Update handoff exceeded the remaining exit budget",
-                ),
-            }
         })
         .await
+}
+
+async fn observe_handoff(
+    version: &str,
+    deadline: Instant,
+    linux: bool,
+    launch: impl Future<Output = anyhow::Result<Option<String>>>,
+) -> BridgeUpdateHandoff {
+    match tokio::time::timeout(remaining_until(deadline), launch).await {
+        Ok(Ok(Some(version))) => {
+            tracing::info!(version, "Studio update installer handed off");
+            BridgeUpdateHandoff::Launched { version }
+        }
+        Ok(Ok(None)) => handoff_failure(
+            version,
+            "updateNotReady",
+            "The prepared update is no longer available",
+        ),
+        Ok(Err(error)) => handoff_error(version, &error),
+        Err(_) if linux => handoff_outcome_unknown(version),
+        Err(_) => handoff_failure(
+            version,
+            "deadlineExceeded",
+            "Update handoff exceeded the remaining exit budget",
+        ),
+    }
+}
+
+fn update_error_code(error: &anyhow::Error) -> Option<StudioUpdateErrorCode> {
+    error
+        .downcast_ref::<StudioUpdateError>()
+        .map(StudioUpdateError::code)
+}
+
+fn handoff_error(version: &str, error: &anyhow::Error) -> BridgeUpdateHandoff {
+    if update_error_code(error) == Some(StudioUpdateErrorCode::InstallerOutcomeUnknown) {
+        return handoff_outcome_unknown(version);
+    }
+    handoff_failure(
+        version,
+        "installerLaunchFailed",
+        "The system could not start the update installer",
+    )
+}
+
+fn handoff_outcome_unknown(version: &str) -> BridgeUpdateHandoff {
+    let code = StudioUpdateErrorCode::InstallerOutcomeUnknown.as_str();
+    let message = "The update installer handoff could not be confirmed";
+    tracing::warn!(
+        version,
+        code,
+        message,
+        "Studio update handoff outcome is unknown"
+    );
+    BridgeUpdateHandoff::Failed {
+        error: BridgeStateError {
+            code: code.into(),
+            message: message.into(),
+            retryable: false,
+        },
+    }
 }
 
 fn handoff_failure(version: &str, code: &str, message: &str) -> BridgeUpdateHandoff {
@@ -536,6 +589,58 @@ fn handoff_failure(version: &str, code: &str, message: &str) -> BridgeUpdateHand
             retryable: true,
         },
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn final_exit_can_reach_the_latch_before_early_exit() -> anyhow::Result<()> {
+    let update = BridgeExitIntent::UpdateRestart {
+        version: "2.0.0".into(),
+    };
+    let final_report = shutdown_runtime(1_000, vec![], update.clone()).await?;
+    let late = begin_runtime_exit(1_000, BridgeExitIntent::Exit).await?;
+    assert_eq!(arm_exit_latch(BridgeExitIntent::Exit, 1_000).0, &update);
+    assert_eq!(late, final_report.update_handoff);
+    if cfg!(windows) {
+        assert!(
+            matches!(late, BridgeUpdateHandoff::Failed { error } if error.code == "updateNotReady")
+        );
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn handoff_reports_lost_ack_and_linux_timeout_as_unknown() {
+    let version = "2.0.0";
+    let lost_ack = observe_handoff(version, Instant::now(), true, async {
+        Err(StudioUpdateError::new(
+            StudioUpdateErrorCode::InstallerOutcomeUnknown,
+            "injected lost acknowledgement",
+        )
+        .into())
+    })
+    .await;
+    let timed_out = observe_handoff(version, Instant::now(), true, std::future::pending()).await;
+    assert_eq!(timed_out, lost_ack);
+    assert!(matches!(
+        lost_ack,
+        BridgeUpdateHandoff::Failed { error }
+            if error.code == "installerOutcomeUnknown" && !error.retryable
+    ));
+    let launch_failed = observe_handoff(version, Instant::now(), false, async {
+        Err(StudioUpdateError::new(
+            StudioUpdateErrorCode::InstallerLaunchFailed,
+            "injected launch failure",
+        )
+        .into())
+    })
+    .await;
+    assert!(matches!(
+        launch_failed,
+        BridgeUpdateHandoff::Failed { error }
+            if error.code == "installerLaunchFailed" && error.retryable
+    ));
 }
 
 fn record_shutdown_report(

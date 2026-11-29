@@ -6645,6 +6645,9 @@ fn wire__crate__api__studio__handlers__lifecycle__shutdown_runtime_impl(
                 <Vec<crate::api::studio::types::shutdown::BridgeShutdownIssue>>::sse_decode(
                     &mut deserializer,
                 );
+            let api_intent = <crate::api::studio::types::shutdown::BridgeExitIntent>::sse_decode(
+                &mut deserializer,
+            );
             deserializer.end();
             move |context| async move {
                 transform_result_sse::<_, crate::api::studio::types::error::BridgeError>(
@@ -6652,6 +6655,7 @@ fn wire__crate__api__studio__handlers__lifecycle__shutdown_runtime_impl(
                         let output_ok = crate::api::studio::handlers::lifecycle::shutdown_runtime(
                             api_remaining_ms,
                             api_external_issues,
+                            api_intent,
                         )
                         .await?;
                         std::result::Result::Ok(output_ok)

@@ -15,6 +15,7 @@ final class FrbRuntimeOwner {
   // 早期退出封闭的单一 one-shot 结果：首次调用锚定，重复 close / dispose / driver 复用，
   // 绝不重复并行封闭，也绝不延长单一期限。
   Future<_BeginExitOutcome>? _beginExitOutcome;
+  frb_shutdown.BridgeExitIntent? _exitIntent;
   StudioUpdateHandoff _earlyUpdateHandoff = const NoStudioUpdateHandoff();
   // 早期退出封闭失败时的 memoized 原始错误与 typed issue：协调器据此复用同一 correlation，
   // 避免重复生成 / 重复记录；成功或无 owner 时均为 null。
@@ -224,23 +225,27 @@ final class FrbRuntimeOwner {
     final running = _shutdownFuture;
     if (running != null) return running;
     _closing = true;
+    final intent = _exitIntent ??= const frb_shutdown.BridgeExitIntent.exit();
     final completion = Completer<StudioExitReport>();
     _shutdownFuture = completion.future;
     _observeBackground(completion.future.then<void>((_) {}));
-    completion.complete(_runShutdownAndDispose(remainingMs, externalIssues));
+    completion.complete(
+      _runShutdownAndDispose(remainingMs, externalIssues, intent),
+    );
     return completion.future;
   }
 
   Future<StudioExitReport> _runShutdownAndDispose(
     int remainingMs,
     List<StudioShutdownIssue> externalIssues,
+    frb_shutdown.BridgeExitIntent intent,
   ) async {
     final stopwatch = Stopwatch()..start();
     // 早期退出封闭是同一 coordinator 的第一步：直接消费者（不经 runStudioShutdown）也必须在
     // 任何后续阶段前有界封闭准入，把失败/超时保留为 external issue 继续收尾。经
     // runStudioShutdown 的路径已调用同一 one-shot，这里复用结果，绝不重复并行封闭；已由协调器
     // 并入 externalIssues 的同一 issue（同 correlation）不再重复添加。
-    final beginExit = await _runBeginRuntimeExit(remainingMs);
+    final beginExit = await _runBeginRuntimeExit(remainingMs, intent: intent);
     final beginExitIssue = beginExit.issue;
     var mergedExternalIssues = beginExitIssue == null
         ? externalIssues
@@ -309,6 +314,7 @@ final class FrbRuntimeOwner {
         final exitReport = await FrbStudioTransport._bridgeCall(
           () => frb.shutdownRuntime(
             remainingMs: rustBudget,
+            intent: intent,
             externalIssues: [
               for (final issue in mergedExternalIssues)
                 _bridgeIssueFromStudio(issue),
@@ -417,6 +423,8 @@ final class FrbRuntimeOwner {
   }) {
     final existing = _beginExitOutcome;
     if (existing != null) return existing;
+    // The early RPC can time out before Rust accepts it. Both requests carry this intent.
+    final firstIntent = _exitIntent ??= intent;
     final completion = Completer<_BeginExitOutcome>();
     _beginExitOutcome = completion.future;
     _observeBackground(completion.future.then<void>((_) {}));
@@ -434,8 +442,10 @@ final class FrbRuntimeOwner {
                   : remainingMs);
         try {
           final original = FrbStudioTransport._bridgeCall(
-            () =>
-                frb.beginRuntimeExit(remainingMs: remainingMs, intent: intent),
+            () => frb.beginRuntimeExit(
+              remainingMs: remainingMs,
+              intent: firstIntent,
+            ),
           );
           // Keep the original result observable when the bounded seal wait expires.
           await original

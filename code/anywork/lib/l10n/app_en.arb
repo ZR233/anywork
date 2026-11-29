@@ -154,6 +154,10 @@
       "reason": {"type": "String"}
     }
   },
+  "shutdownUpdateHandoffUnknown": "The installation outcome for version {version} is unknown. Wait for the installer to finish, then check the installed version.",
+  "@shutdownUpdateHandoffUnknown": {
+    "placeholders": {"version": {"type": "String"}}
+  },
   "shutdownUpdateVersionUnknown": "unknown",
   "shutdownUpdateNotReady": "the verified update is no longer ready",
   "shutdownUpdateHandoffTimedOut": "starting the installer timed out",

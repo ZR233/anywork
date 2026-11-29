@@ -516,6 +516,10 @@ class _ShutdownFailureCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final handoffMessage = switch (report.updateHandoff) {
+      FailedStudioUpdateHandoff(code: 'installerOutcomeUnknown') =>
+        l10n.shutdownUpdateHandoffUnknown(
+          updateVersion ?? l10n.shutdownUpdateVersionUnknown,
+        ),
       FailedStudioUpdateHandoff(:final code) =>
         l10n.shutdownUpdateHandoffFailed(
           updateVersion ?? l10n.shutdownUpdateVersionUnknown,

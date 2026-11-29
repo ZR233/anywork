@@ -154,6 +154,10 @@
       "reason": {"type": "String"}
     }
   },
+  "shutdownUpdateHandoffUnknown": "暂未确认 {version} 版的安装结果。请等待安装程序完成，再查看已安装的版本。",
+  "@shutdownUpdateHandoffUnknown": {
+    "placeholders": {"version": {"type": "String"}}
+  },
   "shutdownUpdateVersionUnknown": "未知",
   "shutdownUpdateNotReady": "已验证的更新包已不可用",
   "shutdownUpdateHandoffTimedOut": "启动安装程序超时",

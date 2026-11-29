@@ -893,6 +893,12 @@ abstract class AppLocalizations {
   /// **'Couldn’t start the installer for version {version} ({reason}). Reopen the app and use Update to try again.'**
   String shutdownUpdateHandoffFailed(String version, String reason);
 
+  /// No description provided for @shutdownUpdateHandoffUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'The installation outcome for version {version} is unknown. Wait for the installer to finish, then check the installed version.'**
+  String shutdownUpdateHandoffUnknown(String version);
+
   /// No description provided for @shutdownUpdateVersionUnknown.
   ///
   /// In en, this message translates to:

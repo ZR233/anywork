@@ -993,6 +993,7 @@ abstract class RustLibApi extends BaseApi {
   Future<BridgeExitReport> crateApiStudioHandlersLifecycleShutdownRuntime({
     required int remainingMs,
     required List<BridgeShutdownIssue> externalIssues,
+    required BridgeExitIntent intent,
   });
 
   Future<BridgeAcpAuthCommandReply> crateApiStudioHandlersAcpStartAcpAuth({
@@ -7569,6 +7570,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<BridgeExitReport> crateApiStudioHandlersLifecycleShutdownRuntime({
     required int remainingMs,
     required List<BridgeShutdownIssue> externalIssues,
+    required BridgeExitIntent intent,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -7576,6 +7578,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_32(remainingMs, serializer);
           sse_encode_list_bridge_shutdown_issue(externalIssues, serializer);
+          sse_encode_box_autoadd_bridge_exit_intent(intent, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -7588,7 +7591,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_bridge_error,
         ),
         constMeta: kCrateApiStudioHandlersLifecycleShutdownRuntimeConstMeta,
-        argValues: [remainingMs, externalIssues],
+        argValues: [remainingMs, externalIssues, intent],
         apiImpl: this,
       ),
     );
@@ -7597,7 +7600,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiStudioHandlersLifecycleShutdownRuntimeConstMeta =>
       const TaskConstMeta(
         debugName: "shutdown_runtime",
-        argNames: ["remainingMs", "externalIssues"],
+        argNames: ["remainingMs", "externalIssues", "intent"],
       );
 
   @override
