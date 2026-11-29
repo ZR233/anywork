@@ -18,6 +18,8 @@ pub struct ThreadHandle {
     pub(in crate::thread) user_commands: mpsc::Sender<UserCommand>,
     pub(in crate::thread) events: mpsc::Sender<LoopEvent>,
     pub(in crate::thread) core_events: broadcast::Sender<super::events::CoreEvent>,
+    api_stats: Arc<super::api_stats::ApiTelemetryBus>,
+    domain_events: Arc<super::loop_events::LoopEventBus>,
     interrupt: cancellation::InterruptHandle,
     snapshots: watch::Receiver<super::subscription::OwnerPublication>,
     authorization_dirty: Arc<std::sync::atomic::AtomicBool>,

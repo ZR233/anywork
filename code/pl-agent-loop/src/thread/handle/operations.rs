@@ -19,6 +19,16 @@ impl ThreadHandle {
         self.core_events.subscribe()
     }
 
+    /// Registers a domain reader at the same cut as its starting view and sequence.
+    pub fn subscribe_loop_events(&self) -> super::super::LoopEventSubscription {
+        self.domain_events.subscribe()
+    }
+
+    /// Registers an independent, bounded transport statistics reader.
+    pub fn subscribe_api_stats(&self) -> super::super::ApiStatsSubscription {
+        self.api_stats.subscribe()
+    }
+
     /// Releases immutable exports only after the independent history consumer accepted them.
     /// No current save, dirty notification, execution permission or legacy cold fence is advanced.
     /// The retained window can also be released after the physical owner has closed.
@@ -137,12 +147,23 @@ impl ThreadHandle {
         let (user_commands, user_rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
         let (event_bus, core_events) = super::super::events::EventBus::new();
+        let initial_view = Arc::new(published.clone());
+        let observation_epoch = current::RuntimeEpoch::new();
+        let domain_events = Arc::new(super::super::loop_events::LoopEventBus::new(
+            &id,
+            observation_epoch,
+            Arc::clone(&initial_view),
+        ));
+        let api_stats = Arc::new(super::super::api_stats::ApiTelemetryBus::new(
+            &id,
+            observation_epoch,
+        ));
         let completed_tasks = Arc::new(std::sync::RwLock::new(
             super::super::task_access::CompletedTaskLedger::default(),
         ));
         let interrupt = cancellation::InterruptHandle::default();
         let (publish, snapshots) = watch::channel(super::super::subscription::OwnerPublication {
-            snapshot: published.clone(),
+            snapshot: initial_view,
             binding: None,
         });
         let (output_refusals, output_refusal_rx) =
@@ -212,6 +233,8 @@ impl ThreadHandle {
             interrupt: interrupt.clone(),
             task_commands: events.downgrade(),
             event_bus,
+            domain_events: Arc::clone(&domain_events),
+            api_stats: Arc::clone(&api_stats),
             progress_tracker: Default::default(),
             completed_tasks,
             id,
@@ -270,6 +293,8 @@ impl ThreadHandle {
             user_commands,
             events,
             core_events,
+            domain_events,
+            api_stats,
             interrupt,
             snapshots,
             authorization_dirty,
@@ -1135,7 +1160,7 @@ impl ThreadHandle {
 
     /// Returns the last atomic commit without waiting for an in-flight model operation.
     pub fn snapshot(&self) -> ThreadSnapshot {
-        self.snapshots.borrow().snapshot.clone()
+        self.snapshots.borrow().snapshot.as_ref().clone()
     }
 
     /// Runs a bounded model/tool loop without interleaving another submitted Turn.

@@ -8,6 +8,7 @@ use crate::runtime::invocation_context::InvocationPurpose;
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
 use crate::stream::{CompletionEventStream, StreamCollectContext};
 use futures::StreamExt;
+use pl_core::thread::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsObservation};
 use pl_protocol::PureError;
 use std::sync::{
     Arc,
@@ -80,7 +81,7 @@ impl ModelRuntime {
             Ok(prepared) => prepared,
             Err(error) => return StreamAttempt::unsent(error.into()),
         };
-        let dispatch = AttemptDispatch::new(context.progress.as_ref());
+        let dispatch = AttemptDispatch::new(context.progress.as_ref(), generation);
         let opening = self.stream_events(
             body,
             context.session.clone(),
@@ -117,7 +118,7 @@ impl ModelRuntime {
         if started && let Some(current) = current.as_deref_mut() {
             current.begin_generation(generation);
         }
-        match opened {
+        let attempt = match opened {
             Ok(opened) => {
                 model_observation.sent_model = opened.sent_model;
                 accumulator.set_model_observation(model_observation.clone());
@@ -127,6 +128,8 @@ impl ModelRuntime {
                     .map({
                         let replay_unsafe = Arc::clone(&replay_unsafe);
                         let inference_timer = inference_timer.clone();
+                        let telemetry = dispatch.telemetry.clone();
+                        let mut first_output_observed = false;
                         let mut progress =
                             crate::runtime::thread_model::progress::ProgressProjection::new(
                                 context.progress.clone(),
@@ -147,6 +150,34 @@ impl ModelRuntime {
                             }
                             if let Ok(event) = &event {
                                 inference_timer.observe(event);
+                                if let Some(telemetry) = &telemetry {
+                                    if !first_output_observed {
+                                        let source = match event.first_output_source() {
+                                            Some(pl_protocol::FirstOutputSource::Incremental) => {
+                                                Some(ApiFirstOutput::Incremental)
+                                            }
+                                            Some(
+                                                pl_protocol::FirstOutputSource::CompletedToolInput,
+                                            ) => Some(ApiFirstOutput::CompletedToolInput),
+                                            _ => None,
+                                        };
+                                        if let Some(source) = source {
+                                            first_output_observed = true;
+                                            telemetry
+                                                .publish(ApiStatsObservation::FirstOutput(source));
+                                        }
+                                    }
+                                    if let crate::stream::event::ModelStreamEvent::Usage {
+                                        usage,
+                                        terminal,
+                                    } = event
+                                    {
+                                        telemetry.publish(ApiStatsObservation::Usage {
+                                            totals: crate::runtime::thread_model::usage(usage),
+                                            terminal: *terminal,
+                                        });
+                                    }
+                                }
                                 // 终态事件先撤销 live 用量，再考虑发布耗时：失败尝试绝不能
                                 // 先发布一个「失败前的词元 + 失败时钟」的完整 pair。
                                 progress.observe(event)?;
@@ -211,6 +242,15 @@ impl ModelRuntime {
                     started,
                 }
             }
+        };
+        if let Some(telemetry) = &dispatch.telemetry {
+            let outcome = match &attempt.result {
+                Ok(_) => ApiAttemptOutcome::Succeeded,
+                Err(error) if error.is_cancelled() => ApiAttemptOutcome::Cancelled,
+                Err(_) => ApiAttemptOutcome::Failed,
+            };
+            telemetry.publish(ApiStatsObservation::Finished(outcome));
         }
+        attempt
     }
 }

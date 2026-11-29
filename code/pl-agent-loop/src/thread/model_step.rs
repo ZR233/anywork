@@ -288,6 +288,8 @@ impl Owner {
             &input.attempt_id,
             output_budget.clone(),
         );
+        let progress =
+            progress.with_telemetry(self.api_stats.bind(&input.turn_id, &input.attempt_id));
         self.model_progress = Some((input.attempt_id.clone(), observations));
         let (members, member_receiver) =
             crate::model::ModelMemberSender::channel(&input.turn_id, &input.attempt_id);

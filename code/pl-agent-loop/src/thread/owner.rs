@@ -98,6 +98,8 @@ pub(super) struct Owner {
     pub(super) pending_step_preemptions: Vec<StepPreemptionEvent>,
     pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
     pub(super) event_bus: events::EventBus,
+    pub(super) api_stats: Arc<super::api_stats::ApiTelemetryBus>,
+    pub(super) domain_events: Arc<super::loop_events::LoopEventBus>,
     pub(super) progress_tracker: events::ModelProgressTracker,
     pub(super) completed_tasks: Arc<std::sync::RwLock<task_access::CompletedTaskLedger>>,
     pub(super) background:
@@ -425,6 +427,8 @@ impl Owner {
                 && (!user_open || self.final_current.borrow().is_some())
             {
                 self.handoff_final_current();
+                self.domain_events.close();
+                self.api_stats.close();
                 return;
             }
             let cancelled = self.interrupt.active_token().filter(|t| !t.is_cancelled());
@@ -1179,6 +1183,9 @@ impl Owner {
             .observation_revision
             .checked_add(1)
             .expect("Thread observation revision exhausted");
+        let snapshot = Arc::new(snapshot);
+        self.domain_events
+            .publish(Arc::clone(&snapshot), self.event_bus.take_pending());
         self.publish
             .send_replace(super::subscription::OwnerPublication {
                 snapshot,

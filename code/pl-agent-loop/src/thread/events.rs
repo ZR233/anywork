@@ -82,6 +82,7 @@ pub trait CoreEventSink: Send + Sync + fmt::Debug + 'static {
 pub(super) struct EventBus {
     broadcast: broadcast::Sender<CoreEvent>,
     sink: Option<Arc<dyn CoreEventSink>>,
+    pending: std::sync::Mutex<Vec<CoreEvent>>,
 }
 
 impl EventBus {
@@ -92,6 +93,7 @@ impl EventBus {
             Self {
                 broadcast,
                 sink: None,
+                pending: Default::default(),
             },
             sender,
         )
@@ -101,7 +103,15 @@ impl EventBus {
         self.sink = Some(sink);
     }
 
+    pub(super) fn take_pending(&self) -> Vec<CoreEvent> {
+        std::mem::take(&mut *self.pending.lock().expect("owner events are not poisoned"))
+    }
+
     pub(super) fn emit(&self, event: CoreEvent) {
+        self.pending
+            .lock()
+            .expect("owner events are not poisoned")
+            .push(event.clone());
         if let Some(sink) = &self.sink {
             sink.emit(event.clone());
         }

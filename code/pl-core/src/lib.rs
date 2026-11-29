@@ -1,16 +1,10 @@
-//! Minimal Thread execution, model/tool contracts, immutable context and single event stream.
-//! Product configuration, provider protocols, persistence and concrete tools are owned by embedding crates.
+//! Host-facing session interfaces and the native execution entry points.
+
 #[cfg(test)]
 extern crate self as pl_core;
 
 pub mod chat;
-pub mod context;
-mod error_record;
-pub mod model;
-pub mod thread;
-mod time;
-pub mod tool;
-pub mod usage;
+pub use pl_agent_loop::{context, model, thread, tool, usage};
 
 #[cfg(test)]
 #[path = "../tests/support/timeline.rs"]

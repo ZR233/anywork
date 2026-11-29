@@ -4,7 +4,7 @@ use super::*;
 /// Tools, the opaque host binding and observation are published in one owner cut.
 #[derive(Debug)]
 pub(super) struct OwnerPublication {
-    pub(super) snapshot: ThreadSnapshot,
+    pub(super) snapshot: Arc<ThreadSnapshot>,
     pub(super) binding: Option<RuntimeBinding>,
 }
 
@@ -29,9 +29,9 @@ impl ThreadSubscription {
     pub async fn next(&mut self) -> Option<ThreadSnapshot> {
         if self.initial {
             self.initial = false;
-            return Some(self.snapshots.borrow_and_update().snapshot.clone());
+            return Some(self.snapshots.borrow_and_update().snapshot.as_ref().clone());
         }
         self.snapshots.changed().await.ok()?;
-        Some(self.snapshots.borrow_and_update().snapshot.clone())
+        Some(self.snapshots.borrow_and_update().snapshot.as_ref().clone())
     }
 }

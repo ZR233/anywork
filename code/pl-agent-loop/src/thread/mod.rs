@@ -2,6 +2,11 @@
 
 use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot, watch};
+mod api_stats;
+pub use api_stats::{
+    ApiAttemptOutcome, ApiFirstOutput, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription,
+    ApiTelemetrySink,
+};
 mod background;
 mod cancellation;
 pub mod cold;
@@ -21,6 +26,8 @@ pub mod inbox;
 pub mod input;
 pub mod interactions;
 pub mod journal;
+mod loop_events;
+pub use loop_events::{LoopEventBatch, LoopEventSubscription};
 mod owner;
 pub mod permissions;
 mod runtime_bundle;

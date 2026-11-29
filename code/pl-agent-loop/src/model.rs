@@ -10,7 +10,8 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 pub use tokio_util::sync::CancellationToken;
 
-use crate::chat::PresentationPart;
+use self::presentation::PresentationPart;
+pub mod presentation;
 use crate::context::{ContextContent, ContextSnapshot, OpaquePayload};
 
 mod current;
@@ -212,7 +213,7 @@ pub struct ProviderPartIdentity {
 }
 
 impl ProviderPartIdentity {
-    /// The part discriminator [`crate::chat::presentation_item_id`] reserves and finalizes.
+    /// The part discriminator [`presentation::presentation_item_id`] reserves and finalizes.
     pub fn presentation_part(&self) -> PresentationPart {
         match self.part {
             ObservedPartKind::OutputText => PresentationPart::OutputText(self.content_index),
@@ -1698,6 +1699,7 @@ impl ToolProgress {
 /// A bounded latest-value observer. Slow observers coalesce previews without blocking execution.
 #[derive(Debug, Clone)]
 pub struct ModelProgressSender {
+    telemetry: Option<crate::thread::ApiTelemetrySink>,
     sender: tokio::sync::watch::Sender<ModelProgress>,
     reservation: Option<ModelProgressReservation>,
     output: Option<Arc<OutputBudget>>,
@@ -2009,6 +2011,15 @@ impl OutputBudget {
 }
 
 impl ModelProgressSender {
+    pub(crate) fn with_telemetry(mut self, telemetry: crate::thread::ApiTelemetrySink) -> Self {
+        self.telemetry = Some(telemetry);
+        self
+    }
+
+    pub fn api_telemetry(&self) -> Option<&crate::thread::ApiTelemetrySink> {
+        self.telemetry.as_ref()
+    }
+
     /// Creates a detached producer observation when no Thread owns a live channel.
     /// Final receipts still retain the same recovery facts.
     pub fn detached(output_limit: u64) -> Self {
@@ -2024,6 +2035,7 @@ impl ModelProgressSender {
         };
         Self {
             sender,
+            telemetry: None,
             reservation: None,
             output: Some(Arc::new(output)),
         }
@@ -2209,6 +2221,7 @@ impl ModelProgressSender {
         (
             Self {
                 sender,
+                telemetry: None,
                 reservation,
                 output: Some(output),
             },
@@ -2246,10 +2259,10 @@ impl ModelProgressSender {
         &self,
         generation: u32,
         provider_item_id: &str,
-        part: Option<crate::chat::PresentationPart>,
+        part: Option<PresentationPart>,
     ) -> Result<(), crate::thread::cold::ColdStoreError> {
         if let Some(reservation) = &self.reservation {
-            let item_id = crate::chat::presentation_item_id(
+            let item_id = presentation::presentation_item_id(
                 &reservation.attempt_id,
                 generation,
                 provider_item_id,

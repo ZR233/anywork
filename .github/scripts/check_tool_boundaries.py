@@ -11,7 +11,7 @@ from pathlib import Path
 
 
 def _forbidden(name: str) -> bool:
-    return name in {"pl-tool", "pl-core", "pl-model", "pl-protocol"} or name.startswith(
+    return name in {"pl-tool", "pl-core", "pl-agent-loop", "pl-model", "pl-protocol"} or name.startswith(
         ("pl-studio-", "flutter_rust_bridge")
     )
 

@@ -297,7 +297,7 @@ jobs:
             cargo test --locked --manifest-path code/pl-agent-tool/fixtures/downstream/Cargo.toml --target-dir target/tool-downstream
             python3 .github/scripts/check_tool_boundaries.py
             cargo test --locked --all-targets --manifest-path code/tools/fixtures/downstream/Cargo.toml --target-dir target/tools-downstream
-            cargo check --locked -p pl-core --no-default-features --all-targets
+            cargo check --locked -p pl-core -p pl-agent-loop --no-default-features --all-targets
           '
       - name: Check workspace Clippy
         run: bash docker/linux/scripts/run.sh "$LINUX_BUILD_IMAGE" cargo clippy --locked --workspace --all-targets -- -D warnings
@@ -806,8 +806,8 @@ jobs:
         uses: ./.github/actions/setup-studio-rust
         with:
           cache-key: rust-checks-${{ runner.os }}
-      - name: Check isolated pl-core without default features
-        run: cargo check --locked -p pl-core --no-default-features --all-targets
+      - name: Check isolated core and execution engine without default features
+        run: cargo check --locked -p pl-core -p pl-agent-loop --no-default-features --all-targets
       - name: Check workspace Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
