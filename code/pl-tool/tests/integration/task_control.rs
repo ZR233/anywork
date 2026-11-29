@@ -257,12 +257,12 @@ async fn task_query_distinguishes_running_from_missing_terminal_original() {
 
 #[tokio::test]
 async fn interrupted_batch_pairs_calls_then_delivers_completed_background_result_once() {
-    check_wait_plan(true, None).await;
+    check_wait_plan(WaitPlanScenario::Waiting, None).await;
 }
 
 #[tokio::test]
 async fn completed_wait_releases_dependent_call_once_even_when_input_arrives_after_start() {
-    check_wait_plan(false, None).await;
+    check_wait_plan(WaitPlanScenario::DependentStarted, None).await;
 }
 
 fn wait_plan_calls() -> [(&'static str, &'static str, Value); 4] {
@@ -278,7 +278,13 @@ fn wait_plan_calls() -> [(&'static str, &'static str, Value); 4] {
     ]
 }
 
-async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModelSession>) {
+enum WaitPlanScenario {
+    Waiting,
+    DependentStarted,
+    CancelPreparation,
+}
+
+async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSession>) {
     use pl_agent_tool::{Tool, ToolDefinition};
     use pl_core::{
         context::{ContextContent, ContextSource, OpaquePayload},
@@ -286,11 +292,21 @@ async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModel
             ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
             PreparedModelCall,
         },
-        thread::input::{InputDriverOptions, InputPurpose, ThreadInput},
+        thread::{
+            context_preparation::{
+                ContextPreparation, ContextPreparationHook, ContextPreparationRequest,
+                ContextPreparer,
+            },
+            input::{InputDriverOptions, InputPurpose, ThreadInput},
+        },
         tool::opaque::{CallContext, RuntimeTool, ToolError},
     };
+    use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use tokio::sync::{Notify, mpsc};
+
+    let redirect_while_waiting = !matches!(scenario, WaitPlanScenario::DependentStarted);
+    let preempt_preparation = matches!(scenario, WaitPlanScenario::CancelPreparation);
 
     struct PlanModel {
         requests: mpsc::UnboundedSender<ModelRequest>,
@@ -347,6 +363,31 @@ async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModel
         dependent: Arc<Notify>,
         started: mpsc::UnboundedSender<String>,
     }
+
+    #[derive(Debug)]
+    struct HoldRedirectPreparation {
+        entered: Arc<Notify>,
+        used: AtomicBool,
+    }
+
+    impl ContextPreparationHook for HoldRedirectPreparation {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            if request
+                .model
+                .context
+                .records
+                .iter()
+                .any(|record| record.id == "input:redirect")
+                && !self.used.swap(true, Ordering::Relaxed)
+            {
+                let preview = serde_json::to_string(&request.model.context.records).unwrap();
+                assert_eq!(preview.matches("result-b").count(), 1);
+                self.entered.notify_one();
+                request.model.cancellation.cancelled().await;
+            }
+            ContextPreparation::Unchanged
+        }
+    }
     impl Tool for Work {
         type Input = OpaquePayload;
         type Context = CallContext;
@@ -388,6 +429,13 @@ async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModel
             }),
         )
         .unwrap();
+        let preparation_entered = Arc::new(Notify::new());
+        if preempt_preparation {
+            thread.set_context_preparation(Some(ContextPreparer::new(HoldRedirectPreparation {
+                entered: preparation_entered.clone(),
+                used: AtomicBool::new(false),
+            }))).await.unwrap();
+        }
         let definition = pl_tool::task_control::wait_definition();
         let registration =
             prepare_registration("wait", &definition, ToolCallPolicy::DirectOnly).unwrap();
@@ -470,11 +518,16 @@ async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModel
             thread.submit_input(input("redirect", "conflicting input"), driver()).await,
             Err(ThreadError::InvalidIdentity)
         ));
-        if !redirect_while_waiting {
+        if preempt_preparation {
+            preparation_entered.notified().await;
+        }
+        if !redirect_while_waiting || preempt_preparation {
             thread
                 .submit_input(input("follow-up", "include a summary"), driver())
                 .await
                 .unwrap();
+        }
+        if !redirect_while_waiting {
             dependent.notify_one();
         }
         let next = observed.recv().await.unwrap();
@@ -531,8 +584,15 @@ async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModel
             suffix.iter().filter(|record| content(record).contains("use only B")).count(),
             1
         );
-        if !redirect_while_waiting {
+        if !redirect_while_waiting || preempt_preparation {
             assert!(content(&suffix[redirect + 1]).contains("include a summary"));
+        }
+        if preempt_preparation {
+            let effects = thread.effects().await.unwrap();
+            let preemptions = effects.iter().flat_map(|effect| effect.step_preemptions.iter()).collect::<Vec<_>>();
+            assert_eq!(preemptions.len(), 1);
+            assert_eq!(preemptions[0].phase, pl_core::thread::PreemptedStepPhase::Preparing);
+            assert_eq!(preemptions[0].trigger_input_ids, ["follow-up"]);
         }
         assert_eq!(
             suffix
@@ -541,14 +601,20 @@ async fn check_wait_plan(redirect_while_waiting: bool, provider: Option<DynModel
                 .count(),
             usize::from(!redirect_while_waiting),
         );
+        // Let the production adapter finish sending the redirect before releasing A.
+        while thread.snapshot().execution.is_some() {
+            snapshots.next().await.expect("thread still open");
+        }
+        let effects = thread.effects().await.unwrap();
+        let turn = effects.iter().filter_map(|effect| effect.turn.as_ref()).next_back().unwrap();
+        assert_eq!(
+            turn.state,
+            pl_core::thread::TurnState::Finished(pl_core::thread::TurnOutcome::Completed)
+        );
         if redirect_while_waiting {
             assert!(thread.snapshot().tasks.values().any(|task| {
                 is_work(task, "a") && task.status == TaskStatus::Running
             }));
-            // Let the production adapter finish sending the redirect before releasing A.
-            while thread.snapshot().execution.is_some() {
-                snapshots.next().await.expect("thread still open");
-            }
             slow.notify_one();
             loop {
                 let snapshot = snapshots.next().await.expect("thread still open");

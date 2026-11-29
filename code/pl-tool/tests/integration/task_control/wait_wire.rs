@@ -1,4 +1,4 @@
-use super::{check_wait_plan, wait_plan_calls};
+use super::{WaitPlanScenario, check_wait_plan, wait_plan_calls};
 use pl_core::model::ModelFactory;
 use pl_model::{
     model::{ModelDefinition, ModelTransportProfile, bundled_model_definition},
@@ -30,6 +30,11 @@ async fn responses_websocket_pairs_interrupted_batch_in_continuation_suffix() {
 }
 
 async fn check_responses(protocol: Protocol, transport: ModelTransportProfile) {
+    let (scenario, final_input) = match protocol {
+        Protocol::ResponsesHttp => (WaitPlanScenario::CancelPreparation, "include a summary"),
+        Protocol::ResponsesWebSocket => (WaitPlanScenario::Waiting, "use only B"),
+        _ => unreachable!("Responses fixture"),
+    };
     let calls = wait_plan_calls().map(|(id, tool, arguments)| RealtimeToolCall {
         item_id: id,
         call_id: id,
@@ -54,7 +59,7 @@ async fn check_responses(protocol: Protocol, transport: ModelTransportProfile) {
     if protocol == Protocol::ResponsesHttp {
         steps.push(Step::prompt(
             protocol,
-            "use only B",
+            final_input,
             1,
             Reply::HttpErrorWithRetryAfter {
                 status: 429,
@@ -66,7 +71,7 @@ async fn check_responses(protocol: Protocol, transport: ModelTransportProfile) {
     }
     steps.push(Step::prompt(
         protocol,
-        "use only B",
+        final_input,
         steps.len(),
         wrap(responses_text("verified", "redirected", "fixture-model")),
     ));
@@ -83,7 +88,7 @@ async fn check_responses(protocol: Protocol, transport: ModelTransportProfile) {
         .open_session()
         .await
         .unwrap();
-    check_wait_plan(true, Some(session)).await;
+    check_wait_plan(scenario, Some(session)).await;
 
     let recorded = fixture.finish().await.unwrap();
     let body = &recorded[1].body;
@@ -99,6 +104,8 @@ async fn check_responses(protocol: Protocol, transport: ModelTransportProfile) {
             recorded[2].body["input"], body["input"],
             "retry must use the same committed context"
         );
+        let text = serde_json::to_string(input).unwrap();
+        assert!(text.find("use only B").unwrap() < text.find("include a summary").unwrap());
         let first = input
             .iter()
             .position(|item| item["type"] == "function_call")
@@ -184,7 +191,7 @@ async fn gemini_pairs_interrupted_batch_in_function_response_order() {
         .open_session()
         .await
         .unwrap();
-    check_wait_plan(true, Some(session)).await;
+    check_wait_plan(WaitPlanScenario::Waiting, Some(session)).await;
     stop.send(()).unwrap();
     server.await.unwrap();
 
