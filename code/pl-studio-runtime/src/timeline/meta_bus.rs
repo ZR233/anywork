@@ -226,7 +226,11 @@ impl MetaEventBus {
                     result = subscription.receiver.recv() => match result {
                         Ok(batch) => {
                             for event in &batch.events {
-                                if tx.send(BusInput::Event(event.clone())).await.is_err() {
+                                // Only the ordered history handoff may admit durable facts. After
+                                // a lag, a broadcast commit could otherwise overtake its backlog.
+                                if let CoreEvent::Live(event) = event
+                                    && tx.send(BusInput::Event(CoreEvent::Live(event.clone()))).await.is_err()
+                                {
                                     return;
                                 }
                             }

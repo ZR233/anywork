@@ -1758,6 +1758,88 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
 }
 
 #[tokio::test]
+async fn meta_bus_admits_history_only_from_the_ordered_handoff() -> Result<()> {
+    use pl_core::{
+        context::{AgentMessageKind, OpaquePayload},
+        thread::{ThreadHandle, inbox::ThreadMessage},
+    };
+    use std::num::NonZeroUsize;
+
+    let temp = tempfile::tempdir()?;
+    let id = "ordered-handoff";
+    let store = HistoryStore::open(
+        &temp.path().join("history.sqlite"),
+        id,
+        HistoryLimits::default(),
+    )
+    .await?;
+    tokio::time::pause();
+    let thread = ThreadHandle::start_current(id.into(), None)?;
+    let mut child = test_thread(id);
+    child.parent_thread_id = Some("source".into());
+    let bus = MetaEventBus::open(child, store.clone(), thread.runtime_epoch());
+    bus.observe_loop(thread.clone());
+    for message in ["first", "second"] {
+        thread
+            .send_message(ThreadMessage {
+                id: message.into(),
+                source_id: "agent:source".into(),
+                kind: AgentMessageKind::Unclassified,
+                payload: OpaquePayload::text(message),
+                context: Vec::new(),
+            })
+            .await?;
+    }
+    let exports = thread.history_export_page(0, NonZeroUsize::new(8).unwrap())?;
+    let last = exports.last().unwrap().effect.sequence;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), bus.wait_admitted_commit(last))
+            .await
+            .is_err(),
+        "the lossy observer must not admit an export while the ordered handoff is held"
+    );
+    tokio::time::resume();
+    for export in exports {
+        bus.ensure_durable_commit(id, export).await;
+    }
+    bus.flush_through_commit(last).await?;
+    let (_, originals, _) = store
+        .reader()
+        .events_window(
+            crate::history::HistoryEventsQuery::Originals {
+                scope: crate::ChatScope {
+                    query_class: crate::ChatClassFilter::All {},
+                    parent_id: None,
+                },
+            },
+            None,
+            None,
+            true,
+            crate::history::HistoryDemand::default(),
+        )
+        .await?;
+    let received = originals
+        .iter()
+        .filter_map(|record| match &record.source {
+            Some(ChatSourceId::InboxMessage { message_id, .. })
+                if record.kind == HistoryEventKind::InboxMessageReceived =>
+            {
+                Some((record.seq, message_id.as_str()))
+            }
+            _ => None,
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    assert_eq!(
+        received.into_values().collect::<Vec<_>>(),
+        ["first", "second"]
+    );
+    thread.close().await?;
+    bus.close().await;
+    store.close().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("child-history.sqlite");
