@@ -1,7 +1,6 @@
 //! Complete, history-independent logical current data and local restart reducers.
 //!
-//! These APIs do not select a production persistence backend. The checkpoint path remains
-//! separate until its callers are migrated; no current operation reads or replays history.
+//! The host supplies recovered originals when available. Current never opens or replays history.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -896,21 +895,24 @@ impl ThreadCurrent {
                         .any(|old| old.call_id == call.call_id)
                 })
                 .and_then(|record| record.turn_id.clone());
-            next.append_record(ContextRecord {
-                id: format!("current:unknown:{}", call.call_id),
-                turn_id,
-                source: ContextSource::ToolResult {
-                    call_id: call.call_id,
-                    tool_id: call.tool_id,
+            pair_known_call_result(
+                &mut next.context,
+                ContextRecord {
+                    id: format!("current:unknown:{}", call.call_id),
+                    turn_id,
+                    source: ContextSource::ToolResult {
+                        call_id: call.call_id,
+                        tool_id: call.tool_id,
+                    },
+                    content: vec![ContextContent::Text {
+                        text: Arc::from(
+                            "上次运行的结果未知；恢复未重新执行该操作；继续前须核验实际状态。",
+                        ),
+                    }],
+                    tool_data: Default::default(),
+                    tool_calls: Vec::new(),
                 },
-                content: vec![ContextContent::Text {
-                    text: Arc::from(
-                        "上次运行的结果未知；恢复未重新执行该操作；继续前须核验实际状态。",
-                    ),
-                }],
-                tool_data: Default::default(),
-                tool_calls: Vec::new(),
-            })?;
+            )?;
         }
         for task in self.state.tasks.values().filter(|task| {
             task.acknowledgement.is_some() && task.status == task::TaskStatus::Running
@@ -946,20 +948,39 @@ impl ThreadCurrent {
         self.normalize_unpaired_old_calls_as_unknown()
     }
 
-    pub(super) fn reconcile_redirected_plan(&mut self) -> Result<(), CurrentError> {
-        self.apply_saved_local_deliveries_once()?;
-        if let Some(wait) = &self.state.plan_wait
-            && wait.guarded_tail
-            && let Some((turn_id, calls)) = self.state.context.records.iter().find_map(|record| {
+    pub(super) fn guarded_wait_source(&self) -> Option<(usize, usize)> {
+        let wait = self.state.plan_wait.as_ref()?;
+        if !wait.guarded_tail
+            || self
+                .state
+                .plan_tail
+                .as_ref()
+                .is_some_and(|tail| tail.wait_call_id == wait.call_id)
+        {
+            return None;
+        }
+        self.state
+            .context
+            .records
+            .iter()
+            .enumerate()
+            .find_map(|(source, record)| {
                 record
                     .tool_calls
                     .iter()
                     .position(|call| call.call_id == wait.call_id)
-                    .map(|index| (record.turn_id.clone(), record.tool_calls[index..].to_vec()))
+                    .map(|first| (source, first))
             })
-        {
+    }
+
+    pub(super) fn redirect_saved_plan(&mut self) -> Result<(), CurrentError> {
+        if let Some((source, first)) = self.guarded_wait_source() {
+            let source = &self.state.context.records[source];
+            let turn_id = source.turn_id.clone();
+            let calls = source.tool_calls[first..].to_vec();
+            let wait_id = calls[0].call_id.clone();
             let pending = self.state.context.pending_calls()?;
-            if pending.iter().any(|call| call.call_id == wait.call_id) {
+            if pending.iter().any(|call| call.call_id == wait_id) {
                 for (index, call) in calls.into_iter().enumerate() {
                     if !pending
                         .iter()
@@ -987,12 +1008,12 @@ impl ThreadCurrent {
                         },
                     )?;
                 }
-                if let Some(task) = self.state.tasks.get_mut(&format!("task:{}", wait.call_id)) {
+                if let Some(task) = self.state.tasks.get_mut(&format!("task:{}", wait_id)) {
                     task.status = task::TaskStatus::Interrupted;
                 }
             }
         }
-        self.normalize_unpaired_old_calls_as_unknown()
+        Ok(())
     }
 
     pub(crate) fn check_model_waits(&self) -> Result<(), CurrentError> {

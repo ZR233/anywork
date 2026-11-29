@@ -309,10 +309,7 @@ impl Owner {
         // Known context, effects and usage are accepted once. History owns its pending export;
         // publication failure can never restore pre-completion business state or rerun the tool.
         let published = self.publish();
-        self.permission_leases.remove(&format!("permission:{id}"));
-        self.executions.forget(&format!("task:{id}"));
-        self.executing_authorities.remove(&format!("task:{id}"));
-        self.nested_plans.remove(&format!("task:{id}"));
+        self.release_tool_execution(&id, &operation);
         if published.is_ok() {
             self.settle_operation_output(&operation);
             self.release_retired_task_metadata();
@@ -321,6 +318,14 @@ impl Owner {
         }
         published?;
         Ok(committed)
+    }
+
+    pub(super) fn release_tool_execution(&mut self, call_id: &str, operation: &str) {
+        self.permission_leases
+            .remove(&format!("permission:{call_id}"));
+        self.executions.forget(operation);
+        self.executing_authorities.remove(operation);
+        self.nested_plans.remove(operation);
     }
 
     pub(super) fn reject_tool_capacity(

@@ -290,7 +290,7 @@ fn known_deliveries_win_unknown_pairs_and_nested_results_are_not_redispatched() 
             source: ContextSource::Assistant,
             content: vec![],
             tool_data: Default::default(),
-            tool_calls: vec![call("known"), call("unknown")],
+            tool_calls: vec![call("unknown-z"), call("known"), call("unknown-a")],
         }]
         .into(),
     };
@@ -298,7 +298,7 @@ fn known_deliveries_win_unknown_pairs_and_nested_results_are_not_redispatched() 
     let mut nested = delivery(
         "nested",
         ToolDeliveryTarget::Nested {
-            parent_call_id: "unknown".into(),
+            parent_call_id: "unknown-a".into(),
         },
     );
     nested.delivered_context.clear();
@@ -337,16 +337,28 @@ fn known_deliveries_win_unknown_pairs_and_nested_results_are_not_redispatched() 
         .iter()
         .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
         .collect::<Vec<_>>();
-    assert_eq!(results.len(), 2);
-    assert_eq!(results[0].content, vec![text("known:known")]);
     assert_eq!(
-        results[0].tool_data.as_value(),
+        results
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "current:unknown:unknown-z",
+            "current:result:known",
+            "current:unknown:unknown-a"
+        ]
+    );
+    assert_eq!(results[1].content, vec![text("known:known")]);
+    assert_eq!(
+        results[1].tool_data.as_value(),
         Some(&serde_json::json!("full payload:known"))
     );
-    assert!(results[1].tool_data.is_absent());
-    assert!(
-        matches!(&results[1].content[0], ContextContent::Text { text } if text.contains("结果未知"))
-    );
+    for unknown in [results[0], results[2]] {
+        assert!(unknown.tool_data.is_absent());
+        assert!(
+            matches!(&unknown.content[0], ContextContent::Text { text } if text.contains("结果未知"))
+        );
+    }
     assert_eq!(current.state.deliveries.len(), 1);
     assert_eq!(current.state.deliveries[0].call_id, "nested");
     assert_eq!(

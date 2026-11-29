@@ -113,6 +113,21 @@ pub(super) struct ActiveRun {
 }
 
 impl ActiveRun {
+    fn park_tool_batch(&mut self) -> Option<(String, ToolBatch)> {
+        let RunPhase::ToolBatch(mut batch) = std::mem::replace(
+            &mut self.phase,
+            RunPhase::Settling(Err(ThreadError::Cancelled)),
+        ) else {
+            return None;
+        };
+        batch.receipt_operation = None;
+        let source = self
+            .source_plan_turn
+            .as_ref()
+            .unwrap_or(&self.input.turn_id);
+        Some((source.clone(), batch))
+    }
+
     pub(super) fn is_turn_cancelled(&self, closing: bool) -> bool {
         closing || self.turn_cancel.is_cancelled()
     }
@@ -397,7 +412,9 @@ impl Owner {
         match scope {
             StopScope::Turn => {
                 self.pause_execution();
-                if let Some((source, _)) = self.suspended_tool_batch.take() {
+                if self.current_saved_lifecycle.is_some()
+                    && let Some((source, _)) = self.parked_tool_batch.take()
+                {
                     self.current_saved_lifecycle = None;
                     self.current_saved_execution = None;
                     self.current_plan_tail = None;
@@ -989,7 +1006,9 @@ impl Owner {
                 if !self.background.is_empty() {
                     return Ok(false);
                 }
-                if !deleting && self.suspended_tool_batch.is_none() {
+                if !deleting
+                    && (self.parked_tool_batch.is_none() || self.current_saved_lifecycle.is_none())
+                {
                     self.cancel_pending_calls(None)?;
                 }
                 self.pending.clear();
@@ -1142,7 +1161,7 @@ impl Owner {
             restored: false,
             suspended_plan: false,
             source_plan_turn: self
-                .restored_tool_batch
+                .parked_tool_batch
                 .as_ref()
                 .map(|(turn, _)| turn.clone()),
             next_attempt: Some(first.attempt_id),
@@ -1210,7 +1229,7 @@ impl Owner {
                     self.state.turns = turns.into();
                 }
                 self.enter_running_execution(&run.input.turn_id);
-                run.phase = if let Some((_, batch)) = self.restored_tool_batch.take() {
+                run.phase = if let Some((_, batch)) = self.parked_tool_batch.take() {
                     RunPhase::ToolBatch(batch)
                 } else {
                     RunPhase::NextStep {
@@ -1715,7 +1734,9 @@ impl Owner {
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
         let turn_id = &run.input.turn_id;
-        self.restored_tool_batch = None;
+        if !run.suspended_plan {
+            self.parked_tool_batch = None;
+        }
         self.current_plan_tail = None;
         self.current_tail_save = None;
         if let Some(attempt_id) = self
@@ -1893,18 +1914,7 @@ impl Owner {
             self.suspending_wait = Some(call_id.clone());
             token.cancel();
         } else {
-            let RunPhase::ToolBatch(mut batch) = std::mem::replace(
-                &mut run.phase,
-                RunPhase::Settling(Err(ThreadError::Cancelled)),
-            ) else {
-                unreachable!("active tool plan")
-            };
-            batch.receipt_operation = None;
-            let source = run
-                .source_plan_turn
-                .clone()
-                .unwrap_or_else(|| run.input.turn_id.clone());
-            self.suspended_tool_batch = Some((source, batch));
+            self.parked_tool_batch = run.park_tool_batch();
         }
         run.suspended_plan = true;
         self.current_saved_execution = Some(execution.clone());
@@ -1923,9 +1933,7 @@ impl Owner {
         let id = call.call.call_id.clone();
         self.suspending_wait = None;
         let operation = super::tool_execution::tool_output_operation(&id);
-        self.executions.forget(&operation);
-        self.executing_authorities.remove(&operation);
-        self.permission_leases.remove(&format!("permission:{id}"));
+        self.release_tool_execution(&id, &operation);
         if let Some(metadata) = self.task_metadata.remove(&id) {
             metadata.release();
         }
@@ -1933,24 +1941,16 @@ impl Owner {
         let Some(run) = self.active.as_mut() else {
             return;
         };
-        let RunPhase::ToolBatch(mut batch) = std::mem::replace(
-            &mut run.phase,
-            RunPhase::Settling(Err(ThreadError::Cancelled)),
-        ) else {
+        let Some((resumed_from, mut batch)) = run.park_tool_batch() else {
             return;
         };
-        let resumed_from = run
-            .source_plan_turn
-            .clone()
-            .unwrap_or_else(|| run.input.turn_id.clone());
         batch.next -= 1;
         batch.waiting.clear();
         batch.foreground = false;
         batch.plan_wait = None;
-        batch.receipt_operation = None;
         call.restored_wait = self.current_plan_wait.clone();
         self.pending.insert(id, call);
-        self.suspended_tool_batch = Some((resumed_from, batch));
+        self.parked_tool_batch = Some((resumed_from, batch));
         self.publish_snapshot();
     }
 }

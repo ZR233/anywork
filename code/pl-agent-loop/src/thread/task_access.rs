@@ -57,7 +57,7 @@ impl CompletedTaskLedger {
 /// Wake policy for an explicitly authorized task wait.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub enum TaskWaitMode {
+pub(super) enum TaskWaitMode {
     #[default]
     AnyOrMessage,
     Any,
@@ -559,22 +559,10 @@ impl TaskAccess {
         timeout: Duration,
         cancellation: CancellationToken,
     ) -> Result<TaskWaitSnapshot, ThreadError> {
-        self.wait_for(ids, TaskWaitMode::AnyOrMessage, timeout, cancellation)
-            .await
-    }
-
-    /// Waits for the requested condition without consuming task results or user input.
-    pub async fn wait_for(
-        &self,
-        ids: &[String],
-        mode: TaskWaitMode,
-        timeout: Duration,
-        cancellation: CancellationToken,
-    ) -> Result<TaskWaitSnapshot, ThreadError> {
         let deadline = tokio::time::Instant::now()
             .checked_add(timeout)
             .ok_or(ThreadError::InvalidWaitTimeout)?;
-        self.wait_for_task_deadline(ids, mode, deadline, cancellation)
+        self.wait_for_task_deadline(ids, TaskWaitMode::AnyOrMessage, deadline, cancellation)
             .await
     }
 

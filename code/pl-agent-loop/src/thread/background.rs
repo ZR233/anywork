@@ -95,9 +95,8 @@ impl Owner {
             super::execution::RunPhase::ToolBatch(batch) => Some(batch),
             _ => None,
         });
-        if let Some(batch) = active_batch
-            .or_else(|| self.suspended_tool_batch.as_mut().map(|(_, batch)| batch))
-            .or_else(|| self.restored_tool_batch.as_mut().map(|(_, batch)| batch))
+        if let Some(batch) =
+            active_batch.or_else(|| self.parked_tool_batch.as_mut().map(|(_, batch)| batch))
         {
             let belongs_to_batch = batch.waiting.remove(&id);
             if belongs_to_batch

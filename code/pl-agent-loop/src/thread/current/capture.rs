@@ -204,24 +204,22 @@ impl Owner {
         let CurrentRead::Complete(mut current) = self.read_current(None)? else {
             return Err(CurrentError::NotPaused);
         };
-        if self.suspended_tool_batch.is_some() {
+        if self.parked_tool_batch.is_some() {
             current.check_model_waits()?;
-            self.restored_tool_batch = self.suspended_tool_batch.take();
             self.current_saved_execution = None;
             self.current_saved_lifecycle = None;
             return Ok(input);
         }
+        current.apply_saved_local_deliveries_once()?;
         let plan = if self.has_pending_immediate_inputs() {
-            current.reconcile_redirected_plan()?;
+            current.redirect_saved_plan()?;
             None
         } else {
-            current.apply_saved_local_deliveries_once()?;
-            let plan = self.rebuild_saved_wait_plan(&current)?;
-            if plan.is_none() {
-                current.normalize_unpaired_old_calls_as_unknown()?;
-            }
-            plan
+            self.rebuild_saved_wait_plan(&current)?
         };
+        if plan.is_none() {
+            current.normalize_unpaired_old_calls_as_unknown()?;
+        }
         self.install_current_business_state(&current)?;
         self.publish_snapshot();
         current.check_model_waits()?;
@@ -237,7 +235,7 @@ impl Owner {
                     .insert(call.call.call_id.clone(), source_turn_id.clone());
                 self.pending.insert(call.call.call_id.clone(), call);
             }
-            self.restored_tool_batch = Some((source_turn_id, batch));
+            self.parked_tool_batch = Some((source_turn_id, batch));
         }
         let direct = current
             .model_call
@@ -264,31 +262,13 @@ impl Owner {
         let Some(base_context_revision) = wait.base_context_revision else {
             return Ok(None);
         };
-        if !wait.guarded_tail
-            || self.current_save_gate.is_none()
-            || current
-                .state
-                .plan_tail
-                .as_ref()
-                .is_some_and(|tail| tail.wait_call_id == wait.call_id)
-        {
+        if self.current_save_gate.is_none() {
             return Ok(None);
         }
-        let records = &current.state.context.records;
-        let Some((source_index, first)) =
-            records
-                .iter()
-                .enumerate()
-                .find_map(|(source_index, record)| {
-                    record
-                        .tool_calls
-                        .iter()
-                        .position(|call| call.call_id == wait.call_id)
-                        .map(|first| (source_index, first))
-                })
-        else {
+        let Some((source_index, first)) = current.guarded_wait_source() else {
             return Ok(None);
         };
+        let records = &current.state.context.records;
         let source = &records[source_index];
         let (Some(turn_id), Some(attempt_id)) =
             (&source.turn_id, source.id.strip_suffix(":output"))

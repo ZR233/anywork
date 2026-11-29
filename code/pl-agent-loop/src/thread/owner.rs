@@ -60,8 +60,8 @@ pub(super) struct Owner {
     pub(super) current_plan_tail: Option<current::PlanTailDispatch>,
     pub(super) current_save_gate: Option<current::CurrentSaveGate>,
     pub(super) current_tail_save: Option<current::PlanTailSave>,
-    pub(super) restored_tool_batch: Option<(String, super::execution::ToolBatch)>,
-    pub(super) suspended_tool_batch: Option<(String, super::execution::ToolBatch)>,
+    /// The sole batch outside an active run, held for Continue or waiting for the new turn to start.
+    pub(super) parked_tool_batch: Option<(String, super::execution::ToolBatch)>,
     pub(super) suspending_wait: Option<String>,
     pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
     pub(super) current_dirty: watch::Sender<u64>,
@@ -585,7 +585,7 @@ impl Owner {
                     .or_else(|| self.stopping_turn.clone())
                     .or_else(|| self.active.as_ref().map(|run| run.input.turn_id.clone()))
                     .or_else(|| {
-                        self.suspended_tool_batch
+                        self.parked_tool_batch
                             .as_ref()
                             .map(|(turn, _)| turn.clone())
                     })

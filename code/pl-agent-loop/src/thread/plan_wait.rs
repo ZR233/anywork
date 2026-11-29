@@ -1,8 +1,8 @@
 //! Native ordered barriers authored and evaluated by the execution engine.
 
 use super::{
-    TaskWaitMode,
     task::{TaskRecord, TaskStatus, TaskStatusView},
+    task_access::TaskWaitMode,
 };
 use crate::{
     context::OpaquePayload,
@@ -245,18 +245,7 @@ impl pl_agent_tool::Tool for PlanWait {
             event_cursor: None,
         };
         let details = serde_json::to_value(payload).map_err(ToolError::new)?;
-        let output = ToolOutput::json(serde_json::to_value(view).map_err(ToolError::new)?)
-            .with_details(details);
-        let skip = match status {
-            Some(WaitStatus::InterruptedByInput) => Some(PlanSkipReason::InterruptedByInput),
-            Some(WaitStatus::TimedOut) => Some(PlanSkipReason::WaitTimedOut),
-            Some(WaitStatus::Failed) => Some(PlanSkipReason::WaitFailed),
-            _ => None,
-        };
-        Ok(match skip {
-            Some(reason) => output.skipping_remaining(reason),
-            None => output,
-        })
+        Ok(view.output().map_err(ToolError::new)?.with_details(details))
     }
 }
 
@@ -441,24 +430,12 @@ pub(super) enum PlanSignal {
 
 impl PlanSignal {
     pub(super) fn output(self) -> Result<ToolOutput, serde_json::Error> {
-        let (status, event_cursor, skip) = match self {
-            Self::Interrupted => (
-                WaitStatus::InterruptedByInput,
-                None,
-                Some(PlanSkipReason::InterruptedByInput),
-            ),
-            Self::DelayElapsed => (WaitStatus::DelayElapsed, None, None),
-            Self::Event(cursor) => (WaitStatus::EventReceived, Some(cursor), None),
-            Self::EventSourceGap => (
-                WaitStatus::EventSourceGap,
-                None,
-                Some(PlanSkipReason::WaitFailed),
-            ),
-            Self::TimedOut => (
-                WaitStatus::TimedOut,
-                None,
-                Some(PlanSkipReason::WaitTimedOut),
-            ),
+        let (status, event_cursor) = match self {
+            Self::Interrupted => (WaitStatus::InterruptedByInput, None),
+            Self::DelayElapsed => (WaitStatus::DelayElapsed, None),
+            Self::Event(cursor) => (WaitStatus::EventReceived, Some(cursor)),
+            Self::EventSourceGap => (WaitStatus::EventSourceGap, None),
+            Self::TimedOut => (WaitStatus::TimedOut, None),
         };
         let view = WaitTasksView {
             tasks: Vec::new(),
@@ -468,7 +445,21 @@ impl PlanSignal {
             status: Some(status),
             event_cursor,
         };
-        let output = ToolOutput::json(serde_json::to_value(view)?);
+        view.output()
+    }
+}
+
+impl WaitTasksView {
+    fn output(&self) -> Result<ToolOutput, serde_json::Error> {
+        let skip = match self.status {
+            Some(WaitStatus::InterruptedByInput) => Some(PlanSkipReason::InterruptedByInput),
+            Some(WaitStatus::TimedOut) => Some(PlanSkipReason::WaitTimedOut),
+            Some(WaitStatus::Failed | WaitStatus::EventSourceGap) => {
+                Some(PlanSkipReason::WaitFailed)
+            }
+            _ => None,
+        };
+        let output = ToolOutput::json(serde_json::to_value(self)?);
         Ok(match skip {
             Some(reason) => output.skipping_remaining(reason),
             None => output,
