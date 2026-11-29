@@ -6,6 +6,13 @@ pub struct BridgeThreadWaitPresentation {
     pub intent: BridgeThreadWaitIntent,
     pub state: BridgeThreadWaitState,
     pub messages_ready: Option<bool>,
+    pub task_rule: Option<BridgeThreadWaitTaskRule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeThreadWaitTaskRule {
+    AnyTerminal,
+    AllSucceeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

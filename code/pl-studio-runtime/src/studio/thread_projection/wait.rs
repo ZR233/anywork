@@ -7,14 +7,14 @@
 use super::activity::{bounded_summary, call_arguments, command_line};
 use crate::{
     ThreadToolState, ThreadWaitIntent, ThreadWaitPresentation, ThreadWaitState, ThreadWaitTarget,
-    ThreadWaitTargetStatus,
+    ThreadWaitTargetStatus, ThreadWaitTaskRule,
 };
 use pl_core::thread::{
     ThreadSnapshot,
     task::{TaskRecord, TaskStatus},
 };
 use pl_tool::session::SleepInput;
-use pl_tool::task_control::{WaitStatus, WaitTaskRef, WaitTasksInput, WaitTasksView};
+use pl_tool::task_control::{WaitMode, WaitStatus, WaitTaskRef, WaitTasksInput, WaitTasksView};
 
 /// Projects one wait/sleep call from its canonical arguments, resident tasks and terminal result.
 ///
@@ -109,17 +109,22 @@ fn project_event_wait(
         _ => ThreadWaitState::Ready,
     };
     let wait_state = wait_state(state, success);
-    Some(ThreadWaitPresentation::new(
+    let presentation = ThreadWaitPresentation::new(
         ThreadWaitIntent::Events {
             targets,
             timeout_ms,
         },
         wait_state,
         match wait_state {
-            ThreadWaitState::Ready => Some(view.as_ref()?.messages_ready),
+            ThreadWaitState::Ready if input.mode.is_none() => Some(view.as_ref()?.messages_ready),
             _ => None,
         },
-    ))
+    );
+    Some(match input.mode {
+        Some(WaitMode::All) => presentation.with_task_rule(ThreadWaitTaskRule::AllSucceeded),
+        Some(WaitMode::Any) => presentation.with_task_rule(ThreadWaitTaskRule::AnyTerminal),
+        None => presentation,
+    })
 }
 
 fn project_timer(arguments: &str, state: &ThreadToolState) -> Option<ThreadWaitPresentation> {

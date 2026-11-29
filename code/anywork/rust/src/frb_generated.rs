@@ -20071,10 +20071,14 @@ impl SseDecode for crate::api::studio::types::thread_stream::item::BridgeThreadW
                 deserializer,
             );
         let mut var_messagesReady = <Option<bool>>::sse_decode(deserializer);
+        let mut var_taskRule = <Option<
+            crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule,
+        >>::sse_decode(deserializer);
         return crate::api::studio::types::thread_stream::item::BridgeThreadWaitPresentation {
             intent: var_intent,
             state: var_state,
             messages_ready: var_messagesReady,
+            task_rule: var_taskRule,
         };
     }
 }
@@ -20127,6 +20131,18 @@ impl SseDecode for crate::api::studio::types::thread_stream::item::BridgeThreadW
 3 => crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus::Cancelled,
 4 => crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus::Interrupted,
             _ => unreachable!("Invalid variant for BridgeThreadWaitTargetStatus: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule::AnyTerminal,
+1 => crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule::AllSucceeded,
+            _ => unreachable!("Invalid variant for BridgeThreadWaitTaskRule: {}", inner),
         };
     }
 }
@@ -25218,6 +25234,19 @@ impl SseDecode
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode
+    for Option<crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -41173,6 +41202,7 @@ impl flutter_rust_bridge::IntoDart
             self.intent.into_into_dart().into_dart(),
             self.state.into_into_dart().into_dart(),
             self.messages_ready.into_into_dart().into_dart(),
+            self.task_rule.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -41281,6 +41311,33 @@ impl
     fn into_into_dart(
         self,
     ) -> crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::AnyTerminal => 0.into_dart(),
+            Self::AllSucceeded => 1.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule,
+    > for crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule {
         self
     }
 }
@@ -54099,6 +54156,7 @@ impl SseEncode for crate::api::studio::types::thread_stream::item::BridgeThreadW
             self.state, serializer,
         );
         <Option<bool>>::sse_encode(self.messages_ready, serializer);
+        <Option<crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule>>::sse_encode(self.task_rule, serializer);
     }
 }
 
@@ -54135,6 +54193,15 @@ crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus::Su
 crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus::Failed => { 2 }
 crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus::Cancelled => { 3 }
 crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus::Interrupted => { 4 }
+ _ => { unimplemented!(""); }}, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(match self {crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule::AnyTerminal => { 0 }
+crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule::AllSucceeded => { 1 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }
@@ -58269,6 +58336,20 @@ impl SseEncode
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::types::thread_stream::item::BridgeThreadWaitTargetStatus>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode
+    for Option<crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::thread_stream::item::BridgeThreadWaitTaskRule>::sse_encode(
+                value, serializer,
+            );
         }
     }
 }

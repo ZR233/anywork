@@ -9117,6 +9117,18 @@ abstract class AppLocalizations {
   /// **'A new message can wake this wait early'**
   String get timelineWaitMessagesMayWake;
 
+  /// No description provided for @timelineWaitAnyTerminalRule.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue when any selected task finishes'**
+  String get timelineWaitAnyTerminalRule;
+
+  /// No description provided for @timelineWaitAllSucceededRule.
+  ///
+  /// In en, this message translates to:
+  /// **'Continue when all selected tasks succeed'**
+  String get timelineWaitAllSucceededRule;
+
   /// No description provided for @timelineWaitAnyReadyRule.
   ///
   /// In en, this message translates to:

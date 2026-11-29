@@ -6,11 +6,13 @@ final class ThreadWaitPresentationView {
     required this.intent,
     required this.state,
     this.messagesReady,
+    this.taskRule,
   });
 
   final ThreadWaitIntentView intent;
   final ThreadWaitStateView state;
   final bool? messagesReady;
+  final ThreadWaitTaskRuleView? taskRule;
 
   @override
   bool operator ==(Object other) {
@@ -18,12 +20,15 @@ final class ThreadWaitPresentationView {
         other is ThreadWaitPresentationView &&
             intent == other.intent &&
             state == other.state &&
-            messagesReady == other.messagesReady;
+            messagesReady == other.messagesReady &&
+            taskRule == other.taskRule;
   }
 
   @override
-  int get hashCode => Object.hash(intent, state, messagesReady);
+  int get hashCode => Object.hash(intent, state, messagesReady, taskRule);
 }
+
+enum ThreadWaitTaskRuleView { anyTerminal, allSucceeded }
 
 sealed class ThreadWaitIntentView {
   const ThreadWaitIntentView();

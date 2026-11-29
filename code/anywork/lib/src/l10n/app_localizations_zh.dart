@@ -4820,6 +4820,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineWaitMessagesMayWake => '新消息可以提前唤醒';
 
   @override
+  String get timelineWaitAnyTerminalRule => '任一所选任务结束后继续';
+
+  @override
+  String get timelineWaitAllSucceededRule => '全部所选任务成功后继续';
+
+  @override
   String get timelineWaitAnyReadyRule => '任一所选任务或新消息就绪即返回';
 
   @override
