@@ -21,7 +21,11 @@ for runtime in "${runtimes[@]}"; do
   log="$logs/$slug.log"
   (
     printf 'PackageKit verification: %s\n' "$runtime"
-    docker build --quiet --platform linux/amd64 --build-arg "BASE_IMAGE=$runtime" --file docker/linux/tests-updater.Dockerfile --tag "$image" .
+    if ! docker build --progress=plain --platform linux/amd64 --build-arg "BASE_IMAGE=$runtime" \
+        --file docker/linux/tests-updater.Dockerfile --tag "$image" . >"$log.build" 2>&1; then
+      cat -- "$log.build"
+      exit 1
+    fi
     docker run --rm --init --platform linux/amd64 --mount "type=bind,src=$executable,dst=/update-tests,readonly" "$image" \
         bash -euo pipefail -c '
           dbus-daemon --system --fork --nopidfile
