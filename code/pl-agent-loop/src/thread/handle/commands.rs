@@ -72,7 +72,10 @@ pub(in crate::thread) enum UserCommand {
     ),
     /// Makes every already-published fact durable, keeping the target fixed at request time.
     Flush(oneshot::Sender<Result<(), ThreadError>>),
-    BeginIdleClose(oneshot::Sender<bool>),
+    BeginIdleClose {
+        admitted: oneshot::Sender<bool>,
+        completion: oneshot::Sender<Result<(), ThreadError>>,
+    },
     Close(
         crate::thread::owner::ClosePurpose,
         oneshot::Sender<Result<(), ThreadError>>,
@@ -101,8 +104,8 @@ impl UserCommand {
                 let _ = reply.send(());
             }
             Self::DrainExecution(reply) => closed(reply),
-            Self::BeginIdleClose(reply) => {
-                let _ = reply.send(false);
+            Self::BeginIdleClose { admitted, .. } => {
+                let _ = admitted.send(false);
             }
             Self::ResolveInteraction(_, reply) | Self::CancelInteraction(_, reply) => closed(reply),
             Self::ResolvePermission(_, reply) => closed(reply),

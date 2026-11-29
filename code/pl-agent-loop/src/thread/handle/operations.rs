@@ -302,15 +302,19 @@ impl ThreadHandle {
         if self.snapshot().lifecycle == ThreadLifecycle::Closed {
             return Ok(true);
         }
-        let (reply, response) = oneshot::channel();
+        let (admitted, admission) = oneshot::channel();
+        let (completion, outcome) = oneshot::channel();
         self.user_commands
-            .send(UserCommand::BeginIdleClose(reply))
+            .send(UserCommand::BeginIdleClose {
+                admitted,
+                completion,
+            })
             .await
             .map_err(|_| ThreadError::Closed)?;
-        if !response.await.map_err(|_| ThreadError::Closed)? {
+        if !admission.await.map_err(|_| ThreadError::Closed)? {
             return Ok(false);
         }
-        self.close().await?;
+        outcome.await.map_err(|_| ThreadError::Closed)??;
         Ok(true)
     }
 
@@ -1251,6 +1255,23 @@ async fn finish_tool_transfer<T>(
         };
     }
     result
+}
+
+#[cfg(test)]
+mod idle_close_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn idle_close_keeps_its_result_after_the_owner_exits() {
+        let thread = ThreadHandle::start_current("idle-close".into(), None).unwrap();
+        let mut close = std::pin::pin!(thread.close_if_idle());
+        assert!(futures::poll!(&mut close).is_pending());
+
+        // Let the owner accept the idle close and exit before its caller resumes.
+        thread.user_commands.closed().await;
+        assert!(close.await.unwrap());
+        assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
+    }
 }
 
 #[cfg(test)]

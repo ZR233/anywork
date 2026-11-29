@@ -657,7 +657,10 @@ impl Owner {
                 let _ = reply.send(self.cancel_task(&id));
             }
             UserCommand::Flush(reply) => self.start_flush(reply),
-            UserCommand::BeginIdleClose(reply) => {
+            UserCommand::BeginIdleClose {
+                admitted,
+                completion,
+            } => {
                 let idle = matches!(self.lifecycle, super::execution::LifecycleControl::Open)
                     && self.active.is_none()
                     && !self
@@ -703,13 +706,10 @@ impl Owner {
                             || status.pressure.durable_sequence < self.state.commit_sequence
                             || status.pressure.error.is_some()
                     });
-                let idle = if idle {
-                    self.begin_closing(ClosePurpose::Preserve, None);
-                    true
-                } else {
-                    false
-                };
-                let _ = reply.send(idle);
+                if idle {
+                    self.begin_closing(ClosePurpose::Preserve, Some(completion));
+                }
+                let _ = admitted.send(idle);
             }
             UserCommand::Turn(input, reply) => {
                 if let Err((error, reply)) =
