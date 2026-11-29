@@ -145,9 +145,6 @@ pub(super) async fn stream_responses(
     state.used_continuation = used_continuation;
     let input = body.get("input");
     let input_items = input.and_then(Value::as_array).map_or(0, Vec::len);
-    let context_bytes = input
-        .and_then(|input| serde_json::to_vec(input).ok())
-        .map_or(0, |input| input.len());
     let wire_input_items = wire_body
         .get("input")
         .and_then(Value::as_array)
@@ -179,7 +176,9 @@ pub(super) async fn stream_responses(
         fallback_reason = fallback_reason.map_or("none", IncrementalRequestFallbackReason::as_str),
         input_items,
         wire_input_items,
-        context_bytes,
+        context_bytes = input
+            .and_then(|input| serde_json::to_vec(input).ok())
+            .map_or(0, |input| input.len()),
         request_bytes = request_text.len(),
         previous_prefix_items,
         first_differing_index,
