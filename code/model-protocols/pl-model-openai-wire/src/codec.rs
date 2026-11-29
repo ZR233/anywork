@@ -15,10 +15,25 @@ use crate::openai::sse::{OpenAiStreamDecoder, SseStreamEvent};
 use crate::openai::usage::ProviderTokenUsage;
 use crate::openai::{OpenAiRequestBody, build_request, validate_chatgpt_request};
 
-pub static OPENAI_WIRE_CODEC: OpenAiWireCodec = OpenAiWireCodec;
+pub static OPENAI_WIRE_CODEC: OpenAiWireCodec = OpenAiWireCodec {
+    responses_argument_normalizer: None,
+};
+
+type ArgumentNormalizer = fn(&str, &str) -> Option<String>;
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct OpenAiWireCodec;
+pub struct OpenAiWireCodec {
+    responses_argument_normalizer: Option<ArgumentNormalizer>,
+}
+
+impl OpenAiWireCodec {
+    /// Installs a provider-specific correction for complete Responses function arguments.
+    pub const fn with_responses_argument_normalizer(normalizer: ArgumentNormalizer) -> Self {
+        Self {
+            responses_argument_normalizer: Some(normalizer),
+        }
+    }
+}
 
 impl WireCodec for OpenAiWireCodec {
     fn supports_wire_api(&self, api: WireApi) -> bool {
@@ -161,6 +176,9 @@ impl WireCodec for OpenAiWireCodec {
             decoder: OpenAiStreamDecoder::new(VisibleOutputProtocol::of(api)),
             terminal_failure: false,
             chat_failure: None,
+            responses_argument_normalizer: self
+                .responses_argument_normalizer
+                .filter(|_| api == WireApi::Responses),
         })
     }
 }
@@ -169,6 +187,7 @@ struct OpenAiWireStreamDecoder {
     decoder: OpenAiStreamDecoder,
     terminal_failure: bool,
     chat_failure: Option<ProviderFailure>,
+    responses_argument_normalizer: Option<ArgumentNormalizer>,
 }
 
 impl WireStreamDecoder for OpenAiWireStreamDecoder {
@@ -200,6 +219,37 @@ impl WireStreamDecoder for OpenAiWireStreamDecoder {
     }
 }
 
+fn normalize_response_arguments(frame: &mut Value, normalize: ArgumentNormalizer) {
+    fn normalize_item(item: &mut Value, normalize: ArgumentNormalizer) {
+        if let (Some(name), Some(arguments)) = (item["name"].as_str(), item["arguments"].as_str())
+            && let Some(arguments) = normalize(name, arguments)
+        {
+            item["arguments"] = Value::String(arguments);
+        }
+    }
+    match frame["type"].as_str() {
+        Some("response.function_call_arguments.done") => normalize_item(frame, normalize),
+        Some("response.output_item.done") if frame["item"]["type"] == "function_call" => {
+            normalize_item(&mut frame["item"], normalize);
+        }
+        Some("response.completed") => {
+            if let Some(items) = frame
+                .get_mut("response")
+                .and_then(|response| response.get_mut("output"))
+                .and_then(Value::as_array_mut)
+            {
+                for item in items
+                    .iter_mut()
+                    .filter(|item| item["type"] == "function_call")
+                {
+                    normalize_item(item, normalize);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 impl OpenAiWireStreamDecoder {
     fn terminate_failure(&mut self, failure: ProviderFailure) -> ProviderFailure {
         self.terminal_failure = true;
@@ -221,7 +271,7 @@ impl OpenAiWireStreamDecoder {
                 reached_terminal: true,
             });
         }
-        let value: Value = serde_json::from_str(data).map_err(|error| {
+        let mut value: Value = serde_json::from_str(data).map_err(|error| {
             context
                 .protocol_failure("invalid SSE JSON")
                 .with_source(error)
@@ -230,6 +280,9 @@ impl OpenAiWireStreamDecoder {
             return Err(context
                 .protocol_failure("OpenAI stream event must be an object")
                 .into());
+        }
+        if let Some(normalize) = self.responses_argument_normalizer {
+            normalize_response_arguments(&mut value, normalize);
         }
         let mut failure = context.decode_failure(&value).or_else(|| {
             matches!(

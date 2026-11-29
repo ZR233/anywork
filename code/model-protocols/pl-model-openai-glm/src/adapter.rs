@@ -6,9 +6,14 @@ use pl_model_wire::{
 
 pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy::COMPATIBLE;
 
+static CODEC: pl_model_openai_wire::OpenAiWireCodec =
+    pl_model_openai_wire::OpenAiWireCodec::with_responses_argument_normalizer(
+        crate::arguments::normalize_wait,
+    );
+
 pub static ADAPTER: Adapter = Adapter {
     id: crate::endpoint::ID,
-    codec: &pl_model_openai_wire::OPENAI_WIRE_CODEC,
+    codec: &CODEC,
     error_policy: &crate::error::GlmErrorPolicy,
     api_key_header: ApiKeyHeaderScheme::AuthorizationBearer,
     responses_instruction_role: InstructionWireRole::Developer,
