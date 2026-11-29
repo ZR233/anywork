@@ -13,10 +13,12 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 
 ## 7.2 单一元事件总线与零真空拼接
 
-Core 线程主循环通过单一通道发射无状态 `CoreEvent`，由 `pl-studio-runtime` 的单点翻译器归类后进入 `MetaEventBus`：
+原生会话主循环通过 `LoopEventBus` 发布领域事件。订阅原子取得运行代次、最后序号及内存视图，后续事件按同一代次续接。`pl-studio-runtime` 的单点翻译器将领域事件转换为 `MetaEventBus` 的输入。追不上广播时重新订阅当前视图，已接纳的历史事实仍由独立的可靠交接保存：
 
 1. **规范历史事实（`Durable`）**：翻译器按 `history_events.timeline_role`（`0=hidden` / `1=work` / `2=boundary`）与 16 KiB 混合正文规则组装不可变历史事件，**纯内存**同步追加到 `HistoryStore` 的未入库内存日志（`UnflushedLog`）并立即分配单调 `seq`（严禁在热路径查询 SQLite），随后向 `MetaEventBus` 广播；后台持久化工作者异步批量 `INSERT` 写入 `history.sqlite` 并在事务提交后安全回收已落盘内存。
-2. **瞬态实时信号（`Ephemeral`）**：流式文本开始/增量/结束、思考摘要增量、工具进度增量、压缩开始与模型断连重连恢复态不写历史库，由元事件所有者更新实时状态机，再发布 typed `LiveStatusSnapshot`；不额外把原始瞬态事件转发给主时间线。
+2. **瞬态实时信号（`Live`）**：流式文本开始/增量/结束、思考摘要增量、工具进度增量、压缩开始与模型断连重连恢复态不写历史库，由元事件所有者更新实时状态机，再发布 typed `LiveStatusSnapshot`；不额外把原始瞬态事件转发给主时间线。
+
+模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。Studio 用同一次实际传输的累计用量差计算实时速度。该通道独享容量与序号，逐次费用仍由可靠结算确认。
 
 由此保证：**已产生但尚未落盘 SQLite 的内存历史**与**已落盘历史**在同一个进程内对时间线数据处理层立即可见，彻底消除批处理窗口真空。
 

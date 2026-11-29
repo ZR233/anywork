@@ -10,7 +10,7 @@ Native 会话严格区分**实时纯内存区**与**持久化及冷启动区**�
 
 | 区域与用途 | 权威载体 | 访问约束 |
 | --- | --- | --- |
-| 执行、上下文、状态机与实时广播 | `pl-core` 内存 `Thread` 状态 + `MetaEventBus` | **严禁读取 `current.json` 或 `history.sqlite`** |
+| 执行、上下文、状态机与实时广播 | `pl-agent-loop` 内存 `Thread` 与 `LoopEventBus`，Studio 派生 `MetaEventBus` | **严禁读取 `current.json` 或 `history.sqlite`** |
 | 已接纳但尚未刷盘的历史前缀 | `HistoryStore` 内存未入库日志（`UnflushedLog`） | 运行期纯内存递增分配 `seq` 与 CoW 追加；仅冷启动读一次 `MAX(seq)` 初始化 |
 | 完整执行检查点与冷页面暂停信息 | 每会话独立的 `current.json` | 实时区每 2s 节流异步覆盖写沉（以及关闭最终落盘）；新一代执行准备统一加载，未运行时的页面可只读投影 |
 | 已落盘的不可变原子历史 | Schema 27 追加历史库 `history.sqlite` | 后台工作者异步单向批量 `INSERT` 落盘；仅冷打开历史、翻页、展开已落盘工作组、读大块正文与 CLI/导出查询读取 |
