@@ -2733,7 +2733,7 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         .await
         .expect("tool registers");
 
-    let mut subscription = thread.subscribe();
+    let mut telemetry = thread.subscribe_api_stats();
     let run = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(user_turn("staged identity")).await })
@@ -2741,16 +2741,22 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
     let charged_before_terminal = tokio::time::timeout(Duration::from_secs(10), async {
         before_terminal.wait_reached().await;
         loop {
-            let sender = progress.lock().expect("model progress port").clone();
-            if let Some(sender) = sender
-                && sender
-                    .latest()
-                    .usage_observation()
-                    .is_some_and(|usage| usage.completion_tokens == Some(3))
+            let sample = telemetry
+                .receiver
+                .recv()
+                .await
+                .expect("transport stats remain live");
+            if let pl_core::thread::ApiStatsObservation::Usage { totals, .. } = &sample.observation
+                && totals.output_tokens == Some(3)
             {
-                break sender.charged_output();
+                assert_eq!(&*sample.request_id, "live-attempt:0");
+                let sender = progress
+                    .lock()
+                    .expect("model progress port")
+                    .clone()
+                    .unwrap();
+                return sender.charged_output();
             }
-            subscription.next().await.expect("thread keeps publishing");
         }
     })
     .await

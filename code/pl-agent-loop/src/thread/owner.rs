@@ -97,7 +97,7 @@ pub(super) struct Owner {
     pub(super) driver: input::ExecutionDriver,
     pub(super) pending_step_preemptions: Vec<StepPreemptionEvent>,
     pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
-    pub(super) event_bus: events::EventBus,
+    pub(super) event_bus: events::EventBatch,
     pub(super) api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     pub(super) domain_events: Arc<super::loop_events::LoopEventBus>,
     pub(super) progress_tracker: events::ModelProgressTracker,
@@ -1038,15 +1038,6 @@ impl Owner {
                     self.cold = Some(store.into_storage());
                     self.admit_cold();
                     self.publish_snapshot();
-                    Ok(())
-                };
-                let _ = reply.send(result);
-            }
-            LoopEvent::AttachEventSink(sink, reply) => {
-                let result = if self.lifecycle.is_closed() {
-                    Err(ThreadError::Closed)
-                } else {
-                    self.event_bus.attach_sink(sink);
                     Ok(())
                 };
                 let _ = reply.send(result);
@@ -2149,20 +2140,8 @@ mod close_tests {
         }
     }
 
-    #[derive(Debug, Default)]
-    struct TestSink(Arc<tokio::sync::Mutex<Vec<u64>>>);
-    impl crate::thread::CoreEventSink for TestSink {
-        fn emit(&self, event: crate::thread::CoreEvent) {
-            if let crate::thread::CoreEvent::Durable(commit) = event
-                && let Ok(mut seqs) = self.0.try_lock()
-            {
-                seqs.push(commit.sequence);
-            }
-        }
-    }
-
     #[tokio::test]
-    async fn concurrent_close_coalesces_upgrades_to_delete_and_allows_sink_while_closing() {
+    async fn concurrent_close_coalesces_upgrades_to_delete_and_allows_observation_while_closing() {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             let model_attempts = Arc::new(AtomicUsize::new(0));
             let first_failed = CancellationToken::new();
@@ -2182,9 +2161,8 @@ mod close_tests {
             assert!(c1.await.unwrap().is_err());
             assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closing);
 
-            // AttachEventSink must still be accepted while Closing.
-            let sink = Arc::new(TestSink::default());
-            thread.attach_event_sink(sink).await.unwrap();
+            let observer = thread.subscribe_events();
+            assert_eq!(observer.view.lifecycle, ThreadLifecycle::Closing);
 
             // Retry with concurrent Preserve + Delete upgrade coalesces cleanly.
             let c2 = tokio::spawn({

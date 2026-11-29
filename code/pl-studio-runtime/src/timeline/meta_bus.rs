@@ -1,6 +1,6 @@
 //! Single-point CoreEvent translator and per-thread MetaEventBus.
 //!
-//! Receives `CoreEvent` via `CoreEventSink` (non-blocking mpsc -> serial per-thread actor),
+//! Consumes bounded domain batches and reliable history exports in a serial per-thread actor,
 //! translates `CoreCommitEvent` into `HistoryEvent` ONCE in pure RAM, admits into
 //! `HistoryStore::accept_new_in_memory` with ZERO SQLite reads, and broadcasts `ThreadMetaEvent`
 //! to `TimelineDataLayer`, `LiveStatusDataLayer`, and `SessionMetaLayer`.
@@ -12,7 +12,7 @@ use std::{
 };
 
 use anyhow::Result;
-use pl_core::thread::{CoreCommitEvent, CoreEvent, CoreEventSink, HistoryExport};
+use pl_core::thread::{CoreCommitEvent, CoreEvent, CoreLiveEvent, HistoryExport, ThreadHandle};
 use pl_core::usage::UsageOutcome;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -90,7 +90,7 @@ struct Inner {
     runtime_epoch: pl_core::thread::current::RuntimeEpoch,
     thread: Mutex<Thread>,
     history: HistoryStore,
-    tx: mpsc::UnboundedSender<CoreEvent>,
+    tx: mpsc::Sender<BusInput>,
     broadcast: broadcast::Sender<ThreadMetaEvent>,
     recent_history: Mutex<VecDeque<Arc<HistoryEventRecord>>>,
     live_status: Arc<LiveStatusDataLayer>,
@@ -159,29 +159,9 @@ impl fmt::Debug for MetaEventBus {
     }
 }
 
-/// Non-owning sink handle given to `pl-core::ThreadHandle::attach_event_sink` so `ThreadHandle`
-/// does not create an `Arc` cycle or outlive explicit close.
-#[derive(Clone)]
-pub struct BusEventSink(Weak<Inner>);
-
-impl fmt::Debug for BusEventSink {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("BusEventSink").finish_non_exhaustive()
-    }
-}
-
-impl CoreEventSink for BusEventSink {
-    fn emit(&self, event: CoreEvent) {
-        if let Some(inner) = self.0.upgrade() {
-            let _ = inner.tx.send(event);
-        }
-    }
-}
-
-impl CoreEventSink for MetaEventBus {
-    fn emit(&self, event: CoreEvent) {
-        let _ = self.inner.tx.send(event);
-    }
+enum BusInput {
+    Event(CoreEvent),
+    Rebase(Vec<CoreLiveEvent>),
 }
 
 impl MetaEventBus {
@@ -192,7 +172,7 @@ impl MetaEventBus {
         history: HistoryStore,
         runtime_epoch: pl_core::thread::current::RuntimeEpoch,
     ) -> Self {
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = mpsc::channel(64);
         let (broadcast, _) = broadcast::channel(BROADCAST_CAPACITY);
         let live_status = Arc::new(LiveStatusDataLayer::new());
         let (processed_notify, _) = watch::channel(0);
@@ -231,18 +211,47 @@ impl MetaEventBus {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    #[must_use]
-    pub fn sink(&self) -> BusEventSink {
-        BusEventSink(Arc::downgrade(&self.inner))
+    pub(crate) fn observe_loop(&self, thread: ThreadHandle) {
+        let mut subscription = thread.subscribe_events();
+        let tx = self.inner.tx.clone();
+        let cancel = self.inner.cancel.clone();
+        self.inner.tasks.spawn(async move {
+            if tx.send(BusInput::Rebase(subscription.live_baseline())).await.is_err() {
+                return;
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    () = cancel.cancelled() => break,
+                    result = subscription.receiver.recv() => match result {
+                        Ok(batch) => {
+                            for event in &batch.events {
+                                if tx.send(BusInput::Event(event.clone())).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => {
+                            subscription = thread.subscribe_events();
+                            if tx.send(BusInput::Rebase(subscription.live_baseline())).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        });
     }
 
-    pub fn emit_core_event(&self, event: CoreEvent) {
-        let _ = self.inner.tx.send(event);
+    #[cfg(test)]
+    pub(super) async fn emit_core_event(&self, event: CoreEvent) {
+        let _ = self.inner.tx.send(BusInput::Event(event)).await;
     }
 
     /// Ensures the durable commit `export` is submitted to the serial actor at least once,
     /// without re-running a commit that already succeeded in `processed_commits`.
-    pub fn ensure_durable_commit(&self, thread_id: &str, export: Arc<HistoryExport>) {
+    pub async fn ensure_durable_commit(&self, thread_id: &str, export: Arc<HistoryExport>) {
         let sequence = export.effect.sequence;
         let already_admitted = self
             .inner
@@ -257,11 +266,14 @@ impl MetaEventBus {
         let _ = self
             .inner
             .tx
-            .send(CoreEvent::Durable(Arc::new(CoreCommitEvent {
-                thread_id: thread_id.to_owned(),
-                sequence,
-                export,
-            })));
+            .send(BusInput::Event(CoreEvent::Durable(Arc::new(
+                CoreCommitEvent {
+                    thread_id: thread_id.to_owned(),
+                    sequence,
+                    export,
+                },
+            ))))
+            .await;
     }
 
     #[must_use]
@@ -403,7 +415,7 @@ impl MetaEventBus {
 
 async fn run_serial_actor(
     weak: Weak<Inner>,
-    mut rx: mpsc::UnboundedReceiver<CoreEvent>,
+    mut rx: mpsc::Receiver<BusInput>,
     cancel: CancellationToken,
 ) {
     let _actor_closed = cancel.clone().drop_guard();
@@ -428,12 +440,16 @@ async fn run_serial_actor(
                     break;
                 };
                 match event {
-                    CoreEvent::Live(live) => {
+                    BusInput::Rebase(baseline) => {
+                        let snapshot = inner.live_status.replace_from_baseline(&baseline);
+                        let _ = inner.broadcast.send(ThreadMetaEvent::LiveStatus(Arc::new(snapshot)));
+                    }
+                    BusInput::Event(CoreEvent::Live(live)) => {
                         if let Some(snapshot) = inner.live_status.on_live_event(&live) {
                             let _ = inner.broadcast.send(ThreadMetaEvent::LiveStatus(Arc::new(snapshot)));
                         }
                     }
-                    CoreEvent::Durable(commit) => {
+                    BusInput::Event(CoreEvent::Durable(commit)) => {
                         let commit_seq = commit.export.effect.sequence;
                         let already_admitted = inner
                             .processed_commits

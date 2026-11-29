@@ -1,6 +1,5 @@
 //! Bounded priority command submission and independent snapshot/event/interrupt handles.
 use super::*;
-use tokio::sync::broadcast;
 
 mod commands;
 mod inputs;
@@ -17,7 +16,6 @@ pub struct ThreadHandle {
     _lifetime: Arc<HandleLifetime>,
     pub(in crate::thread) user_commands: mpsc::Sender<UserCommand>,
     pub(in crate::thread) events: mpsc::Sender<LoopEvent>,
-    pub(in crate::thread) core_events: broadcast::Sender<super::events::CoreEvent>,
     api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     domain_events: Arc<super::loop_events::LoopEventBus>,
     interrupt: cancellation::InterruptHandle,

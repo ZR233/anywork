@@ -249,10 +249,6 @@ pub(in crate::thread) enum LoopEvent {
         super::super::history_sink::HistorySinkHandle,
         oneshot::Sender<Result<(), ThreadError>>,
     ),
-    AttachEventSink(
-        Arc<dyn super::super::events::CoreEventSink>,
-        oneshot::Sender<Result<(), ThreadError>>,
-    ),
     Capacity(ContextCapacity, oneshot::Sender<Result<(), ThreadError>>),
     PatchRuntimeFacts(
         Vec<RuntimeFact>,
@@ -325,7 +321,6 @@ impl LoopEvent {
             | Self::Reveal(_, reply)
             | Self::Resources(_, reply)
             | Self::AttachHistory(_, reply)
-            | Self::AttachEventSink(_, reply)
             | Self::Capacity(_, reply) => closed(reply),
             Self::RequestInteraction(_, reply) => closed(reply),
             Self::Application(_, reply) => closed(reply),

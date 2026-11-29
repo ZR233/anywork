@@ -49,7 +49,8 @@ Rust 库 crate 统一使用 `pl-` 前缀；Flutter 桌面应用的 Dart 包名�
 | `pl-agent-tool` | 独立工具声明、拥有型且返回 Send future 的消费契约、唯一动态擦除句柄，以及可选的 typed 参数、schema 与原始错误保留适配；不持有注册表、调度、授权或资源退休状态机 |
 | `pl-agent-tool-macros` | 参数派生与 typed 工具转发薄宏；复用接口库的作者适配，不生成调度、授权、任务或关闭机制 |
 | `pl-lifecycle` | 弱作用域能力、父子资源归属、同步解绑、异步构造接管、关闭回执与失败原实例重试；不拥有业务数据或业务关闭顺序 |
-| `pl-core` | 上下文、模型与会话线程的通用契约，Anywork 工具上下文与结果特化、注册/冻结/授权/退休治理，内存 Thread owner、完整 Current 与有界 effect window；产品 History、Work/Single 分组和 GUI 读取归 Studio |
+| `pl-agent-loop` | Native 执行所有者、逻辑模型与工具契约、任务调度和取消、上下文与 Current 逻辑格式、可靠效果窗口及两个有界观测流 |
+| `pl-core` | 宿主使用的执行契约入口和通用对话内容索引、读取与历史契约；产品 History、工作组和界面投影归 Studio |
 | `pl-model` | 账号配置、有效模型目录、正式路由与协议装配 |
 | `pl-model-types` | 通用消息、流事件、模型元数据和开放协议标识 |
 | `pl-model-runtime` | Core 会话适配、请求执行、连接和续接、重试、取消、附件缓存与计量 |

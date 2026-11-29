@@ -102,3 +102,22 @@ impl ModelSession for ScriptedModel {
         Ok(())
     }
 }
+
+pub fn drain_loop_events(
+    subscription: &mut pl_core::thread::LoopEventSubscription,
+) -> Vec<pl_core::thread::CoreEvent> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut events = Vec::new();
+    loop {
+        match subscription.receiver.try_recv() {
+            Ok(batch) => {
+                assert_eq!(batch.runtime_epoch, subscription.runtime_epoch);
+                assert_eq!(batch.event_seq, subscription.last_event_seq + 1);
+                subscription.last_event_seq = batch.event_seq;
+                events.extend(batch.events.iter().cloned());
+            }
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return events,
+            Err(error @ TryRecvError::Lagged(_)) => panic!("{error}"),
+        }
+    }
+}

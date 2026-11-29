@@ -23,6 +23,51 @@ pub struct LoopEventSubscription {
     pub receiver: broadcast::Receiver<Arc<LoopEventBatch>>,
 }
 
+impl LoopEventSubscription {
+    /// Reconstructs the currently visible live activity after an observation gap.
+    pub fn live_baseline(&self) -> Vec<super::CoreLiveEvent> {
+        use super::CoreLiveEvent;
+        let mut baseline = vec![CoreLiveEvent::RunActivity {
+            execution: self.view.execution.clone(),
+        }];
+        if let Some(compaction) = &self.view.active_context_compaction {
+            baseline.push(CoreLiveEvent::CompactionStarted {
+                turn_id: compaction.turn_id.clone(),
+                revision: self.view.context.revision,
+                manual: compaction.turn_id.is_none(),
+            });
+        }
+        for (id, progress) in &self.view.tool_progress {
+            if let Some(task) = self.view.tasks.get(id) {
+                baseline.push(CoreLiveEvent::ToolProgress {
+                    task_id: id.clone(),
+                    call_id: task.call_id.clone(),
+                    tool_id: task.tool_id.clone(),
+                    progress: progress.clone(),
+                });
+            }
+        }
+        if let Some(model) = &self.view.model_progress {
+            let events = super::events::EventBatch::default();
+            super::events::ModelProgressTracker::default().observe(
+                &model.attempt_id,
+                &model.progress,
+                &events,
+            );
+            baseline.extend(
+                events
+                    .take_pending()
+                    .into_iter()
+                    .filter_map(|event| match event {
+                        CoreEvent::Live(event) => Some(event),
+                        CoreEvent::Durable(_) => None,
+                    }),
+            );
+        }
+        baseline
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct LoopEventBus {
     thread_id: Arc<str>,

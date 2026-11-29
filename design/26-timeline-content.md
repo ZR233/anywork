@@ -11,7 +11,9 @@ flowchart TD
     subgraph RT["实时纯内存区 (严禁读取 SQLite 或 current.json)"]
         UserCh["Tier 1 user_rx (用户消息 / 停止 / 审批 / 交互)"]
         EventCh["Tier 2 event_rx (模型流事件 / 工具完成与进度 / Inbox / 定时器)"]
-        Loop["串行 ThreadLoop (唯一内存状态 + biased 优先窗口 + 单一 CoreEvent 出口)"]
+        Loop["pl-agent-loop 串行执行所有者"]
+        Api["模型适配器的传输观测"]
+        Stats["ApiTelemetryBus (独立游标)"]
         Bus["单点元事件翻译器 + MetaEventBus (纯内存递增 seq)"]
         Unflushed["UnflushedLog (RAM 未入库日志, CoW 快照)"]
         LiveSM["LiveStatusDataLayer (实时状态栏状态机 + 16ms 文本流合并)"]
@@ -20,7 +22,9 @@ flowchart TD
 
         UserCh -->|"biased 优先"| Loop
         EventCh -->|"次优先"| Loop
-        Loop -->|"唯一通道 CoreEvent"| Bus
+        Loop -->|"LoopEventBus · 批次与原子订阅切面"| Bus
+        Api -->|"实际发送、首个有效输出、累计用量"| Stats
+        Stats -->|"同次传输的两个可比样本"| SessionMeta
         Bus -->|"1. 纯内存入队"| Unflushed
         Bus -->|"更新瞬态状态"| LiveSM
         Bus -->|"2. 广播 ThreadMetaEvent"| TimelineLive

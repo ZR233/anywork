@@ -1,5 +1,5 @@
 use anyhow::Result;
-use pl_core::thread::{CoreEvent, CoreEventSink, CoreLiveEvent};
+use pl_core::thread::{CoreEvent, CoreLiveEvent};
 use tokio::time::Duration;
 
 use crate::history::{
@@ -369,13 +369,14 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
     assert_eq!(store.read_query_count(), baseline_reads);
 
     // 3. TextStreamStarted only changes live status; Work stays pending until Boundary.
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-1".into(),
             item_id: "text-1".into(),
             generation: 0,
         },
-    ));
+    ))
+    .await;
 
     // The status frame is an ordering barrier: no Timeline patch may precede it.
     loop {
@@ -786,14 +787,15 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     }
 
     // Check dual-feed coalesced StreamingText delivery.
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-1".into(),
             item_id: "item-1".into(),
             generation: 0,
         },
-    ));
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    ))
+    .await;
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamDelta {
             attempt_id: "att-1".into(),
             item_id: "item-1".into(),
@@ -801,7 +803,8 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
             text: "abc".into(),
             replace: false,
         },
-    ));
+    ))
+    .await;
     for f in [&feed1, &feed2] {
         let mut saw_stream = false;
         let mut saw_delta = false;
@@ -837,13 +840,14 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     bus.admit_and_broadcast(vec![w_t1]).await?;
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-2".into(),
             item_id: "item-2".into(),
             generation: 0,
         },
-    ));
+    ))
+    .await;
     bus.admit_and_broadcast(vec![make_text_event(
         "ans-t1",
         HistoryEventKind::TextCompleted,
@@ -924,7 +928,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let w_t3_seq = seqs_t3[0];
 
     // Mid-turn cold open while `LiveStatusPhase::Working` merges pre-open & post-open work into ONE WorkGroup.
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::ReasoningDelta {
             attempt_id: "att-3".into(),
             item_id: "reason-3".into(),
@@ -933,7 +937,8 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
             replace: false,
             is_summary: false,
         },
-    ));
+    ))
+    .await;
     // Wait until LiveStatus becomes Working before opening feed3.
     loop {
         if matches!(
@@ -978,13 +983,14 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     bus.admit_and_broadcast(vec![w_t2_b]).await?;
-    bus.emit(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-3".into(),
             item_id: "item-3".into(),
             generation: 0,
         },
-    ));
+    ))
+    .await;
     bus.admit_and_broadcast(vec![make_text_event(
         "ans-t3",
         HistoryEventKind::TextCompleted,
@@ -1111,13 +1117,15 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     assert!(store.durable_head() >= early_seq);
     let reads_before_attach = store.read_query_count();
     bus_tx.send(Some(live_bus.clone()))?;
-    live_bus.emit(pl_core::thread::CoreEvent::Live(
-        CoreLiveEvent::TextStreamStarted {
-            attempt_id: "att-live".into(),
-            item_id: "item-live".into(),
-            generation: 0,
-        },
-    ));
+    live_bus
+        .emit_core_event(pl_core::thread::CoreEvent::Live(
+            CoreLiveEvent::TextStreamStarted {
+                attempt_id: "att-live".into(),
+                item_id: "item-live".into(),
+                generation: 0,
+            },
+        ))
+        .await;
 
     let mut saw_new_user = false;
     let mut saw_stream = false;
@@ -1230,11 +1238,13 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         pl_core::thread::current::RuntimeEpoch::new(),
     );
     bus_tx.send(Some(restarted_bus.clone()))?;
-    restarted_bus.emit(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
-        attempt_id: "att-restarted".into(),
-        item_id: "item-restarted".into(),
-        generation: 0,
-    }));
+    restarted_bus
+        .emit_core_event(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
+            attempt_id: "att-restarted".into(),
+            item_id: "item-restarted".into(),
+            generation: 0,
+        }))
+        .await;
     loop {
         if let Some(ConversationEvent::LiveStatus(snapshot)) =
             tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await?
@@ -1794,7 +1804,7 @@ async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first(
         state: state.clone(),
         output_claim: None,
     });
-    bus.ensure_durable_commit("child-1", consumed);
+    bus.ensure_durable_commit("child-1", consumed).await;
     bus.wait_admitted_commit(2).await?;
 
     let effect = pl_core::thread::ThreadEffectBatch {
@@ -1809,14 +1819,14 @@ async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first(
         state,
         output_claim: None,
     });
-    bus.sink()
-        .emit(pl_core::thread::CoreEvent::Durable(std::sync::Arc::new(
-            pl_core::thread::CoreCommitEvent {
-                thread_id: "child-1".into(),
-                sequence: 1,
-                export,
-            },
-        )));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(std::sync::Arc::new(
+        pl_core::thread::CoreCommitEvent {
+            thread_id: "child-1".into(),
+            sequence: 1,
+            export,
+        },
+    )))
+    .await;
     bus.wait_admitted_commit(1).await?;
 
     let reader = store.reader();
@@ -1938,7 +1948,8 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
     });
     let mut rx = bus.subscribe();
     let reads = store.read_query_count();
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit.clone()));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit.clone()))
+        .await;
     let error = tokio::time::timeout(Duration::from_secs(2), bus.wait_admitted_commit(1))
         .await?
         .expect_err("capacity failure must not be acknowledged");
@@ -1952,7 +1963,8 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
     );
     drop(paused);
     store.flush().await?;
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
+        .await;
     let admitted = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let super::meta_bus::ThreadMetaEvent::History { record, .. } = rx.recv().await? {
@@ -2061,7 +2073,8 @@ async fn meta_bus_records_hidden_input_lifecycle_and_step_preemption_events() ->
             output_claim: None,
         }),
     });
-    bus.sink().emit(pl_core::thread::CoreEvent::Durable(commit));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
+        .await;
     bus.wait_admitted_commit(1).await?;
 
     let reader = store.reader();
@@ -2200,7 +2213,8 @@ async fn meta_bus_streaming_soft_preemption_keeps_partial_text_and_suppresses_in
             output_claim: None,
         }),
     });
-    bus.sink().emit(pl_core::thread::CoreEvent::Durable(commit));
+    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
+        .await;
     bus.wait_admitted_commit(1).await?;
 
     let (_, originals, _) = store

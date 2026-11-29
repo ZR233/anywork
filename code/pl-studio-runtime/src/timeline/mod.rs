@@ -21,7 +21,7 @@ pub use live_status_layer::{
     LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL, latest_reasoning_summary_preview,
 };
 pub use member_decoder::{decode_work_group_member, merge_work_group_member};
-pub use meta_bus::{BusEventSink, MetaEventBus, ThreadMetaEvent};
+pub use meta_bus::{MetaEventBus, ThreadMetaEvent};
 pub use models::*;
 pub use session_detail::{SessionDetailKind, SessionDetailWindow};
 pub use timeline_layer::{BODY_CHUNK_READ_BYTES, DEFAULT_TIMELINE_PAGE_ROWS, TimelineDataLayer};

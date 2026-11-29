@@ -42,7 +42,7 @@ pub use task_access::{NestedToolDeclaration, TaskAccess, TaskWaitMode, TaskWaitS
 mod nested;
 mod turn;
 pub(crate) mod usage;
-pub use events::{CoreCommitEvent, CoreEvent, CoreEventSink, CoreLiveEvent};
+pub use events::{CoreCommitEvent, CoreEvent, CoreLiveEvent};
 pub use journal::{
     ContextCompactionEvent, ContextCompactionOutcome, PreparedAccountingSlot, ThreadEffectBatch,
 };

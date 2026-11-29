@@ -143,10 +143,7 @@ impl LiveOwner {
         let bus = MetaEventBus::open(thread.clone(), history.clone(), runtime_epoch);
         let prepared = async {
             conversation.attach_current(handle.clone()).await?;
-            match handle.attach_event_sink(Arc::new(bus.sink())).await {
-                Ok(()) | Err(pl_core::thread::ThreadError::Closed) => {}
-                Err(error) => return Err(error.into()),
-            }
+            bus.observe_loop(handle.clone());
             *state
                 .bus
                 .lock()
@@ -313,7 +310,8 @@ impl LiveOwner {
         );
         let started = std::time::Instant::now();
         self.bus
-            .ensure_durable_commit(&self.thread.id, Arc::clone(write));
+            .ensure_durable_commit(&self.thread.id, Arc::clone(write))
+            .await;
         let prepared =
             match self
                 .retained
@@ -704,7 +702,8 @@ impl LiveOwner {
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
         self.bus
-            .ensure_durable_commit(&self.thread.id, Arc::clone(write));
+            .ensure_durable_commit(&self.thread.id, Arc::clone(write))
+            .await;
         let projected =
             self.retained
                 .projection
@@ -742,15 +741,20 @@ impl LiveOwner {
         &mut self,
         snapshot: &ThreadSnapshot,
         persistence: Option<&crate::ThreadPersistenceSnapshot>,
+        live_usage: Option<&crate::ThreadRuntimeLiveUsage>,
     ) -> Result<()> {
-        self.observe_runtime(snapshot).await?;
+        self.observe_runtime(snapshot, live_usage).await?;
         self.observe_activity(snapshot);
         self.observe_storage(snapshot, persistence);
         self.publish_session_meta(snapshot)?;
         Ok(())
     }
 
-    async fn observe_runtime(&mut self, snapshot: &ThreadSnapshot) -> Result<()> {
+    async fn observe_runtime(
+        &mut self,
+        snapshot: &ThreadSnapshot,
+        live_usage: Option<&crate::ThreadRuntimeLiveUsage>,
+    ) -> Result<()> {
         let at = self
             .runtime_published
             .as_ref()
@@ -762,6 +766,7 @@ impl LiveOwner {
             &snapshot.usage_summary,
         )?;
         let mut model_route = crate::studio::model_route::projected(snapshot)?;
+        runtime.live_usage = live_usage.cloned();
         let same_identity = match (self.model_route_published.as_ref(), model_route.as_ref()) {
             (Some(previous), Some(current)) => {
                 previous.account_id == current.account_id

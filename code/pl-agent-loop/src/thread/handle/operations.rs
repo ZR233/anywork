@@ -12,15 +12,8 @@ impl ThreadHandle {
         self.user_commands.same_channel(&other.user_commands)
     }
 
-    /// Subscribes to the unified CoreEvent broadcast stream (durable commits + live events).
-    pub fn subscribe_events(
-        &self,
-    ) -> tokio::sync::broadcast::Receiver<super::super::events::CoreEvent> {
-        self.core_events.subscribe()
-    }
-
     /// Registers a domain reader at the same cut as its starting view and sequence.
-    pub fn subscribe_loop_events(&self) -> super::super::LoopEventSubscription {
+    pub fn subscribe_events(&self) -> super::super::LoopEventSubscription {
         self.domain_events.subscribe()
     }
 
@@ -146,7 +139,7 @@ impl ThreadHandle {
         };
         let (user_commands, user_rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
-        let (event_bus, core_events) = super::super::events::EventBus::new();
+        let event_bus = super::super::events::EventBatch::default();
         let initial_view = Arc::new(published.clone());
         let observation_epoch = current::RuntimeEpoch::new();
         let domain_events = Arc::new(super::super::loop_events::LoopEventBus::new(
@@ -292,7 +285,6 @@ impl ThreadHandle {
             _lifetime: Arc::new(HandleLifetime(interrupt.clone())),
             user_commands,
             events,
-            core_events,
             domain_events,
             api_stats,
             interrupt,
@@ -1043,19 +1035,6 @@ impl ThreadHandle {
         let (reply, response) = oneshot::channel();
         self.events
             .send(LoopEvent::AttachHistory(store, reply))
-            .await
-            .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
-    }
-
-    /// Installs a host CoreEventSink to receive every CoreEvent directly on commit/live update.
-    pub async fn attach_event_sink(
-        &self,
-        sink: Arc<dyn super::super::events::CoreEventSink>,
-    ) -> Result<(), ThreadError> {
-        let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::AttachEventSink(sink, reply))
             .await
             .map_err(|_| ThreadError::Closed)?;
         response.await.map_err(|_| ThreadError::Closed)?

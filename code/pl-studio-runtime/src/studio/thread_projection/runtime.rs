@@ -1,9 +1,6 @@
 //! Usage and product state are decoded by their producers, never inferred from tool text.
 use super::ProjectionError;
-use crate::{
-    CacheUsageSummary, ThreadRuntimeLiveUsage, ThreadRuntimeSnapshot, ThreadRuntimeUsage,
-    ThreadRuntimeUsageState,
-};
+use crate::{CacheUsageSummary, ThreadRuntimeSnapshot, ThreadRuntimeUsage};
 use pl_core::thread::ThreadSnapshot;
 
 pub(in crate::studio) fn project_runtime(
@@ -115,30 +112,6 @@ fn project_with_mode(
         prefix_changed_reason: None,
         updated_at,
     };
-    let live_usage = state.model_progress.as_ref().and_then(|active| {
-        let attempt = state.attempts.last()?;
-        let observation = active.progress.usage_observation()?;
-        if active.attempt_id != attempt.attempt_id
-            || observation.attempt_id != active.attempt_id
-            || observation.turn_id != attempt.turn_id
-        {
-            return None;
-        }
-        Some(ThreadRuntimeLiveUsage {
-            turn_id: observation.turn_id.clone(),
-            attempt_id: observation.attempt_id.clone(),
-            completion_tokens: observation.completion_tokens,
-            response_millis: observation.response_millis,
-            latest_context_tokens: observation.latest_context_tokens,
-            state: match observation.state {
-                pl_core::model::ModelUsageObservationState::Live => ThreadRuntimeUsageState::Live,
-                pl_core::model::ModelUsageObservationState::Authoritative => {
-                    ThreadRuntimeUsageState::Authoritative
-                }
-            },
-            observation_sequence: observation.observation_sequence,
-        })
-    });
     let todo = state
         .extensions
         .get("pl.tool.todo")
@@ -223,7 +196,7 @@ fn project_with_mode(
             )
         }),
         usage,
-        live_usage,
+        live_usage: None,
         turn_completion_tokens: summary.throughput.completion_tokens,
         turn_response_millis: summary.throughput.response_millis,
         todo,

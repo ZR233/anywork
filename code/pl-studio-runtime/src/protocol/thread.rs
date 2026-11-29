@@ -255,7 +255,7 @@ pub struct ThreadRuntimeLiveUsage {
     pub attempt_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_tokens: Option<u64>,
-    /// 本次 attempt 起点的单调总响应耗时；透明重试换代时从头重新计时。
+    /// 与 completion_tokens 对齐的单调采样区间；两端必须属于同一传输尝试。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_millis: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -198,7 +198,9 @@ impl ProgressProjection {
     /// Publishes the invocation timer's real monotonic response elapsed time into the same live
     /// observation channel as provider usage. No token value is inferred from this duration.
     pub(crate) fn observe_response_millis(&self, response_millis: u64) {
-        if let Some(sender) = &self.sender {
+        if let Some(sender) = &self.sender
+            && sender.api_telemetry().is_none()
+        {
             sender.observe_response_millis(response_millis);
         }
     }
@@ -274,6 +276,7 @@ impl ProgressProjection {
                 let analysis = crate::model::usage::analyze(usage);
                 if analysis.status != UsageStatus::Invalid
                     && let Some(sender) = &self.sender
+                    && sender.api_telemetry().is_none()
                 {
                     sender.observe_usage(usage.output_tokens, analysis.total_tokens);
                 }

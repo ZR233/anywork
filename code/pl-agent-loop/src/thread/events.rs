@@ -4,8 +4,7 @@ use crate::model::{
     AggregateChannel, ContentBaseline, ContentIncrement, ModelProgress, ModelRecoveryStatus,
     ObservedPart, ObservedPartIdentity, ObservedPartKind,
 };
-use std::{collections::BTreeMap, fmt, sync::Arc};
-use tokio::sync::broadcast;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Immutable durable commit emitted by the serial Thread owner.
 #[derive(Debug, Clone)]
@@ -73,49 +72,19 @@ pub enum CoreEvent {
     Live(CoreLiveEvent),
 }
 
-/// Optional host sink attached to receive every `CoreEvent` without snapshot polling.
-pub trait CoreEventSink: Send + Sync + fmt::Debug + 'static {
-    fn emit(&self, event: CoreEvent);
-}
+#[derive(Debug, Default)]
+pub(super) struct EventBatch(std::sync::Mutex<Vec<CoreEvent>>);
 
-#[derive(Debug)]
-pub(super) struct EventBus {
-    broadcast: broadcast::Sender<CoreEvent>,
-    sink: Option<Arc<dyn CoreEventSink>>,
-    pending: std::sync::Mutex<Vec<CoreEvent>>,
-}
-
-impl EventBus {
-    pub(super) fn new() -> (Self, broadcast::Sender<CoreEvent>) {
-        let (broadcast, _) = broadcast::channel(512);
-        let sender = broadcast.clone();
-        (
-            Self {
-                broadcast,
-                sink: None,
-                pending: Default::default(),
-            },
-            sender,
-        )
-    }
-
-    pub(super) fn attach_sink(&mut self, sink: Arc<dyn CoreEventSink>) {
-        self.sink = Some(sink);
-    }
-
+impl EventBatch {
     pub(super) fn take_pending(&self) -> Vec<CoreEvent> {
-        std::mem::take(&mut *self.pending.lock().expect("owner events are not poisoned"))
+        std::mem::take(&mut *self.0.lock().expect("owner events are not poisoned"))
     }
 
     pub(super) fn emit(&self, event: CoreEvent) {
-        self.pending
+        self.0
             .lock()
             .expect("owner events are not poisoned")
-            .push(event.clone());
-        if let Some(sink) = &self.sink {
-            sink.emit(event.clone());
-        }
-        let _ = self.broadcast.send(event);
+            .push(event);
     }
 }
 
@@ -130,20 +99,20 @@ pub(super) struct ModelProgressTracker {
 }
 
 impl ModelProgressTracker {
-    pub(super) fn finish_attempt(&mut self, attempt_id: &str, bus: &EventBus) {
+    pub(super) fn finish_attempt(&mut self, attempt_id: &str, bus: &EventBatch) {
         if self.attempt_id.as_deref() != Some(attempt_id) {
             return;
         }
         self.emit_end_all(bus);
     }
 
-    pub(super) fn clear(&mut self, bus: &EventBus) {
+    pub(super) fn clear(&mut self, bus: &EventBatch) {
         if self.attempt_id.is_some() {
             self.emit_end_all(bus);
         }
     }
 
-    fn emit_end_all(&mut self, bus: &EventBus) {
+    fn emit_end_all(&mut self, bus: &EventBatch) {
         let Some(attempt_id) = self.attempt_id.take() else {
             return;
         };
@@ -164,7 +133,7 @@ impl ModelProgressTracker {
         self.generation = 0;
     }
 
-    pub(super) fn observe(&mut self, attempt_id: &str, progress: &ModelProgress, bus: &EventBus) {
+    pub(super) fn observe(&mut self, attempt_id: &str, progress: &ModelProgress, bus: &EventBatch) {
         if self.attempt_id.as_deref() != Some(attempt_id) {
             self.emit_end_all(bus);
             self.attempt_id = Some(attempt_id.to_owned());
@@ -321,7 +290,7 @@ impl ModelProgressTracker {
         generation: u32,
         target: ReasoningPartTarget<'_>,
         part: &ObservedPart,
-        bus: &EventBus,
+        bus: &EventBatch,
     ) {
         let ReasoningPartTarget {
             baseline_key,
@@ -389,21 +358,7 @@ mod tests {
 
     #[test]
     fn summary_and_raw_reasoning_at_same_item_and_index_do_not_collide() {
-        let (bus, _rx) = EventBus::new();
-        let emitted = Arc::new(std::sync::Mutex::new(Vec::<CoreLiveEvent>::new()));
-
-        #[derive(Debug)]
-        struct Collector(Arc<std::sync::Mutex<Vec<CoreLiveEvent>>>);
-        impl CoreEventSink for Collector {
-            fn emit(&self, event: CoreEvent) {
-                if let CoreEvent::Live(live) = event {
-                    self.0.lock().unwrap().push(live);
-                }
-            }
-        }
-
-        let mut bus = bus;
-        bus.attach_sink(Arc::new(Collector(emitted.clone())));
+        let bus = EventBatch::default();
         let mut tracker = ModelProgressTracker::default();
 
         let summary_1 = ObservedPart::new(ObservedPartIdentity::Provider(ProviderPartIdentity {
@@ -439,7 +394,14 @@ mod tests {
             &bus,
         );
 
-        let events = emitted.lock().unwrap();
+        let events = bus
+            .take_pending()
+            .into_iter()
+            .map(|event| match event {
+                CoreEvent::Live(live) => live,
+                CoreEvent::Durable(_) => panic!("expected a live event"),
+            })
+            .collect::<Vec<_>>();
         assert_eq!(events.len(), 4);
         assert!(matches!(
             &events[0],
