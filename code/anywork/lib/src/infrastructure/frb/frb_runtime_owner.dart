@@ -15,6 +15,8 @@ final class FrbRuntimeOwner {
   // 早期退出封闭的单一 one-shot 结果：首次调用锚定，重复 close / dispose / driver 复用，
   // 绝不重复并行封闭，也绝不延长单一期限。
   Future<_BeginExitOutcome>? _beginExitOutcome;
+  frb_shutdown.BridgeExitIntent? _exitIntent;
+  StudioUpdateHandoff _observedUpdateHandoff = const NoStudioUpdateHandoff();
   // 早期退出封闭失败时的 memoized 原始错误与 typed issue：协调器据此复用同一 correlation，
   // 避免重复生成 / 重复记录；成功或无 owner 时均为 null。
   Object? _beginExitFailure;
@@ -219,11 +221,11 @@ final class FrbRuntimeOwner {
   Future<StudioExitReport> shutdownAndDispose({
     required int remainingMs,
     List<StudioShutdownIssue> externalIssues = const [],
-    StudioExitIntent intent = StudioExitIntent.exit,
   }) {
     final running = _shutdownFuture;
     if (running != null) return running;
     _closing = true;
+    final intent = _exitIntent ??= const frb_shutdown.BridgeExitIntent.exit();
     final completion = Completer<StudioExitReport>();
     _shutdownFuture = completion.future;
     _observeBackground(completion.future.then<void>((_) {}));
@@ -236,14 +238,14 @@ final class FrbRuntimeOwner {
   Future<StudioExitReport> _runShutdownAndDispose(
     int remainingMs,
     List<StudioShutdownIssue> externalIssues,
-    StudioExitIntent intent,
+    frb_shutdown.BridgeExitIntent intent,
   ) async {
     final stopwatch = Stopwatch()..start();
     // 早期退出封闭是同一 coordinator 的第一步：直接消费者（不经 runStudioShutdown）也必须在
     // 任何后续阶段前有界封闭准入，把失败/超时保留为 external issue 继续收尾。经
     // runStudioShutdown 的路径已调用同一 one-shot，这里复用结果，绝不重复并行封闭；已由协调器
     // 并入 externalIssues 的同一 issue（同 correlation）不再重复添加。
-    final beginExit = await _runBeginRuntimeExit(remainingMs);
+    final beginExit = await _runBeginRuntimeExit(remainingMs, intent: intent);
     final beginExitIssue = beginExit.issue;
     var mergedExternalIssues = beginExitIssue == null
         ? externalIssues
@@ -281,8 +283,7 @@ final class FrbRuntimeOwner {
     // 避免两份关闭事实。即使 Dart 取消已耗尽预算，仍以 remainingMs=0 立即向已初始化的
     // runtime 广播封闭，绝不整段跳过；bridge 上限 28s、原生 hard deadline 照常。
     if (!initSettled) {
-      // Initialization is an owner too. Pass its unresolved fact before native
-      // finalization so an installer cannot launch before this owner confirms.
+      // Initialization is an owner too. Pass its unresolved fact before native finalization.
       mergedExternalIssues = [
         ...mergedExternalIssues,
         ..._unresolvedInitReport().issues,
@@ -303,7 +304,6 @@ final class FrbRuntimeOwner {
     }
     final rustBudget = _remainingAfter(remainingMs, stopwatch);
     StudioShutdownReport report;
-    StudioUpdateHandoff updateHandoff = const NoStudioUpdateHandoff();
     var bridgeConsulted = false;
     if (_rustInitialized) {
       bridgeConsulted = true;
@@ -313,26 +313,15 @@ final class FrbRuntimeOwner {
         final exitReport = await FrbStudioTransport._bridgeCall(
           () => frb.shutdownRuntime(
             remainingMs: rustBudget,
-            intent: switch (intent) {
-              StudioExitIntent.exit => frb_shutdown.BridgeExitIntent.exit,
-              StudioExitIntent.updateRestart =>
-                frb_shutdown.BridgeExitIntent.updateRestart,
-            },
+            intent: intent,
             externalIssues: [
               for (final issue in mergedExternalIssues)
                 _bridgeIssueFromStudio(issue),
             ],
           ),
         );
+        _observeUpdateHandoff(exitReport.updateHandoff);
         report = _shutdownReportFromFrb(exitReport.shutdown);
-        updateHandoff = switch (exitReport.updateHandoff) {
-          frb_shutdown.BridgeUpdateHandoff_NotRequested() =>
-            const NoStudioUpdateHandoff(),
-          frb_shutdown.BridgeUpdateHandoff_Launched(:final version) =>
-            LaunchedStudioUpdateHandoff(version: version),
-          frb_shutdown.BridgeUpdateHandoff_Failed(:final error) =>
-            FailedStudioUpdateHandoff(code: error.code, message: error.message),
-        };
       } on Object catch (error, stackTrace) {
         // 同一次失败只生成一次 correlation：report issue 与同步诊断共用同一编号。
         final correlationId = _correlationOf(error);
@@ -391,7 +380,24 @@ final class FrbRuntimeOwner {
         initCompleted &&
         report.allowsCleanExit &&
         _lifecycleClosed;
-    return StudioExitReport(shutdown: report, updateHandoff: updateHandoff);
+    return StudioExitReport(
+      shutdown: report,
+      updateHandoff: _observedUpdateHandoff,
+    );
+  }
+
+  void _observeUpdateHandoff(frb_shutdown.BridgeUpdateHandoff handoff) {
+    switch (handoff) {
+      case frb_shutdown.BridgeUpdateHandoff_NotRequested():
+        break;
+      case frb_shutdown.BridgeUpdateHandoff_Launched(:final version):
+        _observedUpdateHandoff = LaunchedStudioUpdateHandoff(version: version);
+      case frb_shutdown.BridgeUpdateHandoff_Failed(:final error):
+        _observedUpdateHandoff = FailedStudioUpdateHandoff(
+          code: error.code,
+          message: error.message,
+        );
+    }
   }
 
   int _remainingAfter(int remainingMs, Stopwatch watch) {
@@ -410,9 +416,15 @@ final class FrbRuntimeOwner {
   /// runtime），**不**等待 `initFuture`。自身有界（≤2s，随剩余清理预算收紧）。失败/超时保留
   /// 原始错误、堆栈与 memoized typed issue，并记录一次脱敏诊断；调用方据此作为 external
   /// issue 继续收尾，绝不伪成功或 early return。重复调用复用同一结果，绝不重复并行封闭。
-  Future<_BeginExitOutcome> _runBeginRuntimeExit(int remainingMs) {
+  Future<_BeginExitOutcome> _runBeginRuntimeExit(
+    int remainingMs, {
+    frb_shutdown.BridgeExitIntent intent =
+        const frb_shutdown.BridgeExitIntent.exit(),
+  }) {
     final existing = _beginExitOutcome;
     if (existing != null) return existing;
+    // The early RPC can time out before Rust accepts it. Both requests carry this intent.
+    final firstIntent = _exitIntent ??= intent;
     final completion = Completer<_BeginExitOutcome>();
     _beginExitOutcome = completion.future;
     _observeBackground(completion.future.then<void>((_) {}));
@@ -429,9 +441,16 @@ final class FrbRuntimeOwner {
                   ? _beginExitBoundMs
                   : remainingMs);
         try {
-          await FrbStudioTransport._bridgeCall(
-            () => frb.beginRuntimeExit(remainingMs: remainingMs),
-          ).timeout(Duration(milliseconds: bound));
+          final original = FrbStudioTransport._bridgeCall(
+            () => frb.beginRuntimeExit(
+              remainingMs: remainingMs,
+              intent: firstIntent,
+            ),
+          );
+          // Observe the original receipt even when the bounded seal wait expires.
+          await original
+              .then(_observeUpdateHandoff)
+              .timeout(Duration(milliseconds: bound));
           return const _BeginExitOutcome.success();
         } on Object catch (error, stackTrace) {
           // 同一次失败只生成一次 correlation：memoized issue 与脱敏诊断共用同一编号。

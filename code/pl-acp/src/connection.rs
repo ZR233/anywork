@@ -283,25 +283,25 @@ impl Driver {
             .connect_with(
                 ByteStreams::new(outgoing.compat_write(), incoming.compat()),
                 async move |sdk| {
-                    let initialize = sdk
-                        .send_request(
-                            InitializeRequest::new(ProtocolVersion::V1)
-                                .client_info(Implementation::new(
-                                    "anywork",
-                                    env!("CARGO_PKG_VERSION"),
-                                ))
-                                .client_capabilities(
-                                    ClientCapabilities::new().session(
-                                        ClientSessionCapabilities::new().config_options(
-                                            SessionConfigOptionsCapabilities::new()
-                                                .boolean(BooleanConfigOptionCapabilities::new()),
-                                        ),
-                                    ),
+                    let request = InitializeRequest::new(ProtocolVersion::V1)
+                        .client_info(Implementation::new("anywork", env!("CARGO_PKG_VERSION")))
+                        .client_capabilities(
+                            ClientCapabilities::new().session(
+                                ClientSessionCapabilities::new().config_options(
+                                    SessionConfigOptionsCapabilities::new()
+                                        .boolean(BooleanConfigOptionCapabilities::new()),
                                 ),
-                        )
-                        .block_task()
-                        .await;
-                    let ready = initialize.map_err(Error::from).and_then(|initialize| {
+                            ),
+                        );
+                    let initialize = tokio::select! {
+                        biased;
+                        // End the foreground wait so connect_with can drain its physical transport.
+                        () = shared.cancelled() => Err(Error::Closed),
+                        response = async { sdk.send_request(request).block_task().await } => {
+                            response.map_err(Error::from)
+                        }
+                    };
+                    let ready = initialize.and_then(|initialize| {
                         if initialize.protocol_version != ProtocolVersion::V1 {
                             return Err(Error::UnsupportedVersion);
                         }

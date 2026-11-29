@@ -256,7 +256,14 @@ abstract class StudioTransport
   /// [remainingMs] 是 native 宿主剩余清理预算（唯一 30s 期限减已消耗时间，最多 28s），
   /// 不是新的窗口；bridge 侧按 `min(remaining, 28s)` 收敛，首次生效、重复调用不延长。
   /// 未加载 runtime 无 owner 时跳过。失败/超时由调用方保留为 external issue 继续收尾。
-  Future<void> beginRuntimeExit({required int remainingMs});
+  Future<StudioUpdateHandoff> beginRuntimeExit({
+    required int remainingMs,
+    StudioExitIntent intent = StudioExitIntent.exit,
+    String? updateVersion,
+  });
+
+  /// The observed installer handoff from either native exit receipt, including late responses.
+  StudioUpdateHandoff get observedUpdateHandoff;
 
   /// 关闭 runtime 并返回 typed 报告。
   ///
@@ -271,7 +278,6 @@ abstract class StudioTransport
     required int remainingMs,
     List<StudioShutdownIssue> externalIssues = const [],
     bool externalDartResourcesReported = false,
-    StudioExitIntent intent = StudioExitIntent.exit,
   });
 
   /// 在一个宿主会话名义下决议交互。

@@ -236,7 +236,14 @@ impl AccountConnection {
     pub(super) async fn close_until(&self, deadline: tokio::time::Instant) -> Result<()> {
         self.signal_cancel();
         match self.join.join_until(deadline).await {
-            RetainedJoin::TimedOut => Err(anyhow::anyhow!("ACP account cleanup remains pending")),
+            RetainedJoin::TimedOut => {
+                tracing::warn!(
+                    owner = "acpAccountConnection",
+                    connection_revision = self.revision,
+                    "ACP connection supervisor remains pending"
+                );
+                Err(anyhow::anyhow!("ACP connection supervisor remains pending"))
+            }
             joined => self.observe_join(joined),
         }
     }
@@ -259,6 +266,10 @@ impl AccountConnection {
         if let RetainedJoin::Settled(Err(error)) = joined {
             anyhow::bail!(error);
         }
+        ensure!(
+            !matches!(joined, RetainedJoin::Absent) && self.settled.load(Ordering::Acquire),
+            "ACP connection supervisor did not confirm resource cleanup"
+        );
         Ok(())
     }
 }
@@ -554,9 +565,16 @@ async fn supervise(
         };
         match sdk_result {
             Ok(exit) => {
-                if exit.cleanup_timed_out {
+                if !exit.sdk_finished || exit.cleanup_timed_out {
+                    tracing::warn!(
+                        owner = "acpAccountConnection",
+                        connection_revision = account.revision,
+                        initialization_observed = initialized,
+                        cleanup_timed_out = exit.cleanup_timed_out,
+                        "ACP SDK did not confirm transport cleanup"
+                    );
                     *account.issue.lock().unwrap_or_else(PoisonError::into_inner) =
-                        Some("ACP SDK cleanup exceeded its original budget".into());
+                        Some("ACP SDK did not confirm transport cleanup".into());
                 } else if let Err(error) = exit.result {
                     account
                         .failure
@@ -570,8 +588,14 @@ async fn supervise(
                 }
             }
             Err(error) => {
+                tracing::warn!(
+                    owner = "acpAccountConnection",
+                    connection_revision = account.revision,
+                    panicked = error.is_panic(),
+                    "ACP SDK task join failed"
+                );
                 *account.issue.lock().unwrap_or_else(PoisonError::into_inner) =
-                    Some(error.to_string())
+                    Some("ACP SDK task join failed".into());
             }
         }
         account.signal_cancel();
@@ -598,6 +622,11 @@ async fn supervise(
                 break;
             }
             Reclaim::Pending(issue) => {
+                tracing::warn!(
+                    owner = "acpAccountConnection",
+                    connection_revision = account.revision,
+                    "ACP worker remains pending during process and pipe cleanup"
+                );
                 *account.issue.lock().unwrap_or_else(PoisonError::into_inner) = Some(issue);
                 inner.connection_state(
                     &account,

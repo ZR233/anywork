@@ -96,15 +96,24 @@ impl LinuxHandoff {
         // From a complete commit write, a lost ACK is an unknown handoff
         // outcome. Never kill the supervisor: it may already own installation.
         self.commit_state = CommitState::Sent;
-        input.flush().await.map_err(io_error)?;
-        match read_reply(&mut self.output).await? {
-            Reply::Committed => {
+        let reply = async {
+            input.flush().await.map_err(io_error)?;
+            read_reply(&mut self.output).await
+        }
+        .await;
+        let reason = match reply {
+            Ok(Reply::Committed) => {
                 self.commit_state = CommitState::Acknowledged;
                 self.input.take();
-                Ok(())
+                return Ok(());
             }
-            _ => Err(launch_error("installer did not acknowledge clean shutdown")),
-        }
+            Ok(_) => "unexpected installer commit reply".to_owned(),
+            Err(error) => error.to_string(),
+        };
+        Err(StudioUpdateError::new(
+            StudioUpdateErrorCode::InstallerOutcomeUnknown,
+            format!("installer commit acknowledgement was not confirmed: {reason}"),
+        ))
     }
 }
 

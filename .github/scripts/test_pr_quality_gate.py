@@ -30,6 +30,7 @@ def _results(**overrides: str) -> dict[str, str]:
         "linux-test-inputs": "skipped",
         "linux-desktop": "skipped",
         "linux-native": "skipped",
+        "windows-updater": "skipped",
         "pages-preview": "skipped",
         "rust-scale": "skipped",
     }
@@ -142,24 +143,25 @@ class GateEvaluateTest(unittest.TestCase):
                     errors = evaluate(required, {**results, "linux-test-inputs": status})
                     self.assertTrue(any("linux-test-inputs" in error for error in errors))
 
-    def test_gate_requires_successful_remote_helpers_for_desktop_and_native(self):
-        for path in (
-            "code/anywork/integration_test/smoke_test.dart",
-            "code/anywork/lib/src/app/studio_host_lifecycle.dart",
+    def test_gate_consumes_required_helper_and_windows_results(self):
+        for path, checked_job in (
+            ("code/anywork/integration_test/smoke_test.dart", "remote-helpers"),
+            ("code/anywork/lib/src/app/studio_host_lifecycle.dart", "remote-helpers"),
+            ("code/anywork/windows/installer/anywork.iss", "windows-updater"),
         ):
             required = plan_from_paths([path], event_name="push")["required_jobs"]
             results = _results(**{job: "success" for job in required})
             base_env = {
                 f"{job.upper().replace('-', '_')}_RESULT": result
                 for job, result in results.items()
-                if job != "remote-helpers"
+                if job != checked_job
             }
             base_env["REQUIRED_JOBS"] = ",".join(required)
             for status in ("success", "failure", "skipped", "cancelled", None):
-                with self.subTest(path=path, helper_status=status):
+                with self.subTest(path=path, job=checked_job, status=status):
                     env = base_env.copy()
                     if status is not None:
-                        env["REMOTE_HELPERS_RESULT"] = status
+                        env[f"{checked_job.upper().replace('-', '_')}_RESULT"] = status
                     result = subprocess.run(
                         [sys.executable, Path(__file__).with_name("pr_quality_gate.py")],
                         env=env,
@@ -170,10 +172,11 @@ class GateEvaluateTest(unittest.TestCase):
                     expected = 0 if status == "success" else 1
                     self.assertEqual(result.returncode, expected, result.stderr or result.stdout)
                     if expected:
-                        self.assertIn("remote-helpers", result.stderr)
+                        self.assertIn(checked_job, result.stderr)
 
     def test_selected_platform_and_specialized_jobs_must_succeed(self):
         for path, job in (
+            ("code/anywork/windows/installer/anywork.iss", "windows-updater"),
             ("code/pl-core/src/lib.rs", "platform-rust-checks"),
             ("site/build.py", "pages-preview"),
             (".github/workflows/rust-scale.yml", "rust-scale"),
@@ -182,9 +185,12 @@ class GateEvaluateTest(unittest.TestCase):
             self.assertIn(job, required)
             results = _results(**{name: "success" for name in required})
             self.assertEqual(evaluate(required, results), [])
-            for status in ("skipped", "failure"):
+            for status in ("skipped", "failure", "cancelled", "", None):
                 with self.subTest(job=job, status=status):
-                    errors = evaluate(required, {**results, job: status})
+                    actual = {**results, job: status}
+                    if status is None:
+                        del actual[job]
+                    errors = evaluate(required, actual)
                     self.assertTrue(any(job in error for error in errors))
 
 if __name__ == "__main__":

@@ -192,8 +192,8 @@ class _StudioLifecycleCoordinatorState
       (progress) {
         if (mounted) _shutdownProgress.update(progress);
       },
-      onFailure: (error) {
-        if (mounted) _shutdownProgress.fail(error);
+      onFailure: (report) {
+        if (mounted) _shutdownProgress.fail(report);
       },
       onBeginExit: (version, restart) {
         if (mounted) _shutdownProgress.beginExit(version, restart);

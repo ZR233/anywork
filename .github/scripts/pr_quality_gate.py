@@ -22,6 +22,7 @@ KNOWN_JOBS = (
     "linux-test-inputs",
     "linux-desktop",
     "linux-native",
+    "windows-updater",
     "pages-preview",
     "rust-scale",
 )

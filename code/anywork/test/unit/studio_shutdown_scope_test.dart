@@ -33,9 +33,18 @@ final class _Transport extends Fake implements StudioTransport {
   void sealForShutdown() {}
 
   @override
-  Future<void> beginRuntimeExit({required int remainingMs}) async {
+  Future<StudioUpdateHandoff> beginRuntimeExit({
+    required int remainingMs,
+    StudioExitIntent intent = StudioExitIntent.exit,
+    String? updateVersion,
+  }) async {
     beginBudget = remainingMs;
+    return observedUpdateHandoff;
   }
+
+  @override
+  StudioUpdateHandoff get observedUpdateHandoff =>
+      const NoStudioUpdateHandoff();
 
   @override
   Stream<StudioShutdownProgress> subscribeShutdownProgress() => progress.stream;
@@ -59,7 +68,6 @@ final class _Transport extends Fake implements StudioTransport {
     required int remainingMs,
     List<StudioShutdownIssue> externalIssues = const [],
     bool externalDartResourcesReported = false,
-    StudioExitIntent intent = StudioExitIntent.exit,
   }) async {
     this.externalDartResourcesReported = externalDartResourcesReported;
     finalBudget = remainingMs;

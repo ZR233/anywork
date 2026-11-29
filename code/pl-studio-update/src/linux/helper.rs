@@ -595,7 +595,10 @@ mod tests {
             commit_state: CommitState::Pending,
             _sealed: tempfile::tempfile().unwrap(),
         };
-        assert!(handoff.commit().await.is_err());
+        assert_eq!(
+            handoff.commit().await.unwrap_err().code(),
+            StudioUpdateErrorCode::InstallerOutcomeUnknown
+        );
         assert_eq!(
             handoff.commit().await.unwrap_err().code(),
             StudioUpdateErrorCode::InstallerOutcomeUnknown
