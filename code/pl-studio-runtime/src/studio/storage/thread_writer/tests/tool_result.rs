@@ -195,7 +195,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         .retain_bytes(Arc::from(stderr_bytes.as_slice()), "text/plain")
         .await?;
     let result = ToolOutput::from_data(
-        json!({"stdout":"🧭".repeat(2300),"stderr":""}),
+        json!({"stdout":"🧭".repeat(9000),"stderr":""}),
         vec![ContextContent::Text {
             text: "short model preview".into(),
         }],
@@ -230,7 +230,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
             .as_u64()
             .context("missing continuation")?,
     )?;
-    assert!(cursor <= 8192 && expected.is_char_boundary(cursor));
+    assert!(cursor <= 32_768 && expected.is_char_boundary(cursor));
     assert_eq!(first["content"].as_str(), Some(&expected[..cursor]));
     assert_eq!(first["totalBytes"], expected.len());
     assert_eq!(executions.load(Ordering::Relaxed), 1);
