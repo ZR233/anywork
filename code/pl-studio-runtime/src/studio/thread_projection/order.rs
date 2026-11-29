@@ -9,6 +9,14 @@ pub(crate) fn turn_id(id: &str) -> String {
 pub(crate) fn message_id(id: &str) -> String {
     format!("message:{}:{id}", id.len())
 }
+
+pub(crate) fn is_inbox_message_item<'a>(
+    item_id: &str,
+    records: impl IntoIterator<Item = &'a pl_core::thread::inbox::InboxRecord>,
+) -> bool {
+    business_id("message", item_id)
+        .is_some_and(|id| records.into_iter().any(|record| record.message.id == id))
+}
 pub(super) fn skill_id(id: &str) -> String {
     format!("skill:{}:{id}", id.len())
 }

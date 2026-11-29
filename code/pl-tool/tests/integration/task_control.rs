@@ -13,7 +13,7 @@ use pl_core::{
 };
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
-    task_control::{TaskControlKind, TaskControlTool, query_definition},
+    task_control::{TaskControlKind, query_definition},
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -23,6 +23,9 @@ use std::sync::{
 
 const THREAD_ID: &str = "task-query-after-relocation";
 const TASK_ID: &str = "task:original-call";
+
+#[path = "task_control/wait_wire.rs"]
+mod wait_wire;
 
 #[derive(Debug)]
 struct SavedOriginal {
@@ -136,8 +139,8 @@ async fn query_relocated_task(
         prepare_registration("get_tool_task", &definition, ToolCallPolicy::DirectOnly).unwrap();
     thread
         .register_tools(vec![
-            TaskControlTool::new(TaskControlKind::Query, definition)
-                .registration(registration)
+            TaskControlKind::Query
+                .registration(definition, registration)
                 .foreground(),
         ])
         .await
@@ -250,4 +253,400 @@ async fn task_query_distinguishes_running_from_missing_terminal_original() {
             .to_string()
             .contains("Original result for terminal task")
     );
+}
+
+#[tokio::test]
+async fn interrupted_batch_pairs_calls_then_delivers_completed_background_result_once() {
+    check_wait_plan(WaitPlanScenario::Waiting, None).await;
+}
+
+#[tokio::test]
+async fn completed_wait_releases_dependent_call_once_even_when_input_arrives_after_start() {
+    check_wait_plan(WaitPlanScenario::DependentStarted, None).await;
+}
+
+fn wait_plan_calls() -> [(&'static str, &'static str, Value); 4] {
+    [
+        ("a", "work", json!({"marker":"a"})),
+        ("b", "work", json!({"marker":"b"})),
+        (
+            "w",
+            "wait",
+            json!({"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}),
+        ),
+        ("c", "work", json!({"marker":"c"})),
+    ]
+}
+
+enum WaitPlanScenario {
+    Waiting,
+    DependentStarted,
+    CancelPreparation,
+}
+
+async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSession>) {
+    use pl_agent_tool::{Tool, ToolDefinition};
+    use pl_core::{
+        context::{ContextContent, ContextSource, OpaquePayload},
+        model::{
+            ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
+            PreparedModelCall,
+        },
+        thread::{
+            context_preparation::{
+                ContextPreparation, ContextPreparationHook, ContextPreparationRequest,
+                ContextPreparer,
+            },
+            input::{InputDriverOptions, InputPurpose, ThreadInput},
+        },
+        tool::opaque::{CallContext, RuntimeTool, ToolError},
+    };
+    use std::sync::atomic::AtomicBool;
+    use std::time::Duration;
+    use tokio::sync::{Notify, mpsc};
+
+    let redirect_while_waiting = !matches!(scenario, WaitPlanScenario::DependentStarted);
+    let preempt_preparation = matches!(scenario, WaitPlanScenario::CancelPreparation);
+
+    struct PlanModel {
+        requests: mpsc::UnboundedSender<ModelRequest>,
+        dispatched: bool,
+        provider: Option<DynModelSession>,
+    }
+    impl ModelSession for PlanModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            self.requests.send(request.clone()).unwrap();
+            if let Some(provider) = &mut self.provider {
+                return provider.prepare(request).await;
+            }
+            let tool_calls = if std::mem::replace(&mut self.dispatched, true) {
+                vec![]
+            } else {
+                wait_plan_calls()
+                    .into_iter()
+                    .map(|(id, name, args)| ModelToolCall {
+                        call_id: id.into(),
+                        tool_id: name.into(),
+                        arguments: OpaquePayload::new("application/json", 1, args.to_string())
+                            .unwrap(),
+                        presentation_contract: None,
+                        rejection: None,
+                    })
+                    .collect()
+            };
+            Ok(PreparedModelCall::new(async move {
+                Ok(ModelStepOutput {
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    tool_calls,
+                    content: vec![],
+                    turn_action: Default::default(),
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            if let Some(provider) = &mut self.provider {
+                provider.close().await?;
+            }
+            Ok(())
+        }
+    }
+
+    struct Work {
+        definition: ToolDefinition,
+        slow: Arc<Notify>,
+        dependent: Arc<Notify>,
+        started: mpsc::UnboundedSender<String>,
+    }
+
+    #[derive(Debug)]
+    struct HoldRedirectPreparation {
+        entered: Arc<Notify>,
+        used: AtomicBool,
+    }
+
+    impl ContextPreparationHook for HoldRedirectPreparation {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            if request
+                .model
+                .context
+                .records
+                .iter()
+                .any(|record| record.id == "input:redirect")
+                && !self.used.swap(true, Ordering::Relaxed)
+            {
+                let preview = serde_json::to_string(&request.model.context.records).unwrap();
+                assert_eq!(preview.matches("result-b").count(), 1);
+                self.entered.notify_one();
+                request.model.cancellation.cancelled().await;
+            }
+            ContextPreparation::Unchanged
+        }
+    }
+    impl Tool for Work {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            &self.definition
+        }
+
+        async fn execute(
+            &self,
+            input: OpaquePayload,
+            _: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let args: Value = serde_json::from_str(input.content()).unwrap();
+            let marker = args["marker"].as_str().unwrap().to_owned();
+            self.started.send(marker.clone()).unwrap();
+            match marker.as_str() {
+                "a" => self.slow.notified().await,
+                "c" => self.dependent.notified().await,
+                _ => {}
+            }
+            Ok(ToolOutput::text(format!("result-{marker}")))
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (requests, mut observed) = mpsc::unbounded_channel();
+        let (started, mut starts) = mpsc::unbounded_channel();
+        let slow = Arc::new(Notify::new());
+        let dependent = Arc::new(Notify::new());
+        let thread = ThreadHandle::start(
+            "batch-wait".into(),
+            DynModelSession::new(PlanModel {
+                requests,
+                dispatched: false,
+                provider,
+            }),
+        )
+        .unwrap();
+        let preparation_entered = Arc::new(Notify::new());
+        if preempt_preparation {
+            thread.set_context_preparation(Some(ContextPreparer::new(HoldRedirectPreparation {
+                entered: preparation_entered.clone(),
+                used: AtomicBool::new(false),
+            }))).await.unwrap();
+        }
+        let definition = pl_tool::task_control::wait_definition();
+        let registration =
+            prepare_registration("wait", &definition, ToolCallPolicy::DirectOnly).unwrap();
+        let work = ToolDefinition::json(
+            "work",
+            "Run one batch test task",
+            json!({"type":"object","properties":{"marker":{"type":"string"}},"required":["marker"]}),
+        )
+        .unwrap();
+        thread
+            .register_tools(vec![
+                prepare_registration("work", &work, ToolCallPolicy::DirectOnly)
+                .unwrap()
+                .attach(RuntimeTool::new(Work {
+                    definition: work,
+                    slow: slow.clone(),
+                    dependent: dependent.clone(),
+                    started,
+                }))
+                .with_background_request(|input| {
+                    serde_json::from_str::<Value>(input.content()).unwrap()["marker"] != "c"
+                }),
+                TaskControlKind::Wait.registration(definition, registration),
+            ])
+            .await
+            .unwrap();
+
+        let input = |id: &str, body: &str| ThreadInput {
+            id: id.into(),
+            purpose: InputPurpose::Message,
+            payload: OpaquePayload::text(body),
+            context: vec![ContextContent::Text { text: body.into() }],
+        };
+        let driver = || {
+            Some(InputDriverOptions {
+                max_model_steps: ModelStepLimit::Unlimited,
+            })
+        };
+        let mut snapshots = thread.subscribe();
+        thread
+            .submit_input(input("initial", "start the batch"), driver())
+            .await
+            .unwrap();
+        observed.recv().await.unwrap();
+        let mut both = [starts.recv().await.unwrap(), starts.recv().await.unwrap()];
+        both.sort();
+        assert_eq!(both, ["a", "b"]);
+        loop {
+            let snapshot = snapshots.next().await.expect("thread still open");
+            if snapshot
+                .tasks
+                .values()
+                .any(|task| task.tool_id == "wait" && task.status == TaskStatus::Running)
+                && snapshot
+                    .tasks
+                    .values()
+                    .chain(snapshot.terminal_tasks.iter())
+                    .any(|task| is_work(task, "b") && task.status == TaskStatus::Succeeded)
+            {
+                break;
+            }
+        }
+        assert!(starts.try_recv().is_err());
+        assert!(observed.try_recv().is_err());
+
+        if !redirect_while_waiting {
+            slow.notify_one();
+            assert_eq!(starts.recv().await.unwrap(), "c");
+        }
+        let redirect = thread
+            .submit_input(input("redirect", "use only B"), driver())
+            .await
+            .unwrap();
+        let repeated = thread
+            .submit_input(input("redirect", "use only B"), driver())
+            .await
+            .unwrap();
+        assert_eq!(repeated.ordinal, redirect.ordinal);
+        assert!(matches!(
+            thread.submit_input(input("redirect", "conflicting input"), driver()).await,
+            Err(ThreadError::InvalidIdentity)
+        ));
+        if preempt_preparation {
+            preparation_entered.notified().await;
+        }
+        if preempt_preparation {
+            thread
+                .submit_input(input("follow-up", "include a summary"), driver())
+                .await
+                .unwrap();
+        }
+        let next = observed.recv().await.unwrap();
+        let records = &next.context.records;
+        let assistant = records
+            .iter()
+            .position(|record| record.tool_calls.len() == 4)
+            .unwrap();
+        let suffix = &records[assistant + 1..];
+        let pairs = suffix[..4]
+            .iter()
+            .map(|record| match &record.source {
+                ContextSource::ToolResult { call_id, .. } => call_id.as_str(),
+                other => panic!("expected tool result, got {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        let calls = &records[assistant].tool_calls;
+        assert_eq!(pairs, calls.iter().map(|call| call.call_id.as_str()).collect::<Vec<_>>());
+        for (call, (_, tool, arguments)) in calls.iter().zip(wait_plan_calls()) {
+            assert_eq!(call.tool_id, tool);
+            assert_eq!(serde_json::from_str::<Value>(call.arguments.content()).unwrap(), arguments);
+        }
+        let content = |record: &pl_core::context::ContextRecord| {
+            serde_json::to_string(&record.content).unwrap()
+        };
+        for receipt in &suffix[..2] {
+            assert!(content(receipt).contains("scheduled"));
+        }
+        if redirect_while_waiting {
+            assert!(content(&suffix[2]).contains("interrupted_by_input"));
+            assert!(content(&suffix[3]).contains("skipped"));
+            assert!(content(&suffix[3]).contains("interrupted_by_input"));
+        } else {
+            assert!(content(&suffix[2]).contains("all_succeeded"));
+            assert!(content(&suffix[3]).contains("detached_to_background"));
+            assert!(thread.snapshot().tasks.values().any(|task| {
+                is_work(task, "c") && task.status == TaskStatus::Running
+            }));
+            dependent.notify_one();
+            loop {
+                let snapshot = snapshots.next().await.expect("thread still open");
+                if snapshot.tasks.values().chain(snapshot.terminal_tasks.iter())
+                    .any(|task| is_work(task, "c") && task.status == TaskStatus::Succeeded)
+                {
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            suffix
+                .iter()
+                .filter(|record| content(record).contains("result-b"))
+                .count(),
+            1
+        );
+        let b = suffix
+            .iter()
+            .position(|record| content(record).contains("result-b"))
+            .unwrap();
+        let redirect = suffix
+            .iter()
+            .position(|record| content(record).contains("use only B"))
+            .unwrap();
+        assert!(b >= 4 && b < redirect);
+        assert_eq!(
+            suffix.iter().filter(|record| content(record).contains("use only B")).count(),
+            1
+        );
+        if preempt_preparation {
+            assert!(content(&suffix[redirect + 1]).contains("include a summary"));
+        }
+        if preempt_preparation {
+            let effects = thread.effects().await.unwrap();
+            let preemptions = effects.iter().flat_map(|effect| effect.step_preemptions.iter()).collect::<Vec<_>>();
+            assert_eq!(preemptions.len(), 1);
+            assert_eq!(preemptions[0].phase, pl_core::thread::PreemptedStepPhase::Preparing);
+            assert_eq!(preemptions[0].trigger_input_ids, ["follow-up"]);
+        }
+        assert_eq!(
+            suffix
+                .iter()
+                .filter(|record| content(record).contains("result-a"))
+                .count(),
+            usize::from(!redirect_while_waiting),
+        );
+        // Let the production adapter finish sending the redirect before releasing A.
+        while thread.snapshot().execution.is_some() {
+            snapshots.next().await.expect("thread still open");
+        }
+        let effects = thread.effects().await.unwrap();
+        let turn = effects.iter().filter_map(|effect| effect.turn.as_ref()).next_back().unwrap();
+        assert_eq!(
+            turn.state,
+            pl_core::thread::TurnState::Finished(pl_core::thread::TurnOutcome::Completed)
+        );
+        if redirect_while_waiting {
+            assert!(thread.snapshot().tasks.values().any(|task| {
+                is_work(task, "a") && task.status == TaskStatus::Running
+            }));
+            slow.notify_one();
+            loop {
+                let snapshot = snapshots.next().await.expect("thread still open");
+                if snapshot
+                    .tasks
+                    .values()
+                    .chain(snapshot.terminal_tasks.iter())
+                    .any(|task| is_work(task, "a") && task.status == TaskStatus::Succeeded)
+                {
+                    break;
+                }
+            }
+        }
+        assert!(starts.try_recv().is_err());
+        thread.close().await.unwrap();
+    })
+    .await
+    .expect("the thread should redirect without waiting for A");
+}
+
+fn is_work(task: &TaskRecord, marker: &str) -> bool {
+    task.invocation.as_ref().is_some_and(|call| {
+        task.tool_id == "work"
+            && serde_json::from_str::<Value>(call.arguments.content()).unwrap()["marker"] == marker
+    })
 }

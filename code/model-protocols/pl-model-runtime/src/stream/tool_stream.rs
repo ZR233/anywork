@@ -11,12 +11,14 @@ use super::event::ToolInputDeltaPayload;
 
 pub(crate) struct ToolStream {
     accumulators: HashMap<String, ToolCallAccumulator>,
+    next_ordinal: usize,
 }
 
 impl ToolStream {
     pub(crate) fn new() -> Self {
         Self {
             accumulators: HashMap::new(),
+            next_ordinal: 0,
         }
     }
 
@@ -106,8 +108,15 @@ impl ToolStream {
             }
             acc.validate_identity()?;
         }
+        let mut pending = std::mem::take(&mut self.accumulators)
+            .into_values()
+            .collect::<Vec<_>>();
+        // Chat chunks can interleave calls. Their decoder's stream identity carries the numeric
+        // provider index, which defines the assistant's plan order even if a later call arrived
+        // first. For unindexed streams the first observed declaration is the order.
+        pending.sort_by_key(|acc| acc.order_key());
         let mut calls = Vec::new();
-        for acc in std::mem::take(&mut self.accumulators).into_values() {
+        for acc in pending {
             if !existing
                 .iter()
                 .any(|call| acc.matches_tool_call_identity(call))
@@ -159,9 +168,11 @@ impl ToolStream {
         item_id: &str,
         payload: impl FnOnce() -> ToolCallPayloadAccumulator,
     ) -> &mut ToolCallAccumulator {
-        self.accumulators
-            .entry(key.to_string())
-            .or_insert_with(|| ToolCallAccumulator::new(key, call_id, item_id, payload()))
+        self.accumulators.entry(key.to_string()).or_insert_with(|| {
+            let ordinal = self.next_ordinal;
+            self.next_ordinal += 1;
+            ToolCallAccumulator::new(key, call_id, item_id, payload(), ordinal)
+        })
     }
 
     /// Reserves one tool-input event's identity and returns its stable accumulator key.
@@ -240,6 +251,7 @@ fn unique_identities(first: Option<&String>, current: Option<&String>) -> Vec<St
 }
 
 struct ToolCallAccumulator {
+    ordinal: usize,
     id: String,
     initial_item_id: String,
     has_stable_id: bool,
@@ -260,14 +272,25 @@ impl ToolCallAccumulator {
         }
     }
 
+    fn order_key(&self) -> (bool, usize) {
+        let index = self
+            .stream_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix("chat_tool_call:"))
+            .and_then(|index| index.parse::<usize>().ok());
+        index.map_or((true, self.ordinal), |index| (false, index))
+    }
+
     fn new(
         key: &str,
         call_id: Option<&String>,
         item_id: &str,
         payload: ToolCallPayloadAccumulator,
+        ordinal: usize,
     ) -> Self {
         let initial_item_id = initial_item_id(call_id, item_id, key);
         Self {
+            ordinal,
             id: if item_id.is_empty() {
                 key.to_string()
             } else {

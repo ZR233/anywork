@@ -212,7 +212,8 @@ impl StudioThreadTools {
             prepared_sleep
                 .attach(ToolHandle::new(sleep.attach(pl_tool::session::SleepTool)))
                 .top_level_only()
-                .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1")),
+                .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
+                .with_background_request(pl_tool::session::SleepTool::requests_background),
         );
         super::host_task_tools::controls(&mut super::host_task_tools::NativeTaskTools(
             &mut registrations,
@@ -288,15 +289,18 @@ impl StudioThreadTools {
                     source: Box::new(error),
                 }
             })?;
-        self.registrations
-            .push(declaration.attach(ToolHandle::new(adapter.attach(
-                pl_tool::image_generation::ThreadImageGenerationTool::new(
-                    client,
-                    backend.model,
-                    backend.account_id.to_string(),
-                    media,
-                ),
-            ))));
+        self.registrations.push(
+            declaration
+                .attach(ToolHandle::new(adapter.attach(
+                    pl_tool::image_generation::ThreadImageGenerationTool::new(
+                        client,
+                        backend.model,
+                        backend.account_id.to_string(),
+                        media,
+                    ),
+                )))
+                .with_background_request(|_| true),
+        );
         Ok(self)
     }
 
@@ -421,7 +425,8 @@ fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
     result.push(
         prepared
             .attach(ToolHandle::new(tool))
-            .with_nested_catalog(pl_tool::lua::project_catalog),
+            .with_nested_catalog(pl_tool::lua::project_catalog)
+            .with_background_request(pl_tool::lua::LuaTool::requests_background),
     );
     result
 }
@@ -530,6 +535,7 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         }
         registration = match metadata.scheduling {
             HostScheduling::Default => registration,
+            HostScheduling::Background => registration.with_background_request(|_| true),
             HostScheduling::Foreground => registration.foreground(),
             HostScheduling::ForegroundCoexisting => registration.foreground_coexisting(),
         };

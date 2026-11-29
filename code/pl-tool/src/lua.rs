@@ -47,6 +47,13 @@ pub struct LuaTool {
     definition: ToolDefinition,
 }
 impl LuaTool {
+    pub fn requests_background(input: &OpaquePayload) -> bool {
+        input.format() == "application/json"
+            && input.version() == 1
+            && pl_agent_tool::typed::decode_json::<ExecInput>(input.content())
+                .is_ok_and(|input| input.background)
+    }
+
     pub fn new(sdk: &str) -> Self {
         Self {
             definition: pl_tool_lua::definition(sdk),

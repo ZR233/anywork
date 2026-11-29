@@ -16,6 +16,8 @@ pub struct ThreadWaitPresentation {
     /// Set only when an event wait became ready; never implies every selected task finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     messages_ready: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_rule: Option<ThreadWaitTaskRule>,
 }
 
 impl ThreadWaitPresentation {
@@ -27,11 +29,21 @@ impl ThreadWaitPresentation {
         Self {
             intent,
             state,
+            task_rule: None,
             messages_ready: match (state, messages_ready) {
                 (ThreadWaitState::Ready, Some(ready)) => Some(ready),
                 _ => None,
             },
         }
+    }
+
+    pub(crate) fn with_task_rule(mut self, rule: ThreadWaitTaskRule) -> Self {
+        self.task_rule = Some(rule);
+        self
+    }
+
+    pub fn task_rule(&self) -> Option<ThreadWaitTaskRule> {
+        self.task_rule
     }
 
     pub fn intent(&self) -> &ThreadWaitIntent {
@@ -45,6 +57,14 @@ impl ThreadWaitPresentation {
     pub fn messages_ready(&self) -> Option<bool> {
         self.messages_ready
     }
+}
+
+/// Dependency condition for a task plan. Absent for inbox and legacy readiness waits.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum ThreadWaitTaskRule {
+    AnyTerminal,
+    AllSucceeded,
 }
 
 /// Why this call is waiting: selected tasks plus a timeout, or a timer duration.

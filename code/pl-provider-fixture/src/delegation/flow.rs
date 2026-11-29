@@ -540,7 +540,7 @@ impl<'a> Flow<'a> {
             let _ = self.raw(
                 &format!("wait-{label}-{retry}"),
                 "wait",
-                json!({"taskIds":[],"timeoutMs":300000}),
+                json!({"kind":"event","source":"inbox","timeoutMs":300000}),
             )?;
         }
         Err(anyhow::anyhow!(

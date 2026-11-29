@@ -1690,7 +1690,7 @@ mod tests {
                 assert_eq!(call["name"], TOOL_EXEC_NAME);
                 assert_eq!(
                     call["arguments"],
-                    crate::lua::arguments(
+                    crate::lua::background_arguments(
                         "exec_command",
                         &json!({"command":realtime_parallel_command(tag, lines)})
                     )
@@ -1791,7 +1791,7 @@ mod tests {
         assert_eq!(calls[0]["name"], TOOL_EXEC_NAME);
         assert_eq!(
             calls[0]["arguments"],
-            crate::lua::arguments(
+            crate::lua::background_arguments(
                 "exec_command",
                 &json!({"command":realtime_host_cwd_command(),"cwd":host_cwd})
             )

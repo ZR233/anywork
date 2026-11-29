@@ -456,8 +456,8 @@ impl WorkspaceTools {
             Some(Err(_)) => TaskStatus::Failed,
         }
     }
-    fn view(&self, task: &ExecutionSnapshot) -> pl_tool::task_control::TaskStatusView {
-        pl_tool::task_control::TaskStatusView {
+    fn view(&self, task: &ExecutionSnapshot) -> pl_core::thread::task::TaskStatusView {
+        pl_core::thread::task::TaskStatusView {
             task_id: task.identity.task_id.clone(),
             tool_id: task.identity.tool_id.clone(),
             status: self.status(task),

@@ -69,6 +69,7 @@ ChatItemPresentation _historyToolCard({
   required String result,
   required Object? toolData,
   String? reason,
+  Map<String, Object?>? wait,
   int? outputExitCode,
   bool includeArtifact = true,
 }) {
@@ -96,6 +97,7 @@ ChatItemPresentation _historyToolCard({
         'name': name,
         'presentationContract': contract,
       },
+      'wait': ?wait,
       'state': {
         'kind': status,
         'reason': ?reason,
@@ -470,6 +472,41 @@ void main() {
       }
     },
   );
+
+  testWidgets('queued task barrier renders its projected all-success rule', (
+    tester,
+  ) async {
+    final item = _historyToolCard(
+      id: 'plan-wait',
+      name: 'wait',
+      contract: 'builtin.wait@1',
+      status: 'queued',
+      arguments: '{"kind":"task","mode":"all","refs":[{"callIndex":0}]}',
+      result: '',
+      toolData: null,
+      includeArtifact: false,
+      wait: {
+        'state': 'waiting',
+        'taskRule': 'allSucceeded',
+        'intent': {
+          'kind': 'events',
+          'data': {
+            'timeoutMs': 60000,
+            'targets': [
+              {'taskId': 'task:a', 'toolName': 'exec', 'status': 'running'},
+            ],
+          },
+        },
+      },
+    );
+    await tester.pumpWidget(
+      _host(ChatItemView(item: item, initiallyExpanded: true)),
+    );
+    await tester.pump();
+    expect(_visible(tester), contains('全部所选任务成功后继续'));
+    expect(_visible(tester), isNot(contains('内容格式错误')));
+    expect(_visible(tester), isNot(contains('任一所选任务或新消息就绪即返回')));
+  });
 
   test('cold history prefers state.output.exitCode without artifact data', () {
     final item = _historyToolCard(

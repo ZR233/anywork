@@ -601,10 +601,11 @@ async fn run_feed_pump(
                             break;
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                            let _ = send_event(&inner, ConversationEvent::ResyncRequired {
-                                    reason: format!("broadcast lagged by {skipped} events"),
-                                }).await;
-                            return;
+                            tracing::debug!(skipped, "Reattaching conversation observation after lag");
+                            // The attachment path establishes a fresh live cut and replays any
+                            // missing history. Only a gap in that history requires a client reopen.
+                            current_bus = bus_rx.borrow_and_update().clone();
+                            break;
                         }
                     }
                 }
@@ -646,10 +647,98 @@ async fn run_feed_pump(
 }
 
 #[cfg(test)]
-mod cancellation_tests {
+mod tests {
     use super::*;
     use crate::history::{HistoryLimits, HistoryStore};
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn lagged_feed_reattaches_and_replays_history_without_client_retry() -> Result<()> {
+        use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
+
+        let temp = tempfile::tempdir()?;
+        let id = "lagged-feed";
+        let store = HistoryStore::open(
+            &temp.path().join("history.sqlite"),
+            id,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let bus = MetaEventBus::open(
+            crate::Thread::placeholder(id),
+            store.clone(),
+            pl_core::thread::current::RuntimeEpoch::new(),
+        );
+        let mut meta = SessionMetaLayer::empty(id).snapshot();
+        let feed =
+            ConversationFeed::open_static(id, store.reader(), Some(bus.clone()), meta.clone(), 64)
+                .await?;
+        while feed
+            .inner
+            .events_tx
+            .try_send(ConversationEvent::SessionMeta(meta.clone()))
+            .is_ok()
+        {}
+        meta.revision = 1;
+        bus.update_session_meta(meta.clone());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while feed.session_meta_snapshot().revision != 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+
+        let mut witness = bus.subscribe();
+        let admitted = bus
+            .admit_and_broadcast(
+                ["first", "second"]
+                    .into_iter()
+                    .map(|event_id| {
+                        HistoryEvent::new(
+                            event_id,
+                            HistoryEventKind::RunStarted,
+                            HistoryTimelineRole::Hidden,
+                            1,
+                        )
+                    })
+                    .collect(),
+            )
+            .await?;
+        assert_eq!(admitted.len(), 2);
+        for revision in 2..=4096 {
+            meta.revision = revision;
+            bus.update_session_meta(meta.clone());
+        }
+        assert!(matches!(
+            witness.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
+        ));
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match feed.next_event().await {
+                    Some(ConversationEvent::SessionMeta(latest))
+                        if latest.revision == meta.revision =>
+                    {
+                        break;
+                    }
+                    Some(ConversationEvent::ResyncRequired { reason }) => {
+                        anyhow::bail!("recoverable lag requested a client retry: {reason}");
+                    }
+                    Some(_) => {}
+                    None => anyhow::bail!("feed closed while reattaching"),
+                }
+            }
+            while feed.inner.timeline.lock().await.cut_seq() != admitted[1] {
+                tokio::task::yield_now().await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        feed.close().await;
+        bus.close().await;
+        store.close().await?;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn full_event_queue_without_a_consumer_does_not_block_close() -> Result<()> {

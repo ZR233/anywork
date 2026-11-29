@@ -1,7 +1,11 @@
 //! Model-callable task controls over the Thread's restricted task capability.
 use pl_core::{
     context::OpaquePayload,
-    thread::{TaskAccess, ThreadError, ToolOutcome},
+    thread::{
+        TaskAccess, ThreadError, ToolOutcome,
+        plan_wait::{PlanWait, WaitSpec, WaitTasksView},
+        task::TaskStatusView,
+    },
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
@@ -9,7 +13,6 @@ use pl_core::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
 
 pub use pl_core::thread::task::{TaskRecord, TaskStatus};
 
@@ -22,71 +25,32 @@ pub enum TaskControlKind {
 }
 
 #[derive(Debug)]
-pub struct TaskControlTool {
+struct TaskControlTool {
     definition: pl_agent_tool::ToolDefinition,
-    kind: TaskControlKind,
+    cancel: bool,
 }
 
-impl TaskControlTool {
-    /// Selects the task-control operation without creating runtime resources.
-    pub fn new(kind: TaskControlKind, definition: pl_agent_tool::ToolDefinition) -> Self {
-        Self { definition, kind }
-    }
-
-    /// Registers only the permissions needed by this control.
-    ///
-    /// The supplied preparation has already validated the registration identity.
+impl TaskControlKind {
+    /// Registers the selected operation with the authority it needs.
     pub fn registration(
         self,
+        definition: pl_agent_tool::ToolDefinition,
         prepared: pl_core::tool::opaque::PreparedRegistration,
     ) -> Registration {
-        let kind = self.kind;
-        let registration = prepared.attach(pl_agent_tool::ToolHandle::new(self));
-        match kind {
-            TaskControlKind::Wait => registration
-                .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
-                    "builtin.wait@1",
-                ))
-                .with_task_waiting(),
-            TaskControlKind::Cancel => registration.with_task_cancellation(),
-            TaskControlKind::Query => registration,
+        match self {
+            Self::Wait => PlanWait::registration(definition, prepared),
+            Self::Query => prepared.attach(pl_agent_tool::ToolHandle::new(TaskControlTool {
+                definition,
+                cancel: false,
+            })),
+            Self::Cancel => prepared
+                .attach(pl_agent_tool::ToolHandle::new(TaskControlTool {
+                    definition,
+                    cancel: true,
+                }))
+                .with_task_cancellation(),
         }
     }
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct WaitTasksInput {
-    /// Exact receipt task IDs to observe, including sleep timers. Any selected terminal task or new
-    /// Thread message wakes the wait; an empty list observes messages only.
-    #[serde(default)]
-    pub task_ids: Vec<String>,
-    /// Maximum wait in milliseconds; defaults to sixty seconds.
-    #[serde(default)]
-    #[schemars(range(min = 1, max = 300000))]
-    pub timeout_ms: Option<u64>,
-}
-
-/// Committed task, inbox, and immediate user-input readiness without consuming bodies.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WaitTasksOutput {
-    pub tasks: Vec<TaskRecord>,
-    pub messages_ready: bool,
-    #[serde(default)]
-    pub user_inputs_ready: bool,
-    pub timed_out: bool,
-}
-
-/// The exact lightweight result saved as delivered context and used by product projections.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct WaitTasksView {
-    pub tasks: Vec<TaskStatusView>,
-    pub messages_ready: bool,
-    #[serde(default)]
-    pub user_inputs_ready: bool,
-    pub timed_out: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -108,8 +72,6 @@ pub struct CancelTaskInput {
 enum ControlError {
     #[error("task controls require a Thread execution context")]
     MissingRuntime,
-    #[error("wait timeout must be between 1 and 300000 milliseconds")]
-    Timeout,
     #[error("result cursor is outside the result or splits a UTF-8 character")]
     Cursor,
     #[error(
@@ -118,17 +80,6 @@ enum ControlError {
     ResultUnavailable { task_id: String },
     #[error("Saved result identity does not match task {task_id:?}")]
     ResultIdentity { task_id: String },
-}
-
-/// Task metadata in the model-visible status view, without the complete task's internal links.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskStatusView {
-    pub task_id: String,
-    pub tool_id: String,
-    #[schemars(with = "String")]
-    pub status: TaskStatus,
-    pub cancel_requested: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -145,17 +96,6 @@ struct ResultPage {
     next_cursor: Option<usize>,
     total_bytes: usize,
 }
-impl From<&TaskRecord> for TaskStatusView {
-    fn from(task: &TaskRecord) -> Self {
-        Self {
-            task_id: task.id.clone(),
-            tool_id: task.tool_id.clone(),
-            status: task.status,
-            cancel_requested: task.cancel_requested,
-        }
-    }
-}
-
 impl pl_agent_tool::Tool for TaskControlTool {
     type Input = pl_core::context::OpaquePayload;
     type Context = pl_core::tool::opaque::CallContext;
@@ -175,52 +115,19 @@ impl pl_agent_tool::Tool for TaskControlTool {
             .tasks
             .as_ref()
             .ok_or_else(|| ToolError::new(ControlError::MissingRuntime))?;
-        match self.kind {
-            TaskControlKind::Wait => {
-                let input: WaitTasksInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                let timeout = input.timeout_ms.unwrap_or(60_000);
-                if !(1..=300_000).contains(&timeout) {
-                    return Err(ToolError::new(ControlError::Timeout));
-                }
-                let result = access
-                    .wait(
-                        &input.task_ids,
-                        Duration::from_millis(timeout),
-                        context.cancellation.clone(),
-                    )
-                    .await
-                    .map_err(ToolError::new)?;
-                let payload = WaitTasksOutput {
-                    tasks: result.tasks,
-                    messages_ready: result.messages_ready,
-                    user_inputs_ready: result.user_inputs_ready,
-                    timed_out: result.timed_out,
-                };
-                let view = WaitTasksView {
-                    tasks: payload.tasks.iter().map(TaskStatusView::from).collect(),
-                    messages_ready: payload.messages_ready,
-                    user_inputs_ready: payload.user_inputs_ready,
-                    timed_out: payload.timed_out,
-                };
-                let details = serde_json::to_value(payload).map_err(ToolError::new)?;
-                Ok(output(&view)?.with_details(details))
-            }
-            TaskControlKind::Query => {
-                let input: QueryTaskInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                query(access, input).await
-            }
-            TaskControlKind::Cancel => {
-                let input: CancelTaskInput =
-                    pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
-                let receipt = access
-                    .cancel(input.task_id.clone())
-                    .await
-                    .map_err(ToolError::new)?;
-                let view = serde_json::json!({"taskId":input.task_id,"cancellation":receipt});
-                Ok(ToolOutput::json(view))
-            }
+        if self.cancel {
+            let input: CancelTaskInput =
+                pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+            let receipt = access
+                .cancel(input.task_id.clone())
+                .await
+                .map_err(ToolError::new)?;
+            let view = serde_json::json!({"taskId":input.task_id,"cancellation":receipt});
+            Ok(ToolOutput::json(view))
+        } else {
+            let input: QueryTaskInput =
+                pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
+            query(access, input).await
         }
     }
 }
@@ -362,7 +269,7 @@ const LIST_TASKS_TOOL_DESCRIPTION: &str = "List this Thread active and resident 
 
 pub fn wait_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json("wait",
-                "Call wait ALONE in a model response. Observe exact receipt taskIds (including sleep timers): {\"taskIds\":[\"task:call-id\"]}. Any selected terminal task OR new Thread message returns first, not all tasks; already-ready events return immediately. Empty taskIds wait only for messages, including child reports: {\"taskIds\":[],\"timeoutMs\":300000}. Returns readiness without consuming results; full background results and child Turn reports arrive in your next model context. Match childId, turn and input identity before accepting child work. Never put agentId or bare callId in taskIds. Timeout or cancelling wait does not cancel the selected tasks.", pl_agent_tool::typed::input_schema_for::<crate::task_control::WaitTasksInput>()).expect("static tool definition")
+                r#"Top-level dependency barrier. In ONE model response you may declare background exec calls, then wait with {"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}, then a dependent tool. callIndex is zero-based, strictly earlier in this response; across responses use {"taskId":"task:..."} from the receipt. all continues only after every target succeeds; any continues at a terminal target. Failure, timeout or new user input can skip dependent calls. Wait never cancels background tasks and returns statuses only; results arrive separately. Use {"kind":"delay","durationMs":1000} for a cancellable delay or {"kind":"event","source":"inbox","afterCursor":0,"match":{"sourceId":"agent:..."}} for a message newer than a retained cursor. Omit afterCursor to wait from the current inbox read position. The optional match restricts the source identity. Event wait returns eventCursor or an explicit event_source_gap."#, pl_agent_tool::typed::input_schema_for::<WaitSpec>()).expect("static tool definition")
         .with_output_schema(crate::binding::program_schema::<WaitTasksView>()).expect("static wait schema")
 }
 

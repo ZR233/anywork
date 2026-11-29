@@ -175,6 +175,7 @@ async fn parallel_failure_stops_queued_side_effects_before_explicit_recovery() {
 }
 fn input(code: &str) -> ExecInput {
     ExecInput {
+        background: false,
         code: code.into(),
         args: Default::default(),
         timeout_ms: None,
@@ -645,6 +646,7 @@ async fn mcp_call_raw_json_passthrough_args_json_and_error_contract() {
     // Custom Text tool binding still receives raw string without JSON wrapping
     let patched = execute(
         ExecInput {
+            background: false,
             code: "return tools.patch_text(args.patch)".into(),
             args: serde_json::from_value(json!({"patch": "RAW_PATCH_TEXT"})).unwrap(),
             timeout_ms: None,

@@ -638,12 +638,14 @@ impl Harness {
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         held.clone(),
-                    ))),
+                    )))
+                    .with_background_request(|_| true),
                 Registration::prepare("held-b".into(), OpaquePayload::text("held-b"))
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         held_b.clone(),
-                    ))),
+                    )))
+                    .with_background_request(|_| true),
                 Registration::prepare("fast".into(), OpaquePayload::text("fast"))
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
@@ -684,19 +686,12 @@ impl Harness {
     async fn running_task(&self, turn_id: &str, tool_id: &str) -> TaskRecord {
         self.script(&[tool_id]);
         self.step(turn_id).await;
-        let mut execute = std::pin::pin!(
-            self.thread
-                .execute_tool(format!("{turn_id}-{tool_id}"), CancellationToken::new(),)
-        );
-        for _ in 0..8 {
-            assert!(
-                futures::poll!(&mut execute).is_pending(),
-                "a held tool must stay inside the one-second receipt window"
-            );
-            tokio::task::yield_now().await;
-        }
-        tokio::time::advance(Duration::from_secs(1)).await;
-        match execute.await.unwrap() {
+        match self
+            .thread
+            .execute_tool(format!("{turn_id}-{tool_id}"), CancellationToken::new())
+            .await
+            .unwrap()
+        {
             ToolDispatch::Running(task) => *task,
             other => panic!("held tool must remain running, got {other:?}"),
         }
@@ -750,12 +745,14 @@ impl Harness {
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         self.held.clone(),
-                    ))),
+                    )))
+                    .with_background_request(|_| true),
                 Registration::prepare("held-b".into(), OpaquePayload::text("held-b"))
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         self.held_b.clone(),
-                    ))),
+                    )))
+                    .with_background_request(|_| true),
                 Registration::prepare("fast".into(), OpaquePayload::text("fast"))
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
@@ -1073,7 +1070,8 @@ async fn cancellation_receipt_precedes_cleanup_and_wait_observes_the_same_task_e
                 .attach(pl_core::tool::opaque::RuntimeTool::new(CleanupHeldTool {
                     cancelled: cancelled.clone(),
                     release: cleanup.clone(),
-                })),
+                }))
+                .with_background_request(|_| true),
         ])
         .await
         .unwrap();

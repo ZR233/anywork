@@ -1,20 +1,22 @@
 //! Typed wait/sleep presentation derived from canonical parameters, tasks and results.
 //!
-//! This is a product decode boundary: core never interprets `wait`/`sleep`. Incomplete or illegal
+//! The projection reads the native wait contract and the sleep tool arguments. Incomplete or illegal
 //! parameters leave the field absent so the original tool card remains. A succeeded wait whose
 //! delivered view cannot be decoded also stays untyped. Target names and statuses come from the
 //! resident snapshot or the official wait view; history never scans other items to fill them.
 use super::activity::{bounded_summary, call_arguments, command_line};
 use crate::{
     ThreadToolState, ThreadWaitIntent, ThreadWaitPresentation, ThreadWaitState, ThreadWaitTarget,
-    ThreadWaitTargetStatus,
+    ThreadWaitTargetStatus, ThreadWaitTaskRule,
+};
+use pl_core::thread::plan_wait::{
+    WaitKind, WaitMode, WaitSpec, WaitStatus, WaitTaskRef, WaitTasksView,
 };
 use pl_core::thread::{
     ThreadSnapshot,
     task::{TaskRecord, TaskStatus},
 };
 use pl_tool::session::SleepInput;
-use pl_tool::task_control::{WaitTasksInput, WaitTasksView};
 
 /// Projects one wait/sleep call from its canonical arguments, resident tasks and terminal result.
 ///
@@ -22,12 +24,13 @@ use pl_tool::task_control::{WaitTasksInput, WaitTasksView};
 /// wait/sleep payload, or when a succeeded wait has no decodable `WaitTasksView`.
 pub(in crate::studio) fn project_wait(
     snapshot: Option<&ThreadSnapshot>,
+    call_id: &str,
     name: &str,
     arguments: &str,
     state: &ThreadToolState,
 ) -> Option<ThreadWaitPresentation> {
     match name {
-        "wait" => project_event_wait(snapshot, arguments, state),
+        "wait" => project_event_wait(snapshot, call_id, arguments, state),
         "sleep" => project_timer(arguments, state),
         _ => None,
     }
@@ -35,10 +38,11 @@ pub(in crate::studio) fn project_wait(
 
 fn project_event_wait(
     snapshot: Option<&ThreadSnapshot>,
+    call_id: &str,
     arguments: &str,
     state: &ThreadToolState,
 ) -> Option<ThreadWaitPresentation> {
-    let input: WaitTasksInput = serde_json::from_str(arguments).ok()?;
+    let input: WaitSpec = serde_json::from_str(arguments).ok()?;
     let timeout_ms = input.timeout_ms.unwrap_or(60_000);
     if !(1..=300_000).contains(&timeout_ms) {
         return None;
@@ -55,8 +59,44 @@ fn project_event_wait(
             .and_then(|output| decode_wait_view(output.result())),
         _ => None,
     };
-    let mut targets = Vec::with_capacity(input.task_ids.len());
-    for task_id in &input.task_ids {
+    if matches!(input.kind, Some(WaitKind::Delay)) {
+        let duration_ms = input
+            .duration_ms
+            .filter(|ms| (1..=86_400_000).contains(ms))?;
+        let success = if view
+            .as_ref()
+            .is_some_and(|view| matches!(view.status, Some(WaitStatus::InterruptedByInput)))
+        {
+            ThreadWaitState::Interrupted
+        } else {
+            ThreadWaitState::Elapsed
+        };
+        return Some(ThreadWaitPresentation::new(
+            ThreadWaitIntent::Timer { duration_ms },
+            wait_state(state, success),
+            None,
+        ));
+    }
+    let ids = if let Some(view) = &view {
+        // The committed response retains even targets whose original call has left the live window.
+        view.tasks.iter().map(|task| task.task_id.clone()).collect()
+    } else if input.refs.is_empty() {
+        input.task_ids
+    } else {
+        input
+            .refs
+            .into_iter()
+            .filter_map(|reference| match reference {
+                WaitTaskRef::Task { task_id } => Some(task_id),
+                WaitTaskRef::Call { call_index } => snapshot?
+                    .context
+                    .preceding_call(call_id, call_index)
+                    .map(|call| format!("task:{}", call.call_id)),
+            })
+            .collect()
+    };
+    let mut targets = Vec::with_capacity(ids.len());
+    for task_id in &ids {
         let recovered = view
             .as_ref()
             .and_then(|view| view.tasks.iter().find(|task| task.task_id == *task_id));
@@ -77,21 +117,34 @@ fn project_event_wait(
         ));
     }
     let success = match state {
-        ThreadToolState::Succeeded(_) if view.as_ref()?.timed_out => ThreadWaitState::TimedOut,
+        ThreadToolState::Succeeded(_) => {
+            let view = view.as_ref()?;
+            match view.status {
+                Some(WaitStatus::InterruptedByInput) => ThreadWaitState::Interrupted,
+                Some(WaitStatus::Failed | WaitStatus::EventSourceGap) => ThreadWaitState::Failed,
+                _ if view.timed_out => ThreadWaitState::TimedOut,
+                _ => ThreadWaitState::Ready,
+            }
+        }
         _ => ThreadWaitState::Ready,
     };
     let wait_state = wait_state(state, success);
-    Some(ThreadWaitPresentation::new(
+    let presentation = ThreadWaitPresentation::new(
         ThreadWaitIntent::Events {
             targets,
             timeout_ms,
         },
         wait_state,
         match wait_state {
-            ThreadWaitState::Ready => Some(view.as_ref()?.messages_ready),
+            ThreadWaitState::Ready if input.mode.is_none() => Some(view.as_ref()?.messages_ready),
             _ => None,
         },
-    ))
+    );
+    Some(match input.mode {
+        Some(WaitMode::All) => presentation.with_task_rule(ThreadWaitTaskRule::AllSucceeded),
+        Some(WaitMode::Any) => presentation.with_task_rule(ThreadWaitTaskRule::AnyTerminal),
+        None => presentation,
+    })
 }
 
 fn project_timer(arguments: &str, state: &ThreadToolState) -> Option<ThreadWaitPresentation> {

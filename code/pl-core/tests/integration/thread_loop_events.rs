@@ -1,7 +1,7 @@
 //! Contracts for the priority-window Thread loop and single ordered CoreEvent exit.
 use crate::support;
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use pl_core::{
     context::{ContextContent, OpaquePayload},
@@ -12,7 +12,7 @@ use pl_core::{
     },
     thread::{
         AttemptOutcome, ModelStepLimit, ThreadHandle, TurnOutcome, TurnState,
-        events::{CoreEvent, CoreEventSink, CoreLiveEvent},
+        events::{CoreEvent, CoreLiveEvent},
         inbox::ThreadMessage,
         interactions::{InteractionRequest, InteractionResolution, InteractionResponse},
     },
@@ -25,15 +25,6 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use support::turn;
-
-#[derive(Debug, Default)]
-struct EventLog(Mutex<Vec<CoreEvent>>);
-
-impl CoreEventSink for EventLog {
-    fn emit(&self, event: CoreEvent) {
-        self.0.lock().unwrap().push(event);
-    }
-}
 
 #[derive(Debug)]
 struct ProgressTool {
@@ -158,8 +149,6 @@ impl ModelSession for StreamingToolAndTextModel {
 #[tokio::test]
 async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
     let thread = ThreadHandle::start_current("priority".into(), None).unwrap();
-    let log = Arc::new(EventLog::default());
-    thread.attach_event_sink(log.clone()).await.unwrap();
     thread
         .request_interaction(InteractionRequest {
             id: "prio-interaction".into(),
@@ -168,7 +157,7 @@ async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
         })
         .await
         .unwrap();
-    let baseline = log.0.lock().unwrap().len();
+    let mut subscription = thread.subscribe_events();
 
     let mut handles = Vec::new();
     for index in 0..40 {
@@ -209,14 +198,10 @@ async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
         handle.await.unwrap();
     }
 
-    let first_after = log
-        .0
-        .lock()
-        .unwrap()
-        .iter()
-        .skip(baseline)
+    let first_after = support::drain_loop_events(&mut subscription)
+        .into_iter()
         .find_map(|event| match event {
-            CoreEvent::Durable(commit) => Some(commit.clone()),
+            CoreEvent::Durable(commit) => Some(commit),
             CoreEvent::Live(_) => None,
         })
         .expect("at least one durable commit emitted");
@@ -242,9 +227,7 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
         tool_release: tool_release.clone(),
     };
     let thread = ThreadHandle::start("ordered-events".into(), DynModelSession::new(model)).unwrap();
-    let log = Arc::new(EventLog::default());
-    thread.attach_event_sink(log.clone()).await.unwrap();
-    let mut broadcast_rx = thread.subscribe_events();
+    let mut subscription = thread.subscribe_events();
     thread
         .register_tools(vec![
             Registration::prepare("progress_tool".into(), OpaquePayload::text("progress_tool"))
@@ -271,7 +254,7 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     let completion = runner.await.unwrap().unwrap();
     assert_eq!(completion.outcome, TurnOutcome::Completed);
 
-    let events = log.0.lock().unwrap().clone();
+    let events = support::drain_loop_events(&mut subscription);
     let run_started_pos = events
         .iter()
         .position(|e| {
@@ -352,14 +335,6 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     assert!(tool_progress_pos < turn_finished_pos);
     assert!(turn_finished_pos <= run_cleared_pos);
 
-    let mut broadcast_count = 0usize;
-    while broadcast_rx.try_recv().is_ok() {
-        broadcast_count += 1;
-    }
-    assert!(
-        broadcast_count >= 5,
-        "broadcast subscribers receive live/durable CoreEvents"
-    );
     let _ = ModelMemberError::Closed;
     thread.close().await.unwrap();
 }

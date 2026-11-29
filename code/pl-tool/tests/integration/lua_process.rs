@@ -19,6 +19,7 @@ struct LifecycleModel {
     calls: std::collections::VecDeque<pl_core::model::ModelToolCall>,
     requests: Arc<std::sync::Mutex<Vec<pl_core::model::ModelRequest>>>,
     message_wakes: usize,
+    interactive_ready: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl pl_core::model::ModelSession for LifecycleModel {
@@ -76,6 +77,13 @@ impl pl_core::model::ModelSession for LifecycleModel {
             }
         }
         let mut next = followup.or_else(|| self.calls.pop_front());
+        if next
+            .as_ref()
+            .is_some_and(|call| call.call_id == "interactive-input")
+            && let Some(ready) = &self.interactive_ready
+        {
+            ready.notified().await;
+        }
         if let Some(call) = next.as_mut()
             && call.call_id.starts_with("recover-output")
         {
@@ -193,7 +201,7 @@ impl pl_core::model::ModelSession for LifecycleModel {
 
 #[tokio::test]
 async fn truncated_program_exposes_head_tail_and_queryable_original_without_reexecution() {
-    use pl_tool::task_control::{TaskControlKind, TaskControlTool};
+    use pl_tool::task_control::TaskControlKind;
     for (fails, diagnostic_only) in [(false, false), (true, false), (true, true)] {
         let root = tempfile::tempdir().unwrap();
         let definition = pl_tool::exec::exec_definition();
@@ -214,8 +222,9 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
             .with_nested_calls()
             .foreground();
         let query = pl_tool::task_control::query_definition();
-        let query = TaskControlTool::new(TaskControlKind::Query, query.clone())
+        let query = TaskControlKind::Query
             .registration(
+                query.clone(),
                 prepare_registration("get_tool_task", &query, ToolCallPolicy::DirectOnly).unwrap(),
             )
             .nested(true);
@@ -296,6 +305,7 @@ return {{pages=#chunks,bytes=#saved.output}}
             .collect(),
             requests: requests.clone(),
             message_wakes: 0,
+            interactive_ready: None,
         };
         let thread = ThreadHandle::start(
             format!("truncation-{fails}-{diagnostic_only}"),
@@ -328,7 +338,7 @@ return {{pages=#chunks,bytes=#saved.output}}
 #[tokio::test]
 async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_lifecycle() {
     use pl_core::thread::task::TaskStatus;
-    use pl_tool::task_control::{TaskControlKind, TaskControlTool};
+    use pl_tool::task_control::TaskControlKind;
     use serde_json::json;
 
     let root = tempfile::tempdir().unwrap();
@@ -381,7 +391,8 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
-        .with_nested_calls();
+        .with_nested_calls()
+        .with_background_request(pl_tool::lua::LuaTool::requests_background);
     let list = pl_tool::task_control::ListTasksTool::declaration();
     let list = prepare_registration("list_tool_tasks", &list, ToolCallPolicy::DirectOnly)
         .unwrap()
@@ -392,8 +403,9 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         ))
         .nested(true);
     let query = pl_tool::task_control::query_definition();
-    let query = TaskControlTool::new(TaskControlKind::Query, query.clone())
+    let query = TaskControlKind::Query
         .registration(
+            query.clone(),
             prepare_registration("get_tool_task", &query, ToolCallPolicy::DirectOnly).unwrap(),
         )
         .nested(true);
@@ -405,7 +417,8 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
                 .unwrap()
                 .attach(pl_tool::session::SleepTool),
         ))
-        .top_level_only();
+        .top_level_only()
+        .with_background_request(pl_tool::session::SleepTool::requests_background);
     let mut registrations = command
         .into_iter()
         .map(|tool| tool.nested(false))
@@ -424,13 +437,13 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         let prepared =
             prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)
                 .unwrap();
-        registrations.push(TaskControlTool::new(kind, definition).registration(prepared));
+        registrations.push(kind.registration(definition, prepared));
     }
     let script = [
         (
             "slow-program",
             "exec",
-            json!({"code": "local r=tools.exec_command({command=[=[python3 -u business.py]=],timeoutSeconds=15}); assert(r.exitCode==0); return r", "timeoutMs":20000}),
+            json!({"code": "local r=tools.exec_command({command=[=[python3 -u business.py]=],timeoutSeconds=15}); assert(r.exitCode==0); return r", "timeoutMs":20000,"background":true}),
         ),
         (
             "wait-slow-program",
@@ -455,7 +468,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         (
             "interactive-start",
             "exec",
-            json!({"code": "return tools.exec_command({command=[=[printf 'ready\\n'; IFS= read -r value; printf 'received:%s\\n' \"$value\"]=], timeoutSeconds=15,interactive=true})"}),
+            json!({"code": "return tools.exec_command({command=[=[printf 'ready\\n'; IFS= read -r value; printf 'received:%s\\n' \"$value\"]=], timeoutSeconds=15,interactive=true})","background":true}),
         ),
         (
             "interactive-input",
@@ -500,6 +513,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         ),
     ];
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let interactive_ready = Arc::new(tokio::sync::Notify::new());
     let model = LifecycleModel {
         calls: script
             .into_iter()
@@ -518,6 +532,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
             .collect(),
         requests: requests.clone(),
         message_wakes: 0,
+        interactive_ready: Some(interactive_ready.clone()),
     };
     let thread =
         ThreadHandle::start("lua-process-observe".into(), DynModelSession::new(model)).unwrap();
@@ -540,10 +555,6 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         .unwrap()
         .unwrap();
     let pid: u32 = identity.trim().parse().unwrap();
-    // Only the Thread's delivery clock advances. The original process stays behind its gate.
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_millis(1200)).await;
-    tokio::time::resume();
     let mut snapshots = thread.subscribe();
     let running = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -630,6 +641,31 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     let terminal = terminal.output.data().unwrap();
     assert_eq!(terminal["exitCode"], 0);
     assert_eq!(terminal.as_object().unwrap().len(), 4);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let snapshot = snapshots
+                .next()
+                .await
+                .expect("the interactive process remains observable");
+            if snapshot.tasks.values().any(|task| {
+                task.parent_call_id.as_deref() == Some("interactive-start")
+                    && snapshot
+                        .tool_progress
+                        .get(&task.id)
+                        .is_some_and(|progress| {
+                            progress
+                                .parts()
+                                .iter()
+                                .any(|part| part.text().contains("ready"))
+                        })
+            }) {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("the real interactive process must publish its ready output");
+    interactive_ready.notify_one();
     tokio::time::timeout(Duration::from_secs(15), runner)
         .await
         .unwrap()

@@ -210,6 +210,13 @@ ThreadWaitPresentationView _waitFromFrb(
         ThreadWaitStateView.interrupted,
     },
     messagesReady: value.messagesReady,
+    taskRule: switch (value.taskRule) {
+      frb_item.BridgeThreadWaitTaskRule.anyTerminal =>
+        ThreadWaitTaskRuleView.anyTerminal,
+      frb_item.BridgeThreadWaitTaskRule.allSucceeded =>
+        ThreadWaitTaskRuleView.allSucceeded,
+      null => null,
+    },
   );
 }
 

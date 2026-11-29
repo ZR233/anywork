@@ -316,7 +316,8 @@ async fn close_stops_runtime_resources_while_preserving_the_pending_interaction(
                 OpaquePayload::text("await approval"),
             )
             .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(AwaitingPermission)),
+            .attach(pl_core::tool::opaque::RuntimeTool::new(AwaitingPermission))
+            .with_background_request(|_| true),
         ])
         .await
         .unwrap();

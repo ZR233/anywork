@@ -23,12 +23,53 @@ pub(crate) fn load_current_for_recovery<'a>(
     thread: &'a crate::Thread,
 ) -> impl std::future::Future<Output = Result<Option<ThreadCurrent>>> + Send + 'a {
     Box::pin(async move {
-        load_saved_current(store, thread)
+        let Some(current) = load_saved_current(store, thread)
             .await
             .map_err(SessionDataError::Load)?
-            .map(prepare_loaded_current)
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        let mut current = prepare_loaded_current(current)?;
+        reconcile_plan_tail(store, &thread.id, &mut current)
+            .await
+            .map_err(SessionDataError::Load)?;
+        Ok(Some(current))
     })
+}
+
+async fn reconcile_plan_tail(
+    store: &StudioStore,
+    thread_id: &str,
+    current: &mut ThreadCurrent,
+) -> Result<()> {
+    let ids = current.pending_plan_tail_results()?;
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let reader = match store.open_history_reader(thread_id).await {
+        Ok(reader) => reader,
+        Err(error)
+            if error
+                .downcast_ref::<crate::StudioError>()
+                .is_some_and(|error| error.code == crate::StudioErrorCode::NotFound) =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let result = async {
+        for id in ids {
+            if let Some(original) =
+                crate::studio::storage::tool_task::read_by_call(&reader, &id).await?
+            {
+                current.add_plan_tail_result(original)?;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    reader.close().await;
+    result
 }
 
 async fn load_saved_current(

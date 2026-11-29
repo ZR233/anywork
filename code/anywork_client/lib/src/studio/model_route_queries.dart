@@ -285,7 +285,7 @@ abstract final class ModelRouteQueries {
     runtime: runtime,
   );
 
-  /// 输出吞吐含首字等待：`输出词元 × 1000 ÷ 总响应毫秒`。
+  /// 实时吞吐为当前传输尝试的区间速度。
   ///
   /// A complete live pair replaces the display. Otherwise the canonical Turn
   /// pair is adopted as a whole. The two samples are never mixed.
@@ -295,7 +295,7 @@ abstract final class ModelRouteQueries {
 
   /// Live pair first, otherwise the canonical Turn pair. Never cross samples.
   ///
-  /// 两侧都使用含首字等待的总响应耗时；decode 不再作为分母，未知首字也不阻止计算。
+  /// 实时值使用同一尝试的区间；已结算轮次的平均值仍使用包含首字等待的总耗时。
   static ({int outputTokens, int responseMillis, double tokensPerSecond})?
   throughputSource(ThreadRuntimeView runtime) {
     final live = runtime.liveUsage;

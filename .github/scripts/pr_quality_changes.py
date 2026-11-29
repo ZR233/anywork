@@ -124,6 +124,7 @@ _RUST_PREFIXES = (
 # Desktop journeys own the normal flows removed from these crates' Rust tests.
 _DESKTOP_RUST_PREFIXES = (
     "code/pl-core/",
+    "code/pl-agent-loop/",
     "code/pl-model/",
     "code/pl-model-auth/",
     "code/model-protocols/",

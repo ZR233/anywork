@@ -2413,6 +2413,8 @@
     }
   },
   "timelineWaitMessagesMayWake": "A new message can wake this wait early",
+  "timelineWaitAnyTerminalRule": "Continue when any selected task finishes",
+  "timelineWaitAllSucceededRule": "Continue when all selected tasks succeed",
   "timelineWaitAnyReadyRule": "Returns when any selected task or a new message is ready",
   "timelineWaitDiagnostics": "Diagnostics",
   "timelineWaitUnknownStatus": "Unknown",

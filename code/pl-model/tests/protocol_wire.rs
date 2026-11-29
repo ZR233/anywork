@@ -3698,6 +3698,68 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 }
 
 #[tokio::test]
+async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay() {
+    let arguments =
+        r#"{"kind":task,"mode":all,"refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#;
+    let repaired = r#"{"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#;
+    let item = json!({
+        "id":"item-w", "call_id":"call-w", "type":"function_call",
+        "name":"wait", "arguments":arguments
+    });
+    let events = vec![
+        json!({"type":"response.created","response":{"id":"wait-1","model":"glm-5.4"}}),
+        json!({"type":"response.output_item.added","output_index":0,"item":{
+            "id":"item-w","call_id":"call-w","type":"function_call","name":"wait","arguments":""
+        }}),
+        json!({"type":"response.function_call_arguments.delta","item_id":"item-w","output_index":0,"delta":arguments}),
+        json!({"type":"response.function_call_arguments.done","item_id":"item-w","output_index":0,"name":"wait","arguments":arguments}),
+        json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        json!({"type":"response.completed","response":{
+            "id":"wait-1","model":"glm-5.4","output":[item],
+            "usage":{"input_tokens":8,"output_tokens":4}
+        }}),
+    ];
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        "wait for both tasks",
+        0,
+        Reply::Sse(events),
+    )])
+    .await
+    .unwrap();
+    let mut endpoint =
+        pl_model::protocol::providers::glm::coding_plan_endpoint(Some(fixture.base_url()));
+    endpoint.bearer_token = Some("local-only".into());
+    let runtime = pl_model::runtime::new_with_account_id(
+        "fixture",
+        endpoint,
+        model("glm-5.4", ModelTransportProfile::responses_http()),
+    )
+    .unwrap();
+    let reply = runtime
+        .complete(
+            CompletionRequest::builder()
+                .messages(vec![user("wait for both tasks")])
+                .tools(vec![pl_model::completion::tool_definition_to_spec(
+                    &pl_agent_tool::ToolDefinition::json("wait", "Wait", json!({"type":"object"}))
+                        .unwrap(),
+                    pl_model::completion::ToolCallPolicy::DirectOnly,
+                )])
+                .build(),
+            ModelInvocationContext::in_memory(Default::default()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(reply.tool_calls[0].call_id, "call-w");
+    assert_eq!(
+        reply.tool_calls[0].history_record().arguments,
+        json!(repaired)
+    );
+    assert_eq!(fixture.finish().await.unwrap()[0].path, "/v1/responses");
+}
+
+#[tokio::test]
 async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
     use pl_core::{
         context::{ContextRecord, ContextSnapshot},
@@ -4562,6 +4624,69 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn chat_stream_tool_plan_preserves_numeric_provider_order_across_chunks() {
+    let events = [
+        (10, "dependent"),
+        (2, "wait"),
+        (0, "background"),
+        (1, "background"),
+    ]
+    .into_iter()
+    .map(|(index, name)| {
+        json!({
+            "id":"chat-plan",
+            "choices":[{"delta":{"tool_calls":[{
+                "index":index,"id":format!("call-{index}"),"type":"function",
+                "function":{"name":name,"arguments":"{}"}
+            }]},"finish_reason":null}]
+        })
+    })
+    .chain([json!({"id":"chat-plan","choices":[{"delta":{},"finish_reason":"tool_calls"}]})])
+    .collect();
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat,
+        "ordered plan",
+        0,
+        Reply::Sse(events),
+    )])
+    .await
+    .unwrap();
+    let tools = ["background", "wait", "dependent"]
+        .into_iter()
+        .map(|name| {
+            pl_model::completion::tool_definition_to_spec(
+                &pl_agent_tool::ToolDefinition::json(
+                    name,
+                    "Plan operation",
+                    json!({"type":"object"}),
+                )
+                .unwrap(),
+                pl_model::completion::ToolCallPolicy::DirectOnly,
+            )
+        })
+        .collect::<Vec<_>>();
+    let response = complete(
+        &fixture,
+        model("chat-plan", ModelTransportProfile::chat_completions_http()),
+        CompletionRequest::builder()
+            .messages(vec![user("ordered plan")])
+            .tools(tools)
+            .build(),
+        Default::default(),
+    )
+    .await;
+    assert_eq!(
+        response
+            .tool_calls
+            .iter()
+            .map(|call| call.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["call-0", "call-1", "call-2", "call-10"],
+    );
+    fixture.finish().await.unwrap();
 }
 
 #[tokio::test]

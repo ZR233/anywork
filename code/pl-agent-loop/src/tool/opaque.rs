@@ -1,0 +1,1055 @@
+//! Protocol-independent dynamic tools and immutable execution plans.
+use super::ToolOutput;
+use crate::{
+    context::OpaquePayload,
+    model::{ModelToolDeclaration, ToolPresentationContract},
+};
+use std::{collections::BTreeMap, sync::Arc};
+use tokio_util::sync::CancellationToken;
+mod retirement;
+use retirement::{ExecutorLease, Executors};
+
+/// Scope assigned by Thread; tools cannot choose their context role or call identity.
+#[derive(Debug, Clone)]
+pub struct CallContext {
+    /// Invocation-only capabilities returned by the registered host policy.
+    pub grant: super::execution_policy::ExecutionGrant,
+    /// Immutable context actually admitted for the model request that produced this call.
+    pub context: crate::context::ContextSnapshot,
+    /// 工具开始执行时已提交的 Thread effect 序号；附加存储时 core 在调用工具前等待它持久化。
+    pub history_fence: u64,
+    /// Model-owned material frozen with the request that produced this call.
+    pub model_projection: Option<OpaquePayload>,
+    pub tasks: Option<crate::thread::TaskAccess>,
+    pub thread_id: String,
+    pub turn_id: String,
+    pub call_id: String,
+    pub cancellation: CancellationToken,
+    pub extensions: Arc<BTreeMap<String, crate::thread::extensions::ExtensionRecord>>,
+    pub catalog: Arc<[ModelToolDeclaration]>,
+    pub extension_sequence: u64,
+}
+
+impl CallContext {
+    /// Identity that core will assign if this call commits one interaction request.
+    /// Computing it does not create an interaction or grant any control permission.
+    pub fn interaction_id(&self) -> String {
+        tool_interaction_id(&self.call_id)
+    }
+}
+
+/// Identity core assigns to an interaction produced by this tool call.
+///
+/// Computing an identity does not create a record or grant permission to resolve it.
+pub fn tool_interaction_id(call_id: &str) -> String {
+    format!("tool-interaction:{call_id}")
+}
+
+/// Returns the originating tool call identity for a core-minted tool interaction.
+///
+/// This only decodes the identity; callers must still verify the matching canonical record.
+pub fn interaction_tool_call_id(interaction_id: &str) -> Option<&str> {
+    interaction_id
+        .strip_prefix("tool-interaction:")
+        .filter(|call_id| !call_id.is_empty())
+}
+
+/// The single erased tool handle consumed by an Anywork Thread.
+/// Parsing and model-visible declaration projection belong to the producer.
+pub type RuntimeTool = pl_agent_tool::ToolHandle<OpaquePayload, CallContext, ToolOutput, ToolError>;
+
+/// Whether a tool failure carries a program-checkable business outcome.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolFailureKind {
+    #[default]
+    Invocation,
+    Operation,
+}
+
+/// Tool-specific failure retained with its original source.
+#[derive(Debug, thiserror::Error, serde::Serialize, serde::Deserialize)]
+#[error("{source}")]
+pub struct ToolError {
+    #[serde(default)]
+    kind: ToolFailureKind,
+    // The canonical output is serialized once by ToolDelivery; this copy is an execution lease.
+    #[serde(skip)]
+    observed_output: Option<Box<ToolOutput>>,
+    #[source]
+    #[serde(with = "crate::error_record::required")]
+    pub source: Box<dyn std::error::Error + Send + Sync>,
+}
+
+impl ToolError {
+    /// Preserves the producer's typed error at the dynamic tool boundary.
+    pub fn new(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self {
+            kind: ToolFailureKind::Invocation,
+            source: Box::new(source),
+            observed_output: None,
+        }
+    }
+
+    /// Retains a failed business outcome and its program data.
+    pub fn operation(
+        source: impl std::error::Error + Send + Sync + 'static,
+        output: ToolOutput,
+    ) -> Self {
+        Self {
+            kind: ToolFailureKind::Operation,
+            source: Box::new(source),
+            observed_output: Some(Box::new(output)),
+        }
+    }
+
+    pub fn kind(&self) -> ToolFailureKind {
+        self.kind
+    }
+
+    /// Attaches observed facts without granting any successful control or state transition.
+    pub fn with_output(mut self, output: ToolOutput) -> Self {
+        self.observed_output = Some(Box::new(output));
+        self
+    }
+
+    /// Observed partial output, retained even when execution failed. It grants no control.
+    pub fn observed_output(&self) -> Option<&ToolOutput> {
+        self.observed_output.as_deref()
+    }
+}
+
+/// Validated registration materials that do not own a tool instance.
+#[derive(Debug)]
+pub struct PreparedRegistration {
+    id: String,
+    declaration: OpaquePayload,
+}
+
+impl PreparedRegistration {
+    /// Transfers one already erased instance into the Thread registration.
+    #[must_use]
+    pub fn attach(self, tool: RuntimeTool) -> Registration {
+        Registration {
+            binding: FrozenTool {
+                execution_policy: None,
+                authorization: None,
+                declaration: ModelToolDeclaration {
+                    tool_id: self.id,
+                    declaration: self.declaration,
+                    presentation_contract: Some(ToolPresentationContract::generic()),
+                },
+                executor: ExecutorLease::new(tool),
+                deferred: false,
+                may_end_turn: false,
+                may_update_extensions: false,
+                may_reveal_tools: false,
+                may_request_interaction: false,
+                may_wait_tasks: false,
+                plan_barrier: false,
+                background_requested: None,
+                may_cancel_tasks: false,
+                scheduling: ToolScheduling::Direct,
+                nested: None,
+                may_call_nested: false,
+                nested_catalog_projection: None,
+                top_level_only: false,
+            },
+        }
+    }
+}
+
+/// A declaration and fresh executor transferred into exactly one Thread registry.
+/// Physical services may be shared explicitly inside the tool through service leases.
+#[derive(Debug)]
+pub struct Registration {
+    binding: FrozenTool,
+}
+
+/// A transfer lease keeps rejected batches available even when the mailbox drops a message.
+#[derive(Debug, Clone)]
+pub(crate) struct RegistrationBatch(Arc<std::sync::Mutex<Option<Vec<Registration>>>>);
+impl RegistrationBatch {
+    pub(crate) fn new(tools: Vec<Registration>) -> Self {
+        Self(Arc::new(std::sync::Mutex::new(Some(tools))))
+    }
+    pub(crate) fn take(&self) -> Option<Vec<Registration>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+}
+
+/// Failed cleanup of tools rejected before installation; retains the exact instances for retry.
+#[derive(Debug, thiserror::Error)]
+#[error("Thread rejected tool registration; candidate cleanup failed: {source}")]
+pub struct RejectedTools {
+    rejection: Option<Box<crate::thread::ThreadError>>,
+    #[source]
+    source: Arc<ToolError>,
+    resources: Box<ToolManager>,
+}
+impl RejectedTools {
+    /// Original registration refusal, preserved independently of the cleanup failure.
+    pub fn rejection(&self) -> Option<&crate::thread::ThreadError> {
+        self.rejection.as_deref()
+    }
+
+    pub(crate) fn with_rejection(mut self, rejection: crate::thread::ThreadError) -> Self {
+        self.rejection = Some(Box::new(rejection));
+        self
+    }
+
+    /// Retries only the unfinished closes on the original rejected batch.
+    /// # Errors
+    /// Preserves the next failed close and retains all unfinished owners.
+    pub async fn retry_close(&mut self) -> Result<(), Arc<ToolError>> {
+        self.resources.close().await.map_err(|error| {
+            self.source = Arc::new(error);
+            self.source.clone()
+        })
+    }
+}
+
+pub(crate) async fn close_rejected(tools: Vec<Registration>) -> Result<(), RejectedTools> {
+    let mut resources = ToolManager::default();
+    resources.retain_candidates(&tools);
+    drop(tools);
+    resources.close().await.map_err(|source| RejectedTools {
+        rejection: None,
+        source: Arc::new(source),
+        resources: Box::new(resources),
+    })
+}
+
+pub(crate) struct TaskPermissions {
+    pub(crate) authorization: Option<ToolAuthorization>,
+    pub(crate) wait: bool,
+    pub(crate) cancel: bool,
+}
+
+/// Opaque, non-secret identity of a host authorization policy. It is never part of model declarations.
+#[derive(Debug, Clone)]
+pub struct ToolAuthorization(
+    Arc<AuthorizationIdentity>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
+
+#[derive(Debug)]
+enum AuthorizationIdentity {
+    Named(Arc<str>),
+    Unique,
+    Scoped {
+        parent: ToolAuthorization,
+        revision: u64,
+    },
+    Guarded {
+        parent: ToolAuthorization,
+        guard: ToolAuthorization,
+    },
+}
+
+impl PartialEq for ToolAuthorization {
+    fn eq(&self, other: &Self) -> bool {
+        if Arc::ptr_eq(&self.0, &other.0) {
+            return true;
+        }
+        match (self.0.as_ref(), other.0.as_ref()) {
+            (AuthorizationIdentity::Named(left), AuthorizationIdentity::Named(right)) => {
+                left == right
+            }
+            (
+                AuthorizationIdentity::Scoped {
+                    parent: left,
+                    revision: left_revision,
+                },
+                AuthorizationIdentity::Scoped {
+                    parent: right,
+                    revision: right_revision,
+                },
+            ) => left == right && left_revision == right_revision,
+            (
+                AuthorizationIdentity::Guarded {
+                    parent: left,
+                    guard: left_guard,
+                },
+                AuthorizationIdentity::Guarded {
+                    parent: right,
+                    guard: right_guard,
+                },
+            ) => left == right && left_guard == right_guard,
+            (AuthorizationIdentity::Unique, _)
+            | (AuthorizationIdentity::Named(_), _)
+            | (AuthorizationIdentity::Scoped { .. }, _)
+            | (AuthorizationIdentity::Guarded { .. }, _) => false,
+        }
+    }
+}
+impl Eq for ToolAuthorization {}
+
+impl ToolAuthorization {
+    fn from_identity(identity: AuthorizationIdentity) -> Self {
+        Self(
+            Arc::new(identity),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        )
+    }
+
+    /// The host must change this identity when an earlier policy must no longer authorize new execution.
+    pub fn new(identity: impl Into<Arc<str>>) -> Self {
+        Self::from_identity(AuthorizationIdentity::Named(identity.into()))
+    }
+    /// Creates a process-local authority whose clones retain the same identity without counters or addresses.
+    pub fn unique() -> Self {
+        Self::from_identity(AuthorizationIdentity::Unique)
+    }
+    /// Binds a revision to this authority; equal revisions from other authorities remain distinct.
+    pub fn scoped(&self, revision: u64) -> Self {
+        Self::from_identity(AuthorizationIdentity::Scoped {
+            parent: self.clone(),
+            revision,
+        })
+    }
+
+    /// Constrains this identity to another host authority's validity without changing either.
+    pub fn guarded_by(&self, guard: &Self) -> Self {
+        Self::from_identity(AuthorizationIdentity::Guarded {
+            parent: self.clone(),
+            guard: guard.clone(),
+        })
+    }
+
+    /// Permanently revokes this instance and authorities derived from it. Identity equality
+    /// remains stable; callers must also check [`Self::is_active`] at admission boundaries.
+    /// This does not cancel external work already accepted under the authority.
+    pub fn revoke(&self) {
+        self.1.store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether this authority and all authorities constraining it remain valid.
+    pub fn is_active(&self) -> bool {
+        if self.1.load(std::sync::atomic::Ordering::Acquire) {
+            return false;
+        }
+        match self.0.as_ref() {
+            AuthorizationIdentity::Named(_) | AuthorizationIdentity::Unique => true,
+            AuthorizationIdentity::Scoped { parent, .. } => parent.is_active(),
+            AuthorizationIdentity::Guarded { parent, guard } => {
+                parent.is_active() && guard.is_active()
+            }
+        }
+    }
+
+    /// Whether both values are clones of the same authority, including its revocation state.
+    /// Equal named or scoped identities created independently are not interchangeable guards.
+    pub fn same_instance(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum ToolScheduling {
+    #[default]
+    Direct,
+    Foreground,
+    ForegroundSolo,
+}
+
+/// Internal execution lease: only the owning Thread can freeze or clone it.
+#[derive(Debug, Clone)]
+pub(crate) struct FrozenTool {
+    execution_policy: Option<super::execution_policy::ExecutionPolicyHandle>,
+    authorization: Option<ToolAuthorization>,
+    declaration: ModelToolDeclaration,
+    executor: ExecutorLease,
+    deferred: bool,
+    may_end_turn: bool,
+    may_update_extensions: bool,
+    may_reveal_tools: bool,
+    may_request_interaction: bool,
+    may_wait_tasks: bool,
+    may_cancel_tasks: bool,
+    scheduling: ToolScheduling,
+    plan_barrier: bool,
+    background_requested: Option<fn(&OpaquePayload) -> bool>,
+    nested: Option<NestedToolPolicy>,
+    may_call_nested: bool,
+    nested_catalog_projection: Option<fn(&[ModelToolDeclaration]) -> OpaquePayload>,
+    top_level_only: bool,
+}
+/// Non-owning execution authority; retaining a call capability cannot retain its executor.
+#[derive(Debug, Clone)]
+pub(crate) struct ExecutionAuthority {
+    tool_id: String,
+    authorization: Option<ToolAuthorization>,
+    execution_policy: Option<super::execution_policy::PolicyIdentity>,
+    may_end_turn: bool,
+    may_update_extensions: bool,
+    may_reveal_tools: bool,
+    may_request_interaction: bool,
+    may_wait_tasks: bool,
+    may_cancel_tasks: bool,
+    solo: bool,
+    plan_barrier: bool,
+    nested: Option<NestedToolPolicy>,
+    may_call_nested: bool,
+}
+impl ExecutionAuthority {
+    pub(crate) fn may_call_nested(&self) -> bool {
+        self.may_call_nested
+    }
+    pub(crate) fn remains_authorized(&self, manager: &ToolManager) -> bool {
+        self.matches_registration(manager.tools.get(&self.tool_id))
+    }
+
+    fn matches_registration(&self, current: Option<&FrozenTool>) -> bool {
+        current.is_some_and(|current| {
+            authorization_active(self.authorization.as_ref())
+                && authorization_active(current.authorization.as_ref())
+                && self.authorization == current.authorization
+                && match (&self.execution_policy, &current.execution_policy) {
+                    (None, None) => true,
+                    (Some(identity), Some(policy)) => identity.matches(policy),
+                    (None, Some(_)) | (Some(_), None) => false,
+                }
+                && (!self.may_end_turn || current.may_end_turn)
+                && (!self.may_update_extensions || current.may_update_extensions)
+                && (!self.may_reveal_tools || current.may_reveal_tools)
+                && (!self.may_request_interaction || current.may_request_interaction)
+                && (!self.may_wait_tasks || current.may_wait_tasks)
+                && (!self.plan_barrier || current.plan_barrier)
+                && (!self.may_cancel_tasks || current.may_cancel_tasks)
+                && self.nested == current.nested
+                && (!self.may_call_nested || current.may_call_nested)
+                && (!current.requires_solo_call() || self.solo)
+        })
+    }
+}
+
+/// Host-selected nested eligibility. Encoding is interpreted by the host, never core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NestedToolPolicy {
+    pub parallel: bool,
+}
+
+impl Registration {
+    /// Makes an ordinary tool program-only. Does not grant execution permission.
+    pub fn nested(mut self, parallel: bool) -> Self {
+        self.binding.nested = Some(NestedToolPolicy { parallel });
+        self
+    }
+    /// Grants a scoped dispatcher, with control tools excluded from its nested surface.
+    pub fn with_nested_calls(mut self) -> Self {
+        self.binding.may_call_nested = true;
+        self
+    }
+    /// Rebuilds only the model declaration from this request's visible nested catalog.
+    pub fn with_nested_catalog(
+        mut self,
+        project: fn(&[ModelToolDeclaration]) -> OpaquePayload,
+    ) -> Self {
+        self.binding.may_call_nested = true;
+        self.binding.nested_catalog_projection = Some(project);
+        self
+    }
+    pub fn nested_parallel(&self) -> bool {
+        self.binding.nested.is_some_and(|policy| policy.parallel)
+    }
+
+    pub fn declaration(&self) -> &ModelToolDeclaration {
+        &self.binding.declaration
+    }
+    pub fn permits_nesting(&self) -> bool {
+        self.binding.permits_nesting()
+    }
+    /// Keeps an asynchronous framework control available directly without forcing Solo scheduling.
+    pub fn top_level_only(mut self) -> Self {
+        self.binding.top_level_only = true;
+        self
+    }
+    /// Stable routing identity for host-owned policy and catalog assembly.
+    pub fn tool_id(&self) -> &str {
+        &self.binding.declaration.tool_id
+    }
+
+    /// Requires host authorization before this executor runs; declaration bytes remain unchanged.
+    pub fn with_execution_policy(
+        mut self,
+        policy: super::execution_policy::ExecutionPolicyHandle,
+    ) -> Self {
+        self.binding.execution_policy = Some(policy);
+        self
+    }
+
+    /// Associates host policy identity with execution, independently from declaration bytes and reconnects.
+    pub fn with_authorization(mut self, authorization: ToolAuthorization) -> Self {
+        self.binding.authorization = Some(authorization);
+        self
+    }
+
+    /// Restricts existing execution authority to the lifetime of a host binding.
+    pub fn guard_authorization(mut self, guard: &ToolAuthorization) -> Self {
+        self.binding.authorization = Some(match self.binding.authorization {
+            Some(authority) => authority.guarded_by(guard),
+            None => guard.clone(),
+        });
+        self
+    }
+
+    /// Requires this invocation to be the response's sole tool call and finish in the foreground.
+    /// Grants no framework control permissions and does not drain existing background work.
+    pub fn foreground(mut self) -> Self {
+        self.binding.scheduling = ToolScheduling::ForegroundSolo;
+        self
+    }
+
+    /// Waits for this invocation to finish before dispatching the next call in the same batch.
+    /// Inherits Turn cancellation while permitting coexistence with ordinary calls. This is not
+    /// a filesystem transaction or a barrier for existing background work. Explicit Solo
+    /// registration and framework control permissions remain Solo.
+    pub fn foreground_coexisting(mut self) -> Self {
+        if self.binding.scheduling != ToolScheduling::ForegroundSolo {
+            self.binding.scheduling = ToolScheduling::Foreground;
+        }
+        self
+    }
+
+    /// Grants read-only task waiting and requires foreground exclusive execution.
+    pub fn with_task_waiting(mut self) -> Self {
+        self.binding.may_wait_tasks = true;
+        self
+    }
+    /// Grants read-only waiting at an ordered barrier in the model's tool plan.
+    pub(crate) fn with_plan_wait(mut self) -> Self {
+        self.binding.may_wait_tasks = true;
+        self.binding.plan_barrier = true;
+        self.foreground_coexisting()
+    }
+
+    /// Selects explicit background execution from the tool author's validated input.
+    pub fn with_background_request(mut self, requested: fn(&OpaquePayload) -> bool) -> Self {
+        self.binding.background_requested = Some(requested);
+        self
+    }
+
+    /// Grants task cancellation and requires foreground exclusive execution.
+    pub fn with_task_cancellation(mut self) -> Self {
+        self.binding.may_cancel_tasks = true;
+        self
+    }
+
+    /// Keeps this declaration out of model requests until explicitly revealed by its stable ID.
+    pub fn deferred(mut self) -> Self {
+        self.binding.deferred = true;
+        self
+    }
+
+    /// Grants host-interaction authority and requires an exclusive model call.
+    pub fn with_interactions(mut self) -> Self {
+        self.binding.may_request_interaction = true;
+        self
+    }
+
+    /// Grants explicit deferred-tool discovery authority and requires a solo call.
+    pub fn with_tool_discovery(mut self) -> Self {
+        self.binding.may_reveal_tools = true;
+        self
+    }
+
+    /// Grants extension CAS authority and requires this tool to execute alone.
+    pub fn with_extension_updates(mut self) -> Self {
+        self.binding.may_update_extensions = true;
+        self
+    }
+
+    /// Grants explicit Turn-ending authority and requires this tool to be called alone.
+    pub fn with_turn_completion(mut self) -> Self {
+        self.binding.may_end_turn = true;
+        self
+    }
+
+    /// Prepares an open payload format before transferring any tool resources.
+    ///
+    /// # Errors
+    /// Rejects empty stable tool identities.
+    pub fn prepare(
+        id: String,
+        declaration: OpaquePayload,
+    ) -> Result<PreparedRegistration, RegistryError> {
+        if id.is_empty() {
+            return Err(RegistryError::EmptyIdentity);
+        }
+        Ok(PreparedRegistration { id, declaration })
+    }
+
+    /// Freezes the current presentation contract independently of execution authority.
+    #[must_use]
+    pub fn with_presentation_contract(mut self, contract: ToolPresentationContract) -> Self {
+        self.binding.declaration.presentation_contract = Some(contract);
+        self
+    }
+}
+
+impl FrozenTool {
+    fn permits_nesting(&self) -> bool {
+        !self.top_level_only
+            && self.scheduling != ToolScheduling::ForegroundSolo
+            && !self.may_end_turn
+            && !self.may_reveal_tools
+            && !self.may_request_interaction
+            && !self.may_wait_tasks
+            && !self.may_cancel_tasks
+            && !self.may_call_nested
+    }
+    pub(crate) fn declaration(&self) -> &ModelToolDeclaration {
+        &self.declaration
+    }
+    pub(crate) fn may_call_nested(&self) -> bool {
+        self.may_call_nested
+    }
+    pub(crate) fn nested_policy(&self) -> Option<NestedToolPolicy> {
+        self.nested
+    }
+    fn authorization_active(&self) -> bool {
+        authorization_active(self.authorization.as_ref())
+    }
+
+    pub(crate) fn remains_authorized(&self, manager: &ToolManager) -> bool {
+        self.authority().remains_authorized(manager)
+    }
+
+    pub(crate) fn authority(&self) -> ExecutionAuthority {
+        ExecutionAuthority {
+            tool_id: self.declaration.tool_id.clone(),
+            authorization: self.authorization.clone(),
+            execution_policy: self
+                .execution_policy
+                .as_ref()
+                .map(super::execution_policy::ExecutionPolicyHandle::identity),
+            may_end_turn: self.may_end_turn,
+            may_update_extensions: self.may_update_extensions,
+            may_reveal_tools: self.may_reveal_tools,
+            may_request_interaction: self.may_request_interaction,
+            may_wait_tasks: self.may_wait_tasks,
+            may_cancel_tasks: self.may_cancel_tasks,
+            solo: self.requires_solo_call(),
+            plan_barrier: self.plan_barrier,
+            nested: self.nested,
+            may_call_nested: self.may_call_nested,
+        }
+    }
+
+    pub(crate) fn task_permissions(&self) -> TaskPermissions {
+        TaskPermissions {
+            authorization: self.authorization.clone(),
+            wait: self.may_wait_tasks,
+            cancel: self.may_cancel_tasks,
+        }
+    }
+    pub(crate) fn requires_solo_call(&self) -> bool {
+        self.scheduling == ToolScheduling::ForegroundSolo
+            || self.may_end_turn
+            || self.may_update_extensions
+            || self.may_reveal_tools
+            || self.may_request_interaction
+            || (self.may_wait_tasks && !self.plan_barrier)
+            || self.may_cancel_tasks
+    }
+    pub(crate) fn requires_foreground_execution(&self) -> bool {
+        self.scheduling != ToolScheduling::Direct || self.requires_solo_call()
+    }
+
+    pub(crate) fn is_plan_wait(&self) -> bool {
+        self.plan_barrier
+    }
+
+    pub(crate) fn requests_background(&self, input: &OpaquePayload) -> bool {
+        !self.requires_foreground_execution()
+            && self
+                .background_requested
+                .is_some_and(|requested| requested(input))
+    }
+
+    pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
+        if (output.control() == super::ToolControl::EndTurn && !self.may_end_turn)
+            || (matches!(output.control(), super::ToolControl::SkipRemaining(_))
+                && !self.plan_barrier)
+            || (!output.extension_mutations().is_empty() && !self.may_update_extensions)
+            || (!output.revealed_tools().is_empty() && !self.may_reveal_tools)
+            || (output.control() == super::ToolControl::AwaitInteraction
+                && !self.may_request_interaction)
+            || ((output.control() == super::ToolControl::AwaitInteraction)
+                != output.interaction().is_some())
+        {
+            Err(ToolError::new(ControlDenied))
+        } else {
+            Ok(())
+        }
+    }
+
+    pub(crate) async fn execute(
+        &self,
+        input: OpaquePayload,
+        mut context: CallContext,
+        cold: Option<crate::thread::cold::StorageHandle>,
+        cold_error: Option<Arc<crate::thread::cold::ColdStoreError>>,
+    ) -> Result<ToolOutput, ToolError> {
+        crate::error_record::catch_boundary("tool execution", async {
+            if context.cancellation.is_cancelled() {
+                return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
+            }
+            if !self.authorization_active() {
+                return Err(ToolError::new(
+                    crate::thread::ThreadError::ToolPermissionRevoked,
+                ));
+            }
+            context.grant = match &self.execution_policy {
+                Some(policy) => policy.authorize(&input, &context).await?,
+                None => Default::default(),
+            };
+            if let Some(access) = &context.tasks {
+                access.validate_execution().await.map_err(ToolError::new)?;
+            }
+            if context.cancellation.is_cancelled() {
+                return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
+            }
+            // The task-start effect was admitted by the owner before this future was created.
+            // Every executor, including a dynamically registered one, crosses the same fixed
+            // durability fence before it can perform an external side effect.
+            if let Some(error) = cold_error {
+                return Err(fence_error(cold.as_ref(), &context.thread_id, error));
+            }
+            if context.cancellation.is_cancelled() {
+                return Err(ToolError::new(crate::thread::ThreadError::Cancelled));
+            }
+            if !self.authorization_active() {
+                return Err(ToolError::new(
+                    crate::thread::ThreadError::ToolPermissionRevoked,
+                ));
+            }
+            self.executor.execute(input, context).await
+        })
+        .await
+        .map_err(ToolError::new)?
+    }
+}
+
+fn authorization_active(authorization: Option<&ToolAuthorization>) -> bool {
+    authorization.is_none_or(ToolAuthorization::is_active)
+}
+
+fn fence_error(
+    store: Option<&crate::thread::cold::StorageHandle>,
+    thread_id: &str,
+    error: Arc<crate::thread::cold::ColdStoreError>,
+) -> ToolError {
+    use crate::thread::cold::{OutputStorageFault, StorageFaultKind};
+
+    let kind = store.and_then(|store| store.pressure(thread_id).fault);
+    if kind == Some(StorageFaultKind::QueueFull) {
+        // Queue pressure is transient and already tracked by the owner. Do not turn it into a
+        // local hard fault that demands an explicit resume after the queue drains.
+        ToolError::new(crate::thread::ThreadError::Storage(error))
+    } else {
+        ToolError::new(OutputStorageFault::new(
+            kind.unwrap_or(StorageFaultKind::WriteFailed),
+            error,
+        ))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("tool returned framework control without registered authority")]
+struct ControlDenied;
+
+#[derive(Debug, thiserror::Error)]
+pub enum RegistryError {
+    #[error("tool identity is empty")]
+    EmptyIdentity,
+    #[error("unknown tool identity: {0}")]
+    UnknownIdentity(String),
+    #[error("duplicate tool identity in registration batch: {0}")]
+    DuplicateIdentity(String),
+}
+
+/// Validated replacement for a Thread's executable declarations.
+#[derive(Debug)]
+pub(crate) struct PreparedTools(BTreeMap<String, FrozenTool>);
+
+impl PreparedTools {
+    pub(crate) fn new(registrations: &[Registration]) -> Result<Self, crate::thread::ThreadError> {
+        let mut tools = BTreeMap::new();
+        for registration in registrations {
+            if !registration.binding.authorization_active() {
+                return Err(crate::thread::ThreadError::ToolPermissionRevoked);
+            }
+            let id = registration.binding.declaration.tool_id.clone();
+            if tools
+                .insert(id.clone(), registration.binding.clone())
+                .is_some()
+            {
+                return Err(RegistryError::DuplicateIdentity(id).into());
+            }
+        }
+        Ok(Self(tools))
+    }
+
+    pub(crate) fn authorizes(&self, authority: &ExecutionAuthority) -> bool {
+        authority.matches_registration(self.0.get(&authority.tool_id))
+    }
+
+    pub(crate) fn is_authorized(&self) -> bool {
+        self.0.values().all(FrozenTool::authorization_active)
+    }
+
+    pub(crate) fn retire(self, manager: &mut ToolManager) {
+        for (id, tool) in self.0 {
+            manager.executors.retain(&id, &tool.executor);
+        }
+    }
+}
+
+/// Thread-local registry; no global scope or inherited mutable tool instances.
+#[derive(Debug, Default)]
+pub(crate) struct ToolManager {
+    tools: BTreeMap<String, FrozenTool>,
+    executors: Executors,
+    revealed: BTreeMap<String, ModelToolDeclaration>,
+}
+impl ToolManager {
+    pub(crate) fn permits_task_cancellation(
+        &self,
+        id: &str,
+        authorization: Option<&ToolAuthorization>,
+    ) -> bool {
+        self.tools.get(id).is_some_and(|tool| {
+            tool.may_cancel_tasks
+                && tool.authorization_active()
+                && authorization_active(authorization)
+                && tool.authorization.as_ref() == authorization
+        })
+    }
+
+    /// Takes lifecycle ownership before validating a candidate registry transaction.
+    pub(crate) fn retain_candidates(&mut self, registrations: &[Registration]) {
+        for registration in registrations {
+            self.executors.retain(
+                &registration.binding.declaration.tool_id,
+                &registration.binding.executor,
+            );
+        }
+    }
+
+    pub(crate) fn replace(
+        &mut self,
+        registrations: Vec<Registration>,
+    ) -> Result<(), crate::thread::ThreadError> {
+        self.retain_candidates(&registrations);
+        self.install(PreparedTools::new(&registrations)?);
+        Ok(())
+    }
+
+    pub(crate) fn install(&mut self, PreparedTools(tools): PreparedTools) {
+        for (id, tool) in &tools {
+            self.executors.retain(id, &tool.executor);
+        }
+        self.revealed.retain(|id, declaration| {
+            tools
+                .get(id)
+                .is_some_and(|tool| tool.deferred && &tool.declaration == declaration)
+        });
+        self.tools = tools;
+    }
+
+    pub(crate) fn retire_revoked(&mut self) -> bool {
+        let previous = self.tools.len();
+        self.tools.retain(|_, tool| tool.authorization_active());
+        self.revealed.retain(|id, _| self.tools.contains_key(id));
+        previous != self.tools.len()
+    }
+
+    pub(crate) async fn close(&mut self) -> Result<(), ToolError> {
+        self.tools.clear();
+        self.revealed.clear();
+        self.executors.close().await
+    }
+
+    pub(crate) fn poll_cleanup(&mut self) -> bool {
+        self.executors.poll_ready()
+    }
+    pub(crate) fn retry_cleanup(&mut self) {
+        self.executors.retry_failed();
+    }
+    pub(crate) fn has_cleanup(&self) -> bool {
+        self.executors.has_pending()
+    }
+    pub(crate) async fn next_cleanup(&mut self) {
+        self.executors.next().await;
+    }
+    pub(crate) fn cleanup_state(&self) -> crate::thread::ToolCleanupState {
+        self.executors
+            .state(self.tools.values().map(|tool| &tool.executor))
+    }
+
+    pub(crate) fn catalog(&self) -> Arc<[ModelToolDeclaration]> {
+        self.tools
+            .values()
+            .map(|tool| tool.declaration.clone())
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    pub(crate) fn with_discovery(declarations: &[ModelToolDeclaration]) -> Self {
+        Self {
+            revealed: declarations
+                .iter()
+                .map(|declaration| (declaration.tool_id.clone(), declaration.clone()))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn validate_reveal(&self, ids: &[String]) -> Result<(), RegistryError> {
+        for id in ids {
+            if !self.tools.contains_key(id) {
+                return Err(RegistryError::UnknownIdentity(id.clone()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn reveal(&mut self, ids: &[String]) -> Result<(), RegistryError> {
+        self.validate_reveal(ids)?;
+        for id in ids {
+            if let Some(tool) = self.tools.get(id).filter(|tool| tool.deferred) {
+                self.revealed.insert(id.clone(), tool.declaration.clone());
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn discovery(&self) -> Arc<[ModelToolDeclaration]> {
+        self.revealed.values().cloned().collect::<Vec<_>>().into()
+    }
+
+    pub(crate) fn freeze(&self) -> ToolPlan {
+        let mut plan = ToolPlan {
+            excluded_tool_ids: Default::default(),
+            tools: self
+                .tools
+                .iter()
+                .filter(|(_, tool)| tool.authorization_active())
+                .filter(|(id, tool)| !tool.deferred || self.revealed.contains_key(*id))
+                .map(|(id, tool)| (id.clone(), tool.clone()))
+                .collect(),
+        };
+        let catalog = plan
+            .nested()
+            .map(|(_, tool)| tool.declaration.clone())
+            .collect::<Vec<_>>();
+        for tool in plan.tools.values_mut() {
+            if let Some(project) = tool.nested_catalog_projection {
+                tool.declaration.declaration = project(&catalog);
+            }
+        }
+        plan
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ToolPlan {
+    tools: BTreeMap<String, FrozenTool>,
+    excluded_tool_ids: std::collections::BTreeSet<String>,
+}
+impl ToolPlan {
+    pub(crate) fn exclude_tools(&mut self, ids: &[String]) {
+        for id in ids {
+            self.tools.remove(id);
+            self.excluded_tool_ids.insert(id.clone());
+        }
+    }
+
+    pub(crate) fn call_mode(&self) -> crate::model::ToolCallMode {
+        let mut direct = self
+            .tools
+            .values()
+            .filter(|tool| tool.nested.is_none())
+            .peekable();
+        if direct.peek().is_some() && direct.all(FrozenTool::requires_solo_call) {
+            crate::model::ToolCallMode::Sequential
+        } else {
+            crate::model::ToolCallMode::Parallel
+        }
+    }
+
+    pub(crate) fn solo_tool_ids(&self) -> Arc<[String]> {
+        self.tools
+            .iter()
+            .filter(|(_, tool)| tool.nested.is_none() && tool.requires_solo_call())
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>()
+            .into()
+    }
+
+    pub(crate) fn is_authorized_by(&self, candidate: &PreparedTools) -> bool {
+        self.tools
+            .values()
+            .all(|tool| candidate.authorizes(&tool.authority()))
+    }
+
+    pub(crate) fn retry_compatible(&self, current: &Self) -> bool {
+        self.tools.len()
+            == current
+                .tools
+                .keys()
+                .filter(|id| !self.excluded_tool_ids.contains(*id))
+                .count()
+            && self.tools.iter().all(|(id, previous)| {
+                current.tools.get(id).is_some_and(|next| {
+                    previous.declaration == next.declaration
+                        && previous.authorization_active()
+                        && next.authorization_active()
+                        && previous.authorization == next.authorization
+                        && super::execution_policy::same_policy(
+                            previous.execution_policy.as_ref(),
+                            next.execution_policy.as_ref(),
+                        )
+                        && previous.may_end_turn == next.may_end_turn
+                        && previous.may_update_extensions == next.may_update_extensions
+                        && previous.may_reveal_tools == next.may_reveal_tools
+                        && previous.may_request_interaction == next.may_request_interaction
+                        && previous.may_wait_tasks == next.may_wait_tasks
+                        && previous.plan_barrier == next.plan_barrier
+                        && previous.background_requested.is_some()
+                            == next.background_requested.is_some()
+                        && previous.may_cancel_tasks == next.may_cancel_tasks
+                        && previous.scheduling == next.scheduling
+                        && previous.nested == next.nested
+                        && previous.may_call_nested == next.may_call_nested
+                        && previous.top_level_only == next.top_level_only
+                })
+            })
+    }
+
+    pub(crate) fn declarations(&self) -> Arc<[ModelToolDeclaration]> {
+        self.tools
+            .values()
+            .filter(|tool| tool.nested.is_none())
+            .map(|registration| registration.declaration.clone())
+            .collect::<Vec<_>>()
+            .into()
+    }
+    pub(crate) fn get(&self, id: &str) -> Option<&FrozenTool> {
+        self.tools.get(id).filter(|tool| tool.nested.is_none())
+    }
+    pub(crate) fn nested(&self) -> impl Iterator<Item = (&String, &FrozenTool)> {
+        self.tools
+            .iter()
+            .filter(|(_, tool)| tool.nested.is_some() && tool.permits_nesting())
+    }
+    pub(crate) fn nested_get(&self, id: &str) -> Option<&FrozenTool> {
+        self.nested()
+            .find(|(key, _)| key.as_str() == id)
+            .map(|(_, tool)| tool)
+    }
+}

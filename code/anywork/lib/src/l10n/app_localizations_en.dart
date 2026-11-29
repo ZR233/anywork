@@ -5115,6 +5115,14 @@ class AppLocalizationsEn extends AppLocalizations {
       'A new message can wake this wait early';
 
   @override
+  String get timelineWaitAnyTerminalRule =>
+      'Continue when any selected task finishes';
+
+  @override
+  String get timelineWaitAllSucceededRule =>
+      'Continue when all selected tasks succeed';
+
+  @override
   String get timelineWaitAnyReadyRule =>
       'Returns when any selected task or a new message is ready';
 

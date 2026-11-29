@@ -416,7 +416,7 @@ pub(super) fn failure(
     }
 }
 
-fn usage(report: &crate::model::UsageReport) -> ModelUsage {
+pub(super) fn usage(report: &crate::model::UsageReport) -> ModelUsage {
     crate::model::usage::model_usage(report)
 }
 

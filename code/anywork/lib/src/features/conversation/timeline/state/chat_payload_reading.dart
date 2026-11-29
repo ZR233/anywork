@@ -5,6 +5,7 @@ import 'package:anywork_client/models.dart';
 import 'chat_item_presentation.dart';
 import '../tools/items/wait/sleep_tool_item.dart';
 import '../tools/items/wait/wait_tool_item.dart';
+import '../tools/support/tool_status_labels.dart';
 import '../tools/tool_item_registry.dart';
 import 'tool_data_artifact.dart';
 import 'tool_presentation.dart';
@@ -97,18 +98,16 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
     final invocation = chatObject(item.data['invocation'], 'invocation');
     final state = chatObject(item.data['state'], 'state');
     final status = chatString(state['kind'], 'state.kind');
-    if (!const {
-      'running',
-      'waiting',
-      'waitingApproval',
-      'cancelling',
-      'backgroundStarted',
-      'interrupted',
-      'succeeded',
-      'failed',
-      'denied',
-      'cancelled',
-    }.contains(status)) {
+    if (!isTimelineToolActive(status) &&
+        !const {
+          'backgroundStarted',
+          'backgrounded',
+          'interrupted',
+          'succeeded',
+          'failed',
+          'denied',
+          'cancelled',
+        }.contains(status)) {
       throw FormatException('未知工具状态: $status');
     }
     final argumentsBody = item.body('tool.arguments');
@@ -137,11 +136,6 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
       'denied' => state['deniedAt'],
       'cancelled' => state['cancelledAt'],
       'interrupted' => state['interruptedAt'],
-      'backgroundStarted' ||
-      'running' ||
-      'waiting' ||
-      'waitingApproval' ||
-      'cancelling' => null,
       _ => null,
     };
     final artifacts = item.inlineText('tool.output-artifacts');
@@ -188,7 +182,7 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
         wait:
             (adapter is WaitToolItem || adapter is SleepToolItem) &&
                 item.data['wait'] != null
-            ? _wait(item.data['wait'])
+            ? readThreadWaitPresentation(item.data['wait'])
             : null,
       ),
     );
@@ -207,21 +201,32 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
   }
 }
 
-ThreadWaitPresentationView _wait(Object? value) {
+ThreadWaitPresentationView readThreadWaitPresentation(Object? value) {
   final wait = chatObject(value, 'wait');
   final intent = chatObject(wait['intent'], 'wait.intent');
   final data = chatObject(intent['data'], 'wait.intent.data');
+  final messagesReady = wait['messagesReady'];
+  if (messagesReady != null && messagesReady is! bool) {
+    throw const FormatException('wait.messagesReady 必须是布尔值');
+  }
   return ThreadWaitPresentationView(
     state: chatEnum(ThreadWaitStateView.values, wait['state'], 'wait.state'),
-    messagesReady: wait['messagesReady'] as bool?,
-    intent: switch (intent['kind']) {
-      'timer' => ThreadWaitTimerIntentView(
+    messagesReady: messagesReady as bool?,
+    taskRule: wait['taskRule'] == null
+        ? null
+        : chatEnum(
+            ThreadWaitTaskRuleView.values,
+            wait['taskRule'],
+            'wait.taskRule',
+          ),
+    intent: switch ((intent['kind'], data['targets'])) {
+      ('timer', _) => ThreadWaitTimerIntentView(
         durationMs: chatInteger(data['durationMs'], 'durationMs'),
       ),
-      'events' => ThreadWaitEventsIntentView(
+      ('events', final List<Object?> targets) => ThreadWaitEventsIntentView(
         timeoutMs: chatInteger(data['timeoutMs'], 'timeoutMs'),
         targets: [
-          for (final entry in data['targets'] as List)
+          for (final entry in targets)
             _waitTarget(chatObject(entry, 'wait.target')),
         ],
       ),

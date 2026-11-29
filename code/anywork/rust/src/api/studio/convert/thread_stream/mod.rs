@@ -304,6 +304,14 @@ pub(super) fn wait_presentation(
             pl_studio_runtime::ThreadWaitState::Interrupted => BridgeThreadWaitState::Interrupted,
         },
         messages_ready: value.messages_ready(),
+        task_rule: value.task_rule().map(|rule| match rule {
+            pl_studio_runtime::ThreadWaitTaskRule::AnyTerminal => {
+                BridgeThreadWaitTaskRule::AnyTerminal
+            }
+            pl_studio_runtime::ThreadWaitTaskRule::AllSucceeded => {
+                BridgeThreadWaitTaskRule::AllSucceeded
+            }
+        }),
     }
 }
 

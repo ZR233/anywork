@@ -9,11 +9,15 @@ pub(crate) use recovery::InvocationReport;
 use super::{ModelInvocationContext, ModelRuntime};
 use crate::completion::{CompletionFailure, CompletionRequest, CompletionResponse};
 use crate::stream::CompletionEventStream;
+use pl_core::thread::{ApiStatsObservation, ApiTelemetrySink};
 use pl_protocol::PureError;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
+use tokio::time::Instant;
 
 #[repr(u8)]
+#[derive(Clone, Copy)]
 enum DispatchStage {
     Unsent,
     Connecting,
@@ -25,18 +29,44 @@ enum DispatchStage {
 pub(super) struct AttemptDispatch<'a> {
     stage: AtomicU8,
     progress: Option<&'a pl_core::model::ModelProgressSender>,
+    telemetry: Option<Arc<TransportTelemetry>>,
 }
 
 impl<'a> AttemptDispatch<'a> {
-    fn new(progress: Option<&'a pl_core::model::ModelProgressSender>) -> Self {
+    fn new(progress: Option<&'a pl_core::model::ModelProgressSender>, generation: u32) -> Self {
         Self {
             stage: AtomicU8::new(DispatchStage::Unsent as u8),
             progress,
+            telemetry: progress
+                .and_then(pl_core::model::ModelProgressSender::api_telemetry)
+                .map(|sink| {
+                    Arc::new(TransportTelemetry {
+                        sink: sink.clone(),
+                        generation,
+                        connecting: OnceLock::new(),
+                        submitted: OnceLock::new(),
+                    })
+                }),
         }
     }
 
     fn mark(&self, stage: DispatchStage) {
         let previous = self.stage.swap(stage as u8, Ordering::Relaxed);
+        if let Some(telemetry) = &self.telemetry
+            && previous != stage as u8
+        {
+            match stage {
+                DispatchStage::Connecting => {
+                    telemetry.connecting.get_or_init(Instant::now);
+                    telemetry.publish(ApiStatsObservation::Connecting);
+                }
+                DispatchStage::Submitted => {
+                    telemetry.submitted.get_or_init(Instant::now);
+                    telemetry.publish(ApiStatsObservation::Submitted);
+                }
+                DispatchStage::Unsent => {}
+            }
+        }
         if previous == DispatchStage::Unsent as u8
             && let Some(progress) = self.progress
         {
@@ -57,6 +87,23 @@ impl<'a> AttemptDispatch<'a> {
 
     fn submitted(&self) -> bool {
         self.stage.load(Ordering::Relaxed) == DispatchStage::Submitted as u8
+    }
+}
+
+struct TransportTelemetry {
+    sink: ApiTelemetrySink,
+    generation: u32,
+    connecting: OnceLock<Instant>,
+    submitted: OnceLock<Instant>,
+}
+
+impl TransportTelemetry {
+    fn publish(&self, observation: ApiStatsObservation) {
+        let Some(start) = self.submitted.get().or_else(|| self.connecting.get()) else {
+            return;
+        };
+        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.sink.publish(self.generation, elapsed_ms, observation);
     }
 }
 
