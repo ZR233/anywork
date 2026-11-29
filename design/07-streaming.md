@@ -38,7 +38,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
   - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
-若后端广播消费者发生滞后，`ConversationFeed` 发出 `ResyncRequired`。桌面时间线关闭旧句柄，打开新句柄并从首个 `TimelinePatch::Reset` 重建对应窗口。
+若后端广播消费者发生滞后，`ConversationFeed` 重新订阅元事件，刷新实时视图并从已应用序号补读内存历史。补读会核对是否连续并忽略重复记录。历史缺口超出保留范围时，Feed 发出 `ResyncRequired`，桌面时间线重新打开句柄并用第一个 `TimelinePatch::Reset` 重建窗口。
 
 ## 7.4 HTTP 与 FRB 边界
 
