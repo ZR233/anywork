@@ -4565,6 +4565,69 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
 }
 
 #[tokio::test]
+async fn chat_stream_tool_plan_preserves_numeric_provider_order_across_chunks() {
+    let events = [
+        (10, "dependent"),
+        (2, "wait"),
+        (0, "background"),
+        (1, "background"),
+    ]
+    .into_iter()
+    .map(|(index, name)| {
+        json!({
+            "id":"chat-plan",
+            "choices":[{"delta":{"tool_calls":[{
+                "index":index,"id":format!("call-{index}"),"type":"function",
+                "function":{"name":name,"arguments":"{}"}
+            }]},"finish_reason":null}]
+        })
+    })
+    .chain([json!({"id":"chat-plan","choices":[{"delta":{},"finish_reason":"tool_calls"}]})])
+    .collect();
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::Chat,
+        "ordered plan",
+        0,
+        Reply::Sse(events),
+    )])
+    .await
+    .unwrap();
+    let tools = ["background", "wait", "dependent"]
+        .into_iter()
+        .map(|name| {
+            pl_model::completion::tool_definition_to_spec(
+                &pl_agent_tool::ToolDefinition::json(
+                    name,
+                    "Plan operation",
+                    json!({"type":"object"}),
+                )
+                .unwrap(),
+                pl_model::completion::ToolCallPolicy::DirectOnly,
+            )
+        })
+        .collect::<Vec<_>>();
+    let response = complete(
+        &fixture,
+        model("chat-plan", ModelTransportProfile::chat_completions_http()),
+        CompletionRequest::builder()
+            .messages(vec![user("ordered plan")])
+            .tools(tools)
+            .build(),
+        Default::default(),
+    )
+    .await;
+    assert_eq!(
+        response
+            .tool_calls
+            .iter()
+            .map(|call| call.call_id.as_str())
+            .collect::<Vec<_>>(),
+        ["call-0", "call-1", "call-2", "call-10"],
+    );
+    fixture.finish().await.unwrap();
+}
+
+#[tokio::test]
 async fn chat_tool_result_replays_the_provider_item_id_on_the_next_step() {
     let tool_events = vec![
         json!({"id":"chat-tool-1","choices":[{"delta":{"tool_calls":[{"index":0,"id":"chat-call-1","type":"function","function":{"name":"lookup","arguments":"{\"term\":\"rust\"}"}}]},"finish_reason":null}]}),
