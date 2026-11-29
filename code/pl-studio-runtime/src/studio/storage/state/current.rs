@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use pl_core::thread::current::{RuntimeEpoch, ThreadCurrent};
+use pl_core::thread::{
+    cold::ColdStoreError,
+    current::{CurrentSaveGate, RuntimeEpoch, ThreadCurrent},
+};
 
 use super::super::current_writer::CurrentSaveReceipt;
 use super::super::{
@@ -57,7 +60,27 @@ impl StateStore {
         self.coordinator = Some(coordinator);
         // Store the registration before await. Cancellation or failed admission leaves a handle
         // with which the caller can resume or explicitly close/join the registered writer.
-        writer.activate(previous_epoch, epoch, source).await
+        let handle = source.observations.clone();
+        writer.activate(previous_epoch, epoch, source).await?;
+        if let Some(handle) = handle {
+            let writer = Arc::downgrade(&writer);
+            handle
+                .attach_current_save_gate(CurrentSaveGate::new(move |epoch, revision| {
+                    let writer = writer.clone();
+                    Box::pin(async move {
+                        let save = async {
+                            let writer = writer.upgrade().context("current writer was released")?;
+                            writer.flush_at_revision(epoch, Some(revision)).await?;
+                            Ok::<(), anyhow::Error>(())
+                        };
+                        save.await.map_err(|source| ColdStoreError {
+                            source: source.into_boxed_dyn_error(),
+                        })
+                    })
+                }))
+                .await?;
+        }
+        Ok(())
     }
 
     pub(crate) async fn flush_current(&self, epoch: RuntimeEpoch) -> Result<CurrentSaveReceipt> {

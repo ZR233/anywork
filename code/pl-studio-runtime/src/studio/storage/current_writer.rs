@@ -37,7 +37,7 @@ pub(crate) struct CurrentSource {
     >,
     finish: Arc<dyn Fn(RuntimeEpoch) -> BoxFuture<'static, Result<ThreadCurrent>> + Send + Sync>,
     /// Only the concrete Core binding has observations. The writer owns and joins its subscription.
-    observations: Option<ThreadHandle>,
+    pub(super) observations: Option<ThreadHandle>,
 }
 
 impl CurrentSource {
@@ -238,9 +238,7 @@ impl Shared {
             {
                 notify = !state.view.dirty;
                 state.view.dirty = true;
-                if let Some(revision) = observed_revision {
-                    state.view.observed_revision = Some(revision);
-                }
+                state.view.observed_revision = state.view.observed_revision.max(observed_revision);
             }
             ((), notify)
         });
@@ -256,6 +254,7 @@ enum Command {
     },
     Flush {
         epoch: RuntimeEpoch,
+        minimum_revision: Option<u64>,
         reply: oneshot::Sender<Result<CurrentSaveReceipt>>,
     },
 }
@@ -364,9 +363,21 @@ impl CurrentWriter {
     }
 
     pub(crate) async fn flush(&self, epoch: RuntimeEpoch) -> Result<CurrentSaveReceipt> {
+        self.flush_at_revision(epoch, None).await
+    }
+
+    pub(super) async fn flush_at_revision(
+        &self,
+        epoch: RuntimeEpoch,
+        minimum_revision: Option<u64>,
+    ) -> Result<CurrentSaveReceipt> {
         let (reply, result) = oneshot::channel();
         self.commands
-            .send(Command::Flush { epoch, reply })
+            .send(Command::Flush {
+                epoch,
+                minimum_revision,
+                reply,
+            })
             .await
             .context("current writer stopped")?;
         result
@@ -644,22 +655,22 @@ async fn run(file: CurrentFile, shared: Arc<Shared>, mut commands: mpsc::Receive
                         let result = activate_source(&shared, &mut active, previous, epoch, *source).await;
                         let _ = reply.send(result);
                     }
-                    Command::Flush { epoch, reply } => {
+                    Command::Flush { epoch, minimum_revision, reply } => {
                         let admitted = shared.read(|s| s.view.lifecycle == CurrentLifecycle::Open && s.view.runtime_epoch.as_ref() == Some(&epoch));
                         let result = if admitted {
-                            save(&file, &shared, active.as_mut().expect("open writer source")).await
+                            save(&file, &shared, active.as_mut().expect("open writer source"), minimum_revision).await
                         } else { Err(anyhow!("stale current runtime epoch or closing writer")) };
                         let _ = reply.send(result);
                     }
                 }
             }
             _ = retry_ready(retry_at) => {
-                if let Some(owner) = &mut active { let _ = save(&file, &shared, owner).await; }
+                if let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None).await; }
             }
             _ = tokio::time::sleep_until(next_tick) => {
                 next_tick += SAVE_INTERVAL;
                 let ready = shared.read(|s| s.view.dirty && s.retry_at.is_none() && s.view.lifecycle == CurrentLifecycle::Open);
-                if ready && let Some(owner) = &mut active { let _ = save(&file, &shared, owner).await; }
+                if ready && let Some(owner) = &mut active { let _ = save(&file, &shared, owner, None).await; }
             }
         }
     }
@@ -702,6 +713,7 @@ async fn save(
     file: &CurrentFile,
     shared: &Shared,
     owner: &mut Active,
+    minimum_revision: Option<u64>,
 ) -> Result<CurrentSaveReceipt> {
     let cancellation = CancellationToken::new();
     let started_revision = shared.update(|state| -> Result<Option<u64>> {
@@ -713,7 +725,7 @@ async fn save(
         state.view.dirty = false;
         state.view.in_flight = true;
         state.capture = Some(cancellation.clone());
-        Ok(state.view.observed_revision)
+        Ok(state.view.observed_revision.max(minimum_revision))
     })?;
     let _cancel = cancellation.clone().drop_guard();
     let result = async {
@@ -724,11 +736,18 @@ async fn save(
                 result.context("current capture exceeded one second")??
             }
         };
+        ensure!(minimum_revision.is_none_or(|revision| current.snapshot_revision >= revision),
+            "current capture predates the required dispatch intent");
         // A producer can accept a newer delta after returning its captured stream but before the
         // owner reads the dirty sequence. A successful save only acknowledges the sequence that
         // was observed before capture began; later notifications still require another save.
         if let Some(revision) = started_revision {
             current.snapshot_revision = revision;
+        }
+        if let Some(minimum_revision) = minimum_revision {
+            shared.update(|state| {
+                state.view.observed_revision = state.view.observed_revision.max(Some(minimum_revision));
+            });
         }
         // This denotes completed capture, not a prediction of successful writing.
         current.saved_at = utc_millis();
@@ -895,6 +914,41 @@ mod tests {
         let mut current = ThreadCurrent::new("current-test".into(), epoch);
         current.snapshot_revision = revision;
         current
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn intent_flush_rejects_an_older_capture_and_persists_the_required_revision() -> Result<()>
+    {
+        let directory = tempfile::tempdir()?;
+        let file = CurrentFile::new(directory.path().into(), "current-test".into());
+        let writer = CurrentWriter::new(file, || {});
+        let epoch = RuntimeEpoch::new();
+        let revision = Arc::new(AtomicU64::new(1));
+        writer
+            .activate(
+                None,
+                epoch,
+                source(revision.clone(), Arc::default(), Arc::default()),
+            )
+            .await?;
+        assert!(writer.flush_at_revision(epoch, Some(2)).await.is_err());
+        assert!(writer.snapshot().receipt.is_none());
+        revision.store(2, Ordering::SeqCst);
+        let receipt = writer.flush_at_revision(epoch, Some(2)).await?;
+        assert_eq!(receipt.snapshot_revision, 2);
+        assert_eq!(
+            writer
+                .file
+                .load()
+                .await?
+                .context("missing saved current")?
+                .snapshot_revision,
+            2
+        );
+        writer
+            .close(epoch, crate::thread_assembler::ClosePurpose::Preserve)
+            .await?;
+        Ok(())
     }
 
     #[tokio::test]
@@ -1650,6 +1704,7 @@ mod tests {
             .commands
             .send(Command::Flush {
                 epoch: old,
+                minimum_revision: None,
                 reply: flush_reply,
             })
             .await
@@ -1837,7 +1892,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn failed_overwrite_does_not_acknowledge_and_partial_file_can_be_retried() -> Result<()> {
+    async fn failed_replacement_keeps_the_last_complete_current_and_can_retry() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let mode = Arc::new(AtomicUsize::new(0));
         let io_mode = mode.clone();
@@ -1849,10 +1904,11 @@ mod tests {
                         return Err(io::Error::other("injected failure before write"));
                     }
                     if mode == 2 {
-                        std::fs::write(path, &bytes[..bytes.len() / 2])?;
-                        return Err(io::Error::other("injected failure during write"));
+                        let temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
+                        std::fs::write(temporary.path(), &bytes[..bytes.len() / 2])?;
+                        return Err(io::Error::other("injected failure during temporary write"));
                     }
-                    std::fs::write(path, bytes)
+                    pl_tool::workspace::write_file_atomically(path, bytes)
                 },
             )),
             || {},
@@ -1879,14 +1935,10 @@ mod tests {
             let error = writer.flush(epoch).await.unwrap_err();
             assert!(format!("{error:#}").contains("injected"));
             let bytes = std::fs::read(&path)?;
-            if failure_mode == 1 {
-                assert_eq!(
-                    serde_json::from_slice::<ThreadCurrent>(&bytes)?.snapshot_revision,
-                    1
-                );
-            } else {
-                assert!(serde_json::from_slice::<ThreadCurrent>(&bytes).is_err());
-            }
+            assert_eq!(
+                serde_json::from_slice::<ThreadCurrent>(&bytes)?.snapshot_revision,
+                1
+            );
             let state = writer.snapshot();
             assert_eq!(state.receipt, success.receipt);
             assert_eq!(

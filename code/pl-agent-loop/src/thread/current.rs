@@ -30,6 +30,44 @@ pub(crate) use capture::{CapturedStream, CurrentRead};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
+type SaveCurrent = futures::future::BoxFuture<'static, Result<(), super::cold::ColdStoreError>>;
+
+/// Host's durable current writer, scoped to the runtime epoch on which it was installed.
+#[derive(Clone)]
+pub struct CurrentSaveGate(Arc<dyn Fn(RuntimeEpoch, u64) -> SaveCurrent + Send + Sync>);
+
+pub(super) enum PlanTailSave {
+    Pending(SaveCurrent),
+    Finished(Result<(), super::cold::ColdStoreError>),
+}
+
+/// Releasing these calls was durably authorized after the named wait. A recovered process
+/// must only use known results for them, since the executor may have acted after capture.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanTailDispatch {
+    pub(super) wait_call_id: String,
+    pub(super) call_ids: Vec<String>,
+}
+
+impl fmt::Debug for CurrentSaveGate {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("CurrentSaveGate")
+            .finish_non_exhaustive()
+    }
+}
+
+impl CurrentSaveGate {
+    pub fn new(save: impl Fn(RuntimeEpoch, u64) -> SaveCurrent + Send + Sync + 'static) -> Self {
+        Self(Arc::new(save))
+    }
+
+    pub(super) fn confirm(&self, epoch: RuntimeEpoch, revision: u64) -> SaveCurrent {
+        (self.0)(epoch, revision)
+    }
+}
+
 pub(super) fn wall_clock_ms() -> Result<i64, CurrentError> {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -161,6 +199,8 @@ pub struct ThreadCurrentState {
     pub task_start_ordinal: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_wait: Option<super::plan_wait::PreparedPlanWait>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_tail: Option<PlanTailDispatch>,
     pub tool_previews: BTreeMap<String, SavedToolProgress>,
     pub deliveries: Arc<[ToolDelivery]>,
     pub discovered_tools: Arc<[ModelToolDeclaration]>,
@@ -433,6 +473,7 @@ impl ThreadCurrentState {
             tasks,
             task_start_ordinal,
             plan_wait: None,
+            plan_tail: None,
             tool_previews,
             deliveries: state.deliveries.clone(),
             discovered_tools: state.discovered_tools.clone(),
@@ -559,6 +600,23 @@ impl ThreadCurrent {
                 }))
         {
             return Err(CurrentError::InvalidIdentity);
+        }
+        if let Some(tail) = &self.state.plan_tail {
+            let matches_declared_tail = self.state.context.records.iter().any(|record| {
+                record
+                    .tool_calls
+                    .iter()
+                    .position(|call| call.call_id == tail.wait_call_id)
+                    .is_some_and(|index| {
+                        record.tool_calls[index + 1..]
+                            .iter()
+                            .map(|call| &call.call_id)
+                            .eq(&tail.call_ids)
+                    })
+            });
+            if tail.call_ids.is_empty() || !matches_declared_tail {
+                return Err(CurrentError::InvalidIdentity);
+            }
         }
         for preview in self.state.tool_previews.values() {
             preview.validate()?;
@@ -816,6 +874,7 @@ impl ThreadCurrent {
         }
         next.context.validate_complete()?;
         next.plan_wait = None;
+        next.plan_tail = None;
         self.state = next;
         Ok(())
     }

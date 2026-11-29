@@ -11,9 +11,46 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
+use std::{io::Write, path::PathBuf};
 use tokio_util::sync::CancellationToken;
 
 struct OnePlan(Vec<ModelToolCall>);
+
+#[derive(Debug)]
+struct AppendMarker {
+    path: PathBuf,
+    definition: ToolDefinition,
+}
+
+impl pl_agent_tool::Tool for AppendMarker {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(&self, _: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .and_then(|mut file| file.write_all(b"started\n"))
+            .map_err(ToolError::new)?;
+        Ok(ToolOutput::json(json!({"status":"written"})))
+    }
+}
+
+fn append_marker(path: PathBuf) -> Registration {
+    let definition =
+        ToolDefinition::json("append_marker", "Append a marker", json!({"type":"object"})).unwrap();
+    Registration::prepare("append_marker".into(), OpaquePayload::text("append_marker"))
+        .unwrap()
+        .attach(ToolHandle::new(AppendMarker { path, definition }))
+        .foreground_coexisting()
+}
 
 impl ModelSession for OnePlan {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
@@ -36,18 +73,29 @@ impl ModelSession for OnePlan {
     }
 }
 
-async fn a_wait(input: Value, with_dependent: bool) -> ThreadHandle {
-    let call = |id: &str, input: Value| ModelToolCall {
+fn call(id: &str, tool: &str, input: Value) -> ModelToolCall {
+    ModelToolCall {
         call_id: id.into(),
-        tool_id: "wait".into(),
+        tool_id: tool.into(),
         arguments: OpaquePayload::new("application/json", 1, input.to_string()).unwrap(),
         presentation_contract: None,
         rejection: None,
-    };
-    let mut calls = vec![call("wait", input)];
-    if with_dependent {
-        calls.push(call("dependent", json!({"kind":"delay","durationMs":1})));
     }
+}
+
+async fn a_wait(input: Value, with_dependent: bool) -> ThreadHandle {
+    let mut calls = vec![call("wait", "wait", input)];
+    if with_dependent {
+        calls.push(call(
+            "dependent",
+            "wait",
+            json!({"kind":"delay","durationMs":1}),
+        ));
+    }
+    start_plan(calls, vec![]).await
+}
+
+async fn start_plan(calls: Vec<ModelToolCall>, mut tools: Vec<Registration>) -> ThreadHandle {
     let thread =
         ThreadHandle::start("plan-wait".into(), DynModelSession::new(OnePlan(calls))).unwrap();
     let definition = ToolDefinition::json(
@@ -57,10 +105,8 @@ async fn a_wait(input: Value, with_dependent: bool) -> ThreadHandle {
     )
     .unwrap();
     let prepared = Registration::prepare("wait".into(), OpaquePayload::text("wait")).unwrap();
-    thread
-        .register_tools(vec![PlanWait::registration(definition, prepared)])
-        .await
-        .unwrap();
+    tools.push(PlanWait::registration(definition, prepared));
+    thread.register_tools(tools).await.unwrap();
     thread
 }
 
@@ -174,6 +220,116 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
         .unwrap();
     assert!(current.state.plan_wait.is_none());
     thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn saved_tail_intent_gates_the_first_dependent_call() {
+    use super::super::{
+        ThreadError,
+        cold::ColdStoreError,
+        current::{CurrentSaveGate, ThreadCurrent},
+    };
+
+    for permit in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("effect");
+        let thread = start_plan(
+            vec![
+                call("wait", "wait", json!({"kind":"delay","durationMs":12})),
+                call("dependent", "append_marker", json!({})),
+            ],
+            vec![append_marker(marker.clone())],
+        )
+        .await;
+        let (requested, mut requests) = tokio::sync::mpsc::channel(1);
+        thread
+            .attach_current_save_gate(CurrentSaveGate::new(move |epoch, revision| {
+                let requested = requested.clone();
+                Box::pin(async move {
+                    let (send, receive) = tokio::sync::oneshot::channel();
+                    requested.send((epoch, revision, send)).await.unwrap();
+                    receive.await.unwrap()
+                })
+            }))
+            .await
+            .unwrap();
+        let run = run_wait(&thread);
+        let (epoch, revision, confirm) = requests.recv().await.unwrap();
+        assert_eq!(epoch, thread.runtime_epoch());
+        let captured = thread
+            .capture_current(CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(captured.snapshot_revision >= revision);
+        assert!(captured.state.plan_wait.is_none());
+        let tail = captured.state.plan_tail.as_ref().unwrap();
+        assert_eq!(tail.wait_call_id, "wait");
+        assert_eq!(tail.call_ids, ["dependent"]);
+        assert!(!run.is_finished());
+        assert!(!marker.exists());
+        assert!(
+            captured
+                .state
+                .tasks
+                .values()
+                .all(|task| task.call_id != "dependent")
+        );
+
+        if permit {
+            confirm.send(Ok(())).unwrap();
+            run.await.unwrap().unwrap();
+            assert_eq!(result_of(&thread, "dependent").await["status"], "written");
+            // Losing the newer Current leaves only the dispatch intent. The old call's
+            // identity is conservatively paired with the unknown-result diagnostic.
+            let mut recovered: ThreadCurrent =
+                serde_json::from_slice(&serde_json::to_vec(&captured).unwrap()).unwrap();
+            recovered.validate("plan-wait").unwrap();
+            let restored = ThreadHandle::restore_current(
+                recovered.clone(),
+                Some(DynModelSession::new(OnePlan(vec![]))),
+            )
+            .unwrap();
+            restored
+                .register_tools(vec![append_marker(marker.clone())])
+                .await
+                .unwrap();
+            restored
+                .resume_current(
+                    "recovery".into(),
+                    ModelStepLimit::Limited(1.try_into().unwrap()),
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap();
+            restored.close().await.unwrap();
+            assert_eq!(std::fs::read_to_string(&marker).unwrap(), "started\n");
+            recovered.reconcile_saved_local_state().unwrap();
+            assert!(
+                recovered
+                    .state
+                    .context
+                    .records
+                    .iter()
+                    .any(|record| record.id == "current:unknown:dependent")
+            );
+        } else {
+            confirm
+                .send(Err(ColdStoreError {
+                    source: Box::new(std::io::Error::other("intent save failed")),
+                }))
+                .unwrap();
+            assert!(matches!(run.await.unwrap(), Err(ThreadError::Storage(_))));
+            let started = thread
+                .effects()
+                .await
+                .unwrap()
+                .iter()
+                .any(|effect| effect.tasks.iter().any(|task| task.call_id == "dependent"));
+            assert!(!started);
+            assert!(!marker.exists());
+        }
+        thread.close().await.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]

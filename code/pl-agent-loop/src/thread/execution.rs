@@ -767,7 +767,41 @@ impl Owner {
         }
         if batch.foreground {
             batch.foreground = false;
-            batch.plan_wait = None;
+            if let Some(wait_call_id) = batch.plan_wait.take()
+                && batch.next < batch.output.tool_calls.len()
+                && let Some(gate) = self.current_save_gate.clone()
+            {
+                self.current_plan_tail = Some(current::PlanTailDispatch {
+                    wait_call_id,
+                    call_ids: batch.output.tool_calls[batch.next..]
+                        .iter()
+                        .map(|call| call.call_id.clone())
+                        .collect(),
+                });
+                self.note_execution_phase(ExecutionPhase::AwaitingStorage);
+                self.publish_snapshot();
+                self.current_tail_save = Some(current::PlanTailSave::Pending(
+                    gate.confirm(self.runtime_epoch, *self.current_dirty.borrow()),
+                ));
+                return Ok(false);
+            }
+        }
+        if matches!(
+            self.current_tail_save,
+            Some(current::PlanTailSave::Pending(_))
+        ) {
+            return Ok(false);
+        }
+        if let Some(current::PlanTailSave::Finished(result)) = self.current_tail_save.take() {
+            result.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
+            if let Some(turn_id) = self
+                .state
+                .execution
+                .as_ref()
+                .and_then(|execution| execution.turn_id.clone())
+            {
+                self.enter_running_execution(&turn_id);
+            }
         }
         for _ in 0..8 {
             let Some(call) = batch.output.tool_calls.get(batch.next) else {
@@ -1222,6 +1256,8 @@ impl Owner {
                     }
                 };
                 if batch.waiting.is_empty() && batch.next == batch.output.tool_calls.len() {
+                    self.current_plan_tail = None;
+                    self.current_tail_save = None;
                     if let Some(operation) = batch.receipt_operation.take() {
                         self.settle_operation_output(&operation);
                     }
@@ -1618,6 +1654,8 @@ impl Owner {
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
         let turn_id = &run.input.turn_id;
+        self.current_plan_tail = None;
+        self.current_tail_save = None;
         if let Some(attempt_id) = self
             .current_call
             .as_ref()

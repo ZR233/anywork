@@ -55,6 +55,9 @@ pub(super) struct Owner {
     pub(super) runtime_epoch: current::RuntimeEpoch,
     pub(super) current_call: Option<current::CurrentModelCall>,
     pub(super) current_plan_wait: Option<plan_wait::PreparedPlanWait>,
+    pub(super) current_plan_tail: Option<current::PlanTailDispatch>,
+    pub(super) current_save_gate: Option<current::CurrentSaveGate>,
+    pub(super) current_tail_save: Option<current::PlanTailSave>,
     pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,
@@ -451,6 +454,12 @@ impl Owner {
                 },
                 Some(completion) = self.background.next(), if !self.background.is_empty() => self.finish_background(completion),
                 Some(completion) = self.maintenance.next(), if !self.maintenance.is_empty() => self.finish_maintenance(completion),
+                result = async {
+                    match self.current_tail_save.as_mut() {
+                        Some(current::PlanTailSave::Pending(save)) => save.await,
+                        _ => std::future::pending().await,
+                    }
+                } => { self.current_tail_save = Some(current::PlanTailSave::Finished(result)); },
                 Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
                 Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
                 changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
@@ -735,6 +744,7 @@ impl Owner {
                     | LoopEvent::Resources(_, _)
                     | LoopEvent::Retry { .. }
                     | LoopEvent::AttachHistory(_, _)
+                    | LoopEvent::AttachCurrentSaveGate(_, _)
                     | LoopEvent::Capacity(_, _)
                     | LoopEvent::PatchRuntimeFacts(_, _)
                     | LoopEvent::UpdateFacts(_, _)
@@ -750,6 +760,15 @@ impl Owner {
         match event {
             LoopEvent::ReadCurrent { captured, reply } => {
                 let _ = reply.send(self.read_current(captured));
+            }
+            LoopEvent::AttachCurrentSaveGate(gate, reply) => {
+                let result = if self.current_save_gate.is_none() && self.active.is_none() {
+                    self.current_save_gate = Some(gate);
+                    Ok(())
+                } else {
+                    Err(ThreadError::InvalidIdentity)
+                };
+                let _ = reply.send(result);
             }
             LoopEvent::ReadResume(request, reply) => {
                 let _ = reply.send(self.read_resume(&request));

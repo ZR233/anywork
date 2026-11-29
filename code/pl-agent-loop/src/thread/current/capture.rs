@@ -2,7 +2,8 @@
 
 use super::*;
 use crate::model::CurrentCaptureHandle;
-use crate::thread::{Owner, StepInput, ThreadHandle, TurnInput};
+use crate::thread::{Owner, StepInput, ThreadError, ThreadHandle, TurnInput};
+use tokio::sync::oneshot;
 
 #[derive(Debug)]
 pub(crate) struct CapturedStream {
@@ -23,6 +24,19 @@ pub(crate) enum CurrentRead {
 }
 
 impl ThreadHandle {
+    /// Installs the durable writer before the host admits tool plans. The callback is polled
+    /// outside mailbox dispatch so the writer can capture this owner while it is waiting.
+    pub async fn attach_current_save_gate(&self, gate: CurrentSaveGate) -> Result<(), ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.events
+            .send(crate::thread::handle::LoopEvent::AttachCurrentSaveGate(
+                gate, reply,
+            ))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
     /// The same UUIDv4 for every Turn and idle interval of this physical owner.
     pub fn runtime_epoch(&self) -> RuntimeEpoch {
         self.runtime_epoch
@@ -136,6 +150,7 @@ impl Owner {
         self.published = self.state.clone();
         self.current_call = current.model_call.clone();
         self.current_plan_wait = current.state.plan_wait.clone();
+        self.current_plan_tail = current.state.plan_tail.clone();
         self.current_task_start_ordinal = current.state.task_start_ordinal;
         self.current_retired_previews = current.state.tool_previews.clone();
         self.current_snapshot_missing = false;
@@ -292,6 +307,7 @@ impl Owner {
         state.tasks = self.state.tasks.clone();
         state.task_start_ordinal = self.current_task_start_ordinal;
         state.plan_wait = self.current_plan_wait.clone();
+        state.plan_tail = self.current_plan_tail.clone();
         if let Some(lifecycle) = self.current_saved_lifecycle {
             if self.state.lifecycle == ThreadLifecycle::Open {
                 state.lifecycle = lifecycle;

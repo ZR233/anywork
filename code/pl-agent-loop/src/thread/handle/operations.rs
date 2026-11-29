@@ -182,6 +182,11 @@ impl ThreadHandle {
             current_plan_wait: restored_current
                 .as_ref()
                 .and_then(|current| current.state.plan_wait.clone()),
+            current_plan_tail: restored_current
+                .as_ref()
+                .and_then(|current| current.state.plan_tail.clone()),
+            current_save_gate: None,
+            current_tail_save: None,
             current_capture: None,
             current_dirty,
             current_model_running: false,

@@ -248,6 +248,10 @@ pub(in crate::thread) enum LoopEvent {
         cancellation: CancellationToken,
         reply: oneshot::Sender<Result<ModelStepOutput, ThreadError>>,
     },
+    AttachCurrentSaveGate(
+        current::CurrentSaveGate,
+        oneshot::Sender<Result<(), ThreadError>>,
+    ),
     AttachHistory(
         super::super::history_sink::HistorySinkHandle,
         oneshot::Sender<Result<(), ThreadError>>,
@@ -323,6 +327,7 @@ impl LoopEvent {
             Self::ContextPreparation(_, reply)
             | Self::Reveal(_, reply)
             | Self::Resources(_, reply)
+            | Self::AttachCurrentSaveGate(_, reply)
             | Self::AttachHistory(_, reply)
             | Self::Capacity(_, reply) => closed(reply),
             Self::RequestInteraction(_, reply) => closed(reply),

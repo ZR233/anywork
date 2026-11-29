@@ -15,7 +15,6 @@ use pl_core::{
     context::{ContextContent, ResourceReader, ResourceReference},
     thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent},
 };
-use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::resource_store::FileResourceStore;
@@ -256,7 +255,7 @@ impl CurrentFile {
     }
 
     /// Encoding and the complete write are owned by the writer until they finish.
-    /// A failed or interrupted overwrite may leave an incomplete file.
+    /// The previous complete snapshot remains readable until the replacement is committed.
     pub(super) async fn save(&self, current: impl Into<Arc<ThreadCurrent>>) -> Result<()> {
         let current = current.into();
         let (bytes, encode_elapsed) = tokio::task::spawn_blocking(move || {
@@ -273,30 +272,17 @@ impl CurrentFile {
             current_json_bytes = bytes.len(),
             "current encoded"
         );
-        tokio::fs::create_dir_all(&self.directory)
-            .await
-            .with_context(|| format!("create current directory {}", self.directory.display()))?;
         (self.write)(self.directory.join(CURRENT_FILE_NAME), bytes).await
     }
 }
 
 async fn write_current_file(path: PathBuf, bytes: Vec<u8>) -> Result<()> {
-    let mut options = tokio::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    // Preserve private-file permissions while writing in place.
-    #[cfg(unix)]
-    options.mode(0o600);
-    let mut file = options
-        .open(&path)
-        .await
-        .with_context(|| format!("open Thread current {}", path.display()))?;
-    file.write_all(&bytes)
-        .await
-        .with_context(|| format!("write Thread current {}", path.display()))?;
-    // Tokio's file writes may still be running on its blocking pool until flush completes.
-    file.flush()
-        .await
-        .with_context(|| format!("finish Thread current write {}", path.display()))
+    tokio::task::spawn_blocking(move || {
+        pl_tool::workspace::write_file_atomically(&path, &bytes)
+            .with_context(|| format!("replace Thread current {}", path.display()))
+    })
+    .await
+    .context("join Thread current replacement")?
 }
 
 async fn verify_recovery_resources(
