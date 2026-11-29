@@ -22,6 +22,35 @@ struct AppendMarker {
     definition: ToolDefinition,
 }
 
+#[derive(Debug)]
+struct DeferredResult {
+    definition: ToolDefinition,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl pl_agent_tool::Tool for DeferredResult {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        _: OpaquePayload,
+        context: CallContext,
+    ) -> Result<ToolOutput, ToolError> {
+        tokio::select! {
+            biased;
+            () = context.cancellation.cancelled() => Err(ToolError::new(super::super::ThreadError::Cancelled)),
+            () = self.release.notified() => Ok(ToolOutput::json(json!({"status":"released"}))),
+        }
+    }
+}
+
 impl pl_agent_tool::Tool for AppendMarker {
     type Input = OpaquePayload;
     type Context = CallContext;
@@ -406,6 +435,172 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
                 .any(|effect| effect.tasks.iter().any(|task| task.call_id == "dependent"));
             assert!(!started);
             assert!(!marker.exists());
+        }
+        thread.close().await.unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn interrupt_preserves_wait_and_background_task_until_the_new_execution_resumes() {
+    use super::super::{
+        ContinuationDisposition, ResumeRequest, ThreadError, input::InputDriverOptions,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let marker = directory.path().join("effect");
+    let release = Arc::new(tokio::sync::Notify::new());
+    let background = Registration::prepare("deferred".into(), OpaquePayload::text("deferred"))
+        .unwrap()
+        .attach(ToolHandle::new(DeferredResult {
+            definition: ToolDefinition::json(
+                "deferred",
+                "Deferred result",
+                json!({"type":"object"}),
+            )
+            .unwrap(),
+            release: release.clone(),
+        }))
+        .with_background_request(|_| true);
+    let thread = start_plan(
+        vec![
+            call("background", "deferred", json!({})),
+            call(
+                "wait",
+                "wait",
+                json!({"kind":"task","mode":"all","refs":[{"callIndex":0}]}),
+            ),
+            call("dependent", "append_marker", json!({})),
+        ],
+        vec![background, append_marker(marker.clone())],
+    )
+    .await;
+    let original = run_wait(&thread);
+    wait_started(&thread).await;
+    let execution = thread.snapshot().execution.as_ref().unwrap().id.clone();
+    assert!(thread.interrupt_execution(execution.clone()).await.unwrap());
+    let paused_run = tokio::time::timeout(Duration::from_secs(2), original)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(paused_run, Err(ThreadError::Cancelled)));
+    let paused = thread
+        .capture_current(CancellationToken::new())
+        .await
+        .unwrap();
+    let wait = paused.state.plan_wait.as_ref().unwrap();
+    assert_eq!(wait.call_id, "wait");
+    assert!(
+        paused
+            .state
+            .deliveries
+            .iter()
+            .all(|delivery| delivery.call_id != "wait")
+    );
+    assert!(!marker.exists());
+    release.notify_one();
+    let background = thread
+        .wait_task("task:background", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(background.output.data().unwrap()["status"], "released");
+    assert!(!marker.exists());
+
+    let token = thread.snapshot().continuation.as_ref().unwrap().id.clone();
+    let request = ResumeRequest {
+        expected_continuation_token: token,
+        operation_id: "resume-paused-plan".into(),
+        request_digest: None,
+    };
+    let options = InputDriverOptions {
+        max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+    };
+    let accepted = thread
+        .resume_execution(request.clone(), options)
+        .await
+        .unwrap();
+    assert_ne!(accepted.execution_id, execution);
+    assert_ne!(accepted.turn_id, "turn");
+    let mut observed = thread.subscribe();
+    let finished = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let snapshot = observed.next().await.unwrap();
+            if snapshot.execution.is_none() {
+                break snapshot;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    finished.context.validate_complete().unwrap();
+    assert_eq!(result_of(&thread, "wait").await["status"], "all_succeeded");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "started\n");
+    let repeat = thread.resume_execution(request, options).await.unwrap();
+    assert_eq!(repeat.disposition, ContinuationDisposition::Effective);
+    assert_eq!(repeat.execution_id, accepted.execution_id);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_paused_plan_accepts_new_input_or_stops_without_dispatching_the_tail() {
+    use super::super::input::InputDriverOptions;
+    for stop in [true, false] {
+        let thread = a_wait(json!({"kind":"delay","durationMs":60000}), true).await;
+        let run = run_wait(&thread);
+        wait_started(&thread).await;
+        let id = thread.snapshot().execution.as_ref().unwrap().id.clone();
+        thread.interrupt_execution(id).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), run)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        if stop {
+            assert!(thread.interrupt_turn(Some("turn".into())).await.unwrap());
+            let current = thread
+                .capture_current(CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(current.state.plan_wait.is_none());
+            current.state.context.validate_complete().unwrap();
+            assert!(
+                !current
+                    .state
+                    .tasks
+                    .values()
+                    .any(|task| task.call_id == "dependent")
+            );
+        } else {
+            thread
+                .submit_input(
+                    ThreadInput {
+                        id: "new-while-paused".into(),
+                        purpose: InputPurpose::Message,
+                        payload: OpaquePayload::text("change intent"),
+                        context: vec![],
+                    },
+                    Some(InputDriverOptions {
+                        max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+                    }),
+                )
+                .await
+                .unwrap();
+            let mut observed = thread.subscribe();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let snapshot = observed.next().await.unwrap();
+                    if snapshot.execution.is_none() && snapshot.inputs.is_empty() {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                result_of(&thread, "wait").await["status"],
+                "interrupted_by_input"
+            );
+            assert_eq!(result_of(&thread, "dependent").await["status"], "skipped");
         }
         thread.close().await.unwrap();
     }

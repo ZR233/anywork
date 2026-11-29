@@ -107,6 +107,7 @@ pub(super) struct ActiveRun {
     pub(super) start_stops: u64,
     pub(super) restored: bool,
     pub(super) source_plan_turn: Option<String>,
+    pub(super) suspended_plan: bool,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
@@ -396,6 +397,33 @@ impl Owner {
         match scope {
             StopScope::Turn => {
                 self.pause_execution();
+                if let Some((source, _)) = self.suspended_tool_batch.take() {
+                    self.current_saved_lifecycle = None;
+                    self.current_saved_execution = None;
+                    self.current_plan_tail = None;
+                    if let Some(wait) = self.current_plan_wait.take()
+                        && let Some(task) =
+                            self.state.tasks.get_mut(&format!("task:{}", wait.call_id))
+                    {
+                        task.status = task::TaskStatus::Cancelled;
+                    }
+                    if let Some(run) = self.active.as_mut() {
+                        run.suspended_plan = false;
+                    }
+                    self.state.continuation = None;
+                    self.cancel_pending_calls(Some(&source))?;
+                    self.cancel_turn_tasks(&source)?;
+                    self.stopping_turn = Some(source);
+                    self.publish()?;
+                    return Ok(true);
+                }
+                if self.suspending_wait.take().is_some() {
+                    self.current_saved_lifecycle = None;
+                    self.current_saved_execution = None;
+                    if let Some(run) = self.active.as_mut() {
+                        run.suspended_plan = false;
+                    }
+                }
                 let target_turn = self
                     .state
                     .turns
@@ -700,7 +728,7 @@ impl Owner {
         if batch.receipt_operation.is_none() && !batch.output.tool_calls.is_empty() {
             let operation = format!("batch-receipts:{}", batch.output.attempt_id);
             let mut bytes = 0_u64;
-            for call in &batch.output.tool_calls {
+            for call in &batch.output.tool_calls[batch.next..] {
                 let pending = self
                     .pending
                     .get(&call.call_id)
@@ -961,7 +989,7 @@ impl Owner {
                 if !self.background.is_empty() {
                     return Ok(false);
                 }
-                if !deleting {
+                if !deleting && self.suspended_tool_batch.is_none() {
                     self.cancel_pending_calls(None)?;
                 }
                 self.pending.clear();
@@ -1112,6 +1140,7 @@ impl Owner {
             operation_id: None,
             start_stops: self.interrupt.stops(),
             restored: false,
+            suspended_plan: false,
             source_plan_turn: self
                 .restored_tool_batch
                 .as_ref()
@@ -1128,7 +1157,7 @@ impl Owner {
         self.retire_revoked_runtime_tools()?;
         let pending_input_model = self.pending_input_model();
         self.install_ready_bundle();
-        if self.primary.is_some() {
+        if self.primary.is_some() || self.suspending_wait.is_some() {
             return Ok(false);
         }
         if self
@@ -1254,7 +1283,14 @@ impl Owner {
                 Ok(false)
             }
             RunPhase::ToolBatch(mut batch) => {
+                let rebinding_wait = batch
+                    .output
+                    .tool_calls
+                    .get(batch.next)
+                    .and_then(|call| self.pending.get(&call.call_id))
+                    .is_some_and(|call| call.restored_wait.is_some());
                 if batch.control.is_none()
+                    && !rebinding_wait
                     && (!batch.foreground || batch.waiting.is_empty())
                     && self.has_pending_immediate_inputs()
                 {
@@ -1343,8 +1379,12 @@ impl Owner {
                     return Ok(true);
                 }
                 if matches!(result, Err(ThreadError::Cancelled))
+                    && !run.suspended_plan
                     && self.state.tasks.values().any(|t| {
-                        t.turn_id == run.input.turn_id && t.status == task::TaskStatus::Running
+                        t.status == task::TaskStatus::Running
+                            && (t.turn_id == run.input.turn_id
+                                || run.source_plan_turn.as_deref() == Some(t.turn_id.as_str()))
+                            && self.executions.token(&t.id).is_some()
                     })
                 {
                     run.phase = RunPhase::Settling(result);
@@ -1685,7 +1725,7 @@ impl Owner {
         {
             self.finish_step(&attempt_id);
         }
-        if run.restored && result.is_err() {
+        if run.restored && result.is_err() && !run.suspended_plan {
             self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
             self.pause_execution();
             if run.source_plan_turn.is_some()
@@ -1694,12 +1734,12 @@ impl Owner {
             {
                 let task_id = format!("task:{}", wait.call_id);
                 if let Some(task) = self.state.tasks.get_mut(&task_id) {
-                    task.status = task::TaskStatus::Interrupted;
+                    task.status = task::TaskStatus::Cancelled;
                 }
                 self.current_plan_wait = None;
             }
         }
-        let result = if result.is_err() {
+        let result = if result.is_err() && !run.suspended_plan {
             let pending = self.cancel_pending_calls(Some(turn_id)).and_then(|()| {
                 run.source_plan_turn
                     .as_deref()
@@ -1724,7 +1764,9 @@ impl Owner {
             turn.model_steps = run.steps;
             turn.state = match &result {
                 Ok(completion) => TurnState::Finished(completion.outcome),
-                Err(ThreadError::Cancelled) if self.stopping_turn.as_ref() == Some(turn_id) => {
+                Err(ThreadError::Cancelled)
+                    if run.suspended_plan || self.stopping_turn.as_ref() == Some(turn_id) =>
+                {
                     TurnState::Interrupted
                 }
                 Err(ThreadError::Cancelled) => TurnState::Cancelled,
@@ -1788,6 +1830,7 @@ impl Owner {
                     outcome: TurnOutcome::Completed,
                     ..
                 }) => (),
+                Err(ThreadError::Cancelled) if run.suspended_plan => {}
                 Err(ThreadError::Cancelled)
                     if self.driver.options().is_some()
                         && run.start_stops == self.interrupt.stops()
@@ -1820,5 +1863,74 @@ impl Owner {
             self.publish_snapshot();
         }
         Ok(())
+    }
+
+    /// Suspension drops the wait's live subscription while retaining its unpaired invocation.
+    /// Already dispatched independent tasks keep the existing owners and capabilities.
+    pub(super) fn suspend_active_plan_wait(
+        &mut self,
+        execution: &ActiveExecution,
+    ) -> Option<Result<bool, ThreadError>> {
+        if self.suspending_wait.is_some() {
+            return Some(Ok(false));
+        }
+        let wait = self.current_plan_wait.as_ref()?;
+        let run = self.active.as_mut()?;
+        let RunPhase::ToolBatch(batch) = &run.phase else {
+            return None;
+        };
+        if batch.plan_wait.as_ref() != Some(&wait.call_id) || !batch.waiting.contains(&wait.call_id)
+        {
+            return None;
+        }
+        let token = self.executions.token(&format!("task:{}", wait.call_id))?;
+        self.suspending_wait = Some(wait.call_id.clone());
+        run.suspended_plan = true;
+        self.current_saved_execution = Some(execution.clone());
+        self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
+        self.note_execution_phase(ExecutionPhase::Stopping);
+        self.pause_execution();
+        let turn_id = execution.turn_id.clone();
+        let source = turn_id
+            .as_ref()
+            .map_or_else(|| "execution".to_owned(), |id| format!("turn:{id}"));
+        self.form_continuation(ContinuationReason::UserStop, turn_id, &source);
+        token.cancel();
+        Some(self.publish().map(|()| true))
+    }
+
+    pub(super) fn retain_suspended_wait(&mut self, mut call: PendingCall) {
+        let id = call.call.call_id.clone();
+        self.suspending_wait = None;
+        let operation = super::tool_execution::tool_output_operation(&id);
+        self.executions.forget(&operation);
+        self.executing_authorities.remove(&operation);
+        self.permission_leases.remove(&format!("permission:{id}"));
+        if let Some(metadata) = self.task_metadata.remove(&id) {
+            metadata.release();
+        }
+        self.finish_operation_output(&operation);
+        let Some(run) = self.active.as_mut() else {
+            return;
+        };
+        let RunPhase::ToolBatch(mut batch) = std::mem::replace(
+            &mut run.phase,
+            RunPhase::Settling(Err(ThreadError::Cancelled)),
+        ) else {
+            return;
+        };
+        let resumed_from = run
+            .source_plan_turn
+            .clone()
+            .unwrap_or_else(|| run.input.turn_id.clone());
+        batch.next -= 1;
+        batch.waiting.clear();
+        batch.foreground = false;
+        batch.plan_wait = None;
+        batch.receipt_operation = None;
+        call.restored_wait = self.current_plan_wait.clone();
+        self.pending.insert(id, call);
+        self.suspended_tool_batch = Some((resumed_from, batch));
+        self.publish_snapshot();
     }
 }

@@ -60,6 +60,7 @@ impl Owner {
             id.clone(),
             PendingCall {
                 restored_wait: None,
+                rebound_after_restart: false,
                 context,
                 model_projection,
                 turn_id: parent.turn_id,

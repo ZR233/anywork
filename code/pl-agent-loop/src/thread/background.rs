@@ -86,6 +86,10 @@ impl Owner {
         completion: super::tool_execution::ToolExecutionCompletion,
     ) {
         let id = completion.call.call.call_id.clone();
+        if self.suspending_wait.as_ref() == Some(&id) {
+            self.retain_suspended_wait(completion.call);
+            return;
+        }
         let result = self.commit_tool_execution(completion);
         if let Some(run) = self.active.as_mut()
             && let super::execution::RunPhase::ToolBatch(batch) = &mut run.phase

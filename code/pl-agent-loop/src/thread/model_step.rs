@@ -633,6 +633,7 @@ impl Owner {
                                     executor: executor.clone(),
                                     parent_call_id: None,
                                     restored_wait: None,
+                                    rebound_after_restart: false,
                                     nested_plan: executor
                                         .may_call_nested()
                                         .then(|| Arc::new(plan.clone())),

@@ -17,6 +17,7 @@ pub(super) struct PendingCall {
     pub(super) parent_call_id: Option<String>,
     pub(super) nested_plan: Option<Arc<crate::tool::opaque::ToolPlan>>,
     pub(super) restored_wait: Option<plan_wait::PreparedPlanWait>,
+    pub(super) rebound_after_restart: bool,
 }
 
 pub(super) struct NestedScope {
@@ -60,6 +61,8 @@ pub(super) struct Owner {
     pub(super) current_save_gate: Option<current::CurrentSaveGate>,
     pub(super) current_tail_save: Option<current::PlanTailSave>,
     pub(super) restored_tool_batch: Option<(String, super::execution::ToolBatch)>,
+    pub(super) suspended_tool_batch: Option<(String, super::execution::ToolBatch)>,
+    pub(super) suspending_wait: Option<String>,
     pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,
@@ -582,6 +585,11 @@ impl Owner {
                     .or_else(|| self.stopping_turn.clone())
                     .or_else(|| self.active.as_ref().map(|run| run.input.turn_id.clone()))
                     .or_else(|| {
+                        self.suspended_tool_batch
+                            .as_ref()
+                            .map(|(turn, _)| turn.clone())
+                    })
+                    .or_else(|| {
                         self.state
                             .execution
                             .as_ref()
@@ -605,6 +613,10 @@ impl Owner {
                 let current = self.state.execution.clone();
                 let result = match current {
                     Some(execution) if execution.id == expected => {
+                        if let Some(result) = self.suspend_active_plan_wait(&execution) {
+                            let _ = reply.send(result);
+                            return;
+                        }
                         let turn_id = execution.turn_id.clone();
                         self.note_execution_phase(ExecutionPhase::Stopping);
                         self.pause_execution();

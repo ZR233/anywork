@@ -188,6 +188,8 @@ impl ThreadHandle {
             current_save_gate: None,
             current_tail_save: None,
             restored_tool_batch: None,
+            suspended_tool_batch: None,
+            suspending_wait: None,
             current_capture: None,
             current_dirty,
             current_model_running: false,
@@ -342,12 +344,12 @@ impl ThreadHandle {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Stops exactly the named execution, including one that is still preparing.
+    /// Interrupts exactly the named execution, including one that is still preparing.
     ///
     /// The owner compares the identity with the execution it really owns, so a superseded identity
     /// answers [`ThreadError::InvalidIdentity`] instead of stopping whatever runs now. Accepting the
     /// stop pauses the queue and forms the continuation point the settled execution leaves behind;
-    /// the receipt only proves the stop was accepted, and a caller that needs completion observes the
+    /// an active native wait retains its plan. The receipt only proves acceptance, and callers observe the
     /// execution leaving the snapshot.
     ///
     /// # Errors

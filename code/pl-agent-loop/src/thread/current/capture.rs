@@ -204,6 +204,13 @@ impl Owner {
         let CurrentRead::Complete(mut current) = self.read_current(None)? else {
             return Err(CurrentError::NotPaused);
         };
+        if self.suspended_tool_batch.is_some() {
+            current.check_model_waits()?;
+            self.restored_tool_batch = self.suspended_tool_batch.take();
+            self.current_saved_execution = None;
+            self.current_saved_lifecycle = None;
+            return Ok(input);
+        }
         let plan = if self.has_pending_immediate_inputs() {
             current.reconcile_redirected_plan()?;
             None
@@ -316,6 +323,7 @@ impl Owner {
                 parent_call_id: None,
                 nested_plan: executor.may_call_nested().then(|| Arc::new(tools.clone())),
                 restored_wait: (index == 0).then(|| wait.clone()),
+                rebound_after_restart: index == 0,
             });
         }
         let batch = ToolBatch::new(crate::model::ModelStepOutput {

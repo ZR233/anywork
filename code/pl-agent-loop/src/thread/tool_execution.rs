@@ -201,7 +201,7 @@ impl Owner {
             self.current_plan_wait = Some(wait.clone());
         }
         tasks.prepared_plan_wait = plan_wait;
-        tasks.restored_plan_wait = call.restored_wait.is_some();
+        tasks.restored_plan_wait = call.rebound_after_restart;
         if let Some(plan) = &call.nested_plan {
             self.nested_plans.insert(
                 format!("task:{id}"),
