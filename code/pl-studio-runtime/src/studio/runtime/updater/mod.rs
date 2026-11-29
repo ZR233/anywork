@@ -99,10 +99,11 @@ impl StudioUpdateRuntime {
 
     pub(crate) async fn abort_cancelled_installation(&self) -> Result<()> {
         let mut prepared = self.prepared.lock().await;
-        if prepared
-            .selection_cancellation
-            .as_ref()
-            .is_some_and(StudioUpdateCancellation::is_cancelled)
+        if prepared.launched_version.is_none()
+            && prepared
+                .selection_cancellation
+                .as_ref()
+                .is_some_and(StudioUpdateCancellation::is_cancelled)
         {
             if let Some((_, installer)) = prepared.installer.as_mut() {
                 installer.abort_install().await?;
@@ -115,6 +116,9 @@ impl StudioUpdateRuntime {
 
     pub(crate) async fn abort_installation(&self) -> Result<()> {
         let mut prepared = self.prepared.lock().await;
+        if prepared.launched_version.is_some() {
+            return Ok(());
+        }
         if let Some((_, installer)) = prepared.installer.as_mut() {
             installer.abort_install().await?;
         }
@@ -576,32 +580,48 @@ impl StudioUpdateRuntime {
         Ok(())
     }
 
-    pub(crate) async fn launch_ready_on_exit(&self) -> Result<Option<String>> {
+    pub(crate) async fn launch_ready_on_exit(
+        &self,
+        expected_version: &str,
+    ) -> Result<Option<String>> {
         let active = self.active.lock().await;
         anyhow::ensure!(active.is_none(), "update round is still running at exit");
         let mut prepared = self.prepared.lock().await;
         if let Some(version) = &prepared.launched_version {
-            return Ok(Some(version.clone()));
+            return Ok((version == expected_version).then(|| version.clone()));
         }
-        if prepared.selection().is_none() {
+        if prepared.selection() != Some(expected_version) {
             return Ok(None);
         }
+        let cancellation = prepared.selection_cancellation.clone();
         let Some((ready, installer)) = prepared.installer.as_mut() else {
             return Ok(None);
         };
+        if ready.update.version != expected_version {
+            return Ok(None);
+        }
         let version = ready.update.version.clone();
+        let mut state = self.state.write().await;
+        if cancellation.is_some_and(|token| token.is_cancelled()) {
+            return Ok(None);
+        }
         installer.launch().await?;
         prepared.launched_version = Some(version.clone());
+        let projected = state.decide(StudioUpdateCommand::MarkInstallerLaunched {
+            expected_revision: state.revision(),
+            launched_at: unix_seconds(),
+        });
+        if let Ok(next) = &projected {
+            *state = next.clone();
+        }
+        drop(state);
         drop(prepared);
-        let current = self.read().await;
-        if let Err(error) = self
-            .apply(StudioUpdateCommand::MarkInstallerLaunched {
-                expected_revision: current.revision(),
-                launched_at: unix_seconds(),
-            })
-            .await
-        {
-            tracing::error!(%error, "installer launched but update projection failed");
+        drop(active);
+        match projected {
+            Ok(next) => (self.events)(next),
+            Err(error) => {
+                tracing::error!(%error, "installer launched but update projection failed")
+            }
         }
         Ok(Some(version))
     }
@@ -743,13 +763,14 @@ impl super::StudioRuntime {
         self.updater.cancel_current().await
     }
 
-    /// 仅在统一退出已确认全部资源安全停止后交接本进程持有的安装包。
-    pub async fn launch_studio_update_on_exit(&self) -> Result<Option<String>> {
+    /// Windows hands off before cleanup. Linux commits only after the runtime stops cleanly.
+    pub async fn launch_studio_update_on_exit(&self, version: &str) -> Result<Option<String>> {
+        #[cfg(not(windows))]
         anyhow::ensure!(
             self.runtime_snapshot().await?.state.is_stopped(),
             "Studio runtime has not stopped cleanly"
         );
-        self.updater.launch_ready_on_exit().await
+        self.updater.launch_ready_on_exit(version).await
     }
 
     pub async fn prepare_studio_update(

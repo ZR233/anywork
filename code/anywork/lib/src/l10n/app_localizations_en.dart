@@ -434,7 +434,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String shutdownUpdateTitle(String version) {
-    return 'Installing update $version';
+    return 'Closing to install update $version';
   }
 
   @override
@@ -442,11 +442,35 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get shutdownUpdateRestartHint =>
-      'Installation progress will appear after saving. The app will reopen automatically.';
+      'The installer can finish the update after the app closes and then reopen it.';
 
   @override
-  String get shutdownUpdateExitHint =>
-      'Installation progress will appear after saving. The app will stay closed.';
+  String shutdownUpdateHandoffFailed(String version, String reason) {
+    return 'Couldn’t start the installer for version $version ($reason). Reopen the app and use Update to try again.';
+  }
+
+  @override
+  String get shutdownUpdateVersionUnknown => 'unknown';
+
+  @override
+  String get shutdownUpdateNotReady => 'the verified update is no longer ready';
+
+  @override
+  String get shutdownUpdateHandoffTimedOut =>
+      'starting the installer timed out';
+
+  @override
+  String get shutdownUpdateInstallerLaunchFailed =>
+      'the system could not start it';
+
+  @override
+  String shutdownUpdateInstallerWaiting(String version) {
+    return 'The installer for version $version has started and will wait for the app to close.';
+  }
+
+  @override
+  String get shutdownIncomplete =>
+      'The app could not finish shutting down cleanly.';
 
   @override
   String get shutdownFinalizing => 'Finishing up';

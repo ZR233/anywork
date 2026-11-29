@@ -405,17 +405,39 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String shutdownUpdateTitle(String version) {
-    return '正在安装 $version 更新';
+    return '正在退出以安装 $version 更新';
   }
 
   @override
   String get shutdownUpdateSaving => '正在停止会话并保存数据…';
 
   @override
-  String get shutdownUpdateRestartHint => '保存完成后将显示安装进度，并自动重新打开应用。';
+  String get shutdownUpdateRestartHint => '应用退出后，安装程序可完成更新并重新打开应用。';
 
   @override
-  String get shutdownUpdateExitHint => '保存完成后将显示安装进度，安装后保持关闭。';
+  String shutdownUpdateHandoffFailed(String version, String reason) {
+    return '无法启动 $version 版安装程序（$reason）。请重新打开应用，通过「更新」入口重试。';
+  }
+
+  @override
+  String get shutdownUpdateVersionUnknown => '未知';
+
+  @override
+  String get shutdownUpdateNotReady => '已验证的更新包已不可用';
+
+  @override
+  String get shutdownUpdateHandoffTimedOut => '启动安装程序超时';
+
+  @override
+  String get shutdownUpdateInstallerLaunchFailed => '系统无法启动安装程序';
+
+  @override
+  String shutdownUpdateInstallerWaiting(String version) {
+    return '$version 版安装程序已启动，将等待应用退出。';
+  }
+
+  @override
+  String get shutdownIncomplete => '应用未能完成关停。';
 
   @override
   String get shutdownFinalizing => '正在结束';

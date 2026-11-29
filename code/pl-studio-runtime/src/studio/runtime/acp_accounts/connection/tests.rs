@@ -1107,6 +1107,127 @@ async fn invalid_enabled_command_is_blocked_without_retry_or_command_ledger_grow
 }
 
 #[tokio::test]
+async fn exit_reports_acp_cleanup_failure_after_the_active_connection_retires() -> Result<()> {
+    let fixture = Fixture::disabled("replay").await?;
+    let (mut account, release) = pending_account(&fixture.runtime);
+    let connection = Arc::get_mut(&mut account).expect("unregistered connection");
+    connection.account_id = "business-peer".into();
+    connection.revision = fixture.revision;
+    *connection.issue.lock().unwrap() = Some("synthetic ACP cleanup failure".into());
+    let weak = Arc::downgrade(&account);
+    fixture
+        .runtime
+        .acp_accounts
+        .inner
+        .lock()
+        .slots
+        .get_mut("business-peer")
+        .expect("fixture account")
+        .connection = Some(account);
+
+    let early_issues = fixture.runtime.fence_exit_admission().await;
+    release.send(()).expect("original task retained");
+    wait_retired(&fixture.runtime, &weak).await;
+    let report = fixture
+        .runtime
+        .shutdown_runtime_for_exit(28_000, early_issues)
+        .await;
+    assert_eq!(report.outcome, crate::StudioShutdownOutcome::Degraded);
+    assert_eq!(report.persistence, crate::StudioPendingPersistence::Drained);
+    assert_eq!(report.issues.len(), 1, "{report:?}");
+    assert_eq!(report.issues[0].stage, "acpAuth");
+    Ok(())
+}
+
+#[tokio::test]
+async fn exit_reclaims_startup_acp_peer_with_unanswered_initialize() -> Result<()> {
+    let fixture = Fixture::new("replay").await?;
+    with_cleanup(&fixture.runtime, async {
+        wait_account_state(&fixture.runtime, "business-peer", |account| {
+            account.active_operation.is_none()
+                && matches!(account.state, AcpAuthState::Verified { .. })
+        })
+        .await;
+        Ok(())
+    })
+    .await?;
+
+    let studio_home = fixture.home.path().join("studio");
+    let mode = fixture.home.path().join("mode");
+    let calls = fixture.home.path().join("calls");
+    let previous_calls = std::fs::read_to_string(&calls)?;
+    std::fs::write(&mode, "initialize-hold")?;
+    let options = || StudioRuntimeOptions {
+        studio_home: Some(studio_home.clone()),
+        host: StudioHostKind::Test,
+        ..StudioRuntimeOptions::desktop()
+    };
+    let runtime = StudioRuntime::initialize(options()).await?;
+    with_cleanup(&runtime, async {
+        // No check or session command triggers this request. Startup warms the saved account.
+        marker(&fixture.home.path().join("initializing")).await;
+        let pid = fixture.pid("pid")?;
+        let peer = PathBuf::from(format!("/proc/{pid}"));
+        assert!(peer.exists(), "peer must be alive while holding initialize");
+        let auth = runtime.read_acp_auth_state();
+        assert_eq!(auth.accounts[0].connection, AcpConnectionState::Starting);
+        assert!(auth.accounts[0].active_operation.is_some());
+
+        let started = tokio::time::Instant::now();
+        let report = runtime.shutdown_runtime_for_exit(28_000, Vec::new()).await;
+        let elapsed = started.elapsed();
+        assert!(report.is_clean(), "exit took {elapsed:?}: {report:?}");
+        assert!(elapsed < Duration::from_secs(4), "exit took {elapsed:?}");
+        assert_eq!(report.persistence, crate::StudioPendingPersistence::Drained);
+        assert!(
+            !peer.exists(),
+            "peer {pid} was not reaped when exit completed"
+        );
+        assert!(
+            runtime.read_acp_auth_state().accounts[0]
+                .active_operation
+                .is_none()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&calls)?.strip_prefix(&previous_calls),
+            Some("initialize\n")
+        );
+        Ok(())
+    })
+    .await?;
+
+    std::fs::write(&mode, "replay")?;
+    let reopened = StudioRuntime::initialize(options()).await?;
+    with_cleanup(&reopened, async {
+        let directory = reopened.list_threads_page(None, 1).await?;
+        assert!(
+            directory
+                .state
+                .value()
+                .expect("thread directory")
+                .rows
+                .is_empty()
+        );
+        wait_account_state(&reopened, "business-peer", |account| {
+            account.active_operation.is_none()
+                && matches!(account.state, AcpAuthState::Verified { .. })
+        })
+        .await;
+        let pid = fixture.pid("pid")?;
+        assert_eq!(
+            std::fs::read_to_string(fixture.home.path().join("spawns"))?
+                .lines()
+                .count(),
+            3
+        );
+        reopened.shutdown_runtime().await?;
+        assert!(!PathBuf::from(format!("/proc/{pid}")).exists());
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
 async fn acp_business_observer_is_delivered_before_slow_shared_initialize() -> Result<()> {
     let fixture = Fixture::new("initialize-hold").await?;
     with_cleanup(&fixture.runtime, async {

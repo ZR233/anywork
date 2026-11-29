@@ -504,17 +504,20 @@ impl StudioRuntime {
             Some(SERVICE_STAGE_LIMIT),
             |runtime| async move { runtime.stop_tool_refresh().await },
         ));
-        // ACP 认证操作持有官方 server 进程与管道；取消已广播，这里是有界 join。超时保留 owner
-        // 与 join 句柄，令 `Clean` 不可达并可重试，绝不伪报已回收。
+        // 两个认证 owner 各自汇合，任一失败都不能跳过另一个。ACP 仍由原 supervisor 回收进程和管道。
+        remote_dependents.push(self.stage_branch(
+            budget,
+            stage_order::CHATGPT_AUTH,
+            "chatgptAuth",
+            Some(SERVICE_STAGE_LIMIT),
+            |runtime| async move { runtime.chatgpt_auth.close().await },
+        ));
         remote_dependents.push(self.stage_branch(
             budget,
             stage_order::ACP_AUTH,
             "acpAuth",
             Some(SERVICE_STAGE_LIMIT),
-            |runtime| async move {
-                runtime.chatgpt_auth.close().await?;
-                runtime.acp_accounts.cancel_and_join().await
-            },
+            |runtime| async move { runtime.acp_accounts.cancel_and_join().await },
         ));
         // ACP server 准备持有下载、校验/解压阻塞任务、文件锁与发布提交；取消已广播，这里是有界
         // join。超时保留 owner 与 join 句柄，令 `Clean` 不可达并可重试。

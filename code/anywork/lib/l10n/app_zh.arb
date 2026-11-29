@@ -137,7 +137,7 @@
   "sidebarLoadingMore": "正在加载更多会话…",
   "sidebarLoadError": "会话目录分页加载失败",
   "shutdownTitle": "正在安全退出",
-  "shutdownUpdateTitle": "正在安装 {version} 更新",
+  "shutdownUpdateTitle": "正在退出以安装 {version} 更新",
   "@shutdownUpdateTitle": {
     "placeholders": {
       "version": {
@@ -146,8 +146,23 @@
     }
   },
   "shutdownUpdateSaving": "正在停止会话并保存数据…",
-  "shutdownUpdateRestartHint": "保存完成后将显示安装进度，并自动重新打开应用。",
-  "shutdownUpdateExitHint": "保存完成后将显示安装进度，安装后保持关闭。",
+  "shutdownUpdateRestartHint": "应用退出后，安装程序可完成更新并重新打开应用。",
+  "shutdownUpdateHandoffFailed": "无法启动 {version} 版安装程序（{reason}）。请重新打开应用，通过「更新」入口重试。",
+  "@shutdownUpdateHandoffFailed": {
+    "placeholders": {
+      "version": {"type": "String"},
+      "reason": {"type": "String"}
+    }
+  },
+  "shutdownUpdateVersionUnknown": "未知",
+  "shutdownUpdateNotReady": "已验证的更新包已不可用",
+  "shutdownUpdateHandoffTimedOut": "启动安装程序超时",
+  "shutdownUpdateInstallerLaunchFailed": "系统无法启动安装程序",
+  "shutdownUpdateInstallerWaiting": "{version} 版安装程序已启动，将等待应用退出。",
+  "@shutdownUpdateInstallerWaiting": {
+    "placeholders": {"version": {"type": "String"}}
+  },
+  "shutdownIncomplete": "应用未能完成关停。",
   "shutdownFinalizing": "正在结束",
   "shutdownFinalizingHint": "必要诊断已记录，将自动退出。",
   "shutdownPhaseStoppingSubscriptions": "正在停止订阅",

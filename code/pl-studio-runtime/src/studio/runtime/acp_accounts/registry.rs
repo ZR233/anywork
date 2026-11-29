@@ -240,7 +240,7 @@ pub(super) struct Registry {
     pub(super) closed: bool,
     pub(super) slots: BTreeMap<String, Slot>,
     pub(super) retiring: Vec<Arc<super::connection::AccountConnection>>,
-    /// 已完成退役的最近一次安全关闭失败；不持有历史 owner 或无界错误列表。
+    /// 退役或关闭期间的有界诊断，即使原连接已撤下也保留失败。
     pub(super) retirement_issue: Option<String>,
     /// 已受理操作身份（含已完成）；容量有界、只增不减，重启运行时才重置。
     pub(super) accepted: CommandLedger<AcceptedIntent>,

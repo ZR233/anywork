@@ -13,6 +13,266 @@ part of 'shutdown.dart';
 // dart format off
 T _$identity<T>(T value) => value;
 /// @nodoc
+mixin _$BridgeExitIntent {
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeExitIntent);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeExitIntent()';
+}
+
+
+}
+
+/// @nodoc
+class $BridgeExitIntentCopyWith<$Res>  {
+$BridgeExitIntentCopyWith(BridgeExitIntent _, $Res Function(BridgeExitIntent) __);
+}
+
+
+/// Adds pattern-matching-related methods to [BridgeExitIntent].
+extension BridgeExitIntentPatterns on BridgeExitIntent {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeExitIntent_Exit value)?  exit,TResult Function( BridgeExitIntent_UpdateRestart value)?  updateRestart,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case BridgeExitIntent_Exit() when exit != null:
+return exit(_that);case BridgeExitIntent_UpdateRestart() when updateRestart != null:
+return updateRestart(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeExitIntent_Exit value)  exit,required TResult Function( BridgeExitIntent_UpdateRestart value)  updateRestart,}){
+final _that = this;
+switch (_that) {
+case BridgeExitIntent_Exit():
+return exit(_that);case BridgeExitIntent_UpdateRestart():
+return updateRestart(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeExitIntent_Exit value)?  exit,TResult? Function( BridgeExitIntent_UpdateRestart value)?  updateRestart,}){
+final _that = this;
+switch (_that) {
+case BridgeExitIntent_Exit() when exit != null:
+return exit(_that);case BridgeExitIntent_UpdateRestart() when updateRestart != null:
+return updateRestart(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  exit,TResult Function( String version)?  updateRestart,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case BridgeExitIntent_Exit() when exit != null:
+return exit();case BridgeExitIntent_UpdateRestart() when updateRestart != null:
+return updateRestart(_that.version);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  exit,required TResult Function( String version)  updateRestart,}) {final _that = this;
+switch (_that) {
+case BridgeExitIntent_Exit():
+return exit();case BridgeExitIntent_UpdateRestart():
+return updateRestart(_that.version);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  exit,TResult? Function( String version)?  updateRestart,}) {final _that = this;
+switch (_that) {
+case BridgeExitIntent_Exit() when exit != null:
+return exit();case BridgeExitIntent_UpdateRestart() when updateRestart != null:
+return updateRestart(_that.version);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class BridgeExitIntent_Exit extends BridgeExitIntent {
+  const BridgeExitIntent_Exit(): super._();
+
+
+
+
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeExitIntent_Exit);
+}
+
+
+@override
+int get hashCode => runtimeType.hashCode;
+
+@override
+String toString() {
+    return 'BridgeExitIntent.exit()';
+}
+
+
+}
+
+
+
+
+/// @nodoc
+
+
+class BridgeExitIntent_UpdateRestart extends BridgeExitIntent {
+  const BridgeExitIntent_UpdateRestart({required this.version}): super._();
+
+
+ final  String version;
+
+/// Create a copy of BridgeExitIntent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeExitIntent_UpdateRestartCopyWith<BridgeExitIntent_UpdateRestart> get copyWith => _$BridgeExitIntent_UpdateRestartCopyWithImpl<BridgeExitIntent_UpdateRestart>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeExitIntent_UpdateRestart&&(identical(other.version, version) || other.version == version));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,version);
+}
+
+@override
+String toString() {
+    return 'BridgeExitIntent.updateRestart(version: $version)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeExitIntent_UpdateRestartCopyWith<$Res> implements $BridgeExitIntentCopyWith<$Res> {
+  factory $BridgeExitIntent_UpdateRestartCopyWith(BridgeExitIntent_UpdateRestart value, $Res Function(BridgeExitIntent_UpdateRestart) _then) = _$BridgeExitIntent_UpdateRestartCopyWithImpl;
+@useResult
+$Res call({
+ String version
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeExitIntent_UpdateRestartCopyWithImpl<$Res>
+    implements $BridgeExitIntent_UpdateRestartCopyWith<$Res> {
+  _$BridgeExitIntent_UpdateRestartCopyWithImpl(this._self, this._then);
+
+  final BridgeExitIntent_UpdateRestart _self;
+  final $Res Function(BridgeExitIntent_UpdateRestart) _then;
+
+/// Create a copy of BridgeExitIntent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? version = null,}) {
+  return _then(BridgeExitIntent_UpdateRestart(
+version: null == version ? _self.version : version // ignore: cast_nullable_to_non_nullable
+as String,
+  ));
+}
+
+
+}
+
+/// @nodoc
 mixin _$BridgePendingPersistence {
 
 

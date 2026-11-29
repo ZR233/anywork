@@ -209,7 +209,7 @@ class StudioExitCoordinator {
   final void Function(StudioShutdownProgress progress) _onProgress;
 
   /// 失败时呈现「正在结束 / 必要诊断」；不得向已销毁的 notifier 写状态。
-  final void Function(Object error)? onFailure;
+  final void Function(StudioExitReport report)? onFailure;
 
   /// 注入式清理（测试/自定义），成功即视为 Clean；默认走 [runStudioShutdown]。
   final Future<void> Function()? shutdownOverride;
@@ -217,7 +217,7 @@ class StudioExitCoordinator {
   final Future<CloseReport> Function(ClientCloseBudget budget)? closeRoot;
   final void Function(String? version, bool restart)? onBeginExit;
   StudioExitIntent? _intent;
-  bool _updateNotice = false;
+  String? _updateVersion;
 
   static StudioExitCoordinator? _active;
 
@@ -312,14 +312,18 @@ class StudioExitCoordinator {
   }) {
     final running = _exitFuture;
     if (running != null) return running;
-    _intent ??= intent;
+    if (_intent == null) {
+      _intent = intent;
+      _updateVersion = intent == StudioExitIntent.updateRestart
+          ? updateVersion
+          : null;
+    }
     final completed = Completer<void>();
     _exitFuture = completed.future;
-    final version = _intent == StudioExitIntent.updateRestart
-        ? updateVersion
-        : null;
-    _updateNotice = version != null;
-    onBeginExit?.call(version, _intent == StudioExitIntent.updateRestart);
+    onBeginExit?.call(
+      _updateVersion,
+      _intent == StudioExitIntent.updateRestart,
+    );
     // 单一 shared future：重复退出 / dispose / driver 复用同一次收束，期限不刷新。
     StudioDriverState.markExitRequested();
     final hook = beforeExit;
@@ -341,36 +345,26 @@ class StudioExitCoordinator {
   }
 
   Future<void> _drive() async {
-    var budget = await _armAndComputeBudget();
-    if (_updateNotice) {
-      // Tray exit may start with a hidden window; reveal the existing host so
-      // the update notice is visible without extending the first exit deadline.
-      await _runBounded(
-        StudioHostLifecycle.showMainWindow,
-        _remainingDiagnosticsDuration(),
-      );
-      // Render the update notice before a fast cached handoff can end the GUI.
-      // A hidden screen cannot hold the fixed native exit deadline open.
-      await SchedulerBinding.instance.endOfFrame.timeout(
-        const Duration(milliseconds: 200),
-        onTimeout: () {},
-      );
-      budget = _remainingCleanupBudget();
-    }
+    final budget = await _armAndComputeBudget();
+    // Show the notice from the tray concurrently with early handoff and cleanup.
+    final notice = _updateVersion == null ? null : _showUpdateNotice();
     StudioShutdownReport report;
     StudioUpdateHandoff handoff = const NoStudioUpdateHandoff();
-    Object? failure;
-    StackTrace? stackTrace;
-    String? cleanupCorrelationId;
     try {
       final result = await _runCleanupBounded(budget);
       report = result.shutdown;
       handoff = result.updateHandoff;
     } on Object catch (error, stack) {
-      failure = error;
-      stackTrace = stack;
       // 同一次失败只生成一次 correlation：report issue 与同步诊断共用同一编号。
-      cleanupCorrelationId = _correlationFor(error);
+      final correlationId = _correlationFor(error);
+      debugPrint('studio_exit_cleanup_failed=$error\n$stack');
+      recordDartError(
+        error,
+        stack,
+        stage: 'cleanup',
+        correlationId: correlationId,
+        elapsedMs: _elapsedMs(),
+      );
       // 不丢弃已有阶段问题：把桥错误本身与关闭阶段的真实事实一起如实上报为 Degraded。
       report = StudioShutdownReport(
         outcome: StudioShutdownOutcome.degraded,
@@ -380,60 +374,33 @@ class StudioExitCoordinator {
             code: _codeFor(error),
             message: 'studio shutdown reported an error',
             retryable: false,
-            correlationId: cleanupCorrelationId,
+            correlationId: correlationId,
           ),
         ],
         persistence: const UnknownStudioPendingPersistence(),
       );
     }
-    var reportedFailure = false;
-    if (failure != null) {
-      final correlationId = cleanupCorrelationId ?? _correlationFor(failure);
-      debugPrint('studio_exit_cleanup_failed=$failure\n$stackTrace');
-      recordDartError(
-        failure,
-        stackTrace,
-        stage: 'cleanup',
-        correlationId: correlationId,
-        elapsedMs: _elapsedMs(),
-      );
-      // 展示「正在结束 / 必要诊断」，但不进入 retry 循环或确认对话框。
-      onFailure?.call(failure);
-      reportedFailure = true;
-    }
+    await notice;
+    // Cleanup may have timed out after native returned its independent handoff.
+    if (handoff is NoStudioUpdateHandoff) handoff = _api.earlyUpdateHandoff;
     StudioDriverState.publishShutdownReport(report);
+    final showFailure = onFailure;
+    if (!report.allowsCleanExit || handoff is FailedStudioUpdateHandoff) {
+      showFailure?.call(
+        StudioExitReport(shutdown: report, updateHandoff: handoff),
+      );
+    }
     await _reportTerminalDiagnostics(report);
-    if (handoff case FailedStudioUpdateHandoff(:final code, :final message)) {
-      onFailure?.call(message);
-      reportedFailure = true;
+    if (report.allowsCleanExit && handoff is FailedStudioUpdateHandoff) {
       await StudioHostLifecycle.updateExitDiagnostics(
         stage: 'update',
-        code: code,
+        code: handoff.code,
         timeout: _remainingDiagnosticsDuration(),
       );
     }
-    if (!report.allowsCleanExit && !reportedFailure) {
-      onFailure?.call(_reportFailure(report));
-      reportedFailure = true;
-    }
-    if (reportedFailure && onFailure != null) {
-      // A failed save needs the same readable feedback as a failed launch.
-      // Both the frame and reading interval consume the first exit deadline.
-      var visible = _remainingDiagnosticsDuration();
-      if (visible > Duration.zero) {
-        await SchedulerBinding.instance.endOfFrame.timeout(
-          visible < const Duration(milliseconds: 200)
-              ? visible
-              : const Duration(milliseconds: 200),
-          onTimeout: () {},
-        );
-        visible = _remainingDiagnosticsDuration();
-        await Future<void>.delayed(
-          visible < const Duration(milliseconds: 1200)
-              ? visible
-              : const Duration(milliseconds: 1200),
-        );
-      }
+    if (showFailure != null &&
+        (!report.allowsCleanExit || handoff is FailedStudioUpdateHandoff)) {
+      await _showFailureBeforeExit();
     }
     // 最终报告（含 Dart 订阅/stream 收束）不是可靠 Clean 时撤销安全 dispose，绝不
     // 在仍有订阅或事件循环占用时释放 RustLib 把正常关闭拖成 watchdog degraded。
@@ -445,6 +412,16 @@ class StudioExitCoordinator {
       _api.finishShutdownDiagnostics,
       _remainingDiagnosticsDuration(),
     );
+    final lateHandoff = _api.earlyUpdateHandoff;
+    if (handoff is NoStudioUpdateHandoff &&
+        lateHandoff is! NoStudioUpdateHandoff) {
+      handoff = lateHandoff;
+      if (showFailure != null &&
+          (!report.allowsCleanExit || handoff is FailedStudioUpdateHandoff)) {
+        showFailure(StudioExitReport(shutdown: report, updateHandoff: handoff));
+        await _showFailureBeforeExit();
+      }
+    }
     // 只有全部关闭报告（含 Dart 订阅 / 诊断清理）确认可靠后才发布终态 `Stopped`；
     // 早于 Dart 侧收束发布正是「伪 Stopped」的来源。
     if (report.isClean) {
@@ -463,14 +440,40 @@ class StudioExitCoordinator {
 
   Future<int> _armAndComputeBudget() async {
     await (_arming ??= _arm());
-    await StudioHostLifecycle.updateExitDiagnostics(stage: 'cleanup');
-    // 用同一绝对期限扣除包括诊断握手在内的全部实际耗时，剩下的才是清理预算。
+    unawaited(StudioHostLifecycle.updateExitDiagnostics(stage: 'cleanup'));
     final budget = _remainingCleanupBudget();
     StudioDriverState.publishNativeExitBudget(
       remainingMs: _remainingUntilDeadlineMs(),
       cleanupBudgetMs: budget,
     );
     return budget;
+  }
+
+  Future<void> _showUpdateNotice() async {
+    await _runBounded(
+      StudioHostLifecycle.showMainWindow,
+      _remainingDiagnosticsDuration(),
+    );
+    await _waitForNoticeFrame();
+  }
+
+  Future<void> _waitForNoticeFrame() async {
+    final visible = _remainingDiagnosticsDuration();
+    if (visible <= Duration.zero) return;
+    const frameBudget = Duration(milliseconds: 200);
+    await SchedulerBinding.instance.endOfFrame.timeout(
+      visible < frameBudget ? visible : frameBudget,
+      onTimeout: () {},
+    );
+  }
+
+  Future<void> _showFailureBeforeExit() async {
+    await _waitForNoticeFrame();
+    final visible = _remainingDiagnosticsDuration();
+    const readBudget = Duration(milliseconds: 1200);
+    if (visible > Duration.zero) {
+      await Future<void>.delayed(visible < readBudget ? visible : readBudget);
+    }
   }
 
   Future<void> _arm() async {
@@ -538,6 +541,7 @@ class StudioExitCoordinator {
       _onProgress,
       remainingMs: budget,
       intent: _intent ?? StudioExitIntent.exit,
+      updateVersion: _updateVersion,
       closeClient: closeClient,
       closeRoot: closeRoot,
     );
@@ -608,17 +612,6 @@ class StudioExitCoordinator {
       error is StudioFailure && error.correlationId.isNotEmpty
       ? error.correlationId
       : newStudioCorrelationId();
-
-  /// 给失败卡一个只含允许诊断字段的 typed 呈现（不塞正文/凭据）。
-  StudioFailure _reportFailure(StudioShutdownReport report) {
-    final issue = report.issues.isEmpty ? null : report.issues.first;
-    return StudioFailure(
-      code: StudioFailureCode.internal,
-      message: issue?.message ?? 'studio shutdown did not complete cleanly',
-      retryable: false,
-      correlationId: issue?.correlationId ?? newStudioCorrelationId(),
-    );
-  }
 }
 
 /// 有界执行一个 best-effort 收尾动作：任何错误都只记录，不阻塞退出。

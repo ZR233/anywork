@@ -23,13 +23,13 @@ part 'studio_shutdown.g.dart';
 class StudioShutdownView {
   const StudioShutdownView({
     this.progress,
-    this.error,
+    this.failure,
     this.updateVersion,
     this.restart = false,
   });
 
   final StudioShutdownProgress? progress;
-  final String? error;
+  final StudioExitReport? failure;
   final String? updateVersion;
   final bool restart;
 }
@@ -42,12 +42,13 @@ class StudioShutdownProgressState extends _$StudioShutdownProgressState {
 
   void update(StudioShutdownProgress progress) => state = StudioShutdownView(
     progress: progress,
+    failure: state.failure,
     updateVersion: state.updateVersion,
     restart: state.restart,
   );
 
-  void fail(Object error) => state = StudioShutdownView(
-    error: error.toString(),
+  void fail(StudioExitReport report) => state = StudioShutdownView(
+    failure: report,
     updateVersion: state.updateVersion,
     restart: state.restart,
   );
@@ -76,6 +77,7 @@ Future<StudioExitReport> runStudioShutdown(
   void Function(StudioShutdownProgress progress) onProgress, {
   required int remainingMs,
   StudioExitIntent intent = StudioExitIntent.exit,
+  String? updateVersion,
   Future<CloseReport> Function(ClientCloseBudget budget)? closeClient,
   Future<CloseReport> Function(ClientCloseBudget budget)? closeRoot,
 }) async {
@@ -117,6 +119,29 @@ Future<StudioExitReport> runStudioShutdown(
   // 本地受控进度：bridge 关机进度流在 runtime 收束前即被取消，故不依赖它仍存活；终态
   // `Stopped` 只由协调器在可靠 Clean 之后发布。
   publish(const StoppingSubscriptionsProgress());
+  // The frozen exit intent reaches Rust before any Dart owner starts cleanup.
+  StudioUpdateHandoff earlyHandoff = const NoStudioUpdateHandoff();
+  try {
+    earlyHandoff = await api.beginRuntimeExit(
+      remainingMs: _remainingBudget(budget),
+      intent: intent,
+      updateVersion: updateVersion,
+    );
+  } on Object catch (error, stackTrace) {
+    final recorded = api.recordedBeginExitIssue(error);
+    if (recorded != null) {
+      issues.add(recorded);
+    } else {
+      final correlationId = _correlationOf(error);
+      issues.add(_beginExitIssue(error, correlationId));
+      recordDartError(
+        error,
+        stackTrace,
+        stage: 'exit-seal',
+        correlationId: correlationId,
+      );
+    }
+  }
   // Seal the application owner at entry. It joins the same deadline before the
   // Rust finalizer decides Clean; account disposal has no role in cleanup.
   final clientClosing = closeClient == null
@@ -142,30 +167,6 @@ Future<StudioExitReport> runStudioShutdown(
       }
     },
   );
-
-  // 在任何 Dart 外部取消等待之前，先有界封闭退出准入（native `begin_runtime_exit`）：即使
-  // 随后的 Dart 取消失败或长时间不返回，runtime 准入与独立取消也已在期限一开始完成，且迟到
-  // start 无法再发布 runtime。传扣真实耗时后的 native 清理剩余预算；不触发初始化，未加载
-  // runtime 无 owner 时跳过。失败/超时保留真实 code / 安全 cause / stack / correlation 作为
-  // external issue 继续收尾，绝不 early return、绝不伪成功。
-  try {
-    await api.beginRuntimeExit(remainingMs: _remainingBudget(budget));
-  } on Object catch (error, stackTrace) {
-    // Frb core 已用同一 correlation 记录脱敏诊断时复用 memoized issue，避免重复记录。
-    final recorded = api.recordedBeginExitIssue(error);
-    if (recorded != null) {
-      issues.add(recorded);
-    } else {
-      final correlationId = _correlationOf(error);
-      issues.add(_beginExitIssue(error, correlationId));
-      recordDartError(
-        error,
-        stackTrace,
-        stage: 'exit-seal',
-        correlationId: correlationId,
-      );
-    }
-  }
 
   // 订阅创建的同步 throw 也不能阻止应用退出。
   StreamSubscription<StudioShutdownProgress>? subscription;
@@ -338,11 +339,17 @@ Future<StudioExitReport> runStudioShutdown(
   // 即使 Dart 取消已耗尽预算，也必须立即向已初始化的 runtime 广播封闭请求
   // （remainingMs=0，原生 hard deadline 照常），绝不整段跳过。全部外部 issue 作为同一
   // 编排的前置条件传入，仅消费返回的 BridgeShutdownReport。
-  return api.shutdownRuntime(
+  final result = await api.shutdownRuntime(
     remainingMs: _remainingBudget(budget),
     externalIssues: List<StudioShutdownIssue>.unmodifiable(issues),
     externalDartResourcesReported: closeClient != null && closeRoot != null,
-    intent: intent,
+  );
+  if (result.updateHandoff is! NoStudioUpdateHandoff) return result;
+  return StudioExitReport(
+    shutdown: result.shutdown,
+    updateHandoff: earlyHandoff is NoStudioUpdateHandoff
+        ? api.earlyUpdateHandoff
+        : earlyHandoff,
   );
 }
 
@@ -479,12 +486,16 @@ class StudioShutdownOverlay extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final shutdown = ref.watch(studioShutdownProgressStateProvider);
-    if (shutdown.progress == null && shutdown.error == null) return child;
+    final failure = shutdown.failure;
+    if (shutdown.progress == null && failure == null) return child;
     return ColoredBox(
       color: Theme.of(context).colorScheme.surface,
       child: Center(
-        child: shutdown.error != null
-            ? _ShutdownFailureCard(error: shutdown.error!)
+        child: failure != null
+            ? _ShutdownFailureCard(
+                report: failure,
+                updateVersion: shutdown.updateVersion,
+              )
             : _ShutdownProgressCard(
                 progress: shutdown.progress!,
                 updateVersion: shutdown.updateVersion,
@@ -496,13 +507,29 @@ class StudioShutdownOverlay extends ConsumerWidget {
 }
 
 class _ShutdownFailureCard extends StatelessWidget {
-  const _ShutdownFailureCard({required this.error});
+  const _ShutdownFailureCard({required this.report, this.updateVersion});
 
-  final String error;
+  final StudioExitReport report;
+  final String? updateVersion;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final handoffMessage = switch (report.updateHandoff) {
+      FailedStudioUpdateHandoff(:final code) =>
+        l10n.shutdownUpdateHandoffFailed(
+          updateVersion ?? l10n.shutdownUpdateVersionUnknown,
+          switch (code) {
+            'updateNotReady' => l10n.shutdownUpdateNotReady,
+            'deadlineExceeded' => l10n.shutdownUpdateHandoffTimedOut,
+            _ => l10n.shutdownUpdateInstallerLaunchFailed,
+          },
+        ),
+      LaunchedStudioUpdateHandoff(:final version) =>
+        l10n.shutdownUpdateInstallerWaiting(version),
+      NoStudioUpdateHandoff() => null,
+    };
+    final shutdown = report.shutdown;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -516,7 +543,14 @@ class _ShutdownFailureCard extends StatelessWidget {
             const SizedBox(height: 12),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 440),
-              child: Text(error, maxLines: 5, overflow: TextOverflow.ellipsis),
+              child: Text(
+                [
+                  if (!shutdown.allowsCleanExit)
+                    shutdown.issues.firstOrNull?.message ??
+                        l10n.shutdownIncomplete,
+                  ?handoffMessage,
+                ].join('\n\n'),
+              ),
             ),
             const SizedBox(height: 12),
             Text(
@@ -578,13 +612,9 @@ class _ShutdownProgressCard extends StatelessWidget {
                   : l10n.shutdownUpdateSaving,
               style: Theme.of(context).textTheme.bodyMedium,
             ),
-            if (updateVersion != null) ...[
+            if (updateVersion != null && restart) ...[
               const SizedBox(height: 10),
-              Text(
-                restart
-                    ? l10n.shutdownUpdateRestartHint
-                    : l10n.shutdownUpdateExitHint,
-              ),
+              Text(l10n.shutdownUpdateRestartHint),
             ],
             // 关闭是并发收束，进度事件不再按串行阶段 ordinal 单调递增；不显示内部阶段
             // 序号（既不真实也不代表完成比例），只展示当前正在收束的真实内容。

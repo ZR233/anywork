@@ -1,26 +1,57 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:anywork/src/app/studio_host_lifecycle.dart';
+import 'package:anywork/src/app/studio_shutdown.dart';
+import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/rust/api/studio/types/shutdown.dart' as native;
+import 'package:anywork/src/rust/frb_generated.dart';
+import 'package:anywork/src/shared/studio_driver_state.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../support/frb_test_lifecycle.dart';
 import '../support/recording_demo_transport.dart';
 
 final class _ExitTransport extends RecordingDemoTransport {
+  _ExitTransport({this.updateResult = _launched});
+
+  final StudioUpdateHandoff updateResult;
   final entered = Completer<void>();
   final result = Completer<StudioExitReport>();
-  StudioExitIntent? intent;
+  StudioExitIntent? earlyIntent;
+  String? earlyVersion;
+  int beginCalls = 0;
   int shutdownCalls = 0;
+
+  @override
+  StudioUpdateHandoff earlyUpdateHandoff = const NoStudioUpdateHandoff();
+
+  @override
+  Future<StudioUpdateHandoff> beginRuntimeExit({
+    required int remainingMs,
+    StudioExitIntent intent = StudioExitIntent.exit,
+    String? updateVersion,
+  }) async {
+    await super.beginRuntimeExit(remainingMs: remainingMs);
+    earlyIntent = intent;
+    earlyVersion = updateVersion;
+    beginCalls++;
+    if (intent == StudioExitIntent.updateRestart) {
+      earlyUpdateHandoff = updateResult;
+    }
+    return earlyUpdateHandoff;
+  }
 
   @override
   Future<StudioExitReport> shutdownRuntime({
     required int remainingMs,
     List<StudioShutdownIssue> externalIssues = const [],
     bool externalDartResourcesReported = false,
-    StudioExitIntent intent = StudioExitIntent.exit,
   }) {
-    this.intent = intent;
     shutdownCalls++;
     expect(externalIssues, isEmpty);
     entered.complete();
@@ -28,14 +59,80 @@ final class _ExitTransport extends RecordingDemoTransport {
   }
 }
 
+const _launched = LaunchedStudioUpdateHandoff(version: '2.0.0');
+const _launchFailed = FailedStudioUpdateHandoff(
+  code: 'installerLaunchFailed',
+  message: 'Launch denied',
+);
+
 const _clean = StudioShutdownReport(
   outcome: StudioShutdownOutcome.clean,
   issues: [],
   persistence: DrainedStudioPendingPersistence(),
 );
 
+final class _EarlyExitBridge implements RustLibApi {
+  final entered = <native.BridgeExitIntent>[];
+  final receipt = Completer<native.BridgeUpdateHandoff>();
+
+  @override
+  Future<native.BridgeUpdateHandoff>
+  crateApiStudioHandlersLifecycleBeginRuntimeExit({
+    required int remainingMs,
+    required native.BridgeExitIntent intent,
+  }) {
+    entered.add(intent);
+    return receipt.future;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets(
+    'update failure shows the version, a safe reason and how to retry',
+    (tester) async {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final overlay = container.read(
+        studioShutdownProgressStateProvider.notifier,
+      );
+      overlay.beginExit('2.0.0', true);
+      overlay.fail(
+        const StudioExitReport(shutdown: _clean, updateHandoff: _launchFailed),
+      );
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: const MaterialApp(
+            locale: Locale('en'),
+            supportedLocales: AppLocalizations.supportedLocales,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            home: StudioShutdownOverlay(child: SizedBox.shrink()),
+          ),
+        ),
+      );
+      expect(find.textContaining('version 2.0.0'), findsOneWidget);
+      expect(
+        find.textContaining('the system could not start it'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Reopen the app and use Update'),
+        findsOneWidget,
+      );
+      expect(find.textContaining(_launchFailed.message), findsNothing);
+      overlay.update(const CancellingTurnsProgress());
+      await tester.pump();
+      expect(
+        find.textContaining('Reopen the app and use Update'),
+        findsOneWidget,
+      );
+    },
+  );
 
   for (final firstIntent in StudioExitIntent.values) {
     test(
@@ -79,6 +176,18 @@ void main() {
             (_) {},
             onBeginExit: (version, restart) => notices.add((version, restart)),
             closeClient: (_) async {
+              expect(transport.earlyIntent, firstIntent);
+              expect(
+                transport.earlyVersion,
+                firstIntent == StudioExitIntent.updateRestart ? '2.0.0' : null,
+              );
+              expect(
+                transport.earlyUpdateHandoff,
+                firstIntent == StudioExitIntent.updateRestart
+                    ? same(_launched)
+                    : isA<NoStudioUpdateHandoff>(),
+                reason: 'Windows handoff must finish before Dart owner cleanup',
+              );
               closes++;
               return CloseReport();
             },
@@ -98,6 +207,7 @@ void main() {
           intent: firstIntent == StudioExitIntent.exit
               ? StudioExitIntent.updateRestart
               : StudioExitIntent.exit,
+          updateVersion: '3.0.0',
         );
         expect(competing, same(first));
         await transport.entered.future;
@@ -106,35 +216,28 @@ void main() {
           firstIntent == StudioExitIntent.updateRestart ? 1 : 0,
           reason: 'An update exit must reveal its notice even from the tray',
         );
-        expect(transport.intent, firstIntent);
-        transport.result.complete(
-          const StudioExitReport(
-            shutdown: _clean,
-            updateHandoff: LaunchedStudioUpdateHandoff(version: '2.0.0'),
-          ),
-        );
+        transport.result.complete(const StudioExitReport(shutdown: _clean));
         await first;
         expect(arms, 1);
         expect(before, 1);
         expect(closes, 1);
+        expect(transport.beginCalls, 1);
         expect(transport.shutdownCalls, 1);
         expect(exitCode, 0);
       },
     );
   }
 
-  for (final failure in const [
-    StudioExitReport(
-      shutdown: _clean,
-      updateHandoff: FailedStudioUpdateHandoff(
-        code: 'installerLaunchFailed',
-        message: 'Launch denied',
-      ),
-    ),
-    StudioExitReport(
-      shutdown: StudioShutdownReport(
+  for (final failure in [
+    _clean,
+    for (final persistence in const [
+      DrainedStudioPendingPersistence(),
+      PendingStudioPendingPersistence(count: 1),
+      UnknownStudioPendingPersistence(),
+    ])
+      StudioShutdownReport(
         outcome: StudioShutdownOutcome.degraded,
-        issues: [
+        issues: const [
           StudioShutdownIssue(
             stage: 'persistence',
             code: 'shutdownTimeout',
@@ -143,12 +246,11 @@ void main() {
             correlationId: 'exit-save-timeout',
           ),
         ],
-        persistence: PendingStudioPendingPersistence(count: 1),
+        persistence: persistence,
       ),
-    ),
   ]) {
     test(
-      '${failure.shutdown.outcome.name} update exit failure remains readable within the first deadline',
+      '${failure.outcome.name} (${failure.persistence.runtimeType}) update exit failure remains readable',
       () async {
         final messenger =
             TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -170,8 +272,10 @@ void main() {
             null,
           ),
         );
-        final transport = _ExitTransport();
-        final failures = <Object>[];
+        final transport = _ExitTransport(
+          updateResult: failure.isClean ? _launchFailed : _launched,
+        );
+        final failures = <StudioExitReport>[];
         DateTime? failedAt;
         StudioExitCoordinator.install(
           StudioExitCoordinator(
@@ -188,9 +292,12 @@ void main() {
           updateVersion: '2.0.0',
         );
         await transport.entered.future;
-        transport.result.complete(failure);
+        expect(transport.earlyUpdateHandoff, same(transport.updateResult));
+        transport.result.complete(StudioExitReport(shutdown: failure));
         await exit.timeout(const Duration(seconds: 4));
         expect(failures, hasLength(1));
+        expect(failures.single.shutdown, same(failure));
+        expect(failures.single.updateHandoff, same(transport.updateResult));
         expect(
           DateTime.now().difference(failedAt!),
           greaterThanOrEqualTo(const Duration(seconds: 1)),
@@ -202,6 +309,95 @@ void main() {
       },
     );
   }
+
+  for (final handoff in [_launched, _launchFailed]) {
+    test(
+      'cleanup timeout retains ${handoff.runtimeType} and reports unknown saves',
+      () async {
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        int? exitCode;
+        messenger.setMockMethodCallHandler(StudioHostLifecycle.channel, (
+          call,
+        ) async {
+          if (call.method == 'beginExit') return 2500;
+          if (call.method == 'finishExit') {
+            exitCode = (call.arguments as Map)['exitCode'] as int;
+          }
+          return null;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(
+            StudioHostLifecycle.channel,
+            null,
+          ),
+        );
+        final transport = _ExitTransport(updateResult: handoff);
+        final failures = <StudioExitReport>[];
+        StudioExitCoordinator.install(
+          StudioExitCoordinator(transport, (_) {}, onFailure: failures.add),
+        );
+        final exit = StudioExitCoordinator.requestExit(
+          intent: StudioExitIntent.updateRestart,
+          updateVersion: '2.0.0',
+        );
+        await transport.entered.future;
+        expect(transport.earlyUpdateHandoff, same(handoff));
+        await exit;
+        transport.result.complete(const StudioExitReport(shutdown: _clean));
+        expect(exitCode, 1);
+        expect(transport.beginCalls, 1);
+        expect(failures.single.updateHandoff, same(handoff));
+        expect(
+          failures.single.shutdown.persistence,
+          isA<UnknownStudioPendingPersistence>(),
+        );
+        final report =
+            (jsonDecode(StudioDriverState.snapshotJson())
+                    as Map)['shutdownReport']
+                as Map;
+        expect(report['outcome'], 'degraded');
+        expect(report['persistence'], 'unknown');
+        expect((report['issues'] as List).single['code'], 'shutdownTimeout');
+      },
+    );
+  }
+
+  test('a late native receipt survives the early wait timeout without a second request', () async {
+    final bridge = _EarlyExitBridge();
+    final transport = TestFrbStudioTransport(mockApi: bridge);
+    transport.runtime.debugOverrideInitialization(
+      () async {},
+      rustInitialized: true,
+    );
+    await expectLater(
+      transport.beginRuntimeExit(
+        remainingMs: 0,
+        intent: StudioExitIntent.updateRestart,
+        updateVersion: '2.0.0',
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(transport.earlyUpdateHandoff, isA<NoStudioUpdateHandoff>());
+    bridge.receipt.complete(
+      const native.BridgeUpdateHandoff.launched(version: '2.0.0'),
+    );
+    await expectLater(
+      transport.beginRuntimeExit(remainingMs: 1000),
+      throwsA(isA<TimeoutException>()),
+    );
+    expect(
+      transport.earlyUpdateHandoff,
+      isA<LaunchedStudioUpdateHandoff>().having(
+        (handoff) => handoff.version,
+        'version',
+        '2.0.0',
+      ),
+    );
+    expect(bridge.entered, const [
+      native.BridgeExitIntent.updateRestart(version: '2.0.0'),
+    ]);
+  });
 
   test('repeated exit joins the first native deadline and all custom cleanup owners', () async {
     final messenger =

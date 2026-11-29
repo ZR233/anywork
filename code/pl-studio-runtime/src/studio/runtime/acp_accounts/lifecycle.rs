@@ -195,6 +195,13 @@ impl AcpAccountInner {
                     failure: failure.clone(),
                 };
             }
+            if closed && cleanup {
+                // The lifecycle driver can retire this connection before shutdown takes its join
+                // snapshot. Keep the failure reportable after the slot releases the owner.
+                registry.retirement_issue.get_or_insert_with(|| {
+                    "ACP connection supervisor did not close cleanly during shutdown".into()
+                });
+            }
             registry.bump();
             registry.snapshot()
         };
