@@ -1040,9 +1040,7 @@ pub const GUI_SHUTDOWN_PROMPT: &str = "Local GUI shutdown resource fixture";
 
 /// Final answers for each realtime scenario.
 ///
-/// `exec` is a background tool: a command that outlives the runtime's one-second
-/// foreground window is answered with a task receipt while the real process
-/// keeps running. Its committed result is later delivered into the model
+/// The script requests background `exec` explicitly and gets a receipt while the process runs. Its committed result is later delivered into the model
 /// context, but that delivery never starts a Turn on its own, so the scripted
 /// model only reaches these answers *after* it observed the task with the
 /// supported `wait` tool. The completed-command wording is therefore never
@@ -2973,8 +2971,7 @@ pub enum RealtimeScope {
 /// The script keeps user prompts as the primary request identity: after a tool
 /// executes, the same user prompt stays the last user message, so the assistant
 /// tool call and the follow-up `wait` request are matched by that prompt plus
-/// their ordinal position. `exec` is a background tool, so the real command
-/// outlives the runtime's one-second foreground window: the scripted model then
+/// their ordinal position. The script starts the real command explicitly in the background, then
 /// waits for the task receipt with the supported `wait` tool, and only the model
 /// step that observes the delivered result reports completion. The background
 /// delivery reaches the model as a runtime message, never as the original
@@ -3073,7 +3070,7 @@ pub fn gui_realtime_script(
                         name: TOOL_EXEC_NAME,
                         arguments: realtime_exec_arguments(&realtime_long_command(), None),
                     }
-                    .program("exec_command")],
+                    .program_background("exec_command")],
                 )),
             )
         });
@@ -3127,7 +3124,7 @@ pub fn gui_realtime_script(
                     None,
                 ),
             }
-            .program("exec_command"),
+            .program_background("exec_command"),
             RealtimeToolCall {
                 item_id: "realtime-parallel-item-b",
                 call_id: "realtime-parallel-call-b",
@@ -3137,7 +3134,7 @@ pub fn gui_realtime_script(
                     None,
                 ),
             }
-            .program("exec_command"),
+            .program_background("exec_command"),
         ];
         let reply = if let Some(stages) = &observers {
             // Prepare the real group window before either command is issued.
@@ -3266,7 +3263,7 @@ pub fn gui_realtime_script(
                 name: TOOL_EXEC_NAME,
                 arguments: realtime_exec_arguments(&realtime_host_cwd_command(), Some(host_cwd)),
             }
-            .program("exec_command")];
+            .program_background("exec_command")];
             let reply = if let Some(stages) = &observers {
                 let events = responses_reasoning_tool_calls(
                     &["realtime host cwd observers ready"],
@@ -3298,7 +3295,7 @@ pub fn gui_realtime_script(
                 reply,
             )
         });
-        // The command outlives the runtime's one-second foreground window on its own,
+        // The command was explicitly started in the background,
         // so the model waits for its receipt; the runtime keeps this Turn blocked on
         // that foreground wait until the real process exits.
         script.add(|step| {
@@ -3707,7 +3704,7 @@ pub fn gui_shutdown_script() -> Vec<Step> {
                     arguments: json!({"command": shutdown_tool_command(), "timeoutSeconds": 600})
                         .to_string(),
                 }
-                .program("exec_command")],
+                .program_background("exec_command")],
             )),
         )
     });
@@ -3800,6 +3797,16 @@ impl RealtimeToolCall<'_> {
             ..self
         }
     }
+
+    /// Explicitly starts the native program in the background.
+    pub fn program_background(self, name: &str) -> Self {
+        let arguments = serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
+        Self {
+            name: "exec",
+            arguments: lua::background_arguments(name, &arguments).to_string(),
+            ..self
+        }
+    }
 }
 
 fn realtime_title_step(step: usize, title: &str) -> Step {
@@ -3877,7 +3884,7 @@ fn realtime_parallel_command(tag: &str, lines: usize) -> String {
 /// Host-cwd script. Its first line is the working directory the real host shell
 /// reports at execution time, so the delivered output proves where the command
 /// actually ran; the paced lines that follow keep the command running past the
-/// runtime's one-second foreground window on its own, which keeps its receipt
+/// explicit background handoff, which keeps its receipt
 /// and delivered result deterministic.
 fn realtime_host_cwd_command() -> String {
     let mut steps = if cfg!(windows) {

@@ -1602,7 +1602,9 @@ mod close_tests {
         let tool = Arc::new(HeldTool::default());
         thread
             .register_tools(vec![
-                registration.attach(ToolHandle::new(HeldToolInstance(tool.clone()))),
+                registration
+                    .attach(ToolHandle::new(HeldToolInstance(tool.clone())))
+                    .with_background_request(|_| true),
             ])
             .await
             .unwrap();
