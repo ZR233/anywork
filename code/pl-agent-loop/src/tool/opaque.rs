@@ -521,7 +521,7 @@ impl Registration {
         self
     }
     /// Grants read-only waiting at an ordered barrier in the model's tool plan.
-    pub fn with_plan_wait(mut self) -> Self {
+    pub(crate) fn with_plan_wait(mut self) -> Self {
         self.binding.may_wait_tasks = true;
         self.binding.plan_barrier = true;
         self.foreground_coexisting()

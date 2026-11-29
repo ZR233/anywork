@@ -725,6 +725,65 @@ impl TaskAccess {
         }
     }
 
+    pub(super) async fn wait_for_plan_signal(
+        &self,
+        inbox: Option<(u64, Option<&str>)>,
+        duration: Duration,
+        cancellation: CancellationToken,
+    ) -> Result<super::plan_wait::PlanSignal, ThreadError> {
+        use super::plan_wait::PlanSignal;
+        if !self.may_wait {
+            return Err(ThreadError::TaskAccessDenied);
+        }
+        let deadline = tokio::time::Instant::now()
+            .checked_add(duration)
+            .ok_or(ThreadError::InvalidWaitTimeout)?;
+        let mut snapshots = self.snapshots.clone();
+        loop {
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                validated = self.validate_execution() => validated?,
+            }
+            {
+                // One observation covers both the inbox cursor and pending user input.
+                let snapshot = snapshots.borrow_and_update();
+                self.ensure_running(&snapshot)?;
+                if snapshot
+                    .inputs
+                    .iter()
+                    .any(|input| input.state == input::InputState::Pending)
+                {
+                    return Ok(PlanSignal::Interrupted);
+                }
+                if let Some((cursor, source)) = inbox {
+                    if cursor < snapshot.consumed_messages {
+                        return Ok(PlanSignal::EventSourceGap);
+                    }
+                    if let Some(record) = snapshot.inbox.iter().find(|record| {
+                        record.sequence > cursor
+                            && source.is_none_or(|id| record.message.source_id == id)
+                    }) {
+                        return Ok(PlanSignal::Event(record.sequence));
+                    }
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(if inbox.is_some() {
+                        PlanSignal::TimedOut
+                    } else {
+                        PlanSignal::DelayElapsed
+                    });
+                }
+            }
+            tokio::select! {
+                biased;
+                () = cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
+                () = tokio::time::sleep_until(deadline) => {},
+            }
+        }
+    }
+
     /// Requests cancellation only while the granted caller task is still active.
     ///
     /// # Errors

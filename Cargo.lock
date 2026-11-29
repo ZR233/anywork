@@ -3950,6 +3950,7 @@ dependencies = [
  "hex",
  "pl-agent-tool",
  "pretty_assertions",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
  "sha2 0.11.1",

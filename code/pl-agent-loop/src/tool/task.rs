@@ -139,6 +139,19 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
         cancellation: CancellationToken,
         future: impl Future<Output = R> + Send + 'static,
     ) -> Result<ExecutionLease<R>, ExecutionError> {
+        let (lease, work) = self.prepare(identity, cancellation, future)?;
+        tokio::spawn(work);
+        Ok(lease)
+    }
+
+    /// Admits work to this registry and lets the owning loop poll it directly.
+    pub(crate) fn prepare(
+        &self,
+        identity: ExecutionIdentity,
+        cancellation: CancellationToken,
+        future: impl Future<Output = R> + Send + 'static,
+    ) -> Result<(ExecutionLease<R>, impl Future<Output = ()> + Send + 'static), ExecutionError>
+    {
         let mut state = self
             .state
             .lock()
@@ -160,7 +173,7 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             },
         );
         let changes = self.changes.clone();
-        self.tracker.spawn(async move {
+        let work = self.tracker.track_future(async move {
             let output = std::panic::AssertUnwindSafe(future)
                 .catch_unwind()
                 .await
@@ -170,7 +183,7 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             changes.send_replace(());
         });
         self.changes.send_replace(());
-        Ok(ExecutionLease { result: receiver })
+        Ok((ExecutionLease { result: receiver }, work))
     }
 
     pub fn token(&self, id: &str) -> Option<CancellationToken> {

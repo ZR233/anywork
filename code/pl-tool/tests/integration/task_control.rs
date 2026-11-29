@@ -13,7 +13,7 @@ use pl_core::{
 };
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
-    task_control::{TaskControlKind, TaskControlTool, query_definition},
+    task_control::{TaskControlKind, query_definition},
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -139,8 +139,8 @@ async fn query_relocated_task(
         prepare_registration("get_tool_task", &definition, ToolCallPolicy::DirectOnly).unwrap();
     thread
         .register_tools(vec![
-            TaskControlTool::new(TaskControlKind::Query, definition)
-                .registration(registration)
+            TaskControlKind::Query
+                .registration(definition, registration)
                 .foreground(),
         ])
         .await
@@ -458,7 +458,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
                 .with_background_request(|input| {
                     serde_json::from_str::<Value>(input.content()).unwrap()["marker"] != "c"
                 }),
-                TaskControlTool::new(TaskControlKind::Wait, definition).registration(registration),
+                TaskControlKind::Wait.registration(definition, registration),
             ])
             .await
             .unwrap();

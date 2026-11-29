@@ -200,31 +200,43 @@ impl Owner {
         );
         let failed_call = call.clone();
         let failed_cancellation = cancellation.clone();
-        let execution = self
+        let inline = call.executor.is_plan_wait();
+        let token = cancellation.clone();
+        let work = async move {
+            let output = if authorized {
+                call.executor
+                    .execute(call.call.arguments.clone(), context, cold, cold_error)
+                    .await
+                    .map_err(Arc::new)
+            } else {
+                Err(Arc::new(crate::tool::opaque::ToolError::new(
+                    ThreadError::ToolPermissionRevoked,
+                )))
+            };
+            ToolExecutionCompletion {
+                call,
+                output,
+                cancellation,
+            }
+        };
+        let (execution, work) = self
             .executions
-            .start(identity, cancellation.clone(), async move {
-                let output = if authorized {
-                    call.executor
-                        .execute(call.call.arguments.clone(), context, cold, cold_error)
-                        .await
-                        .map_err(Arc::new)
-                } else {
-                    Err(Arc::new(crate::tool::opaque::ToolError::new(
-                        ThreadError::ToolPermissionRevoked,
-                    )))
-                };
-                ToolExecutionCompletion {
-                    call,
-                    output,
-                    cancellation,
-                }
-            })
+            .prepare(identity, token, work)
             .map_err(|_| ThreadError::Closed)?;
+        let work = if inline {
+            Some(work)
+        } else {
+            tokio::spawn(work);
+            None
+        };
         self.executing_authorities.insert(
             format!("task:{}", failed_call.call.call_id),
             failed_call.executor.authority(),
         );
         Ok(Box::pin(async move {
+            if let Some(work) = work {
+                work.await;
+            }
             match execution.wait().await {
                 Ok(completion) => (*completion).clone(),
                 Err(error) => ToolExecutionCompletion {

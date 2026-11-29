@@ -1,6 +1,6 @@
 //! Typed wait/sleep presentation derived from canonical parameters, tasks and results.
 //!
-//! This is a product decode boundary: core never interprets `wait`/`sleep`. Incomplete or illegal
+//! The projection reads the native wait contract and the sleep tool arguments. Incomplete or illegal
 //! parameters leave the field absent so the original tool card remains. A succeeded wait whose
 //! delivered view cannot be decoded also stays untyped. Target names and statuses come from the
 //! resident snapshot or the official wait view; history never scans other items to fill them.
@@ -9,12 +9,14 @@ use crate::{
     ThreadToolState, ThreadWaitIntent, ThreadWaitPresentation, ThreadWaitState, ThreadWaitTarget,
     ThreadWaitTargetStatus, ThreadWaitTaskRule,
 };
+use pl_core::thread::plan_wait::{
+    WaitKind, WaitMode, WaitSpec, WaitStatus, WaitTaskRef, WaitTasksView,
+};
 use pl_core::thread::{
     ThreadSnapshot,
     task::{TaskRecord, TaskStatus},
 };
 use pl_tool::session::SleepInput;
-use pl_tool::task_control::{WaitMode, WaitStatus, WaitTaskRef, WaitTasksInput, WaitTasksView};
 
 /// Projects one wait/sleep call from its canonical arguments, resident tasks and terminal result.
 ///
@@ -40,7 +42,7 @@ fn project_event_wait(
     arguments: &str,
     state: &ThreadToolState,
 ) -> Option<ThreadWaitPresentation> {
-    let input: WaitTasksInput = serde_json::from_str(arguments).ok()?;
+    let input: WaitSpec = serde_json::from_str(arguments).ok()?;
     let timeout_ms = input.timeout_ms.unwrap_or(60_000);
     if !(1..=300_000).contains(&timeout_ms) {
         return None;
@@ -57,6 +59,24 @@ fn project_event_wait(
             .and_then(|output| decode_wait_view(output.result())),
         _ => None,
     };
+    if matches!(input.kind, Some(WaitKind::Delay)) {
+        let duration_ms = input
+            .duration_ms
+            .filter(|ms| (1..=86_400_000).contains(ms))?;
+        let success = if view
+            .as_ref()
+            .is_some_and(|view| matches!(view.status, Some(WaitStatus::InterruptedByInput)))
+        {
+            ThreadWaitState::Interrupted
+        } else {
+            ThreadWaitState::Elapsed
+        };
+        return Some(ThreadWaitPresentation::new(
+            ThreadWaitIntent::Timer { duration_ms },
+            wait_state(state, success),
+            None,
+        ));
+    }
     let ids = if let Some(view) = &view {
         // The committed response retains even targets whose original call has left the live window.
         view.tasks.iter().map(|task| task.task_id.clone()).collect()
@@ -101,7 +121,7 @@ fn project_event_wait(
             let view = view.as_ref()?;
             match view.status {
                 Some(WaitStatus::InterruptedByInput) => ThreadWaitState::Interrupted,
-                Some(WaitStatus::Failed) => ThreadWaitState::Failed,
+                Some(WaitStatus::Failed | WaitStatus::EventSourceGap) => ThreadWaitState::Failed,
                 _ if view.timed_out => ThreadWaitState::TimedOut,
                 _ => ThreadWaitState::Ready,
             }
