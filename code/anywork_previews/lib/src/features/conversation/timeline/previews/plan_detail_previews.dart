@@ -219,48 +219,48 @@ class _History extends StatelessWidget {
     return SelectionArea(
       child: SingleChildScrollView(
         child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var index = 0; index < receipts.length; index++) ...[
-            if (index > 0) const SizedBox(height: 12),
-            PlanReceiptView(
-              title: receipts[index].title,
-              statusLabel: receipts[index].statusLabel,
-              icon: receipts[index].icon,
-              tone: receipts[index].tone,
-              initiallyExpanded: receipts[index].expanded,
-              feedback: receipts[index].feedback.isEmpty
-                  ? null
-                  : Text(receipts[index].feedback),
-              children: receipts[index].hasDoc
-                  ? [_markdown('history:$index')]
-                  : const [],
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var index = 0; index < receipts.length; index++) ...[
+              if (index > 0) const SizedBox(height: 12),
+              PlanReceiptView(
+                title: receipts[index].title,
+                statusLabel: receipts[index].statusLabel,
+                icon: receipts[index].icon,
+                tone: receipts[index].tone,
+                initiallyExpanded: receipts[index].expanded,
+                feedback: receipts[index].feedback.isEmpty
+                    ? null
+                    : Text(receipts[index].feedback),
+                children: receipts[index].hasDoc
+                    ? [_markdown('history:$index')]
+                    : const [],
+              ),
+            ],
+            const SizedBox(height: 12),
+            TimelineQuestionReceiptView(
+              statusKind: 'resolved',
+              questionCount: 2,
+              initiallyExpanded: true,
+              entriesBuilder: (_) => const [
+                TimelineQuestionReceiptEntry(
+                  redacted: false,
+                  headers: [Text('搜索匹配策略')],
+                  bodies: [Text('是否同时匹配项目名与会话标题？')],
+                  options: [
+                    TimelineQuestionOptionEntry(
+                      label: Text('同时匹配'),
+                      description: Text('项目与会话一起检索'),
+                    ),
+                    TimelineQuestionOptionEntry(label: Text('仅匹配当前项目')),
+                  ],
+                  answers: [Text('同时匹配')],
+                ),
+                TimelineQuestionReceiptEntry(redacted: true),
+              ],
             ),
           ],
-          const SizedBox(height: 12),
-          TimelineQuestionReceiptView(
-            statusKind: 'resolved',
-            questionCount: 2,
-            initiallyExpanded: true,
-            entriesBuilder: (_) => const [
-              TimelineQuestionReceiptEntry(
-                redacted: false,
-                headers: [Text('搜索匹配策略')],
-                bodies: [Text('是否同时匹配项目名与会话标题？')],
-                options: [
-                  TimelineQuestionOptionEntry(
-                    label: Text('同时匹配'),
-                    description: Text('项目与会话一起检索'),
-                  ),
-                  TimelineQuestionOptionEntry(label: Text('仅匹配当前项目')),
-                ],
-                answers: [Text('同时匹配')],
-              ),
-              TimelineQuestionReceiptEntry(redacted: true),
-            ],
-          ),
-        ],
-      ),
+        ),
       ),
     );
   }
