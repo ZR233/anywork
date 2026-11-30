@@ -1,4 +1,5 @@
 use super::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::state_file::RuntimeStateFile;
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
 use crate::studio::unix_seconds;
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
@@ -30,6 +31,7 @@ const BOT_STATE_SCHEMA_VERSION: i64 = 7;
 pub struct BotStateStore {
     path: PathBuf,
     writer: tokio::sync::OnceCell<DatabaseConnection>,
+    runtime_state: RuntimeStateFile,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +85,7 @@ impl BotStateStore {
     }
     pub fn new(path: PathBuf) -> Self {
         Self {
+            runtime_state: RuntimeStateFile::new(path.clone()),
             path,
             writer: tokio::sync::OnceCell::new(),
         }
@@ -104,18 +107,25 @@ impl BotStateStore {
                 "SELECT EXISTS(SELECT 1 FROM thread_bindings)
                     OR EXISTS(SELECT 1 FROM inbound_identities)
                     OR EXISTS(SELECT 1 FROM inbound_work) AS thread_or_inbound,
-                    EXISTS(SELECT 1 FROM observed_directs)
-                    OR EXISTS(SELECT 1 FROM pairing_requests)
-                    OR EXISTS(SELECT 1 FROM send_operations) AS platform_records",
+                    EXISTS(SELECT 1 FROM send_operations) AS platform_records",
                 vec![],
             ))
             .await
             .map_err(storage)?
             .ok_or_else(stored_record_unreadable)?;
         let has_thread_or_inbound = stored_i64(&row, "thread_or_inbound")? != 0;
+        let has_pairing_or_direct = self
+            .runtime_state
+            .update(|state| {
+                Ok(!state.observed_directs.is_empty() || !state.pairing_requests.is_empty())
+            })
+            .await
+            .map_err(storage)?;
         Ok(IdentityOccupancy {
             has_thread_or_inbound,
-            has_app_identity: has_thread_or_inbound || stored_i64(&row, "platform_records")? != 0,
+            has_app_identity: has_thread_or_inbound
+                || has_pairing_or_direct
+                || stored_i64(&row, "platform_records")? != 0,
         })
     }
 }

@@ -366,3 +366,46 @@ async fn ledger_adopts_current_file_and_refuses_future_writes() -> anyhow::Resul
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn pairings_and_observed_directs_migrate_once_without_rewriting_legacy_ledger()
+-> anyhow::Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("state.sqlite");
+    let legacy = v3_database(&path).await;
+    legacy
+        .execute_raw(statement(
+            "INSERT INTO pairing_requests VALUES('first','ou_first','用户甲',?)",
+            vec![unix_seconds().into()],
+        ))
+        .await?;
+    legacy
+        .execute_unprepared("INSERT INTO observed_directs VALUES('direct','ou_first','用户甲',42)")
+        .await?;
+    legacy.close().await?;
+    let original = tokio::fs::read(&path).await?;
+
+    let store = BotStateStore::new(path.clone());
+    let pairings = store.list_pairings().await?;
+    assert_eq!(pairings.len(), 1);
+    assert_eq!(pairings[0].request_id, "first");
+    assert_eq!(pairings[0].display_name.as_deref(), Some("用户甲"));
+    let directs = store.list_observed_directs().await?;
+    assert_eq!(directs.len(), 1);
+    assert_eq!(directs[0].open_id.as_deref(), Some("ou_first"));
+    assert_eq!(directs[0].last_observed_at, 42);
+
+    store
+        .observe_direct("direct", Some("ou_first"), Some(""))
+        .await?;
+    store.clear_pairing("ou_first").await?;
+    drop(store);
+
+    let reopened = BotStateStore::new(path.clone());
+    assert!(reopened.list_pairings().await?.is_empty());
+    let directs = reopened.list_observed_directs().await?;
+    assert_eq!(directs[0].name.as_deref(), Some("用户甲"));
+    assert!(directs[0].last_observed_at > 42);
+    assert_eq!(tokio::fs::read(path).await?, original);
+    Ok(())
+}

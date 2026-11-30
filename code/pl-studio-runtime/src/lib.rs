@@ -22,6 +22,7 @@ mod bots;
 pub(crate) mod channel_output;
 pub mod config;
 mod config_editor;
+mod connectors;
 mod context_preparation;
 mod error_mapping;
 pub mod history;
