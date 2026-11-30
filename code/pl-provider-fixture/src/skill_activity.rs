@@ -573,8 +573,8 @@ impl Call {
         Self {
             item_id: format!("{slug}-item"),
             call_id: format!("{slug}-call"),
-            name: "exec",
-            arguments: crate::lua::arguments(name, &arguments).to_string(),
+            name,
+            arguments: arguments.to_string(),
         }
     }
 

@@ -18,8 +18,7 @@ use pl_studio_runtime::{
 };
 use serde_json::json;
 use support::{
-    Environment, completed, program_reply, prompt_step, receipt, submit, text_reply, tool_output,
-    tool_reply,
+    Environment, completed, prompt_step, receipt, submit, text_reply, tool_output, tool_reply,
 };
 
 fn after(steps: &mut Vec<Step>, call: &str, marker: &str, reply: pl_provider_fixture::Reply) {
@@ -46,7 +45,7 @@ fn script() -> Vec<Step> {
         &mut steps,
         "empty-discovery",
         "refresh_mcp",
-        program_reply("refresh_mcp", "empty-refresh", json!({})),
+        tool_reply("refresh_mcp", "empty-refresh", json!({})),
     );
     after(
         &mut steps,
@@ -57,7 +56,7 @@ fn script() -> Vec<Step> {
     steps.push(prompt_step(
         "invalid",
         steps.len(),
-        program_reply(
+        tool_reply(
             "refresh_mcp",
             "invalid-refresh",
             json!({"threadId":"another-thread"}),
@@ -72,7 +71,7 @@ fn script() -> Vec<Step> {
     steps.push(prompt_step(
         "refresh-live",
         steps.len(),
-        program_reply("refresh_mcp", "live-refresh", json!({})),
+        tool_reply("refresh_mcp", "live-refresh", json!({})),
     ));
     after(
         &mut steps,
@@ -83,7 +82,7 @@ fn script() -> Vec<Step> {
     steps.push(prompt_step(
         "refresh-disk",
         steps.len(),
-        program_reply("refresh_mcp", "disk-refresh", json!({})),
+        tool_reply("refresh_mcp", "disk-refresh", json!({})),
     ));
     after(
         &mut steps,
@@ -303,10 +302,10 @@ fn reconnect_script() -> Vec<Step> {
         steps.push(prompt_step(
             phase,
             steps.len(),
-            program_reply("reconnect_mcp", phase, input),
+            tool_reply("reconnect_mcp", phase, input),
         ));
-        // Lua waits for the original nested task to settle; no intermediate top-level
-        // receipt is delivered. Keep the same terminal outcome and error checks.
+        // The fixture selects the real declaration/binding before calling it.
+        // Keep the same terminal outcome and error checks across that round trip.
         after(
             &mut steps,
             phase,

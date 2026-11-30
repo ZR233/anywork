@@ -8,7 +8,7 @@ use pl_studio_runtime::{
     timeline::SessionMetaSnapshot,
 };
 use serde_json::Value;
-use support::{Environment, held_reply, program_reply, prompt_step, reached};
+use support::{Environment, held_reply, prompt_step, reached, tool_reply};
 
 const PROMPT: &str = "read a skill, then hold the next model response";
 const CALL: &str = "live-skill-load-call";
@@ -115,7 +115,7 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
             prompt_step(
                 PROMPT,
                 0,
-                program_reply("skill_view", CALL, serde_json::json!({"name": SKILL})),
+                tool_reply("skill_view", CALL, serde_json::json!({"name": SKILL})),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,

@@ -70,20 +70,6 @@ pub fn tool_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
     ))
 }
 
-pub fn program_reply(name: &str, call: &str, args: serde_json::Value) -> Reply {
-    Reply::Sse(pl_provider_fixture::responses_tool_calls(
-        call,
-        MODEL,
-        &[RealtimeToolCall {
-            item_id: call,
-            call_id: call,
-            name,
-            arguments: args.to_string(),
-        }
-        .program(name)],
-    ))
-}
-
 pub fn held_reply(stage: &ReplyStage, id: &str) -> Reply {
     stage.gated(
         vec![serde_json::json!({"type":"response.created","response":{"id":id,"model":MODEL}})],

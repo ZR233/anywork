@@ -30,7 +30,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     tools(
         flow,
         &[
-            "exec",
+            "exec_command",
             "wait",
             "get_tool_task",
             "list_agents",
@@ -90,15 +90,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
 }
 
 fn tools(flow: &Flow<'_>, names: &[&str]) -> Progress<()> {
-    for tool in names {
-        if !flow.request.declared(tool) {
-            let found = flow.discovered(&format!("worktree-discover-{tool}"), tool)?;
-            require(
-                found.tool_ids.iter().any(|id| id == tool) && flow.request.declared(tool),
-                "worktree journey cannot discover its required real tool",
-            )?;
-        }
-    }
+    flow.select("worktree-tools", names)?;
     Ok(())
 }
 
@@ -109,7 +101,7 @@ pub(super) fn child_reply(flow: &Flow<'_>, prompt: &str) -> Progress<Option<Deci
         Some("[[delegation:child:worktree:commit]]") => Action::ChildCommit,
         _ => return Ok(None),
     };
-    tools(flow, &["exec", "wait", "get_tool_task"])?;
+    tools(flow, &["exec_command", "wait", "get_tool_task"])?;
     let expected = prompt
         .lines()
         .find_map(|line| line.strip_prefix("WORKTREE_EXPECTED_HEAD:"))

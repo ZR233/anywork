@@ -33,11 +33,13 @@ pub mod agent_definitions;
 mod context_replay_recovery;
 pub mod delegation;
 mod lua;
+pub use lua::catalogue as callable_tool_names;
 mod model_catalog;
 mod provider_usage;
 mod question_history;
 mod skill_activity;
 pub mod timeline_concept;
+mod tool_directory;
 mod wait_events;
 mod web_search;
 pub use context_replay_recovery::{
@@ -427,7 +429,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         call_id,
                         name: "view_image",
                         arguments: json!({"path": "tool-image.png"}).to_string(),
-                    }.program("view_image");
+                    }.native("view_image");
                 }
                 if matches!(item_id, "scroll-item-short" | "scroll-item-read-second") {
                     let path = if item_id == "scroll-item-short" {
@@ -445,7 +447,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         call_id,
                         name: TOOL_EXEC_NAME,
                         arguments: realtime_exec_arguments(&command, None),
-                    }.program("exec_command");
+                    }.native("exec_command");
                 }
                 if item_id == "scroll-item-medium" {
                     return RealtimeToolCall {
@@ -457,7 +459,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         } else {
                             "head -n 12 -- 'scroll-fixture/long-read.txt'"
                         }, None),
-                    }.program("exec_command");
+                    }.native("exec_command");
                 }
                 if item_id == "scroll-item-long" {
                     return RealtimeToolCall {
@@ -469,7 +471,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         } else {
                             "cat -- 'scroll-fixture/long-read.txt'"
                         }, "maxOutputChars": 40000}).to_string(),
-                    }.program("exec_command");
+                    }.native("exec_command");
                 }
                 if item_id == "scroll-item-failed" {
                     return RealtimeToolCall {
@@ -481,7 +483,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         } else {
                             "cat -- 'scroll-fixture/missing.txt'"
                         }, None),
-                    }.program("exec_command");
+                    }.native("exec_command");
                 }
                 if let Some(arguments) = expected_arguments.get(call_id) {
                     return RealtimeToolCall {
@@ -489,7 +491,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         call_id,
                         name: TOOL_EXEC_NAME,
                         arguments: arguments.clone(),
-                    }.program("exec_command");
+                    }.native("exec_command");
                 }
                 unreachable!("all tool scroll calls are defined above")
             })
@@ -563,7 +565,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                 name: "stat_path",
                 arguments: json!({"path":"scroll-fixture/entry-000.txt"}).to_string(),
             }
-            .program("stat_path")
+            .native("stat_path")
         })
         .collect();
     script.add(|step| {
@@ -606,7 +608,7 @@ pub fn gui_tool_scroll_script(powershell: bool, resource_lifecycle: bool) -> Vec
                         name: "workflow_current",
                         arguments: "{}".into(),
                     }
-                    .program("workflow_current")],
+                    .native("workflow_current")],
                 )),
             )
         });
@@ -1763,6 +1765,7 @@ struct ScriptState {
     steps: Vec<Step>,
     cursor: usize,
     requests: Vec<RecordedRequest>,
+    selecting_step: Option<usize>,
 }
 
 #[derive(Clone)]
@@ -2316,7 +2319,7 @@ pub fn gui_script() -> Vec<Step> {
                         ]
                     })
                     .to_string(),
-                }.program("show_files")],
+                }.native("show_files")],
             )),
         )
         .optional(),
@@ -3071,7 +3074,7 @@ pub fn gui_realtime_script(
                         name: TOOL_EXEC_NAME,
                         arguments: realtime_exec_arguments(&realtime_long_command(), None),
                     }
-                    .program_background("exec_command")],
+                    .native_background("exec_command")],
                 )),
             )
         });
@@ -3125,7 +3128,7 @@ pub fn gui_realtime_script(
                     None,
                 ),
             }
-            .program_background("exec_command"),
+            .native_background("exec_command"),
             RealtimeToolCall {
                 item_id: "realtime-parallel-item-b",
                 call_id: "realtime-parallel-call-b",
@@ -3135,7 +3138,7 @@ pub fn gui_realtime_script(
                     None,
                 ),
             }
-            .program_background("exec_command"),
+            .native_background("exec_command"),
         ];
         let reply = if let Some(stages) = &observers {
             // Prepare the real group window before either command is issued.
@@ -3264,7 +3267,7 @@ pub fn gui_realtime_script(
                 name: TOOL_EXEC_NAME,
                 arguments: realtime_exec_arguments(&realtime_host_cwd_command(), Some(host_cwd)),
             }
-            .program_background("exec_command")];
+            .native_background("exec_command")];
             let reply = if let Some(stages) = &observers {
                 let events = responses_reasoning_tool_calls(
                     &["realtime host cwd observers ready"],
@@ -3464,7 +3467,7 @@ pub fn gui_history_fault_script() -> Vec<Step> {
                         // (the fault must hold it back, not an approval prompt).
                         arguments: realtime_exec_arguments(&history_fault_command(), None),
                     }
-                    .program("exec_command")],
+                    .native("exec_command")],
                 ),
             },
         )
@@ -3648,7 +3651,7 @@ pub fn gui_mode_editor_script() -> Vec<Step> {
                 name: "workflow_graph",
                 arguments: "{}".to_string(),
             }
-            .program("workflow_graph")],
+            .native("workflow_graph")],
         );
         script.add(|step| {
             Step::prompt(
@@ -3705,7 +3708,7 @@ pub fn gui_shutdown_script() -> Vec<Step> {
                     arguments: json!({"command": shutdown_tool_command(), "timeoutSeconds": 600})
                         .to_string(),
                 }
-                .program_background("exec_command")],
+                .native_background("exec_command")],
             )),
         )
     });
@@ -3774,7 +3777,7 @@ impl RealtimeScript {
 }
 
 /// The `exec` tool identifier shared by the long-command, parallel and host-cwd steps.
-const TOOL_EXEC_NAME: &str = "exec";
+const TOOL_EXEC_NAME: &str = "exec_command";
 
 /// The task-control tool the model uses to observe a background task receipt.
 const TOOL_WAIT_NAME: &str = "wait";
@@ -3787,7 +3790,24 @@ pub struct RealtimeToolCall<'a> {
     pub arguments: String,
 }
 
-impl RealtimeToolCall<'_> {
+impl<'a> RealtimeToolCall<'a> {
+    /// A native call resolved from the next real model-visible directory.
+    pub fn native(self, name: &'a str) -> Self {
+        Self { name, ..self }
+    }
+
+    /// Start the original command task directly, keeping its receipt identity.
+    pub fn native_background(self, name: &'a str) -> Self {
+        let mut arguments: Value =
+            serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
+        arguments["background"] = true.into();
+        Self {
+            name,
+            arguments: arguments.to_string(),
+            ..self
+        }
+    }
+
     /// A script's explicit native invocation, delivered through the production Lua entry.
     pub fn program(self, name: &str) -> Self {
         let arguments: Value =
@@ -3833,8 +3853,8 @@ fn realtime_exec_arguments(command: &str, cwd: Option<&str>) -> String {
 
 /// Arguments for the task-control `wait` tool over exact receipt identities.
 ///
-/// `exec` returns a receipt of the form `task:<call-id>` for a command that
-/// outlived the foreground window; the supported way to observe it is
+/// The command's accepted receipt supplies an opaque task identity when it
+/// outlives the foreground window; the supported way to observe it is
 /// `wait {"taskIds":[...],"timeoutMs":...}`. The tool is called alone, as its
 /// declaration requires.
 fn realtime_wait_arguments(call_ids: &[&str]) -> String {
@@ -4765,6 +4785,7 @@ fn match_step(
                                         && prompt.ends_with(&format!("\n\n{text}")))
                             })
                             && !(script.steps[index].optional
+                                && script.selecting_step != Some(index)
                                 && script.requests.iter().any(|request| {
                                     request.accepted && prompt(&request.body) == Some(text.as_str())
                                 }))
@@ -4873,8 +4894,8 @@ fn match_step(
     };
     if let Some(pending) = pending.filter(|pending| !pending.is_empty()) {
         let wait_id = format!("scroll-wait-{index}-{}", script.requests.len());
-        let borrowed = pending.iter().map(String::as_str).collect::<Vec<_>>();
-        let arguments = realtime_wait_arguments(&borrowed);
+        let arguments =
+            json!({"taskIds":pending,"timeoutMs":GUI_REALTIME_WAIT_TIMEOUT_MILLIS}).to_string();
         if script.steps[index].protocol == Protocol::Chat {
             return Ok(Reply::Sse(vec![
                 json!({"id":"scroll-wait","model":"fixture-model","choices":[{"delta":{"tool_calls":[{"index":0,"id":wait_id,"type":"function","function":{"name":TOOL_WAIT_NAME,"arguments":arguments}}]},"finish_reason":null}]}),
@@ -4899,7 +4920,24 @@ fn match_step(
     }
     let mut reply = script.steps[index].reply.clone();
     bind_reply_task_receipts(&mut reply, body);
+    match tool_directory::prepare(&mut reply, body, &index.to_string()) {
+        Ok(Some(discovery)) => {
+            script.selecting_step = Some(index);
+            return Ok(discovery);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            eprintln!("fixture tool directory: {error:#}");
+            script
+                .requests
+                .last_mut()
+                .expect("recorded request")
+                .accepted = false;
+            return Err(MatchError::Unexpected);
+        }
+    }
     script.cursor = index + 1;
+    script.selecting_step = None;
     Ok(reply)
 }
 
@@ -4952,7 +4990,7 @@ fn bind_reply_task_receipts(reply: &mut Reply, request: &Value) {
                 }
             }
             Value::Object(fields) => {
-                if fields.get("name").and_then(Value::as_str) == Some(TOOL_WAIT_NAME) {
+                if fields.get("name").and_then(Value::as_str).is_some() {
                     for key in ["call_id", "id"] {
                         if let Some(id) = fields.get(key).and_then(Value::as_str) {
                             ids.insert(id.into());
@@ -4974,7 +5012,7 @@ fn bind_reply_task_receipts(reply: &mut Reply, request: &Value) {
                 }
             }
             Value::Object(fields) => {
-                let wait = fields.get("name").and_then(Value::as_str) == Some(TOOL_WAIT_NAME);
+                let call = fields.get("name").and_then(Value::as_str).is_some();
                 let argument_frame = fields
                     .get("type")
                     .and_then(Value::as_str)
@@ -4986,7 +5024,7 @@ fn bind_reply_task_receipts(reply: &mut Reply, request: &Value) {
                             .is_some_and(|id| ids.contains(id))
                     });
                 for (key, value) in fields {
-                    if (wait || argument_frame) && (key == "arguments" || key == "delta") {
+                    if (call || argument_frame) && (key == "arguments" || key == "delta") {
                         arguments(value, request);
                     } else {
                         event(value, ids, request);
@@ -5318,7 +5356,7 @@ fn tool_images_pending(
             immediate_media.push(position);
         } else {
             let task_id = running_task_id(body, &image.call_id)?;
-            let lua = call_is_lua(body, &image.call_id);
+            let lua = call_tool_name(body, &image.call_id) == Some("exec");
             let tool = if lua { "exec" } else { "view_image" };
             let prefix = format!("Task {task_id} for tool {tool} finished: ");
             let deliveries = items
@@ -5328,7 +5366,7 @@ fn tool_images_pending(
                 .filter(|(_, item)| user_text(item).is_some_and(|text| text.starts_with(&prefix)))
                 .collect::<Vec<_>>();
             if deliveries.is_empty() {
-                pending.push(task_id.strip_prefix("task:")?.to_owned());
+                pending.push(task_id);
                 continue;
             }
             let &(delivery_index, delivery) = deliveries.first()?;
@@ -5511,7 +5549,7 @@ fn tool_scroll_pending(body: &Value, call_ids: &[String]) -> Option<Vec<String>>
         let task_id = running_task_id(body, call_id)?;
         let delivered = program_terminal_message(body, call_id).is_some();
         if !delivered {
-            pending.push(task_id.strip_prefix("task:")?.to_owned());
+            pending.push(task_id);
         }
     }
     Some(pending)
@@ -5561,21 +5599,24 @@ fn exec_result_is_terminal(text: &str) -> bool {
             ))
 }
 
-/// A program can outlive its initial tool response. The simulated model waits only
-/// for the exact real Lua task receipt; a terminal message with the wrong marker
+/// A tool can outlive its initial response. The simulated model waits only
+/// for the exact real task receipt; a terminal message with the wrong marker
 /// remains a hard mismatch, including when an unrelated task wakes `wait` first.
-fn call_is_lua(body: &Value, id: &str) -> bool {
+fn call_tool_name<'a>(body: &'a Value, id: &str) -> Option<&'a str> {
     body.get("input")
         .or_else(|| body.get("messages"))
         .and_then(Value::as_array)
-        .is_some_and(|items| {
-            items.iter().any(|item| {
-                (item["type"] == "function_call" && item["call_id"] == id && item["name"] == "exec")
-                    || item["tool_calls"].as_array().is_some_and(|calls| {
-                        calls
-                            .iter()
-                            .any(|call| call["id"] == id && call["function"]["name"] == "exec")
-                    })
+        .and_then(|items| {
+            items.iter().find_map(|item| {
+                if item["type"] == "function_call" && item["call_id"] == id {
+                    item["name"].as_str()
+                } else {
+                    item["tool_calls"]
+                        .as_array()?
+                        .iter()
+                        .find(|call| call["id"] == id)?["function"]["name"]
+                        .as_str()
+                }
             })
         })
 }
@@ -5585,10 +5626,10 @@ fn pending_programs(body: &Value, outputs: &[(String, String)]) -> Option<Vec<St
         if tool_output_contains(body, id, marker) {
             continue;
         }
-        if !call_is_lua(body, id) || program_terminal_message(body, id).is_some() {
+        if call_tool_name(body, id).is_none() || program_terminal_message(body, id).is_some() {
             return None;
         }
-        pending.push(running_task_id(body, id)?.strip_prefix("task:")?.to_owned());
+        pending.push(running_task_id(body, id)?);
     }
     Some(pending)
 }
@@ -5597,21 +5638,25 @@ fn program_wait_needed(body: &Value, outputs: &[(String, String)], step: usize) 
         && pending_programs(body, outputs).is_some_and(|pending| !pending.is_empty())
 }
 fn program_terminal_message<'a>(body: &'a Value, id: &str) -> Option<&'a Value> {
-    if !call_is_lua(body, id) {
-        return None;
-    }
+    let tool = call_tool_name(body, id)?;
     let task_id = running_task_id(body, id)?;
     let items = body
         .get("input")
         .or_else(|| body.get("messages"))?
         .as_array()?;
-    let prefix = format!("Task {task_id} for tool exec finished: ");
+    let prefix = format!("Task {task_id} for tool {tool} finished: ");
     items.iter().find(|item| {
         item["role"] == "user"
             && user_text(item).is_some_and(|text| {
-                ["Succeeded.", "Failed.", "Cancelled.", "TimedOut."]
-                    .iter()
-                    .any(|status| text.starts_with(&format!("{prefix}{status}")))
+                [
+                    "Succeeded.",
+                    "Failed.",
+                    "Cancelled.",
+                    "TimedOut.",
+                    "Interrupted.",
+                ]
+                .iter()
+                .any(|status| text.starts_with(&format!("{prefix}{status}")))
             })
     })
 }
@@ -5645,7 +5690,8 @@ pub fn observed_tool_output(body: &Value, call_id: &str) -> Option<String> {
         for (index, text) in texts.into_iter().enumerate() {
             if index == 0 {
                 let task_id = running_task_id(body, call_id)?;
-                let prefix = format!("Task {task_id} for tool exec finished: ");
+                let tool = call_tool_name(body, call_id)?;
+                let prefix = format!("Task {task_id} for tool {tool} finished: ");
                 let status = text.strip_prefix(&prefix)?;
                 let end = status.find('.')? + 1;
                 let rest = status[end..].trim_start_matches('\n');
@@ -5679,7 +5725,11 @@ fn direct_tool_output<'a>(body: &'a Value, call_id: &str) -> Option<Cow<'a, str>
         .iter()
         .rev()
         .find_map(|item| {
-            if item["type"] == "function_call_output" && item["call_id"] == call_id {
+            if matches!(
+                item["type"].as_str(),
+                Some("function_call_output" | "custom_tool_call_output")
+            ) && item["call_id"] == call_id
+            {
                 responses_output_text(&item["output"])
             } else if item["role"] == "tool" && item["tool_call_id"] == call_id {
                 item["content"].as_str().map(Cow::Borrowed)

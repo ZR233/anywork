@@ -127,21 +127,22 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
 ## 工具发现的消费约定
 
 `discover_tools` 把 query trim/lowercase 后作为**一个子串**匹配 toolId，不分词、不把空格
-连接的多个名字当 OR，也没有可传入的分页/limit。生产端最多返回20个 `toolIds`。
+连接的多个名字当 OR，也没有可传入的分页/limit。搜索只返回有界的
+`candidates: [{id, summary}]` 和 `truncated`，不会激活候选工具；已知 ID 使用
+`{ids: [...]}` 精确选择，消费真实 `tools` 说明与 `unavailableIds`。
 
-- automatic root 使用合法共同子串 `delegation_model`，typed 读取必填 `toolIds: String[]`，
-  要求结果实际含 list_delegation_models 与 get_delegation_models，且下一次请求两工具确已
-  出现在声明中；空结果不能代表揭示成功，不能绕过 discover 直接发模型查询。
+- automatic root 使用合法共同子串 `delegation_model`，typed 读取候选 ID，要求结果实际含
+  list_delegation_models 与 get_delegation_models，再一次精确选择两项。下一次请求须有原生
+  声明或精确选择回执提供的 Lua 绑定；候选摘要与 `exec` 描述都不能作为可调用凭据。
 - child 保留初始及发现后的 root-only 声明检查，依次用四个单名字 query：spawn_agent、
-  list_delegation_models、get_delegation_models、evaluate_agent。每次都必须是 typed 空数组，
+  list_delegation_models、get_delegation_models、evaluate_agent。每次候选都必须是 typed 空数组，
   每步后四个 root-only 声明均仍缺席；非空结果（包括20条截断结果）不能证明隔离。
-- 发现回执的 missing/null/非数组、空或重复 ID、超过20条均失败；原 callId/name/query
+- 候选回执的 missing/null/非数组、空或重复 ID、超过20条或截断均失败；原 callId/name/query
   参数必须对应，不复用旧多词查询结果。没有空 query、通配或一次截断列表的漏检捷径。
-- 普通 executor/explorer 的 authored Turn 正常脚本仍是四次真实 discover 模型响应加一次
-  final 响应，共五次 provider 请求。typed reviewer 则是四次隔离发现，再分别真实发现
-  `exec` 与 `get_tool_task`，通过宿主平台的读取命令取得 `work/review-surface.txt` 的完整
-  正文并校验 SHA-256，最后真实 `finish_turn(review)`；同步工具路径共八次请求，
-  后台受理会增加必要的真实等待请求，不以固定调用次数代替完整终态。审查结论不再
+- 普通 executor/explorer 的 authored Turn 保留四次真实隔离搜索及 final。
+  typed reviewer 按真实目录取得 `exec_command` 与 `get_tool_task`，通过顶层命令读取
+  `work/review-surface.txt` 的完整正文并校验 SHA-256，最后真实 `finish_turn(review)`。
+  精确选择与后台受理会增加必要的真实请求，不以固定调用次数代替完整终态。审查结论不再
   从自然 final 文案猜测。四个隔离 callId 使用同 Turn 前缀及各自索引，父新 authored 返修
   输入有新的前缀，不重复调用身份、不提高生产 step limit。review-feedback 的自动回送没有
   新的 authored marker，执行者复用其已有工具历史，新增请求只处理实际 wrapper。
@@ -202,7 +203,7 @@ call ID、tool 名、参数和 task 身份精确关联；受理回执及被其�
 窗口或步骤上限规避异步路径。
 
 终态报告中的投影与完整 opaque payload 是不同的证据。普通 typed 消费者继续核对完整
-结果投影；需要完整命令记录的 `exec` 仍通过 `get_tool_task` 获取并验证原 payload 的格式、
+结果投影；需要完整命令记录的 `exec_command` 仍通过 `get_tool_task` 获取并验证原 payload 的格式、
 版本、连续 UTF-8 字节游标及完整长度。任务控制查询自身的异步完成也遵守同一原工具身份
 与终态约束，不递归创建新的任务查询链。
 
