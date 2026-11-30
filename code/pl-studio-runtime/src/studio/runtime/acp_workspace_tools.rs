@@ -353,6 +353,8 @@ impl WorkspaceTools {
             tasks: Some(Arc::new(TaskPort {
                 owner: Arc::downgrade(&self),
                 current: task_id.clone(),
+                authorization: policy.authorization.clone(),
+                cancellation: cancellation.clone(),
             })),
         };
         let lease = self
@@ -732,8 +734,48 @@ impl Tool for WorkspaceTaskTool {
 struct TaskPort {
     owner: Weak<WorkspaceTools>,
     current: String,
+    authorization: Option<pl_core::tool::opaque::ToolAuthorization>,
+    cancellation: CancellationToken,
 }
 impl CommandTaskAccess for TaskPort {
+    fn validate_execution(&self) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async move {
+            let owner = self
+                .owner
+                .upgrade()
+                .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+            if self.cancellation.is_cancelled() || owner.closed.is_cancelled() {
+                return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            }
+            if self
+                .authorization
+                .as_ref()
+                .is_some_and(|authorization| !authorization.is_active())
+            {
+                return Err(ToolError::new(
+                    pl_core::thread::ThreadError::ToolPermissionRevoked,
+                ));
+            }
+            Ok(())
+        })
+    }
+    fn wait_until_unavailable<'a>(
+        &'a self,
+        receipt: &'a str,
+    ) -> BoxFuture<'a, Result<CommandTask, ToolError>> {
+        Box::pin(async move {
+            let owner = self
+                .owner
+                .upgrade()
+                .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+            owner
+                .tasks
+                .observe_stop(receipt)
+                .await
+                .map_err(ToolError::new)?;
+            self.get(receipt)
+        })
+    }
     fn current_receipt(&self) -> Option<String> {
         self.owner
             .upgrade()?

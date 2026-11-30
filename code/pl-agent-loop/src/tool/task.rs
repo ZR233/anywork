@@ -236,6 +236,29 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
             },
         ))
     }
+    /// Observes completion or cancellation without taking control of the task.
+    pub async fn observe_stop(&self, id: &str) -> Result<(), ExecutionError> {
+        let (lease, cancellation) = {
+            let state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let entry = state
+                .entries
+                .get(id)
+                .ok_or_else(|| ExecutionError::NotFound(id.into()))?;
+            (
+                ExecutionLease {
+                    result: entry.result.subscribe(),
+                },
+                entry.cancellation.clone(),
+            )
+        };
+        tokio::select! {
+            _ = cancellation.cancelled() => Ok(()),
+            result = lease.wait() => result.map(|_| ()),
+        }
+    }
     /// The caller persists any required cancellation fact before issuing the request here.
     pub fn cancel(&self, id: &str) -> Result<TaskCancellationReceipt, ExecutionError> {
         let state = self
@@ -335,6 +358,36 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn stop_observation_finishes_on_cancel_before_execution_cleanup() {
+        let tasks = ExecutionTasks::default();
+        let token = CancellationToken::new();
+        let operation = token.clone();
+        let (release, cleanup) = tokio::sync::oneshot::channel();
+        let identity = ExecutionIdentity::new("cancel-before-cleanup".into(), "command".into());
+        let id = identity.task_id.clone();
+        let lease = tasks
+            .start(identity, token, async move {
+                operation.cancelled().await;
+                cleanup.await.unwrap();
+                42
+            })
+            .unwrap();
+        let observed = tasks.observe_stop(&id);
+        tokio::pin!(observed);
+        assert!(futures::poll!(observed.as_mut()).is_pending());
+        tasks.cancel(&id).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), observed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!tasks.get(&id).unwrap().0.finished);
+        release.send(()).unwrap();
+        assert_eq!(*lease.wait().await.unwrap(), 42);
+        tasks.stop_admission();
+        tasks.join().await;
+    }
+
     #[tokio::test]
     async fn abandoned_observation_keeps_accepted_future_owned_until_close_and_join() {
         let tasks = ExecutionTasks::default();

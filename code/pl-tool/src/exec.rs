@@ -48,3 +48,11 @@ pub fn saved_command_resources(
 }
 pub const TOOL_EXEC: &str = "exec_command";
 pub const TOOL_WRITE_STDIN: &str = "write_stdin";
+
+/// Scheduling hint from the same strict input validator used before execution.
+pub fn requests_background(input: &pl_core::context::OpaquePayload) -> bool {
+    input.format() == "application/json"
+        && input.version() == 1
+        && parse_and_validate_exec_input(input.content())
+            .is_ok_and(|input| input.into_input().background)
+}
