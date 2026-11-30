@@ -201,6 +201,70 @@ async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_ins
     Ok(())
 }
 
+#[tokio::test]
+async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
+    let runtime = &host.runtime;
+    let result = async {
+        runtime.tool_refresh.stopping.cancel();
+        background_task::finish(&runtime.tool_refresh.task).await?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        let record = runtime.create_thread(&project.id, "Catalog").await?;
+        let thread = runtime.ensure_thread_owner(&record.id).await?;
+        let stopping = tokio_util::sync::CancellationToken::new();
+        let mut attempted = None;
+
+        let without_authorization = CatalogSources::default();
+        save_fixture_bot(runtime, &project.id, 0, true).await?;
+        let mut with_authorization = CatalogSources::default();
+        with_authorization.observe_bots(&runtime.read_bots().await?);
+
+        for (sources, authorized, revoke) in [
+            (&without_authorization, false, false),
+            (&with_authorization, true, false),
+            (&without_authorization, false, true),
+        ] {
+            if revoke {
+                save_fixture_bot(runtime, &project.id, 1, false).await?;
+            }
+            let (_updates, latest) = tokio::sync::watch::channel(sources.clone());
+            let before = thread.snapshot().runtime_bundle.revision;
+            tokio::time::timeout(
+                REFRESH_TIMEOUT,
+                runtime.refresh_thread_catalog(
+                    sources,
+                    &mut attempted,
+                    &record.id,
+                    &thread,
+                    &stopping,
+                    &latest,
+                ),
+            )
+            .await?;
+            anyhow::ensure!(
+                thread.snapshot().runtime_bundle.revision > before,
+                "catalog did not install after bundle {before} with authorized={authorized}",
+            );
+            if authorized {
+                thread
+                    .reveal_tools(BOT_TOOL_IDS.map(str::to_owned).to_vec())
+                    .await?;
+            } else {
+                assert_bot_tools_unknown(&thread).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    result?;
+    shutdown?;
+    Ok(())
+}
+
 async fn save_fixture_bot(
     runtime: &StudioRuntime,
     workspace_id: &str,

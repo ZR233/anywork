@@ -127,6 +127,8 @@ pub(crate) struct NativeBundleOwner<'a> {
     pub config: &'a crate::config::ConfigRuntime,
     pub thread: &'a pl_core::thread::ThreadHandle,
     pub snapshot: &'a ThreadSnapshot,
+    /// The authorization already captured by an event-driven catalog refresh.
+    pub bot_tools_enabled: Option<bool>,
 }
 
 pub(crate) fn bundle_base(
@@ -183,6 +185,7 @@ impl NativeModelConfiguration {
             config: config_owner,
             thread,
             snapshot,
+            bot_tools_enabled,
         } = owner;
         // Freeze exposure and resolve every fallible control input before physical allocation.
         let profiles = config_owner.agent_profiles_snapshot()?;
@@ -202,6 +205,7 @@ impl NativeModelConfiguration {
                 snapshot,
                 &self.config,
                 &self.route,
+                bot_tools_enabled,
                 cancellation.clone(),
             )
             .await?;

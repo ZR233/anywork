@@ -403,6 +403,9 @@ impl StudioRuntime {
         }) {
             return;
         }
+        // The candidate and its fingerprint describe the same observed authorization.
+        // Reading live bot configuration again could assemble a newer grant under this key.
+        let bot_tools_enabled = sources.0.keys().any(|key| key.starts_with("bot-tools:"));
         tracing::debug!(target: "thread_preparation", thread_id = %id, stage = "catalog_refresh", "starting");
         let attempt = cancellation.child_token();
         let result = {
@@ -422,6 +425,7 @@ impl StudioRuntime {
                             config: &self.config_runtime,
                             thread,
                             snapshot: &snapshot,
+                            bot_tools_enabled: Some(bot_tools_enabled),
                         },
                         attempt.clone(),
                         identity,

@@ -37,6 +37,7 @@ pub(super) struct PreparedThreadTools {
 pub(super) enum CatalogPreparation {
     Initial,
     Refresh {
+        bot_tools_enabled: Option<bool>,
         lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
         commands: Option<crate::thread_assembler::StudioCommandProcesses>,
         remote: Option<Box<pl_tool::remote::SshWorkspaceBinding>>,
@@ -490,7 +491,14 @@ impl StudioThreadFactory {
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
         if thread_id == root_thread_id {
-            if self.services.bots.has_authorized_bot(&project.id).await {
+            let bot_tools_enabled = match &preparation {
+                CatalogPreparation::Refresh {
+                    bot_tools_enabled: Some(enabled),
+                    ..
+                } => *enabled,
+                _ => self.services.bots.has_authorized_bot(&project.id).await,
+            };
+            if bot_tools_enabled {
                 tools = tools.with_bot_tools(self.services.bots.clone(), project.id.clone())?;
             }
             if bot.is_some() {

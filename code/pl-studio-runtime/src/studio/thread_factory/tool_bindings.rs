@@ -271,6 +271,7 @@ impl StudioThreadFactory {
         snapshot: &ThreadSnapshot,
         config: &crate::StudioConfig,
         route: &pl_model::config::ResolvedModelRoute,
+        bot_tools_enabled: Option<bool>,
         cancellation: tokio_util::sync::CancellationToken,
     ) -> Result<
         (
@@ -425,6 +426,7 @@ impl StudioThreadFactory {
                 },
                 &binding.lifetime,
                 CatalogPreparation::Refresh {
+                    bot_tools_enabled,
                     lsp_lease: binding.lsp_lease.clone(),
                     policy_key: binding.policy_key.clone(),
                     policies: binding.policies.clone(),
