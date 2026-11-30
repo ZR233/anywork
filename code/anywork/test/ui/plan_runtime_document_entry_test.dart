@@ -148,7 +148,7 @@ void main() {
       tester
           .widget<Text>(find.byKey(StudioDriverKeys.rightSidebarTab('plan')))
           .data,
-      '计划',
+      '实施计划',
       reason: '导航标题不再重复 Markdown 文档标题',
     );
 

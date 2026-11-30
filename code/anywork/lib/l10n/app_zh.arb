@@ -3447,9 +3447,11 @@
   "rightSidebarResize": "调整右侧边栏宽度；支持拖动与双击恢复默认",
   "rightSidebarTabWorkflow": "工作流",
   "rightSidebarTabPlan": "计划",
+  "rightSidebarTabPlanHistory": "历史计划",
   "rightSidebarTabTodo": "待办",
   "rightSidebarTabSteps": "执行步骤",
   "rightSidebarCloseFile": "关闭文件",
+  "rightSidebarClosePlanHistory": "关闭历史计划",
   "fileReadingFailed": "文件读取失败：{error}",
   "@fileReadingFailed": {
     "placeholders": {

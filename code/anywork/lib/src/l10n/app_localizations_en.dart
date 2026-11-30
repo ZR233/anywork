@@ -8565,6 +8565,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get rightSidebarTabPlan => 'Plan';
 
   @override
+  String get rightSidebarTabPlanHistory => 'Plan history';
+
+  @override
   String get rightSidebarTabTodo => 'Todo';
 
   @override
@@ -8572,6 +8575,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get rightSidebarCloseFile => 'Close file';
+
+  @override
+  String get rightSidebarClosePlanHistory => 'Close plan history';
 
   @override
   String fileReadingFailed(String error) {

@@ -8076,6 +8076,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rightSidebarTabPlan => '计划';
 
   @override
+  String get rightSidebarTabPlanHistory => '历史计划';
+
+  @override
   String get rightSidebarTabTodo => '待办';
 
   @override
@@ -8083,6 +8086,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get rightSidebarCloseFile => '关闭文件';
+
+  @override
+  String get rightSidebarClosePlanHistory => '关闭历史计划';
 
   @override
   String fileReadingFailed(String error) {

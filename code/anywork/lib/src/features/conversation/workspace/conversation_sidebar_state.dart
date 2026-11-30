@@ -1,5 +1,5 @@
 /// 统一右侧边栏的面板种类。
-enum ConversationSidebarPanelKind { workflow, plan, file, todo }
+enum ConversationSidebarPanelKind { workflow, plan, planHistory, file, todo }
 
 /// 统一右侧边栏的宽度/覆盖呈现模式。
 enum ConversationSidebarLayoutMode { split, expanded }
@@ -16,7 +16,8 @@ class ConversationSidebarState<F> {
   String? _planIdentity;
   String? _lastPendingPlanIdentity;
   F? _file;
-  ConversationSidebarPanelKind? _returnKindOnFileClose;
+  final Map<ConversationSidebarPanelKind, ConversationSidebarPanelKind>
+  _returnKindOnClose = {};
 
   bool get isOpen => _open && _activeKind != null;
   ConversationSidebarPanelKind? get activeKind => _activeKind;
@@ -52,9 +53,10 @@ class ConversationSidebarState<F> {
           _open = false;
         }
       }
-      if (identity == null &&
-          _returnKindOnFileClose == ConversationSidebarPanelKind.plan) {
-        _returnKindOnFileClose = null;
+      if (identity == null) {
+        _returnKindOnClose.removeWhere(
+          (_, returnKind) => returnKind == ConversationSidebarPanelKind.plan,
+        );
       }
     }
 
@@ -116,35 +118,68 @@ class ConversationSidebarState<F> {
   }
 
   void openFile(F file) {
-    if (_open &&
-        _activeKind != null &&
-        _activeKind != ConversationSidebarPanelKind.file) {
-      _returnKindOnFileClose = _activeKind;
-    } else if (!_open) {
-      _returnKindOnFileClose = null;
-    }
     _file = file;
-    _activeKind = ConversationSidebarPanelKind.file;
-    _open = true;
-    _modeByKind[ConversationSidebarPanelKind.file] =
-        ConversationSidebarLayoutMode.split;
+    openTemporaryPanel(ConversationSidebarPanelKind.file);
   }
 
   void closeFile({
     List<ConversationSidebarPanelKind> remainingAvailable = const [],
   }) {
     _file = null;
-    _modeByKind.remove(ConversationSidebarPanelKind.file);
-    final returnKind = _returnKindOnFileClose;
-    _returnKindOnFileClose = null;
-    if (_activeKind == ConversationSidebarPanelKind.file) {
-      if (returnKind != null && remainingAvailable.contains(returnKind)) {
-        _activeKind = returnKind;
-        _open = true;
-      } else {
-        _open = false;
-        _activeKind = null;
+    closeTemporaryPanel(
+      ConversationSidebarPanelKind.file,
+      remainingAvailable: remainingAvailable,
+    );
+  }
+
+  /// Open a newly selected document with the default split layout.
+  void openTemporaryPanel(ConversationSidebarPanelKind kind) {
+    if (!isOpen) {
+      _returnKindOnClose.remove(kind);
+    } else if (_activeKind != kind) {
+      final active = _activeKind!;
+      var predecessor = active;
+      var target = _returnKindOnClose[predecessor];
+      while (target != null && target != kind) {
+        predecessor = target;
+        target = _returnKindOnClose[predecessor];
       }
+      // Move a reopened tab ahead of the active tab without leaving a cycle.
+      if (target == kind) {
+        _setReturnKind(predecessor, _returnKindOnClose[kind]);
+      }
+      _returnKindOnClose[kind] = active;
+    }
+    _modeByKind.remove(kind);
+    openPanel(kind);
+  }
+
+  void closeTemporaryPanel(
+    ConversationSidebarPanelKind kind, {
+    Iterable<ConversationSidebarPanelKind> remainingAvailable = const [],
+  }) {
+    _modeByKind.remove(kind);
+    final returnKind = _returnKindOnClose.remove(kind);
+    final fallback = remainingAvailable.contains(returnKind)
+        ? returnKind
+        : null;
+    // Keep tabs that were opened from this tab connected to its fallback.
+    for (final entry in _returnKindOnClose.entries.toList()) {
+      if (entry.value == kind) _setReturnKind(entry.key, fallback);
+    }
+    if (_activeKind != kind) return;
+    _activeKind = fallback;
+    _open = _open && _activeKind != null;
+  }
+
+  void _setReturnKind(
+    ConversationSidebarPanelKind kind,
+    ConversationSidebarPanelKind? target,
+  ) {
+    if (target == null) {
+      _returnKindOnClose.remove(kind);
+    } else {
+      _returnKindOnClose[kind] = target;
     }
   }
 
@@ -161,10 +196,10 @@ class ConversationSidebarState<F> {
 
   /// 当可用面板集合变化且当前选中面板已消失时，收敛为收起态，避免空白边栏。
   void reconcileAvailable(Set<ConversationSidebarPanelKind> available) {
-    if (_returnKindOnFileClose != null &&
-        !available.contains(_returnKindOnFileClose)) {
-      _returnKindOnFileClose = null;
-    }
+    _returnKindOnClose.removeWhere(
+      (kind, target) =>
+          !available.contains(kind) || !available.contains(target),
+    );
     if (_activeKind != null && !available.contains(_activeKind)) {
       _open = false;
       _activeKind = null;

@@ -51,29 +51,10 @@ class PlanDetailConnector extends ConsumerWidget {
           if (readout == null || !readout.isCurrent()) return loading();
           final document = readout.plan?.document;
           if (document == null || document.markdown.isEmpty) return null;
-          return TimelineMarkdown(
-            key: StudioDriverKeys.planDetailsMarkdown,
-            id: identity,
+          return PlanDocumentMarkdown(
+            identity: identity,
             text: document.markdown,
-            isSafeLink: (url) => safeExternalWebUrl(url) != null,
-            onLink: (raw) {
-              final url = safeExternalWebUrl(raw);
-              if (url == null || !context.mounted || !readout.isCurrent()) {
-                return;
-              }
-              unawaited(
-                ref.read(externalUrlLauncherProvider)(url).catchError((
-                  Object error,
-                ) {
-                  if (context.mounted && readout.isCurrent()) {
-                    ScaffoldMessenger.of(
-                      context,
-                    ).showSnackBar(SnackBar(content: Text(error.toString())));
-                  }
-                }),
-              );
-            },
-            imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
+            isCurrent: readout.isCurrent,
           );
         },
       ),
@@ -103,28 +84,44 @@ class AcpPlanDetailConnector extends ConsumerWidget {
       identity: identity,
       body: markdown == null || markdown.isEmpty
           ? null
-          : TimelineMarkdown(
-              key: StudioDriverKeys.planDetailsMarkdown,
-              id: identity,
-              text: markdown,
-              isSafeLink: (url) => safeExternalWebUrl(url) != null,
-              onLink: (raw) {
-                final url = safeExternalWebUrl(raw);
-                if (url == null) return;
-                unawaited(
-                  ref.read(externalUrlLauncherProvider)(url).catchError((
-                    Object error,
-                  ) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(
-                        context,
-                      ).showSnackBar(SnackBar(content: Text(error.toString())));
-                    }
-                  }),
-                );
-              },
-              imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
-            ),
+          : PlanDocumentMarkdown(identity: identity, text: markdown),
     );
   }
+}
+
+/// Shared Markdown rendering and link handling for Plan reading surfaces.
+class PlanDocumentMarkdown extends ConsumerWidget {
+  const PlanDocumentMarkdown({
+    super.key,
+    required this.identity,
+    required this.text,
+    this.isCurrent,
+  });
+
+  final String identity;
+  final String text;
+  final bool Function()? isCurrent;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) => TimelineMarkdown(
+    key: StudioDriverKeys.planDetailsMarkdown,
+    id: identity,
+    text: text,
+    isSafeLink: (url) => safeExternalWebUrl(url) != null,
+    onLink: (raw) {
+      final url = safeExternalWebUrl(raw);
+      if (url == null || !context.mounted || isCurrent?.call() == false) {
+        return;
+      }
+      unawaited(
+        ref.read(externalUrlLauncherProvider)(url).catchError((Object error) {
+          if (context.mounted && isCurrent?.call() != false) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(error.toString())));
+          }
+        }),
+      );
+    },
+    imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
+  );
 }
