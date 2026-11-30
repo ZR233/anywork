@@ -27,21 +27,33 @@ pub(super) enum Step {
     Coalescing(Instant),
 }
 
-pub(super) struct Inner {
+pub(super) struct DesktopHistory {
     pub(super) store: StudioStore,
     pub(super) thread: crate::Thread,
     pub(super) conversation: Arc<crate::studio::conversation_store::ConversationStore>,
-    /// This writer incarnation's coordinator identity; see [`NEXT_WRITER_INCARNATION`].
-    pub(super) owner: usize,
-    /// One durable history reader for the life of this writer.
-    ///
-    /// The history database is the single ordinal/identity allocator, so the writer opens it once
-    /// instead of per effect; the pool has one connection, so every batch stays a short
-    /// single-writer transaction and two consecutive effects cannot interleave their allocations.
-    pub(super) history: tokio::sync::OnceCell<HistoryStore>,
+    owner: usize,
+}
+
+pub(super) struct Inner {
+    pub(super) thread_id: String,
+    pub(super) desktop: Option<DesktopHistory>,
+    pub(super) history: HistoryStore,
     pub(super) channel: Arc<HistoryChannel>,
     pub(super) changed: Arc<tokio::sync::Notify>,
     history_observer_stop: tokio::sync::watch::Sender<bool>,
+}
+
+impl Inner {
+    pub(super) fn desktop(&self) -> &DesktopHistory {
+        self.desktop.as_ref().expect("desktop history sink")
+    }
+}
+
+async fn retry_notified(inner: &Inner) {
+    match &inner.desktop {
+        Some(desktop) => desktop.store.thread_persistence().retry_notified().await,
+        None => std::future::pending().await,
+    }
 }
 
 impl Drop for Inner {
@@ -88,7 +100,7 @@ impl std::fmt::Debug for ThreadStorageSink {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("ThreadStorageSink")
-            .field("thread_id", &self.0.thread.id)
+            .field("thread_id", &self.0.thread_id)
             .finish_non_exhaustive()
     }
 }
@@ -136,24 +148,14 @@ fn output_transfer_plan(
     (plan, covered)
 }
 
-/// The writer's single durable history reader, opened on first use.
-///
-/// The handle comes from the per-Thread shared writer registry, so this sink's effect commit and a
-/// live subscription's ordinal reservation share one ordered writer identity — one SQLite write
-/// connection — instead of two independent writers racing for `history.sqlite`'s write lock. Reads
-/// stay on their own read-only connections in WAL, so they are never queued behind this one.
-pub(super) async fn history_store(inner: &Inner) -> Result<HistoryStore> {
-    let opened = inner
-        .history
-        .get_or_try_init(|| async { inner.store.history(&inner.thread.id).await })
-        .await?;
-    Ok(opened.clone())
-}
-
 /// Publishes the current queue state so `wait_for_drain` and the product snapshot never report a
 /// Thread as finished while an admitted History export is still queued.
 pub(super) fn report(inner: &Inner, progress: &Progress) {
-    report_with_calls(inner, progress, Some(inner.store.calls()));
+    report_with_calls(
+        inner,
+        progress,
+        inner.desktop.as_ref().map(|desktop| desktop.store.calls()),
+    );
 }
 
 /// History-only observers pass no capability to sample or republish global calls state.
@@ -163,6 +165,9 @@ fn report_with_calls(
     calls: Option<&crate::studio::storage::calls::CallsStore>,
 ) {
     inner.channel.report(progress);
+    let Some(desktop) = &inner.desktop else {
+        return;
+    };
     let pending = progress
         .effects
         .front()
@@ -206,9 +211,9 @@ fn report_with_calls(
         oldest_pending_age_millis,
         pressure_paused: progress.pressure_paused,
     };
-    inner.store.thread_persistence().report(
-        &inner.thread.id,
-        inner.owner,
+    desktop.store.thread_persistence().report(
+        &inner.thread_id,
+        desktop.owner,
         ThreadPersistenceReport {
             pending,
             error: progress.error.clone(),
@@ -250,11 +255,29 @@ impl ThreadStorageSink {
         );
         // Complete any one-shot format upgrade before reserving a new writer
         // incarnation. Maintenance must never retire this initializer's channel.
-        store.history(&thread.id).await?;
+        let history = store.history(&thread.id).await?;
         let owner = NEXT_WRITER_INCARNATION.fetch_add(1, Ordering::Relaxed);
         let registration = store.thread_persistence().claim(&thread.id, owner)?;
         let channel = registration.channel.clone();
         let conversation = store.conversation_store(&thread.id).await?;
+        let desktop = DesktopHistory {
+            store,
+            thread,
+            conversation,
+            owner,
+        };
+        Self::start(history, channel, Some((desktop, registration))).await
+    }
+
+    pub(super) async fn start(
+        history: HistoryStore,
+        channel: Arc<HistoryChannel>,
+        desktop: Option<(
+            DesktopHistory,
+            super::super::coordinator::HistoryWriterRegistration,
+        )>,
+    ) -> Result<Self> {
+        let (desktop, registration) = desktop.unzip();
         let mut workers = channel.workers.lock().await;
         ensure!(
             !channel.stopping.is_cancelled(),
@@ -265,11 +288,9 @@ impl ThreadStorageSink {
         let writer_lease = channel.step_lock.lock().await;
         let (history_observer_stop, mut stop_observer) = tokio::sync::watch::channel(false);
         let inner = Arc::new(Inner {
-            store,
-            thread,
-            conversation,
-            owner,
-            history: tokio::sync::OnceCell::new(),
+            thread_id: history.thread_id().to_owned(),
+            desktop,
+            history,
             changed: channel.changed.clone(),
             channel: channel.clone(),
             history_observer_stop,
@@ -397,7 +418,7 @@ impl ThreadStorageSink {
                             note_absorbed_conflict(&inner);
                             tokio::select! {
                                 () = tokio::time::sleep(Duration::from_secs(1)) => {},
-                                () = inner.store.thread_persistence().retry_notified() => {},
+                                () = retry_notified(&inner) => {},
                                 () = inner.channel.stopping.cancelled() => {},
                             }
                         }
@@ -415,9 +436,10 @@ impl ThreadStorageSink {
     }
 
     pub(crate) fn native_call_sink(&self) -> crate::studio::storage::calls::NativeCallSink {
-        self.0.store.calls().native_call_sink(
-            &self.0.thread.root_thread_id,
-            &self.0.thread.id,
+        let desktop = self.0.desktop();
+        desktop.store.calls().native_call_sink(
+            &desktop.thread.root_thread_id,
+            &self.0.thread_id,
             self.1.clone(),
         )
     }
@@ -426,7 +448,7 @@ impl ThreadStorageSink {
         ThreadStorageBinding::new(
             self.clone(),
             self.0.channel.clone(),
-            self.0.conversation.clone(),
+            self.0.desktop().conversation.clone(),
         )
     }
 }
@@ -602,7 +624,7 @@ fn note_absorbed_conflict(inner: &Inner) {
 
 impl ThreadStorageSink {
     fn storage_status(&self, thread_id: &str, inspect_idle: bool) -> StorageIdleStatus {
-        if thread_id != self.0.thread.id {
+        if thread_id != self.0.thread_id {
             return StorageIdleStatus {
                 pressure: StoragePressure {
                     error: Some(storage_error("Thread persistence owner mismatch")),
@@ -689,7 +711,7 @@ impl ThreadStorageSink {
         attempt_id: &str,
         item_id: &str,
     ) -> Result<(), ColdStoreError> {
-        if thread_id != self.0.thread.id {
+        if thread_id != self.0.thread_id {
             return Err(ColdStoreError {
                 source: Box::new(std::io::Error::other("Thread persistence owner mismatch")),
             });
@@ -728,7 +750,7 @@ impl ThreadStorageSink {
         &self,
         thread_id: &str,
     ) -> Option<tokio::sync::watch::Receiver<()>> {
-        (thread_id == self.0.thread.id).then(|| self.0.channel.pressure_changed.subscribe())
+        (thread_id == self.0.thread_id).then(|| self.0.channel.pressure_changed.subscribe())
     }
 
     pub(crate) fn reserve_operation_output(
@@ -737,7 +759,7 @@ impl ThreadStorageSink {
         operation_id: &str,
         max_bytes: u64,
     ) -> Result<u64, ColdStoreError> {
-        if thread_id != self.0.thread.id {
+        if thread_id != self.0.thread_id {
             return Err(cold_error("Thread persistence owner mismatch"));
         }
         self.0
@@ -760,7 +782,7 @@ impl ThreadStorageSink {
         operation_id: &str,
         accepted_bytes: u64,
     ) -> Result<(), ColdStoreError> {
-        if thread_id != self.0.thread.id {
+        if thread_id != self.0.thread_id {
             return Err(cold_error("Thread persistence owner mismatch"));
         }
         // The typed refusal a ceiling cannot hold must reach the caller unchanged: it is what makes
@@ -772,7 +794,7 @@ impl ThreadStorageSink {
     }
 
     pub(crate) fn release_operation_output(&self, thread_id: &str, operation_id: &str) {
-        if thread_id == self.0.thread.id {
+        if thread_id == self.0.thread_id {
             self.0.channel.release_operation_output(operation_id);
         }
     }
@@ -793,7 +815,7 @@ impl ThreadStorageSink {
         if self.0.channel.stopping.is_cancelled() {
             return Err(cold_error("history writer is stopped"));
         }
-        if thread_id != self.0.thread.id
+        if thread_id != self.0.thread_id
             || write.effect.thread_id != thread_id
             || write.effect.sequence == 0
         {
@@ -813,11 +835,13 @@ impl ThreadStorageSink {
         }
         let sequence = write.effect.sequence;
         #[cfg(feature = "benchmarks")]
-        self.0
-            .store
-            .calls()
-            .observation()
-            .increment(BenchMetric::EffectEncode);
+        if let Some(desktop) = &self.0.desktop {
+            desktop
+                .store
+                .calls()
+                .observation()
+                .increment(BenchMetric::EffectEncode);
+        }
         let bytes = encoded_bytes(&write.effect);
         let mut progress = lock_progress(&self.0);
         if progress.stopped {
@@ -952,7 +976,11 @@ impl ThreadStorageSink {
             }
             let admitted_at = Instant::now();
             progress.effects.push_back(QueuedEffect {
-                _conversation: Some(self.0.conversation.clone()),
+                _conversation: self
+                    .0
+                    .desktop
+                    .as_ref()
+                    .map(|desktop| desktop.conversation.clone()),
                 sequence,
                 admitted_at,
                 write: write.clone(),
@@ -1074,24 +1102,14 @@ impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
         thread: &str,
         id: &str,
     ) -> Result<Option<pl_core::thread::cold::DurableToolTask>, ColdStoreError> {
-        if thread != self.0.thread.id {
+        if thread != self.0.thread_id {
             return Err(cold_error("tool task belongs to another Thread"));
         }
         async fn read(
             inner: &Inner,
             id: &str,
         ) -> Result<Option<pl_core::thread::cold::DurableToolTask>> {
-            let reader = match inner.store.open_history_reader(&inner.thread.id).await {
-                Ok(reader) => reader,
-                Err(error)
-                    if error
-                        .downcast_ref::<crate::StudioError>()
-                        .is_some_and(|error| error.code == crate::StudioErrorCode::NotFound) =>
-                {
-                    return Ok(None);
-                }
-                Err(error) => return Err(error),
-            };
+            let reader = inner.history.reader();
             let result = crate::studio::storage::tool_task::read(&reader, id).await;
             reader.close().await;
             Ok(result?)

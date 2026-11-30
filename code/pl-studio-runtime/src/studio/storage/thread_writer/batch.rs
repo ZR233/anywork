@@ -186,7 +186,7 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
         report(inner, &progress);
     }
 
-    let history = history_store(inner).await?;
+    let history = inner.history.clone();
     let database_id = history.database_id().to_owned();
     let database_started = Instant::now();
     lock_progress(inner).enter_stage(Some(HistoryStage::SqlCommit), database_started);
@@ -213,7 +213,7 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     if let Err(error) = committed {
         tracing::debug!(
             target: "conversation_work",
-            thread_id = inner.thread.id,
+            thread_id = inner.thread_id,
             batch_effects = effects.len(),
             prepared_elapsed_us = database_started.duration_since(started).as_micros() as u64,
             database_elapsed_us,
@@ -225,9 +225,11 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     }
 
     let confirmation_started = Instant::now();
-    inner
-        .conversation
-        .confirm_committed(&CommittedBatch { database_id })?;
+    if let Some(desktop) = &inner.desktop {
+        desktop
+            .conversation
+            .confirm_committed(&CommittedBatch { database_id })?;
+    }
     inner
         .channel
         .order_index
@@ -237,7 +239,7 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     report(inner, &progress);
     tracing::debug!(
         target: "conversation_work",
-        thread_id = inner.thread.id,
+        thread_id = inner.thread_id,
         batch_effects = effects.len(),
         first_effect = effects.first().expect("nonempty batch").sequence,
         last_effect = effects.last().expect("nonempty batch").sequence,

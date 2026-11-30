@@ -246,7 +246,7 @@ async fn saved_current(
 pub(super) async fn live_projection(
     sink: &ThreadStorageSink,
 ) -> Result<crate::studio::thread_projection::LiveProjection> {
-    let current = saved_current(&sink.0.store, &sink.0.thread).await?;
+    let current = saved_current(&sink.0.desktop().store, &sink.0.desktop().thread).await?;
     let epoch = match current {
         Some(current) => current.saved_runtime_epoch,
         None => RuntimeEpoch::new(),
@@ -256,8 +256,9 @@ pub(super) async fn live_projection(
         sink.0.channel.order_index(),
         epoch,
         sink.0
+            .desktop()
             .store
-            .history(&sink.0.thread.id)
+            .history(&sink.0.thread_id)
             .await?
             .database_id()
             .to_owned(),
@@ -384,14 +385,14 @@ impl Fixture {
         &mut self,
         write: &Arc<HistoryExport>,
     ) -> Result<Arc<PreparedEffect>> {
-        let id = self.sink.0.thread.id.clone();
+        let id = self.sink.0.thread_id.clone();
         self.sink.admit(&id, write.clone())?;
         self.project(write)
     }
 
     pub(super) fn project(&mut self, write: &Arc<HistoryExport>) -> Result<Arc<PreparedEffect>> {
         let prepared = self.projection.prepare_committed(
-            (&self.sink.0.thread).into(),
+            (&self.sink.0.desktop().thread).into(),
             &write.effect,
             &write.state,
         )?;
@@ -410,7 +411,7 @@ impl Fixture {
         self.sink
             .0
             .channel
-            .await_handoff_durable(&self.sink.0.thread.id, sequence)
+            .await_handoff_durable(&self.sink.0.thread_id, sequence)
             .await?;
         self.sink.0.channel.stop_and_join().await
     }

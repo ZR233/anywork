@@ -101,7 +101,7 @@ impl WriterFixture {
         let (working, idle_threads) = self.threads.split_at_mut(1);
         let active = &mut working[0];
         let sequence = active.sequence + 1;
-        let id = active.sink.0.thread.id.clone();
+        let id = active.sink.0.thread_id.clone();
         let write = Arc::new(HistoryExport {
             effect: Arc::new(pl_core::thread::ThreadEffectBatch {
                 thread_id: id.clone(),
@@ -124,7 +124,7 @@ impl WriterFixture {
             .next_unprojected()
             .context("admitted benchmark effect is owed a live projection")?;
         let prepared = active.projection.prepare_committed(
-            (&active.sink.0.thread).into(),
+            (&active.sink.0.desktop().thread).into(),
             &write.effect,
             &write.state,
         )?;
@@ -160,7 +160,7 @@ impl WriterFixture {
     /// Read back the authoritative reliable facts outside the per-effect latency samples.
     pub(crate) async fn verify_reliable(&self) -> Result<u64> {
         let active = &self.threads[0];
-        let history = self.store.history(&active.sink.0.thread.id).await?;
+        let history = self.store.history(&active.sink.0.thread_id).await?;
         let status = active.sink.0.channel.subscribe().borrow().clone();
         ensure!(
             history.reader().head().await? == u64::from(active.sequence != 0)
