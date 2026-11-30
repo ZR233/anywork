@@ -7,9 +7,9 @@ use std::path::Path;
 
 mod schema;
 
-use schema::{BotConfigV1, BotConfigV2, BotConfigV3, BotConfigV4};
+use schema::{BotConfigV1, BotConfigV2, BotConfigV3, BotConfigV4, BotConfigV5};
 
-pub const BOT_CONFIG_SCHEMA_VERSION: u32 = 4;
+pub const BOT_CONFIG_SCHEMA_VERSION: u32 = 5;
 pub(super) const BOT_CONFIG_ENTITY: &str = "bot_config";
 pub(super) const BOT_CONFIG_VERSION_KEY: &str = "schema_version";
 
@@ -136,7 +136,7 @@ fn persist_config_bytes(path: &Path, contents: &str) -> Result<(), FeishuError> 
 fn finish_loaded(
     path: &Path,
     source_version: u32,
-    document: BotConfigV4,
+    document: BotConfigV5,
 ) -> Result<BotConfigFile, FeishuError> {
     let target = schema::current_version().map_err(map_schema_error)?;
     let mut config = BotConfigFile::try_from(document).map_err(|error| {
@@ -190,10 +190,10 @@ impl BotConfigFile {
     ) -> Result<Self, FeishuError> {
         validate_bot_id(&id)?;
         validate_app_id(&app_id)?;
-        if name.trim().is_empty() || workspace_id.trim().is_empty() {
+        if name.trim().is_empty() {
             return Err(FeishuError::new(
                 FeishuErrorKind::Rejected,
-                "bot name and workspaceId are required",
+                "bot name is required",
                 false,
                 None,
             ));
@@ -260,7 +260,7 @@ pub(super) fn parse_config_at(path: &Path, text: &str) -> Result<BotConfigFile, 
 }
 
 fn encode_current_config(config: &BotConfigFile) -> Result<String, FeishuError> {
-    crate::toml_schema::encode(&BotConfigV4::from(config), BOT_CONFIG_VERSION_KEY)
+    crate::toml_schema::encode(&BotConfigV5::from(config), BOT_CONFIG_VERSION_KEY)
         .map_err(map_schema_error)
 }
 
@@ -272,6 +272,7 @@ fn encode_historical_config(config: &BotConfigFile) -> Result<String, FeishuErro
         ),
         2 => encode_historical_toml(&BotConfigV2::from_file(config), 2),
         3 => encode_historical_toml(&BotConfigV3::from(config), 3),
+        4 => encode_historical_toml(&BotConfigV4::from(config), 4),
         BOT_CONFIG_SCHEMA_VERSION => encode_current_config(config),
         version => Err(FeishuError::new(
             FeishuErrorKind::Protocol,
@@ -290,8 +291,9 @@ pub(super) fn encode_config_snapshot(
             .map_err(map_schema_error)?,
         2 => serde_json::to_value(BotConfigV2::from_file(config)).map_err(map_schema_error)?,
         3 => serde_json::to_value(BotConfigV3::from(config)).map_err(map_schema_error)?,
+        4 => serde_json::to_value(BotConfigV4::from(config)).map_err(map_schema_error)?,
         BOT_CONFIG_SCHEMA_VERSION => {
-            serde_json::to_value(BotConfigV4::from(config)).map_err(map_schema_error)?
+            serde_json::to_value(BotConfigV5::from(config)).map_err(map_schema_error)?
         }
         version => {
             return Err(FeishuError::new(
@@ -547,7 +549,7 @@ updated_at = 200
 
     #[test]
     fn legacy_platform_config_round_trips_with_identity_and_authorization_intact() {
-        let loaded = crate::toml_schema::load::<BotConfigV1, BotConfigV4>(
+        let loaded = crate::toml_schema::load::<BotConfigV1, BotConfigV5>(
             Path::new("config.toml"),
             V2_FIXTURE,
             schema::migrator().unwrap(),
@@ -600,7 +602,7 @@ updated_at = 200
         let persisted = std::fs::read_to_string(&path).unwrap();
         assert!(persisted.contains("schema_version = 4"));
         assert_current_toml(&persisted, "cli_original");
-        let reloaded = crate::toml_schema::load::<BotConfigV1, BotConfigV4>(
+        let reloaded = crate::toml_schema::load::<BotConfigV1, BotConfigV5>(
             &path,
             &persisted,
             schema::migrator().unwrap(),
@@ -674,7 +676,7 @@ updated_at = 200
         encoded = encoded.replace("schema_version = 4", "schema_version = 5");
         let error = parse_config(&encoded).unwrap_err();
         assert_eq!(error.kind(), FeishuErrorKind::Protocol);
-        let wrapped = crate::toml_schema::load::<BotConfigV1, BotConfigV4>(
+        let wrapped = crate::toml_schema::load::<BotConfigV1, BotConfigV5>(
             Path::new("config.toml"),
             &encoded,
             schema::migrator().unwrap(),

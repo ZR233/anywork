@@ -19,17 +19,6 @@ pub struct BindingProjection {
     pub diagnostic: Option<String>,
 }
 
-#[derive(Debug, Clone)]
-pub struct BindingOperation {
-    pub operation_id: String,
-    pub bot_id: String,
-    pub chat_id: String,
-    pub content_hash: String,
-    pub expected_revision: u64,
-    pub creation_id: String,
-    pub thread_id: Option<String>,
-}
-
 impl BotStateStore {
     pub async fn owns_thread(&self, thread_id: &str) -> Result<bool, FeishuError> {
         let db = self.db().await?;
@@ -322,190 +311,6 @@ impl BotStateStore {
         let _ = bot_id;
         Ok(projection)
     }
-
-    /// 首次绑定操作的原子起点：绑定水位切换与该操作的持久记录在同一次提交中生效。
-    ///
-    /// 调用方已用 [`Self::load_binding_operation`] 与 [`Self::binding_for_chat`] 判定这是首次受理；
-    /// 本方法仍在事务内重做 CAS 判定，避免两次读取之间的并发切换被覆盖。
-    pub async fn begin_binding_operation(
-        &self,
-        chat_id: &str,
-        expected_revision: u64,
-        workspace_id: &str,
-        operation: &BindingOperation,
-    ) -> Result<(), FeishuError> {
-        let db = self.db().await?;
-        let tx = db.begin().await.map_err(storage)?;
-        let existing = tx
-            .query_one_raw(statement(
-                "SELECT revision, generation FROM thread_bindings WHERE chat_id=?",
-                vec![chat_id.to_string().into()],
-            ))
-            .await
-            .map_err(storage)?;
-        let (current_revision, current_generation) = match &existing {
-            Some(row) => (
-                strict_watermark(row, "revision")?,
-                strict_watermark(row, "generation")?,
-            ),
-            None => (0, 0),
-        };
-        if current_revision != expected_revision {
-            tx.commit().await.map_err(storage)?;
-            return Err(stale_binding_revision());
-        }
-        let next_revision = current_revision
-            .checked_add(1)
-            .ok_or_else(corrupt_binding)?;
-        let next_generation = current_generation
-            .checked_add(1)
-            .ok_or_else(corrupt_binding)?;
-        tx.execute_raw(statement(
-            "INSERT INTO thread_bindings(chat_id, thread_id, status, creation_id, workspace_id, revision, generation, diagnostic, created_at, updated_at)
-             VALUES(?,?,?,?,?,?,?,?,?,?)
-             ON CONFLICT(chat_id) DO UPDATE SET
-               thread_id='',
-               status='creating',
-               creation_id=excluded.creation_id,
-               workspace_id=excluded.workspace_id,
-               revision=excluded.revision,
-               generation=excluded.generation,
-               diagnostic='',
-               updated_at=excluded.updated_at",
-            vec![
-                chat_id.to_string().into(),
-                "".to_string().into(),
-                "creating".to_string().into(),
-                operation.creation_id.clone().into(),
-                workspace_id.to_string().into(),
-                i64::try_from(next_revision)
-                    .map_err(|_| corrupt_binding())?
-                    .into(),
-                i64::try_from(next_generation)
-                    .map_err(|_| corrupt_binding())?
-                    .into(),
-                "".to_string().into(),
-                unix_seconds().into(),
-                unix_seconds().into(),
-            ],
-        ))
-        .await
-        .map_err(storage)?;
-        if !insert_binding_operation(&tx, operation).await? {
-            // 同一 operationId 已存在不同记录：保留原记录，不覆盖他人操作。
-            return Err(binding_needs_recovery());
-        }
-        tx.commit().await.map_err(storage)?;
-        Ok(())
-    }
-
-    /// 补齐可证明归属的部分现场：只有创建身份、项目与恰好下一绑定 revision 都匹配时，
-    /// 才写入缺失的操作记录；不再次切换绑定水位，也不覆盖其他创建。
-    pub async fn adopt_binding_operation(
-        &self,
-        chat_id: &str,
-        expected_revision: u64,
-        workspace_id: &str,
-        operation: &BindingOperation,
-    ) -> Result<(), FeishuError> {
-        let db = self.db().await?;
-        let tx = db.begin().await.map_err(storage)?;
-        let row = tx
-            .query_one_raw(statement(
-                "SELECT status, thread_id, creation_id, workspace_id, revision FROM thread_bindings WHERE chat_id=?",
-                vec![chat_id.to_string().into()],
-            ))
-            .await
-            .map_err(storage)?;
-        let Some(row) = row else {
-            tx.commit().await.map_err(storage)?;
-            return Err(binding_needs_recovery());
-        };
-        let status = stored_text(&row, "status")?;
-        let thread_id = stored_text(&row, "thread_id")?;
-        let creation_id = stored_text(&row, "creation_id")?;
-        let stored_project = stored_text(&row, "workspace_id")?;
-        let revision = strict_watermark(&row, "revision")?;
-        let claimed = status == "creating"
-            && thread_id.is_empty()
-            && creation_id == operation.creation_id
-            && stored_project == workspace_id
-            && revision
-                == expected_revision
-                    .checked_add(1)
-                    .ok_or_else(corrupt_binding)?;
-        if !claimed {
-            tx.commit().await.map_err(storage)?;
-            return Err(binding_needs_recovery());
-        }
-        if !insert_binding_operation(&tx, operation).await? {
-            tx.commit().await.map_err(storage)?;
-            return Err(binding_needs_recovery());
-        }
-        tx.commit().await.map_err(storage)?;
-        Ok(())
-    }
-
-    pub async fn load_binding_operation(
-        &self,
-        operation_id: &str,
-    ) -> Result<Option<BindingOperation>, FeishuError> {
-        let db = self.db().await?;
-        let row = db
-            .query_one_raw(statement(
-                "SELECT operation_id, bot_id, chat_id, content_hash, expected_revision, creation_id, thread_id
-                 FROM binding_operations WHERE operation_id=?",
-                vec![operation_id.to_string().into()],
-            ))
-            .await
-            .map_err(storage)?;
-        row.map(|row| {
-            // 操作身份与冻结 revision 是接续判据：损坏必须显式失败，不能默认化。
-            let stored_operation: String = stored_text(&row, "operation_id")?;
-            if stored_operation != operation_id {
-                return Err(corrupt_binding());
-            }
-            Ok(BindingOperation {
-                operation_id: stored_operation,
-                bot_id: stored_text(&row, "bot_id")?,
-                chat_id: stored_text(&row, "chat_id")?,
-                content_hash: stored_text(&row, "content_hash")?,
-                expected_revision: strict_watermark(&row, "expected_revision")?,
-                creation_id: stored_text(&row, "creation_id")?,
-                thread_id: empty_to_none(stored_text(&row, "thread_id")?),
-            })
-        })
-        .transpose()
-    }
-
-    pub async fn save_binding_operation(
-        &self,
-        operation: &BindingOperation,
-    ) -> Result<(), FeishuError> {
-        let db = self.db().await?;
-        db.execute_raw(statement(
-            "INSERT INTO binding_operations(operation_id, bot_id, chat_id, content_hash, expected_revision, creation_id, thread_id, updated_at)
-             VALUES(?,?,?,?,?,?,?,?)
-             ON CONFLICT(operation_id) DO UPDATE SET
-               thread_id=excluded.thread_id,
-               updated_at=excluded.updated_at",
-            vec![
-                operation.operation_id.clone().into(),
-                operation.bot_id.clone().into(),
-                operation.chat_id.clone().into(),
-                operation.content_hash.clone().into(),
-                i64::try_from(operation.expected_revision)
-                    .map_err(|_| corrupt_binding())?
-                    .into(),
-                operation.creation_id.clone().into(),
-                operation.thread_id.clone().unwrap_or_default().into(),
-                unix_seconds().into(),
-            ],
-        ))
-        .await
-        .map_err(storage)?;
-        Ok(())
-    }
 }
 
 pub(super) fn strict_watermark(row: &QueryResult, column: &str) -> Result<u64, FeishuError> {
@@ -524,32 +329,11 @@ fn corrupt_binding() -> FeishuError {
     )
 }
 
-fn stale_binding_revision() -> FeishuError {
-    FeishuError::new(
-        FeishuErrorKind::Conflict,
-        "stale conversation Thread binding revision",
-        true,
-        None,
-    )
-}
-
 /// 无法证明归属的既有绑定记录：保留现场，明确报告需本机恢复，不冒充正常进行中。
 pub(crate) fn binding_needs_recovery() -> FeishuError {
     FeishuError::new(
         FeishuErrorKind::Conflict,
         "conversation Thread binding needs local recovery: reuse the operation that created it",
-        false,
-        None,
-    )
-}
-
-/// 已完成操作的原绑定已被后继显式本地操作替代：固定安全错误。
-///
-/// 不返回后继操作的结果、不切回旧绑定、不新建，也不靠联网预检改写归属。
-pub(crate) fn binding_superseded() -> FeishuError {
-    FeishuError::new(
-        FeishuErrorKind::Conflict,
-        "the conversation Thread binding created by this operation was superseded by a later local operation",
         false,
         None,
     )
@@ -564,31 +348,4 @@ fn binding_state_unreadable() -> FeishuError {
         false,
         None,
     )
-}
-
-/// 在给定连接/事务内写入操作记录；返回是否真正插入（否则已有同 operationId 记录）。
-async fn insert_binding_operation<C: ConnectionTrait>(
-    db: &C,
-    operation: &BindingOperation,
-) -> Result<bool, FeishuError> {
-    let expected_revision =
-        i64::try_from(operation.expected_revision).map_err(|_| corrupt_binding())?;
-    let inserted = db
-        .execute_raw(statement(
-            "INSERT OR IGNORE INTO binding_operations(operation_id, bot_id, chat_id, content_hash, expected_revision, creation_id, thread_id, updated_at)
-             VALUES(?,?,?,?,?,?,?,?)",
-            vec![
-                operation.operation_id.clone().into(),
-                operation.bot_id.clone().into(),
-                operation.chat_id.clone().into(),
-                operation.content_hash.clone().into(),
-                expected_revision.into(),
-                operation.creation_id.clone().into(),
-                operation.thread_id.clone().unwrap_or_default().into(),
-                unix_seconds().into(),
-            ],
-        ))
-        .await
-        .map_err(storage)?;
-    Ok(inserted.rows_affected() == 1)
 }

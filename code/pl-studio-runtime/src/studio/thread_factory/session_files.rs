@@ -53,33 +53,3 @@ pub(super) async fn prepare_bound_session_files(
         .await
         .map_err(|error| resource_error("prepare Thread session files", error))
 }
-
-/// Latest `studio.session-files` fact from the bound layout, not a second string source.
-pub(super) fn session_files_fact(
-    workspace: &ToolWorkspace,
-) -> Option<pl_core::thread::RuntimeFact> {
-    let files = workspace.workspace().session_files()?;
-    let posix = |path: std::path::PathBuf| path.to_string_lossy().replace('\\', "/");
-    let text = format!(
-        "Current execution workspace root: {}. Use this current root even if older history refers to a previous workspace.\n\
-         Execution-side session files for this Thread (workspace-relative):\n\
-         scratch: {}\n\
-         artifacts: {}\n\
-         commands: {}\n\
-         uploads: {}\n\
-         Python environment: {} (create on demand with `uv venv <path>`, then use `uv pip --python <path>`; never install into global Python).\n\
-         These paths belong to the current workspace root and execution target. \
-         They are not the host's internal session database, transfer cache, or \
-         another Thread's directories.",
-        posix(workspace.root().to_owned()),
-        posix(files.scratch()),
-        posix(files.artifacts()),
-        posix(files.commands()),
-        posix(files.uploads()),
-        posix(files.python_environment()),
-    );
-    Some(pl_core::thread::RuntimeFact {
-        source_id: "studio.session-files".into(),
-        content: vec![pl_core::context::ContextContent::Text { text: text.into() }],
-    })
-}

@@ -8,6 +8,9 @@ use std::{
     time::Duration,
 };
 
+use crate::{
+    agent_host::session::ComposedAgentSession, studio::storage::thread_writer::FileDisplayFact,
+};
 use anyhow::{Result, ensure};
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -19,7 +22,34 @@ const IDLE_WINDOW: Duration = Duration::from_secs(30 * 60);
 
 type Conversation = (String, String);
 type Message = (Conversation, String);
-type Work = Box<dyn FnOnce(CancellationToken) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+type WorkFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+type Work =
+    Box<dyn for<'a> FnOnce(&'a mut LaneSession, CancellationToken) -> WorkFuture<'a> + Send>;
+
+pub(crate) struct ResidentSession {
+    pub(crate) agent: ComposedAgentSession,
+    pub(crate) files: mpsc::UnboundedReceiver<FileDisplayFact>,
+}
+
+#[derive(Default)]
+pub(crate) struct LaneSession {
+    pub(crate) resident: Option<ResidentSession>,
+    pub(crate) mcp: Option<pl_tool::mcp::McpRuntimeHandle>,
+}
+
+impl LaneSession {
+    pub(crate) async fn retire(&mut self) -> Result<()> {
+        let agent = match self.resident.take() {
+            Some(resident) => resident.agent.close().await,
+            None => Ok(()),
+        };
+        let mcp = match self.mcp.take() {
+            Some(runtime) => runtime.shutdown().await.map_err(anyhow::Error::from),
+            None => Ok(()),
+        };
+        agent.and(mcp)
+    }
+}
 
 #[derive(Default)]
 struct Admission {
@@ -34,19 +64,15 @@ pub(crate) struct ConversationLanes {
     stop: CancellationToken,
     tasks: TaskTracker,
     pub(crate) history_budget: Arc<AtomicU64>,
+    close_error: Arc<Mutex<Option<anyhow::Error>>>,
 }
 
 impl ConversationLanes {
-    pub(crate) fn admit<F, Fut>(
-        &self,
-        bot: &str,
-        chat: &str,
-        message: String,
-        work: F,
-    ) -> Result<()>
+    pub(crate) fn admit<F>(&self, bot: &str, chat: &str, message: String, work: F) -> Result<()>
     where
-        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
-        Fut: Future<Output = ()> + Send + 'static,
+        F: for<'a> FnOnce(&'a mut LaneSession, CancellationToken) -> WorkFuture<'a>
+            + Send
+            + 'static,
     {
         let key = (bot.to_owned(), chat.to_owned());
         let identity = (key.clone(), message);
@@ -73,10 +99,11 @@ impl ConversationLanes {
                 self.admission.clone(),
                 receiver,
                 self.stop.clone(),
+                self.close_error.clone(),
             ));
         }
         state.lanes[&key]
-            .try_send(Box::new(move |cancel| Box::pin(work(cancel))))
+            .try_send(Box::new(work))
             .map_err(|_| anyhow::anyhow!("connector conversation queue is full"))?;
         state.recent.insert(identity.clone());
         state.order.push_back(identity);
@@ -88,7 +115,7 @@ impl ConversationLanes {
         Ok(())
     }
 
-    pub(crate) async fn close(&self) {
+    pub(crate) async fn close(&self) -> Result<()> {
         {
             let _admission = self
                 .admission
@@ -98,6 +125,14 @@ impl ConversationLanes {
             self.tasks.close();
         }
         self.tasks.wait().await;
+        let mut error = self
+            .close_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(error) = error.take() {
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -106,7 +141,9 @@ async fn run_lane(
     admission: Arc<Mutex<Admission>>,
     mut receiver: mpsc::Receiver<Work>,
     stop: CancellationToken,
+    close_error: Arc<Mutex<Option<anyhow::Error>>>,
 ) {
+    let mut session = LaneSession::default();
     loop {
         let next = tokio::select! {
             biased;
@@ -114,9 +151,13 @@ async fn run_lane(
             next = tokio::time::timeout(IDLE_WINDOW, receiver.recv()) => next,
         };
         match next {
-            Ok(Some(work)) => work(stop.child_token()).await,
+            Ok(Some(work)) => work(&mut session, stop.child_token()).await,
             Ok(None) => break,
             Err(_) => {
+                if let Err(error) = session.retire().await {
+                    tracing::warn!(%error, "could not retire idle connector session");
+                    continue;
+                }
                 let mut state = admission
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -127,9 +168,73 @@ async fn run_lane(
             }
         }
     }
+    if let Err(error) = session.retire().await {
+        if let Some(resident) = session.resident.take() {
+            if let Err(cleanup) = resident.agent.stop_failed_history().await {
+                tracing::error!(%cleanup, "failed to join connector history after storage failure");
+            }
+        }
+        let mut first = close_error
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        first.get_or_insert(error);
+    }
     admission
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .lanes
         .remove(&key);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lanes_serialize_and_deduplicate_while_independent_chats_progress() -> anyhow::Result<()>
+    {
+        let lanes = ConversationLanes::default();
+        let (events, mut seen) = mpsc::unbounded_channel();
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let mark = events.clone();
+        lanes.admit("bot", "one", "a".into(), move |_, _| {
+            Box::pin(async move {
+                let _ = mark.send("a-start");
+                let _ = blocked.await;
+                let _ = mark.send("a-end");
+            })
+        })?;
+        for (chat, id, name) in [
+            ("one", "a", "duplicate"),
+            ("one", "b", "b"),
+            ("two", "a", "other"),
+        ] {
+            let mark = events.clone();
+            lanes.admit("bot", chat, id.into(), move |_, _| {
+                Box::pin(async move {
+                    let _ = mark.send(name);
+                })
+            })?;
+        }
+        tokio::time::timeout(Duration::from_secs(3), async {
+            let first = seen.recv().await;
+            let second = seen.recv().await;
+            assert!(
+                (first, second) == (Some("a-start"), Some("other"))
+                    || (first, second) == (Some("other"), Some("a-start"))
+            );
+            release.send(()).unwrap();
+            assert_eq!(seen.recv().await, Some("a-end"));
+            assert_eq!(seen.recv().await, Some("b"));
+        })
+        .await?;
+        lanes.close().await?;
+        assert!(seen.try_recv().is_err());
+        assert!(
+            lanes
+                .admit("bot", "one", "c".into(), |_, _| Box::pin(async {}))
+                .is_err()
+        );
+        Ok(())
+    }
 }

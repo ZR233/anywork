@@ -153,42 +153,6 @@ class BotsQueries extends ReadModel<BotsQueryState> {
     return _lane.join();
   }
 
-  /// A binding reply is authoritative in its own revision domain. Invalidate
-  /// older reads, while their actual transport work remains owned by the lane.
-  void applyBinding(BotConversationThreadBinding binding) {
-    if (_closed || _client.isClosed) return;
-    final operation = _conversations;
-    if (operation?.identity.botId == binding.botId) {
-      operation?.invalidate();
-      _conversations = null;
-      state = state.copyWith(conversationsLoading: false);
-    }
-    final page = state.conversationPage;
-    if (page == null || page.botId != binding.botId) return;
-    state = state.copyWith(
-      conversationsLoading: false,
-      conversationPage: BotConversationPage(
-        botId: page.botId,
-        nextCursor: page.nextCursor,
-        conversations: List.unmodifiable([
-          for (final conversation in page.conversations)
-            if (conversation.chatId == binding.chatId &&
-                (conversation.threadBinding?.revision ?? -1) < binding.revision)
-              BotConversation(
-                chatId: conversation.chatId,
-                kind: conversation.kind,
-                source: conversation.source,
-                name: conversation.name,
-                lastObservedAt: conversation.lastObservedAt,
-                threadBinding: binding,
-              )
-            else
-              conversation,
-        ]),
-      ),
-    );
-  }
-
   Future<void> _runConversations(
     _ConversationQuery operation, {
     required int? limit,

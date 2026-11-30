@@ -573,7 +573,6 @@ ThreadModelRouteView? _threadModelRouteFromFrb(
 ) {
   if (value == null) return null;
   return ThreadModelRouteView(
-    botId: value.botId,
     accountId: value.accountId,
     modelId: value.modelId,
     effort: value.effort,

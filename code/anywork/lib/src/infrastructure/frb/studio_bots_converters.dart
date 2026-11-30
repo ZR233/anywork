@@ -298,41 +298,6 @@ BotConversation _conversationFromFrb(
     },
     name: value.name,
     lastObservedAt: value.lastObservedAt?.toInt(),
-    threadBinding: value.threadBinding == null
-        ? null
-        : _threadBindingFromFrb(value.threadBinding!),
-  );
-}
-
-BotConversationThreadBinding _threadBindingFromFrb(
-  frb_bots_types.BridgeBotConversationThreadBinding value,
-) {
-  return BotConversationThreadBinding(
-    botId: value.botId,
-    chatId: value.chatId,
-    workspaceId: value.workspaceId,
-    threadId: value.threadId,
-    revision: value.revision.toInt(),
-    state: switch (value.state) {
-      frb_bots_types.BridgeBotConversationThreadState.creating =>
-        BotConversationThreadState.creating,
-      frb_bots_types.BridgeBotConversationThreadState.bound =>
-        BotConversationThreadState.bound,
-      frb_bots_types.BridgeBotConversationThreadState.needsAttention =>
-        BotConversationThreadState.needsAttention,
-    },
-    diagnostic: value.diagnostic == null
-        ? null
-        : _botDiagnosticFromFrb(value.diagnostic!),
-  );
-}
-
-BotConversationThreadReply _conversationThreadReplyFromFrb(
-  frb_bots_types.BridgeBotConversationThreadReply value,
-) {
-  return BotConversationThreadReply(
-    binding: _threadBindingFromFrb(value.binding),
-    receipt: _commandReceiptFromFrb(value.receipt),
   );
 }
 

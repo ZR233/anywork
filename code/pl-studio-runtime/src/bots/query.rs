@@ -41,7 +41,6 @@ impl BotRuntime {
                     source: BotConversationSource::RemoteGroup,
                     name: chat.name,
                     last_observed_at: None,
-                    thread_binding: None,
                 }));
                 if page.has_more {
                     Some(encode_cursor(
@@ -82,7 +81,6 @@ impl BotRuntime {
                     source: BotConversationSource::ObservedDirect,
                     name: row.name,
                     last_observed_at: Some(row.last_observed_at),
-                    thread_binding: None,
                 }));
                 if remaining == 0 {
                     Some(encode_cursor(bot_id, CursorKind::Groups, None))
@@ -95,17 +93,6 @@ impl BotRuntime {
                 }
             }
         };
-        for conversation in &mut conversations {
-            conversation.thread_binding = Some(
-                self.conversation_binding(
-                    &managed,
-                    &config.id,
-                    &config.workspace_id,
-                    &conversation.chat_id,
-                )
-                .await?,
-            );
-        }
         Ok(BotConversationPage {
             bot_id: bot_id.to_string(),
             conversations,

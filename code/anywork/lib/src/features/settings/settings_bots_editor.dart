@@ -16,8 +16,13 @@ class _BotEdits {
 /// A secret lives only in this open editor and the submitted command. Closing
 /// the dialog never writes it to a normal Client draft or driver projection.
 class _BotEditor extends StatefulWidget {
-  const _BotEditor({required this.bot, required this.onSave});
+  const _BotEditor({
+    required this.bot,
+    required this.projects,
+    required this.onSave,
+  });
   final BotSnapshot bot;
+  final List<StudioProject> projects;
   final Future<void> Function(_BotEdits) onSave;
 
   @override
@@ -28,7 +33,7 @@ class _BotEditorState extends State<_BotEditor> {
   late final _name = TextEditingController(text: widget.bot.name);
   late final _appId = TextEditingController(text: widget.bot.appId);
   final _secret = TextEditingController();
-  late final String _workspaceId = widget.bot.workspaceId;
+  late String _workspaceId = widget.bot.workspaceId;
   bool _clearSecret = false;
   bool _busy = false;
   String? _error;
@@ -62,6 +67,38 @@ class _BotEditorState extends State<_BotEditor> {
                 labelText: context.l10n.settingsBotsName,
               ),
             ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              initialValue: _workspaceId,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: context.l10n.settingsBotsProject,
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: '',
+                  child: Text(context.l10n.settingsBotsNoProject),
+                ),
+                for (final project in widget.projects)
+                  DropdownMenuItem(
+                    value: project.id,
+                    child: Text(project.name, overflow: TextOverflow.ellipsis),
+                  ),
+                if (_workspaceId.isNotEmpty &&
+                    !widget.projects.any(
+                      (project) => project.id == _workspaceId,
+                    ))
+                  DropdownMenuItem(
+                    value: _workspaceId,
+                    child: Text(_workspaceId, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: _busy || !widget.bot.canChangeProject
+                  ? null
+                  : (id) => setState(() => _workspaceId = id ?? ''),
+            ),
+            if (!widget.bot.canChangeProject)
+              Text(context.l10n.settingsBotsProjectLocked),
             const SizedBox(height: 12),
             TextField(
               controller: _appId,

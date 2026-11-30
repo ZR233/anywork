@@ -915,6 +915,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsName => '名称';
 
   @override
+  String get settingsBotsNoProject => '不关联项目';
+
+  @override
   String get settingsBotsProject => '关联项目';
 
   @override
@@ -1138,9 +1141,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsRefreshConversations => '刷新';
 
   @override
-  String get settingsBotsNewThread => '新建本机会话';
-
-  @override
   String get settingsBotsMessages => '消息';
 
   @override
@@ -1190,10 +1190,6 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get settingsBotsFirstMessageGuide =>
       '真实连接后，请在飞书向机器人发送消息。未知发送者只会产生配对请求：在本机批准后，请对方重新发送。群执行还需要本机授权该群，并由用户真正 @ 当前机器人，@全体成员不算。';
-
-  @override
-  String get settingsBotsNewThreadWarning =>
-      '为后续消息新建本地上下文？旧历史会保留，已经受理的消息和回复仍属于原上下文，不会移动到新会话。';
 
   @override
   String get settingsBotsApproveGroup => '授权此群';
@@ -5253,9 +5249,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get botsPlatformTools => '飞书消息与测试发送';
-
-  @override
-  String get botsManagedModel => '由机器人统一设置';
 
   @override
   String get settingsSshNextPage => '下一页';

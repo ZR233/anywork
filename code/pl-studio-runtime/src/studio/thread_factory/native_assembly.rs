@@ -322,7 +322,7 @@ impl StudioThreadFactory {
             model: parts.model,
             current: parts.current,
             initial_context: parts.initial_context,
-            initial_runtime_facts: super::session_files::session_files_fact(parts.workspace)
+            initial_runtime_facts: crate::agent_host::tools::session_files_fact(parts.workspace)
                 .into_iter()
                 .collect(),
             initial_extensions: parts.initial_extensions,

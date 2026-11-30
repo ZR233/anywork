@@ -18,8 +18,8 @@ mod pairing;
 mod schema;
 mod send;
 
-pub use binding::{BindingOperation, BindingProjection, ThreadBindingClaim};
-pub(crate) use binding::{binding_needs_recovery, binding_superseded};
+pub(crate) use binding::binding_needs_recovery;
+pub use binding::{BindingProjection, ThreadBindingClaim};
 pub(crate) use inbound::{ClaimLease, MarkOutcome, WorkFinish, inbound_identity_bytes};
 pub use inbound::{FrozenInbound, InboundAdmit, InboundClaim};
 pub use send::{SendRecord, SendRecordStatus, SendSegmentFact};

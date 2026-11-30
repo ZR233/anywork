@@ -142,8 +142,8 @@ impl RunSummary {
         if !passed(CASE_REPLY_SEND_OUTCOMES) {
             gaps.push(GAP_SEGMENTED_OUTCOMES);
         }
-        if !passed(CASE_OWNER_BINDING) {
-            gaps.push(GAP_OWNER_BINDING);
+        if !passed(CASE_CONNECTOR_SESSIONS) {
+            gaps.push(GAP_CONNECTOR_SESSIONS);
         }
         self.gaps = gaps;
     }
@@ -154,7 +154,7 @@ impl RunSummary {
 const CASE_REGISTRATION_LIFECYCLE: &str = "registration-lifecycle";
 const CASE_REPLY_INTERACTION_RESTART: &str = "reply-interaction-restart";
 const CASE_REPLY_SEND_OUTCOMES: &str = "reply-send-outcomes-restart";
-const CASE_OWNER_BINDING: &str = "owner-binding-occupancy";
+const CASE_CONNECTOR_SESSIONS: &str = "connector-session-isolation";
 const CASE_AGENT_DEFINITIONS: &str = "agent-definitions-mode-recovery";
 
 // Ranges no current observe case can prove; always reported.
@@ -177,8 +177,8 @@ const GAP_SAME_HOME_RESTART: &str = "same-home restart recovery";
 const GAP_LOCAL_CONTINUATION: &str =
     "interaction desktop resolution along canonical continuation_id";
 const GAP_SEGMENTED_OUTCOMES: &str = "segmented automatic formal-reply send Partial/Unknown facts";
-const GAP_OWNER_BINDING: &str = "explicit local conversation-Thread creation: stale-creation rejection before the first write, \
-     first-occupancy publication and same-operation replay";
+const GAP_CONNECTOR_SESSIONS: &str =
+    "connector session persistence, desktop isolation, restart, and /new";
 
 /// Every gap range in its unproven wording; the pre-finalize default.
 fn conservative_gaps() -> Vec<&'static str> {
@@ -193,7 +193,7 @@ fn conservative_gaps() -> Vec<&'static str> {
         GAP_SAME_HOME_RESTART,
         GAP_LOCAL_CONTINUATION,
         GAP_SEGMENTED_OUTCOMES,
-        GAP_OWNER_BINDING,
+        GAP_CONNECTOR_SESSIONS,
     ]
 }
 

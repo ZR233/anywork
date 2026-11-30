@@ -28,18 +28,6 @@ const HEADER_BUDGET: Duration = Duration::from_secs(5);
 
 type SseItem = Result<Event, EventStreamError<anyhow::Error>>;
 
-/// How this watcher treats a lagged-subscriber `stale` frame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Resync {
-    /// Re-read the product state from `/api/v1/state/product` and continue.
-    /// Existing observations keep this behaviour.
-    Readback,
-    /// Refuse instead of reading product state back, so an observation can
-    /// prove the expected capability change arrived as an active publication
-    /// and was not synthesized by a read-back.
-    Refuse,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) struct TopicHit {
     pub revision: u64,
@@ -134,7 +122,7 @@ impl BotsTopicWatch {
         budget: Duration,
     ) -> Result<BotsStateSnapshot> {
         let deadline = Instant::now() + budget;
-        match self.next_adopted(deadline, Resync::Readback).await? {
+        match self.next_adopted(deadline).await? {
             Adopted::Baseline(snapshot) => {
                 ensure!(
                     snapshot.bots.iter().any(|bot| bot.id == bot_id),
@@ -155,35 +143,9 @@ impl BotsTopicWatch {
         predicate: impl Fn(&BotSnapshot) -> bool,
         phase: &'static str,
     ) -> Result<TopicHit> {
-        self.wait_bot_with(bot_id, budget, predicate, phase, Resync::Readback)
-            .await
-    }
-
-    /// Same typed bots-topic wait, but a `stale` frame (or a replayed baseline)
-    /// fails the observation instead of reading product state back. Used where
-    /// the point is to prove an *active* publication.
-    pub async fn wait_bot_strict(
-        &mut self,
-        bot_id: &str,
-        budget: Duration,
-        predicate: impl Fn(&BotSnapshot) -> bool,
-        phase: &'static str,
-    ) -> Result<TopicHit> {
-        self.wait_bot_with(bot_id, budget, predicate, phase, Resync::Refuse)
-            .await
-    }
-
-    async fn wait_bot_with(
-        &mut self,
-        bot_id: &str,
-        budget: Duration,
-        predicate: impl Fn(&BotSnapshot) -> bool,
-        phase: &'static str,
-        resync: Resync,
-    ) -> Result<TopicHit> {
         let deadline = Instant::now() + budget;
         loop {
-            let adopted = self.next_adopted(deadline, resync).await.map_err(|error| {
+            let adopted = self.next_adopted(deadline).await.map_err(|error| {
                 anyhow!(
                     "{phase}: {error:#}; last={}",
                     self.last_snapshot
@@ -213,7 +175,7 @@ impl BotsTopicWatch {
 
     pub async fn wait_snapshot_baseline(&mut self, budget: Duration) -> Result<BotsStateSnapshot> {
         let deadline = Instant::now() + budget;
-        match self.next_adopted(deadline, Resync::Readback).await? {
+        match self.next_adopted(deadline).await? {
             Adopted::Baseline(snapshot) => Ok(snapshot),
             Adopted::Event { .. } => {
                 bail!("bots topic delivered an event before a baseline")
@@ -229,18 +191,15 @@ impl BotsTopicWatch {
     ) -> Result<BotsStateSnapshot> {
         let deadline = Instant::now() + budget;
         loop {
-            let adopted = self
-                .next_adopted(deadline, Resync::Readback)
-                .await
-                .map_err(|error| {
-                    anyhow!(
-                        "{phase}: {error:#}; last={}",
-                        self.last_snapshot
-                            .as_ref()
-                            .map(redact_snapshot)
-                            .unwrap_or_else(|| "none".into())
-                    )
-                })?;
+            let adopted = self.next_adopted(deadline).await.map_err(|error| {
+                anyhow!(
+                    "{phase}: {error:#}; last={}",
+                    self.last_snapshot
+                        .as_ref()
+                        .map(redact_snapshot)
+                        .unwrap_or_else(|| "none".into())
+                )
+            })?;
             match adopted {
                 Adopted::Baseline(_) => continue,
                 Adopted::Event { snapshot } => {
@@ -252,7 +211,7 @@ impl BotsTopicWatch {
         }
     }
 
-    async fn next_adopted(&mut self, deadline: Instant, resync: Resync) -> Result<Adopted> {
+    async fn next_adopted(&mut self, deadline: Instant) -> Result<Adopted> {
         loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -287,12 +246,6 @@ impl BotsTopicWatch {
             };
             match event.event.as_str() {
                 "baseline" => {
-                    if resync == Resync::Refuse && self.saw_baseline {
-                        bail!(
-                            "bots topic replayed a baseline after the initial one; a strict \
-                             observation refuses the resync instead of adopting it"
-                        );
-                    }
                     if let Some(snapshot) = self.apply_baseline(&event.data)? {
                         return Ok(Adopted::Baseline(snapshot));
                     }
@@ -302,13 +255,7 @@ impl BotsTopicWatch {
                         return Ok(Adopted::Event { snapshot });
                     }
                 }
-                "stale" => match resync {
-                    Resync::Readback => self.handle_stale(&event.data).await?,
-                    Resync::Refuse => bail!(
-                        "bots topic delivered a stale/resync frame before the expected \
-                         publication; a strict observation does not read product state back"
-                    ),
-                },
+                "stale" => self.handle_stale(&event.data).await?,
                 "closed" => bail!("bots topic SSE closed before the expected state"),
                 "" | "message" => {
                     // Keep-alive / unnamed frames carry no product snapshot.

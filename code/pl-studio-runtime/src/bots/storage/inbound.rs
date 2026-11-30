@@ -497,6 +497,7 @@ impl BotStateStore {
     }
 
     /// 只取到期工作：pending/failed 退避到期，或 claimed 租约过期（进程崩溃）。
+    #[cfg(test)]
     pub(crate) async fn list_due_inbound(
         &self,
         bot_id: &str,

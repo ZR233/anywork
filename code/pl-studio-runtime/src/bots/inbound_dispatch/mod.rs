@@ -1,5 +1,4 @@
 use super::occupancy::{OccupancyBudget, generated_id_bytes, projection_freeze_bytes};
-use super::operation::DiagnosticSlot;
 use super::owner::{BotRuntime, ManagedBot};
 use super::reply::ReplyIdentity;
 use super::storage::{FrozenInbound, InboundAdmit, InboundClaim};
@@ -496,90 +495,6 @@ impl BotRuntime {
         );
         Ok(())
     }
-
-    pub(crate) async fn restore_unfinished_inbound(&self, bot_id: &str) -> Result<(), FeishuError> {
-        let managed = self.managed(bot_id).await?;
-        // 只恢复到期工作：pending、退避到期的 failed 与租约过期的 claimed。
-        // 退避未到期的工作不被固定频率重派，正常 Pending/待本地交互不耗失败预算。
-        let due = managed.store.list_due_inbound(bot_id).await?;
-        for inbound in due {
-            if let Err(error) = self.enqueue_inbound(inbound).await {
-                tracing::warn!(bot_id, %error, "failed to restore unfinished inbound work");
-                managed
-                    .diagnostic
-                    .lock()
-                    .await
-                    .set(DiagnosticSlot::Directory, Some(error.diagnostic()));
-            }
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn ensure_inbound_recovery(&self) -> Result<(), FeishuError> {
-        if self.runtime_released() {
-            return Ok(());
-        }
-        let mut slot = self.inner.reply_work.recovery.lock().await;
-        if self.runtime_released() {
-            return Ok(());
-        }
-        if slot.as_ref().is_some_and(|handle| !handle.is_finished()) {
-            return Ok(());
-        }
-        join_inbound_recovery(&mut slot).await?;
-        if self.inner.sealed.load(Ordering::SeqCst) != 0 {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Unavailable,
-                "bot runtime is sealed",
-                true,
-                None,
-            ));
-        }
-        let runtime = self.clone();
-        let cancel = self.inner.reply_work.cancel.clone();
-        let handle = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
-                }
-                if runtime.inner.sealed.load(Ordering::SeqCst) != 0 {
-                    return;
-                }
-                let bots = runtime
-                    .inner
-                    .bots
-                    .lock()
-                    .await
-                    .iter()
-                    .filter_map(|(id, record)| record.published.as_ref().map(|_| id.clone()))
-                    .collect::<Vec<_>>();
-                for bot_id in bots {
-                    if let Err(error) = runtime.restore_unfinished_inbound(&bot_id).await {
-                        tracing::warn!(bot_id, %error, "inbound recovery sweep failed");
-                    }
-                }
-            }
-        });
-        *slot = Some(handle);
-        if self.inner.sealed.load(Ordering::SeqCst) != 0 {
-            self.inner.reply_work.cancel.cancel();
-            join_inbound_recovery(&mut slot).await?;
-        }
-        Ok(())
-    }
-}
-pub(super) async fn join_inbound_recovery(
-    slot: &mut Option<tokio::task::JoinHandle<()>>,
-) -> Result<(), FeishuError> {
-    super::join_owned_task(slot).await.map_err(|_| {
-        FeishuError::new(
-            FeishuErrorKind::Unavailable,
-            "bot inbound recovery join failed",
-            true,
-            None,
-        )
-    })
 }
 
 #[cfg(test)]

@@ -973,6 +973,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsName => 'Name';
 
   @override
+  String get settingsBotsNoProject => 'No associated project';
+
+  @override
   String get settingsBotsProject => 'Linked project';
 
   @override
@@ -1210,9 +1213,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsRefreshConversations => 'Refresh';
 
   @override
-  String get settingsBotsNewThread => 'Create local session';
-
-  @override
   String get settingsBotsMessages => 'Messages';
 
   @override
@@ -1264,10 +1264,6 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get settingsBotsFirstMessageGuide =>
       'After a real connection, send the bot a message in Feishu. An unknown sender only creates a pairing request: approve it locally and ask them to send again. Group execution needs local group authorization and a user\'s actual @mention of this bot; @all is not sufficient.';
-
-  @override
-  String get settingsBotsNewThreadWarning =>
-      'Create a new local context for future messages? Existing history is retained. Already admitted messages and replies stay with their original context and are not moved.';
 
   @override
   String get settingsBotsApproveGroup => 'Authorize this group';
@@ -5540,9 +5536,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get botsPlatformTools => 'Feishu messages and test sending';
-
-  @override
-  String get botsManagedModel => 'Managed by bot settings';
 
   @override
   String get settingsSshNextPage => 'Next page';

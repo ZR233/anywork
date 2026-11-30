@@ -157,13 +157,7 @@ void main() {
       if (router.routerDelegate.currentConfiguration.isEmpty) return;
       final state = router.routerDelegate.state;
       graph.client.selection.beginNavigation();
-      graph.setConversationPageVisible(
-        state.name == StudioRoute.name ||
-            state.name == BotConversationRoute.name,
-        threadId: state.name == BotConversationRoute.name
-            ? state.pathParameters['threadId']!
-            : null,
-      );
+      graph.setConversationPageVisible(state.name == StudioRoute.name);
     }
 
     router.routerDelegate.addListener(syncRoute);

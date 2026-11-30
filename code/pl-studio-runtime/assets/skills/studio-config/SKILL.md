@@ -63,6 +63,7 @@ configuration are different locations:
 | Noninteractive `anywk exec` | Explicit `--studio-home`, existing native config, environment-only credentials, runtime-only skill options and optional version-3 run export | [CLI execution](references/main-config.md#noninteractive-cli-execution) |
 | ACP definitions | `<studio-home>/acp/<id>.toml`, TOML schema 1 | [Main configuration](references/main-config.md#acp-accounts) |
 | MCP, including Dart MCP | `<studio-home>/mcp/host/<key>.toml` or `mcp/ssh/<ssh-key>/<key>.toml`, TOML schema 1; both directories are on the Studio host | [MCP formats and setup](references/mcp.md) |
+| Feishu connectors | `<studio-home>/data/bots/<id>/config.toml`, TOML schema 5; manage through the connector console | [Connector configuration](#feishu-connectors) |
 | Language servers | `<workspace>/.anywork/lsp/<id>.toml`, TOML schema 1; local defaults at `<studio-home>/lsp/host/<id>.toml` | [LSP formats and setup](references/lsp.md) |
 | User child Agent Profiles | `<studio-home>/agents/<id>.toml`, TOML schema 3 | [Profiles and work modes](references/agents-and-modes.md) |
 | Custom work modes | `<studio-home>/modes/<id>.json`, JSON editing document | [Profiles and work modes](references/agents-and-modes.md) |
@@ -100,3 +101,16 @@ Keep only current supported formats in this skill. Migration journals, backups,
 databases and credential records are runtime-owned; do not edit or delete them to
 make configuration validation pass. Historical migration details are not setup
 instructions.
+
+
+## Feishu connectors
+
+Use the connector console to register the application, choose a model, review
+pairing requests, and grant chat access. The connector configuration has
+`schema_version = 5`. Its optional `workspace_id` associates an existing project
+for `tools_enabled`; omit the field or use an empty value for a standalone
+connector. Execution uses the managed workspace under the connector directory.
+The protected credential store holds the application secret. Use the console
+to edit a saved connector so changes participate in revision and credential
+checks. Verify the connected state and send a test message from an authorized
+chat.

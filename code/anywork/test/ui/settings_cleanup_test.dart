@@ -40,8 +40,6 @@ final class _BotMenuTransport extends TestDemoStudioTransport {
   int trustedChatRequestsCompleted = 0;
   final messageChatIds = <String>[];
   int messageRequestsCompleted = 0;
-  final threadRequests = <CreateBotConversationThreadRequest>[];
-  int threadRequestsCompleted = 0;
   final enabledStarted = Completer<void>();
   final releaseEnabled = Completer<void>();
   final enabledFinished = Completer<void>();
@@ -71,18 +69,6 @@ final class _BotMenuTransport extends TestDemoStudioTransport {
       return await super.setBotTrustedChat(request);
     } finally {
       trustedChatRequestsCompleted++;
-    }
-  }
-
-  @override
-  Future<BotConversationThreadReply> createBotConversationThread(
-    CreateBotConversationThreadRequest request,
-  ) async {
-    threadRequests.add(request);
-    try {
-      return await super.createBotConversationThread(request);
-    } finally {
-      threadRequestsCompleted++;
     }
   }
 
@@ -234,21 +220,6 @@ void main() {
       );
       router.pop();
       await tester.pumpAndSettle();
-
-      await openMenu(groupActions);
-      await tester.tap(find.text(l10n.settingsBotsNewThread));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(StudioDriverKeys.botsConfirmNewThread));
-      await tester.pumpAndSettle();
-      await pumpClientUntil(
-        tester,
-        () => transport.threadRequestsCompleted == 1,
-        'create target group thread',
-      );
-      await tester.pumpAndSettle();
-      expect(transport.threadRequests, hasLength(1));
-      expect(transport.threadRequests.single.botId, botId);
-      expect(transport.threadRequests.single.chatId, 'chat-group-target');
 
       final enableSwitch = find.byKey(StudioDriverKeys.botsEnabled);
       await tester.ensureVisible(enableSwitch);

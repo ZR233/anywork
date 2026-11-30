@@ -17,6 +17,17 @@ impl StudioRuntime {
         self.store.calls().clone()
     }
 
+    pub(crate) async fn connector_skills(
+        &self,
+        root: &std::path::Path,
+        config: &pl_tool::skill::SkillsConfig,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<std::sync::Arc<pl_tool::skill::FrozenSkillCatalog>> {
+        self.skills
+            .freeze_thread_catalog(root, config, cancel, None)
+            .await
+    }
+
     pub(crate) fn current_bot_owner(&self, thread_id: &str) -> Result<Option<String>> {
         let Some(member) = self
             .agent_facility
@@ -275,17 +286,6 @@ impl StudioRuntime {
                 request.text,
                 &self.owner_epoch,
             )
-            .await
-            .map_err(bot_err)
-    }
-
-    pub async fn create_bot_conversation_thread(
-        &self,
-        request: crate::CreateBotConversationThreadRequest,
-    ) -> Result<crate::BotConversationThreadReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
-            .create_conversation_thread(request, &self.owner_epoch)
             .await
             .map_err(bot_err)
     }

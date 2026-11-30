@@ -1,12 +1,6 @@
 //! Maps Core live previews and committed steps onto a platform reply.
-use anyhow::{Result, ensure};
-use pl_core::{
-    context::ContextContent,
-    thread::{
-        AttemptOutcome, CoreEvent, CoreLiveEvent, LoopEventSubscription, TurnCompletion,
-        TurnOutcome,
-    },
-};
+use anyhow::Result;
+use pl_core::thread::{AttemptOutcome, CoreEvent, CoreLiveEvent, LoopEventSubscription};
 use std::{collections::BTreeMap, future::Future, time::Duration};
 
 pub(crate) trait ReplyStream {
@@ -17,7 +11,7 @@ pub(crate) trait ReplyStream {
 }
 
 pub(crate) async fn observe_turn(
-    turn: impl Future<Output = Result<TurnCompletion>>,
+    turn: impl Future<Output = Result<String>>,
     mut events: LoopEventSubscription,
     stream: &mut impl ReplyStream,
 ) -> Result<String> {
@@ -28,10 +22,10 @@ pub(crate) async fn observe_turn(
     let mut observing = true;
     let mut ticks = tokio::time::interval(Duration::from_millis(200));
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let completed = loop {
+    loop {
         tokio::select! {
             biased;
-            completed = &mut turn => break completed,
+            completed = &mut turn => return completed,
             _ = ticks.tick(), if dirty => {
                 dirty = false;
                 let preview = segments.values().map(String::as_str).collect::<Vec<_>>().join("\n");
@@ -84,24 +78,5 @@ pub(crate) async fn observe_turn(
                 }
             }
         }
-    }?;
-    ensure!(
-        completed.outcome == TurnOutcome::Completed,
-        "connector turn did not complete"
-    );
-    let text = completed
-        .last_output
-        .content
-        .iter()
-        .filter_map(|content| match content {
-            ContextContent::Text { text } => Some(text.as_ref()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    ensure!(
-        !text.trim().is_empty(),
-        "connector turn produced no final text"
-    );
-    Ok(text)
+    }
 }

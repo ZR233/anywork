@@ -356,7 +356,6 @@ abstract final class StudioDriverKeys {
 
   static const botsAdd = ValueKey<String>('bots-add');
   static const botsBack = ValueKey<String>('bots-back');
-  static const botsChatBack = ValueKey<String>('bots-chat-back');
   static const botsFilter = ValueKey<String>('bots-filter');
   static const botsPlatformTools = ValueKey<String>('bots-platform-tools');
   static const botsOpenFeishu = ValueKey<String>('bots-open-feishu');
@@ -375,9 +374,6 @@ abstract final class StudioDriverKeys {
   );
   static const botsRegistrationStatus = ValueKey<String>(
     'bots-registration-status',
-  );
-  static const botsConfirmNewThread = ValueKey<String>(
-    'bots-confirm-new-thread',
   );
   static const botsRefreshConversations = ValueKey<String>(
     'bots-refresh-conversations',

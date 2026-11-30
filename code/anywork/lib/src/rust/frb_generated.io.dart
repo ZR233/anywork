@@ -777,10 +777,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeBodyRef dco_decode_box_autoadd_bridge_body_ref(dynamic raw);
 
   @protected
-  BridgeBotConversationThreadBinding
-  dco_decode_box_autoadd_bridge_bot_conversation_thread_binding(dynamic raw);
-
-  @protected
   BridgeBotDiagnostic dco_decode_box_autoadd_bridge_bot_diagnostic(dynamic raw);
 
   @protected
@@ -853,12 +849,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeConversationEvent dco_decode_box_autoadd_bridge_conversation_event(
-    dynamic raw,
-  );
-
-  @protected
-  BridgeCreateBotConversationThreadRequest
-  dco_decode_box_autoadd_bridge_create_bot_conversation_thread_request(
     dynamic raw,
   );
 
@@ -2242,18 +2232,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBotConversationThreadBinding
-  dco_decode_bridge_bot_conversation_thread_binding(dynamic raw);
-
-  @protected
-  BridgeBotConversationThreadReply
-  dco_decode_bridge_bot_conversation_thread_reply(dynamic raw);
-
-  @protected
-  BridgeBotConversationThreadState
-  dco_decode_bridge_bot_conversation_thread_state(dynamic raw);
-
-  @protected
   BridgeBotCredentialAvailability dco_decode_bridge_bot_credential_availability(
     dynamic raw,
   );
@@ -2432,10 +2410,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeConversationEvent dco_decode_bridge_conversation_event(dynamic raw);
-
-  @protected
-  BridgeCreateBotConversationThreadRequest
-  dco_decode_bridge_create_bot_conversation_thread_request(dynamic raw);
 
   @protected
   BridgeCreateMcpDocumentInput dco_decode_bridge_create_mcp_document_input(
@@ -4369,12 +4343,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeBodyRef? dco_decode_opt_box_autoadd_bridge_body_ref(dynamic raw);
 
   @protected
-  BridgeBotConversationThreadBinding?
-  dco_decode_opt_box_autoadd_bridge_bot_conversation_thread_binding(
-    dynamic raw,
-  );
-
-  @protected
   BridgeBotDiagnostic? dco_decode_opt_box_autoadd_bridge_bot_diagnostic(
     dynamic raw,
   );
@@ -5564,12 +5532,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBotConversationThreadBinding
-  sse_decode_box_autoadd_bridge_bot_conversation_thread_binding(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeBotDiagnostic sse_decode_box_autoadd_bridge_bot_diagnostic(
     SseDeserializer deserializer,
   );
@@ -5664,12 +5626,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeConversationEvent sse_decode_box_autoadd_bridge_conversation_event(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeCreateBotConversationThreadRequest
-  sse_decode_box_autoadd_bridge_create_bot_conversation_thread_request(
     SseDeserializer deserializer,
   );
 
@@ -7497,20 +7453,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBotConversationThreadBinding
-  sse_decode_bridge_bot_conversation_thread_binding(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeBotConversationThreadReply
-  sse_decode_bridge_bot_conversation_thread_reply(SseDeserializer deserializer);
-
-  @protected
-  BridgeBotConversationThreadState
-  sse_decode_bridge_bot_conversation_thread_state(SseDeserializer deserializer);
-
-  @protected
   BridgeBotCredentialAvailability sse_decode_bridge_bot_credential_availability(
     SseDeserializer deserializer,
   );
@@ -7741,12 +7683,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeConversationEvent sse_decode_bridge_conversation_event(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeCreateBotConversationThreadRequest
-  sse_decode_bridge_create_bot_conversation_thread_request(
     SseDeserializer deserializer,
   );
 
@@ -10128,12 +10064,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeBotConversationThreadBinding?
-  sse_decode_opt_box_autoadd_bridge_bot_conversation_thread_binding(
-    SseDeserializer deserializer,
-  );
-
-  @protected
   BridgeBotDiagnostic? sse_decode_opt_box_autoadd_bridge_bot_diagnostic(
     SseDeserializer deserializer,
   );
@@ -11561,12 +11491,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_bridge_bot_conversation_thread_binding(
-    BridgeBotConversationThreadBinding self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_box_autoadd_bridge_bot_diagnostic(
     BridgeBotDiagnostic self,
     SseSerializer serializer,
@@ -11671,12 +11595,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_conversation_event(
     BridgeConversationEvent self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_box_autoadd_bridge_create_bot_conversation_thread_request(
-    BridgeCreateBotConversationThreadRequest self,
     SseSerializer serializer,
   );
 
@@ -13796,24 +13714,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_bridge_bot_conversation_thread_binding(
-    BridgeBotConversationThreadBinding self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_bot_conversation_thread_reply(
-    BridgeBotConversationThreadReply self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_bot_conversation_thread_state(
-    BridgeBotConversationThreadState self,
-    SseSerializer serializer,
-  );
-
-  @protected
   void sse_encode_bridge_bot_credential_availability(
     BridgeBotCredentialAvailability self,
     SseSerializer serializer,
@@ -14092,12 +13992,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_conversation_event(
     BridgeConversationEvent self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_create_bot_conversation_thread_request(
-    BridgeCreateBotConversationThreadRequest self,
     SseSerializer serializer,
   );
 
@@ -16945,12 +16839,6 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_body_ref(
     BridgeBodyRef? self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_opt_box_autoadd_bridge_bot_conversation_thread_binding(
-    BridgeBotConversationThreadBinding? self,
     SseSerializer serializer,
   );
 

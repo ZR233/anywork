@@ -66,27 +66,6 @@ impl BotRuntime {
             Err(error) => Err(workspace_error(error)),
         }
     }
-    pub(crate) async fn ensure_workspace_project(
-        &self,
-        bot_id: &str,
-        name: &str,
-    ) -> Result<String, FeishuError> {
-        let root = self.inner.paths.bot_dir(bot_id).join("workspace");
-        tokio::fs::create_dir_all(&root)
-            .await
-            .map_err(workspace_error)?;
-        let host = self
-            .studio_host()
-            .ok_or_else(|| workspace_error("Studio runtime is closed"))?;
-        let project = host.open_project(root).await.map_err(workspace_error)?;
-        if project.name != name {
-            host.rename_project(&project.id, name)
-                .await
-                .map_err(workspace_error)?;
-        }
-        Ok(project.id)
-    }
-
     pub(crate) fn model_selector(
         &self,
         config: &BotConfigFile,

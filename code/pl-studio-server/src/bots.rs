@@ -25,7 +25,6 @@ pub(crate) fn bot_routes() -> utoipa_axum::router::OpenApiRouter<AppState> {
         .routes(routes!(list_bot_conversations))
         .routes(routes!(read_bot_messages))
         .routes(routes!(send_bot_message))
-        .routes(routes!(create_bot_conversation_thread))
 }
 
 #[utoipa::path(get, path = "/api/v1/bots", operation_id = "bots.read", responses(StudioApiErrors, (status = 200)))]
@@ -170,20 +169,6 @@ async fn send_bot_message(
         state
             .runtime
             .send_bot_message(request)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-#[utoipa::path(post, path = "/api/v1/bots/conversations/thread", operation_id = "bots.createConversationThread", request_body = pl_studio_runtime::CreateBotConversationThreadRequest, responses(StudioApiErrors, (status = 200)))]
-async fn create_bot_conversation_thread(
-    State(state): State<AppState>,
-    ApiJson(request): ApiJson<pl_studio_runtime::CreateBotConversationThreadRequest>,
-) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(
-        state
-            .runtime
-            .create_bot_conversation_thread(request)
             .await
             .map_err(ApiError::from)?,
     ))

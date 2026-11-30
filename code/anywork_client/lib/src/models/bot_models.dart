@@ -870,51 +870,6 @@ enum BotConversationSource { remoteGroup, observedDirect }
 
 enum BotConversationKind { group, direct }
 
-enum BotConversationThreadState { creating, bound, needsAttention }
-
-class BotConversationThreadBinding {
-  const BotConversationThreadBinding({
-    required this.botId,
-    required this.chatId,
-    required this.workspaceId,
-    this.threadId,
-    required this.revision,
-    required this.state,
-    this.diagnostic,
-  });
-
-  final String botId;
-  final String chatId;
-  final String workspaceId;
-  final String? threadId;
-  final int revision;
-  final BotConversationThreadState state;
-  final BotDiagnostic? diagnostic;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BotConversationThreadBinding &&
-          botId == other.botId &&
-          chatId == other.chatId &&
-          workspaceId == other.workspaceId &&
-          threadId == other.threadId &&
-          revision == other.revision &&
-          state == other.state &&
-          diagnostic == other.diagnostic;
-
-  @override
-  int get hashCode => Object.hash(
-    botId,
-    chatId,
-    workspaceId,
-    threadId,
-    revision,
-    state,
-    diagnostic,
-  );
-}
-
 class BotConversation {
   const BotConversation({
     required this.chatId,
@@ -922,7 +877,6 @@ class BotConversation {
     required this.source,
     this.name,
     this.lastObservedAt,
-    this.threadBinding,
   });
 
   final String chatId;
@@ -930,7 +884,6 @@ class BotConversation {
   final BotConversationSource source;
   final String? name;
   final int? lastObservedAt;
-  final BotConversationThreadBinding? threadBinding;
 
   @override
   bool operator ==(Object other) =>
@@ -940,38 +893,10 @@ class BotConversation {
           kind == other.kind &&
           source == other.source &&
           name == other.name &&
-          lastObservedAt == other.lastObservedAt &&
-          threadBinding == other.threadBinding;
+          lastObservedAt == other.lastObservedAt;
 
   @override
-  int get hashCode =>
-      Object.hash(chatId, kind, source, name, lastObservedAt, threadBinding);
-}
-
-class CreateBotConversationThreadRequest {
-  const CreateBotConversationThreadRequest({
-    required this.operationId,
-    required this.botId,
-    required this.chatId,
-    required this.expectedConfigRevision,
-    required this.expectedBindingRevision,
-  });
-
-  final String operationId;
-  final String botId;
-  final String chatId;
-  final int expectedConfigRevision;
-  final int expectedBindingRevision;
-}
-
-class BotConversationThreadReply {
-  const BotConversationThreadReply({
-    required this.binding,
-    required this.receipt,
-  });
-
-  final BotConversationThreadBinding binding;
-  final StudioCommandReceipt receipt;
+  int get hashCode => Object.hash(chatId, kind, source, name, lastObservedAt);
 }
 
 class ListBotConversationsRequest {

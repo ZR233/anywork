@@ -154,7 +154,7 @@ impl StudioThreadFactory {
         snapshot: &ThreadSnapshot,
     ) -> Vec<pl_core::thread::RuntimeFact> {
         let mut facts = Vec::new();
-        if let Some(fact) = super::session_files::session_files_fact(&binding.workspace)
+        if let Some(fact) = crate::agent_host::tools::session_files_fact(&binding.workspace)
             && snapshot
                 .runtime_facts
                 .iter()

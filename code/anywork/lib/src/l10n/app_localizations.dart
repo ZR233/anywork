@@ -1787,6 +1787,12 @@ abstract class AppLocalizations {
   /// **'Name'**
   String get settingsBotsName;
 
+  /// No description provided for @settingsBotsNoProject.
+  ///
+  /// In en, this message translates to:
+  /// **'No associated project'**
+  String get settingsBotsNoProject;
+
   /// No description provided for @settingsBotsProject.
   ///
   /// In en, this message translates to:
@@ -2219,12 +2225,6 @@ abstract class AppLocalizations {
   /// **'Refresh'**
   String get settingsBotsRefreshConversations;
 
-  /// No description provided for @settingsBotsNewThread.
-  ///
-  /// In en, this message translates to:
-  /// **'Create local session'**
-  String get settingsBotsNewThread;
-
   /// No description provided for @settingsBotsMessages.
   ///
   /// In en, this message translates to:
@@ -2314,12 +2314,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'After a real connection, send the bot a message in Feishu. An unknown sender only creates a pairing request: approve it locally and ask them to send again. Group execution needs local group authorization and a user\'s actual @mention of this bot; @all is not sufficient.'**
   String get settingsBotsFirstMessageGuide;
-
-  /// No description provided for @settingsBotsNewThreadWarning.
-  ///
-  /// In en, this message translates to:
-  /// **'Create a new local context for future messages? Existing history is retained. Already admitted messages and replies stay with their original context and are not moved.'**
-  String get settingsBotsNewThreadWarning;
 
   /// No description provided for @settingsBotsApproveGroup.
   ///
@@ -9950,12 +9944,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Feishu messages and test sending'**
   String get botsPlatformTools;
-
-  /// No description provided for @botsManagedModel.
-  ///
-  /// In en, this message translates to:
-  /// **'Managed by bot settings'**
-  String get botsManagedModel;
 
   /// No description provided for @settingsSshNextPage.
   ///

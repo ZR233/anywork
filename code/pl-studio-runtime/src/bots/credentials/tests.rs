@@ -468,7 +468,7 @@ fn schema1_opaque_system_migrates_to_system_ref_and_reopens() {
     assert_eq!(reopened.schema_version, BOT_CONFIG_SCHEMA_VERSION);
     assert_eq!(reopened.config_revision, 1);
     let persisted = std::fs::read_to_string(directory.path().join("config.toml")).unwrap();
-    assert!(persisted.contains("schema_version = 4"));
+    assert!(persisted.contains("schema_version = 5"));
     assert_current_document(&persisted, "cli_a");
     let recovered =
         recover_bot_directory(directory.path(), "botA1234", &credentials, Some(reopened)).unwrap();

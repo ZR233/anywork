@@ -347,7 +347,6 @@ pub(super) fn model_route_snapshot(
     route: pl_studio_runtime::ThreadModelRouteSnapshot,
 ) -> BridgeThreadModelRouteSnapshot {
     BridgeThreadModelRouteSnapshot {
-        bot_id: route.bot_id,
         account_id: route.account_id,
         model_id: route.model_id,
         effort: route.effort,

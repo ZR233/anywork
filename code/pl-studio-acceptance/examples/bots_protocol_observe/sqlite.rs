@@ -42,16 +42,6 @@ pub(crate) struct SendDetailRow {
     pub segment_facts: String,
 }
 
-#[derive(Debug, Clone)]
-pub(crate) struct BindingOperationRow {
-    pub operation_id: String,
-    pub chat_id: String,
-    pub thread_id: String,
-    pub expected_revision: i64,
-    /// Production creation identity persisted with the accepted operation.
-    pub creation_id: String,
-}
-
 /// One durable automatic-card stream row (`bot_card_streams`).
 ///
 /// The typed reply facts live in `state_json`; this row keeps the raw text so
@@ -270,27 +260,6 @@ pub(crate) async fn observed_directs(home: &Path, bot_id: &str) -> Result<Vec<St
         &bot_state_db(home, bot_id),
         "SELECT chat_id FROM observed_directs",
         |row| Ok(row.try_get::<String, _>(0)?),
-    )
-    .await
-}
-
-pub(crate) async fn binding_operations(
-    home: &Path,
-    bot_id: &str,
-) -> Result<Vec<BindingOperationRow>> {
-    query_rows(
-        &bot_state_db(home, bot_id),
-        "SELECT operation_id, chat_id, COALESCE(thread_id, ''), expected_revision, creation_id \
-         FROM binding_operations",
-        |row| {
-            Ok(BindingOperationRow {
-                operation_id: row.try_get::<String, _>(0)?,
-                chat_id: row.try_get::<String, _>(1)?,
-                thread_id: row.try_get::<String, _>(2)?,
-                expected_revision: row.try_get::<i64, _>(3)?,
-                creation_id: row.try_get::<String, _>(4)?,
-            })
-        },
     )
     .await
 }

@@ -24,7 +24,7 @@ use super::sqlite;
 use super::topic::{BotsTopicWatch, redact_connection};
 
 mod agent_definitions;
-mod owner_binding;
+mod connector_sessions;
 mod registration;
 mod replies;
 
@@ -61,7 +61,7 @@ const OPTIONAL_CASES: &[&str] = &[
     replies::CASE_MARKDOWN_CARDS,
     replies::CASE_CONTINUATION_OUTCOMES,
     replies::CASE_RUNTIME_STOP,
-    owner_binding::CASE,
+    connector_sessions::CASE,
     registration::CASE_LIFECYCLE,
     registration::CASE_NO_USER,
 ];
@@ -76,7 +76,7 @@ fn is_session_exclusive(name: &str) -> bool {
         || name == replies::CASE_MARKDOWN_CARDS
         || name == replies::CASE_CONTINUATION_OUTCOMES
         || name == replies::CASE_RUNTIME_STOP
-        || name == owner_binding::CASE
+        || name == connector_sessions::CASE
 }
 
 pub(crate) fn selected(requested: &[String]) -> Result<Vec<&'static str>> {
@@ -247,9 +247,7 @@ impl Session {
                     replies::continuation_outcomes(self).await
                 }
                 name if name == replies::CASE_RUNTIME_STOP => replies::runtime_stop(self).await,
-                name if name == owner_binding::CASE => {
-                    owner_binding::owner_binding_occupancy(self).await
-                }
+                name if name == connector_sessions::CASE => connector_sessions::run(self).await,
                 name if registration::is_exclusive(name) => registration::run(self, name).await,
                 other => Ok(report::failed(other, "unknown case")),
             };
@@ -2078,8 +2076,8 @@ fn model_steps(cases: &[&'static str]) -> Vec<Step> {
     if cases.contains(&replies::CASE_RUNTIME_STOP) {
         return replies::runtime_stop_model_steps();
     }
-    if cases.contains(&owner_binding::CASE) {
-        return owner_binding::owner_binding_model_steps();
+    if cases.contains(&connector_sessions::CASE) {
+        return connector_sessions::model_steps();
     }
     let mut steps = Vec::new();
     let mut index = 0usize;

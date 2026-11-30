@@ -301,11 +301,6 @@ pub(super) fn generated_id_bytes(prefix: &str) -> usize {
     prefix.len() + 1 + 16 + 1 + 16
 }
 
-/// Studio 目录保存的标题是 `non_empty_title` 的 owned 副本：trim 后前 80 个字符。
-pub(super) fn studio_title_bytes(title: &str) -> usize {
-    title.trim().chars().take(80).map(char::len_utf8).sum()
-}
-
 /// 绑定投影行在后续持久写期间仍存活的字段计权。
 ///
 /// `creation_copies` 由该路径是否把投影创建身份移入工作行字段并再克隆一次决定：

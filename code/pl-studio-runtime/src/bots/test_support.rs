@@ -38,12 +38,6 @@ impl Fixture {
         tokio::fs::create_dir_all(&workspace).await?;
         let project = host.runtime.open_project(&workspace).await?;
         let bots = host.bots();
-        // Keep the periodic recovery worker out of controlled interleavings.
-        // All tested recovery calls below use the real enqueue implementation.
-        if let Some(recovery) = bots.inner.reply_work.recovery.lock().await.take() {
-            recovery.abort();
-            assert!(recovery.await.unwrap_err().is_cancelled());
-        }
         host.runtime
             .save_bot(SaveBotRequest {
                 operation_id: "archive-fixture-save".into(),

@@ -17,6 +17,7 @@ pub(crate) struct FeishuReplyStream {
     card: Option<String>,
     sequence: i32,
     shown: String,
+    card_sent: bool,
 }
 
 impl FeishuReplyStream {
@@ -29,6 +30,7 @@ impl FeishuReplyStream {
             card: None,
             sequence: 0,
             shown: String::new(),
+            card_sent: false,
         }
     }
 
@@ -45,6 +47,7 @@ impl FeishuReplyStream {
             return Ok(());
         }
         if let Some(card) = self.card.clone() {
+            anyhow::ensure!(self.card_sent, "card delivery was not confirmed");
             let sequence = self.next()?;
             self.cardkit
                 .content(
@@ -62,6 +65,7 @@ impl FeishuReplyStream {
             self.im
                 .send_card(&self.token, &self.chat, &card, &Uuid::new_v4().to_string())
                 .await?;
+            self.card_sent = true;
         }
         self.shown = text.to_owned();
         Ok(())

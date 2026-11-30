@@ -392,9 +392,6 @@ impl BotRuntime {
             .connection
             .start(self.inner.http.clone(), config, secret, host)
             .await?;
-        // 先取标量再 await：不把 config guard 持到入站恢复的 DB 操作之后。
-        let bot_id = managed.config.lock().await.id.clone();
-        let _ = self.restore_unfinished_inbound(&bot_id).await;
         Ok(())
     }
 

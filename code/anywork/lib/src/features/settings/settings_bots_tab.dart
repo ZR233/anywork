@@ -16,7 +16,6 @@ import '../../shared/studio_driver_keys.dart';
 import '../../shared/model_route_selector.dart';
 import '../../shared/widgets/studio_menu_button.dart';
 import 'settings_agent_routes.dart';
-import '../shell/studio_shell.dart' show AgentWorkspacePane;
 
 import 'package:anywork_client/studio_client.dart';
 
@@ -28,7 +27,6 @@ import '../../app/routing/app_route.dart';
 part 'settings_bots_editor.dart';
 part 'settings_bots_detail.dart';
 part 'settings_bots_registration.dart';
-part 'settings_bot_conversation_page.dart';
 
 /// 飞书中国版开发者后台固定入口；仅本机点击打开，不携带凭据或票据。
 const _feishuDeveloperConsoleUrl = 'https://open.feishu.cn/app';
@@ -235,9 +233,8 @@ class _BotsTabState extends ConsumerState<BotsTab> {
             sendController: _sendText,
             busy: _busy,
             model: _buildModel(selected),
-            onOpenConversation: (conversation) =>
-                _openConversation(selected, conversation),
-            onEdit: () => _editBot(selected),
+            onOpenConversation: _openConversation,
+            onEdit: () => _editBot(selected, view.projects),
             onDraftChanged: (value) {
               try {
                 _client.botsCommands.updateMessageDraft(
@@ -313,8 +310,6 @@ class _BotsTabState extends ConsumerState<BotsTab> {
             ),
             onLoadMessages: (cursor) =>
                 _readMessages(selected.id, _selectedChatId!, cursor: cursor),
-            onCreateThread: (conversation) =>
-                _createThread(selected, conversation),
             onSend: () => _run(() {
               final chatId = _selectedChatId;
               if (chatId == null) {
@@ -573,39 +568,6 @@ class _BotsTabState extends ConsumerState<BotsTab> {
     );
   }
 
-  Future<void> _createThread(
-    BotSnapshot bot,
-    BotConversation conversation,
-  ) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(context.l10n.settingsBotsNewThread),
-        content: Text(context.l10n.settingsBotsNewThreadWarning),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: Text(context.l10n.settingsBotsDismiss),
-          ),
-          FilledButton(
-            key: StudioDriverKeys.botsConfirmNewThread,
-            onPressed: () => Navigator.pop(context, true),
-            child: Text(context.l10n.settingsBotsNewThread),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-    await _run(
-      () => _client.botsCommands.createConversationThread(
-        botId: bot.id,
-        chatId: conversation.chatId,
-        expectedConfigRevision: bot.configRevision,
-        expectedBindingRevision: conversation.threadBinding?.revision ?? 0,
-      ),
-    );
-  }
-
   Widget _buildModel(BotSnapshot bot) {
     final accounts = ref.watch(modelSelectionAccountsProvider);
     final options = buildModelSelectionOptions(accounts, type: ModelType.text);
@@ -675,33 +637,22 @@ class _BotsTabState extends ConsumerState<BotsTab> {
     );
   }
 
-  Future<void> _openConversation(
-    BotSnapshot bot,
-    BotConversation conversation,
-  ) async {
-    final threadId = conversation.threadBinding?.threadId;
-    if (threadId == null) {
-      await _openBotLink(
-        feishuChatAppLink(
-          conversation.chatId,
-          browser:
-              ref.read(feishuClientAvailableProvider).asData?.value != true,
-        ),
-      );
-      return;
-    }
-    await BotConversationRoute(
-      botId: bot.id,
-      chatId: conversation.chatId,
-      threadId: threadId,
-    ).push(context);
-  }
+  Future<void> _openConversation(BotConversation conversation) => _openBotLink(
+    feishuChatAppLink(
+      conversation.chatId,
+      browser: ref.read(feishuClientAvailableProvider).asData?.value != true,
+    ),
+  );
 
-  Future<void> _editBot(BotSnapshot bot) async {
+  Future<void> _editBot(BotSnapshot bot, List<StudioProject> projects) async {
     await showDialog<void>(
       context: context,
       builder: (_) => _BotEditor(
         bot: bot,
+        projects: [
+          for (final project in projects)
+            if (!project.isStandalone) project,
+        ],
         onSave: (edits) => _client.botsCommands.saveBot(
           botId: bot.id,
           expectedConfigRevision: bot.configRevision,

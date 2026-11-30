@@ -226,30 +226,6 @@ final class _BotsTransport implements StudioTransport {
     return result;
   }
 
-  @override
-  Future<BotConversationThreadReply> createBotConversationThread(
-    CreateBotConversationThreadRequest request,
-  ) async {
-    return BotConversationThreadReply(
-      binding: BotConversationThreadBinding(
-        botId: request.botId,
-        chatId: request.chatId,
-        workspaceId: 'project',
-        threadId: 'thread-1',
-        revision: request.expectedBindingRevision + 1,
-        state: BotConversationThreadState.bound,
-      ),
-      receipt: StudioCommandReceipt(
-        operationId: OperationId(request.operationId),
-        disposition: CommitDisposition.applied,
-        targets: const [],
-        effect: EffectPoint.immediate,
-        effective: true,
-        durable: false,
-      ),
-    );
-  }
-
   BotsCommandReply _reply(String operationId) {
     return BotsCommandReply(
       snapshot: snapshot,

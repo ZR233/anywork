@@ -79,7 +79,7 @@ impl BotRuntime {
         if request.name.trim().is_empty() {
             return Err(FeishuError::new(
                 FeishuErrorKind::Rejected,
-                "bot name and workspaceId are required",
+                "bot name is required",
                 false,
                 None,
             ));
@@ -92,22 +92,6 @@ impl BotRuntime {
             None => new_id("bot"),
         };
         let mut request = request;
-        if request.workspace_id.is_empty() {
-            request.workspace_id = match &request.bot_id {
-                Some(id) => self
-                    .managed(id)
-                    .await?
-                    .config
-                    .lock()
-                    .await
-                    .workspace_id
-                    .clone(),
-                None => {
-                    self.ensure_workspace_project(&bot_id, &request.name)
-                        .await?
-                }
-            };
-        }
         request.bot_id = Some(bot_id.clone());
         self.submit(bot_id, BotMutation::Save(request), owner_epoch)
             .await
@@ -193,16 +177,11 @@ impl BotRuntime {
 
     pub(crate) async fn save_registration_bot(
         &self,
-        mut request: RegistrationSave,
+        request: RegistrationSave,
     ) -> Result<CredentialCommit, FeishuError> {
         self.reject_if_sealed()?;
         validate_bot_id(&request.bot_id)?;
         validate_app_id(&request.app_id)?;
-        if request.workspace_id.is_empty() {
-            request.workspace_id = self
-                .ensure_workspace_project(&request.bot_id, &request.name)
-                .await?;
-        }
         let owner = self.ensure_record(&request.bot_id).await?;
         owner.submit_registration_save(request).await
     }

@@ -6,7 +6,6 @@
 use super::config::{BotConfigFile, validate_bot_id};
 use super::connect::BotConnectionOwner;
 use super::inbound::InboundHost;
-use super::inbound_dispatch::join_inbound_recovery;
 use super::occupancy::OccupancyTasks;
 use super::operation::BotDiagnosticSet;
 use super::registration::ActiveRegistration;
@@ -84,7 +83,6 @@ pub(super) struct BotReplyOwner {
     pub(super) thread_gates: std::sync::Mutex<BTreeMap<String, Arc<Mutex<()>>>>,
     pub(super) slots: Arc<Semaphore>,
     pub(super) cancel: CancellationToken,
-    pub(super) recovery: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Default for BotReplyOwner {
@@ -95,7 +93,6 @@ impl Default for BotReplyOwner {
             thread_gates: std::sync::Mutex::default(),
             slots: Arc::new(Semaphore::new(32)),
             cancel: CancellationToken::new(),
-            recovery: Mutex::new(None),
         }
     }
 }
@@ -206,7 +203,6 @@ impl BotRuntime {
         let entries = match std::fs::read_dir(&root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.ensure_inbound_recovery().await?;
                 return Ok(());
             }
             Err(error) => {
@@ -250,7 +246,6 @@ impl BotRuntime {
         }
         self.publish().await;
         self.request_publish();
-        self.ensure_inbound_recovery().await?;
         Ok(())
     }
 
@@ -634,12 +629,10 @@ impl BotRuntime {
         self.inner.publication.publish_notify.notify_one();
         self.close_registration().await?;
         self.close_publisher().await?;
-        {
-            let mut slot = self.inner.reply_work.recovery.lock().await;
-            join_inbound_recovery(&mut slot).await?;
-        }
         self.drain_replies().await?;
-        self.inner.lanes.close().await;
+        self.inner.lanes.close().await.map_err(|error| {
+            FeishuError::new(FeishuErrorKind::Unavailable, error.to_string(), true, None)
+        })?;
         self.close_operations().await?;
         self.close_connection_watches().await?;
         let records = self.inner.bots.lock().await;

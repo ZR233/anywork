@@ -13,9 +13,8 @@ use pl_studio_runtime::timeline::{
     WorkGroupMember,
 };
 use pl_studio_runtime::{
-    BotConversationPage, BotConversationThreadReply, BotMessagePage, BotSendResult,
-    BotsCommandReply, BotsStateSnapshot, CancelBotRegistrationRequest,
-    CreateBotConversationThreadRequest, HealthResponse, ListBotConversationsRequest,
+    BotConversationPage, BotMessagePage, BotSendResult, BotsCommandReply, BotsStateSnapshot,
+    CancelBotRegistrationRequest, HealthResponse, ListBotConversationsRequest,
     ReadBotMessagesRequest, ResolveInteractionRequest, SaveBotRequest, SendBotMessageRequest,
     SetBotEnabledRequest, SetBotTrustedChatRequest, SetBotTrustedUserRequest,
     StartBotRegistrationRequest, StudioError,
@@ -731,20 +730,6 @@ impl StudioHttp {
 
     pub async fn read_messages(&self, request: &ReadBotMessagesRequest) -> Result<BotMessagePage> {
         self.post_json("/api/v1/bots/messages", request).await
-    }
-
-    /// Explicit local conversation-Thread creation. Uses the command client
-    /// so a parked network-preparation phase stays inside the shared bound.
-    pub async fn create_conversation_thread(
-        &self,
-        request: &CreateBotConversationThreadRequest,
-    ) -> Result<std::result::Result<BotConversationThreadReply, StudioError>> {
-        self.post_json_or_error_with(
-            "/api/v1/bots/conversations/thread",
-            request,
-            &self.command_client,
-        )
-        .await
     }
 
     pub async fn send_message(&self, request: &SendBotMessageRequest) -> Result<BotSendResult> {

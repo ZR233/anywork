@@ -1,11 +1,12 @@
 //! A native execution owner with independently addressed storage and no desktop directory.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use pl_core::{
-    context::{ContextContent, ResourceAccess},
+    context::{ContextContent, ContextSource, OpaquePayload, ResourceAccess},
     thread::{
-        ModelStepLimit, RuntimeBinding, RuntimeBundle, RuntimeModel, RuntimeTools, ThreadHandle,
-        TurnCompletion, TurnInput,
+        CoreEvent, ModelStepLimit, RuntimeBinding, RuntimeBundle, RuntimeModel, RuntimeTools,
+        ThreadHandle, TurnOutcome, TurnState,
+        input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
 };
 use std::{
@@ -105,9 +106,10 @@ impl ComposedAgentSession {
         &self,
         model: RuntimeModel,
         tools: StudioThreadTools,
+        facts: Vec<pl_core::thread::RuntimeFact>,
     ) -> Result<()> {
         let registrations = tools
-            .registrations
+            .into_registrations()
             .into_iter()
             .filter(|registration| registration.tool_id() != pl_tool::finish_turn::TOOL_FINISH_TURN)
             .collect();
@@ -115,7 +117,7 @@ impl ComposedAgentSession {
         bundle.tools = Some(RuntimeTools {
             registrations,
             binding: RuntimeBinding::new(()),
-            facts: Vec::new(),
+            facts,
         });
         let receipt = self.thread.install_runtime_bundle(bundle).await?;
         receipt
@@ -127,35 +129,133 @@ impl ComposedAgentSession {
 
     pub(crate) async fn run(
         &self,
-        turn_id: String,
+        input_id: String,
         content: Vec<ContextContent>,
-        steps: ModelStepLimit,
+        max_model_steps: ModelStepLimit,
         cancellation: CancellationToken,
-    ) -> Result<TurnCompletion> {
-        Ok(self
-            .thread
-            .run_turn(TurnInput {
-                attempt_prefix: turn_id.clone(),
-                turn_id,
-                content,
-                max_model_steps: steps,
-                cancellation,
-            })
-            .await?)
+    ) -> Result<String> {
+        ensure!(!cancellation.is_cancelled(), "connector input cancelled");
+        let text = text_content(&content);
+        let payload = OpaquePayload::new(
+            "pl.studio.prompt",
+            1,
+            serde_json::json!({"text": text, "presentation":"visible", "attachments":[]})
+                .to_string(),
+        )?;
+        // A real platform message authorizes the standard Core input driver. This driver also
+        // reconciles saved execution before taking the first input after a cold restore.
+        let mut views = self.thread.subscribe();
+        let mut events = self.thread.subscribe_events();
+        self.thread
+            .submit_input(
+                ThreadInput {
+                    id: input_id.clone(),
+                    purpose: InputPurpose::Message,
+                    payload,
+                    context: content,
+                },
+                Some(InputDriverOptions { max_model_steps }),
+            )
+            .await?;
+        loop {
+            let batch = tokio::select! {
+                biased;
+                () = cancellation.cancelled() => {
+                    self.thread.interrupt_turn(None).await?;
+                    if self.thread.snapshot().inputs.iter().any(|input|
+                        input.input.id == input_id && input.state == InputState::Pending
+                    ) {
+                        self.thread.discard_input(input_id).await?;
+                    }
+                    anyhow::bail!("connector turn cancelled");
+                }
+                batch = events.receiver.recv() => batch.context("observe connector turn completion")?,
+                snapshot = views.next() => {
+                    let snapshot = snapshot.context("connector Core owner closed")?;
+                    if let InputExecution::Failed { error } = snapshot.input_execution {
+                        return Err(anyhow::Error::from(error).context("connector input driver failed"));
+                    }
+                    continue;
+                }
+            };
+            // Terminal turns leave resident state as soon as their commit is admitted.
+            if let Some(turn) = batch.events.iter().find_map(|event| {
+                let CoreEvent::Durable(commit) = event else {
+                    return None;
+                };
+                commit.export.effect.turn.as_ref().filter(|turn| {
+                    turn.input_id.as_deref() == Some(input_id.as_str())
+                        && turn.state != TurnState::Running
+                })
+            }) {
+                ensure!(
+                    turn.state == TurnState::Finished(TurnOutcome::Completed),
+                    "connector turn ended: {:?}",
+                    turn.state
+                );
+                let text = batch
+                    .view
+                    .context
+                    .records
+                    .iter()
+                    .rev()
+                    .find(|record| {
+                        record.turn_id.as_deref() == Some(turn.turn_id.as_str())
+                            && record.source == ContextSource::Assistant
+                            && record.tool_calls.is_empty()
+                    })
+                    .map(|record| text_content(&record.content))
+                    .unwrap_or_default();
+                ensure!(
+                    !text.trim().is_empty(),
+                    "connector turn produced no final text"
+                );
+                return Ok(text);
+            }
+        }
+    }
+
+    pub(crate) fn id(&self) -> &str {
+        self.history.thread_id()
+    }
+
+    pub(crate) async fn flush_turn(&self) -> Result<()> {
+        self.thread.flush().await?;
+        let history = self.channel.subscribe().borrow().admitted_sequence;
+        self.channel
+            .await_admitted_durable(self.id(), history)
+            .await?;
+        self.current.flush(self.thread.runtime_epoch()).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn stop_failed_history(&self) -> Result<()> {
+        self.channel.stop_and_join_for_deletion().await?;
+        self.history.close().await?;
+        Ok(())
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
+        let history = self.channel.subscribe().borrow().admitted_sequence;
         self.channel
-            .await_admitted_durable(
-                self.history.thread_id(),
-                self.thread.snapshot().commit_sequence,
-            )
+            .await_admitted_durable(self.id(), history)
             .await?;
         self.channel.stop_and_join().await?;
         self.history.close().await?;
         Ok(())
     }
+}
+
+fn text_content(content: &[ContextContent]) -> String {
+    content
+        .iter()
+        .filter_map(|part| match part {
+            ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

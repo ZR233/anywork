@@ -16,12 +16,17 @@ use crate::{
             protocol::error::{FeishuError, FeishuErrorKind},
             reply_stream::FeishuReplyStream,
         },
-        session::reply::{ReplyStream, observe_turn},
+        session::{
+            LaneSession, ResidentSession,
+            reply::{ReplyStream, observe_turn},
+        },
         types::{ChatKind, InboundAttachment, InboundDecision},
     },
     resource_store::FileResourceStore,
     studio::{delegation::validate_credential, new_id},
-    thread_assembler::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools},
+    thread_assembler::{
+        StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools,
+    },
 };
 
 struct Inbound {
@@ -78,31 +83,34 @@ impl BotRuntime {
         let managed = managed.clone();
         self.inner
             .lanes
-            .admit(bot_id, &chat_id, message_id, move |cancel| async move {
-                if let Err(error) = runtime
-                    .run_connector_message(&id, &managed, &payload, &cancel)
-                    .await
-                {
-                    tracing::warn!(bot_id = id, %error, "connector turn failed");
-                    if !cancel.is_cancelled() {
-                        let _ = runtime
-                            .send_message_as(
-                                operation(&id, &payload.message, "failure"),
-                                id.clone(),
-                                payload.chat.clone(),
-                                "会话执行失败，请稍后重试。".into(),
-                                "connector",
-                                SendAuthority::AutoReply,
-                            )
-                            .await;
+            .admit(bot_id, &chat_id, message_id, move |lane, cancel| {
+                Box::pin(async move {
+                    if let Err(error) = runtime
+                        .run_connector_message(lane, &id, &managed, &payload, &cancel)
+                        .await
+                    {
+                        tracing::warn!(bot_id = id, %error, "connector turn failed");
+                        if !cancel.is_cancelled() {
+                            let _ = runtime
+                                .send_message_as(
+                                    operation(&id, &payload.message, "failure"),
+                                    id.clone(),
+                                    payload.chat.clone(),
+                                    "会话执行失败，请稍后重试。".into(),
+                                    "connector",
+                                    SendAuthority::AutoReply,
+                                )
+                                .await;
+                        }
                     }
-                }
+                })
             })
             .map_err(isolated_error)
     }
 
     async fn run_connector_message(
         &self,
+        lane: &mut LaneSession,
         bot_id: &str,
         bot: &ManagedBot,
         inbound: &Inbound,
@@ -126,10 +134,13 @@ impl BotRuntime {
                 .await?;
         }
         if inbound.text.trim() == "/new" && inbound.attachments.is_empty() {
+            lane.retire().await?;
             bot.store
                 .runtime_state
                 .update(|state| {
-                    state.active_sessions.remove(&inbound.chat);
+                    state
+                        .active_sessions
+                        .insert(inbound.chat.clone(), new_id("connector-session"));
                     Ok(())
                 })
                 .await?;
@@ -211,23 +222,99 @@ impl BotRuntime {
                 .into(),
             });
         }
+        let tool_workspace =
+            ToolWorkspace::new(AgentWorkspace::local(&workspace).with_session_id(&id));
+        let commands = pl_tool::command::ExecutorCommandBackend::local(&workspace)?;
+        let execution = commands.binding();
         let binding = StudioCommandBinding {
-            commands: pl_tool::command::ExecutorCommandBackend::local(&workspace)?,
-            workspace: ToolWorkspace::new(AgentWorkspace::local(&workspace).with_session_id(&id)),
+            commands,
+            workspace: tool_workspace.clone(),
             access: pl_tool::exec::CommandAccess::HostGranted,
         };
+        let host = self.studio_host().context("connector host is closed")?;
         let mut capabilities = config.runtime.tool_capabilities;
         capabilities.ask_user = false;
-        let tools = StudioThreadTools::with_command_processes(
+        let mut tools = StudioThreadTools::with_command_processes(
             StudioWorkspaceTools {
                 binding,
                 store: resources.clone(),
                 host_scratch: directory.join("transfers"),
-                capabilities,
+                capabilities: capabilities.clone(),
             },
             None,
         )
         .await?;
+        if capabilities.git {
+            tools = tools.with_git(StudioGitBinding {
+                config: pl_tool::git::GitWorkspaceConfig::local(workspace.clone())
+                    .with_native_credentials(),
+                backend: Arc::new(execution.git()),
+                credentials: Arc::new(pl_tool::git::NoGitCredentialProvider),
+                kinds: pl_tool::git::GitToolKind::all().to_vec(),
+                authorization: tool_workspace.authorization(),
+            })?;
+        }
+        if capabilities.skills && config.skills.enabled {
+            let catalog = host
+                .connector_skills(&workspace, &config.skills, cancel.clone())
+                .await?;
+            tools = tools
+                .with_skills(catalog.discovery_sources())?
+                .with_local_skill_management(catalog, tool_workspace.clone())?;
+        }
+        if lane
+            .resident
+            .as_ref()
+            .is_some_and(|resident| resident.agent.id() != id)
+        {
+            lane.retire().await?;
+        }
+        if capabilities.mcp {
+            let resolved = self
+                .inner
+                .config
+                .resolve_thread_mcp_snapshot(
+                    &crate::McpScope::Host,
+                    &workspace,
+                    self.inner.paths.home(),
+                    None,
+                )
+                .map_err(|error| anyhow::anyhow!("resolve connector MCP configuration: {error}"))?;
+            if lane.mcp.is_some() || !resolved.servers.is_empty() {
+                use pl_tool::mcp::{McpAvailabilityKind, McpConnector, McpRuntime};
+                let runtime = lane
+                    .mcp
+                    .get_or_insert_with(|| McpRuntime::new(McpConnector::default()).handle());
+                let servers = resolved
+                    .servers
+                    .iter()
+                    .map(|(id, item)| (id.clone(), item.server.clone()))
+                    .collect();
+                runtime
+                    .reconcile_authorized(servers, resolved.authorization)
+                    .await?;
+                let snapshots = runtime.snapshots().await;
+                for (id, entry) in resolved.servers {
+                    ensure!(
+                        !entry.server.config.required
+                            || snapshots.get(&id).is_some_and(
+                                |item| item.availability_kind == McpAvailabilityKind::Available
+                            ),
+                        "required connector MCP server {id} is unavailable"
+                    );
+                }
+                tools = tools.with_mcp(runtime.acquire_turn_lease().await?)?;
+            }
+        }
+        let mut facts = crate::agent_host::tools::session_files_fact(&tool_workspace)
+            .into_iter()
+            .collect::<Vec<_>>();
+        facts.push(pl_core::thread::RuntimeFact {
+            source_id: "connector.reply".into(),
+            content: vec![ContextContent::Text {
+                text: "Replies go directly to Feishu. Use Markdown for text and show_files for attachments. If user input is needed, ask in the final reply and continue when the next message arrives.".into(),
+            }],
+        });
         let tools = tools.with_tools(
             crate::studio::runtime::session_tools::connector_registrations(
                 self.clone(),
@@ -239,25 +326,32 @@ impl BotRuntime {
                 },
             )?,
         );
-        let calls = self
-            .studio_host()
-            .context("connector host is closed")?
-            .connector_calls();
+        let calls = host.connector_calls();
+        drop(host);
         let token = self.prepare_auto_reply_token(bot, &inbound.chat).await?;
         let mut reply =
             FeishuReplyStream::new(self.inner.http.clone(), token, inbound.chat.clone());
-        let (file_tx, mut files) = tokio::sync::mpsc::unbounded_channel();
-        let session = ComposedAgentSession::open(
-            id,
-            directory,
-            self.inner.lanes.history_budget.clone(),
-            &calls,
-            resources.clone(),
-            file_tx,
-        )
-        .await?;
+        if lane.resident.is_none() {
+            let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
+            let agent = ComposedAgentSession::open(
+                id,
+                directory,
+                self.inner.lanes.history_budget.clone(),
+                &calls,
+                resources.clone(),
+                file_tx,
+            )
+            .await?;
+            lane.resident = Some(ResidentSession { agent, files });
+        }
+        let resident = lane
+            .resident
+            .as_mut()
+            .context("connector session was not installed")?;
+        while resident.files.try_recv().is_ok() {}
+        let session = &resident.agent;
         let output = async {
-            session.configure(model, tools).await?;
+            session.configure(model, tools, facts).await?;
             let events = session.subscribe();
             observe_turn(
                 session.run(
@@ -272,12 +366,14 @@ impl BotRuntime {
             .await
         }
         .await;
-        let closed = session.close().await;
+        tracing::debug!(completed = output.is_ok(), "connector execution settled");
+        let flushed = session.flush_turn().await;
+        tracing::debug!(durable = flushed.is_ok(), "connector history settled");
         let result = async {
-            closed?;
+            flushed?;
             let text = output?;
             let mut file_failed = false;
-            while let Ok(file) = files.try_recv() {
+            while let Ok(file) = resident.files.try_recv() {
                 if let Err(error) = self
                     .deliver_connector_files(bot_id, inbound, &resources, file, cancel)
                     .await

@@ -7,8 +7,6 @@ use pl_core::{
 };
 use pl_model::config::{AccountId, ModelRouteConfig, ReasoningEffort};
 
-use super::bot_owner::bot_owner;
-
 pub(crate) const MODEL_ROUTE_EXTENSION: &str = "studio.model-route";
 pub(crate) const MODEL_ROUTE_FORMAT: &str = "pl.studio.model-route";
 pub(crate) const AGENT_PROFILE_EXTENSION: &str = "studio.agent-profile";
@@ -52,13 +50,11 @@ impl ThreadModelSelection {
 pub(crate) struct SavedModelRoute {
     pub route: ThreadModelSelection,
     pub revision: u64,
-    pub bot_id: Option<String>,
 }
 
 impl SavedModelRoute {
     pub(crate) fn snapshot(self, available: bool) -> crate::ThreadModelRouteSnapshot {
         crate::ThreadModelRouteSnapshot {
-            bot_id: self.bot_id,
             account_id: self.route.model.account_id.into_string(),
             model_id: self.route.model.model_id,
             effort: self
@@ -77,12 +73,10 @@ impl SavedModelRoute {
 
 pub(crate) fn projected(state: &ThreadSnapshot) -> Result<Option<crate::ThreadModelRouteSnapshot>> {
     let child = state.extensions.contains_key(AGENT_PROFILE_EXTENSION);
-    let bot_id = bot_owner(state)?;
     Ok(route_record(state, child)?.map(|(record, route)| {
         SavedModelRoute {
             route,
             revision: record.revision,
-            bot_id,
         }
         .snapshot(state.model_available)
     }))
@@ -108,7 +102,6 @@ pub(crate) fn saved(state: &ThreadSnapshot) -> Result<Option<SavedModelRoute>> {
             Ok(SavedModelRoute {
                 route: decode(&record.payload)?,
                 revision: record.revision,
-                bot_id: bot_owner(state)?,
             })
         })
         .transpose()
