@@ -257,12 +257,14 @@ set 的 `configId` 是选项 ID，select 使用原字符串值、boolean 保留 
 
 仅在 configOptions 缺失时消费真实旧 modes；通过正式 session/set_mode 和 current_mode_update 处理，不把 modeId 填进 configId 冒用 set_config_option。没有配置选项时沿 Agent 默认，不建设静态 ACP 模型目录、专用 effort 接口或 Native workflow 映射。Client 呈现边界见 [25](./25-frontend-state.md#2521-acp-协议内容与目录消费)。
 
+外部会话配置与糊来帮工作模式各有自己的所有者。对于 `agy acp`，使用当前会话报告的 `model` 选项选择 Hydrogen，启动命令只需要 `acp` 子命令。ACP 根会话的糊来帮 Mode 及工作流由原业务会话维护。每轮把当前 Mode 指令、工作流和 Plan 摘要作为独立宿主上下文送入，对端会话级指令只保存稳定宿主规则。工作模式切换或重新打开会话后，按本轮的宿主上下文推进。
+
 ### 统一工作区与侧栏复用
 
 ACP 会话工作区（`AcpWorkspaceConnector` / `AcpWorkspaceView`）与 Native 共用 `ConversationWorkspaceShell` 与 `ConversationRightSidebar`（布局与快捷键约定见 [19](./19-studio-ui.md)）：
 - **底部全宽状态栏与右侧总开关**：`AcpStatusBarView` 始终横贯工作区底缘，右侧边栏展开至状态栏顶部，并排时将阅读区、权限审批 dock 与输入卡一并压缩到左列；最右侧统一挂载侧栏展开／收起开关（可用面板为空时隐藏）。
 - **执行步骤迁移**：对端推送的步骤列表（`AcpPlanPanel`）不再在主时间线顶部吸顶折叠展示，而是统一进入右侧边栏「执行步骤（Steps）」页签（默认并排、顶部仅以 `2px` 进度条与图标表达进度），并在状态栏左侧提供紧凑的 `已完成/总步骤` 进度药丸（`acp-plan-status-pill`）用于一键开关。
-- **Host MCP 计划与嵌入式 Markdown 资源**：`AcpWorkflowState.plan` 默认存在未初始化哨兵（`revision == 0 && document == null`），前端仅在已初始化（`revision > 0 || document != null`）时在边栏挂载只读「实施计划」页签及状态栏入口，绝不伪造空计划或 Native 确认动作；工具通知与消息中的嵌入式 Markdown 文本资源保留原协议呈现，并在本地注入只读「在侧栏打开阅读」按钮将其接入同一 `FileReadingPanel` 阅读页签。
+- **Host MCP 计划与嵌入式 Markdown 资源**：`AcpWorkflowState.plan` 默认存在未初始化哨兵（`revision == 0 && document == null`），前端在已初始化（`revision > 0 || document != null`）后挂载「实施计划」页签及状态栏入口。根会话待决的提问和确认使用共享的桌面交互组件，决定提交给原 ACP 业务会话。工具通知与消息中的嵌入式 Markdown 文本资源保留原协议呈现，可在 `FileReadingPanel` 阅读。
 
 ## 28.12 Host MCP 与宿主指令
 
@@ -287,6 +289,12 @@ IPC 在 Linux/macOS 使用私有短路径 Unix socket，在 Windows 使用拒绝
 桌面安装包分发并校验当前 Linux/Windows/macOS 宿主原生 `pl-studio-mcp`，资源在 `data/host-mcp/<target>/`，由显式 `HostMcpSource` 解析。bundled 缺失或校验不符明确失败，不回退 PATH；非打包入口使用显式 external 来源。复用原工程的摘要、压缩及映像租约能力，传给 Agent 的绝对命令路径必须可跨进程使用，原实例持有映像直至进程树回收。ACP 本机进程沿统一 native Executor 创建和回收；SSH helper 的两种 Linux 前台 server 资产保持独立职责，不代替 MCP 服务程序，也不承担本地监督 worker 角色；不在业务会话下载代理或复制临时凭据到资源包。
 
 宿主 MCP 工具统一使用 `anywork_` 前缀：`spawn_agent`、`send_message`、`list_agents`、`wait_agent`、`interrupt_agent`、`close_agent`、`list_agent_profiles`、`list_delegation_models`、`get_delegation_models`。具体声明按 root/child、派发模式与可执行目录裁剪；模型查询仅为 Native 自动选模服务。Native 工具名称及用户配置的外部 MCP 保持原定义。协作、查询与参数资格复用 [12.3](./12-collaboration.md#123-子智能体派生spawn_agent与动态参数模式) 的业务入口，不增加 MCP 专用协调器、能力管理器或另一成员目录。
+
+宿主根据同一冻结目录生成分派指引。固定模式使用 Profile 路由，自动模式下先查可派发的 Native 模型及详情，按会话偏好比较后显式选择账号、模型和受支持的 effort。ACP Profile 使用该服务的 `acpConfig` 或默认选项。工作流转换和派发在 MCP 侧使用精简声明，派发各分支继承根对象的公共约束，仅列额外必填项、禁止字段及 Profile 身份。业务回执、参数校验与原权限判断仍由原所有者负责。
+
+ACP v1 的 `mcpServers` 描述服务器连接。MCP 的 `tools/list` 提供目录发现，外部代理再把所选工具转换为模型请求中的函数声明。宿主以会话角色、实际启用能力和分派资格装配目录，关键状态转换和派发保留直接调用。MCP 分页控制目录响应大小，模型函数的数量和 schema 兼容性由外部代理及模型接口决定。兼容验证同时核对目录、宿主实际收到的调用与业务结果。 [ACP 会话设置](https://agentclientprotocol.com/protocol/v1/session-setup) · [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
+
+ACP 根会话在规划阶段可以发出结构化提问，并为当前 Plan 请求用户决定。待决交互绑定原会话和调用；批准、反馈或取消由宿主按对应交互和计划版本处理，并返回原工具调用。用户取消计划确认时回到起草。普通中断撤去关联交互，保留已经保存的计划。子会话维护各自独立的 Plan，并由根会话主持需要用户参与的决定。具体状态与持久化见 [13](./13-plan.md)。
 
 同一目录按原能力与授权提供可复用的普通对话工具，包括工作区命令、stdin、任务列举/等待/结果读取/取消，以及文件、补丁和 Git。宿主技能发现与读取使用相同的技能目录、来源策略与工具作者，通过 `anywork_` 工具提供，不要求外部代理能直接读取宿主系统技能目录。本地与 SSH 分别使用实际业务工作区，目录列举和搜索由命令完成。工作区工具复用原有的路径和符号链接检查、写锁、进程管理和输出归档。
 

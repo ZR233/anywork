@@ -113,8 +113,9 @@ or changed selections fail without a model fallback. `--no-default-user-skills` 
 `--skill-dir` use the same runtime-only source policy as Native execution. The ACP
 commands do not accept Native `--model`, `--mode`, effort/step budgets or v2 exports.
 The business session resolves eligible Host MCP permission requests automatically.
-If a permission request still requires user confirmation, the CLI rejects it and
-exits with code 3. Output is written only after clean, drained shutdown. Unpackaged
+If a permission request, structured question or Plan confirmation needs a user
+decision, the CLI cancels the interaction and exits with code 3. Output is written
+only after clean, drained shutdown. Unpackaged
 execution requires the matching `pl-studio-mcp` on PATH, using the existing external
 asset source.
 
@@ -373,6 +374,9 @@ display_name = "Local agy"
 command = "agy"
 args = ["acp"]
 ```
+
+For the ordinary `agy acp` command, use the service's session `model` option to
+select Hydrogen. The command arguments remain `["acp"]`.
 
 ACP definitions are separate from `config.toml` and Native `[models.accounts]`.
 Only first-level files in this user directory are read. The required `id` equals

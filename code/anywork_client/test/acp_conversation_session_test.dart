@@ -128,6 +128,67 @@ Future<AcpConversationSession> _open(AcpSessionClient client) async {
 }
 
 void main() {
+  test('host decisions stay pending until the original observation retires the card', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final receipt = Completer<void>();
+    final port = _port(source)..hostInteractionAnswerResult = receipt;
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    const card = AcpPendingPlanConfirmationView('plan-card');
+    final answer = AcpHostInteractionAnswerRequestView(
+      target: _target,
+      interactionId: card.id,
+      answer: const AcpHostApprovePlanView(),
+    );
+
+    _push(
+      source,
+      _event(
+        AcpWorkflowStateUpdatedEventView(
+          const AcpWorkflowStateView(pendingInteraction: card),
+        ),
+      ),
+    );
+    await owner.source.waitFor((state) => state.pendingHostInteraction == card);
+    final submitted = owner.answerHostInteraction(answer);
+    expect(owner.state.hostInteractionAnswerPending, isTrue);
+    await expectLater(
+      owner.answerHostInteraction(answer),
+      throwsA(
+        isA<AcpBusinessFailureView>().having(
+          (error) => error.kind,
+          'kind',
+          AcpBusinessFailureKindView.busy,
+        ),
+      ),
+    );
+    receipt.complete();
+    await submitted;
+    expect(owner.state.hostInteractionAnswerPending, isTrue);
+
+    _push(
+      source,
+      _event(AcpWorkflowStateUpdatedEventView(const AcpWorkflowStateView())),
+    );
+    await owner.source.waitFor((state) => state.pendingHostInteraction == null);
+    expect(owner.state.hostInteractionAnswerPending, isFalse);
+    await expectLater(
+      owner.answerHostInteraction(answer),
+      throwsA(
+        isA<AcpBusinessFailureView>().having(
+          (error) => error.kind,
+          'kind',
+          AcpBusinessFailureKindView.stale,
+        ),
+      ),
+    );
+    expect(
+      port.calls.where((call) => call.$1 == 'answerHostInteraction').toList(),
+      [('answerHostInteraction', answer)],
+    );
+  });
+
   test('text speed updates in flight, freezes on success and retains last valid value across sends and gaps', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final port = _port(source);

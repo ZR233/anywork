@@ -70,37 +70,20 @@ pub(crate) async fn prepare_open(
                         .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))?,
                 )
             };
-            let mode_instructions = if is_root {
-                resources
-                    .workflow_plan
-                    .get()
-                    .and_then(|wp| wp.compiled_mode_instructions())
-            } else {
-                None
-            };
-            let mut setup = resources
-                .prepare_host_mcp(host, caller, is_root, frontend)
-                .await
-                .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))?;
             instructions.push_str(
                 "\nUse the `anywork_*` tools for host-managed agent delegation, member queries, \
                  report waiting, interruption and closing. Agent IDs and profile IDs come from \
                  these tools. Receipt acceptance is not completion; use `anywork_wait_agent` \
                  cursors and retain actual report identities.\n\
-                 Use `anywork_plan_current`, `anywork_plan_next`, `anywork_plan_history`, and \
-                 `anywork_plan_transition` to manage your independent per-agent Plan state \
-                 machine (`drafting` -> `awaitingConfirmation` -> `approved` / `revisionRequested`). \
-                 In ACP, transitioning to `awaitingConfirmation` records the plan non-blockingly: \
-                 present the plan clearly to the user in your visible response and await user confirmation \
-                 or revision.\n\
+                 Use `anywork_plan_current`, `anywork_plan_next`, and `anywork_plan_history` to \
+                 inspect your own Plan.\n\
                  These host MCP tools do not grant recursive child-agent spawning or override \
                  configured filesystem restrictions.\n",
             );
-            if let Some(mode_instructions) = mode_instructions {
-                instructions.push_str(&mode_instructions);
-            }
-            setup.instructions = Some(instructions);
-            Ok(setup)
+            resources
+                .prepare_host_mcp(host, caller, is_root, frontend, instructions)
+                .await
+                .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))
         })
     }))
 }
@@ -349,11 +332,15 @@ impl HostMcp {
             true,
             &mut AgentMcpTools(tools),
         )?;
+        let allow_interaction = is_root
+            && workspace
+                .as_deref()
+                .is_none_or(super::acp_workspace_tools::WorkspaceTools::ask_user_enabled);
         if let Some(workspace) = workspace {
             workspace.bind(tools).await?;
         }
         if let Some(wp) = workflow_plan {
-            attach_workflow_and_plan_tools(tools, wp, is_root)?;
+            attach_workflow_and_plan_tools(tools, wp, is_root, allow_interaction)?;
         }
         let handler = Handler {
             host: self.host.clone(),
@@ -433,6 +420,45 @@ impl HostMcp {
                     .upgrade()
                     .is_some_and(|tools| matches_host_mcp_tool_call(tool_call, &tools))
         })
+    }
+
+    pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
+        if self.tools.contains_key("anywork_request_user_input") {
+            instructions.push_str(
+                "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
+                 Submit a Plan with `anywork_plan_transition`: set `targetState` to \
+                 `awaitingConfirmation` and send Markdown `content` and the current \
+                 `expectedRevision`. Call each interactive tool on its own and wait for the \
+                 host card decision. Continue dependent work after an accepted \
+                 `snapshot.state=approved`. Apply revision feedback and resubmit. If \
+                 the prompt ended before a decision, move the Plan to `drafting` first.\n",
+            );
+        }
+        if !self.tools.contains_key("anywork_spawn_agent") {
+            return;
+        }
+        instructions.push_str(
+            "\nBefore dispatch, call `anywork_list_agent_profiles` for the enabled Profile IDs \
+             and their backends. Use the exact ID as `profileId` in `anywork_spawn_agent`. \
+             Provide a short `taskSummary` (1–80 characters) and the complete `message`. \
+             For an ACP Profile, set options through `acpConfig` only when needed. \
+             A fixed Native Profile uses its configured route without `modelSelection`.\n",
+        );
+        if self.tools.contains_key("anywork_list_delegation_models") {
+            instructions.push_str(
+                "For automatic Native dispatch, list eligible routes with \
+                 `anywork_list_delegation_models`, then compare suitable routes with \
+                 `anywork_get_delegation_models` before spawning. Use the selected route's \
+                 exact `accountId`, `modelId` and a supported `effort` in `modelSelection`. \
+                 For these host operations, use the `anywork_` tool names, including when \
+                 the delegation skill shows their unprefixed Native names.\n",
+            );
+            if let Some(preference) =
+                crate::studio::delegation::preference_prompt(self.host.delegation())
+            {
+                instructions.push_str(preference);
+            }
+        }
     }
 
     pub(super) fn protocol_closed(&self) -> bool {
@@ -720,7 +746,15 @@ impl crate::thread_assembler::host_agent_tools::AgentToolSink for AgentMcpTools<
         definition: &ToolDefinition,
         _: crate::thread_assembler::host_agent_tools::AgentToolOptions,
     ) -> Result<Self::Prepared> {
-        prepare_binding(self.0, definition, pl_studio_mcp::JsonInput::Object, true)
+        let compact = (definition.name() == "spawn_agent")
+            .then(|| compact_spawn_declaration(definition))
+            .transpose()?;
+        prepare_binding(
+            self.0,
+            compact.as_ref().unwrap_or(definition),
+            pl_studio_mcp::JsonInput::Object,
+            true,
+        )
     }
     fn attach<T>(&mut self, projection: Self::Prepared, tool: T)
     where
@@ -735,27 +769,117 @@ impl crate::thread_assembler::host_agent_tools::AgentToolSink for AgentMcpTools<
     }
 }
 
+fn compact_input_schema(definition: &ToolDefinition) -> Result<schemars::Schema> {
+    use schemars::transform::{RecursiveTransform, Transform};
+
+    let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
+        anyhow::bail!("{} requires a JSON input schema", definition.name());
+    };
+    let mut schema = schemars::Schema::try_from(schema.clone())?;
+    RecursiveTransform(|subschema: &mut schemars::Schema| {
+        for key in ["title", "description", "default", "format"] {
+            subschema.remove(key);
+        }
+    })
+    .transform(&mut schema);
+    Ok(schema)
+}
+
+fn compact_spawn_declaration(definition: &ToolDefinition) -> Result<ToolDefinition> {
+    let mut schema = compact_input_schema(definition)?.to_value();
+    let properties = schema["properties"]
+        .as_object()
+        .context("spawn root properties")?
+        .clone();
+    let required = schema["required"]
+        .as_array()
+        .context("spawn root required fields")?
+        .clone();
+    for branch in schema["oneOf"].as_array_mut().context("spawn branches")? {
+        let branch = branch.as_object_mut().context("spawn branch object")?;
+        // Root constraints already apply to every branch. Keep branch-specific
+        // restrictions, including false schemas for inapplicable fields.
+        branch
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .context("spawn branch properties")?
+            .retain(|name, field| properties.get(name) != Some(field));
+        let fields = branch
+            .get_mut("required")
+            .and_then(Value::as_array_mut)
+            .context("spawn branch required fields")?;
+        fields.retain(|field| !required.contains(field));
+        if fields.is_empty() {
+            branch.remove("required");
+        }
+    }
+    Ok(ToolDefinition::json(
+        definition.name(),
+        "Start a child using an enabled Profile and the applicable model route.",
+        schema,
+    )?)
+}
+
+fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Result<ToolDefinition> {
+    let output = definition
+        .output_schema()
+        .context("workflow transition output schema")?;
+    Ok(ToolDefinition::json(
+        definition.name(),
+        "Complete the current stage and follow an allowed next edge. Use the current run, revision and state from anywork_workflow_current. Call alone.",
+        compact_input_schema(definition)?.to_value(),
+    )?
+    .with_output_schema(output.clone())?)
+}
+
 #[derive(Debug, Clone, Copy)]
 enum AcpPlanToolKind {
+    AskUser,
     Current,
     Next,
     History,
-    Transition,
+    Transition { allow_confirmation: bool },
+}
+
+/// ACP submits or withdraws a Plan. Feedback and approval arrive through the host card.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AcpPlanTransitionInput {
+    #[schemars(with = "String")]
+    target_state: pl_tool_plan::PlanState,
+    #[serde(default)]
+    #[schemars(with = "String", transform = omit_plan_argument_default)]
+    content: Option<String>,
+    #[serde(default)]
+    #[schemars(with = "u64", transform = omit_plan_argument_default)]
+    expected_revision: Option<u64>,
+    #[serde(default)]
+    #[schemars(transform = omit_plan_argument_default)]
+    force: bool,
+}
+
+fn omit_plan_argument_default(schema: &mut schemars::Schema) {
+    schema.remove("default");
+}
+
+impl From<AcpPlanTransitionInput> for pl_tool_plan::PlanTransitionArgs {
+    fn from(input: AcpPlanTransitionInput) -> Self {
+        Self {
+            target_state: input.target_state,
+            content: input.content,
+            feedback: None,
+            reason: None,
+            force: input.force,
+            expected_revision: input.expected_revision,
+            idempotency_key: None,
+        }
+    }
 }
 
 struct AcpPlanBindingTool {
     definition: ToolDefinition,
     kind: AcpPlanToolKind,
     owner: Arc<super::acp_business::AcpWorkflowPlanOwner>,
-}
-
-#[derive(serde::Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-struct AcpPlanTransitionOutput {
-    #[serde(flatten)]
-    outcome: pl_tool_plan::PlanTransitionOutcome,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    acp_note: Option<&'static str>,
 }
 
 impl pl_agent_tool::Tool for AcpPlanBindingTool {
@@ -791,6 +915,19 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
             now_ms,
         };
         let value = match self.kind {
+            AcpPlanToolKind::AskUser => {
+                let args: pl_tool::ask_user::AskUserInput = input.decode()?;
+                let resolution = self
+                    .owner
+                    .ask_user(
+                        plan_ctx.call_id,
+                        args.into_questions()?,
+                        &context.cancellation,
+                    )
+                    .await
+                    .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
+                serde_json::to_value(resolution).map_err(ToolError::new)?
+            }
             AcpPlanToolKind::Current => {
                 let _: pl_tool_plan::PlanEmptyArgs = input.decode()?;
                 serde_json::to_value(self.owner.current(plan_ctx).await.map_err(ToolError::new)?)
@@ -811,18 +948,19 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
                 )
                 .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::Transition => {
-                let args: pl_tool_plan::PlanTransitionArgs = input.decode()?;
+            AcpPlanToolKind::Transition { allow_confirmation } => {
+                let args: AcpPlanTransitionInput = input.decode()?;
                 let outcome = self
                     .owner
-                    .transition(args, plan_ctx)
+                    .transition_from_tool(
+                        args.into(),
+                        plan_ctx,
+                        &context.cancellation,
+                        allow_confirmation,
+                    )
                     .await
-                    .map_err(ToolError::new)?;
-                let acp_note = (outcome.accepted && outcome.awaiting_confirmation).then_some(
-                    "Plan recorded as awaitingConfirmation (non-blocking in ACP). Present this plan clearly to the user and wait for their reply to approve or revise.",
-                );
-                serde_json::to_value(AcpPlanTransitionOutput { outcome, acp_note })
-                    .map_err(ToolError::new)?
+                    .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
+                serde_json::to_value(&outcome).map_err(ToolError::new)?
             }
         };
         json_output(&value)
@@ -918,14 +1056,21 @@ fn attach_workflow_and_plan_tools(
     tools: &mut BTreeMap<String, HostBinding>,
     owner: Arc<super::acp_business::AcpWorkflowPlanOwner>,
     is_root: bool,
+    allow_interaction: bool,
 ) -> Result<()> {
     use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
     use pl_tool_plan::{
         PlanCurrentTool, PlanEmptyArgs, PlanHistoryArgs, PlanHistoryTool, PlanNextTool,
-        PlanTransitionArgs, PlanTransitionTool,
+        PlanTransitionTool,
     };
 
     type Owner = super::acp_business::AcpWorkflowPlanOwner;
+    let question = allow_interaction.then(|| {
+        (
+            AcpPlanToolKind::AskUser,
+            pl_tool::ask_user::ask_user_tool_definition(),
+        )
+    });
     let plan_defs = [
         (
             AcpPlanToolKind::Current,
@@ -955,16 +1100,22 @@ fn attach_workflow_and_plan_tools(
             .with_output_schema(output_schema_for::<pl_tool_plan::PlanHistoryResponse>())?,
         ),
         (
-            AcpPlanToolKind::Transition,
+            AcpPlanToolKind::Transition {
+                allow_confirmation: allow_interaction,
+            },
             ToolDefinition::json(
                 PlanTransitionTool::<Owner>::NAME,
-                PlanTransitionTool::<Owner>::DESCRIPTION,
-                input_schema_for::<PlanTransitionArgs>(),
+                if allow_interaction {
+                    "Submit Markdown for host confirmation with targetState=awaitingConfirmation and content. Use targetState=drafting to withdraw or revise."
+                } else {
+                    "Record or update this agent's Plan. User confirmation is unavailable in this session."
+                },
+                input_schema_for::<AcpPlanTransitionInput>(),
             )?
-            .with_output_schema(output_schema_for::<AcpPlanTransitionOutput>())?,
+            .with_output_schema(output_schema_for::<pl_tool_plan::PlanTransitionOutcome>())?,
         ),
     ];
-    for (kind, definition) in plan_defs {
+    for (kind, definition) in question.into_iter().chain(plan_defs) {
         let projection =
             prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
         attach_direct(
@@ -980,8 +1131,18 @@ fn attach_workflow_and_plan_tools(
 
     if is_root {
         for (kind, definition) in crate::workflow_tool::workflow_tool_definitions()? {
-            let projection =
-                prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
+            let compact = matches!(
+                kind,
+                crate::workflow_tool::WorkflowOperationKind::Transition
+            )
+            .then(|| compact_workflow_transition_declaration(&definition))
+            .transpose()?;
+            let projection = prepare_binding(
+                tools,
+                compact.as_ref().unwrap_or(&definition),
+                pl_studio_mcp::JsonInput::Object,
+                true,
+            )?;
             attach_direct(
                 tools,
                 projection,
@@ -1083,6 +1244,7 @@ impl HostTools for Handler {
                     }
                 })
                 .collect();
+            let is_question = request.tool_id == "anywork_request_user_input";
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
@@ -1093,7 +1255,7 @@ impl HostTools for Handler {
                     "hostCallId": host_call_id,
                     "toolId": request.tool_id,
                     "arguments": arguments,
-                    "data": result.result.data(),
+                    "data": if is_question { None } else { result.result.data() },
                     "content": content_summary,
                     "isError": result.is_error,
                 }),
@@ -2925,6 +3087,32 @@ mod tests {
             let mut client = HttpMcp::from_definition(definition)?;
             client.initialize().await?;
 
+            let listed = client.request("tools/list", json!({})).await?;
+            let spawn = listed["result"]["tools"]
+                .as_array()
+                .context("Host MCP catalog")?
+                .iter()
+                .find(|tool| tool["name"] == "anywork_spawn_agent")
+                .context("spawn tool in Host MCP catalog")?;
+            let schema = &spawn["inputSchema"];
+            assert_eq!(schema["additionalProperties"], false);
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .context("common required fields")?
+                    .contains(&json!("taskSummary"))
+            );
+            let child = schema["oneOf"]
+                .as_array()
+                .context("Profile-specific input branches")?
+                .iter()
+                .find(|branch| branch["properties"]["profileId"]["const"] == "acp-child")
+                .context("ACP child Profile branch")?;
+            assert!(schema["properties"].get("acpConfig").is_some());
+            assert!(child["properties"].get("acpConfig").is_none());
+            assert!(child["properties"].get("message").is_none());
+            assert!(child["properties"].get("taskSummary").is_none());
+
             let spawned = client
                 .request(
                     "tools/call",
@@ -3198,19 +3386,15 @@ mod tests {
     #[tokio::test]
     async fn host_mcp_exposes_acp_workflow_and_plan_tools_with_forced_transitions_and_child_isolation()
     -> Result<()> {
-        use crate::AcpSessionEvent;
         use crate::studio::runtime::acp_business::AcpWorkflowPlanOwner;
-        use std::time::Duration;
-        use tokio::time::timeout;
 
-        let fixture = Fixture::new("normal").await?;
+        let fixture = Fixture::new("prompt-hold").await?;
         let mut open = fixture.open().await?;
         let target = open.target.clone();
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
 
-        // Trigger initial turn reconciliation so a live workflow run starts at `triage`.
-        fixture
+        let run = fixture
             .runtime
             .prompt_acp_session(
                 target.clone(),
@@ -3219,17 +3403,6 @@ mod tests {
                 )],
             )
             .await?;
-        timeout(Duration::from_secs(10), async {
-            let observer = open.observation.as_mut().context("observer")?;
-            loop {
-                match observer.recv().await.context("stream ended")? {
-                    AcpSessionEvent::Completed { .. } => return Ok::<_, anyhow::Error>(()),
-                    AcpSessionEvent::Failed { error } => anyhow::bail!("ACP failed: {error:?}"),
-                    _ => {}
-                }
-            }
-        })
-        .await??;
 
         let owner = fixture
             .runtime
@@ -3244,12 +3417,6 @@ mod tests {
             .get()
             .cloned()
             .context("workflow_plan owner")?;
-        let compiled_prompt = wp
-            .compiled_mode_instructions()
-            .context("compiled mode prompt")?;
-        ensure!(compiled_prompt.contains("anywork_workflow_transition"));
-        ensure!(compiled_prompt.contains("anywork_plan_transition"));
-
         let identity = fixture
             .runtime
             .agent_facility
@@ -3279,6 +3446,7 @@ mod tests {
             .filter_map(|t| t["name"].as_str().map(str::to_owned))
             .collect();
         for expected in [
+            "anywork_request_user_input",
             "anywork_plan_current",
             "anywork_plan_next",
             "anywork_plan_history",
@@ -3336,6 +3504,11 @@ mod tests {
         ensure!(
             !child_names
                 .iter()
+                .any(|name| name == "anywork_request_user_input")
+        );
+        ensure!(
+            !child_names
+                .iter()
                 .any(|name| name.starts_with("anywork_workflow_")),
             "child ACP agent unexpectedly exposed workflow tools: {child_names:?}"
         );
@@ -3347,6 +3520,14 @@ mod tests {
         let run_id = current["runId"].as_str().context("runId")?.to_owned();
         let rev = current["revision"].as_u64().context("revision")?;
         ensure!(current["currentStateId"] == "triage");
+        let premature = root_peer
+            .completed_tool(
+                "anywork_request_user_input",
+                json!({"questions":[{"id":"scope","header":"Scope","question":"Which scope?"}]}),
+            )
+            .await?;
+        ensure!(premature.is_error && premature.result.data().is_none());
+        ensure!(wp.snapshot().pending_interaction.is_none());
 
         let rejected = root_peer
             .tool(
@@ -3402,6 +3583,11 @@ mod tests {
         ensure!(
             escalate["accepted"] == true && escalate["snapshot"]["currentStateId"] == "planning"
         );
+        let interactions =
+            exercise_host_interactions(&fixture.runtime, &mut open, run, &mut root_peer).await;
+        tokio::fs::write(fixture.home.path().join("release"), b"complete").await?;
+        interactions?;
+
         let rev3 = escalate["snapshot"]["revision"].as_u64().context("rev3")?;
         let forced = root_peer
             .tool(
@@ -3422,38 +3608,8 @@ mod tests {
                 && forced["snapshot"]["currentStateId"] == "completed"
         );
 
-        // Independent Plan tool test + ACP non-blocking `awaitingConfirmation` + `force: true` jump.
-        let submitted = root_peer
-            .tool(
-                "anywork_plan_transition",
-                json!({
-                    "targetState": "awaitingConfirmation",
-                    "expectedRevision": 0,
-                    "content": "# ACP Plan\n\n- Step 1\n",
-                    "reason": "ready for confirmation"
-                }),
-            )
-            .await?;
-        ensure!(submitted["accepted"] == true && submitted["awaitingConfirmation"] == true);
-        ensure!(
-            submitted["acpNote"]
-                .as_str()
-                .is_some_and(|s| s.contains("non-blocking"))
-        );
-        let forced_plan = root_peer
-            .tool(
-                "anywork_plan_transition",
-                json!({
-                    "targetState": "approved",
-                    "force": true,
-                    "expectedRevision": 1,
-                    "reason": "forced approve"
-                }),
-            )
-            .await?;
-        ensure!(forced_plan["accepted"] == true && forced_plan["forced"] == true);
-
-        // Child agent's independent Plan remains untouched at drafting rev 0.
+        let root_plan = root_peer.tool("anywork_plan_current", json!({})).await?;
+        ensure!(root_plan["state"] == "approved" && root_plan["revision"] == 6);
         let child_plan = child_peer.tool("anywork_plan_current", json!({})).await?;
         ensure!(child_plan["state"] == "drafting" && child_plan["revision"] == 0);
 
@@ -3470,6 +3626,187 @@ mod tests {
         child_service.close().await?;
         fixture.runtime.close_acp_session(target).await?;
         fixture.runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+
+    async fn next_host_interaction(
+        observer: &mut crate::AcpSessionObservation,
+    ) -> Result<crate::AcpPendingInteraction> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match observer.recv().await.context("ACP observation ended")? {
+                    crate::AcpSessionEvent::WorkflowStateUpdated { state } => {
+                        if let Some(interaction) = state.pending_interaction {
+                            return Ok(interaction);
+                        }
+                    }
+                    crate::AcpSessionEvent::Failed { error } => return Err(error.into()),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .context("no host interaction was published")?
+    }
+
+    async fn exercise_host_interactions(
+        runtime: &crate::StudioRuntime,
+        open: &mut crate::AcpSessionOpen,
+        run: crate::AcpRunId,
+        peer: &mut HttpMcp,
+    ) -> Result<()> {
+        use crate::{AcpHostInteractionAnswer as Answer, AcpPendingInteraction, UserInputAnswer};
+
+        let target = &open.target;
+        let observer = open.observation.as_mut().context("original ACP observer")?;
+        let question = json!({"questions":[
+            {"id":"scope","header":"Scope","question":"Which scope?"},
+            {"id":"optional","header":"Notes","question":"Anything else?"}
+        ]});
+        let (result, ()) = tokio::try_join!(
+            peer.completed_value("anywork_request_user_input", question.clone()),
+            async {
+                let AcpPendingInteraction::Question { id, questions } =
+                    next_host_interaction(observer).await?
+                else {
+                    anyhow::bail!("expected a question card");
+                };
+                ensure!(
+                    questions
+                        .iter()
+                        .map(|q| q.id.as_str())
+                        .eq(["scope", "optional"])
+                );
+                ensure!(
+                    runtime
+                        .answer_acp_host_interaction(
+                            target.clone(),
+                            id.clone(),
+                            Answer::ApprovePlan
+                        )
+                        .await
+                        .is_err()
+                );
+                runtime
+                    .answer_acp_host_interaction(
+                        target.clone(),
+                        id,
+                        Answer::Question {
+                            answers: [
+                                (
+                                    "scope".into(),
+                                    UserInputAnswer {
+                                        answers: vec!["This project".into()],
+                                    },
+                                ),
+                                ("optional".into(), UserInputAnswer { answers: vec![] }),
+                            ]
+                            .into(),
+                        },
+                    )
+                    .await?;
+                Ok(())
+            }
+        )?;
+        ensure!(
+            result
+                == json!({"answers":{"scope":{"answers":["This project"]},"optional":{"answers":[]}}})
+        );
+
+        for args in [
+            json!({"targetState":"approved","force":true}),
+            json!({"targetState":"revisionRequested"}),
+            json!({"targetState":"awaitingConfirmation","content":"# Plan","force":true}),
+        ] {
+            let rejected = peer.completed_tool("anywork_plan_transition", args).await?;
+            ensure!(
+                rejected.is_error,
+                "ACP agent fabricated a Plan decision or forced submission"
+            );
+        }
+
+        for (expected_revision, answer, expected_state) in [
+            (
+                0,
+                Answer::RevisePlan {
+                    feedback: "Include rollback checks".into(),
+                },
+                "revisionRequested",
+            ),
+            (2, Answer::Cancel, "drafting"),
+            (4, Answer::ApprovePlan, "approved"),
+        ] {
+            let (result, ()) = tokio::try_join!(
+                peer.completed_tool(
+                    "anywork_plan_transition",
+                    json!({
+                        "targetState": "awaitingConfirmation",
+                        "expectedRevision": expected_revision,
+                        "content": "# Plan\n\nVerify rollback checks."
+                    })
+                ),
+                async {
+                    let AcpPendingInteraction::PlanConfirmation { id } =
+                        next_host_interaction(observer).await?
+                    else {
+                        anyhow::bail!("expected a Plan confirmation card");
+                    };
+                    let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
+                    let plan = snapshot
+                        .workflow_state
+                        .and_then(|state| state.plan)
+                        .context("submitted Plan")?;
+                    ensure!(plan.revision == expected_revision + 1 && plan.document.is_some());
+                    runtime
+                        .answer_acp_host_interaction(target.clone(), id, answer)
+                        .await?;
+                    Ok(())
+                },
+            )?;
+            if expected_state == "drafting" {
+                ensure!(result.is_error && result.result.data().is_none());
+            } else {
+                let value = result.result.data().context("user's Plan decision")?;
+                ensure!(!result.is_error && value["accepted"] == true);
+                ensure!(value["snapshot"]["state"] == expected_state);
+                ensure!(value["record"]["actor"] == "user" && value["record"]["forced"] == false);
+                if expected_state == "revisionRequested" {
+                    ensure!(value["snapshot"]["lastRevisionFeedback"] == "Include rollback checks");
+                }
+            }
+            let plan = peer
+                .completed_value("anywork_plan_current", json!({}))
+                .await?;
+            ensure!(plan["state"] == expected_state && plan["revision"] == expected_revision + 2);
+        }
+
+        let (interrupted, stale_id) = tokio::try_join!(
+            peer.completed_tool("anywork_request_user_input", question),
+            async {
+                let AcpPendingInteraction::Question { id, .. } =
+                    next_host_interaction(observer).await?
+                else {
+                    anyhow::bail!("expected a question card");
+                };
+                runtime.interrupt_acp_session(target.clone(), run).await?;
+                Ok(id)
+            },
+        )?;
+        ensure!(interrupted.is_error);
+        let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
+        ensure!(
+            snapshot
+                .workflow_state
+                .context("workflow snapshot")?
+                .pending_interaction
+                .is_none()
+        );
+        ensure!(
+            runtime
+                .answer_acp_host_interaction(target.clone(), stale_id, Answer::Cancel)
+                .await
+                .is_err()
+        );
         Ok(())
     }
 }

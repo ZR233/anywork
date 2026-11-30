@@ -78,6 +78,10 @@ impl std::fmt::Debug for WorkspaceTools {
 }
 
 impl WorkspaceTools {
+    pub(super) fn ask_user_enabled(&self) -> bool {
+        self.capabilities.ask_user
+    }
+
     pub(super) fn new(
         thread_id: String,
         binding: PreparedAcpWorkspace,

@@ -19,6 +19,7 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   Completer<void>? threadModeResult;
   AcpWorkflowStateView? threadModeValue;
   Completer<void>? answerResult;
+  Completer<void>? hostInteractionAnswerResult;
   Completer<void>? interruptResult;
   late AcpRunIdView run;
   late AcpBusinessSnapshotView snapshotValue;
@@ -101,6 +102,14 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   Future<void> answerPermission(AcpPermissionAnswerRequestView request) async {
     record('answerPermission', request, null);
     await answerResult?.future;
+  }
+
+  @override
+  Future<void> answerHostInteraction(
+    AcpHostInteractionAnswerRequestView request,
+  ) async {
+    record('answerHostInteraction', request, null);
+    await hostInteractionAnswerResult?.future;
   }
 
   @override
