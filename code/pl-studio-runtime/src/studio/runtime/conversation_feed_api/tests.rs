@@ -870,6 +870,19 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
     let saved = ColdConversation::new(ThreadWorkspaceMode::Local).await?;
     let mut legacy = serde_json::to_value(&saved.current)?;
     legacy["schemaVersion"] = 1.into();
+    // Schema 1 stores tool declarations as opaque envelopes. Relabeling a current
+    // catalog would produce an invalid hybrid before the maintenance path is tested.
+    legacy["state"]["discoveredTools"] = json!([{
+        "toolId": "legacy-probe",
+        "declaration": {
+            "format": "pl.model.tool-spec",
+            "version": 1,
+            "content": json!({
+                "kind": "custom", "name": "legacy_probe", "description": "Legacy probe",
+                "format": {"type": "text"}
+            }).to_string()
+        }
+    }]);
     let original = serde_json::to_vec(&legacy)?;
     tokio::fs::write(&saved.current_path, &original).await?;
     let request_count = saved.endpoint.recorded().len();
@@ -905,6 +918,11 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
         saved.current.saved_runtime_epoch
     );
     assert_eq!(migrated.state.context, saved.current.state.context);
+    let [tool] = migrated.state.discovered_tools.as_ref() else {
+        anyhow::bail!("expected one migrated tool in Current");
+    };
+    assert_eq!(tool.tool_id, "legacy-probe");
+    assert_eq!(tool.definition.name(), "legacy_probe");
     assert_eq!(
         tokio::fs::read(
             saved
