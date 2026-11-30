@@ -41,6 +41,7 @@ use super::calls::observation::Metric as BenchMetric;
 
 mod channel;
 mod order_index;
+mod projection;
 mod sink;
 
 use channel::*;

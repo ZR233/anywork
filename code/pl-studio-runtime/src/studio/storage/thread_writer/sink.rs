@@ -266,7 +266,7 @@ impl ThreadStorageSink {
             conversation,
             owner,
         };
-        Self::start(history, channel, Some((desktop, registration))).await
+        Self::start(history, channel, Some((desktop, registration)), None).await
     }
 
     pub(super) async fn start(
@@ -276,7 +276,15 @@ impl ThreadStorageSink {
             DesktopHistory,
             super::super::coordinator::HistoryWriterRegistration,
         )>,
+        standalone_epoch: Option<pl_core::thread::current::RuntimeEpoch>,
     ) -> Result<Self> {
+        ensure!(
+            desktop.is_some() != standalone_epoch.is_some(),
+            "history must have exactly one projection owner"
+        );
+        let standalone = standalone_epoch
+            .map(|epoch| super::projection::bind(&history, &channel, epoch))
+            .transpose()?;
         let (desktop, registration) = desktop.unzip();
         let mut workers = channel.workers.lock().await;
         ensure!(
@@ -426,6 +434,13 @@ impl ThreadStorageSink {
                 }
             }
         }));
+        if let Some(projection) = standalone {
+            workers.push(tokio::spawn(super::projection::run(
+                inner.thread_id.clone(),
+                channel.clone(),
+                projection,
+            )));
+        }
         drop(workers);
         Ok(Self(inner, None))
     }

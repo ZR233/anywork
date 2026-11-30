@@ -1313,34 +1313,69 @@ async fn worker_join_failure_remains_a_failure_after_retry() -> Result<()> {
 
 #[tokio::test]
 async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -> Result<()> {
+    use crate::agent_host::{
+        current_file::CurrentFile,
+        current_writer::{CurrentSource, CurrentWriter},
+    };
     use crate::history::{HistoryLimits, HistoryStore};
-    use crate::studio::thread_projection::{LiveProjection, ProjectionSubject};
-    use pl_core::thread::current::RuntimeEpoch;
+    use crate::thread_assembler::ClosePurpose;
+    use pl_core::thread::{ThreadHandle, history_sink::HistorySinkHandle};
 
     let directory = tempfile::tempdir()?;
     let id = "standalone-history";
     let path = directory.path().join("history.sqlite");
     let history = HistoryStore::open(&path, id, HistoryLimits::default()).await?;
     let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
-    let sink = ThreadStorageSink::start(history.clone(), channel.clone(), None).await?;
-    let mut projection = LiveProjection::new();
-    projection.bind_execution(
-        channel.order_index(),
-        RuntimeEpoch::new(),
-        history.database_id().to_owned(),
-    )?;
-    let write = visible_input_ticket(id, 1, "standalone-input")?;
-    sink.admit(id, write.clone())?;
-    let prepared = projection.prepare_committed(
-        ProjectionSubject {
-            id,
-            parent_thread_id: None,
-        },
-        &write.effect,
-        &write.state,
-    )?;
-    channel.accept_prepared(Some(&write), prepared)?;
-    tokio::time::timeout(Duration::from_secs(5), channel.await_handoff_durable(id, 1)).await??;
+    let thread = ThreadHandle::start_current(id.to_owned(), None)?;
+    let sink = ThreadStorageSink::start(
+        history.clone(),
+        channel.clone(),
+        None,
+        Some(thread.runtime_epoch()),
+    )
+    .await?;
+    thread.attach_history(HistorySinkHandle::new(sink)).await?;
+    let file = CurrentFile::new(directory.path().to_owned(), id.to_owned());
+    let current = CurrentWriter::with_saved_hook(file.clone(), || {}, |_| {});
+    let epoch = thread.runtime_epoch();
+    current
+        .activate(None, epoch, CurrentSource::from_thread(thread.clone()))
+        .await?;
+    let export = visible_input_ticket(id, 1, "standalone-input")?;
+    let accepted = thread
+        .submit_input(export.state.inputs[0].input.clone(), None)
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, accepted.accepted_sequence),
+    )
+    .await??;
+    current.close(epoch, ClosePurpose::Preserve).await?;
+    let checkpoint = file
+        .load()
+        .await?
+        .context("isolated Current missing after close")?;
+    assert!(
+        checkpoint
+            .state
+            .inputs
+            .iter()
+            .any(|input| input.input.id == "standalone-input")
+    );
+    let restored = ThreadHandle::restore_current(checkpoint, None)?;
+    assert!(
+        restored
+            .snapshot()
+            .inputs
+            .iter()
+            .any(|input| input.input.id == "standalone-input")
+    );
+    restored.close().await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, thread.snapshot().commit_sequence),
+    )
+    .await??;
     channel.stop_and_join().await?;
     history.close().await?;
 
