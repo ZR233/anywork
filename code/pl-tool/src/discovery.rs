@@ -19,6 +19,7 @@ pub struct DiscoverTools;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
+#[schemars(transform = discovery_object_schema)]
 pub enum DiscoveryInput {
     Search {
         /// Case-insensitive literal substring of the ID or tool name. Use a family fragment such
@@ -31,6 +32,29 @@ pub enum DiscoveryInput {
         #[schemars(length(min = 1, max = 20))]
         ids: Vec<String>,
     },
+}
+
+// Function callers need the two parameters at the root. Each derived variant
+// declares one required property and rejects all others.
+fn discovery_object_schema(schema: &mut schemars::Schema) {
+    let object = schema.as_object_mut().expect("discovery schema object");
+    let Some(Value::Array(variants)) = object.remove("anyOf") else {
+        panic!("discovery schema must be a union of single-property objects");
+    };
+    let properties = variants
+        .iter()
+        .flat_map(|variant| {
+            variant["properties"]
+                .as_object()
+                .expect("discovery variant properties")
+        })
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    object.insert("type".into(), "object".into());
+    object.insert("properties".into(), Value::Object(properties));
+    object.insert("additionalProperties".into(), false.into());
+    object.insert("minProperties".into(), 1.into());
+    object.insert("maxProperties".into(), 1.into());
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -247,6 +271,17 @@ mod tests {
 
     #[test]
     fn discovery_requires_exactly_one_request_mode() {
+        let definition = super::discover_tools_definition();
+        let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
+            panic!("discovery must declare JSON arguments");
+        };
+        assert_eq!(schema["type"], "object");
+        assert_eq!(schema["properties"]["query"]["type"], "string");
+        assert_eq!(schema["properties"]["ids"]["type"], "array");
+        assert_eq!(schema["properties"]["ids"]["items"]["type"], "string");
+        assert_eq!(schema["minProperties"], 1);
+        assert_eq!(schema["maxProperties"], 1);
+        assert_eq!(schema["additionalProperties"], false);
         for valid in [r#"{"query":""}"#, r#"{"ids":["plan_current","plan_next"]}"#] {
             assert!(decode_json::<DiscoveryInput>(valid).is_ok(), "{valid}");
         }
