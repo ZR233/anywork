@@ -2470,7 +2470,6 @@ pub(crate) mod tests {
             incarnation: incarnation.clone(),
             authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
             catalog: None,
-            initial_skill_prompt: String::new(),
             policy_key: String::new(),
             policies: BTreeMap::new(),
             project: WorkspaceRecord {

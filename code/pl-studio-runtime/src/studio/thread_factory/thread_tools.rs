@@ -87,7 +87,6 @@ impl StudioThreadFactory {
             )),
             incarnation: std::sync::Arc::new(()),
             authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
-            initial_skill_prompt: String::new(),
             catalog: None,
             policy_key: approval_policy_key(assembly.config, assembly.route),
             policies: Default::default(),
@@ -135,11 +134,6 @@ impl StudioThreadFactory {
                 .map(|_| crate::studio::ids::new_id("lsp-binding")),
             remote: tools.remote.clone(),
             catalog: tools.catalog.clone(),
-            initial_skill_prompt: tools
-                .catalog
-                .as_ref()
-                .map(|catalog| pl_tool::skill::build_skills_prompt_from_catalog(catalog.snapshot()))
-                .unwrap_or_default(),
             policies: tools.tools.approval_policies.clone(),
             commands: tools
                 .tools
