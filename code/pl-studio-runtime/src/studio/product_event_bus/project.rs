@@ -12,7 +12,7 @@ use super::ProductEventBus;
 
 /// Old releases registered the connector's managed workspace as an ordinary project.
 /// Keep its stored project and history readable by identity, outside the ProjectDirectory.
-pub(super) fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
+fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
     if project.kind != crate::WorkspaceKind::Project || project.ssh_alias.is_some() {
         return true;
     }
@@ -44,9 +44,7 @@ impl ProductEventBus {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for project in durable_projects {
-            if is_public_project(self.store.paths(), &project)
-                && !projects.iter().any(|current| current.id == project.id)
-            {
+            if !projects.iter().any(|current| current.id == project.id) {
                 projects.push(project);
             }
         }
@@ -68,10 +66,18 @@ impl ProductEventBus {
             state: self.resource(
                 &self.revisions.project,
                 StudioProjectDirectoryData {
-                    projects: projects.clone(),
+                    projects: self.public_projects(&projects),
                 },
             ),
         })
+    }
+
+    fn public_projects(&self, projects: &[crate::WorkspaceRecord]) -> Vec<crate::WorkspaceRecord> {
+        projects
+            .iter()
+            .filter(|project| is_public_project(self.store.paths(), project))
+            .cloned()
+            .collect()
     }
 
     pub(in crate::studio) async fn project_snapshot(&self) -> Vec<crate::WorkspaceRecord> {
@@ -118,11 +124,8 @@ impl ProductEventBus {
             .project_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = projects.clone();
+        let before = self.public_projects(&projects);
         for project in upserted {
-            if !is_public_project(self.store.paths(), project) {
-                continue;
-            }
             if let Some(existing) = projects.iter_mut().find(|entry| entry.id == project.id) {
                 *existing = project.clone();
             } else {
@@ -138,16 +141,15 @@ impl ProductEventBus {
                 .cmp(&left.updated_at)
                 .then_with(|| right.id.cmp(&left.id))
         });
-        if *projects == before {
+        let public = self.public_projects(&projects);
+        if public == before {
             return Ok(None);
         }
         self.bump(&self.revisions.project);
         let state = StudioProjectDirectoryState {
             state: self.resource(
                 &self.revisions.project,
-                StudioProjectDirectoryData {
-                    projects: projects.clone(),
-                },
+                StudioProjectDirectoryData { projects: public },
             ),
         };
         Ok(Some(self.emit(

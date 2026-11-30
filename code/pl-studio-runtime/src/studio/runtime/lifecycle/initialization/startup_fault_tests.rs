@@ -252,6 +252,7 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
 async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
     use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
+    use anyhow::Context as _;
     use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
 
     let temp = tempfile::tempdir()?;
@@ -262,9 +263,13 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
         .join("bots")
         .join(bot_id)
         .join("workspace");
-    tokio::fs::create_dir_all(&work).await?;
     let host = BotArchiveTestHost::new(&home).await?;
-    let project = host.runtime.open_project(&work).await?;
+    tokio::fs::create_dir_all(&work).await?;
+    let project = host
+        .runtime
+        .open_project(&work)
+        .await
+        .context("register legacy workspace fixture")?;
     let old = host
         .runtime
         .create_thread(&project.id, "historical session")
@@ -289,7 +294,9 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
         })
         .await?;
     host.runtime.shutdown_runtime().await?;
-    let original = tokio::fs::read(&current).await?;
+    let original = tokio::fs::read(&current)
+        .await
+        .context("read original desktop Current")?;
     let legacy = home
         .join("data")
         .join("bots")

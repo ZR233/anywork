@@ -145,9 +145,7 @@ impl ProductEventBus {
         let projects = query_projects
             .iter()
             .zip(project_entries.iter())
-            .filter(|(project, entry)| {
-                !entry.closed && project::is_public_project(store.paths(), project)
-            })
+            .filter(|(_, entry)| !entry.closed)
             .map(|(project, _)| project.clone())
             .collect::<Vec<_>>();
         let thread_index =
