@@ -56,7 +56,7 @@ Lua 的自动媒体交付只接受已提交且允许交付的显式 `Media`；�
 
 typed 输入 schema 在绑定时按反序列化语义生成一次，保留完整作者文档；动态工具族同样将已准备的 `ToolDefinition` 同时交给模型投影与实例冻结，不在实例构造时再次从 Rust 参数类型生成 schema，也不以全局缓存代替单次绑定准备。执行时直接解码原始字符串，保留上游字段/索引路径、JSON source 及尾部检查，不逐调用生成 schema 或扫描 properties。普通 flatten 与开放 map 遵循 Serde；需要严格未知字段拒绝的共享业务结构通过私有非 flatten wire 参数与无失败转换适配。schema 生成不等于运行全部 JSON Schema 约束，业务校验仍归作者。特殊 exec 诊断、原始补丁、动态 MCP 和角色化 finish 工具保留各自的 raw/dynamic 适配。
 
-`pl_tool::binding::prepare_native_tool` 原样交付 `ToolOutput` 与已有 `ToolError`，包括错误携带的观测输出；`prepare_json_tool` 显式接收同步的上下文与业务错误映射，在业务完成后直接取得 JSON 程序值，并从该值生成默认模型文字。它不创建必填的旧 payload 信封。编码失败保留阶段和 source，明确副作用可能已经发生，不重执行。输入 schema 按反序列化方向生成，输出 schema 按作者程序值的序列化方向生成，不能对框架保存结构生成输出声明。`prepare_registration` 汇集唯一模型投影、原声明编码与 core 注册预检，不创建或接管工具实例。声明自身仍使用其版本化领域载荷，投影边界见 [06](./06-model.md#62-依赖与公开-api)。工作区路径约束、业务权限分类与输出截断仍归 `pl-tool`，`pl-core` 不解析参数 schema。内置补丁工具的规范声明为带 lark 语法的 freeform 工具，输入是补丁原文，形态投影与执行边界见 §9.8。
+`pl_tool::binding::prepare_native_tool` 原样交付 `ToolOutput` 与已有 `ToolError`，包括错误携带的观测输出；`prepare_json_tool` 显式接收同步的上下文与业务错误映射，在业务完成后直接取得 JSON 程序值，并从该值生成默认模型文字。它不创建必填的旧 payload 信封。编码失败保留阶段和 source，明确副作用可能已经发生，不重执行。输入 schema 按反序列化方向生成，输出 schema 按作者程序值的序列化方向生成，不能对框架保存结构生成输出声明。`prepare_registration` 将原始 `ToolDefinition`、稳定工具 ID 和供应商编排资格交给内核预检。执行实例由随后的附着步骤接管，供应商协议由模型请求适配层投影，见 [06](./06-model.md#62-依赖与公开-api)。工作区路径约束、业务权限分类与输出截断仍归 `pl-tool`，`pl-core` 不解析参数 schema。内置补丁工具的规范声明为带 lark 语法的 freeform 工具，输入是补丁原文，形态投影与执行边界见 §9.8。
 
 每次模型请求冻结同一份工具目录与执行器（executor）快照，并将稳定工具身份与原始调用参数写入日志。工具执行保存完整作者结果及当时实际交付的模型内容，两者按原契约共享或保留各自材料；已产生外部副作用的失败调用同样携带已观测输出事实一并保存。会话笔记（Note）、待办事项（Todo）与技能（Skill）激活状态统一存储在线程扩展（Thread extension）中，工具实例自身不维护第二份会话状态。
 
