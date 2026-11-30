@@ -175,10 +175,14 @@ impl PlanBarrierCodec for GateCodec {
 }
 
 fn gate_registration(codec: GateCodec) -> Registration {
-    Registration::prepare(GATE_TOOL.into(), OpaquePayload::text(GATE_TOOL))
-        .unwrap()
-        .attach(ToolHandle::new(Gate))
-        .with_plan_barrier(Arc::new(codec))
+    Registration::prepare(
+        GATE_TOOL.into(),
+        pl_agent_tool::Tool::definition(&Gate).clone(),
+        false,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(Gate))
+    .with_plan_barrier(Arc::new(codec))
 }
 
 #[derive(Debug)]
@@ -196,7 +200,7 @@ struct DeferredResult {
 fn deferred_result(tool_id: &str, release: Arc<tokio::sync::Notify>) -> Registration {
     let definition =
         ToolDefinition::json(tool_id, "Deferred result", json!({"type":"object"})).unwrap();
-    Registration::prepare(tool_id.into(), OpaquePayload::text(tool_id))
+    Registration::prepare(tool_id.into(), definition.clone(), false)
         .unwrap()
         .attach(ToolHandle::new(DeferredResult {
             definition,
@@ -265,7 +269,7 @@ impl pl_agent_tool::Tool for AppendMarker {
 fn append_marker(path: PathBuf) -> Registration {
     let definition =
         ToolDefinition::json("append_marker", "Append a marker", json!({"type":"object"})).unwrap();
-    Registration::prepare("append_marker".into(), OpaquePayload::text("append_marker"))
+    Registration::prepare("append_marker".into(), definition.clone(), false)
         .unwrap()
         .attach(ToolHandle::new(AppendMarker { path, definition }))
         .foreground_coexisting()

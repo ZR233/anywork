@@ -931,7 +931,7 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
                         .iter()
                         .map(|tool| tool.tool_id.as_str())
                         .collect::<Vec<_>>();
-                    pl_core::context::OpaquePayload::text(ids.join(","))
+                    pl_agent_tool::ToolDefinition::text("visible", ids.join(",")).unwrap()
                 }),
             ])
             .await
@@ -955,7 +955,7 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
                     panic!("unexpected top-level catalog: {:?}", request.tools);
                 };
                 assert_eq!(visible.tool_id, "visible");
-                assert_eq!(visible.declaration.content(), "nested");
+                assert_eq!(visible.definition.description(), "nested");
             }
         }
         assert!(

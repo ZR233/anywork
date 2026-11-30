@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::future::BoxFuture;
+use pl_agent_tool::ToolDefinition;
 use serde::{Deserialize, Serialize};
 pub use tokio_util::sync::CancellationToken;
 
@@ -104,13 +105,15 @@ impl ToolPresentationContract {
     }
 }
 
-/// Declaration sent alongside context. Core does not interpret its producer-owned schema.
+/// Frozen local tool declaration sent alongside model context.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModelToolDeclaration {
     pub tool_id: String,
-    pub declaration: OpaquePayload,
-    /// Not part of the provider's ToolSpec; missing saved metadata remains unknown.
+    pub definition: ToolDefinition,
+    /// Eligibility for provider programmatic calling, independent of execution authority.
+    pub allow_programmatic: bool,
+    /// Presentation evidence is independent of the model protocol.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub presentation_contract: Option<ToolPresentationContract>,
 }

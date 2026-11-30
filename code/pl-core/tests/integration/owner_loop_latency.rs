@@ -1,5 +1,6 @@
 //! Reproducible owner timing evidence. Virtual time measures scheduling, not provider throughput.
 use crate::support;
+use crate::tool_support::prepare_text;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +10,7 @@ use pl_core::model::{DynModelSession, ModelError, ModelRequest, ModelSession, Pr
 use pl_core::thread::{ContextCapacity, ThreadError, ThreadHandle};
 use pl_core::tool::{
     ToolOutput,
-    opaque::{CallContext, Registration, RuntimeTool, ToolError},
+    opaque::{CallContext, RuntimeTool, ToolError},
 };
 use tokio::time::Instant;
 
@@ -100,7 +101,7 @@ async fn owner_loop_latency() {
         .register_tools(
             ["first", "second"]
                 .map(|id| {
-                    Registration::prepare(id.into(), OpaquePayload::text(id))
+                    prepare_text(id, id)
                         .unwrap()
                         .attach(RuntimeTool::new(TimedTool {
                             starts: starts.clone(),

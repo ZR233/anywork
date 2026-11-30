@@ -186,19 +186,14 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         },
         tools: vec![ModelToolDeclaration {
             presentation_contract: None,
-            tool_id: "edit".into(),
-            declaration: pl_model::runtime::thread_tool_declaration(
-                &pl_model::completion::tool_definition_to_spec(
-                    &pl_agent_tool::ToolDefinition::json(
-                        "edit",
-                        "Edit a document",
-                        json!({"type":"object"}),
-                    )
-                    .unwrap(),
-                    pl_model::completion::ToolCallPolicy::DirectOnly,
-                ),
+            tool_id: "local.edit".into(),
+            definition: pl_agent_tool::ToolDefinition::json(
+                "edit",
+                "Edit a document",
+                json!({"type":"object"}),
             )
             .unwrap(),
+            allow_programmatic: false,
         }]
         .into(),
         tool_call_mode: ToolCallMode::Parallel,
@@ -216,7 +211,7 @@ async fn context_preview_includes_frozen_hosted_solo_tools_and_pending_input() {
         .unwrap()
         .unwrap();
     assert!(with_hosted.tokens > base.tokens);
-    request.solo_tool_ids = vec!["edit".into()].into();
+    request.solo_tool_ids = vec!["local.edit".into()].into();
     let with_solo = hosted
         .estimate_input(&request, None)
         .await
@@ -284,13 +279,21 @@ fn custom_tool_model() -> ModelDefinition {
     info
 }
 
-fn apply_patch_declaration() -> ToolSpec {
-    pl_model::completion::tool_definition_to_spec(&pl_agent_tool::ToolDefinition::grammar(
+fn apply_patch_definition() -> pl_agent_tool::ToolDefinition {
+    pl_agent_tool::ToolDefinition::grammar(
         "apply_patch",
         "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.",
         "lark",
         r#"start: "*** Begin Patch\n" "*** Add File: notes.txt\n" "+hello\n" "*** End Patch""#,
-    ).unwrap(), pl_model::completion::ToolCallPolicy::DirectOnly)
+    )
+    .unwrap()
+}
+
+fn apply_patch_declaration() -> ToolSpec {
+    pl_model::completion::tool_definition_to_spec(
+        &apply_patch_definition(),
+        pl_model::completion::ToolCallPolicy::DirectOnly,
+    )
 }
 
 /// Reconstruct the pre-migration (HEAD) native checkpoint binding from the frozen current one.
@@ -1264,20 +1267,13 @@ fn replay_registration(
         json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
     )
     .unwrap();
-    let spec = pl_model::completion::tool_definition_to_spec(
-        &definition,
-        pl_model::completion::ToolCallPolicy::DirectOnly,
-    );
-    pl_core::tool::opaque::Registration::prepare(
-        "exec".into(),
-        pl_model::runtime::thread_tool_declaration(&spec).unwrap(),
-    )
-    .unwrap()
-    .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
-        count: count.clone(),
-        definition,
-    }))
-    .foreground_coexisting()
+    pl_core::tool::opaque::Registration::prepare("exec".into(), definition.clone(), false)
+        .unwrap()
+        .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
+            count: count.clone(),
+            definition,
+        }))
+        .foreground_coexisting()
 }
 
 fn replay_turn(prompt: &str, cancellation: CancellationToken) -> TurnInput {
@@ -1355,20 +1351,14 @@ async fn direct_tool_schema_is_omitted_and_replayed_without_reexecution() {
                     "properties":{"authorValue":{"type":"string"}},"required":["authorValue"]
                 }))
                 .unwrap();
-        let spec = pl_model::completion::tool_definition_to_spec(
-            &definition,
-            pl_model::completion::ToolCallPolicy::DirectOnly,
-        );
-        let registration = pl_core::tool::opaque::Registration::prepare(
-            "exec".into(),
-            pl_model::runtime::thread_tool_declaration(&spec).unwrap(),
-        )
-        .unwrap()
-        .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
-            count: count.clone(),
-            definition,
-        }))
-        .foreground_coexisting();
+        let registration =
+            pl_core::tool::opaque::Registration::prepare("exec".into(), definition.clone(), false)
+                .unwrap()
+                .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
+                    count: count.clone(),
+                    definition,
+                }))
+                .foreground_coexisting();
         thread.register_tools(vec![registration]).await.unwrap();
 
         let first = thread
@@ -1850,19 +1840,12 @@ async fn unknown_tool_batch_is_corrected_without_replaying_rejected_calls() {
         let hidden_definition =
             pl_agent_tool::ToolDefinition::json("hidden-wire", "Hidden", json!({"type":"object"}))
                 .unwrap();
-        let spec = pl_model::completion::tool_definition_to_spec(
-            &definition,
-            pl_model::completion::ToolCallPolicy::DirectOnly,
-        );
-        let hidden = pl_model::completion::tool_definition_to_spec(
-            &hidden_definition,
-            pl_model::completion::ToolCallPolicy::DirectOnly,
-        );
         thread
             .register_tools(vec![
                 pl_core::tool::opaque::Registration::prepare(
                     "internal-exec".into(),
-                    pl_model::runtime::thread_tool_declaration(&spec).unwrap(),
+                    definition.clone(),
+                    false,
                 )
                 .unwrap()
                 .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
@@ -1872,7 +1855,8 @@ async fn unknown_tool_batch_is_corrected_without_replaying_rejected_calls() {
                 .foreground_coexisting(),
                 pl_core::tool::opaque::Registration::prepare(
                     "hidden-internal".into(),
-                    pl_model::runtime::thread_tool_declaration(&hidden).unwrap(),
+                    hidden_definition.clone(),
+                    false,
                 )
                 .unwrap()
                 .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
@@ -2211,15 +2195,12 @@ async fn thread_custom_fallback_rejection_keeps_conversion_reason_and_raw_protoc
         let definition =
             pl_agent_tool::ToolDefinition::grammar("apply_patch", "Patch", "lark", "start: WORD")
                 .unwrap();
-        let spec = pl_model::completion::tool_definition_to_spec(
-            &definition,
-            pl_model::completion::ToolCallPolicy::DirectOnly,
-        );
         thread
             .register_tools(vec![
                 pl_core::tool::opaque::Registration::prepare(
                     "stable-patch".into(),
-                    pl_model::runtime::thread_tool_declaration(&spec).unwrap(),
+                    definition.clone(),
+                    false,
                 )
                 .unwrap()
                 .attach(pl_agent_tool::ToolHandle::new(ReplayTool {
@@ -3765,7 +3746,7 @@ async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
         context::{ContextRecord, ContextSnapshot},
         model::{ModelRequest, ModelToolDeclaration, ToolCallMode},
     };
-    use pl_model::runtime::{ThreadModel, model_response_receipt, thread_tool_declaration};
+    use pl_model::runtime::{ThreadModel, model_response_receipt};
     let patch = "*** Begin Patch\n*** Add File: notes.txt\n+hello\n*** End Patch";
     let events = vec![
         json!({"type":"response.created","response":{"id":"custom-1"}}),
@@ -3815,7 +3796,8 @@ async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
                     "builtin.apply_patch@1",
                 )),
                 tool_id: "patch-executor".into(),
-                declaration: thread_tool_declaration(&apply_patch_declaration()).unwrap(),
+                definition: apply_patch_definition(),
+                allow_programmatic: false,
             }]
             .into(),
             tool_call_mode: ToolCallMode::Parallel,
@@ -4168,9 +4150,7 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
             MediaRepresentation, MediaWireFormat, ModelInputCapability, ModelInputSource,
             ModelMediaInputProfile, ModelModality,
         },
-        runtime::{
-            ThreadModel, attachment_content, model_response_receipt, thread_tool_declaration,
-        },
+        runtime::{ThreadModel, attachment_content, model_response_receipt},
     };
 
     #[derive(Debug)]
@@ -4288,18 +4268,16 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
                 .open_session()
                 .await
                 .unwrap();
-        let declaration = pl_model::completion::tool_definition_to_spec(
-            &pl_agent_tool::ToolDefinition::json(
-                "lookup",
-                "lookup",
-                json!({"type":"object","properties":{"q":{"type":"integer"}},"required":["q"]}),
-            )
-            .unwrap(),
-            pl_model::completion::ToolCallPolicy::DirectOnly,
-        );
+        let definition = pl_agent_tool::ToolDefinition::json(
+            "lookup",
+            "lookup",
+            json!({"type":"object","properties":{"q":{"type":"integer"}},"required":["q"]}),
+        )
+        .unwrap();
         let tools: Arc<[ModelToolDeclaration]> = vec![ModelToolDeclaration {
             tool_id: "lookup-executor".into(),
-            declaration: thread_tool_declaration(&declaration).unwrap(),
+            definition,
+            allow_programmatic: false,
             presentation_contract: None,
         }]
         .into();
@@ -6663,11 +6641,12 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
         .register_tools(vec![replay_registration(&count)])
         .await
         .unwrap();
-    let spec = pl_model::completion::tool_definition_to_spec(&pl_agent_tool::ToolDefinition::json(
+    let definition = pl_agent_tool::ToolDefinition::json(
         "exec",
         "Return a recorded marker",
         json!({"type":"object","properties":{"command":{"type":"string"}},"required":["command"]}),
-    ).unwrap(), pl_model::completion::ToolCallPolicy::DirectOnly);
+    )
+    .unwrap();
     thread
         .replace_context(ReplaceContext {
             expected_revision: 0,
@@ -6717,7 +6696,8 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
                 tools: vec![ModelToolDeclaration {
                     presentation_contract: None,
                     tool_id: "exec".into(),
-                    declaration: pl_model::runtime::thread_tool_declaration(&spec).unwrap(),
+                    definition,
+                    allow_programmatic: false,
                 }]
                 .into(),
                 tool_call_mode: ToolCallMode::Sequential,

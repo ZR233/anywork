@@ -3,8 +3,9 @@
 //! Wait reports one coherent observation: selected task records, whether unconsumed
 //! messages are ready, and whether the fixed deadline was reached without readiness.
 //! Complete payloads stay unconsumed for later model admission.
-#[allow(dead_code)]
 use crate::support;
+#[allow(dead_code)]
+use crate::tool_support::prepare_text;
 
 use std::{
     future::Future,
@@ -35,7 +36,7 @@ use pl_core::thread::{
 use pl_core::tool::{
     ToolFailureKind, ToolOutput,
     execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
-    opaque::{CallContext, Registration, ToolError},
+    opaque::{CallContext, ToolError},
 };
 use pretty_assertions::assert_eq;
 use tokio::sync::{Notify, mpsc};
@@ -673,28 +674,24 @@ impl Harness {
         let held_b = Arc::new(Notify::new());
         thread
             .register_tools(vec![
-                Registration::prepare("held".into(), OpaquePayload::text("held"))
+                prepare_text("held", "held")
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         held.clone(),
                     )))
                     .with_background_request(|_| true),
-                Registration::prepare("held-b".into(), OpaquePayload::text("held-b"))
+                prepare_text("held-b", "held-b")
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         held_b.clone(),
                     )))
                     .with_background_request(|_| true),
-                Registration::prepare("fast".into(), OpaquePayload::text("fast"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
-                        fail: false,
-                    })),
-                Registration::prepare("failure".into(), OpaquePayload::text("failure"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
-                        fail: true,
-                    })),
+                prepare_text("fast", "fast").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(FastTool { fail: false }),
+                ),
+                prepare_text("failure", "failure").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(FastTool { fail: true }),
+                ),
             ])
             .await
             .unwrap();
@@ -760,8 +757,7 @@ impl Harness {
     ) {
         let (started, mut ready) = mpsc::unbounded_channel();
         let release = Arc::new(Notify::new());
-        let prepared =
-            Registration::prepare("waiter".into(), OpaquePayload::text("waiter")).unwrap();
+        let prepared = prepare_text("waiter", "waiter").unwrap();
         let observer = AccessTool {
             started,
             release: release.clone(),
@@ -789,23 +785,21 @@ impl Harness {
         };
         self.thread
             .register_tools(vec![
-                Registration::prepare("held".into(), OpaquePayload::text("held"))
+                prepare_text("held", "held")
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         self.held.clone(),
                     )))
                     .with_background_request(|_| true),
-                Registration::prepare("held-b".into(), OpaquePayload::text("held-b"))
+                prepare_text("held-b", "held-b")
                     .unwrap()
                     .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool(
                         self.held_b.clone(),
                     )))
                     .with_background_request(|_| true),
-                Registration::prepare("fast".into(), OpaquePayload::text("fast"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
-                        fail: false,
-                    })),
+                prepare_text("fast", "fast").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(FastTool { fail: false }),
+                ),
                 registration,
             ])
             .await
@@ -1113,7 +1107,7 @@ async fn cancellation_receipt_precedes_cleanup_and_wait_observes_the_same_task_e
     harness
         .thread
         .register_tools(vec![
-            Registration::prepare("cleanup".into(), OpaquePayload::text("cleanup"))
+            prepare_text("cleanup", "cleanup")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(CleanupHeldTool {
                     cancelled: cancelled.clone(),
@@ -1319,13 +1313,9 @@ async fn wait_rejects_identity_authorization_and_stale_callers() {
     assert_pending(&mut waiting).await;
     harness
         .thread
-        .register_tools(vec![
-            Registration::prepare("fast".into(), OpaquePayload::text("fast"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
-                    fail: false,
-                })),
-        ])
+        .register_tools(vec![prepare_text("fast", "fast").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(FastTool { fail: false }),
+        )])
         .await
         .unwrap();
     assert!(matches!(

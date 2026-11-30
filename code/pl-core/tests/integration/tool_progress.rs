@@ -6,6 +6,7 @@
 //! whole replacement, the live bound, and a late report against a call that already finished.
 
 use crate::support;
+use crate::tool_support::prepare_text;
 
 use std::{
     sync::{Arc, Mutex},
@@ -18,7 +19,7 @@ use pl_core::{
     thread::{TaskAccess, ThreadError, ThreadHandle},
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, ToolError},
     },
 };
 use tokio::sync::{Notify, mpsc};
@@ -114,19 +115,17 @@ impl Harness {
         let outcomes = Arc::new(Mutex::new(Vec::new()));
         let retained = Arc::new(Mutex::new(None));
         thread
-            .register_tools(vec![
-                Registration::prepare("stream".into(), OpaquePayload::text("Tool stream"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(ProgressTool {
-                        updates,
-                        step: Step {
-                            reached,
-                            resume: resume.clone(),
-                        },
-                        outcomes: outcomes.clone(),
-                        retained: retained.clone(),
-                    })),
-            ])
+            .register_tools(vec![prepare_text("stream", "Tool stream").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(ProgressTool {
+                    updates,
+                    step: Step {
+                        reached,
+                        resume: resume.clone(),
+                    },
+                    outcomes: outcomes.clone(),
+                    retained: retained.clone(),
+                }),
+            )])
             .await
             .unwrap();
         let runner = tokio::spawn({
@@ -426,7 +425,7 @@ async fn a_tool_reliable_output_storage_fault_latches_and_keeps_accepted_output(
         ThreadHandle::start("tool-storage-fault".into(), DynModelSession::new(model)).unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("store".into(), OpaquePayload::text("Tool store"))
+            prepare_text("store", "Tool store")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(StorageFaultTool)),
         ])

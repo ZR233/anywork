@@ -9,7 +9,6 @@ use pl_agent_tool::{
 };
 pub use pl_core::{
     context::OpaquePayload,
-    model::ModelError,
     tool::{
         ToolOutput,
         opaque::{CallContext, PreparedRegistration, Registration, RegistryError, ToolError},
@@ -23,8 +22,6 @@ pub enum BindingError {
     #[error(transparent)]
     Definition(#[from] DefinitionError),
     #[error(transparent)]
-    Model(#[from] ModelError),
-    #[error(transparent)]
     Registry(#[from] RegistryError),
 }
 
@@ -33,9 +30,13 @@ pub fn prepare_registration(
     definition: &ToolDefinition,
     policy: ToolCallPolicy,
 ) -> Result<PreparedRegistration, BindingError> {
-    let spec = pl_model::completion::tool_definition_to_spec(definition, policy);
-    let declaration = pl_model::runtime::thread_tool_declaration(&spec)?;
-    Ok(Registration::prepare(tool_id.into(), declaration)?)
+    let allow_programmatic =
+        policy == ToolCallPolicy::DirectAndProgrammatic && definition.output_schema().is_some();
+    Ok(Registration::prepare(
+        tool_id.into(),
+        definition.clone(),
+        allow_programmatic,
+    )?)
 }
 
 fn core_json_text(input: &OpaquePayload) -> Result<&str, ArgumentError> {

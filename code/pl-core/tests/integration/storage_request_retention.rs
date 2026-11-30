@@ -1,4 +1,5 @@
 //! A long running Turn must not accumulate frozen copies of its original input.
+use crate::tool_support::prepare_text;
 use pl_core::{
     context::{ContextContent, OpaquePayload},
     model::{
@@ -12,7 +13,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, ToolError},
     },
 };
 use std::sync::{
@@ -140,7 +141,7 @@ async fn long_turn_checkpoint_keeps_one_current_input() {
         .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+            prepare_text("tick", "tick")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
                 .foreground_coexisting(),
@@ -211,7 +212,7 @@ async fn compacted_tool_identity_survives_turn_completion_and_restart() {
         ThreadHandle::start("deduplicate".into(), DynModelSession::new(ReusedCallModel)).unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+            prepare_text("tick", "tick")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
                 .foreground_coexisting(),
@@ -289,7 +290,7 @@ async fn retry_uses_latest_failure_and_rejects_changed_context_or_tool_plan() {
     use pl_core::tool::opaque::ToolExposure;
 
     let tick = || {
-        Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+        prepare_text("tick", "tick")
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
     };
@@ -428,7 +429,7 @@ async fn execution_receipts_are_reliable_but_only_latest_is_resident() {
         ThreadHandle::start("receipts".into(), DynModelSession::new(RepeatingModel(0))).unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+            prepare_text("tick", "tick")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(Receipts(
                     last.clone(),

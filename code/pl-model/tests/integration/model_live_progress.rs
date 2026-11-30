@@ -27,9 +27,7 @@ use pl_model::completion::{
     CompletionPresentationPartKind, CompletionRequest, Message, MessageContent, MessageRole,
 };
 use pl_model::model::{ModelDefinition, ModelTransportProfile};
-use pl_model::runtime::{
-    ModelInvocationContext, ModelSession, model_failure_receipt, thread_tool_declaration,
-};
+use pl_model::runtime::{ModelInvocationContext, ModelSession, model_failure_receipt};
 use pl_protocol::PureError;
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step};
 use serde_json::{Value, json};
@@ -2711,24 +2709,14 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         json!({"type": "object", "properties": {"term": {"type": "string"}}}),
     )
     .unwrap();
-    let declaration = thread_tool_declaration(&pl_model::completion::tool_definition_to_spec(
-        &definition,
-        pl_model::completion::ToolCallPolicy::DirectOnly,
-    ))
-    .expect("a valid function declaration");
     thread
         .register_tools(vec![
-            Registration::prepare(
-                "lookup".into(),
-                // A real tool declaration, encoded exactly as the runtime does, so the request is
-                // projected as a normal function tool and the stream reaches the identity resolver.
-                declaration,
-            )
-            .expect("valid tool identity")
-            .attach(ToolHandle::new(RecordingLookup {
-                calls: calls.clone(),
-                definition,
-            })),
+            Registration::prepare("lookup".into(), definition.clone(), false)
+                .expect("valid tool identity")
+                .attach(ToolHandle::new(RecordingLookup {
+                    calls: calls.clone(),
+                    definition,
+                })),
         ])
         .await
         .expect("tool registers");

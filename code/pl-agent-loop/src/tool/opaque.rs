@@ -8,6 +8,7 @@ use crate::{
         barrier::{PlanBarrierCodec, PreparedBarrier},
     },
 };
+use pl_agent_tool::ToolDefinition;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 mod retirement;
@@ -127,7 +128,8 @@ impl ToolError {
 #[derive(Debug)]
 pub struct PreparedRegistration {
     id: String,
-    declaration: OpaquePayload,
+    definition: ToolDefinition,
+    allow_programmatic: bool,
 }
 
 impl PreparedRegistration {
@@ -140,7 +142,8 @@ impl PreparedRegistration {
                 authorization: None,
                 declaration: ModelToolDeclaration {
                     tool_id: self.id,
-                    declaration: self.declaration,
+                    definition: self.definition,
+                    allow_programmatic: self.allow_programmatic,
                     presentation_contract: Some(ToolPresentationContract::generic()),
                 },
                 executor: ExecutorLease::new(tool),
@@ -425,7 +428,7 @@ impl ToolExposure {
     }
 }
 
-type CatalogProjection = fn(&[ModelToolDeclaration]) -> OpaquePayload;
+type CatalogProjection = fn(&[ModelToolDeclaration]) -> ToolDefinition;
 
 /// Internal execution lease: only the owning Thread can freeze or clone it.
 #[derive(Debug, Clone)]
@@ -608,18 +611,23 @@ impl Registration {
         self
     }
 
-    /// Prepares an open payload format before transferring any tool resources.
+    /// Prepares a model declaration before transferring any tool resources.
     ///
     /// # Errors
     /// Rejects empty stable tool identities.
     pub fn prepare(
         id: String,
-        declaration: OpaquePayload,
+        definition: ToolDefinition,
+        allow_programmatic: bool,
     ) -> Result<PreparedRegistration, RegistryError> {
         if id.is_empty() {
             return Err(RegistryError::EmptyIdentity);
         }
-        Ok(PreparedRegistration { id, declaration })
+        Ok(PreparedRegistration {
+            id,
+            definition,
+            allow_programmatic,
+        })
     }
 
     /// Freezes the current presentation contract independently of execution authority.
@@ -1031,7 +1039,7 @@ impl ToolPlan {
                 .filter_map(|tool| {
                     let project = tool.catalog_projection?;
                     let mut declaration = tool.declaration.clone();
-                    declaration.declaration = project(&catalog);
+                    declaration.definition = project(&catalog);
                     Some((declaration.tool_id.clone(), declaration))
                 })
                 .collect(),

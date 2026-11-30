@@ -1,3 +1,4 @@
+use crate::tool_support::prepare_text;
 use crate::{preparation, support};
 
 use std::{
@@ -29,7 +30,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, ToolError},
     },
 };
 use tokio::sync::Notify;
@@ -303,15 +304,13 @@ async fn tool_batch_injection_does_not_cancel_running_tool_and_continues_same_tu
     let was_cancelled = Arc::new(AtomicBool::new(false));
     let thread = ThreadHandle::start("tool-inject".into(), DynModelSession::new(model)).unwrap();
     thread
-        .register_tools(vec![
-            Registration::prepare("slow".into(), OpaquePayload::text("slow"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(SlowTool {
-                    started: started.clone(),
-                    release: release.clone(),
-                    was_cancelled: was_cancelled.clone(),
-                })),
-        ])
+        .register_tools(vec![prepare_text("slow", "slow").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(SlowTool {
+                started: started.clone(),
+                release: release.clone(),
+                was_cancelled: was_cancelled.clone(),
+            }),
+        )])
         .await
         .unwrap();
 
@@ -469,13 +468,13 @@ async fn task_barrier_wakes_immediately_on_pending_immediate_input() {
     .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("HeldBgTool".into(), OpaquePayload::text("bg"))
+            prepare_text("HeldBgTool", "bg")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(HeldBgTool(
                     bg_release.clone(),
                 )))
                 .with_background_request(|_| true),
-            Registration::prepare("ObserveTask".into(), OpaquePayload::text("observe a task"))
+            prepare_text("ObserveTask", "observe a task")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(HeldBgTool(
                     bg_release.clone(),

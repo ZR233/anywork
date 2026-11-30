@@ -443,30 +443,25 @@ async fn frozen_sdk_tracks_discovery_without_exposing_nested_schemas_twice() {
     {
         let requests = requests.lock().unwrap();
         assert!(!requests[0].tools.iter().any(|tool| {
-            tool.declaration
-                .content()
+            tool.definition
+                .description()
                 .contains("UNIQUE_CHILD_DESCRIPTION")
         }));
-        assert!(requests[1].tools.iter().any(|tool| {
-            tool.tool_id == "exec"
-                && tool
-                    .declaration
-                    .content()
-                    .contains("UNIQUE_CHILD_DESCRIPTION")
-        }));
+        let sdk = requests[1]
+            .tools
+            .iter()
+            .find(|tool| tool.tool_id == "exec")
+            .unwrap()
+            .definition
+            .description();
+        assert!(sdk.contains("UNIQUE_CHILD_DESCRIPTION"));
+        assert!(sdk.contains(r#"output: {"properties":{"selected":"#));
         assert!(
             requests
                 .iter()
                 .all(|request| request.tools.iter().all(|tool| tool.tool_id != "child"))
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert!(requests[1].tools.iter().any(|tool| {
-            tool.tool_id == "exec"
-                && tool
-                    .declaration
-                    .content()
-                    .contains(r#"\"properties\":{\"selected\":"#)
-        }));
     }
     thread.close().await.unwrap();
 }

@@ -775,7 +775,7 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource},
         model::{ModelFactory, ModelRequest, ModelToolDeclaration, ToolCallMode},
     };
-    use pl_model::runtime::{ThreadModel, model_response_receipt, thread_tool_declaration};
+    use pl_model::runtime::{ThreadModel, model_response_receipt};
     use std::sync::Arc;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -825,18 +825,18 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
             .open_session()
             .await
             .unwrap();
-    let lookup = ToolSpec::Function {
-        name: "lookup".into(),
-        description: "Lookup something".into(),
-        input_schema: json!({
+    let lookup = pl_agent_tool::ToolDefinition::json(
+        "lookup",
+        "Lookup something",
+        json!({
             "type":"object","properties":{"q":{"type":"string"}},"required":["q"],
         }),
-        allowed_callers: Vec::new(),
-        output_schema: None,
-    };
+    )
+    .unwrap();
     let tools: Arc<[ModelToolDeclaration]> = vec![ModelToolDeclaration {
         tool_id: "lookup-executor".into(),
-        declaration: thread_tool_declaration(&lookup).unwrap(),
+        definition: lookup,
+        allow_programmatic: false,
         presentation_contract: None,
     }]
     .into();

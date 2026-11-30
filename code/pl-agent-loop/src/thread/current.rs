@@ -27,7 +27,7 @@ mod capture;
 mod serde_views;
 pub(crate) use capture::{CapturedStream, CurrentRead};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 type SaveCurrent = futures::future::BoxFuture<'static, Result<(), super::cold::ColdStoreError>>;
 

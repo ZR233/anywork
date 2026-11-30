@@ -343,7 +343,8 @@ pub(super) async fn read(
     read_with(tx, thread_id, ThreadCheckpoint::SCHEMA_VERSION, |payload| {
         // This reader belongs to the frozen schema-24 import backend. It is also used by its
         // historical preparation steps, including databases that already applied CheckpointV5.
-        let (mut checkpoint, legacy) = ThreadCheckpoint::decode_history_upgrade(payload)?;
+        let (mut checkpoint, legacy) =
+            ThreadCheckpoint::decode_history_upgrade(serde_json::from_str(payload)?)?;
         checkpoint.schema_version = ThreadCheckpoint::SCHEMA_VERSION;
         Ok((Box::new(checkpoint), legacy))
     })
@@ -363,7 +364,9 @@ pub(super) async fn migrate_envelope(tx: &impl ConnectionTrait, thread_id: &str)
     let checkpoint = read_with(tx, thread_id, ThreadCheckpoint::SCHEMA_VERSION, |payload| {
         let header: Header = serde_json::from_str(payload)?;
         if header.schema_version == ThreadCheckpoint::SCHEMA_VERSION {
-            return Ok((serde_json::from_str(payload)?, false));
+            let (checkpoint, legacy) =
+                ThreadCheckpoint::decode_history_upgrade(serde_json::from_str(payload)?)?;
+            return Ok((Box::new(checkpoint), legacy));
         }
         let current = Box::new(ThreadCheckpoint::decode_legacy(payload)?);
         if header.schema_version >= 4 {

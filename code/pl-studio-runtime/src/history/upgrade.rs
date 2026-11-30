@@ -438,7 +438,7 @@ async fn upgrade_through_schema27(
     )
     .await?;
 
-    let source = V24HistorySource::open(history_path, thread_id).await?;
+    let source = V24HistorySource::open(history_path, thread_id, session_dir).await?;
     let counts = source_table_rows(&source).await?;
     if counts != backup_counts {
         source.close().await?;
@@ -1070,7 +1070,10 @@ async fn materialize_checkpoint_bodies(
     checkpoint: &mut crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
 ) -> Result<()> {
     while let Some(entry) = checkpoint.pending_body().cloned() {
-        let path = checkpoint_blob_path(session_dir, entry.reference.digest())?;
+        let path = entry
+            .reference
+            .path_in(session_dir)
+            .map_err(|error| HistoryError::Integrity(error.to_string()))?;
         let bytes = tokio::fs::read(&path).await.map_err(|error| {
             HistoryError::Storage(anyhow::anyhow!(
                 "read checkpoint body {}: {error}",
@@ -1087,22 +1090,6 @@ async fn materialize_checkpoint_bodies(
             })?;
     }
     Ok(())
-}
-
-fn checkpoint_blob_path(session_dir: &Path, digest: &str) -> Result<PathBuf> {
-    let hex = digest.strip_prefix("sha256:").ok_or_else(|| {
-        HistoryError::Integrity("checkpoint body digest is not a SHA-256 address".into())
-    })?;
-    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(HistoryError::Integrity(
-            "checkpoint body digest is not a SHA-256 address".into(),
-        ));
-    }
-    Ok(session_dir
-        .join("blobs")
-        .join("checkpoint")
-        .join(&hex[..2])
-        .join(hex))
 }
 
 async fn verify_saved_pending_originals(
@@ -5505,6 +5492,78 @@ mod migration_tests {
     }
 
     #[tokio::test]
+    async fn saved_tool_catalog_schema24_verifies_external_bytes_before_preparing_current()
+    -> anyhow::Result<()> {
+        use crate::studio::storage::legacy_checkpoint::CheckpointBodyReference;
+        use serde_json::{Value, json};
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let path = root.join("history.sqlite");
+        let thread = "checkpoint-tools";
+        write_v24_fixture(&path, thread, true).await?;
+        let db = schema::connect(&path, false, false).await?;
+        let original = db
+            .query_one_raw(statement("SELECT payload FROM session_checkpoint", vec![]))
+            .await?
+            .unwrap();
+        let mut head: Value = serde_json::from_str(&original.try_get::<String>("", "payload")?)?;
+        head["schemaVersion"] = 6.into();
+        let body = br#"{ "kind":"function", "name":"lookup", "description":"original", "input_schema":{"type":"object"} }"#;
+        let reference = CheckpointBodyReference::of(body);
+        head["state"]["discoveredTools"] = json!([{
+            "toolId":"persisted-id", "presentationContract":"saved.view@1",
+            "declaration":{"format":"pl.model.tool-spec", "version":1, "content":""}
+        }]);
+        head["externalBodies"] = json!([{
+            "slot":{"kind":"toolDeclaration", "toolIndex":0},
+            "body":{"kind":"opaque", "format":"pl.model.tool-spec", "version":1}, "reference": reference
+        }]);
+        let payload = serde_json::to_string_pretty(&head)?;
+        let hash = content_hash(payload.as_bytes());
+        db.execute_raw(statement(
+            "UPDATE session_checkpoint SET payload=?,payload_hash=? WHERE id=1",
+            vec![payload.clone().into(), hash.clone().into()],
+        ))
+        .await?;
+        db.close().await?;
+        let blob = reference.path_in(root)?;
+        std::fs::create_dir_all(blob.parent().unwrap())?;
+        let corrupt = String::from_utf8(body.to_vec())?.replace("lookup", "broken");
+        std::fs::write(&blob, corrupt)?;
+        let error = upgrade_history(&path, thread, root).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("digest or length"),
+            "{error:#}"
+        );
+        assert!(!root.join("current.json").exists());
+        let db = schema::connect(&path, true, false).await?;
+        let unchanged = db
+            .query_one_raw(statement(
+                "SELECT payload,payload_hash FROM session_checkpoint",
+                vec![],
+            ))
+            .await?
+            .unwrap();
+        assert_eq!(unchanged.try_get::<String>("", "payload")?, payload);
+        assert_eq!(unchanged.try_get::<String>("", "payload_hash")?, hash);
+        db.close().await?;
+
+        std::fs::write(&blob, body)?;
+        upgrade_history(&path, thread, root).await?;
+        let current = ThreadCurrent::from_json(&std::fs::read(root.join("current.json"))?, thread)?;
+        let tool = &current.state.discovered_tools[0];
+        assert_eq!(tool.tool_id, "persisted-id");
+        assert_eq!(tool.definition.name(), "lookup");
+        assert_eq!(
+            tool.presentation_contract.as_ref().unwrap().as_str(),
+            "saved.view@1"
+        );
+        assert_eq!(std::fs::read(blob)?, body.as_slice());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn schema24_model_checkpoint_conflict_does_not_publish_current() -> Result<()> {
         for (assistant_id, result_turn_id, cause) in [
             (
@@ -5525,7 +5584,7 @@ mod migration_tests {
             let db = schema::connect(&path, false, false).await?;
             install_v24_assistant_checkpoint(&db, assistant_id, result_turn_id).await?;
             db.close().await?;
-            let source = V24HistorySource::open(&path, thread_id).await?;
+            let source = V24HistorySource::open(&path, thread_id, directory.path()).await?;
             let original = source
                 .checkpoint(thread_id)
                 .await?
@@ -5548,8 +5607,12 @@ mod migration_tests {
                 .next()
                 .expect("backup operation")?
                 .path();
-            let backup =
-                V24HistorySource::open(&operation.join("history.v24.sqlite"), thread_id).await?;
+            let backup = V24HistorySource::open(
+                &operation.join("history.v24.sqlite"),
+                thread_id,
+                directory.path(),
+            )
+            .await?;
             let preserved = backup
                 .checkpoint(thread_id)
                 .await?

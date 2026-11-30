@@ -1,14 +1,14 @@
 //! Lua's narrow binding to the original Thread owner; no direct executor access.
-use pl_agent_tool::{Tool, ToolDefinition};
+use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
 use pl_core::{
     context::{ContextContent, OpaquePayload},
+    model::ModelToolDeclaration,
     thread::{TaskAccess, ToolOutcome},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError, ToolFailureKind},
     },
 };
-use pl_model::completion::ToolSpec;
 use std::{
     collections::BTreeMap,
     sync::{
@@ -21,14 +21,13 @@ use tokio_util::sync::CancellationToken;
 pub use pl_tool_lua::{BindingKind, ExecInput};
 
 /// Single-source binding kind classification shared between Lua execution and SDK projection.
-fn binding_kind(spec: &ToolSpec) -> Option<BindingKind> {
-    match spec {
-        ToolSpec::Custom { .. } => Some(BindingKind::Text),
-        ToolSpec::Function { name, .. } if crate::mcp::is_external_mcp_name(name) => {
-            Some(BindingKind::McpJson)
+fn binding_kind(definition: &ToolDefinition) -> BindingKind {
+    match definition.input() {
+        InputFormat::JsonSchema(_) if crate::mcp::is_external_mcp_name(definition.name()) => {
+            BindingKind::McpJson
         }
-        ToolSpec::Function { .. } => Some(BindingKind::JsonValue),
-        _ => None,
+        InputFormat::JsonSchema(_) => BindingKind::JsonValue,
+        InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
     }
 }
 
@@ -420,16 +419,12 @@ impl Tool for LuaTool {
             .ok_or_else(|| ToolError::new(std::io::Error::other("missing Lua task scope")))?;
         let mut bindings = BTreeMap::new();
         for tool in tasks.nested_tools() {
-            let spec: ToolSpec = serde_json::from_str(tool.declaration.declaration.content())
-                .map_err(ToolError::new)?;
-            let Some(kind) = binding_kind(&spec) else {
-                continue;
-            };
+            let definition = &tool.declaration.definition;
             bindings.insert(
-                spec.name().to_owned(),
+                definition.name().to_owned(),
                 Binding {
                     id: tool.declaration.tool_id,
-                    kind,
+                    kind: binding_kind(definition),
                     parallel: tool.parallel,
                 },
             );
@@ -500,74 +495,29 @@ impl Tool for LuaTool {
 }
 
 /// Projects the same authored schemas used for dispatch, in deterministic catalog order.
-pub fn sdk(
-    declarations: impl IntoIterator<Item = (String, OpaquePayload)>,
-) -> Result<String, serde_json::Error> {
+pub fn sdk<'a>(declarations: impl IntoIterator<Item = (&'a str, &'a ToolDefinition)>) -> String {
     let mut tools = BTreeMap::new();
-    for (id, payload) in declarations {
-        let spec: ToolSpec = serde_json::from_str(payload.content())?;
-        let Some(kind) = binding_kind(&spec) else {
-            continue;
+    for (id, definition) in declarations {
+        let name = definition.name();
+        let signature = match binding_kind(definition) {
+            BindingKind::JsonValue => format!("tools[{name:?}](args)"),
+            BindingKind::McpJson => format!("mcp.call({name:?}, json_text) -> json_text | nil"),
+            BindingKind::Text => format!("tools[{name:?}](text)"),
         };
-        let line = match (&spec, kind) {
-            (
-                ToolSpec::Function {
-                    name,
-                    description,
-                    input_schema,
-                    output_schema,
-                    ..
-                },
-                BindingKind::JsonValue,
-            ) => {
-                let mut line = format!(
-                    "tools[{name:?}](args) -- {description}\ninput: {}",
-                    sdk_schema(input_schema)
-                );
-                if let Some(output) = output_schema {
-                    line.push_str(&format!("\noutput: {}", sdk_schema(output)));
-                }
-                line
-            }
-            (
-                ToolSpec::Function {
-                    name,
-                    description,
-                    input_schema,
-                    output_schema,
-                    ..
-                },
-                BindingKind::McpJson,
-            ) => {
-                let mut line = format!(
-                    "mcp.call({name:?}, json_text) -> json_text | nil -- {description}\ninput: {}",
-                    sdk_schema(input_schema)
-                );
-                if let Some(output) = output_schema {
-                    line.push_str(&format!("\noutput: {}", sdk_schema(output)));
-                }
-                line
-            }
-            (
-                ToolSpec::Custom {
-                    name,
-                    description,
-                    output_schema,
-                    ..
-                },
-                BindingKind::Text,
-            ) => {
-                let mut line = format!("tools[{name:?}](text) -- {description}\ninput: Lua string");
-                if let Some(output) = output_schema {
-                    line.push_str(&format!("\noutput: {}", sdk_schema(output)));
-                }
-                line
-            }
-            _ => continue,
+        let input = match definition.input() {
+            InputFormat::JsonSchema(schema) => sdk_schema(schema),
+            InputFormat::Text | InputFormat::Grammar { .. } => "Lua string".into(),
         };
+        let mut line = format!(
+            "{signature} -- {}\ninput: {input}",
+            definition.description()
+        );
+        if let Some(output) = definition.output_schema() {
+            line.push_str(&format!("\noutput: {}", sdk_schema(output)));
+        }
         tools.insert(id, line);
     }
-    Ok(tools.into_values().collect::<Vec<_>>().join("\n"))
+    tools.into_values().collect::<Vec<_>>().join("\n")
 }
 
 // Embedded SDK declarations are model input too. Reuse the model's schema-position-aware
@@ -579,17 +529,11 @@ fn sdk_schema(schema: &serde_json::Value) -> String {
 }
 
 /// Pure declaration projection over the frozen visible set (including newly discovered tools).
-pub fn project_catalog(declarations: &[pl_core::model::ModelToolDeclaration]) -> OpaquePayload {
+pub fn project_catalog(declarations: &[ModelToolDeclaration]) -> ToolDefinition {
     let sdk = sdk(declarations
         .iter()
-        .map(|tool| (tool.tool_id.clone(), tool.declaration.clone())))
-    .expect("host prepared valid tool specifications");
-    let definition = pl_tool_lua::definition(&sdk);
-    let spec = pl_model::completion::tool_definition_to_spec(
-        &definition,
-        pl_model::completion::ToolCallPolicy::DirectOnly,
-    );
-    pl_model::runtime::thread_tool_declaration(&spec).expect("host Lua declaration encodes")
+        .map(|tool| (tool.tool_id.as_str(), &tool.definition)));
+    pl_tool_lua::definition(&sdk)
 }
 
 #[cfg(test)]
@@ -768,12 +712,7 @@ mod tests {
     #[test]
     fn sdk_separates_native_custom_and_external_mcp_declarations() {
         use pl_agent_tool::ToolDefinition;
-        use pl_model::completion::{ToolCallPolicy, tool_definition_to_spec};
 
-        let make_payload = |def: ToolDefinition| {
-            let spec = tool_definition_to_spec(&def, ToolCallPolicy::DirectOnly);
-            pl_model::runtime::thread_tool_declaration(&spec).unwrap()
-        };
         let mcp_def = ToolDefinition::json(
             "mcp__srv__query_hash",
             "Query remote items",
@@ -798,20 +737,22 @@ mod tests {
         .unwrap();
         let patch_def =
             ToolDefinition::grammar("apply_patch", "Patch files", "lark", "start: /.*/").unwrap();
+        let text_def = ToolDefinition::text("notes", "Write notes").unwrap();
 
         let text = super::sdk([
-            ("mcp.binding".into(), make_payload(mcp_def)),
-            ("builtin.mcp_res".into(), make_payload(mcp_res_def)),
-            ("builtin.patch".into(), make_payload(patch_def)),
-        ])
-        .unwrap();
+            ("mcp.binding", &mcp_def),
+            ("builtin.mcp_res", &mcp_res_def),
+            ("builtin.patch", &patch_def),
+            ("builtin.notes", &text_def),
+        ]);
 
         assert!(text.contains(r#"mcp.call("mcp__srv__query_hash", json_text) -> json_text | nil -- Query remote items"#));
         assert!(!text.contains(r#"tools["mcp__srv__query_hash"]"#));
         assert!(text.contains(r#"tools["list_mcp_resources"](args)"#));
         assert!(!text.contains(r#"mcp.call("list_mcp_resources""#));
         assert!(text.contains(r#"tools["apply_patch"](text) -- Patch files"#));
+        assert!(text.contains("tools[\"notes\"](text) -- Write notes\ninput: Lua string"));
         assert!(text.contains(r#""$ref":"#));
-        assert!(text.contains(r#""output:"#) || text.contains("output: {\"properties\""));
+        assert!(text.contains("output: {\"properties\""));
     }
 }

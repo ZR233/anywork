@@ -82,10 +82,7 @@ impl pl_agent_tool::Tool for Echo {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let thread = ThreadHandle::start("example".into(), DynModelSession::new(DemonstrationModel))?;
     let definition = pl_agent_tool::ToolDefinition::text("echo", "Echo arbitrary UTF-8 text")?;
-    let prepared = Registration::prepare(
-        "echo".into(),
-        OpaquePayload::new("example.tool-declaration", 1, definition.description())?,
-    )?;
+    let prepared = Registration::prepare("echo".into(), definition.clone(), false)?;
     thread
         .register_tools(vec![
             prepared.attach(pl_core::tool::opaque::RuntimeTool::new(Echo { definition })),

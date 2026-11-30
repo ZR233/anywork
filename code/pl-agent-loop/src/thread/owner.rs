@@ -1632,13 +1632,14 @@ mod close_tests {
             .attach_history(HistorySinkHandle::new(store.clone()))
             .await
             .unwrap();
-        let registration =
-            Registration::prepare("held".into(), OpaquePayload::text("held")).unwrap();
         let tool = Arc::new(HeldTool::default());
+        let instance = HeldToolInstance(tool.clone());
+        let registration =
+            Registration::prepare("held".into(), instance.definition().clone(), false).unwrap();
         thread
             .register_tools(vec![
                 registration
-                    .attach(ToolHandle::new(HeldToolInstance(tool.clone())))
+                    .attach(ToolHandle::new(instance))
                     .with_background_request(|_| true),
             ])
             .await

@@ -1,6 +1,7 @@
-#[allow(dead_code)]
 use crate::support;
 use crate::tool_support;
+#[allow(dead_code)]
+use crate::tool_support::prepare_text;
 
 use pl_core::{
     context::{ContextSource, OpaquePayload},
@@ -350,9 +351,7 @@ impl pl_agent_tool::Tool for CommandTool {
 
 fn command(id: &str, tool: CommandTool) -> Registration {
     let background = matches!(&tool, CommandTool::Wait { .. });
-    let tool = Registration::prepare(id.into(), OpaquePayload::text(id))
-        .unwrap()
-        .attach(RuntimeTool::new(tool));
+    let tool = prepare_text(id, id).unwrap().attach(RuntimeTool::new(tool));
     if background {
         tool.with_background_request(|_| true)
     } else {

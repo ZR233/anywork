@@ -25,11 +25,9 @@ use pl_core::{
     },
 };
 use pl_model::{
-    completion::{
-        ModelStreamCurrent, ModelStreamCurrentState, ModelStreamToolInputPhase, ToolSpec,
-    },
+    completion::{ModelStreamCurrent, ModelStreamCurrentState, ModelStreamToolInputPhase},
     model::{ModelDefinition, ModelTransportProfile},
-    runtime::{ThreadModel, thread_tool_declaration},
+    runtime::ThreadModel,
 };
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, Reply, RequestMatch, Step, responses_text,
@@ -323,18 +321,14 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         )?, None).with_in_memory_settlement());
         let handle = ThreadHandle::start_current(THREAD.into(), Some(factory.open_session().await?))?;
         owners.push(handle.clone());
-        let background = Registration::prepare("seed_background".into(), thread_tool_declaration(&ToolSpec::Function {
-            name: "seed_background".into(), description: "Seed the original structured report".into(),
-            input_schema: json!({"type":"object"}), allowed_callers: Vec::new(), output_schema: None,
-        })?)?.attach(RuntimeTool::new(BackgroundReport {
-            definition: pl_agent_tool::ToolDefinition::json("seed_background", "Seed a report", json!({"type":"object"}))?,
+        let definition = pl_agent_tool::ToolDefinition::json("seed_background", "Seed the original structured report", json!({"type":"object"}))?;
+        let background = Registration::prepare("seed_background".into(), definition.clone(), false)?.attach(RuntimeTool::new(BackgroundReport {
+            definition,
             release: background_release.clone(), reference: reference.clone(),
         })).with_background_request(|_| true);
-        handle.register_tools(vec![background, Registration::prepare("read_file".into(), thread_tool_declaration(&ToolSpec::Function {
-            name: "read_file".into(), description: "Execution must remain zero".into(),
-            input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
-            allowed_callers: Vec::new(), output_schema: None,
-        })?)?.attach(RuntimeTool::new(ExecutionCounter(executions.clone()))).foreground()]).await?;
+        let counter = RuntimeTool::new(ExecutionCounter(executions.clone()));
+        let read = Registration::prepare("read_file".into(), counter.definition().clone(), false)?;
+        handle.register_tools(vec![background, read.attach(counter).foreground()]).await?;
         let epoch = handle.runtime_epoch();
         ensure!(!handle.snapshot().persistence.attached, "the new current owner must not attach history");
         store.attach_current(coordinator.clone(), None, epoch, CurrentSource::from_thread(handle.clone())).await?;
@@ -392,8 +386,8 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         check_saved(&final_current, &final_stream, epoch, &commentary, &executions)?;
         ensure!(matches!(final_stream.state, ModelStreamCurrentState::Failed { .. }), "final JSON must contain the producer's cancelled handoff, not an earlier open capture");
         ensure!(final_stream.attempt_id == source_attempt, "close changed the producing attempt");
-        let final_loaded = load_current_for_recovery(&studio, &record).await?.context("load v2 through Studio recovery")?;
-        ensure!(final_loaded.schema_version == 2 && final_loaded.state.plan_wait.is_none() && final_loaded.state.plan_tail.is_none());
+        let final_loaded = load_current_for_recovery(&studio, &record).await?.context("load saved Current through Studio recovery")?;
+        ensure!(final_loaded.schema_version == pl_core::thread::current::CURRENT_SCHEMA_VERSION && final_loaded.state.plan_wait.is_none() && final_loaded.state.plan_tail.is_none());
         ensure!(final_loaded.state.deliveries.iter().any(|saved| saved.call_id == delivery.call_id &&
             saved.output.data() == delivery.output.data() && saved.output.details() == delivery.output.details()));
         ensure!(final_loaded.state.inbox.iter().filter(|row| row.message.source_id == task_id).count() == 1);
@@ -413,12 +407,12 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         ensure!(has_prefix(&paused_stream, &commentary) && paused_stream.attempt_id == source_attempt && matches!(paused_stream.state, ModelStreamCurrentState::Failed { .. }), "paused restore lost the complete last accepted stream");
         ensure!(executions.load(Ordering::Relaxed) == 0 && fixture.recorded().len() == 2, "paused restore must neither execute tools nor start a model request");
         restored.resume_current("resumed-v2".into(), ModelStepLimit::Limited(1.try_into()?), CancellationToken::new()).await
-            .with_context(|| format!("resume the saved v2 with request matches {:?}", fixture.recorded().iter().map(|request| (&request.accepted, &request.diagnostic)).collect::<Vec<_>>()))?;
+            .with_context(|| format!("resume the saved Current with request matches {:?}", fixture.recorded().iter().map(|request| (&request.accepted, &request.diagnostic)).collect::<Vec<_>>()))?;
         let requests = fixture.recorded();
         ensure!(requests.len() == 3 && requests.iter().all(|request| request.accepted));
         ensure!(requests[2].body.to_string().matches(REPORT).count() == 1);
         store.close_current(new_epoch, crate::thread_assembler::ClosePurpose::Preserve).await?;
-        let reopened = load_current_for_recovery(&studio, &record).await?.context("reopen saved v2")?;
+        let reopened = load_current_for_recovery(&studio, &record).await?.context("reopen saved Current")?;
         ensure!(reopened.state.inbox.is_empty() && reopened.state.context.records.iter()
             .filter(|entry| matches!(&entry.source, ContextSource::AgentMessage { source_id, .. } if source_id == &task_id)).count() == 1);
         Ok::<_, anyhow::Error>(())

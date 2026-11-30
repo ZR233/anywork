@@ -5,6 +5,7 @@ pub(crate) use current_file::{read_for_upgrade, verify_for_upgrade};
 pub(crate) mod current_writer;
 pub(crate) mod history;
 pub(crate) mod legacy_checkpoint;
+mod saved_tools;
 pub(crate) mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;
@@ -61,9 +62,22 @@ mod schema_admission_tests {
         let checkpoint = ThreadCheckpoint::capture(thread.into(), 0, state.clone())?;
         let (external, bodies) = checkpoint.externalize_bodies(1);
         assert_eq!(bodies.len(), 1);
-        let manifest = toml::to_string(&external)?;
+        let mut saved = toml::Value::try_from(&external)?;
+        let tool = br#"{"kind":"custom","name":"note","description":"Write text","format":{"type":"text"}}"#;
+        let reference = super::legacy_checkpoint::CheckpointBodyReference::of(tool);
+        saved["state"]["discoveredTools"] = toml::Value::try_from(serde_json::json!([{
+            "toolId":"saved-note", "declaration":{"format":"pl.model.tool-spec","version":1,"content":""}
+        }]))?;
+        saved["externalBodies"].as_array_mut().unwrap().push(toml::Value::try_from(serde_json::json!({
+            "slot":{"kind":"toolDeclaration","toolIndex":0},
+            "body":{"kind":"opaque","format":"pl.model.tool-spec","version":1}, "reference":reference
+        }))?);
+        let manifest = toml::to_string(&saved)?;
         let manifest_path = root.join("state.toml");
         tokio::fs::write(&manifest_path, &manifest).await?;
+        let tool_path = reference.path_in(root)?;
+        tokio::fs::create_dir_all(tool_path.parent().unwrap()).await?;
+        tokio::fs::write(&tool_path, tool).await?;
         let history_path = root.join("history.sqlite");
         let legacy = super::history::HistoryStore::open(&history_path, thread).await?;
         let state_store = super::state::StateStore::new(root.to_owned(), thread);
@@ -95,6 +109,9 @@ mod schema_admission_tests {
         let current =
             ThreadCurrent::from_json(&tokio::fs::read(root.join("current.json")).await?, thread)?;
         assert_eq!(current.state.context, state.context);
+        assert_eq!(current.state.discovered_tools[0].tool_id, "saved-note");
+        assert_eq!(current.state.discovered_tools[0].definition.name(), "note");
+        assert_eq!(tokio::fs::read(&tool_path).await?, tool.as_slice());
         assert_eq!(tokio::fs::read_to_string(&manifest_path).await?, manifest);
         assert_eq!(tokio::fs::read(&body_path).await?, body.bytes.as_slice());
         Ok(())

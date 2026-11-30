@@ -1862,9 +1862,12 @@ pub(crate) mod archive_tests {
             protocol.root_thread_id = protocol.id.clone();
             register_test_thread(&store, &protocol).await?;
             let owner = SessionRuntime::default();
-            let registration =
-                Registration::prepare("close-probe".into(), OpaquePayload::text("probe"))?;
             let resource = RejectFirstDeletionResourceClose::default();
+            let registration = Registration::prepare(
+                "close-probe".into(),
+                pl_agent_tool::Tool::definition(&resource).clone(),
+                false,
+            )?;
             let mut prepared = spec(protocol.id.clone(), None, temp.path());
             prepared
                 .tools

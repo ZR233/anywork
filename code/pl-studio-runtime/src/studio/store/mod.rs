@@ -44,13 +44,13 @@ pub struct StudioStore {
 
 pub use error::{SessionLayoutMigrationFailed, StudioDatabaseError};
 impl StudioStore {
-    /// Reads only an already complete Current document; never prepares or migrates storage.
+    /// Prepares an existing Current in memory while preserving the saved document.
     pub(crate) async fn load_current_read_only(
         &self,
         thread: &crate::Thread,
     ) -> anyhow::Result<Option<pl_core::thread::current::ThreadCurrent>> {
         self.state_for(&thread.workspace_id, &thread.id)?
-            .load_current()
+            .load_current_read_only()
             .await
     }
 

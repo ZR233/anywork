@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 2,
+  "threadId": "saved-tool-catalog",
+  "savedRuntimeEpoch": "c66048c5-cfa8-4c10-bf20-d6ffa3ea4c75",
+  "snapshotRevision": 23,
+  "savedAt": 1732000000123,
+  "state": {
+    "lifecycle": {"kind":"open"}, "execution": null, "continuation": null,
+    "continuationOperations": [], "inputs": [], "inputOrdinal": 0, "terminalInputs": [],
+    "context": {"revision":0,"records":[]}, "privateContext": null,
+    "tasks": {}, "taskStartOrdinal": 0, "toolPreviews": {}, "deliveries": [],
+    "discoveredTools": [{
+      "toolId": "discovered-internal",
+      "declaration": {"format":"pl.model.tool-spec","version":1,"content":"{\"kind\":\"custom\",\"name\":\"note\",\"description\":\"Write a note\",\"format\":{\"type\":\"text\"}}"}
+    }],
+    "runtimeFacts": [], "extensions": {}, "extensionSequence": 0,
+    "inbox": [], "inboxSequence": 0, "consumedMessages": 0, "wakeMessagesThrough": 0,
+    "consumedMessageIdentities": [], "interactions": {}, "permissions": {},
+    "lastAttemptUsage": null, "lastAttemptUsageOrigin": null,
+    "usageSummary": {
+      "binding": null,
+      "totals": {"inferenceCount":0,"promptTokens":0,"completionTokens":0,"cachedPromptTokens":0,"cacheWriteTokens":0,"reasoningTokens":0,"totalTokens":0},
+      "cache": {"inputTokens":0,"readTokens":0,"sampleCount":0,"incomplete":false},
+      "context": {"tokens":0,"latestCall":null},
+      "throughput": {"turnId":"","completionTokens":0,"responseMillis":0},
+      "diagnostics": {"incompleteCalls":0,"missingCalls":0,"partialCalls":0,"invalidCalls":0,"overflowCalls":0,"byOutcome":[],"byPurpose":[],"otherPurposeCalls":0,"byIssue":[],"recentGaps":[],"legacyUnknown":false,"legacyIncomplete":false,"countsOverflowed":false},
+      "pricing": {"incomplete":false,"estimatedCosts":[],"estimatedCacheSavings":[]}
+    }
+  },
+  "modelCall": {
+    "sourceRunId": "c66048c5-cfa8-4c10-bf20-d6ffa3ea4c75",
+    "sourceExecutionId": "execution-1", "sourceTurnId": "turn-1", "sourceAttemptId": "attempt-2",
+    "tools": [{
+      "toolId": "offered-internal",
+      "declaration": {"format":"pl.model.tool-spec","version":1,"content":"{\"kind\":\"function\",\"name\":\"lookup\",\"description\":\"Look up a record\",\"input_schema\":{\"type\":\"object\",\"x-input\":42},\"allowed_callers\":[\"direct\",\"programmatic\"],\"output_schema\":{\"type\":\"string\",\"x-output\":17}}"},
+      "presentationContract": "opaque.lookup@17"
+    }],
+    "toolCallMode": "sequential", "soloToolIds": ["offered-internal"],
+    "preparedParameters": null, "phase": {"kind":"preparing","pendingStepInput":null}
+  }
+}

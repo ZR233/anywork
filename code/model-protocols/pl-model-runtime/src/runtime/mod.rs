@@ -56,5 +56,5 @@ pub use thread_model::{
     ThreadCompactionDecision, ThreadCompactionOptions, ThreadCompactionStrategy, ThreadModel,
     ToolAttachment, attachment_content, decode_attachment, migrate_legacy_compaction,
     model_failure_receipt, model_member_receipt, model_request_receipt, model_response_receipt,
-    thread_tool_declaration, validate_attachment_content,
+    validate_attachment_content,
 };

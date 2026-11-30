@@ -288,6 +288,33 @@ async fn native_errors_keep_source_output_and_close_identity() {
 
 use std::sync::{Arc, Mutex};
 
+#[test]
+fn host_advertises_programmatic_calling_only_with_policy_and_output_schema() {
+    use pl_tool::binding::{ToolCallPolicy, prepare_registration};
+
+    for (policy, has_output, allowed) in [
+        (ToolCallPolicy::DirectAndProgrammatic, false, false),
+        (ToolCallPolicy::DirectOnly, true, false),
+        (ToolCallPolicy::DirectAndProgrammatic, true, true),
+    ] {
+        let mut tool = prepare_native_tool::<ObservedFailure>().unwrap();
+        if has_output {
+            tool = tool
+                .with_output_schema(serde_json::json!({"type":"string"}))
+                .unwrap();
+        }
+        let definition = tool.definition().clone();
+        let registration = prepare_registration("native.observed", &definition, policy)
+            .unwrap()
+            .attach(ToolHandle::new(tool.attach(ObservedFailure {
+                fail_close: false,
+                storage_source: None,
+            })));
+        assert_eq!(registration.declaration().allow_programmatic, allowed);
+        assert_eq!(registration.declaration().definition, definition);
+    }
+}
+
 #[tokio::test]
 async fn host_keeps_internal_id_distinct_and_only_explicitly_grants_completion() {
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -307,9 +334,7 @@ async fn host_keeps_internal_id_distinct_and_only_explicitly_grants_completion()
     {
         let requests = requests.lock().unwrap();
         assert_eq!(requests[0].tools[0].tool_id, "example.add");
-        let spec: pl_model::completion::ToolSpec =
-            serde_json::from_str(requests[0].tools[0].declaration.content()).unwrap();
-        assert_eq!(spec.name(), "add");
+        assert_eq!(requests[0].tools[0].definition.name(), "add");
     }
     let context = thread.snapshot().context;
     assert!(context.records.iter().filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))

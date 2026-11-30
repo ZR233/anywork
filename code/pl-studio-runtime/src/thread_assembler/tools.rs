@@ -595,7 +595,7 @@ mod tests {
                     .collect::<Vec<_>>(),
                 ["exec", "get_tool_task", SLEEP_TOOL_ID]
             );
-            let script = request.tools[0].declaration.content();
+            let script = request.tools[0].definition.description();
             assert!(script.contains("list_tool_tasks"));
             assert!(script.contains("get_tool_task"));
             assert!(!script.contains("sleep"));

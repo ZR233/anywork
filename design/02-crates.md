@@ -33,7 +33,7 @@ pl-trace → pl-core
 - `pl-lifecycle` 只负责作用域、资源构造交接、取消、清理完成观察与原实例重试，不依赖业务 crate、产品协议、存储或界面；调用方仍负责领域资源的关闭顺序。同步解绑回调须快速、非阻塞，截止时刻不能中断已经开始的同步回调；可能耗时的清理使用异步资源。
 - 独立工具按能力家族组成 crate，同家族工具用模块组织，拥有各自声明、参数校验、领域执行编排与结果；不机械按每个工具名称拆包。MCP 动态工具与资源门面同属 MCP 家族，不按远端目录名称创建静态包。家族及其独立支持层不得直接或传递依赖 `pl-tool`、`pl-core`、`pl-agent-loop`、`pl-model` 或 Studio；必要的算法、SDK 与领域能力接口不属于宿主依赖。产品 DTO、注册、授权、任务交付与历史保存不进入独立工具的公开契约。
 - `pl-tool` 是 Anywork 工具宿主适配及运行基础设施，不是独立工具的依赖入口。它将冻结的调用事实和受限能力传给工具，并将领域结果适配为内核输出；配置、凭据解析、工作区选择、持久化及产品事件仍归 Studio。共享支持只承载实际复用的文件、进程、媒体或服务能力，不建立通用产品上下文、第二套状态、注册表或调度器。
-- `pl-agent-loop` 拥有原生会话的 Tokio 执行所有者、逻辑上下文、工具与模型端口契约。具体传输、工具与可靠存储由宿主接入。它不依赖 `pl-core`、供应商协议、持久化实现或产品。
+- `pl-agent-loop` 拥有原生会话的 Tokio 执行所有者、逻辑上下文、工具与模型端口契约。工具侧只依赖 `pl-agent-tool` 的基础契约，直接冻结通用工具声明、授权、曝光和执行租约。具体工具、参数和结果格式由宿主接入，协议投影由模型适配层完成。内核不依赖 `pl-core`、供应商协议、持久化实现或产品。
 - `pl-core` 提供上述执行类型的宿主入口，独立持有对话内容的索引、读取和历史契约。它不依赖 `pl-protocol`、`pl-model`、`pl-tool`、`pl-trace`、`pl-output` 或 Studio 层组件（含测试依赖）。新增概念须先甄别是否属于通用的会话线程编排；账号、工具和产品专属概念分别归入对应适配层，不得通过 `pl-core` 门面镜像导出。
 - 工作区完整成员清单以根目录 `Cargo.toml` 为准；Flutter 应用目录本身不是 Cargo 工作区成员，其 Rust 桥接库 `pl-studio-bridge` 单独纳入工作区。
 - 厂商目录解析和独立服务客户端归属对应协议 crate。协议无关的模型绑定契约、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象归属 `pl-model-wire`；Chat Completions 与 Responses 编解码归属 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）独立归属 `pl-model-gemini` 且不依赖 `pl-model-openai-wire`；`pl-model` 负责账号路由和选择厂商实现，`pl-model-runtime` 仅通过 `WireCodec` trait 驱动 HTTP/SSE 协议族（并保留 Responses WebSocket 专用通道），不依赖具体厂商协议 crate。协议客户端测试覆盖公开 HTTP 边界，`pl-tool` 负责参数校验、结果编排和媒体文件归档。

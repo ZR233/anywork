@@ -1,5 +1,6 @@
 use crate::support;
 use crate::tool_support;
+use crate::tool_support::prepare_text;
 
 use std::sync::{
     Arc, Mutex,
@@ -65,7 +66,11 @@ async fn empty_identity_preparation_keeps_resources_available_for_valid_registra
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let tool = RetiringTool(events);
     assert!(matches!(
-        Registration::prepare(String::new(), OpaquePayload::text("retiring")),
+        Registration::prepare(
+            String::new(),
+            pl_agent_tool::ToolDefinition::text("retiring", "Retiring fixture").unwrap(),
+            false,
+        ),
         Err(pl_core::tool::opaque::RegistryError::EmptyIdentity)
     ));
     assert!(
@@ -73,8 +78,7 @@ async fn empty_identity_preparation_keeps_resources_available_for_valid_registra
         "preparation consumed resources"
     );
 
-    let prepared =
-        Registration::prepare("retiring".into(), OpaquePayload::text("retiring")).unwrap();
+    let prepared = prepare_text("retiring", "retiring").unwrap();
     let (model, _) = ScriptedModel::new(&[]);
     let thread =
         ThreadHandle::start("prepare-resource".into(), DynModelSession::new(model)).unwrap();
@@ -97,13 +101,9 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
     for _ in 0..50 {
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         thread
-            .register_tools(vec![
-                Registration::prepare("retiring".into(), OpaquePayload::text("retiring"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                        events,
-                    ))),
-            ])
+            .register_tools(vec![prepare_text("retiring", "retiring").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+            )])
             .await
             .unwrap();
         thread.register_tools(Vec::new()).await.unwrap();
@@ -119,11 +119,9 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
         .map(|_| {
             let (events, received) = tokio::sync::mpsc::unbounded_channel();
             rejected_events.push(received);
-            Registration::prepare("duplicate".into(), OpaquePayload::text("duplicate"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                    events,
-                )))
+            prepare_text("duplicate", "duplicate").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+            )
         })
         .collect();
     assert!(thread.register_tools(candidates).await.is_err());
@@ -140,7 +138,7 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let authorization = pl_core::tool::opaque::ToolAuthorization::unique();
     authorization.revoke();
-    let rejected_tool = Registration::prepare("rejected".into(), OpaquePayload::text("rejected"))
+    let rejected_tool = prepare_text("rejected", "rejected")
         .unwrap()
         .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
             events,
@@ -168,7 +166,7 @@ async fn revoked_late_registration_is_rejected_and_closed_by_original_owner() {
     let thread = ThreadHandle::start("late-revoked".into(), DynModelSession::new(model)).unwrap();
     let authorization = ToolAuthorization::unique();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let candidate = Registration::prepare("late".into(), OpaquePayload::text("late"))
+    let candidate = prepare_text("late", "late")
         .unwrap()
         .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
             events,
@@ -249,18 +247,16 @@ async fn tool_cleanup_retains_original_failure_and_retries_only_unfinished_insta
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         thread
             .register_tools(vec![
-                Registration::prepare("failed".into(), OpaquePayload::text("failed"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(FailingClose {
+                prepare_text("failed", "failed").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(FailingClose {
                         first: AtomicBool::new(true),
                         panic_on_first,
                         events: events.clone(),
-                    })),
-                Registration::prepare("successful".into(), OpaquePayload::text("successful"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                        events,
-                    ))),
+                    }),
+                ),
+                prepare_text("successful", "successful").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+                ),
             ])
             .await
             .unwrap();
@@ -338,7 +334,7 @@ async fn direct_tool_segment_starts_together_before_waiting_for_results() {
             ["first", "second"]
                 .into_iter()
                 .map(|id| {
-                    Registration::prepare(id.into(), OpaquePayload::text(id))
+                    prepare_text(id, id)
                         .unwrap()
                         .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                             events: events.clone(),
@@ -375,7 +371,7 @@ async fn new_input_detaches_direct_calls_and_skips_the_unstarted_serial_call() {
     let release = Arc::new(tokio::sync::Notify::new());
     let mut registrations = ["slow-first", "slow-last"]
         .map(|id| {
-            Registration::prepare(id.into(), OpaquePayload::text(id))
+            prepare_text(id, id)
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                     events: events.clone(),
@@ -386,20 +382,16 @@ async fn new_input_detaches_direct_calls_and_skips_the_unstarted_serial_call() {
         .collect::<Vec<_>>();
     let serial_started = Arc::new(AtomicBool::new(false));
     registrations.push(
-        Registration::prepare("serial".into(), OpaquePayload::text("serial"))
+        prepare_text("serial", "serial")
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(SideEffectTool(
                 serial_started.clone(),
             )))
             .foreground_coexisting(),
     );
-    registrations.push(
-        Registration::prepare("quick".into(), OpaquePayload::text("quick"))
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                events,
-            ))),
-    );
+    registrations.push(prepare_text("quick", "quick").unwrap().attach(
+        pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+    ));
     thread.register_tools(registrations).await.unwrap();
     let running = {
         let thread = thread.clone();
@@ -530,7 +522,7 @@ async fn stopping_at_a_foreground_barrier_keeps_unstarted_results_in_call_order(
     let release = Arc::new(tokio::sync::Notify::new());
     let later_started = Arc::new(AtomicBool::new(false));
     let mut registrations = vec![
-        Registration::prepare("gate".into(), OpaquePayload::text("gate"))
+        prepare_text("gate", "gate")
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                 events,
@@ -539,7 +531,7 @@ async fn stopping_at_a_foreground_barrier_keeps_unstarted_results_in_call_order(
             .foreground_coexisting(),
     ];
     registrations.extend(["z-later", "a-later"].map(|id| {
-        Registration::prepare(id.into(), OpaquePayload::text(id))
+        prepare_text(id, id)
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(SideEffectTool(
                 later_started.clone(),
@@ -751,13 +743,13 @@ async fn dual_exposure_shares_instance_policy_and_revocation_across_both_entry_p
     thread
         .register_tools(vec![
             control(),
-            Registration::prepare("dual".into(), OpaquePayload::text("dual"))
+            prepare_text("dual", "dual")
                 .unwrap()
                 .attach(RuntimeTool::new(Counter(AtomicUsize::new(0))))
                 .with_execution_policy(ExecutionPolicyHandle::new(CountPolicy))
                 .with_authorization(authority.clone())
                 .with_exposure(ToolExposure::Dual { parallel: true }),
-            Registration::prepare("dispatch".into(), OpaquePayload::text("dispatch"))
+            prepare_text("dispatch", "dispatch")
                 .unwrap()
                 .attach(RuntimeTool::new(Dispatch {
                     entered: entered.clone(),
@@ -819,7 +811,7 @@ async fn replaced_executor_result_is_committed(revoke: bool) {
     let release = Arc::new(tokio::sync::Notify::new());
     thread
         .register_tools(vec![
-            Registration::prepare("leased".into(), OpaquePayload::text("leased"))
+            prepare_text("leased", "leased")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                     events,
@@ -889,7 +881,7 @@ async fn tool_receives_the_committed_start_fact_as_its_history_fence() {
     let fences = Arc::new(Mutex::new(Vec::new()));
     thread
         .register_tools(vec![
-            Registration::prepare("fenced".into(), OpaquePayload::text("fenced tool"))
+            prepare_text("fenced", "fenced tool")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(FenceTool(
                     fences.clone(),

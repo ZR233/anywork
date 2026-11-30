@@ -290,17 +290,17 @@ impl StateStore {
             .get("schemaVersion")
             .and_then(toml::Value::as_integer)
             .context("checkpoint schemaVersion is missing")?;
+        let mut root = serde_json::to_value(&value)?;
+        super::legacy_checkpoint::restore_tool_bodies(&mut root, &self.directory).await?;
         if ThreadCheckpoint::is_legacy_schema(u32::try_from(version)?) {
-            let mut legacy = super::legacy_checkpoint::LegacyThreadCheckpoint::decode_json(
-                &serde_json::to_string(&value)?,
-            )?;
+            let mut legacy = super::legacy_checkpoint::LegacyThreadCheckpoint::decode_value(root)?;
             // Even bodies discarded by the new layout are checked before deleting the old manifest.
             for entry in legacy.dropped_attempt_bodies() {
-                let bytes = tokio::fs::read(self.blob_path(entry.reference.digest())?).await?;
+                let bytes = tokio::fs::read(entry.reference.path_in(&self.directory)?).await?;
                 entry.reference.verify(&bytes)?;
             }
             while let Some(entry) = legacy.pending_body().cloned() {
-                let bytes = tokio::fs::read(self.blob_path(entry.reference.digest())?).await?;
+                let bytes = tokio::fs::read(entry.reference.path_in(&self.directory)?).await?;
                 legacy.materialize_body(&entry.reference, &bytes)?;
             }
             let route = self.legacy_route(&value).await?;
@@ -327,9 +327,9 @@ impl StateStore {
             crate::context_preparation::migrate_checkpoint_sources(&mut checkpoint)?;
             return Ok(checkpoint);
         }
-        let mut checkpoint = parse_checkpoint(content, path)?;
+        let (mut checkpoint, _) = ThreadCheckpoint::decode_history_upgrade(root)?;
         while let Some(entry) = checkpoint.pending_body().cloned() {
-            let blob = self.blob_path(entry.reference.digest())?;
+            let blob = entry.reference.path_in(&self.directory)?;
             let bytes = tokio::fs::read(&blob).await.with_context(|| {
                 format!(
                     "checkpoint body {} is missing for Thread {}",
@@ -386,7 +386,7 @@ impl StateStore {
                         && matches!(entry.slot, super::legacy_checkpoint::LegacyCheckpointBodySlot::AttemptMetadata { attempt_index } if attempt_index == index)
                     {
                         let bytes =
-                            tokio::fs::read(self.blob_path(entry.reference.digest())?).await?;
+                            tokio::fs::read(entry.reference.path_in(&self.directory)?).await?;
                         entry.reference.verify(&bytes)?;
                         payload = pl_core::context::OpaquePayload::new(
                             payload.format(),
@@ -414,26 +414,6 @@ impl StateStore {
         Ok(None)
     }
 
-    /// Root of the checkpoint's own content-addressed blob store inside the session directory.
-    ///
-    /// It lives beside the attachment blobs, under the same session `blobs` root, so relocating a
-    /// session directory carries both and every reference stays resolvable without absolute paths.
-    fn checkpoint_blobs_dir(&self) -> PathBuf {
-        self.directory.join("blobs").join("checkpoint")
-    }
-
-    /// Absolute path of one referenced body, derived from its content address.
-    fn blob_path(&self, digest: &str) -> Result<PathBuf> {
-        let hex = digest
-            .strip_prefix("sha256:")
-            .with_context(|| format!("checkpoint body digest {digest} is not a SHA-256 address"))?;
-        ensure!(
-            hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
-            "checkpoint body digest {digest} is not a SHA-256 address"
-        );
-        Ok(self.checkpoint_blobs_dir().join(&hex[..2]).join(hex))
-    }
-
     fn path(&self) -> PathBuf {
         self.directory.join("state.toml")
     }
@@ -441,23 +421,4 @@ impl StateStore {
     fn previous_path(&self) -> PathBuf {
         self.directory.join("state.prev.toml")
     }
-}
-
-/// 解析一份 checkpoint 文件，并拒绝本实现无法解释的未来 schema 版本。
-///
-/// 尚未外置正文的 schema-1 文件原样接受，因为它已经在文件里保留完整正文。未来版本则显式失败
-/// 闭锁：本层不做任何"尽力解读新布局"的宽容解码——一个不认识的版本无法区分真实正文与引用，调用
-/// 方因此把它当作不可用的快照处理：主文件不可用时回退 `state.prev.toml` 并登记显式恢复诊断，两份
-/// 都不可用时报错。
-fn parse_checkpoint(content: &str, path: &Path) -> Result<ThreadCheckpoint> {
-    let checkpoint: ThreadCheckpoint = toml::from_str(content)
-        .with_context(|| format!("invalid Thread checkpoint {}", path.display()))?;
-    ensure!(
-        ThreadCheckpoint::supports_schema(checkpoint.schema_version),
-        "unsupported Thread checkpoint schema {} in {}; this build reads schema {}",
-        checkpoint.schema_version,
-        path.display(),
-        ThreadCheckpoint::SCHEMA_VERSION
-    );
-    Ok(checkpoint)
 }
