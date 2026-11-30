@@ -64,6 +64,24 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
       StudioDriverKeys.viewImageTool(context.item.toolCallId);
 
   @override
+  String rowLabel(
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+    String? target, {
+    ToolAcceptanceProjection? acceptance,
+  }) {
+    if (item.outcome == TimelineToolOutcome.succeeded) {
+      final imageCount = item.attachments
+          .where(
+            (attachment) => attachment.modality == AttachmentModalityView.image,
+          )
+          .length;
+      if (imageCount > 1) return l10n.timelineImagesViewed(imageCount);
+    }
+    return super.rowLabel(l10n, item, target, acceptance: acceptance);
+  }
+
+  @override
   String? verb(AppLocalizations l10n, TimelineToolPresentation item) =>
       toolLifecycleVerb(
         item.statusString,

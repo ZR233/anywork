@@ -3960,7 +3960,7 @@ abstract class AppLocalizations {
   /// No description provided for @timelineImagesViewed.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{Viewed 1 image} other{Viewed {count} images}}'**
+  /// **'{count, plural, =1{Read 1 image} other{Read {count} images}}'**
   String timelineImagesViewed(int count);
 
   /// No description provided for @timelineImagesProduced.

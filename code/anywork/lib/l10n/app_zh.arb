@@ -750,7 +750,7 @@
   "timelineSkillUserActivated": "用户激活技能 · {name}",
   "timelineAgentFallback": "智能体",
   "timelineViewImageRead": "已读取图片",
-  "timelineImagesViewed": "已查看 {count} 张图像",
+  "timelineImagesViewed": "已读取 {count} 张图片",
   "@timelineImagesViewed": {
     "placeholders": {
       "count": {

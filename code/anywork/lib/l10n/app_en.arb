@@ -989,7 +989,7 @@
   },
   "timelineAgentFallback": "Agent",
   "timelineViewImageRead": "Image read",
-  "timelineImagesViewed": "{count, plural, =1{Viewed 1 image} other{Viewed {count} images}}",
+  "timelineImagesViewed": "{count, plural, =1{Read 1 image} other{Read {count} images}}",
   "@timelineImagesViewed": {
     "placeholders": {
       "count": {

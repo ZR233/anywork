@@ -158,8 +158,9 @@ void main() {
             ),
           ),
         );
-        final row = find.textContaining('已读取图片 chart.png');
+        final row = find.text('已读取 3 张图片');
         expect(row, findsOneWidget);
+        expect(find.textContaining('chart.png'), findsNothing);
         expect(reads, isEmpty);
         await tester.tap(row);
         await tester.pump();
