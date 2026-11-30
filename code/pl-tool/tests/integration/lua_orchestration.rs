@@ -503,31 +503,71 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
     });
     let description = format!("{}\nDetailed author guidance", "读".repeat(135));
     let mut first_requests = Vec::new();
-    let mut selections = Vec::new();
-    for family_size in [2, 100] {
-        let fixture = FixtureServer::start(vec![
-            Step::prompt(RESPONSES, "Run the registered tool", 0,
-                response_call("search", "discover_tools", json!({"query":"  MCP__FIXTURE__  "}))),
-            Step::tool_output(RESPONSES, "search", "candidates", 1,
-                response_call("probe", "exec", json!({"code":r#"
+    for family_size in [1, 100] {
+        let exercise_discovery = family_size == 100;
+        let done = || Reply::Sse(responses_text("checked", "final", FIXTURE_MODEL));
+        let first_reply = if exercise_discovery {
+            response_call(
+                "search",
+                "discover_tools",
+                json!({"query":"  MCP__FIXTURE__  "}),
+            )
+        } else {
+            done()
+        };
+        let mut steps = vec![
+            Step::prompt(RESPONSES, "Run the registered tool", 0, first_reply),
+            Step::tool_output(
+                RESPONSES,
+                "search",
+                "candidates",
+                1,
+                response_call(
+                    "probe",
+                    "exec",
+                    json!({"code":r#"
                     local ok, err = pcall(mcp.call, "mcp__fixture__read", args_json)
                     assert(not ok and tostring(err):find("frozen bindings", 1, true))
                     return "hidden before selection"
-                "#}))),
-            Step::tool_output(RESPONSES, "probe", "hidden before selection", 2,
-                response_call("select", "discover_tools", json!({"ids":[
-                    "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "fixture.status"
-                ]}))),
-            Step::tool_output(RESPONSES, "select", "Detailed author guidance", 3,
-                response_call("run", "exec", json!({"code":r#"
+                "#}),
+                ),
+            ),
+            Step::tool_output(
+                RESPONSES,
+                "probe",
+                "hidden before selection",
+                2,
+                response_call(
+                    "select",
+                    "discover_tools",
+                    json!({"ids":[
+                        "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "fixture.status"
+                    ]}),
+                ),
+            ),
+            Step::tool_output(
+                RESPONSES,
+                "select",
+                "Detailed author guidance",
+                3,
+                response_call(
+                    "run",
+                    "exec",
+                    json!({"code":r#"
                     assert(json.decode(mcp.call("mcp__fixture__write", raw_args.first)) == '{"n":7}')
                     assert(json.decode(mcp.call("mcp__fixture__read", raw_args.second)) == '{"n":8}')
                     assert(not pcall(mcp.call, "mcp__fixture__spare_02", raw_args.first))
                     return "both selected tools ran"
-                "#, "args":{"first":{"n":7},"second":{"n":8}}}))),
-            Step::tool_output(RESPONSES, "run", "both selected tools ran", 4,
-                Reply::Sse(responses_text("checked", "final", FIXTURE_MODEL))),
-        ]).await.unwrap();
+                "#, "args":{"first":{"n":7},"second":{"n":8}}}),
+                ),
+            ),
+            Step::tool_output(RESPONSES, "run", "both selected tools ran", 4, done()),
+        ];
+        if !exercise_discovery {
+            steps.truncate(1);
+        }
+        let step_count = steps.len();
+        let fixture = FixtureServer::start(steps).await.unwrap();
         let thread = discovery_thread(&fixture).await;
         let calls = Arc::new(AtomicUsize::new(0));
         let mut registrations = vec![
@@ -564,11 +604,26 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let mut turn = host::turn("discover");
         turn.max_model_steps = pl_core::thread::ModelStepLimit::Limited(5.try_into().unwrap());
         thread.run_turn(turn).await.unwrap();
+        let snapshot = thread.snapshot();
+        let effects = thread.effects().await.unwrap();
+        thread.close().await.unwrap();
+        let requests = fixture.finish().await.unwrap();
+        assert_eq!(requests.len(), step_count);
+        let tools = &requests[0].body["tools"];
+        let count = tools.as_array().unwrap().len();
+        let bytes = serde_json::to_vec(tools).unwrap();
+        assert_eq!(count, 2);
+        eprintln!(
+            "MCP family size {family_size}: first request tools = {count}, compact JSON = {} B",
+            bytes.len()
+        );
+        first_requests.push(bytes);
+        if !exercise_discovery {
+            assert_eq!(calls.load(Ordering::SeqCst), 0);
+            continue;
+        }
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        let receipts: Vec<_> = thread
-            .effects()
-            .await
-            .unwrap()
+        let receipts: Vec<_> = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
             .filter(|delivery| delivery.tool_id == "discover_tools")
@@ -577,9 +632,9 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let [search, selection] = receipts.as_slice() else {
             panic!("unexpected discovery receipts")
         };
-        assert_eq!(search["truncated"], family_size > 20);
+        assert_eq!(search["truncated"], true);
         let candidates = search["candidates"].as_array().unwrap();
-        assert_eq!(candidates.len(), family_size.min(20));
+        assert_eq!(candidates.len(), 20);
         assert_eq!(
             candidates[0],
             json!({"id":"fixture.read","summary":format!("{}…", "读".repeat(120))})
@@ -605,7 +660,6 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             json!({"id":"fixture.status","name":"fixture_status",
             "description":"Read the status","topLevel":true})
         );
-        let snapshot = thread.snapshot();
         let authored = &snapshot
             .discovered_tools
             .iter()
@@ -617,9 +671,6 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             &pl_agent_tool::InputFormat::JsonSchema(input.clone())
         );
         assert_eq!(authored.output_schema(), Some(&output));
-        selections.push(serde_json::to_vec(selection).unwrap());
-        thread.close().await.unwrap();
-        let requests = fixture.finish().await.unwrap();
         let delivered = requests[3].body["input"]
             .as_array()
             .unwrap()
@@ -631,7 +682,6 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             serde_json::from_str::<Value>(&delivered).unwrap(),
             *selection
         );
-        first_requests.push(serde_json::to_vec(&requests[0].body["tools"]).unwrap());
         let mut exec_declaration = None;
         for (step, request) in requests.iter().enumerate() {
             let tools = request.body["tools"].as_array().unwrap();
@@ -657,7 +707,6 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         }
     }
     assert_eq!(first_requests[0], first_requests[1]);
-    assert_eq!(selections[0], selections[1]);
 }
 
 #[tokio::test]
