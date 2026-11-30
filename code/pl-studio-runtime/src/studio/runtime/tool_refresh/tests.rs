@@ -49,7 +49,6 @@ fn cancelled_or_superseded_catalog_refresh_does_not_settle_the_attempt() {
 async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     use crate::studio::bot_archive_test_host::BotArchiveTestHost;
     use crate::{BotSecretUpdate, SaveBotRequest};
-    use futures::StreamExt;
     use pl_core::tool::opaque::RegistryError;
 
     let root = tempfile::tempdir()?;
