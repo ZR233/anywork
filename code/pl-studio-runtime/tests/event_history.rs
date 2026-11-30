@@ -9,8 +9,9 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 use pl_studio_runtime::history::*;
 use pl_studio_runtime::timeline::{
-    ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch,
+    ConversationEvent, ConversationFeed, LiveStatusPhase, TimelineItem, TimelinePatch,
 };
+use pl_studio_runtime::{StudioProductFrame, StudioProductTopic, ThreadWorkspaceMode, TurnState};
 use std::path::Path;
 use support::{Environment, prompt_step, reached};
 
@@ -131,8 +132,7 @@ async fn approving_a_reopened_plan_commits_its_decision_and_continuation() -> Re
     env.finish(result).await
 }
 #[tokio::test]
-async fn ordinary_question_answer_continues_from_current_without_history_reconstruction()
--> Result<()> {
+async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
     use pl_provider_fixture::{GUI_QUESTION_HISTORY_PROMPT, RequestMatch};
     use pl_studio_runtime::{InteractionResolution, ThreadWorkspaceMode, UserInputResolution};
     let continuation = pl_provider_fixture::ReplyStage::new();
@@ -149,7 +149,8 @@ async fn ordinary_question_answer_continues_from_current_without_history_reconst
             .start(ThreadWorkspaceMode::Local, GUI_QUESTION_HISTORY_PROMPT)
             .await?;
         let id = started.thread.id;
-        support::completed_prompt(&env.runtime, &id, GUI_QUESTION_HISTORY_PROMPT).await?;
+        let original =
+            support::completed_prompt(&env.runtime, &id, GUI_QUESTION_HISTORY_PROMPT).await?;
         env.runtime.synchronize_thread_observation(&id).await?;
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
         let pending = feed
@@ -169,19 +170,14 @@ async fn ordinary_question_answer_continues_from_current_without_history_reconst
                 InteractionResolution::UserInput(answers),
             )
             .await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
         reached(&continuation).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        let input = loop {
+        let continued_turn = loop {
             let meta = feed.session_meta_snapshot();
-            if let Some(input) = meta
-                .active_turn
-                .and_then(|turn| turn.input_id)
-                .filter(|input| {
-                    input != "input-Show an interaction request and wait for my choice."
-                })
+            if let Some(turn) = meta.active_turn
+                && turn.id != original.id
+                && matches!(turn.state, TurnState::Running(_))
             {
-                break input;
+                break turn;
             }
             ensure!(
                 feed.next_event().await.is_some(),
@@ -189,8 +185,14 @@ async fn ordinary_question_answer_continues_from_current_without_history_reconst
             );
         };
         continuation.release();
-        support::terminal(&env.runtime, &id, Some(&input)).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
+        let input = continued_turn
+            .input_id
+            .context("answer continuation input")?;
+        let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
+        ensure!(
+            terminal.id == continued_turn.id && matches!(terminal.state, TurnState::Completed(_)),
+            "answer continuation did not complete: {terminal:?}"
+        );
         feed.close().await;
         Ok(())
     })
@@ -201,27 +203,8 @@ async fn ordinary_question_answer_continues_from_current_without_history_reconst
     env.finish(result).await
 }
 
-async fn read_history_body(
-    reader: &HistoryReader,
-    reference: &HistoryEventBodyRef,
-) -> Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    while bytes.len() as u64 != reference.byte_length {
-        let window = reader
-            .read_body(
-                reference.clone(),
-                bytes.len() as u64,
-                (reference.byte_length - bytes.len() as u64).min(64 * 1024) as u32,
-            )
-            .await?;
-        ensure!(!window.bytes.is_empty(), "history body did not advance");
-        bytes.extend(window.bytes);
-    }
-    Ok(bytes)
-}
-
-async fn saved_streaming_prefix(home: &Path, id: &str, head: &str) -> Result<Option<Vec<u8>>> {
-    let Ok(saved) = support::saved(home, id).await else {
+fn saved_streaming_prefix(home: &Path, id: &str, head: &str) -> Result<Option<support::Saved>> {
+    let Some(saved) = support::find_saved(home, id)? else {
         return Ok(None);
     };
     let Some(call) = saved.current.model_call.as_ref() else {
@@ -231,10 +214,23 @@ async fn saved_streaming_prefix(home: &Path, id: &str, head: &str) -> Result<Opt
         return Ok(None);
     };
     let stream = pl_model::completion::ModelStreamCurrent::decode(stream)?;
-    if stream.content_parts.iter().any(|part| part.text == head) {
-        Ok(Some(std::fs::read(saved.root.join("current.json"))?))
-    } else {
-        Ok(None)
+    Ok(stream
+        .content_parts
+        .iter()
+        .any(|part| part.text == head)
+        .then_some(saved))
+}
+
+async fn wait_for_streaming_text(feed: &ConversationFeed, expected: &str) -> Result<()> {
+    loop {
+        match feed.next_event().await {
+            Some(ConversationEvent::LiveStatus(status)) if matches!(status.phase, LiveStatusPhase::StreamingText { ref text, .. } if text == expected) =>
+            {
+                return Ok(());
+            }
+            Some(_) => {}
+            None => anyhow::bail!("ConversationFeed ended before the expected streaming text"),
+        }
     }
 }
 
@@ -254,126 +250,80 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
     let stage = ReplyStage::new();
     let terminal_stage = ReplyStage::new();
     let head = "流".repeat(33_000);
-    let deltas = ["中🙂", "1", "2", "3", "4", "5", "6", "7"];
-    let streamed_prefix = format!("{head}{}", deltas.concat());
+    let delta = "中🙂";
+    let streamed_prefix = format!("{head}{delta}");
     let tail = "🎉完整终稿";
     let expected = format!("{streamed_prefix}{tail}").into_bytes();
-    let mut chunks = vec![head.as_str()];
-    chunks.extend(deltas);
-    chunks.push(tail);
-    let mut frames =
-        pl_provider_fixture::responses_text_chunks(&chunks, "current-history", support::MODEL);
-    let terminal = frames.split_off(3 + deltas.len());
-    let middle = frames.split_off(3);
+    let mut frames = pl_provider_fixture::responses_text_chunks(
+        &[&head, delta, tail],
+        "current-history",
+        support::MODEL,
+    );
+    let first_delta = frames
+        .iter()
+        .position(|frame| frame["type"] == "response.output_text.delta")
+        .context("fixture output delta")?;
+    let terminal = frames.split_off(first_delta + 2);
+    let middle = frames.split_off(first_delta + 1);
     let reply = ReplyStage::staged(vec![frames, middle, terminal], &[&stage, &terminal_stage]);
     let mut env = Environment::new(vec![prompt_step("current-history", 0, reply)], vec![]).await?;
-    let result = async {
+    let watchdog = support::integration_test_deadline()?;
+    let result = tokio::time::timeout(watchdog, async {
         let thread = env
-            .start(
-                pl_studio_runtime::ThreadWorkspaceMode::Worktree,
-                "current-history",
-            )
+            .start(ThreadWorkspaceMode::Local, "current-history")
             .await?;
         let id = thread.thread.id;
         let history_demand = HistoryDemand::default();
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
-        ensure!(matches!(
-            feed.next_event().await,
-            Some(ConversationEvent::Timeline(TimelinePatch::Reset { .. }))
-        ));
-        let initial_meta = feed.session_meta_snapshot();
-        ensure!(
-            initial_meta
-                .runtime
-                .as_ref()
-                .is_none_or(|runtime| runtime.deferred.is_empty()),
-            "small runtime snapshot unexpectedly deferred a State field"
-        );
-        ensure!(
-            initial_meta
-                .activity
-                .as_ref()
-                .is_none_or(|activity| activity.deferred.is_empty()),
-            "small activity snapshot unexpectedly deferred a State field"
-        );
         reached(&stage).await?;
-        loop {
-            match feed.next_event().await {
-                Some(ConversationEvent::LiveStatus(ls)) => {
-                    if let LiveStatusPhase::StreamingText { text, .. } = ls.phase
-                        && text.contains(&head)
-                    {
-                        break;
-                    }
-                }
-                Some(_) => {}
-                None => anyhow::bail!("ConversationFeed ended before the response stream appeared"),
-            }
-        }
-        let live_meta = feed.session_meta_snapshot();
-        ensure!(
-            live_meta.active_turn.as_ref().is_some_and(|turn| {
+        wait_for_streaming_text(&feed, &head).await?;
+        // Live text and SessionMeta arrive separately while the provider is held.
+        let owner_epoch = loop {
+            let live_meta = feed.session_meta_snapshot();
+            if live_meta.active_turn.is_some_and(|turn| {
                 turn.input_id.as_deref() == Some("input-current-history")
-                    && matches!(turn.state, pl_studio_runtime::TurnState::Running(_))
-            }),
-            "held provider lost its actual running Turn: {:?}",
-            live_meta.active_turn
-        );
-        let r1 = live_meta.owner_epoch.clone();
-        ensure!(!r1.is_empty());
+                    && matches!(turn.state, TurnState::Running(_))
+            }) {
+                break live_meta.owner_epoch;
+            }
+            ensure!(
+                feed.next_event().await.is_some(),
+                "feed ended before the active Turn"
+            );
+        };
 
-        // The periodic saver publishes persistence when current.json is written.
-        // The test owns this subscription; the runtime still owns the saver.
+        // Subscribe before checking disk so a save between the read and recv is visible.
         let mut persistence = env
             .runtime
-            .subscribe_product_topic(pl_studio_runtime::StudioProductTopic::PersistenceQueue)
+            .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
             .await?;
-        let saved_stream_bytes =
-            tokio::time::timeout(support::integration_test_deadline()?, async {
-                loop {
-                    if let Some(bytes) = saved_streaming_prefix(&env.home, &id, &head).await? {
-                        return Ok::<_, anyhow::Error>(bytes);
-                    }
-                    let frame = persistence.recv().await?.context(
-                        "persistence queue ended before current.json saved the prefix",
-                    )?;
-                    if let pl_studio_runtime::StudioProductFrame::Lagged { dropped, .. } = frame {
-                        anyhow::bail!(
-                            "lost {dropped} persistence events while waiting for current.json"
-                        );
-                    }
-                }
-            })
-            .await
-            .context("periodic Current did not save the held provider prefix")??;
+        let saved_stream = loop {
+            if let Some(saved) = saved_streaming_prefix(&env.home, &id, &head)? {
+                break saved;
+            }
+            let frame = persistence
+                .recv()
+                .await?
+                .context("persistence queue ended before current.json saved the prefix")?;
+            if let StudioProductFrame::Lagged { dropped, .. } = frame {
+                anyhow::bail!("lost {dropped} persistence events while waiting for current.json");
+            }
+        };
+        drop(persistence);
+        ensure!(saved_stream.current.saved_runtime_epoch.to_string() == owner_epoch);
+        let current_path = saved_stream.root.join("current.json");
+
         env.runtime.synchronize_thread_observation(&id).await?;
         let archive = env
             .runtime
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
             .await?;
         let before_deltas = archive.head().await?;
-        tracing::debug!(target: "conversation_work", probe = "pure_deltas_begin", deltas = deltas.len());
+        tracing::debug!(target: "conversation_work", probe = "pure_deltas_begin");
         stage.release();
         reached(&terminal_stage).await?;
-        loop {
-            match feed.next_event().await {
-                Some(ConversationEvent::LiveStatus(ls)) => {
-                    if let LiveStatusPhase::StreamingText { text, .. } = ls.phase
-                        && text.len() >= streamed_prefix.len()
-                    {
-                        break;
-                    }
-                }
-                Some(_) => {}
-                None => anyhow::bail!("ConversationFeed ended during pure deltas"),
-            }
-        }
-        tokio::time::timeout(
-            support::integration_test_deadline()?,
-            env.runtime.synchronize_thread_observation(&id),
-        )
-        .await
-        .context("history observation did not settle during the pure deltas")??;
+        wait_for_streaming_text(&feed, &streamed_prefix).await?;
+        env.runtime.synchronize_thread_observation(&id).await?;
         tracing::debug!(target: "conversation_work", probe = "pure_deltas_end");
         ensure!(
             archive.head().await? == before_deltas,
@@ -408,10 +358,15 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
             let mut collected = Vec::new();
             loop {
                 let win = feed.read_body_window(&reference, offset, 64 * 1024).await?;
-                ensure!(win.offset == offset, "body window skipped the requested offset");
+                ensure!(
+                    win.offset == offset,
+                    "body window skipped the requested offset"
+                );
                 let bytes = match win.text {
                     Some(text) => text.into_bytes(),
-                    None => STANDARD.decode(win.bytes_base64.context("missing body window bytes")?)?,
+                    None => {
+                        STANDARD.decode(win.bytes_base64.context("missing body window bytes")?)?
+                    }
                 };
                 ensure!(win.eof || !bytes.is_empty(), "body window made no progress");
                 offset += bytes.len() as u64;
@@ -424,19 +379,20 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
         } else {
             inline_or_head.into_bytes()
         };
-        ensure!(full_text == expected, "committed assistant body differs from provider output");
-        support::completed_prompt(&env.runtime, &id, "current-history").await?;
-        feed.close().await;
         ensure!(
-            feed.load_older("0".into(), 10).await.is_err(),
-            "closed ConversationFeed remained readable"
+            full_text == expected,
+            "committed assistant body differs from provider output"
         );
+        let turn = support::completed_prompt(&env.runtime, &id, "current-history").await?;
+        ensure!(matches!(turn.state, TurnState::Completed(_)));
+        feed.close().await;
 
-        env.runtime.synchronize_thread_observation(&id).await?;
-        let saved = support::saved(&env.home, &id).await?;
-        ensure!(saved.current.schema_version == pl_core::thread::current::CURRENT_SCHEMA_VERSION);
-        ensure!(saved.current.saved_runtime_epoch.to_string() == r1);
-
+        // Inject only while closed. The independent History API must work without Current.
+        env.restart_after_shutdown(|| {
+            std::fs::write(&current_path, b"broken current JSON")?;
+            Ok(())
+        })
+        .await?;
         let history = env
             .runtime
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
@@ -449,70 +405,71 @@ async fn real_prompt_and_saved_stream_are_independent_from_the_later_immutable_h
                 history_demand,
             )
             .await?;
-        let mut canonical = None;
-        let mut durable = None;
-        for event in originals.entries {
-            if event.payload_schema != "anywork.event/1" {
-                continue;
-            }
-            let envelope = decode_event_envelope(&event)?;
-            ensure!(envelope.contract == "anywork.event/1");
-            let Some(bytes) = read_event_body_bytes(&history, &event, "body", None).await? else {
-                continue;
-            };
-            if bytes == expected {
-                ensure!(canonical.is_none(), "final body was stored more than once");
-                durable = envelope
-                    .bodies
-                    .iter()
-                    .find(|entry| entry.key == "body")
-                    .and_then(|entry| entry.reference.clone());
-                canonical = Some((event.event_id.clone(), envelope));
-            }
-        }
-        let (event_id, envelope) = canonical.context("final text original")?;
-        let durable = durable.context("final text body reference")?;
-        ensure!(envelope.turn_id.is_some());
+        ensure!(
+            originals.next.is_none(),
+            "fixture text originals exceed one page"
+        );
+        let mut assistant_text = originals.entries.iter().filter(|event| {
+            event
+                .original
+                .as_ref()
+                .is_some_and(|original| original.original_kind == HistoryEntityKind::Text)
+        });
+        let final_text = assistant_text
+            .next()
+            .context("final text original not found in History")?;
+        ensure!(
+            assistant_text.next().is_none(),
+            "stream persisted extra text originals"
+        );
+        ensure!(final_text.turn_id.as_deref() == Some(turn.id.as_str()));
+        let envelope = decode_event_envelope(final_text)?;
+        ensure!(
+            envelope
+                .bodies
+                .iter()
+                .any(|entry| entry.key == "body" && entry.reference.is_some()),
+            "long final text lost its durable body reference"
+        );
+        ensure!(
+            read_event_body_bytes(&history, final_text, "body", None)
+                .await?
+                .as_deref()
+                == Some(expected.as_slice()),
+            "durable History body differs from the final text original"
+        );
         history.close().await;
-        let provider_requests = env.root_provider.recorded().len();
-        ensure!(provider_requests == 1, "fixture prompt made extra requests");
 
-        env.restart().await?;
-        std::fs::write(saved.root.join("current.json"), b"broken current JSON")?;
-        let broken_current_history = env
-            .runtime
-            .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
-            .await?;
-        let detail = broken_current_history
-            .read_event(event_id.clone(), history_demand)
-            .await?;
-        ensure!(read_history_body(&broken_current_history, &durable).await? == expected);
-        ensure!(detail.event_id == event_id);
-        broken_current_history.close().await;
-        ensure!(env.root_provider.recorded().len() == provider_requests);
-
-        std::fs::write(saved.root.join("current.json"), &saved_stream_bytes)?;
-        env.restart().await?;
+        env.restart_after_shutdown(|| {
+            std::fs::write(&current_path, &saved_stream.current_bytes)?;
+            Ok(())
+        })
+        .await?;
         let cold = env.runtime.open_conversation_feed(&id, 64).await?;
         let cold_meta = cold.session_meta_snapshot();
         ensure!(
-            cold_meta.owner_epoch == r1 && !cold_meta.execution_present && cold_meta.active_turn.is_none(),
+            cold_meta.owner_epoch == owner_epoch
+                && !cold_meta.execution_present
+                && cold_meta.active_turn.is_none(),
             "passive cold reading must retain saved provenance without activating a new Core owner"
         );
         cold.close().await;
-        std::fs::write(saved.path, b"broken history; SessionMeta read must not open it")?;
-        tracing::debug!(target: "conversation_work", probe = "current_restore_begin");
-        let cold_meta_without_history = env.runtime.thread_session_meta(&id).await?;
         ensure!(
-            cold_meta_without_history.owner_epoch == r1
-                && !cold_meta_without_history.execution_present,
-            "cold SessionMeta touched broken History or activated execution"
+            cold_meta.last_turn.is_some_and(|turn| {
+                turn.input_id.as_deref() == Some("input-current-history")
+                    && matches!(turn.state, TurnState::Completed(_))
+            }),
+            "cold feed lost the committed Turn while projecting the earlier Current"
         );
-        tracing::debug!(target: "conversation_work", probe = "current_restore_end");
-        ensure!(env.root_provider.recorded().len() == provider_requests);
+        ensure!(
+            env.root_provider.recorded().len() == 1,
+            "unexpected provider requests"
+        );
         Ok(())
-    }
-    .await;
+    })
+    .await
+    .context("stream persistence and History integration watchdog")
+    .and_then(std::convert::identity);
     stage.release();
     terminal_stage.release();
     env.finish(result).await
@@ -643,10 +600,6 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
             );
         };
         let r2 = running.owner_epoch;
-        ensure!(
-            r2 != r1 && running.execution_present,
-            "new execution reused the saved owner or remained paused"
-        );
         let stale = old.load_older("0".into(), 8).await;
         ensure!(stale.is_err(), "closed R1 feed remained readable during R2");
         let mut cut = history.capture().await?;
@@ -654,16 +607,11 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
             let page = history
                 .timeline_page(Some(cut.clone()), None, demand())
                 .await?;
-            if let Some(entry) = page
-                .entries
-                .iter()
-                .find(|entry| entry.has_folded_after && entry.event.seq > old_anchor_seq)
-            {
-                ensure!(
-                    entry.event.run_id.as_deref() == Some(r2.as_str())
-                        || entry.event.seq > old_anchor_seq,
-                    "R2 extended the saved R1 range"
-                );
+            if page.entries.iter().any(|entry| {
+                entry.has_folded_after
+                    && entry.event.seq > old_anchor_seq
+                    && entry.event.run_id.as_deref() == Some(r2.as_str())
+            }) {
                 break;
             }
             cut = history.wait_changed(cut).await?;

@@ -363,7 +363,16 @@ impl Environment {
     }
 
     pub async fn restart(&mut self) -> Result<()> {
+        self.restart_after_shutdown(|| Ok(())).await
+    }
+
+    /// Allows a fixture to change its saved files while no runtime is using them.
+    pub async fn restart_after_shutdown(
+        &mut self,
+        prepare_saved_files: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         self.runtime.shutdown_runtime().await?;
+        prepare_saved_files()?;
         self.runtime = Box::pin(StudioRuntime::initialize(Self::options(&self.home))).await?;
         Ok(())
     }
@@ -430,11 +439,17 @@ pub struct Saved {
     pub path: PathBuf,
     pub root: PathBuf,
     pub current: pl_core::thread::current::ThreadCurrent,
+    pub current_bytes: Vec<u8>,
 }
 
 /// Locate the Thread-owned saved Current without opening a provider or requiring History.
 /// The returned History path can legitimately be absent for a Current-only Thread.
 pub async fn saved(home: &Path, id: &str) -> Result<Saved> {
+    find_saved(home, id)?.with_context(|| format!("no saved Current for {id}"))
+}
+
+/// An absent checkpoint can become visible after a persistence notification.
+pub fn find_saved(home: &Path, id: &str) -> Result<Option<Saved>> {
     let mut pending = vec![home.to_path_buf()];
     while let Some(directory) = pending.pop() {
         for entry in std::fs::read_dir(&directory)? {
@@ -446,19 +461,21 @@ pub async fn saved(home: &Path, id: &str) -> Result<Saved> {
             if entry.file_name() != "current.json" {
                 continue;
             }
+            let current_bytes = std::fs::read(entry.path())?;
             let current: pl_core::thread::current::ThreadCurrent =
-                serde_json::from_slice(&std::fs::read(entry.path())?)?;
+                serde_json::from_slice(&current_bytes)?;
             if current.thread_id != id {
                 continue;
             }
             current.validate(id)?;
             let root = directory.clone();
-            return Ok(Saved {
+            return Ok(Some(Saved {
                 path: root.join("history.sqlite"),
                 root,
                 current,
-            });
+                current_bytes,
+            }));
         }
     }
-    anyhow::bail!("no saved Current for {id}")
+    Ok(None)
 }

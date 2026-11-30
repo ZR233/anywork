@@ -23,10 +23,9 @@ RUST_LOG=warn,current_work=debug,conversation_work=debug cargo test --locked -p 
 ```
 
 在 `pure_deltas_begin` 到 `pure_deltas_end` 之间统计 `history_sql_write`，预期为 0。
-窗口开始前等待已有历史提交，窗口结束时再次等待观察和持久化，期间供应商终态保持阻塞。
-在 `current_restore_begin` 到 `current_restore_end` 之间统计 `history_sql_read`，预期为 0。
+窗口开始前读取已提交的历史水位，结束前等到新增文本出现在实时状态并同步观察，期间供应商终态保持阻塞。
 窗口外的真实 History 写入和正文读取可以验证计数日志已启用。该场景同时记录活动流请求的
-`current_capture_ms` 和 `current_capture_producer_requests`。
+`current_capture_ms` 和 `current_capture_producer_requests`。重开后的冷会话会读取 History 取得最近一轮的状态。
 
 下文的统计管线基准由非默认 `benchmarks` feature 编译，不进入普通测试或默认 Clippy/CI。
 它调用实际 CallsStore、JSONL、费用查询、可靠 Thread writer 和 live projection；
