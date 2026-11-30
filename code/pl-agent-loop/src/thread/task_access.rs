@@ -109,7 +109,7 @@ impl TaskAccess {
             .map(|plan| {
                 plan.nested()
                     .map(|(tool, parallel)| NestedToolDeclaration {
-                        declaration: plan.declaration(tool).clone(),
+                        declaration: tool.declaration().clone(),
                         parallel,
                     })
                     .collect::<Vec<_>>()

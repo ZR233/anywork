@@ -231,7 +231,11 @@ impl Owner {
             cancellation: cancellation.clone(),
             extensions: Arc::new(self.state.extensions.clone()),
             extension_sequence: self.state.extension_sequence,
-            catalog: self.tools.catalog(),
+            catalog: if call.executor.may_discover_tools() {
+                self.tools.catalog()
+            } else {
+                Arc::from([])
+            },
         };
         let identity = crate::tool::task::ExecutionIdentity::new(
             call.call.call_id.clone(),

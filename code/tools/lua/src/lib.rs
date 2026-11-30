@@ -42,16 +42,10 @@ async fn invoke_function(index: usize, function: Function) -> (usize, mlua::Resu
 #[derive(Clone)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecInput {
-    /// Minimal Lua 5.4 program. Keep structured inputs out of code by passing JSON args:
-    /// single JSON tool -> "return tools.<name>(args)";
-    /// patch -> "return tools.apply_patch(args.patch)";
-    /// external MCP tool -> "return mcp.call('<mcp_name>', args_json)" (or raw_args.<key> for sub-objects).
-    /// Never hand-write nested {...} argument tables inside code. Use print or return for model output.
+    /// Lua 5.4 program. Pass structured inputs in `args` and use `print` or `return` for model output.
     pub code: String,
-    /// Native JSON object available as global `args` (default {}), plus untouched JSON string globals
-    /// `args_json` (whole args object) and `raw_args.<key>` (each top-level key as raw JSON text).
-    /// Put EVERY tool's structured arguments, nested objects, arrays, shell commands, patch text, or MCP JSON
-    /// payloads here as native JSON (never JSON-encoded strings or double-escaped Lua strings).
+    /// JSON object exposed as `args` (default {}), `args_json` (raw object text), and
+    /// `raw_args.<key>` (raw JSON text of each field).
     #[serde(default)]
     pub args: serde_json::Map<String, serde_json::Value>,
     /// Return a task receipt immediately and let this program continue in the background.
@@ -136,43 +130,12 @@ pub enum ExecError {
     Worker(String),
 }
 
-pub fn definition(sdk: &str) -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json("exec", format!(
-        r#"Run Lua 5.4 orchestration. Keep `code` minimal and pass ALL structured inputs in the top-level JSON object `args` (exposed as Lua table `args`, plus untouched raw JSON string globals `args_json` and `raw_args.<key>`).
-Prefer these zero-error calling patterns:
-- Any single native JSON-input tool (`exec_command`, `workflow_transition`, `write_file`, `get_tool_task`, etc.) -> `{{"code":"return tools.<name>(args)","args":{{...}}}}`:
-  Shell: {COMMAND_EXAMPLE}
-  Workflow transition: {{"code":"return tools.workflow_transition(args)","args":{{"expectedRunId":"...","expectedRevision":1,"expectedStateId":"triage","targetStateId":"simple","completion":{{"reason":"...","summary":"...","evidence":["..."]}}}}}}
-- Text-input patch (`apply_patch` takes a string `args.patch`, NOT an object):
-  {{"code":"return tools.apply_patch(args.patch)","args":{{"patch":"*** Begin Patch\n*** Add File: note.txt\n+hello\n*** End Patch"}}}}
-- External MCP tools (`mcp__*`) use raw UTF-8 JSON strings via `mcp.call(name, json_text) -> json_text | nil`:
-  Single static call (zero double escaping, preserves `[]`/`{{}}`/`null`): {{"code":"return mcp.call('mcp__server__tool', args_json)","args":{{...}}}}
-  Multi-call: put each call's JSON under named `args` keys and pass `raw_args.a`, `raw_args.b` (use `"{{}}"` only for literal empty object or `[=[...]=]`).
-  Only call `json.decode(raw)` when reading fields, or pass `raw` directly to another compatible `mcp.call`. For a static skeleton with dynamic fields, mutate `args.req` and pass `json.encode(args.req)`.
-- Multiple or parallel calls in ONE program: put each call's full JSON object under named keys in `args` and pass `args.first` / `raw_args.first`, etc. NEVER hand-write nested `{{...}}` tool argument tables inside `code` (this avoids missing `}}` and JSON `:` syntax errors).
-
-Only `code` is parsed as Lua 5.4; `args` is native data escaped once for JSON with no extra Lua quoting. When custom Lua logic is truly needed, remember Lua vs JSON/JS differences:
-- Table keys use `{{key=value}}`, NEVER JSON `key:value` (colon is method-call syntax in Lua).
-- Arrays use `{{a, b}}` (1-based indexing), NEVER `[a, b]`; empty arrays for JSON need `json.array({{}})`.
-- Operators/comments: not-equal is `~=`, NEVER `!=`; logic is `and`/`or`/`not`, NEVER `&&`/`||`/`!`; comments use `--`, NEVER `//`.
-- Long strings `[=[text]=]` must have matching delimiters (add `=` signs if the text contains `]=]`).
-
-`tools.exec_command` returns a terminal record (`taskId`, `exitCode`, `stdout`, `stderr`). Returning `tools.exec_command(args)` or `parallel(...)` of `exec_command` calls renders directly as compact plain text (`exitCode: <n> taskId: <id>` + raw stdout/stderr without JSON escaping), so do NOT hand-build a receipt table just to format it. For custom multi-call programs, print selected fields (`exitCode`, `stderr`). Check `exitCode == 0` before dependent actions. Nonzero command exits are data; permission, transport, timeout and other tool failures raise errors (`pcall` catches `err.message` and optional `err.output`, which for `mcp.call` is a JSON string if structured output was observed). Completed effects are retained and never replayed automatically; Lua syntax errors start no tools.
-A terminal child record may still contain its `taskId`: that is not a pending outer program. A running outer receipt explicitly has `status="running"`, `taskId` and `toolName`; wait on that exact `taskId`. Match each result to its original call and state, not result arrival order, and do not select an already-terminal child merely because its result contains an ID.
-`maxOutputBytes` defaults to 32768 UTF-8 bytes and automatically rises up to 65536 when omitted and `exec_command.maxOutputChars` is set; filter before printing or raise `maxOutputBytes` when larger excerpts are needed. Truncation identifies the original task for `get_tool_task` paging (`32768` bytes/page); its complete recovery receipt is retained even when the budget leaves no room for a preview. Do not rerun commands to recover output.
-`timeoutMs` defaults to 120000 and covers the whole program including child waits; expiry cancels children. It is not a yield delay. Set `background=true` to schedule immediately. In the same response, top-level `wait` can refer to this call by its zero-based `callIndex`. If `exec` returns a running `taskId`, the program keeps running. Start other independent work before waiting; when its result is needed and no independent work remains, use top-level `wait` until that program is terminal. A message can wake `wait` early. Child calls suspend until terminal. For stdin, start with `interactive=true`, use another `exec` to `list_tool_tasks` and `tools.write_stdin` on the running `exec_command` `taskId`, then `wait` for the original program. Leave enough deadline for both calls.
-A running program may not have reached its later child calls. A missing child receipt does not prove that command will never start. Keep those calls owned by the original program: wait for it, or cancel and confirm its children have settled, then inspect the original receipts. Do not resubmit its commands through another `exec` while it can still execute them.
-Each invocation has fresh state, including `args` (default `{{}}`). Keep dependent reads, calculations and writes in one program or wait for the previous program.
-Independent tasks that need separate receipts, waits or cancellation should use separate top-level `exec` calls in the SAME model response, each with its own `code` and `args`. Ordinary Lua statements await child completion in order: placing an instant command after a long command makes it wait too. Do not combine independent tasks into a sequential program merely to batch them. Use `parallel` below only when one program should own and collect the independent children together.
-`parallel` takes ONE array of zero-argument functions, not separate function arguments or already-executed calls. For two independent commands with JSON `args` `{{"first":{{"command":"first"}},"second":{{"command":"second"}}}}`, use:
-return parallel({{function() return tools.exec_command(args.first) end, function() return tools.exec_command(args.second) end}})
-Results keep input order, using `json.null` for functions that return `nil`. Up to four calls overlap, and the host serializes mutations within that program.
-For native tools, a successful call with no program value returns `nil`. For external MCP tools (`mcp.call`), the program value comes from `structuredContent` encoded as a JSON string (`"null"` for JSON null; `nil` when absent). An MCP success without `structuredContent` returns `nil` when the tool has no output schema and raises an invocation error when one is declared. For `isError=true`, `pcall` returns `false` with `err.message` and optional `err.output` (JSON string of `structuredContent`). Use `print(...)` or `return` to send text and values to the model. Tables render as JSON; strings render raw. The host separately delivers permitted explicit media from successful calls and from operation failures returned as data. An ordinary resource reference is delivered only if its ID appears in the printed or returned preview, regardless of its MIME type.
-`json.decode(text)` and `json.encode(value)` convert JSON; arrays use 1-based indexing and `ipairs`. `json.null` and `json.array` preserve `null` and empty arrays. `json.null` is truthy: compare optional cursors with `nil` or `json.null`. OS/file/network operations go through `tools` / `mcp.call`.
-
-Frozen Lua SDK (only these names exist inside `code`; `discover_tools`, `Plan`, `wait`, interaction and turn-ending tools are separate top-level calls, without `tools.`/`mcp.` or `exec`; newly discovered bindings appear in the next `exec`):
-{sdk}"#
-    ), pl_agent_tool::typed::input_schema_for::<ExecInput>()).expect("static Lua declaration")
+pub fn definition() -> pl_agent_tool::ToolDefinition {
+    pl_agent_tool::ToolDefinition::json("exec", r#"Run Lua 5.4 with the current frozen tool bindings. Select exact IDs with top-level `discover_tools` for Lua call forms and schemas. A selection applies to the next invocation.
+Pass structured inputs as JSON `args`. Native tools consume Lua values or text as declared and return program data (`nil` if absent). MCP `mcp.call(name, json_text)` accepts raw UTF-8 JSON via `args_json`, `raw_args.<key>`, or `json.encode`. It returns JSON text from `structuredContent`, including `"null"` for JSON null. Missing structure returns `nil` unless an output schema is declared, which makes it an error. `pcall` errors carry `message` and may carry observed `output` (JSON text for MCP). `json.decode`, `json.null`, and `json.array` are available.
+Child calls stay with their original program and wait for terminal results. `parallel` accepts an array of zero-argument functions, preserves result order (using `json.null` for `nil`), and overlaps up to four eligible calls while serializing mutations. Use separate top-level calls for independently managed tasks. Wait on the outer `taskId` of a running program and confirm it has settled before resubmitting child work.
+Use `print` or `return` to choose model output. The host delivers permitted explicit media separately. Ordinary resources require their IDs in the preview. A truncated preview identifies the original task for `get_tool_task` paging. Read that task to recover output. Completed calls are never replayed automatically."#,
+        pl_agent_tool::typed::input_schema_for::<ExecInput>()).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
             "output":{"type":"string"},"error":{"type":["string","null"]}
         },"required":["output","error"],"additionalProperties":false}))
@@ -424,7 +387,7 @@ async fn run<H: ToolHost>(
                     "tools[{name:?}] is absent: external MCP tools use mcp.call({name:?}, json_text), never tools.*"
                 )));
             }
-            Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen SDK. Use an exact declared name; discover_tools is a separate top-level call, and discovered bindings become available in the next exec.")))
+            Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use top-level discover_tools with exact IDs to take available bindings into the next exec.")))
         })?)?;
         tools.set_metatable(Some(tools_meta))?;
         globals.set("tools", tools)?;
@@ -436,7 +399,7 @@ async fn run<H: ToolHost>(
                     end
                     local fn = rawget(handlers, name)
                     if fn == nil then
-                        error(string.format("mcp.call(%q, ...) is absent from this program's frozen SDK. Use an exact declared external MCP tool name; discover_tools is a separate top-level call, and discovered bindings become available in the next exec.", name), 0)
+                        error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use top-level discover_tools with exact IDs to take available bindings into the next exec.", name), 0)
                     end
                     if type(payload) ~= "string" then
                         error("mcp.call requires a raw JSON string argument; pass args_json, raw_args.<key>, [=[...]=], or json.encode(...)", 0)

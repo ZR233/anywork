@@ -31,8 +31,16 @@ pub struct CallContext {
     pub call_id: String,
     pub cancellation: CancellationToken,
     pub extensions: Arc<BTreeMap<String, crate::thread::extensions::ExtensionRecord>>,
-    pub catalog: Arc<[ModelToolDeclaration]>,
+    /// Current authorized discovery candidates, provided only to a tool with discovery authority.
+    pub catalog: Arc<[ToolCatalogEntry]>,
     pub extension_sequence: u64,
+}
+
+/// Read-only discovery material from the registry. Execution still requires a current grant.
+#[derive(Debug, Clone)]
+pub struct ToolCatalogEntry {
+    pub declaration: ModelToolDeclaration,
+    pub exposure: ToolExposure,
 }
 
 impl CallContext {
@@ -153,7 +161,6 @@ impl PreparedRegistration {
                 plan_barrier: None,
                 background_requested: None,
                 scheduling: ToolScheduling::Direct,
-                catalog_projection: None,
             },
         }
     }
@@ -428,8 +435,6 @@ impl ToolExposure {
     }
 }
 
-type CatalogProjection = fn(&[ModelToolDeclaration]) -> ToolDefinition;
-
 /// Internal execution lease: only the owning Thread can freeze or clone it.
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenTool {
@@ -443,7 +448,6 @@ pub(crate) struct FrozenTool {
     scheduling: ToolScheduling,
     plan_barrier: Option<Arc<dyn PlanBarrierCodec>>,
     background_requested: Option<fn(&OpaquePayload) -> bool>,
-    catalog_projection: Option<CatalogProjection>,
 }
 /// Non-owning execution authority; retaining a call capability cannot retain its executor.
 #[derive(Debug, Clone)]
@@ -500,13 +504,6 @@ impl Registration {
         self.binding.capabilities.call_nested = true;
         self
     }
-    /// Projects this declaration from the visible nested catalog of the frozen request.
-    /// Use `with_nested_calls` separately when the executor needs dispatch authority.
-    pub fn with_catalog_projection(mut self, project: CatalogProjection) -> Self {
-        self.binding.catalog_projection = Some(project);
-        self
-    }
-
     pub fn declaration(&self) -> &ModelToolDeclaration {
         &self.binding.declaration
     }
@@ -655,6 +652,9 @@ impl FrozenTool {
     }
     pub(crate) fn may_call_nested(&self) -> bool {
         self.capabilities.call_nested
+    }
+    pub(crate) fn may_discover_tools(&self) -> bool {
+        self.capabilities.reveal_tools
     }
     fn authorization_active(&self) -> bool {
         authorization_active(self.authorization.as_ref())
@@ -943,10 +943,14 @@ impl ToolManager {
             .state(self.tools.values().map(|tool| &tool.executor))
     }
 
-    pub(crate) fn catalog(&self) -> Arc<[ModelToolDeclaration]> {
+    pub(crate) fn catalog(&self) -> Arc<[ToolCatalogEntry]> {
         self.tools
             .values()
-            .map(|tool| tool.declaration.clone())
+            .filter(|tool| tool.authorization_active())
+            .map(|tool| ToolCatalogEntry {
+                declaration: tool.declaration.clone(),
+                exposure: tool.exposure,
+            })
             .collect::<Vec<_>>()
             .into()
     }
@@ -973,7 +977,12 @@ impl ToolManager {
     pub(crate) fn reveal(&mut self, ids: &[String]) -> Result<(), RegistryError> {
         self.validate_reveal(ids)?;
         for id in ids {
-            if let Some(tool) = self.tools.get(id).filter(|tool| tool.deferred) {
+            // A grant can be revoked after the discovery snapshot, even within this owner step.
+            if let Some(tool) = self
+                .tools
+                .get(id)
+                .filter(|tool| tool.deferred && tool.authorization_active())
+            {
                 self.revealed.insert(id.clone(), tool.declaration.clone());
             }
         }
@@ -984,9 +993,8 @@ impl ToolManager {
     }
 
     pub(crate) fn freeze(&self) -> ToolPlan {
-        let mut plan = ToolPlan {
+        ToolPlan {
             excluded_tool_ids: Default::default(),
-            projected: Default::default(),
             tools: self
                 .tools
                 .iter()
@@ -994,63 +1002,21 @@ impl ToolManager {
                 .filter(|(id, tool)| !tool.deferred || self.revealed.contains_key(*id))
                 .map(|(id, tool)| (id.clone(), tool.clone()))
                 .collect(),
-        };
-        plan.refresh_catalog_projection();
-        plan
+        }
     }
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct ToolPlan {
     tools: BTreeMap<String, FrozenTool>,
-    projected: Option<Arc<BTreeMap<String, ModelToolDeclaration>>>,
     excluded_tool_ids: std::collections::BTreeSet<String>,
 }
 impl ToolPlan {
     pub(crate) fn exclude_tools<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
-        let before = self.tools.len();
         for id in ids {
             self.tools.remove(id);
             self.excluded_tool_ids.insert(id.clone());
         }
-        if self.tools.len() != before {
-            self.refresh_catalog_projection();
-        }
-    }
-
-    fn refresh_catalog_projection(&mut self) {
-        if !self
-            .tools
-            .values()
-            .any(|tool| tool.catalog_projection.is_some())
-        {
-            self.projected = None;
-            return;
-        }
-        // All projections see the same frozen author declarations, even if a projector also
-        // has nested exposure. Earlier projections cannot affect another projector's input.
-        let catalog = self
-            .nested()
-            .map(|(tool, _)| tool.declaration.clone())
-            .collect::<Vec<_>>();
-        self.projected = Some(Arc::new(
-            self.tools
-                .values()
-                .filter_map(|tool| {
-                    let project = tool.catalog_projection?;
-                    let mut declaration = tool.declaration.clone();
-                    declaration.definition = project(&catalog);
-                    Some((declaration.tool_id.clone(), declaration))
-                })
-                .collect(),
-        ));
-    }
-
-    pub(crate) fn declaration<'a>(&'a self, tool: &'a FrozenTool) -> &'a ModelToolDeclaration {
-        self.projected
-            .as_ref()
-            .and_then(|projected| projected.get(&tool.declaration.tool_id))
-            .unwrap_or(&tool.declaration)
     }
 
     fn top_level(&self) -> impl Iterator<Item = &FrozenTool> {
@@ -1092,7 +1058,7 @@ impl ToolPlan {
         self.tools.len() == current.tools.len()
             && self.tools.iter().all(|(id, previous)| {
                 current.tools.get(id).is_some_and(|next| {
-                    self.declaration(previous) == current.declaration(next)
+                    previous.declaration == next.declaration
                         && previous.capabilities == next.capabilities
                         && previous.exposure == next.exposure
                         && previous.plan_barrier.is_some() == next.plan_barrier.is_some()
@@ -1106,7 +1072,7 @@ impl ToolPlan {
 
     pub(crate) fn declarations(&self) -> Arc<[ModelToolDeclaration]> {
         self.top_level()
-            .map(|tool| self.declaration(tool).clone())
+            .map(|tool| tool.declaration.clone())
             .collect::<Vec<_>>()
             .into()
     }

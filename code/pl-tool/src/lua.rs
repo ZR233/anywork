@@ -2,7 +2,6 @@
 use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
 use pl_core::{
     context::{ContextContent, OpaquePayload},
-    model::ModelToolDeclaration,
     thread::{TaskAccess, ToolOutcome},
     tool::{
         ToolOutput,
@@ -20,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 
 pub use pl_tool_lua::{BindingKind, ExecInput};
 
-/// Single-source binding kind classification shared between Lua execution and SDK projection.
+/// The same binding classification drives execution and discovery guidance.
 fn binding_kind(definition: &ToolDefinition) -> BindingKind {
     match definition.input() {
         InputFormat::JsonSchema(_) if crate::mcp::is_external_mcp_name(definition.name()) => {
@@ -28,6 +27,15 @@ fn binding_kind(definition: &ToolDefinition) -> BindingKind {
         }
         InputFormat::JsonSchema(_) => BindingKind::JsonValue,
         InputFormat::Text | InputFormat::Grammar { .. } => BindingKind::Text,
+    }
+}
+
+pub(crate) fn call_form(definition: &ToolDefinition) -> String {
+    let name = definition.name();
+    match binding_kind(definition) {
+        BindingKind::JsonValue => format!("tools[{name:?}](args)"),
+        BindingKind::Text => format!("tools[{name:?}](text)"),
+        BindingKind::McpJson => format!("mcp.call({name:?}, json_text)"),
     }
 }
 
@@ -67,10 +75,16 @@ impl LuaTool {
                 .is_ok_and(|input| input.background)
     }
 
-    pub fn new(sdk: &str) -> Self {
+    pub fn new() -> Self {
         Self {
-            definition: pl_tool_lua::definition(sdk),
+            definition: pl_tool_lua::definition(),
         }
+    }
+}
+
+impl Default for LuaTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -530,97 +544,8 @@ impl Tool for LuaTool {
     }
 }
 
-/// Projects the same authored schemas used for dispatch, in deterministic catalog order.
-pub fn sdk<'a>(declarations: impl IntoIterator<Item = (&'a str, &'a ToolDefinition)>) -> String {
-    let mut tools = BTreeMap::new();
-    for (id, definition) in declarations {
-        let name = definition.name();
-        let signature = match binding_kind(definition) {
-            BindingKind::JsonValue => format!("tools[{name:?}](args)"),
-            BindingKind::McpJson => format!("mcp.call({name:?}, json_text) -> json_text | nil"),
-            BindingKind::Text => format!("tools[{name:?}](text)"),
-        };
-        let input = match definition.input() {
-            InputFormat::JsonSchema(schema) => sdk_schema(schema),
-            InputFormat::Text | InputFormat::Grammar { .. } => "Lua string".into(),
-        };
-        let mut line = format!(
-            "{signature} -- {}\ninput: {input}",
-            definition.description()
-        );
-        if let Some(output) = definition.output_schema() {
-            line.push_str(&format!("\noutput: {}", sdk_schema(output)));
-        }
-        tools.insert(id, line);
-    }
-    tools.into_values().collect::<Vec<_>>().join("\n")
-}
-
-// Embedded SDK declarations are model input too. Reuse the model's schema-position-aware
-// projection; never recursively filter arbitrary JSON data or mutate authored declarations.
-// Stable key order also keeps the SDK text independent of serde_json map features.
-fn sdk_schema(schema: &serde_json::Value) -> String {
-    let mut schema = schema.clone();
-    pl_model::completion::tool_schema::project_schema_for_model(&mut schema);
-    schema.sort_all_objects();
-    schema.to_string()
-}
-
-/// Pure declaration projection over the frozen visible set (including newly discovered tools).
-pub fn project_catalog(declarations: &[ModelToolDeclaration]) -> ToolDefinition {
-    let sdk = sdk(declarations
-        .iter()
-        .map(|tool| (tool.tool_id.as_str(), &tool.definition)));
-    pl_tool_lua::definition(&sdk)
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn sdk_omits_nested_generator_metadata_but_keeps_named_properties_and_references() {
-        let schema = serde_json::json!({
-            "$schema":"https://json-schema.org/draft/2020-12/schema",
-            "title":"GeneratedInput", "type":"object",
-            "$defs":{"Item":{"type":"string","title":"ReferencedItem"},"Unused":{"type":"number"}},
-            "properties":{
-                "title":{"type":"string","description":"User supplied title"},
-                "$schema":{"$ref":"#/$defs/Item"},
-                "literal":{"const":{"title":"literal value","default":7}},
-                "count":{"type":"integer","minimum":1,"default":3,"examples":[4]}
-            },
-            "required":["title"], "additionalProperties":false
-        });
-        let original = schema.to_string();
-        let projected: serde_json::Value =
-            serde_json::from_str(&super::sdk_schema(&schema)).unwrap();
-        assert!(projected.get("title").is_none());
-        assert!(projected.get("$schema").is_none());
-        for key in ["type", "required", "additionalProperties"] {
-            assert_eq!(projected[key], schema[key]);
-        }
-        assert_eq!(
-            projected["properties"]["title"],
-            schema["properties"]["title"]
-        );
-        assert_eq!(
-            projected["properties"]["$schema"],
-            schema["properties"]["$schema"]
-        );
-        assert_eq!(
-            projected["properties"]["literal"],
-            schema["properties"]["literal"]
-        );
-        assert_eq!(
-            projected["properties"]["count"],
-            serde_json::json!({"type":"integer","minimum":1})
-        );
-        assert_eq!(
-            projected["$defs"],
-            serde_json::json!({"Item":{"type":"string"}})
-        );
-        assert_eq!(schema.to_string(), original);
-    }
-
     #[test]
     fn selected_output_including_diagnostics_respects_utf8_byte_budget() {
         for maximum in [256, 8192] {
@@ -756,52 +681,5 @@ mod tests {
             rendered,
             "=== [1] exitCode: 0 taskId: task:nested:1 ===\nalpha\n\"beta\"\n\n=== [2] null ===\n=== [3] exitCode: 2 taskId: task:nested:3 ===\nstderr:\nwarn\n"
         );
-    }
-
-    #[test]
-    fn sdk_separates_native_custom_and_external_mcp_declarations() {
-        use pl_agent_tool::ToolDefinition;
-
-        let mcp_def = ToolDefinition::json(
-            "mcp__srv__query_hash",
-            "Query remote items",
-            serde_json::json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$defs": {"Filter": {"type": "string", "title": "FilterItem"}},
-                "type": "object",
-                "properties": {"filter": {"$ref": "#/$defs/Filter"}},
-                "additionalProperties": false
-            }),
-        )
-        .unwrap()
-        .with_output_schema(
-            serde_json::json!({"type": "object", "properties": {"count": {"type": "integer"}}}),
-        )
-        .unwrap();
-        let mcp_res_def = ToolDefinition::json(
-            "list_mcp_resources",
-            "Builtin MCP resource facade",
-            serde_json::json!({"type": "object"}),
-        )
-        .unwrap();
-        let patch_def =
-            ToolDefinition::grammar("apply_patch", "Patch files", "lark", "start: /.*/").unwrap();
-        let text_def = ToolDefinition::text("notes", "Write notes").unwrap();
-
-        let text = super::sdk([
-            ("mcp.binding", &mcp_def),
-            ("builtin.mcp_res", &mcp_res_def),
-            ("builtin.patch", &patch_def),
-            ("builtin.notes", &text_def),
-        ]);
-
-        assert!(text.contains(r#"mcp.call("mcp__srv__query_hash", json_text) -> json_text | nil -- Query remote items"#));
-        assert!(!text.contains(r#"tools["mcp__srv__query_hash"]"#));
-        assert!(text.contains(r#"tools["list_mcp_resources"](args)"#));
-        assert!(!text.contains(r#"mcp.call("list_mcp_resources""#));
-        assert!(text.contains(r#"tools["apply_patch"](text) -- Patch files"#));
-        assert!(text.contains("tools[\"notes\"](text) -- Write notes\ninput: Lua string"));
-        assert!(text.contains(r#""$ref":"#));
-        assert!(text.contains("output: {\"properties\""));
     }
 }

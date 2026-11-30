@@ -217,7 +217,7 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
             prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
-        let tool = pl_tool::lua::LuaTool::new("");
+        let tool = pl_tool::lua::LuaTool::new();
         let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
@@ -389,7 +389,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
             "builtin.write_stdin@1",
         ));
     let command = vec![command, stdin];
-    let lua = pl_tool::lua::LuaTool::new("");
+    let lua = pl_tool::lua::LuaTool::new();
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
@@ -825,7 +825,7 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
         )
         .registration(prepared)
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
-        let tool = pl_tool::lua::LuaTool::new("");
+        let tool = pl_tool::lua::LuaTool::new();
         let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
@@ -908,7 +908,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
     )
     .registration(prepared)
     .with_exposure(ToolExposure::NestedOnly { parallel: false });
-    let tool = pl_tool::lua::LuaTool::new("");
+    let tool = pl_tool::lua::LuaTool::new();
     let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(tool))
@@ -1056,7 +1056,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
-        let tool = pl_tool::lua::LuaTool::new("");
+        let tool = pl_tool::lua::LuaTool::new();
         let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
@@ -1195,7 +1195,7 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
         prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
     )
     .with_exposure(ToolExposure::NestedOnly { parallel: false });
-    let tool = pl_tool::lua::LuaTool::new("");
+    let tool = pl_tool::lua::LuaTool::new();
     let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(tool))
@@ -1290,7 +1290,7 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
                 .unwrap(),
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
-    let lua = pl_tool::lua::LuaTool::new("");
+    let lua = pl_tool::lua::LuaTool::new();
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
