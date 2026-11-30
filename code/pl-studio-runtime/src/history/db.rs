@@ -158,12 +158,11 @@ pub(super) async fn tool_receipt_events(
         .collect()
 }
 
+pub(super) const EVENT_HEAD_SQL: &str = "SELECT COALESCE(MAX(seq),0) AS seq FROM history_events";
+
 pub(super) async fn event_head(db: &impl ConnectionTrait) -> Result<u64> {
     let row = db
-        .query_one_raw(statement(
-            "SELECT COALESCE(MAX(seq),0) AS seq FROM history_events",
-            vec![],
-        ))
+        .query_one_raw(statement(EVENT_HEAD_SQL, vec![]))
         .await
         .inspect(|_| {
             tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
