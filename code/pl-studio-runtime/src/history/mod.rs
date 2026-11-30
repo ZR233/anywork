@@ -5,7 +5,6 @@
     clippy::module_name_repetitions
 )]
 
-mod accounting;
 pub mod body;
 mod db;
 pub(crate) mod import;
@@ -24,8 +23,6 @@ mod reader_regression_tests;
 #[cfg(test)]
 mod scale;
 
-pub use accounting::HistoryUsageFact;
-pub(crate) use accounting::PreparedHistoryUsage;
 pub use body::{
     EventPayloadEnvelope, PendingBody, decode_event_envelope, pack_bodies, read_event_body_bytes,
     stream_body_reference,

@@ -342,7 +342,7 @@ mod tests {
                     metadata: Default::default(),
                 }])
                 .build(),
-            ModelInvocationContext::in_memory(session.clone())
+            ModelInvocationContext::new(session.clone())
                 .with_progress(Some(progress.clone()))
                 .with_cancellation(Some(cancellation.clone())),
         );
@@ -556,7 +556,7 @@ mod tests {
                     metadata: Default::default(),
                 }])
                 .build(),
-            ModelInvocationContext::in_memory(ModelSession::default())
+            ModelInvocationContext::new(ModelSession::default())
                 .with_progress(Some(progress.clone())),
         );
         tokio::pin!(run);

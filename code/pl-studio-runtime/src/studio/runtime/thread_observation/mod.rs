@@ -7,7 +7,6 @@
 //! projection, so an ordinary commit neither parks this observer behind the owner's command queue
 //! nor waits for the disk. Installation seeds the projection from the current Core owner and the
 //! channel's RAM identity/index; it never reads History to rebuild execution or report material.
-mod billing;
 mod directory;
 mod live_owner;
 mod registry;

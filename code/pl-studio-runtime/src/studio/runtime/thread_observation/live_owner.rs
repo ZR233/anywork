@@ -1,9 +1,9 @@
 //! Single realtime projection and retained reliable handoff.
 
 use super::registry::ObservationServices;
+use super::reports;
 use super::slot::ObservationSlot;
 use super::worker::WorkerState;
-use super::{billing, reports};
 use crate::studio::storage::thread_writer::{
     HistoryChannel, PendingProjectionRetention, ProjectionRetention, ProjectionTransfer,
 };
@@ -547,13 +547,6 @@ impl LiveOwner {
                 snapshot,
                 pending.write.effect.sequence,
                 pending.write.effect.committed_at,
-            )?;
-        }
-        if pending.mode == HandoffMode::Live {
-            billing::record(
-                &services.performance,
-                &self.thread.root_thread_id,
-                &pending.prepared.accounting,
             )?;
         }
         Ok(())

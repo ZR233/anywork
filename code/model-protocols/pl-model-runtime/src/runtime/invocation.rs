@@ -163,25 +163,11 @@ impl ModelRuntime {
         mut context: ModelInvocationContext,
         report: &mut InvocationReport,
     ) -> std::result::Result<CompletionResponse, CompletionFailure> {
-        use super::invocation_context::BoundSettlement;
-        let settlement = context.settlement.take().ok_or_else(|| {
-            CompletionFailure::from(PureError::Io(std::io::Error::other(
-                pl_core::model::ModelMemberError::SettlementUnavailable,
-            )))
-        })?;
-        if let BoundSettlement::Thread(port) = &settlement
-            && !context.trace.as_ref().is_some_and(|trace| {
-                trace.session_id == port.thread_id()
-                    && trace.turn_id == port.turn_id().unwrap_or_else(|| port.attempt_id())
-                    && trace.inference_id == port.attempt_id()
-            })
-        {
-            return Err(PureError::Protocol(
-                "model invocation identity does not match its settlement port".into(),
-            )
-            .into());
-        }
-        let owner_closing = settlement.cancellation().cloned();
+        let owner_closing = context
+            .call_port
+            .as_ref()
+            .and_then(|port| port.cancellation())
+            .cloned();
         let progress = context
             .progress
             .get_or_insert_with(|| {
@@ -210,8 +196,7 @@ impl ModelRuntime {
             ));
         }
         let mut result = {
-            let invocation =
-                self.complete_inner(request, context, &settlement, current.as_mut(), report);
+            let invocation = self.complete_inner(request, context, current.as_mut(), report);
             tokio::pin!(invocation);
             // Cancellation is cooperative: await the same invocation so its partial
             // accounting and transport guards finish before releasing admission.

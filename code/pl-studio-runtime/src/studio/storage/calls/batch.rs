@@ -228,6 +228,11 @@ pub(super) async fn apply_billing(
         .root_thread_id
         .as_deref()
         .context("billing record is missing its root thread")?;
+    let billing = record
+        .billing
+        .as_ref()
+        .map_or(record.line.as_str(), |receipt| receipt.content());
+    let hash = pl_core::context::content_hash(billing.as_bytes());
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
@@ -238,21 +243,23 @@ pub(super) async fn apply_billing(
                 root.into(),
                 record.thread_id.clone().into(),
                 record.recorded_at.into(),
-                record.hash.clone().into(),
-                record.line.clone().into(),
+                hash.clone().into(),
+                billing.into(),
             ],
         ))
         .await?;
     if inserted.rows_affected() == 0 {
         let existing = db
             .query_one_raw(statement(
-                "SELECT content_hash FROM api_call_ledger WHERE inference_id=?",
+                "SELECT content_hash,root_thread_id,thread_id FROM api_call_ledger WHERE inference_id=?",
                 vec![record.call_id.clone().into()],
             ))
             .await?
             .context("conflicting inference is missing from the ledger")?;
         ensure!(
-            existing.try_get::<String>("", "content_hash")? == record.hash,
+            existing.try_get::<String>("", "content_hash")? == hash
+                && existing.try_get::<String>("", "root_thread_id")? == root
+                && existing.try_get::<String>("", "thread_id")? == record.thread_id,
             "model call {} conflicts with the durable call record",
             record.call_id
         );

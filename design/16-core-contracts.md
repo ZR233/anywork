@@ -6,7 +6,7 @@
 
 `pl-agent-loop` 拥有 Thread、Turn、模型调用、工具执行治理、通用上下文、交互、后台任务、消息收件箱、完整 Current 对象及不可变 effect window。`pl-core` 导出这些契约和历史读取接口。`pl-model` 实现模型接口，具体工具由 `pl-agent-tool`、`pl-tool` 或 Studio 适配。`pl-trace` 只读观察。Studio 拥有配置、项目、Profile、Mode、Workflow、Plan、子智能体协调和唯一会话装配入口。内核不提供默认工具、Git、技能扫描或预设安装；本地/远端进程能力归 `pl-tool` 与 `pl-remote-helper`。每个 Thread 独占工具管理器、模型会话和执行绑定。
 
-原生会话有两个独立的观察出口。主循环将内存视图、单调序号及领域变更按同一切面发布至 `LoopEventBus`。模型适配器在实际传输时直接向 `ApiTelemetryBus` 发布观测。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，逐次费用由 `ModelSettlementPort` 确认保存。独立的 `CurrentWriter` 按内存脏版本号节流保存完整 `current.json`。运行期主循环不读取数据库或 `current.json`。
+原生会话有两个独立的观察出口。主循环将内存视图、单调序号及领域变更按同一切面发布至 `LoopEventBus`。模型适配器在实际传输时直接向 `ApiTelemetryBus` 发布观测。历史仍经 `EffectWindow`、`HistoryExport` 及可靠写入端口交接，模型适配器通过 `ApiCallEventSink` 投递已完成的调用，统计写入在独立任务中推进。独立的 `CurrentWriter` 按内存脏版本号节流保存完整 `current.json`。运行期主循环不读取数据库或 `current.json`。
 
 每个 Native Thread 只有一个串行执行决策循环：一份确认状态、一份 `Enabled`／`Paused(reason)` 授权和一个 ActiveRun。主循环采用三层优先级窗口：Tier 0（非阻塞取消与关闭令牌）→ Tier 1（`user_rx` 用户消息、打断继续、精确停止、交互/权限决议与手动压缩）→ Tier 2（`event_rx` 模型流事件、工具完成与进度、邮箱消息与后台维护完成）。模型调用、上下文压缩（单一在途 `PrimaryIO`）与并发工具执行（`ToolTasks`）均在外部异步任务中运行并通过 `event_rx` 回流，主循环处理事件与派发从不阻塞在外部 I/O 上。
 

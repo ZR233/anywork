@@ -35,14 +35,37 @@ async fn run_writer(
     diagnostics: tokio::sync::mpsc::Sender<Vec<PreparedRecord>>,
 ) {
     let mut retries = 0usize;
+    let mut native_rx = shared.native_rx.lock().await;
     loop {
+        if shared.native_gap.swap(false, Ordering::AcqRel) {
+            fail_mutation(&shared, "API call event channel is full or closed");
+        }
         let stopping = shared.stopping.load(Ordering::Acquire);
+        if stopping {
+            native_rx.close();
+        }
+        for _ in 0..MAX_BATCH_MUTATIONS {
+            let Ok(event) = native_rx.try_recv() else {
+                break;
+            };
+            native::accept_native(&shared, event);
+        }
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
+            if !native_rx.is_empty() {
+                continue;
+            }
             if stopping {
                 return;
             }
-            shared.work_notify.notified().await;
+            tokio::select! {
+                _ = shared.work_notify.notified() => {}
+                event = native_rx.recv() => {
+                    if let Some(event) = event {
+                        native::accept_native(&shared, event);
+                    }
+                }
+            }
             continue;
         }
         if pressure.bytes >= MAX_QUEUE_BYTES {

@@ -73,10 +73,6 @@ impl InterruptHandle {
             == Some(super::owner::ClosePurpose::Delete)
     }
 
-    pub(super) fn deletion_token(&self) -> CancellationToken {
-        self.deletion.clone()
-    }
-
     pub(super) fn request_shutdown(&self) {
         // No actor/storage wait and no mutex held while cancellation wakes executors.
         self.shutdown.cancel();

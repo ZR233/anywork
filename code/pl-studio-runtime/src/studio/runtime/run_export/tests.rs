@@ -425,7 +425,7 @@ fn aux_accounting_effect(
         thread_id: thread_id.to_string(),
         sequence,
         committed_at: 1_763_000_000_100 + sequence as i64,
-        model_sub_attempt_settlements: Arc::from([pl_core::model::ModelSubAttemptSettlement {
+        model_sub_attempt_settlements: Arc::from([pl_core::model::ApiCallEvent {
             turn_id: None,
             attempt_id: inference_id.into(),
             generation: 0,
@@ -510,36 +510,6 @@ async fn retry_billing_preserves_known_consumption_through_export_and_history_re
     assert_eq!(built.export.totals.estimated_cost_usd, None);
     assert_eq!(built.export.known_totals.estimated_cost_usd, 0.75);
 
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("retries.sqlite");
-    let history = HistoryStore::open(&path, "retried", HistoryLimits::default()).await?;
-    let epoch = pl_core::thread::current::RuntimeEpoch::new();
-    for fact in receipts.iter().flat_map(|receipt| receipt.facts.iter()) {
-        history
-            .record_usage(&crate::history::HistoryUsageFact {
-                event_id: fact.record.inference_id.clone(),
-                settlement: Some(fact.settlement.clone()),
-                runtime_epoch: epoch,
-                turn_id: None,
-                outcome: if fact.status == crate::studio::storage::calls::CallStatus::Failed {
-                    pl_core::usage::UsageOutcome::Failed
-                } else {
-                    pl_core::usage::UsageOutcome::Succeeded
-                },
-                record: fact.record.clone(),
-            })
-            .await?;
-    }
-    history.close().await?;
-    let reopened = HistoryStore::open(&path, "retried", HistoryLimits::default()).await?;
-    let reader = reopened.reader();
-    let totals = reader.accounting(None).await?.unwrap();
-    assert_eq!(totals.inference_count, 3);
-    assert_eq!(totals.total_tokens, 37);
-    assert!(totals.has_incomplete_usage);
-    assert!(totals.has_unpriced_usage);
-    reader.close().await;
-    reopened.close().await?;
     Ok(())
 }
 

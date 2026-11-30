@@ -238,24 +238,10 @@ async fn run_context_repair(change_skill: bool) -> Result<()> {
                 .content(),
             "updated Skill"
         );
-        let effects = thread.effects().await?;
-        let settlements = effects
-            .iter()
-            .flat_map(|effect| effect.model_sub_attempt_settlements.iter())
-            .map(pl_model::runtime::model_sub_attempt_receipt)
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        let compaction = settlements
-            .iter()
-            .filter(|receipt| receipt.billing.purpose.as_deref() == Some("compaction"))
-            .collect::<Vec<_>>();
-        assert_eq!(compaction.len(), 1);
-        assert_eq!(
-            compaction[0].billing.accounting.usage.total_tokens,
-            Some(18)
-        );
         let saved = &thread.snapshot().extensions[LATEST_RECEIPT];
         let receipt = decode_receipt(saved.payload.version(), saved.payload.content())?;
         assert!(receipt.error.is_some());
+        assert_eq!(receipt.accounting.usage.total_tokens, Some(18));
     } else {
         result?;
         assert!(

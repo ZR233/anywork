@@ -22,15 +22,15 @@ use cache::PerformanceCache;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use crate::{InferenceBillingRecord, InferenceModelObservation, ModelMatchState};
+use crate::{InferenceModelObservation, ModelMatchState};
 use pl_studio_statistics::{
     StatisticsFeed, StatisticsPublisher, StudioModelPerformanceEffortSummary,
     StudioModelPerformanceSample, StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
 };
 
 use crate::studio::storage::calls::{
-    CallRetention, CallStatus, CallsMaterialVersions, PerformanceSampleRow, PerformanceSummaryRow,
-    PurposeCostRollup, SessionCostRollup, StatisticsReadRequest,
+    CallsMaterialVersions, PerformanceSampleRow, PerformanceSummaryRow, PurposeCostRollup,
+    SessionCostRollup, StatisticsReadRequest,
 };
 use crate::studio::{ProductEventBus, StudioStore, unix_seconds};
 use crate::{PureError, StudioSessionCostSnapshot, StudioSessionCostsState};
@@ -398,63 +398,6 @@ impl ModelPerformanceOwner {
             calls.admitted_ticket() > calls.processed_ticket(),
             calls.statistics_gap(),
         )
-    }
-
-    pub(crate) fn record_inference(
-        &self,
-        root_thread_id: &str,
-        thread_id: &str,
-        billing: &InferenceBillingRecord,
-        status: CallStatus,
-    ) -> Result<(), PureError> {
-        self.record(
-            root_thread_id,
-            thread_id,
-            billing,
-            status,
-            CallRetention::Turn,
-        )
-    }
-
-    pub(crate) fn record_auxiliary_inference(
-        &self,
-        root_thread_id: &str,
-        thread_id: &str,
-        billing: &InferenceBillingRecord,
-        status: CallStatus,
-    ) -> Result<(), PureError> {
-        self.record(
-            root_thread_id,
-            thread_id,
-            billing,
-            status,
-            CallRetention::Internal,
-        )
-    }
-
-    fn record(
-        &self,
-        root_thread_id: &str,
-        thread_id: &str,
-        billing: &InferenceBillingRecord,
-        status: CallStatus,
-        retention: CallRetention,
-    ) -> Result<(), PureError> {
-        if root_thread_id.trim().is_empty() || thread_id.trim().is_empty() {
-            return Err(PureError::MemoryError(
-                "model performance inference is missing Thread identity".to_string(),
-            ));
-        }
-        if let Err(error) =
-            self.store
-                .calls()
-                .admit_billing(root_thread_id, thread_id, billing, status, retention)
-        {
-            tracing::warn!(%error, inference_id = billing.inference_id, "billing statistics dropped");
-        }
-        self.cache.advance();
-        self.emit_snapshot_after_flush();
-        Ok(())
     }
 
     /// 归档或删除会话后发布领域更新。
@@ -898,6 +841,8 @@ fn throughput(completion_tokens: u64, response_millis: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::InferenceBillingRecord;
+    use crate::studio::storage::calls::{CallRetention, CallStatus};
     use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 
     fn summary_row(account: &str, model: &str, effort: Option<&str>) -> PerformanceSummaryRow {

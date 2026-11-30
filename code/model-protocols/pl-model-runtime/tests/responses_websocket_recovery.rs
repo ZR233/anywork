@@ -75,10 +75,7 @@ async fn oversized_numeric_retry_header_takes_precedence_over_finite_error_body(
             None,
             pl_model_openai::adapter::ADAPTER.error_policy,
         )
-        .complete(
-            request(),
-            ModelInvocationContext::in_memory(session.clone()),
-        ),
+        .complete(request(), ModelInvocationContext::new(session.clone())),
     )
     .await
     .unwrap()
@@ -132,7 +129,7 @@ async fn websocket_top_level_error_keeps_same_frame_usage_and_redacted_request_i
     let failure = runtime(&fixture, Some(TOKEN), &POLICY)
         .complete(
             request(),
-            ModelInvocationContext::in_memory(session.clone()).with_trace_metadata(
+            ModelInvocationContext::new(session.clone()).with_trace_metadata(
                 CompletionTraceContext {
                     session_id: "quota-session".into(),
                     turn_id: "quota-turn".into(),
@@ -214,10 +211,7 @@ async fn websocket_partial_usage_stays_with_the_failed_attempt_after_disconnect_
             None,
             pl_model_openai::adapter::ADAPTER.error_policy,
         )
-        .complete(
-            request(),
-            ModelInvocationContext::in_memory(session.clone()),
-        )
+        .complete(request(), ModelInvocationContext::new(session.clone()))
         .await
         .unwrap();
         assert_eq!(response.content.as_deref(), Some("recovered"));
@@ -261,10 +255,7 @@ async fn websocket_full_request_cannot_retry_as_an_invalid_continuation() {
         None,
         pl_model_openai::adapter::ADAPTER.error_policy,
     )
-    .complete(
-        request(),
-        ModelInvocationContext::in_memory(session.clone()),
-    )
+    .complete(request(), ModelInvocationContext::new(session.clone()))
     .await
     .unwrap_err();
     let upstream = failure.source.provider_failure_ref().unwrap();

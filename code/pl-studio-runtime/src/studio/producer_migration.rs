@@ -97,8 +97,7 @@ pub(crate) fn normalize(payload: &OpaquePayload) -> Result<Option<OpaquePayload>
         return crate::plan_tool::migrate_plan_payload(payload);
     }
     if payload.format() == "pl.studio.auxiliary-billing" && payload.version() == 5 {
-        let settlement: pl_core::model::ModelSubAttemptSettlement =
-            serde_json::from_str(payload.content())?;
+        let settlement: pl_core::model::ApiCallEvent = serde_json::from_str(payload.content())?;
         let original = pl_model::runtime::model_saved_sub_attempt_receipt(&settlement.payload)?;
         ensure!(
             original.turn_id == settlement.turn_id

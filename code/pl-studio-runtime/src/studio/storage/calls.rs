@@ -44,6 +44,8 @@ use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
 
 mod event;
 mod log;
+mod native;
+pub(crate) use native::NativeCallSink;
 #[cfg(feature = "benchmarks")]
 pub(crate) mod observation;
 mod performance;
@@ -242,6 +244,9 @@ struct CallsWriter {
     observation: Arc<observation::Observation>,
     log: tokio::sync::Mutex<CallLog>,
     queue: Mutex<MutationQueue>,
+    native_tx: tokio::sync::mpsc::Sender<native::NativeCall>,
+    native_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<native::NativeCall>>,
+    native_gap: AtomicBool,
     work_notify: Notify,
     retry_notify: Notify,
     admitted_ticket: AtomicU64,
@@ -339,12 +344,16 @@ impl CallsStore {
             tracing::warn!(%error, "调用日志启动清理失败，稍后重试");
         }
         let (processed_ticket, _) = watch::channel(0u64);
+        let (native_tx, native_rx) = tokio::sync::mpsc::channel(MAX_QUEUE_MUTATIONS);
         let writer = Arc::new(CallsWriter {
             db,
             #[cfg(feature = "benchmarks")]
             observation: log.observation.clone(),
             log: tokio::sync::Mutex::new(log),
             queue: Mutex::new(MutationQueue::default()),
+            native_tx,
+            native_rx: tokio::sync::Mutex::new(native_rx),
+            native_gap: AtomicBool::new(false),
             work_notify: Notify::new(),
             retry_notify: Notify::new(),
             admitted_ticket: AtomicU64::new(0),
@@ -683,6 +692,7 @@ impl CallsStore {
     ///
     /// 受理只入队、不等待 durability。队列满或写入器停机时返回错误，
     /// 调用方记录统计缺口而不阻塞 Thread 执行。
+    #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) fn admit_billing(
         &self,
         root_thread_id: &str,

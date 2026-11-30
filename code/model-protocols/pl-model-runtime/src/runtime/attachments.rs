@@ -499,7 +499,7 @@ mod tests {
         let error = runtime
             .complete_with_report(
                 attachment_request("inspect"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
                 &mut report,
             )
             .await
@@ -512,7 +512,7 @@ mod tests {
             runtime
                 .complete(
                     attachment_request("inspect"),
-                    ModelInvocationContext::in_memory(session.clone())
+                    ModelInvocationContext::new(session.clone())
                 )
                 .await
                 .is_err()
@@ -554,7 +554,7 @@ mod tests {
         let error = runtime
             .complete_with_report(
                 attachment_request("inspect"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
                 &mut report,
             )
             .await
@@ -572,7 +572,7 @@ mod tests {
         let response = runtime
             .complete(
                 attachment_request("next"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
             )
             .await
             .unwrap();

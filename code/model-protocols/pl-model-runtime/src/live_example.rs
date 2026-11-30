@@ -284,7 +284,7 @@ impl CommonCommand {
                     upload,
                 )?;
                 let cancellation = CancellationToken::new();
-                let mut context = ModelInvocationContext::in_memory(Default::default())
+                let mut context = ModelInvocationContext::new(Default::default())
                     .with_cancellation(Some(cancellation.clone()));
                 if let Some(scope) = cache_scope {
                     if !endpoint

@@ -28,14 +28,11 @@ pub(super) struct State {
     pub accepting: bool,
     pub closing: bool,
     pub write_error: Option<String>,
-    pub usage_revision: u64,
 }
 
-/// Serializes strict writers and remembers the cumulative usage state they prepared against.
-/// Live admission never acquires the asynchronous writer lock.
+/// Serializes strict writers while they resolve stable event identities.
 pub(crate) struct HistoryAdmissionGuard<'a> {
     _writer: tokio::sync::MutexGuard<'a, ()>,
-    usage_revision: AtomicU64,
 }
 
 #[cfg(test)]
@@ -43,22 +40,6 @@ pub(crate) struct HistoryAdmissionGuard<'a> {
 pub(crate) struct StrictValidationGate {
     pub(crate) arrived: Notify,
     pub(crate) resume: Notify,
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("accounting/cost preparation was superseded by another admission")]
-struct UsagePreparationChanged;
-
-impl HistoryError {
-    pub(crate) fn is_usage_preparation_changed(&self) -> bool {
-        matches!(self, Self::Storage(error) if error.is::<UsagePreparationChanged>())
-    }
-}
-
-impl HistoryAdmissionGuard<'_> {
-    pub(crate) fn usage_revision(&self) -> u64 {
-        self.usage_revision.load(Ordering::Relaxed)
-    }
 }
 
 enum StrictAdmission {
@@ -160,7 +141,6 @@ impl HistoryStore {
                     accepting: false,
                     closing: false,
                     write_error: None,
-                    usage_revision: 0,
                 }),
                 known: Mutex::new(KnownIndex::default()),
                 read_query_count: AtomicU64::new(0),
@@ -263,7 +243,6 @@ impl HistoryStore {
                     accepting: true,
                     closing: false,
                     write_error: None,
-                    usage_revision: 0,
                 }),
                 known: Mutex::new(known),
                 read_query_count: AtomicU64::new(0),
@@ -440,21 +419,9 @@ impl HistoryStore {
     }
 
     pub(crate) async fn admission_guard(&self) -> HistoryAdmissionGuard<'_> {
-        let writer = self.inner.admission.lock().await;
-        let usage_revision = self.memory_admission_revision();
         HistoryAdmissionGuard {
-            _writer: writer,
-            usage_revision: AtomicU64::new(usage_revision),
+            _writer: self.inner.admission.lock().await,
         }
-    }
-
-    /// Capture before deriving accounting/cost candidates, not after preparing them.
-    pub(crate) fn memory_admission_revision(&self) -> u64 {
-        self.inner
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .usage_revision
     }
 
     /// Admits only unseen stable identities. Replays are discarded without interpreting their
@@ -462,7 +429,6 @@ impl HistoryStore {
     pub(crate) fn accept_new_in_memory(
         &self,
         events: &[HistoryEvent],
-        usage_revision: u64,
     ) -> Result<Vec<HistoryEventRecord>> {
         if self.inner.read_only {
             return Err(HistoryError::Closed);
@@ -497,14 +463,8 @@ impl HistoryStore {
             .iter()
             .map(|&idx| validate::event(&events[idx]))
             .collect::<Result<Vec<_>>>()?;
-        let records = self.commit_new_events(
-            &mut state,
-            &mut known,
-            events,
-            &unseen,
-            &retained_sizes,
-            usage_revision,
-        )?;
+        let records =
+            self.commit_new_events(&mut state, &mut known, events, &unseen, &retained_sizes)?;
         drop(known);
         drop(state);
         self.notify_admission(&records);
@@ -513,18 +473,8 @@ impl HistoryStore {
 
     pub(crate) async fn accept_locked(
         &self,
-        admission: &HistoryAdmissionGuard<'_>,
+        _admission: &HistoryAdmissionGuard<'_>,
         events: &[HistoryEvent],
-    ) -> Result<Vec<u64>> {
-        self.accept_locked_at_revision(admission, events, admission.usage_revision())
-            .await
-    }
-
-    pub(crate) async fn accept_locked_at_revision(
-        &self,
-        admission: &HistoryAdmissionGuard<'_>,
-        events: &[HistoryEvent],
-        usage_revision: u64,
     ) -> Result<Vec<u64>> {
         if self.inner.read_only {
             return Err(HistoryError::Closed);
@@ -603,14 +553,10 @@ impl HistoryStore {
                         events,
                         &new_indices,
                         &retained_sizes,
-                        usage_revision,
                     )?;
                     for (&idx, record) in new_indices.iter().zip(&records) {
                         assigned[idx] = record.seq;
                     }
-                    admission
-                        .usage_revision
-                        .store(state.usage_revision, Ordering::Relaxed);
                     drop(known);
                     drop(state);
                     self.notify_admission(&records);
@@ -661,24 +607,10 @@ impl HistoryStore {
         events: &[HistoryEvent],
         indices: &[usize],
         retained_sizes: &[usize],
-        usage_revision: u64,
     ) -> Result<Vec<HistoryEventRecord>> {
         if indices.is_empty() {
             return Ok(Vec::new());
         }
-        let changes_usage = indices.iter().any(|&idx| {
-            matches!(
-                events[idx].row_scope,
-                Some(HistoryBusinessRowScope::Accounting | HistoryBusinessRowScope::Cost)
-            )
-        });
-        if changes_usage && state.usage_revision != usage_revision {
-            return Err(HistoryError::Storage(UsagePreparationChanged.into()));
-        }
-        let next_usage_revision = state
-            .usage_revision
-            .checked_add(u64::from(changes_usage))
-            .ok_or_else(|| HistoryError::Integrity("usage admission revision exhausted".into()))?;
         let new_head = state
             .head
             .checked_add(indices.len() as u64)
@@ -781,25 +713,10 @@ impl HistoryStore {
                     },
                 );
             }
-            if event.payload_schema == "anywork.accounting/1"
-                && let Ok(env) = serde_json::from_str::<
-                    super::body::BusinessEnvelope<HistoryAccountingHead>,
-                >(&event.payload_json)
-            {
-                known.latest_accounting = Some(env.head);
-            } else if event.payload_schema == "anywork.cost/1"
-                && let Some(row_key) = &event.row_key
-                && let Ok(env) = serde_json::from_str::<
-                    super::body::BusinessEnvelope<HistoryCostHead>,
-                >(&event.payload_json)
-            {
-                known.latest_costs.insert(row_key.clone(), env.head);
-            }
             records.push(event.to_record());
         }
         state.pending = Arc::new(next_pending);
         state.head = new_head;
-        state.usage_revision = next_usage_revision;
         Ok(records)
     }
 
@@ -810,22 +727,6 @@ impl HistoryStore {
                 .send_modify(|head| *head = (*head).max(last.seq));
             self.inner.worker_notify.notify_one();
         }
-    }
-
-    pub(super) async fn latest_record(&self, row: &str) -> Result<Option<Record>> {
-        let pending = {
-            let state = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(accepted) = state.pending.head(row, state.head) {
-                return Ok(Some(Record::from_event(&accepted.event)));
-            }
-            state.head
-        };
-        self.inner.read_query_count.fetch_add(1, Ordering::Relaxed);
-        db::head(&self.inner.reader, row, pending).await
     }
 
     pub async fn flush(&self) -> Result<()> {

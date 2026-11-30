@@ -171,6 +171,7 @@ impl ThreadHandle {
         let (final_current, final_current_rx) = watch::channel(None);
         let (current_dirty, current_dirty_rx) = watch::channel(0);
         let authorization_dirty = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let call_events = super::super::model_calls::CallEvents::default();
         let mut owner = Owner {
             validated_context: None,
             active: None,
@@ -223,8 +224,8 @@ impl ThreadHandle {
             compaction_call: None,
             pending_context_compactions: Vec::new(),
             model_progress: None,
-            model_settlement_jobs: 0,
-            model_settlements: Default::default(),
+            call_events: call_events.clone(),
+            auxiliary_model_calls: Default::default(),
             effect_window: effect_window.clone(),
             permission_leases: Default::default(),
             stopping_turn: None,
@@ -277,7 +278,6 @@ impl ThreadHandle {
             pending_output_claim: None,
             model_members: None,
             pending_model_members: Vec::new(),
-            pending_model_sub_attempt_settlements: Vec::new(),
             pending_model_member_starts: Vec::new(),
             pending_model_member_content_available: Vec::new(),
             pending_model_connection_events: Vec::new(),
@@ -297,6 +297,7 @@ impl ThreadHandle {
             user_commands,
             events,
             domain_events,
+            call_events,
             api_stats,
             interrupt,
             snapshots,
@@ -505,7 +506,7 @@ impl ThreadHandle {
     pub async fn begin_auxiliary_model_call(
         &self,
         turn_id: Option<String>,
-    ) -> Result<ModelSettlementPort, crate::model::ModelMemberError> {
+    ) -> Result<ModelCallPort, crate::model::ModelMemberError> {
         use crate::model::ModelMemberError;
         let (reply, response) = oneshot::channel();
         self.events
@@ -519,18 +520,9 @@ impl ThreadHandle {
         response.await.map_err(|_| ModelMemberError::Closed)?
     }
 
-    /// Checks the exact saved original without granting a new call or publishing an effect.
-    pub async fn confirm_saved_model_settlement(
-        &self,
-        settlement: crate::model::ModelSubAttemptSettlement,
-    ) -> Result<(), crate::model::ModelMemberError> {
-        use crate::model::ModelMemberError;
-        let (reply, response) = oneshot::channel();
-        self.events
-            .send(LoopEvent::VerifyModelSettlement { settlement, reply })
-            .await
-            .map_err(|_| ModelMemberError::Closed)?;
-        super::model_settlement::await_settlement(response).await
+    /// Installs the owner's process-scoped API call consumer.
+    pub fn install_api_call_sink(&self, sink: Arc<dyn ApiCallEventSink>) {
+        self.call_events.get_or_init(|| sink);
     }
 
     /// Accepts a message idempotently; context is delivered only with a later model admission.

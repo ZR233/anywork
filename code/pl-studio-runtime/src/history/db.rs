@@ -836,15 +836,13 @@ pub(super) struct KnownIndex {
     pub(super) events: std::collections::HashSet<String>,
     pub(super) anchors: std::collections::HashSet<String>,
     pub(super) bodies: std::collections::HashMap<String, KnownBodyMeta>,
-    pub(super) latest_accounting: Option<HistoryAccountingHead>,
-    pub(super) latest_costs: std::collections::BTreeMap<String, HistoryCostHead>,
 }
 
 pub(super) async fn load_known_index(db: &impl ConnectionTrait) -> Result<KnownIndex> {
     let mut index = KnownIndex::default();
     let event_rows = db
         .query_all_raw(statement(
-            "SELECT event_id, is_anchor, row_scope, row_key, seq, payload_schema, payload_json FROM history_events ORDER BY seq ASC",
+            "SELECT event_id, is_anchor, row_key FROM history_events",
             vec![],
         ))
         .await?;
@@ -857,27 +855,6 @@ pub(super) async fn load_known_index(db: &impl ConnectionTrait) -> Result<KnownI
             && let Some(row_key) = &row_key
         {
             index.anchors.insert(row_key.clone());
-        }
-        let row_scope: Option<String> = row.try_get("", "row_scope")?;
-        if matches!(row_scope.as_deref(), Some("accounting" | "cost"))
-            && let Some(row_key) = row_key
-        {
-            let schema: String = row.try_get("", "payload_schema")?;
-            let json_str: String = row.try_get("", "payload_json")?;
-            if schema == "anywork.accounting/1" {
-                if let Ok(env) = serde_json::from_str::<
-                    super::body::BusinessEnvelope<HistoryAccountingHead>,
-                >(&json_str)
-                {
-                    index.latest_accounting = Some(env.head);
-                }
-            } else if schema == "anywork.cost/1"
-                && let Ok(env) = serde_json::from_str::<
-                    super::body::BusinessEnvelope<HistoryCostHead>,
-                >(&json_str)
-            {
-                index.latest_costs.insert(row_key, env.head);
-            }
         }
     }
     let body_rows = db

@@ -1,6 +1,5 @@
 //! Observation registration and incarnation lifecycle.
 
-use super::super::ModelPerformanceOwner;
 use super::directory;
 use super::slot::ObservationSlot;
 use super::worker::{Progress, WorkerState, await_history_durable, run};
@@ -91,7 +90,6 @@ pub(in crate::studio::runtime) struct ObservationServices {
     pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
     pub(in crate::studio::runtime) store: StudioStore,
     pub(in crate::studio::runtime) events: ProductEventBus,
-    pub(in crate::studio::runtime) performance: ModelPerformanceOwner,
     pub(in crate::studio::runtime) sessions: crate::session::WeakSessionTable,
     pub(in crate::studio::runtime) writer:
         crate::studio::storage::write_behind::ThreadWriteBehindWriter,

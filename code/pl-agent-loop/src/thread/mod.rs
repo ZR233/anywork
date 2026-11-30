@@ -61,12 +61,12 @@ use crate::model::{
 mod handle;
 pub use handle::ThreadHandle;
 use handle::{LoopEvent, UserCommand};
+mod model_calls;
 mod model_members;
-mod model_settlement;
 mod model_step;
 mod reconfiguration;
 mod replacement;
 mod tool_execution;
 mod types;
-pub use model_settlement::ModelSettlementPort;
+pub use model_calls::{ApiCallEventSink, ModelCallPort};
 pub use types::*;

@@ -18,7 +18,7 @@ Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆�
 1. **规范历史事实（`Durable`）**：翻译器按 `history_events.timeline_role`（`0=hidden` / `1=work` / `2=boundary`）与 16 KiB 混合正文规则组装不可变历史事件，**纯内存**同步追加到 `HistoryStore` 的未入库内存日志（`UnflushedLog`）并立即分配单调 `seq`（严禁在热路径查询 SQLite）；后台持久化工作者异步批量 `INSERT` 写入 `history.sqlite`，提交后推进 `watch<u64>` 序号并回收已落盘内存。
 2. **瞬态实时信号（`Live`）**：流式文本开始/增量/结束、思考摘要增量、工具进度增量、压缩开始与模型断连重连恢复态不写历史库，由元事件所有者更新实时状态机，再通过 `watch` 发布最新的 `LiveStatusSnapshot`。`SessionMetaSnapshot` 同样只保留最新快照。
 
-模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。Studio 用同一次实际传输的累计用量差计算实时速度。该通道独享容量与序号，逐次费用仍由可靠结算确认。
+模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。Studio 用同一次实际传输的累计用量差计算实时速度。该通道独享容量与序号。模型调用终态通过独立的 `ApiCallEventSink` 进入统计队列。
 
 主时间线从独立只读连接读取已提交历史。通知只携带最新提交序号，观察者用自己的游标按主键范围分批追平。
 

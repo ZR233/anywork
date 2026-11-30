@@ -12,13 +12,12 @@ use std::{
 
 use anyhow::Result;
 use pl_core::thread::{CoreCommitEvent, CoreEvent, CoreLiveEvent, HistoryExport, ThreadHandle};
-use pl_core::usage::UsageOutcome;
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::history::{
     HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryStore, HistoryTimelineRole,
-    HistoryUsageFact, milliseconds_from_seconds,
+    milliseconds_from_seconds,
 };
 use crate::studio::runtime::chat_item::{
     accepted_inbox_draft, accepted_input_draft, atom, build_active_tool_event,
@@ -28,7 +27,6 @@ use crate::studio::storage::thread_writer::batch::{
     BatchWriteContext, delivery_event, run_event, source_event, turn_event,
 };
 use crate::studio::thread_projection::{
-    PreparedAccounting,
     live::{
         completion_ready,
         prepared::{prepared_turns, retained_resources, review_delivery_facts},
@@ -314,8 +312,7 @@ impl MetaEventBus {
             )),
             "cumulative usage must be prepared and admitted through the durable commit translator"
         );
-        let revision = self.inner.history.memory_admission_revision();
-        admit_history_inner(&self.inner, &events, revision)
+        admit_history_inner(&self.inner, &events)
     }
 
     /// Waits for successful in-memory acceptance. Earlier failed commits cannot be hidden by a
@@ -462,7 +459,6 @@ async fn handle_durable_commit(inner: &Arc<Inner>, commit: Arc<CoreCommitEvent>)
         return Ok(());
     }
     let mut candidate = translator.clone();
-    let revision = inner.history.memory_admission_revision();
     let events = translate_commit(
         &mut candidate,
         &inner.history,
@@ -470,18 +466,14 @@ async fn handle_durable_commit(inner: &Arc<Inner>, commit: Arc<CoreCommitEvent>)
         &database_id,
         &commit.export,
     )?;
-    admit_history_inner(inner, &events, revision)?;
+    admit_history_inner(inner, &events)?;
     candidate.translated_commit_seqs.insert(commit_seq);
     *translator = candidate;
     Ok(())
 }
 
-fn admit_history_inner(
-    inner: &Arc<Inner>,
-    events: &[HistoryEvent],
-    usage_revision: u64,
-) -> Result<Vec<u64>> {
-    let records = inner.history.accept_new_in_memory(events, usage_revision)?;
+fn admit_history_inner(inner: &Arc<Inner>, events: &[HistoryEvent]) -> Result<Vec<u64>> {
+    let records = inner.history.accept_new_in_memory(events)?;
     let mut seqs = Vec::with_capacity(records.len());
     for record in records {
         seqs.push(record.seq);
@@ -891,35 +883,6 @@ fn translate_commit(
             database_id,
         )?;
         events.push(ev);
-    }
-
-    // 5. Pure-RAM usage & cost business rows (`anywork.accounting/1`, `anywork.cost/1`).
-    let accounting = PreparedAccounting::shared(effect)?;
-    if !accounting.facts.is_empty() {
-        let mut usage_facts = Vec::with_capacity(accounting.facts.len());
-        for fact in accounting.facts.iter() {
-            let outcome = match fact.status {
-                crate::studio::storage::calls::CallStatus::Committed => UsageOutcome::Succeeded,
-                #[cfg(test)]
-                crate::studio::storage::calls::CallStatus::Rejected => UsageOutcome::Rejected,
-                crate::studio::storage::calls::CallStatus::Cancelled => UsageOutcome::Cancelled,
-                #[cfg(test)]
-                crate::studio::storage::calls::CallStatus::Interrupted => UsageOutcome::Interrupted,
-                crate::studio::storage::calls::CallStatus::Failed => UsageOutcome::Failed,
-                crate::studio::storage::calls::CallStatus::Running => {
-                    anyhow::bail!("running accounting fact cannot enter history")
-                }
-            };
-            usage_facts.push(HistoryUsageFact {
-                event_id: format!("usage:settlement:{}", fact.record.inference_id),
-                runtime_epoch: run,
-                turn_id: fact.turn_id.clone(),
-                outcome,
-                record: fact.record.clone(),
-                settlement: Some(fact.settlement.clone()),
-            });
-        }
-        events.extend(history.prepare_usage_in_memory(&usage_facts)?);
     }
 
     // 6. Active non-terminal tool stages + terminal execution items.

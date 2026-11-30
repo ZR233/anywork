@@ -223,7 +223,7 @@ async fn session_close_cancels_an_active_http_body_and_seals_admission() {
     );
     assert!(
         runtime
-            .complete(request(), ModelInvocationContext::in_memory(session))
+            .complete(request(), ModelInvocationContext::new(session))
             .await
             .is_err()
     );
@@ -285,412 +285,71 @@ async fn http_read_idle_is_bounded_and_preserves_an_unsafe_attempt_without_repla
 }
 
 #[tokio::test]
-async fn settlement_save_failure_refuses_replay_and_current_capture_remains_reachable() {
-    use pl_core::model::{CancellationToken, Model};
-    use pl_core::thread::{
-        HistoryExport, StepInput, ThreadEffectBatch, ThreadError, ThreadHandle, UsageSummary,
-        cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-        current::SavedModelPhase,
-        history_sink::{HistorySink, HistorySinkHandle},
-    };
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use tokio::sync::Notify;
+async fn retry_publishes_each_api_call_without_waiting_for_a_consumer() {
+    use pl_core::model::{ApiCallEvent, Model};
+    use pl_core::thread::{ApiCallEventSink, ThreadHandle};
 
-    #[derive(Debug, Default)]
-    struct Gate {
-        sequence: AtomicU64,
-        entered: Notify,
-        release: Notify,
-    }
     #[derive(Debug)]
-    struct Store(Arc<Gate>);
-    impl HistorySink for Store {
-        fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max)
-        }
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn release_operation_output(&self, _: &str, _: &str) {}
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure::default()
-        }
-        fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread_id),
-                reclaimable_thread_bytes: None,
-            }
-        }
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-        fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            if !write.effect.model_sub_attempt_settlements.is_empty() {
-                self.0
-                    .sequence
-                    .store(write.effect.sequence, Ordering::Release);
-            }
-            Ok(())
-        }
-        async fn confirm_model_settlement(
-            &self,
-            _: &str,
-            sequence: u64,
-        ) -> Result<(), ColdStoreError> {
-            if sequence != self.0.sequence.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            self.0.entered.notify_one();
-            self.0.release.notified().await;
-            Err(ColdStoreError {
-                source: Box::new(std::io::Error::other("controlled settlement write failure")),
-            })
+    struct Sink(tokio::sync::mpsc::Sender<ApiCallEvent>);
+    impl ApiCallEventSink for Sink {
+        fn publish(&self, event: ApiCallEvent) {
+            self.0
+                .try_send(event)
+                .expect("two unconsumed call events fit");
         }
     }
 
-    let mut events = responses_text("visible before retry", "failed", "http-model");
-    events.pop();
-    events.push(json!({"type":"response.failed", "response":{
-        "id": "failed", "status": "failed",
-        "usage": {"input_tokens": 40, "output_tokens": 12, "total_tokens": 52},
-        "error":{"code":"upstream_error", "message":"upstream unavailable"}
-    }}));
-    let server = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp,
-        "continue",
-        0,
-        Reply::Sse(events),
-    )])
-    .await
-    .unwrap();
-    // Independent-call delivery must not bypass the Thread's attached settlement owner.
-    let model =
-        pl_model_runtime::runtime::ThreadModel::new(runtime(server.base_url(), false), None)
-            .with_in_memory_settlement();
-    let thread = ThreadHandle::start(
-        "settlement-thread".into(),
-        model.open_session().await.unwrap(),
-    )
-    .unwrap();
-    let gate = Arc::new(Gate::default());
-    thread
-        .attach_history(HistorySinkHandle::new(Store(gate.clone())))
-        .await
-        .unwrap();
-    let running = tokio::spawn({
-        let thread = thread.clone();
-        async move {
-            thread
-                .step(StepInput {
-                    turn_id: "settlement-turn".into(),
-                    attempt_id: "settlement-attempt".into(),
-                    cancellation: CancellationToken::new(),
-                    content: vec![pl_core::context::ContextContent::Text {
-                        text: "continue".into(),
-                    }],
-                })
-                .await
-        }
+    let failed = json!({
+        "type":"response.failed", "response":{"id":"failed", "status":"failed",
+            "usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},
+            "error":{"code":"upstream_error","message":"transient","retry_after_ms":1}},
     });
-    tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
-        .await
-        .unwrap();
-    let capture = tokio::time::timeout(
-        Duration::from_secs(5),
-        thread.capture_current(CancellationToken::new()),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    let SavedModelPhase::Streaming { stream } = capture.model_call.unwrap().phase else {
-        panic!("settlement wait must leave the original Current producer reachable");
-    };
-    let stream = pl_model_wire::completion::ModelStreamCurrent::decode(&stream).unwrap();
-    assert_eq!(stream.generation, 0);
-    assert!(stream.usage_is_terminal);
-    let payload = stream
-        .settlement
-        .expect("settlement is visible while saving");
-    let captured = pl_model_runtime::runtime::model_sub_attempt_receipt(
-        &pl_core::model::ModelSubAttemptSettlement {
-            turn_id: Some("settlement-turn".into()),
-            attempt_id: "settlement-attempt".into(),
-            generation: 0,
-            payload,
-        },
-    )
-    .unwrap();
-    assert_eq!(captured.billing.accounting.usage.total_tokens, Some(52));
-    assert!(captured.billing.attempt.unwrap().usage_is_terminal);
-    assert!(!running.is_finished());
-    gate.release.notify_one();
-    let result = tokio::time::timeout(Duration::from_secs(5), running)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap_err();
-    let ThreadError::Model(error) = result else {
-        panic!("unexpected result {result:?}");
-    };
-    assert!(
-        error
-            .source
-            .as_deref()
-            .unwrap()
-            .downcast_ref::<pl_model_wire::completion::CompletionFailure>()
-            .unwrap()
-            .usage_is_terminal
-    );
-    let receipt = pl_model_runtime::runtime::model_failure_receipt(&error)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        receipt.provider_failure.unwrap().code.as_deref(),
-        Some("upstream_error")
-    );
-    assert_eq!(
-        receipt.recovery_stop,
-        Some(pl_model_runtime::runtime::ModelRecoveryStopReason::SaveFailed)
-    );
-    assert_eq!(receipt.settlements.len(), 1);
-    assert_eq!(receipt.accounting.usage.total_tokens, Some(52));
-    assert_eq!(server.finish().await.unwrap().len(), 1);
-    assert!(matches!(thread.close().await, Err(ThreadError::Storage(_))));
-}
-
-#[tokio::test]
-async fn auxiliary_attempts_wait_for_their_exact_effect_and_keep_both_usage_samples() {
-    use pl_core::model::Model;
-    use pl_core::thread::{
-        HistoryExport, ThreadEffectBatch, ThreadHandle, UsageSummary,
-        cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-        extensions::ExtensionMutation,
-        history_sink::{HistorySink, HistorySinkHandle},
-    };
-    use pl_model_runtime::runtime::ModelSubAttemptReceipt;
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
-    };
-    use tokio::sync::Notify;
-
-    #[derive(Debug, Default)]
-    struct Gate {
-        first: AtomicU64,
-        receipts: Mutex<Vec<ModelSubAttemptReceipt>>,
-        entered: Notify,
-        release: Notify,
-    }
-    #[derive(Debug)]
-    struct Sink {
-        gate: Arc<Gate>,
-        reject: bool,
-    }
-    impl HistorySink for Sink {
-        fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max)
-        }
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-        fn release_operation_output(&self, _: &str, _: &str) {}
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure::default()
-        }
-        fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread_id),
-                reclaimable_thread_bytes: None,
-            }
-        }
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-        fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            for settlement in write.effect.model_sub_attempt_settlements.iter() {
-                let mut receipts = self.gate.receipts.lock().unwrap();
-                if receipts.is_empty() {
-                    self.gate
-                        .first
-                        .store(write.effect.sequence, Ordering::Release);
-                }
-                receipts.push(
-                    pl_model_runtime::runtime::model_sub_attempt_receipt(settlement).unwrap(),
-                );
-            }
-            Ok(())
-        }
-        async fn confirm_model_settlement(
-            &self,
-            _: &str,
-            sequence: u64,
-        ) -> Result<(), ColdStoreError> {
-            if sequence > 0 && sequence == self.gate.first.load(Ordering::Acquire) {
-                self.gate.entered.notify_one();
-                self.gate.release.notified().await;
-                if self.reject {
-                    return Err(ColdStoreError {
-                        source: Box::new(std::io::Error::other(
-                            "controlled auxiliary save failure",
-                        )),
-                    });
-                }
-            }
-            Ok(())
-        }
-    }
-
-    for reject in [false, true] {
-        let mut steps = vec![Step::prompt(
+    let mut recovered = responses_text("recovered", "success", "http-model");
+    recovered.last_mut().unwrap()["response"]["usage"] =
+        json!({"input_tokens":5,"output_tokens":3,"total_tokens":8});
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
             Protocol::ResponsesHttp,
             "continue",
             0,
-            Reply::Sse(vec![json!({
-                "type":"response.failed", "response":{"id":"failed", "status":"failed",
-                    "usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},
-                    "error":{"code":"upstream_error","message":"transient","retry_after_ms":1}},
-            })]),
-        )];
-        if !reject {
-            let mut events = responses_text("recovered", "success", "http-model");
-            events.last_mut().unwrap()["response"]["usage"] =
-                json!({"input_tokens":5,"output_tokens":3,"total_tokens":8});
-            steps.push(Step::prompt(
-                Protocol::ResponsesHttp,
-                "continue",
-                1,
-                Reply::Sse(events),
-            ));
-        }
-        let fixture = FixtureServer::start(steps).await.unwrap();
-        let runtime = runtime(fixture.base_url(), false);
-        let owner_model = pl_model_runtime::runtime::ThreadModel::new(runtime.clone(), None);
-        let owner = ThreadHandle::start(
-            "auxiliary".into(),
-            owner_model.open_session().await.unwrap(),
-        )
-        .unwrap();
-        let gate = Arc::new(Gate::default());
-        owner
-            .attach_history(HistorySinkHandle::new(Sink {
-                gate: gate.clone(),
-                reject,
-            }))
-            .await
-            .unwrap();
-        let session = ModelSession::default();
-        let port = owner.begin_auxiliary_model_call(None).await.unwrap();
-        let context =
-            ModelInvocationContext::new(session.clone()).with_settlement_port("title", port);
-        let running = tokio::spawn(async move { runtime.complete(request(), context).await });
-        tokio::time::timeout(Duration::from_secs(5), gate.entered.notified())
-            .await
-            .unwrap();
-        owner
-            .mutate_extensions(vec![ExtensionMutation::Put {
-                id: "unrelated".into(),
-                expected_revision: None,
-                payload: pl_core::context::OpaquePayload::text("later effect"),
-            }])
-            .await
-            .unwrap();
-        assert!(!running.is_finished());
-        assert_eq!(fixture.recorded().len(), 1);
-        gate.release.notify_one();
-        let result = tokio::time::timeout(Duration::from_secs(5), running)
+            Reply::Sse(vec![failed]),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "continue",
+            1,
+            Reply::Sse(recovered),
+        ),
+    ])
+    .await
+    .unwrap();
+    let runtime = runtime(fixture.base_url(), false);
+    let model = pl_model_runtime::runtime::ThreadModel::new(runtime.clone(), None);
+    let owner =
+        ThreadHandle::start("api-calls".into(), model.open_session().await.unwrap()).unwrap();
+    let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+    owner.install_api_call_sink(Arc::new(Sink(sender)));
+    let port = owner.begin_auxiliary_model_call(None).await.unwrap();
+    let session = ModelSession::default();
+    let context = ModelInvocationContext::new(session.clone()).with_call_port("title", port);
+    let response =
+        tokio::time::timeout(Duration::from_secs(5), runtime.complete(request(), context))
             .await
             .unwrap()
             .unwrap();
-        if reject {
-            let error = result.unwrap_err();
-            assert!(error.recovery_error.is_some());
-            assert_eq!(
-                error.source.provider_failure_ref().unwrap().code.as_deref(),
-                Some("upstream_error")
-            );
-            assert_eq!(error.settlements.len(), 1);
-        } else {
-            let response = result.unwrap();
-            assert_eq!(response.content.as_deref(), Some("recovered"));
-            assert_eq!(response.settlements.len(), 2);
-        }
-        {
-            let receipts = gate.receipts.lock().unwrap();
-            assert_eq!(
-                receipts
-                    .iter()
-                    .map(|receipt| receipt.billing.accounting.usage.total_tokens.unwrap())
-                    .collect::<Vec<_>>(),
-                if reject { vec![14] } else { vec![14, 8] }
-            );
-            assert!(
-                receipts
-                    .iter()
-                    .all(|receipt| receipt.billing.purpose.as_deref() == Some("title"))
-            );
-        }
-        session.close().await.unwrap();
-        if reject {
-            assert!(matches!(
-                owner.close().await,
-                Err(pl_core::thread::ThreadError::Storage(_))
-            ));
-        } else {
-            owner.close().await.unwrap();
-        }
-        assert_eq!(
-            fixture.finish().await.unwrap().len(),
-            if reject { 1 } else { 2 }
-        );
+    assert_eq!(response.content.as_deref(), Some("recovered"));
+    let mut ids = Vec::new();
+    for (generation, tokens) in [(0, 14), (1, 8)] {
+        let event = receiver.try_recv().unwrap();
+        let receipt = pl_model_runtime::runtime::model_sub_attempt_receipt(&event).unwrap();
+        assert_eq!(receipt.generation, generation);
+        assert_eq!(receipt.billing.accounting.usage.total_tokens, Some(tokens));
+        ids.push(receipt.billing.inference_id);
     }
-}
-
-#[tokio::test]
-async fn persistent_invocation_without_a_settlement_owner_rejects_before_network() {
-    let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp,
-        "continue",
-        0,
-        Reply::Sse(vec![json!({
-            "type":"response.failed", "response":{"id":"failed", "status":"failed",
-                "usage":{"input_tokens":11,"output_tokens":3,"total_tokens":14},
-                "error":{"code":"upstream_error","message":"transient","retry_after_ms":1}},
-        })]),
-    )])
-    .await
-    .unwrap();
-    let session = ModelSession::default();
-    let error = runtime(fixture.base_url(), false)
-        .complete(request(), ModelInvocationContext::new(session.clone()))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        fixture.recorded().len(),
-        0,
-        "missing save authority must fail before a request"
-    );
-    assert!(error.source.to_string().contains("durable writer"));
-    assert_eq!(error.accounting.usage.total_tokens, None);
-    assert!(error.settlements.is_empty());
+    assert_ne!(ids[0], ids[1]);
     session.close().await.unwrap();
+    owner.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -702,7 +361,7 @@ async fn invalid_authentication_headers_do_not_settle_an_unsent_inference() {
     let failure = runtime_with_endpoint(endpoint)
         .complete(
             request(),
-            ModelInvocationContext::in_memory(ModelSession::default()),
+            ModelInvocationContext::new(ModelSession::default()),
         )
         .await
         .unwrap_err();
@@ -743,7 +402,7 @@ async fn cancellation_during_authentication_does_not_settle_an_unsent_inference(
         entered.clone(),
     )));
     let cancellation = tokio_util::sync::CancellationToken::new();
-    let context = ModelInvocationContext::in_memory(ModelSession::default())
+    let context = ModelInvocationContext::new(ModelSession::default())
         .with_cancellation(Some(cancellation.clone()));
     let runtime = runtime_with_endpoint(endpoint);
     let running = tokio::spawn(async move { runtime.complete(request(), context).await });
@@ -762,7 +421,7 @@ async fn cancellation_during_authentication_does_not_settle_an_unsent_inference(
 
 #[tokio::test]
 async fn completed_response_without_usage_keeps_the_sample_unknown() {
-    use pl_core::model::ModelSubAttemptSettlement;
+    use pl_core::model::ApiCallEvent;
     use pl_model_wire::completion::CompletionTraceContext;
 
     let mut events = responses_text("complete", "no-usage", "http-model");
@@ -781,7 +440,7 @@ async fn completed_response_without_usage_keeps_the_sample_unknown() {
     let mut response = runtime(fixture.base_url(), false)
         .complete(
             request(),
-            ModelInvocationContext::in_memory(ModelSession::default()).with_trace_metadata(
+            ModelInvocationContext::new(ModelSession::default()).with_trace_metadata(
                 CompletionTraceContext {
                     session_id: "thread".into(),
                     turn_id: "turn".into(),
@@ -795,14 +454,13 @@ async fn completed_response_without_usage_keeps_the_sample_unknown() {
     assert!(!response.usage_is_terminal);
     assert_eq!(response.accounting.usage, Default::default());
     assert_eq!(response.settlements.len(), 1);
-    let receipt =
-        pl_model_runtime::runtime::model_sub_attempt_receipt(&ModelSubAttemptSettlement {
-            turn_id: None,
-            attempt_id: "attempt".into(),
-            generation: 0,
-            payload: response.settlements.pop().unwrap(),
-        })
-        .unwrap();
+    let receipt = pl_model_runtime::runtime::model_sub_attempt_receipt(&ApiCallEvent {
+        turn_id: None,
+        attempt_id: "attempt".into(),
+        generation: 0,
+        payload: response.settlements.pop().unwrap(),
+    })
+    .unwrap();
     assert!(!receipt.billing.attempt.unwrap().usage_is_terminal);
     assert_eq!(receipt.billing.accounting.usage, Default::default());
     fixture.finish().await.unwrap();
@@ -957,7 +615,7 @@ async fn oversized_sse_event_fails_before_unbounded_json_accumulation_or_retry()
     let failure = runtime(base, false)
         .complete(
             request(),
-            ModelInvocationContext::in_memory(ModelSession::default()),
+            ModelInvocationContext::new(ModelSession::default()),
         )
         .await
         .unwrap_err();
@@ -974,7 +632,7 @@ async fn oversized_sse_event_fails_before_unbounded_json_accumulation_or_retry()
 fn observed(session: ModelSession) -> (ModelInvocationContext, Arc<tokio::sync::Notify>) {
     let observed = Arc::new(tokio::sync::Notify::new());
     let ready = Arc::clone(&observed);
-    let context = ModelInvocationContext::in_memory(session).with_stream_observer(move |_, event| {
+    let context = ModelInvocationContext::new(session).with_stream_observer(move |_, event| {
         if matches!(event, ModelStreamEvent::BlockDelta { kind: ModelBlockKind::Text { .. }, delta, .. } if !delta.is_empty()) {
             ready.notify_one();
         }

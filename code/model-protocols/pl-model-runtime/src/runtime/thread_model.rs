@@ -43,7 +43,6 @@ pub struct ThreadModel {
     reasoning: Option<ReasoningConfig>,
     purpose: String,
     hosted_tools: Arc<[super::HostedTool]>,
-    independent_settlement: bool,
 }
 
 struct EncodedRequest {
@@ -59,17 +58,10 @@ impl ThreadModel {
             reasoning,
             purpose: "turn".into(),
             hosted_tools: Vec::new().into(),
-            independent_settlement: false,
         }
     }
     /// Selects receipt delivery in memory for an independent session or compaction call.
     ///
-    /// A Thread request binds its own registered port and must confirm its save.
-    pub fn with_in_memory_settlement(mut self) -> Self {
-        self.independent_settlement = true;
-        self
-    }
-    /// Stable route provenance, independent of instruction, tool and execution revisions.
     pub fn route_identity(&self) -> String {
         receipt::ModelCallBinding::capture(&self.runtime, &self.purpose).route_identity()
     }
@@ -163,7 +155,6 @@ impl Model for ThreadModel {
             reasoning: self.reasoning.clone(),
             purpose: self.purpose.clone(),
             hosted_tools: self.hosted_tools.clone(),
-            independent_settlement: self.independent_settlement,
             physical: ModelSession::default(),
             observed: Arc::new(Mutex::new(None)),
             prompt: super::ThreadPromptMetadata::default(),
@@ -178,7 +169,6 @@ struct ThreadModelSession {
     reasoning: Option<ReasoningConfig>,
     purpose: String,
     hosted_tools: Arc<[super::HostedTool]>,
-    independent_settlement: bool,
     physical: ModelSession,
     observed: Arc<Mutex<Option<OpaquePayload>>>,
     prompt: super::ThreadPromptMetadata,
@@ -192,7 +182,6 @@ impl CoreModelSession for ThreadModelSession {
             reasoning: self.reasoning.clone(),
             purpose: self.purpose.clone(),
             hosted_tools: self.hosted_tools.clone(),
-            independent_settlement: self.independent_settlement,
         };
         let EncodedRequest {
             completion: encoded,
@@ -314,7 +303,7 @@ impl CoreModelSession for ThreadModelSession {
             .with_billing_purpose(binding.purpose.clone())
             .with_billing_prompt(prompt)
             .with_prompt_cache_scope(super::PromptCacheScope::thread(&request.thread_id));
-        let invocation = invocation.bind_thread_settlement(self.independent_settlement);
+        let invocation = invocation.bind_call_port();
         let (capture, current) = super::current::CurrentInvocation::channel(&request.attempt_id);
         let invocation = invocation.with_current(current.clone());
         let work = async move {

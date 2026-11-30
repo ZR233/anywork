@@ -97,7 +97,7 @@ impl ModelSubAttemptReceipt {
 
 /// Validates an original owner's settlement envelope and returns its frozen receipt.
 pub fn model_sub_attempt_receipt(
-    settlement: &pl_core::model::ModelSubAttemptSettlement,
+    settlement: &pl_core::model::ApiCallEvent,
 ) -> Result<ModelSubAttemptReceipt, ModelError> {
     let receipt: ModelSubAttemptReceipt =
         decode_sub_attempt(&settlement.payload, SETTLEMENT_VERSION)?;
@@ -169,7 +169,7 @@ pub fn model_committed_sub_attempt_billing(
         return Ok(None);
     };
     let generation = u32::try_from(response.settlements.len() - 1).map_err(invalid)?;
-    let receipt = model_sub_attempt_receipt(&pl_core::model::ModelSubAttemptSettlement {
+    let receipt = model_sub_attempt_receipt(&pl_core::model::ApiCallEvent {
         turn_id: Some(attempt.turn_id.clone()),
         attempt_id: attempt.attempt_id.clone(),
         generation,

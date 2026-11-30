@@ -110,7 +110,7 @@ pub struct ThreadEffectBatch {
     #[serde(default)]
     pub model_member_content_available: Vec<crate::model::ModelContentAvailableMember>,
     #[serde(default)]
-    pub model_sub_attempt_settlements: Arc<[crate::model::ModelSubAttemptSettlement]>,
+    pub model_sub_attempt_settlements: Arc<[crate::model::ApiCallEvent]>,
     /// Canonical model transport disconnect/reconnect boundary events admitted during the attempt.
     #[serde(default)]
     pub model_connection_events: Arc<[crate::model::ModelConnectionEvent]>,

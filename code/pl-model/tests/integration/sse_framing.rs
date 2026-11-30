@@ -77,10 +77,7 @@ async fn decoded_provider_failures_keep_the_redacted_http_request_id() {
                     }])
                     .build();
                 let failure = runtime
-                    .complete(
-                        request,
-                        ModelInvocationContext::in_memory(Default::default()),
-                    )
+                    .complete(request, ModelInvocationContext::new(Default::default()))
                     .await
                     .unwrap_err();
                 let provider = failure.source.provider_failure_ref().unwrap();
@@ -200,7 +197,7 @@ async fn http_body_failures_retry_but_invalid_sse_json_does_not() {
                         metadata: Default::default(),
                     }])
                     .build(),
-                ModelInvocationContext::in_memory(ModelSession::default()),
+                ModelInvocationContext::new(ModelSession::default()),
             )
             .await;
             if should_retry {
@@ -361,10 +358,7 @@ async fn native_compaction_retries_frozen_history_only_before_receiving_checkpoi
             let result = runtime
                 .compaction()
                 .unwrap()
-                .checkpoint(
-                    request,
-                    ModelInvocationContext::in_memory(Default::default()),
-                )
+                .checkpoint(request, ModelInvocationContext::new(Default::default()))
                 .await;
             if checkpoint_received {
                 let failure = result.unwrap_err();
@@ -462,7 +456,7 @@ async fn fragmented_sse_preserves_unicode_multiline_data_and_all_line_endings() 
                         metadata: Default::default(),
                     }])
                     .build(),
-                ModelInvocationContext::in_memory(ModelSession::default()),
+                ModelInvocationContext::new(ModelSession::default()),
             )
             .await
             .unwrap()

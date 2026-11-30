@@ -334,12 +334,7 @@ pub(super) enum MaintenanceCompletion {
         model: DynModelSession,
         result: Result<(), ModelError>,
     },
-    ModelSettlement {
-        sequence: u64,
-        result: Result<(), crate::model::ModelMemberError>,
-        reply: oneshot::Sender<Result<(), crate::model::ModelMemberError>>,
-    },
-    RetireModelSettlement(String),
+    RetireAuxiliaryModel(String),
     OutputRetry {
         results: Vec<(
             String,
@@ -370,20 +365,8 @@ impl Owner {
                 let _ = reply.send(super::cold::OutputRetryReply::Finished(result));
                 finished.cancel();
             }
-            MaintenanceCompletion::ModelSettlement {
-                sequence,
-                result,
-                reply,
-            } => {
-                self.model_settlement_jobs -= 1;
-                if result.is_ok() {
-                    self.confirm_flush(sequence);
-                }
-                let _ = reply.send(result);
-            }
-            MaintenanceCompletion::RetireModelSettlement(attempt) => {
-                self.model_settlement_jobs -= 1;
-                self.retire_model_settlement(&attempt);
+            MaintenanceCompletion::RetireAuxiliaryModel(attempt) => {
+                self.auxiliary_model_calls.remove(&attempt);
             }
         }
     }
@@ -1044,15 +1027,8 @@ impl Owner {
                 }));
             }
             CloseStage::Flush => {
-                // The original calls can still deliver incurred receipts while unwinding.
-                // Wait for their retirement and save confirmations before the final fence.
-                // Ordinary flush requests may await that fence themselves and must not block it.
-                if !deleting && self.model_settlement_jobs != 0 {
+                if !deleting && !self.auxiliary_model_calls.is_empty() {
                     return Ok(false);
-                }
-                if !deleting && self.cold.as_ref().is_some_and(|store| store.0.is_history()) {
-                    self.refresh_storage_pressure();
-                    self.check_model_settlements_saved()?;
                 }
                 self.resources = None;
                 if deleting {

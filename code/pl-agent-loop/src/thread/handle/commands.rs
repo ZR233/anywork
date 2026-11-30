@@ -171,15 +171,7 @@ pub(in crate::thread) enum LoopEvent {
     OpenAuxiliaryModel {
         caller: Option<String>,
         turn_id: Option<String>,
-        reply: oneshot::Sender<Result<ModelSettlementPort, crate::model::ModelMemberError>>,
-    },
-    SettleModel {
-        settlement: crate::model::ModelSubAttemptSettlement,
-        reply: super::model_settlement::SettlementReply,
-    },
-    VerifyModelSettlement {
-        settlement: crate::model::ModelSubAttemptSettlement,
-        reply: super::model_settlement::SettlementReply,
+        reply: oneshot::Sender<Result<ModelCallPort, crate::model::ModelMemberError>>,
     },
     RecordTaskObservation {
         caller: String,
@@ -296,9 +288,6 @@ impl LoopEvent {
                 let _ = reply.send(Err(current::CurrentError::Closed));
             }
             Self::OpenAuxiliaryModel { reply, .. } => {
-                let _ = reply.send(Err(crate::model::ModelMemberError::Closed));
-            }
-            Self::SettleModel { reply, .. } | Self::VerifyModelSettlement { reply, .. } => {
                 let _ = reply.send(Err(crate::model::ModelMemberError::Closed));
             }
             Self::RetryOutputStorage(reply) => {

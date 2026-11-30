@@ -10,50 +10,6 @@ use super::super::storage::calls::CallStatus;
 use super::ProjectionError;
 use super::billing::BillingFact;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use pl_core::{context::OpaquePayload, model::ModelSubAttemptSettlement};
-
-    #[test]
-    fn a_complete_set_of_counters_from_a_nonterminal_sample_stays_incomplete() -> anyhow::Result<()>
-    {
-        let settlements = [(0, "failed", false, 13), (1, "succeeded", true, 7)].into_iter().map(|(generation, outcome, terminal, input)| {
-            let payload = serde_json::json!({
-                "turnId": "turn", "attemptId": "a", "logicalRequestId": "a", "generation": generation,
-                "retry": generation,
-                "billing": {
-                    "inferenceId": format!("sub-attempt:1:a:{generation}"),
-                    "accountId": "account", "purpose": "turn", "recordedAt": 1,
-                    "attempt": {"logicalRequestId": "a", "coreAttemptId": "a", "generation": generation,
-                        "stage": "stream", "outcome": outcome, "usageIsTerminal": terminal},
-                    "accounting": {"usage": {"inputTokens": input, "outputTokens": 3, "cacheReadTokens": 0,
-                        "totalTokens": input + 3}, "pricing": {"kind": "disabled"}},
-                }
-            });
-            Ok(ModelSubAttemptSettlement {
-                turn_id: Some("turn".into()), attempt_id: "a".into(), generation,
-                payload: OpaquePayload::new("pl.model.sub-attempt-settlement", 2, payload.to_string())?,
-            })
-        }).collect::<anyhow::Result<Vec<_>>>()?;
-        let mut summary = UsageSummary::default();
-        for (index, settlement) in settlements.into_iter().enumerate() {
-            PreparedAccounting::prepare(&ThreadEffectBatch {
-                thread_id: "thread".into(),
-                sequence: index as u64 + 1,
-                model_sub_attempt_settlements: Arc::from([settlement]),
-                ..Default::default()
-            })?
-            .fold_into(&mut summary);
-        }
-        assert_eq!(summary.totals.inference_count, 2);
-        assert_eq!(summary.totals.total_tokens, 26);
-        assert_eq!(summary.diagnostics.incomplete_calls, 1);
-        assert!(summary.has_incomplete_usage());
-        Ok(())
-    }
-}
-
 /// Validated, body-free accounting belonging to exactly one effect.
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedAccounting {

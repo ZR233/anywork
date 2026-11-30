@@ -409,6 +409,13 @@ impl ThreadStorageSink {
         Ok(Self(inner))
     }
 
+    pub(crate) fn native_call_sink(&self) -> crate::studio::storage::calls::NativeCallSink {
+        self.0
+            .store
+            .calls()
+            .native_call_sink(&self.0.thread.root_thread_id, &self.0.thread.id)
+    }
+
     pub(crate) fn binding(&self) -> ThreadStorageBinding {
         ThreadStorageBinding::new(
             self.clone(),
@@ -1098,46 +1105,5 @@ impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
         read(&self.0, id).await.map_err(|error| ColdStoreError {
             source: error.into_boxed_dyn_error(),
         })
-    }
-    async fn read_saved_model_settlement(
-        &self,
-        thread: &str,
-        settlement: &pl_core::model::ModelSubAttemptSettlement,
-    ) -> Result<Option<pl_core::model::ModelSubAttemptSettlement>, ColdStoreError> {
-        if thread != self.0.thread.id {
-            return Err(cold_error("model settlement belongs to another Thread"));
-        }
-        let id =
-            pl_model::runtime::model_sub_attempt_id(&settlement.attempt_id, settlement.generation);
-        let history = history_store(&self.0)
-            .await
-            .map_err(|error| cold_error(&error.to_string()))?;
-        let Some(payload) = history
-            .read_saved_model_settlement(&format!("usage:settlement:{id}"))
-            .await
-            .map_err(|error| cold_error(&error.to_string()))?
-        else {
-            return Ok(None);
-        };
-        let original = pl_model::runtime::model_saved_sub_attempt_receipt(&payload)
-            .map_err(|error| cold_error(&error.to_string()))?;
-        let original = pl_core::model::ModelSubAttemptSettlement {
-            turn_id: original.turn_id,
-            attempt_id: original.attempt_id,
-            generation: original.generation,
-            payload,
-        };
-        Ok(Some(original))
-    }
-
-    async fn confirm_model_settlement(
-        &self,
-        thread: &str,
-        sequence: u64,
-    ) -> Result<(), ColdStoreError> {
-        if thread != self.0.thread.id {
-            return Err(cold_error("model settlement belongs to another Thread"));
-        }
-        self.0.channel.confirm_model_settlement(sequence).await
     }
 }

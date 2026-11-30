@@ -161,10 +161,7 @@ async fn registered_error_policy_controls_http_and_stream_failures_without_runti
             }])
             .build();
         let result = runtime
-            .complete(
-                request,
-                ModelInvocationContext::in_memory(Default::default()),
-            )
+            .complete(request, ModelInvocationContext::new(Default::default()))
             .await;
         if should_retry {
             assert_eq!(result.unwrap().content.as_deref(), Some("recovered"));
@@ -244,10 +241,7 @@ async fn extension_policy_keeps_unknown_and_malformed_failures_distinct() {
             }])
             .build();
         let failure = runtime
-            .complete(
-                request,
-                ModelInvocationContext::in_memory(Default::default()),
-            )
+            .complete(request, ModelInvocationContext::new(Default::default()))
             .await
             .unwrap_err();
         let provider = failure.source.provider_failure_ref().unwrap();
@@ -322,10 +316,7 @@ async fn a_registered_derivative_owns_its_catalog_and_request_policy() {
         }])
         .build();
     let response = runtime
-        .complete(
-            request,
-            ModelInvocationContext::in_memory(Default::default()),
-        )
+        .complete(request, ModelInvocationContext::new(Default::default()))
         .await
         .unwrap();
     assert_eq!(response.content.as_deref(), Some("provider result"));

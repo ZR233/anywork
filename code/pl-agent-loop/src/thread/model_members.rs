@@ -11,7 +11,7 @@ pub(super) struct MemberEffects {
     pub(super) completed: Arc<[crate::model::ModelCompletedMember]>,
     pub(super) started: Arc<[crate::model::ModelStartedMember]>,
     pub(super) content_available: Vec<crate::model::ModelContentAvailableMember>,
-    pub(super) settlements: Arc<[crate::model::ModelSubAttemptSettlement]>,
+    pub(super) settlements: Arc<[crate::model::ApiCallEvent]>,
     pub(super) connections: Arc<[crate::model::ModelConnectionEvent]>,
 }
 

@@ -434,7 +434,7 @@ async fn late_commentary_phase_corrects_text_metadata_without_final_authorizatio
                         CompletionRequest::builder()
                             .messages(vec![user_message("late phase")])
                             .build(),
-                        ModelInvocationContext::in_memory(ModelSession::default()),
+                        ModelInvocationContext::new(ModelSession::default()),
                     )
                     .await
                     .unwrap();
@@ -1661,7 +1661,7 @@ async fn reasoning_delta_without_any_identity_fails_instead_of_inventing_an_item
                 CompletionRequest::builder()
                     .messages(vec![user_message("unidentified reasoning")])
                     .build(),
-                ModelInvocationContext::in_memory(ModelSession::default()),
+                ModelInvocationContext::new(ModelSession::default()),
             )
             .await
             .expect_err("an unassociable reasoning delta fails instead of fabricating an item");
@@ -1740,12 +1740,10 @@ async fn a_provider_failure_withdraws_the_live_pair_before_the_attempt_returns()
         resources: None,
         cancellation: Default::default(),
     };
-    let mut session = ModelFactory::new(
-        pl_model::runtime::ThreadModel::new(runtime, None).with_in_memory_settlement(),
-    )
-    .open_session()
-    .await
-    .expect("model session opens");
+    let mut session = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None))
+        .open_session()
+        .await
+        .expect("model session opens");
     let call = session
         .prepare(request)
         .await
@@ -1947,7 +1945,6 @@ struct OutputQuotaStore {
     limit: u64,
     limit_model_attempts_only: bool,
     charges: Arc<Mutex<Vec<u64>>>,
-    settlements: Arc<Mutex<Vec<pl_core::model::ModelSubAttemptSettlement>>>,
 }
 
 impl OutputQuotaStore {
@@ -2021,12 +2018,8 @@ impl pl_core::thread::history_sink::HistorySink for OutputQuotaStore {
     fn admit(
         &self,
         _thread_id: &str,
-        write: std::sync::Arc<pl_core::thread::HistoryExport>,
+        _write: std::sync::Arc<pl_core::thread::HistoryExport>,
     ) -> Result<(), pl_core::thread::cold::ColdStoreError> {
-        self.settlements
-            .lock()
-            .expect("admitted settlement log")
-            .extend(write.effect.model_sub_attempt_settlements.iter().cloned());
         Ok(())
     }
 }
@@ -2691,7 +2684,15 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
     )
     .expect("thread starts");
     let charges = Arc::new(Mutex::new(Vec::new()));
-    let settlements = Arc::new(Mutex::new(Vec::new()));
+    #[derive(Debug, Default)]
+    struct Receipts(Mutex<Vec<pl_core::model::ApiCallEvent>>);
+    impl pl_core::thread::ApiCallEventSink for Receipts {
+        fn publish(&self, event: pl_core::model::ApiCallEvent) {
+            self.0.lock().unwrap().push(event);
+        }
+    }
+    let settlements = Arc::new(Receipts::default());
+    thread.install_api_call_sink(settlements.clone());
     thread
         .attach_history(pl_core::thread::history_sink::HistorySinkHandle::new(
             OutputQuotaStore {
@@ -2702,7 +2703,6 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
                 // this regression limits only the one model attempt that exposes the call twice.
                 limit_model_attempts_only: true,
                 charges: charges.clone(),
-                settlements: settlements.clone(),
             },
         ))
         .await
@@ -2781,7 +2781,11 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
             .any(|&charge| charge > store_charge_before_terminal),
         "the terminal settlement adds a real charge to the same reservation"
     );
-    let admitted = settlements.lock().expect("admitted settlement log").clone();
+    let admitted = settlements
+        .0
+        .lock()
+        .expect("admitted settlement log")
+        .clone();
     assert_eq!(
         admitted.len(),
         1,
@@ -2873,7 +2877,7 @@ data: {\"type\":\"response.output_text.delta\",\"item_id\":\"message-1\",\"outpu
             CompletionRequest::builder()
                 .messages(vec![user_message("unbounded")])
                 .build(),
-            ModelInvocationContext::in_memory(ModelSession::default()),
+            ModelInvocationContext::new(ModelSession::default()),
         ),
     )
     .await

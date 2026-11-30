@@ -105,7 +105,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None,
     )?;
     let context = || {
-        ModelInvocationContext::in_memory(Default::default())
+        ModelInvocationContext::new(Default::default())
             .with_cancellation(Some(CancellationToken::new()))
     };
 

@@ -147,7 +147,6 @@ impl StudioRuntime {
                 settings_updates: settings_updates.subscribe(),
                 store: store.clone(),
                 events: product_events.clone(),
-                performance: model_performance.clone(),
                 sessions: sessions.downgrade(),
                 writer: persistence.clone(),
                 recovery: recovery.clone(),

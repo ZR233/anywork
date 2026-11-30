@@ -267,6 +267,7 @@ impl SessionRuntime {
         });
         let current = binding.as_ref().map(|binding| binding.conversation.clone());
         let attachment = self.0.state().close.attachment.clone();
+        thread.install_api_call_sink(Arc::new(storage.native_call_sink()));
         let completion = retain_attachment(attachment, thread, storage, current);
         self.0
             .state()

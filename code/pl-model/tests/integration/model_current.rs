@@ -56,19 +56,16 @@ fn endpoint_factory(base_url: impl Into<String>) -> ModelFactory {
         .extra
         .binding
         .set_transport(ModelTransportProfile::responses_http());
-    ModelFactory::new(
-        ThreadModel::new(
-            pl_model::runtime::new_with_account_id(
-                "fixture",
-                // This fixture exercises OpenAI's structured server errors and continuation rules.
-                pl_model::protocol::providers::openai::endpoint(Some(base_url.into())),
-                model,
-            )
-            .unwrap(),
-            None,
+    ModelFactory::new(ThreadModel::new(
+        pl_model::runtime::new_with_account_id(
+            "fixture",
+            // This fixture exercises OpenAI's structured server errors and continuation rules.
+            pl_model::protocol::providers::openai::endpoint(Some(base_url.into())),
+            model,
         )
-        .with_in_memory_settlement(),
-    )
+        .unwrap(),
+        None,
+    ))
 }
 
 fn recovery_info(transport: ModelTransportProfile) -> ModelDefinition {
@@ -148,8 +145,7 @@ fn recovery_factory_with_endpoint(
             pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap(),
             reasoning,
         )
-        .with_hosted_tools(hosted)
-        .with_in_memory_settlement(),
+        .with_hosted_tools(hosted),
     )
 }
 

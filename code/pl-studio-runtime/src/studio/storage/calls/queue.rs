@@ -62,6 +62,7 @@ pub(super) struct PreparedRecord {
     pub(super) record: CallLogRecord,
     pub(super) line: String,
     pub(super) hash: String,
+    pub(super) billing: Option<pl_core::context::OpaquePayload>,
     pub(super) truncated: bool,
     /// Bound to `record` after final truncation selection; never decoded from JSONL.
     pub(super) throughput_valid: bool,
@@ -117,13 +118,20 @@ impl PreparedRecord {
             record,
             line,
             hash,
+            billing: None,
             truncated,
             throughput_valid,
         })
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.line.len() + 1 + std::mem::size_of::<bool>()
+        self.line.len()
+            + 1
+            + std::mem::size_of::<bool>()
+            + self
+                .billing
+                .as_ref()
+                .map_or(0, |event| event.content().len())
     }
 }
 

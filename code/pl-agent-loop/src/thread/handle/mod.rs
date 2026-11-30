@@ -16,6 +16,7 @@ pub struct ThreadHandle {
     _lifetime: Arc<HandleLifetime>,
     pub(in crate::thread) user_commands: mpsc::Sender<UserCommand>,
     pub(in crate::thread) events: mpsc::Sender<LoopEvent>,
+    call_events: super::model_calls::CallEvents,
     api_stats: Arc<super::api_stats::ApiTelemetryBus>,
     domain_events: Arc<super::loop_events::LoopEventBus>,
     interrupt: cancellation::InterruptHandle,

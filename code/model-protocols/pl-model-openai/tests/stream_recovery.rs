@@ -89,7 +89,7 @@ async fn complete(
         tokio::select! {
             biased;
             _ = server => unreachable!(),
-            result = runtime.complete(request, ModelInvocationContext::in_memory(Default::default())) => result,
+            result = runtime.complete(request, ModelInvocationContext::new(Default::default())) => result,
         }
     })
     .await
