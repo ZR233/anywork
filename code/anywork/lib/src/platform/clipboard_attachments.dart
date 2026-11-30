@@ -5,12 +5,28 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:pasteboard/pasteboard.dart';
 
-abstract interface class ClipboardImageReader {
-  Future<Uint8List?> readImage();
+sealed class ClipboardAttachment {
+  const ClipboardAttachment();
 }
 
-final clipboardImageReaderProvider = Provider<ClipboardImageReader>(
-  (ref) => const SystemClipboardImageReader(),
+final class ClipboardAttachmentFiles extends ClipboardAttachment {
+  const ClipboardAttachmentFiles(this.paths);
+
+  final List<String> paths;
+}
+
+final class ClipboardAttachmentImage extends ClipboardAttachment {
+  const ClipboardAttachmentImage(this.pngBytes);
+
+  final Uint8List pngBytes;
+}
+
+abstract interface class ClipboardAttachmentReader {
+  Future<ClipboardAttachment?> read();
+}
+
+final clipboardAttachmentReaderProvider = Provider<ClipboardAttachmentReader>(
+  (ref) => const SystemClipboardAttachmentReader(),
 );
 
 abstract interface class ClipboardImageStager {
@@ -56,11 +72,15 @@ final class SystemClipboardImageStager implements ClipboardImageStager {
   }
 }
 
-final class SystemClipboardImageReader implements ClipboardImageReader {
-  const SystemClipboardImageReader();
+final class SystemClipboardAttachmentReader
+    implements ClipboardAttachmentReader {
+  const SystemClipboardAttachmentReader();
 
   @override
-  Future<Uint8List?> readImage() async {
+  Future<ClipboardAttachment?> read() async {
+    final paths = await Pasteboard.files();
+    if (paths.isNotEmpty) return ClipboardAttachmentFiles(paths);
+
     final encoded = await Pasteboard.image;
     if (encoded == null || encoded.isEmpty) return null;
 
@@ -74,7 +94,9 @@ final class SystemClipboardImageReader implements ClipboardImageReader {
         if (png == null) {
           throw StateError('Clipboard image could not be encoded as PNG.');
         }
-        return png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes);
+        return ClipboardAttachmentImage(
+          png.buffer.asUint8List(png.offsetInBytes, png.lengthInBytes),
+        );
       } finally {
         frame.image.dispose();
       }

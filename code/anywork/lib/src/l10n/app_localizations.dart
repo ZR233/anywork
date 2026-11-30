@@ -6270,7 +6270,7 @@ abstract class AppLocalizations {
   /// No description provided for @composerClipboardReadFailed.
   ///
   /// In en, this message translates to:
-  /// **'Unable to read the clipboard image.'**
+  /// **'Unable to read the clipboard.'**
   String get composerClipboardReadFailed;
 
   /// No description provided for @settingsModelOutputCapabilities.

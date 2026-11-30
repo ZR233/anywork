@@ -355,7 +355,7 @@ impl StudioRuntime {
     async fn refresh_thread_catalog(
         &self,
         sources: &CatalogSources,
-        attempted: &mut Option<String>,
+        attempted: &mut Option<(u64, String)>,
         id: &str,
         thread: &ThreadHandle,
         stopping: &tokio_util::sync::CancellationToken,
@@ -396,10 +396,16 @@ impl StudioRuntime {
         if snapshot.lifecycle != ThreadLifecycle::Open {
             return;
         }
+        let base_revision = snapshot.runtime_bundle.revision;
         let fingerprint = catalog_fingerprint(sources, &snapshot);
-        if attempted.as_ref() == Some(&fingerprint) {
+        if attempted.as_ref().is_some_and(|(revision, previous)| {
+            *revision == base_revision && previous == &fingerprint
+        }) {
             return;
         }
+        // The candidate and its fingerprint describe the same observed authorization.
+        // Reading live bot configuration again could assemble a newer grant under this key.
+        let bot_tools_enabled = sources.0.keys().any(|key| key.starts_with("bot-tools:"));
         tracing::debug!(target: "thread_preparation", thread_id = %id, stage = "catalog_refresh", "starting");
         let attempt = cancellation.child_token();
         let result = {
@@ -419,6 +425,7 @@ impl StudioRuntime {
                             config: &self.config_runtime,
                             thread,
                             snapshot: &snapshot,
+                            bot_tools_enabled: Some(bot_tools_enabled),
                         },
                         attempt.clone(),
                         identity,
@@ -460,7 +467,9 @@ impl StudioRuntime {
                     () = stopping.cancelled() => return,
                     () = cancellation.cancelled() => return,
                     _ = changed.changed() => return,
-                    result = receipt.installed() => result.map(|_| ()).map_err(anyhow::Error::new),
+                    result = receipt.installed() => result
+                        .map(|installed| installed.runtime_bundle.revision)
+                        .map_err(anyhow::Error::new),
                 }
             }
             Err(error) => Err(error),
@@ -474,8 +483,9 @@ impl StudioRuntime {
             self.thread_factory.notify_lsp_binding_changed();
             tracing::debug!(target: "thread_preparation", thread_id = id, stage = "catalog_install", "completed");
         }
-        // Cache attempts, including failures, until an input revision changes.
-        // Recovery issues remain visible; only successful transfer commits a binding.
+        // Cache an attempt against its resulting bundle, or its base on failure.
+        // A superseding source update can win the wait after Core has installed a
+        // different bundle. Returning to a previous fingerprint must then refresh it.
         if stopping.is_cancelled()
             || cancellation.is_cancelled()
             || sources.0 != latest.borrow().0
@@ -483,7 +493,10 @@ impl StudioRuntime {
         {
             return;
         }
-        *attempted = Some(fingerprint);
+        *attempted = Some((
+            result.as_ref().copied().unwrap_or(base_revision),
+            fingerprint,
+        ));
         self.publish_tool_refresh_result(id, thread, result.as_ref().err());
     }
 

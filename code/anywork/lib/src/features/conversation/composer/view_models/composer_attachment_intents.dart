@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:anywork_client/studio_client.dart';
 
-import '../../../../platform/clipboard_image_reader.dart';
+import '../../../../platform/clipboard_attachments.dart';
 import '../../../../platform/dropped_attachments.dart';
 import '../../../../platform/dropped_file.dart';
 import '../../../../platform/file_picking.dart';
@@ -23,7 +23,7 @@ final class ComposerAttachmentIntents {
 
   final ComposerTarget target;
   final AnyworkClient client;
-  final ClipboardImageReader clipboard;
+  final ClipboardAttachmentReader clipboard;
   final AttachmentPathPicker pickPaths;
   final ComposerInputState? Function() input;
   final ThreadModeId? mode;
@@ -88,19 +88,22 @@ final class ComposerAttachmentIntents {
           capability.modality == ModelModalityView.image &&
           capability.supportsSource(ModelInputSourceView.local),
     );
-    Uint8List? bytes;
+    ClipboardAttachment? attachment;
     try {
-      bytes = await clipboard.readImage();
+      attachment = await clipboard.read();
     } catch (_) {
       if (!_enabled || !textPaste.isCurrent()) return;
       throw ComposerClipboardFailure.readFailed;
     }
     if (!_enabled || !textPaste.isCurrent()) return;
-    if (bytes == null) {
-      await textPaste.invoke();
-    } else {
-      if (!supportsImages) throw ComposerClipboardFailure.unsupportedImage;
-      await _image(bytes);
+    switch (attachment) {
+      case ClipboardAttachmentFiles(:final paths):
+        await _local(paths);
+      case ClipboardAttachmentImage(:final pngBytes):
+        if (!supportsImages) throw ComposerClipboardFailure.unsupportedImage;
+        await _image(pngBytes);
+      case null:
+        await textPaste.invoke();
     }
   }
 

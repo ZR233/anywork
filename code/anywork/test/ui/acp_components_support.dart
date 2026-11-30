@@ -78,6 +78,7 @@ final class AcpComponentHarness {
     List<AcpSessionUpdateView> updates = const [],
     bool resume = false,
     bool child = false,
+    TestConversationTransport? transport,
   }) async {
     final target = AcpSessionTargetView(
       sessionId: 'session',
@@ -108,30 +109,30 @@ final class AcpComponentHarness {
       const AcpSettledFrameView(AcpSuccessView<void>(null)),
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
-    final transport = TestConversationTransport()
-      ..seedThread(
-        SessionDirectoryRow(
-          sessionId: 'session',
-          agentId: 'agent',
-          parentAgentId: child ? 'root-agent' : null,
-          threadId: threadId,
-          workspaceId: 'workspace',
-          title: 'ACP 测试会话',
-          mode: null,
-          delegationMode: DelegationMode.profile,
-          delegationPreference: DelegationPreference.balanced,
-          workspacePath: '/project',
-          role: child ? 'executor' : 'root',
-          backend: const AcpAgentBackendView(
-            reference: AcpSessionReferenceView(
-              accountId: 'account',
-              acpSessionId: 'remote',
-              cwd: '/project',
-            ),
+    transport ??= TestConversationTransport();
+    transport.seedThread(
+      SessionDirectoryRow(
+        sessionId: 'session',
+        agentId: 'agent',
+        parentAgentId: child ? 'root-agent' : null,
+        threadId: threadId,
+        workspaceId: 'workspace',
+        title: 'ACP 测试会话',
+        mode: null,
+        delegationMode: DelegationMode.profile,
+        delegationPreference: DelegationPreference.balanced,
+        workspacePath: '/project',
+        role: child ? 'executor' : 'root',
+        backend: const AcpAgentBackendView(
+          reference: AcpSessionReferenceView(
+            accountId: 'account',
+            acpSessionId: 'remote',
+            cwd: '/project',
           ),
-          updatedAt: DateTime.utc(2025),
         ),
-      );
+        updatedAt: DateTime.utc(2025),
+      ),
+    );
     final accounts = _AcpComponentAccountPorts();
     final graph = testAppGraph(
       transport: transport,

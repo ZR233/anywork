@@ -119,6 +119,7 @@ impl StudioRuntime {
                     config: &self.config_runtime,
                     thread,
                     snapshot: &candidate,
+                    bot_tools_enabled: None,
                 },
                 cancellation,
                 desired,
