@@ -359,7 +359,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
             runtime.store.thread_persistence().clone(),
             None,
             epoch,
-            crate::studio::storage::current_writer::CurrentSource::from_thread(previous.clone()),
+            crate::agent_host::current_writer::CurrentSource::from_thread(previous.clone()),
         )
         .await?;
     previous

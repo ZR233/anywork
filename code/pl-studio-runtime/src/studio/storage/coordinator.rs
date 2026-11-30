@@ -175,7 +175,7 @@ struct ThreadStatus {
 #[derive(Debug)]
 struct RegisteredCurrentWriter {
     directory_key: String,
-    writer: Arc<super::current_writer::CurrentWriter>,
+    writer: Arc<crate::agent_host::current_writer::CurrentWriter>,
 }
 
 #[derive(Debug)]
@@ -304,7 +304,8 @@ impl ThreadPersistenceCoordinator {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             registered_current(&threads, thread_id, &directory, &directory_key)?.is_some()
         };
-        let file = super::current_file::CurrentFile::new(directory, thread_id.to_owned());
+        let file =
+            crate::agent_host::current_file::CurrentFile::new(directory, thread_id.to_owned());
         let Some(original) = file.legacy_bytes().await? else {
             return Ok(());
         };
@@ -327,7 +328,7 @@ impl ThreadPersistenceCoordinator {
         &self,
         thread_id: &str,
         directory: PathBuf,
-    ) -> Result<Arc<super::current_writer::CurrentWriter>> {
+    ) -> Result<Arc<crate::agent_host::current_writer::CurrentWriter>> {
         anyhow::ensure!(!thread_id.is_empty(), "current Thread identity is empty");
         let (directory, directory_key) = current_directory(directory, true)
             .await?
@@ -355,8 +356,8 @@ impl ThreadPersistenceCoordinator {
             });
         let weak = Arc::downgrade(&self.0);
         let recovery = Arc::downgrade(&self.0);
-        let writer = super::current_writer::CurrentWriter::with_saved_hook(
-            super::current_file::CurrentFile::new(directory, thread_id.to_owned()),
+        let writer = crate::agent_host::current_writer::CurrentWriter::with_saved_hook(
+            crate::agent_host::current_file::CurrentFile::new(directory, thread_id.to_owned()),
             move || {
                 if let Some(inner) = weak.upgrade() {
                     ThreadPersistenceCoordinator(inner).refresh();
@@ -380,7 +381,7 @@ impl ThreadPersistenceCoordinator {
     pub(crate) fn release_current_writer(
         &self,
         thread_id: &str,
-        writer: &Arc<super::current_writer::CurrentWriter>,
+        writer: &Arc<crate::agent_host::current_writer::CurrentWriter>,
     ) {
         if !writer.is_joined() {
             return;
@@ -1432,7 +1433,9 @@ mod tests {
     -> Result<()> {
         use pl_core::thread::current::{RuntimeEpoch, ThreadCurrent};
         let temp = tempfile::tempdir()?;
-        let path = temp.path().join(crate::studio::paths::CURRENT_FILE_NAME);
+        let path = temp
+            .path()
+            .join(crate::agent_host::current_file::CURRENT_FILE_NAME);
         let id = "current-admission";
         let coordinator = ThreadPersistenceCoordinator::default();
         let mut legacy = serde_json::to_value(ThreadCurrent::new(id.into(), RuntimeEpoch::new()))?;

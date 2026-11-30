@@ -18,7 +18,9 @@ use pl_core::{
 use tokio_util::sync::CancellationToken;
 
 use crate::resource_store::FileResourceStore;
-use crate::studio::paths::CURRENT_FILE_NAME;
+use crate::studio::storage::{saved_tools, tool_result_upgrade};
+
+pub(crate) const CURRENT_FILE_NAME: &str = "current.json";
 
 /// The physical writer owns the path and encoded bytes until the complete write settles.
 type CurrentWrite = Arc<dyn Fn(PathBuf, Vec<u8>) -> BoxFuture<'static, Result<()>> + Send + Sync>;
@@ -50,7 +52,7 @@ fn current_version(bytes: &[u8]) -> Result<u32> {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum CurrentRead {
+pub(crate) enum CurrentRead {
     Strict,
     ReadOnly,
     Maintenance,
@@ -66,18 +68,18 @@ fn decode_current(bytes: &[u8], thread_id: &str, mode: CurrentRead) -> Result<Th
     }
     let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
     if version == 1 {
-        super::tool_result_upgrade::upgrade_state(&mut old)?;
+        tool_result_upgrade::upgrade_state(&mut old)?;
     }
     if let Some(tools) = old.pointer_mut("/state/discoveredTools") {
-        super::saved_tools::upgrade_catalog(tools)?;
+        saved_tools::upgrade_catalog(tools)?;
     }
     if let Some(tools) = old.pointer_mut("/modelCall/tools") {
-        super::saved_tools::upgrade_catalog(tools)?;
+        saved_tools::upgrade_catalog(tools)?;
     }
     old["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
     let mut current = ThreadCurrent::from_json(&serde_json::to_vec(&old)?, thread_id)?;
     if version == 1 {
-        super::tool_result_upgrade::upgrade_pending_tool_messages(&mut current.state)?;
+        tool_result_upgrade::upgrade_pending_tool_messages(&mut current.state)?;
     }
     Ok(current)
 }
@@ -98,7 +100,7 @@ pub(crate) async fn verify_for_upgrade(
 }
 
 #[derive(Clone)]
-pub(super) struct CurrentFile {
+pub(crate) struct CurrentFile {
     directory: PathBuf,
     thread_id: String,
     write: CurrentWrite,
@@ -114,7 +116,7 @@ impl std::fmt::Debug for CurrentFile {
 }
 
 impl CurrentFile {
-    pub(super) fn new(directory: PathBuf, thread_id: String) -> Self {
+    pub(crate) fn new(directory: PathBuf, thread_id: String) -> Self {
         Self {
             directory,
             thread_id,
@@ -146,11 +148,11 @@ impl CurrentFile {
     }
 
     #[cfg(test)]
-    pub(super) async fn load(&self) -> Result<Option<ThreadCurrent>> {
+    pub(crate) async fn load(&self) -> Result<Option<ThreadCurrent>> {
         self.read(CurrentRead::Strict).await
     }
 
-    pub(super) async fn read(&self, mode: CurrentRead) -> Result<Option<ThreadCurrent>> {
+    pub(crate) async fn read(&self, mode: CurrentRead) -> Result<Option<ThreadCurrent>> {
         Ok(self
             .load_with_bytes(mode)
             .await?
@@ -167,7 +169,7 @@ impl CurrentFile {
     }
 
     /// Identifies a legacy file without decoding its producer state or verifying its resources.
-    pub(super) async fn legacy_bytes(&self) -> Result<Option<Vec<u8>>> {
+    pub(crate) async fn legacy_bytes(&self) -> Result<Option<Vec<u8>>> {
         let Some(bytes) = self.read_bytes().await? else {
             return Ok(None);
         };
@@ -179,7 +181,7 @@ impl CurrentFile {
         }
     }
 
-    pub(super) async fn prepare_legacy(
+    pub(crate) async fn prepare_legacy(
         &self,
         original: Vec<u8>,
     ) -> Result<(ThreadCurrent, Vec<u8>)> {
@@ -188,7 +190,7 @@ impl CurrentFile {
     }
 
     /// The coordinator owns Current admission for this directory through legacy publication.
-    pub(super) fn publish_legacy(&self, current: &ThreadCurrent, original: &[u8]) -> Result<()> {
+    pub(crate) fn publish_legacy(&self, current: &ThreadCurrent, original: &[u8]) -> Result<()> {
         let encoded = serde_json::to_vec(current)?;
         let backup_root = self.directory.join("migration-backups");
         let backup = backup_root.join(match current_version(original)? {
@@ -287,7 +289,7 @@ impl CurrentFile {
 
     /// Encoding and the complete write are owned by the writer until they finish.
     /// The previous complete snapshot remains readable until the replacement is committed.
-    pub(super) async fn save(&self, current: impl Into<Arc<ThreadCurrent>>) -> Result<()> {
+    pub(crate) async fn save(&self, current: impl Into<Arc<ThreadCurrent>>) -> Result<()> {
         let current = current.into();
         let (bytes, encode_elapsed) = tokio::task::spawn_blocking(move || {
             let started = Instant::now();

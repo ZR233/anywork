@@ -1,11 +1,8 @@
 pub(crate) mod calls;
 pub(crate) mod coordinator;
-mod current_file;
-pub(crate) use current_file::{read_for_upgrade, verify_for_upgrade};
-pub(crate) mod current_writer;
 pub(crate) mod history;
 pub(crate) mod legacy_checkpoint;
-mod saved_tools;
+pub(crate) mod saved_tools;
 pub(crate) mod sqlite_util;
 pub(crate) mod state;
 pub(crate) mod thread_writer;

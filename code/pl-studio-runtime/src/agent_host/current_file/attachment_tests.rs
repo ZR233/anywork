@@ -21,8 +21,8 @@ use pl_model::runtime::{attachment_content, decode_attachment};
 
 use super::{CurrentFile, VerifiedResources, verify_recovery_resources};
 use crate::{
+    agent_host::current_file::CURRENT_FILE_NAME,
     resource_store::{FileResourceStore, RESOURCE_ID_PREFIX},
-    studio::paths::CURRENT_FILE_NAME,
 };
 
 const THREAD: &str = "attachment-current";
@@ -517,9 +517,8 @@ async fn known_attachment_decode_errors_fail_but_unrelated_opaque_stays_transpar
 
 #[tokio::test(start_paused = true)]
 async fn media_save_failure_preserves_old_current_and_receipt() -> Result<()> {
-    use crate::studio::storage::{
-        coordinator::ThreadPersistenceCoordinator, current_writer::CurrentSource, state::StateStore,
-    };
+    use crate::agent_host::current_writer::CurrentSource;
+    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
     use std::sync::Mutex;
     let directory = tempfile::tempdir()?;
     let resources = FileResourceStore::new(directory.path().join("resources"));

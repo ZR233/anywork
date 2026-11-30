@@ -147,7 +147,7 @@ impl ConversationStore {
         let current = state.current_save_state().ok();
         if current.as_ref().is_some_and(|current| {
             current.runtime_epoch == Some(epoch)
-                && current.lifecycle == super::storage::current_writer::CurrentLifecycle::Open
+                && current.lifecycle == crate::agent_host::current_writer::CurrentLifecycle::Open
         }) {
             return Ok(());
         }
@@ -185,13 +185,14 @@ impl ConversationStore {
         }
         let previous = match current.as_ref() {
             Some(current)
-                if current.lifecycle == super::storage::current_writer::CurrentLifecycle::Open =>
+                if current.lifecycle
+                    == crate::agent_host::current_writer::CurrentLifecycle::Open =>
             {
                 current.runtime_epoch
             }
             Some(current)
                 if current.lifecycle
-                    == super::storage::current_writer::CurrentLifecycle::Closing =>
+                    == crate::agent_host::current_writer::CurrentLifecycle::Closing =>
             {
                 anyhow::bail!("current writer is still closing its registered owner");
             }
@@ -202,7 +203,7 @@ impl ConversationStore {
                 self.persistence.clone(),
                 previous,
                 epoch,
-                super::storage::current_writer::CurrentSource::from_thread(handle),
+                crate::agent_host::current_writer::CurrentSource::from_thread(handle),
             )
             .await
     }

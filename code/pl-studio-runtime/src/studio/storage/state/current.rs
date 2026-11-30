@@ -9,13 +9,12 @@ use pl_core::thread::{
     current::{CurrentSaveGate, RuntimeEpoch, ThreadCurrent},
 };
 
-use super::super::current_writer::CurrentSaveReceipt;
-use super::super::{
-    coordinator::ThreadPersistenceCoordinator,
-    current_file::{CurrentFile, CurrentRead},
-    current_writer::{CurrentSaveState, CurrentSource, CurrentWriter},
-};
+use super::super::coordinator::ThreadPersistenceCoordinator;
 use super::StateStore;
+use crate::agent_host::{
+    current_file::{CurrentFile, CurrentRead},
+    current_writer::{CurrentSaveReceipt, CurrentSaveState, CurrentSource, CurrentWriter},
+};
 
 #[derive(Clone)]
 pub(super) struct CurrentRegistration {
@@ -269,7 +268,7 @@ mod tests {
                 ),
             )
             .await?;
-        let path = directory.join(crate::studio::paths::CURRENT_FILE_NAME);
+        let path = directory.join(crate::agent_host::current_file::CURRENT_FILE_NAME);
         let current = ThreadCurrent::new(id.into(), epoch);
         let current_bytes = serde_json::to_vec_pretty(&current)?;
         std::fs::write(&path, &current_bytes)?;
@@ -660,7 +659,9 @@ mod tests {
             "a missing directory is identified only after real creation"
         );
         assert!(
-            !fresh.join(crate::studio::paths::CURRENT_FILE_NAME).exists(),
+            !fresh
+                .join(crate::agent_host::current_file::CURRENT_FILE_NAME)
+                .exists(),
             "preparation creates no current JSON"
         );
         let epoch = RuntimeEpoch::new();

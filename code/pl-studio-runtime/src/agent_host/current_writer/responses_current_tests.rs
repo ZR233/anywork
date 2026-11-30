@@ -38,8 +38,9 @@ use tokio::{task::JoinHandle, time::timeout};
 use tokio_util::sync::CancellationToken;
 
 use super::CurrentSource;
+use crate::agent_host::current_file::CURRENT_FILE_NAME;
 use crate::studio::{
-    StudioStore, paths::CURRENT_FILE_NAME, storage::coordinator::ThreadPersistenceCoordinator,
+    StudioStore, storage::coordinator::ThreadPersistenceCoordinator,
     thread_factory::recovery::load_current_for_recovery,
 };
 

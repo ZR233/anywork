@@ -37,7 +37,7 @@ pub(crate) struct CurrentSource {
     >,
     finish: Arc<dyn Fn(RuntimeEpoch) -> BoxFuture<'static, Result<ThreadCurrent>> + Send + Sync>,
     /// Only the concrete Core binding has observations. The writer owns and joins its subscription.
-    pub(super) observations: Option<ThreadHandle>,
+    pub(crate) observations: Option<ThreadHandle>,
 }
 
 impl CurrentSource {
@@ -285,7 +285,7 @@ impl CurrentWriter {
         Self::with_saved_hook(file, on_change, |_| {})
     }
 
-    pub(super) fn with_saved_hook(
+    pub(crate) fn with_saved_hook(
         file: CurrentFile,
         on_change: impl Fn() + Send + Sync + 'static,
         on_saved: impl Fn(&str) + Send + Sync + 'static,
@@ -330,10 +330,10 @@ impl CurrentWriter {
         })
     }
 
-    pub(super) fn directory(&self) -> &std::path::Path {
+    pub(crate) fn directory(&self) -> &std::path::Path {
         self.file.directory()
     }
-    pub(super) fn is_joined(&self) -> bool {
+    pub(crate) fn is_joined(&self) -> bool {
         self.shared.read(|s| s.joined)
     }
     pub(crate) fn snapshot(&self) -> CurrentSaveState {
@@ -366,7 +366,7 @@ impl CurrentWriter {
         self.flush_at_revision(epoch, None).await
     }
 
-    pub(super) async fn flush_at_revision(
+    pub(crate) async fn flush_at_revision(
         &self,
         epoch: RuntimeEpoch,
         minimum_revision: Option<u64>,
@@ -891,10 +891,8 @@ fn utc_millis() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::{
-        paths::CURRENT_FILE_NAME,
-        storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore},
-    };
+    use crate::agent_host::current_file::CURRENT_FILE_NAME;
+    use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
     use pl_core::{
         context::{ContextContent, OpaquePayload},
         model::{

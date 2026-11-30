@@ -474,7 +474,7 @@ async fn incompatible_saved_worktree_preserves_original_facts_and_files() -> Res
             store.thread_persistence().clone(),
             None,
             epoch,
-            crate::studio::storage::current_writer::CurrentSource::from_thread(core.clone()),
+            crate::agent_host::current_writer::CurrentSource::from_thread(core.clone()),
         )
         .await?;
 
@@ -671,7 +671,7 @@ async fn removed_source_still_uses_managed_root_for_new_directory_and_review_mem
                 store.thread_persistence().clone(),
                 None,
                 epoch,
-                crate::studio::storage::current_writer::CurrentSource::from_thread(core.clone()),
+                crate::agent_host::current_writer::CurrentSource::from_thread(core.clone()),
             )
             .await?;
 

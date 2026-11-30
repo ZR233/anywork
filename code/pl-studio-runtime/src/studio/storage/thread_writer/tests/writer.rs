@@ -13,7 +13,7 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
     use pl_core::thread::current::ThreadCurrent;
     use serde_json::json;
 
-    let original = include_bytes!("../../current_file/current_v2.json");
+    let original = include_bytes!("../../../../agent_host/current_file/current_v2.json");
     let directory = tempfile::tempdir()?;
     let store = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
     let thread = test_thread("saved-tool-catalog");
@@ -402,7 +402,7 @@ async fn assert_saved_tool_payload_is_queryable(
     current.state.tasks.insert(task.id.clone(), task.clone());
     let paths = fixture.store.registered_session_paths(&id)?;
     let current_file =
-        crate::studio::storage::current_file::CurrentFile::new(paths.root().to_owned(), id.clone());
+        crate::agent_host::current_file::CurrentFile::new(paths.root().to_owned(), id.clone());
     if cancelled {
         current.state.deliveries = deliveries;
         current_file.save(current).await?;

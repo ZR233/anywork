@@ -237,7 +237,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let current = owner.capture_current(CancellationToken::new()).await?;
     assert!(current.state.deliveries.is_empty());
     let current_file =
-        crate::studio::storage::current_file::CurrentFile::new(paths.root().to_owned(), id.into());
+        crate::agent_host::current_file::CurrentFile::new(paths.root().to_owned(), id.into());
     current_file.save(current).await?;
     finish_history(&fixture.sink, id, owner.snapshot().commit_sequence).await?;
     projector.await?;

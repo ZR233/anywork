@@ -110,7 +110,12 @@ impl StudioStore {
             let state = self.state_for(workspace_id, thread_id)?;
             // Only the named maintenance boundary may import a v2 TOML-only session. The
             // presence of Current prevents import. Its reader owns decoding and validation.
-            if !tokio::fs::try_exists(session.root().join(super::paths::CURRENT_FILE_NAME)).await?
+            if !tokio::fs::try_exists(
+                session
+                    .root()
+                    .join(crate::agent_host::current_file::CURRENT_FILE_NAME),
+            )
+            .await?
                 && state.legacy_checkpoint().await?.is_some()
             {
                 self.thread_persistence
