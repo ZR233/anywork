@@ -33,6 +33,56 @@ fn migration_child_profile() -> crate::AgentProfileSnapshot {
     }
 }
 
+#[test]
+fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> Result<()> {
+    use super::{InstructionAssembler, InstructionAssemblyRequest, InstructionSourceKind};
+    use crate::agent::definition::ResolvedAgentDefinition;
+
+    let profile = crate::AgentProfileSnapshot {
+        profile_id: "custom".into(),
+        system_instructions: "My `subagent-workflow` rule\n\nMy `project-communication` rule"
+            .into(),
+        system: false,
+        ..migration_child_profile()
+    };
+    let agent = ResolvedAgentDefinition::from_profile(&profile)?;
+    let config = crate::config::InstructionsConfig {
+        base_override: "Use my base instructions".into(),
+        ..Default::default()
+    };
+    let model = pl_model::model::ModelDefinition::compatible("test");
+    let dir = tempfile::tempdir()?;
+    let project_rules = "Use the project-specific `tools.exec_command(args)` example";
+    std::fs::write(dir.path().join("AGENTS.md"), project_rules)?;
+    let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
+        instructions: Some(&config),
+        skills: None,
+        skill_catalog: None,
+        agent: &agent,
+        mode: None,
+        model: &model,
+        workspace_root: dir.path(),
+        current_dir: dir.path(),
+        workspace_documents: None,
+        delegation_preference: None,
+        execution_environment: None,
+        non_interactive: true,
+        delegation_available: false,
+    })?;
+    assert_eq!(
+        snapshot.base.source.kind,
+        InstructionSourceKind::ConfigBaseOverride
+    );
+    assert_eq!(snapshot.base.content, config.base_override);
+    assert!(snapshot.developer.iter().any(|block| block.source.kind
+        == InstructionSourceKind::AgentDefinition
+        && block.content == profile.system_instructions));
+    assert!(snapshot.user.iter().any(|block| block.source.kind
+        == InstructionSourceKind::ProjectDoc
+        && block.content == project_rules));
+    Ok(())
+}
+
 fn saved_state(extensions: BTreeMap<String, ExtensionRecord>) -> ThreadSnapshot {
     ThreadSnapshot {
         commit_sequence: 1,
