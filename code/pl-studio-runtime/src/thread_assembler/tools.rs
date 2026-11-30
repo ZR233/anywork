@@ -192,7 +192,7 @@ impl StudioThreadTools {
                 .attach(ToolHandle::new(todo.attach(pl_tool::todo::TodoUpdateTool)))
                 .with_extension_updates(),
         );
-        let discover = prepare_native_tool::<pl_tool::discovery::DiscoverTools>()?;
+        let discover = pl_tool::discovery::DiscoverTools::prepare()?;
         let prepared = prepare_registration(
             "discover_tools",
             discover.definition(),
@@ -431,7 +431,7 @@ fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
     }) {
         return result;
     }
-    let tool = pl_tool::lua::LuaTool::new("");
+    let tool = pl_tool::lua::LuaTool::new();
     use pl_agent_tool::Tool;
     let prepared = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .expect("static Lua registration");
@@ -439,7 +439,6 @@ fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
         prepared
             .attach(ToolHandle::new(tool))
             .with_nested_calls()
-            .with_catalog_projection(pl_tool::lua::project_catalog)
             .with_background_request(pl_tool::lua::LuaTool::requests_background),
     );
     result
