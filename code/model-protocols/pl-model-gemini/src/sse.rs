@@ -23,7 +23,6 @@ pub struct GeminiStreamDecoder {
     finished_ok: bool,
     failed: bool,
     saw_output: bool,
-    incomplete_failure: Option<ProviderFailure>,
     upstream_call_ids: BTreeSet<String>,
 }
 
@@ -44,7 +43,6 @@ impl GeminiStreamDecoder {
             finished_ok: false,
             failed: false,
             saw_output: false,
-            incomplete_failure: None,
             upstream_call_ids: BTreeSet::new(),
         }
     }
@@ -249,17 +247,8 @@ impl WireStreamDecoder for GeminiStreamDecoder {
         };
         let finish_reason = candidate
             .and_then(|c| c.get("finishReason"))
-            .and_then(Value::as_str);
-        if finish_reason == Some("FINISH_REASON_UNSPECIFIED") {
-            // The protobuf default is not a terminal reason. Preserve it for diagnostics
-            // if EOF arrives without STOP, without cutting off later signed parts.
-            let mut failure =
-                context.protocol_failure("Gemini stream ended without a terminal finishReason");
-            failure.code = Some("FINISH_REASON_UNSPECIFIED".to_owned());
-            self.incomplete_failure = Some(failure);
-        }
-        let finish_reason =
-            finish_reason.filter(|reason| !matches!(*reason, "" | "FINISH_REASON_UNSPECIFIED"));
+            .and_then(Value::as_str)
+            .filter(|reason| !matches!(*reason, "" | "FINISH_REASON_UNSPECIFIED"));
 
         if let Some(model) = &model_version {
             events.push(ModelStreamEvent::ResponseModelObserved {
@@ -437,16 +426,8 @@ impl WireStreamDecoder for GeminiStreamDecoder {
     }
 
     fn finish(&mut self) -> Vec<ModelStreamEvent> {
-        if self.failed {
+        if self.failed || !self.finished_ok {
             return Vec::new();
-        }
-        if !self.finished_ok {
-            return self
-                .incomplete_failure
-                .take()
-                .map(|failure| ModelStreamEvent::Failed { failure })
-                .into_iter()
-                .collect();
         }
         self.finished_ok = false;
         let mut events = Vec::new();

@@ -195,14 +195,14 @@ impl ProviderErrorPolicy for GeminiErrorPolicy {
             error.code = Some(reason.to_owned());
             return Ok(Some(error));
         }
-        let reason = payload
+        let candidate = payload
             .get("candidates")
             .and_then(Value::as_array)
-            .and_then(|candidates| candidates.first())
+            .and_then(|candidates| candidates.first());
+        let Some(reason) = candidate
             .and_then(|candidate| candidate.get("finishReason"))
-            .and_then(Value::as_str);
-        let Some(reason) =
-            reason.filter(|reason| !matches!(*reason, "" | "STOP" | "FINISH_REASON_UNSPECIFIED"))
+            .and_then(Value::as_str)
+            .filter(|reason| !matches!(*reason, "" | "STOP" | "FINISH_REASON_UNSPECIFIED"))
         else {
             return Ok(None);
         };
@@ -216,18 +216,27 @@ impl ProviderErrorPolicy for GeminiErrorPolicy {
             | "IMAGE_SAFETY"
             | "IMAGE_PROHIBITED_CONTENT"
             | "IMAGE_RECITATION"
+            | "ESCALATION"
             | "MODEL_ARMOR" => Kind::ContentBlocked,
+            "MISSING_THOUGHT_SIGNATURE" => Kind::InvalidRequest,
+            "PUP_LIMITED_DISABLED" => Kind::Authorization,
             "MALFORMED_RESPONSE"
             | "MALFORMED_FUNCTION_CALL"
             | "UNEXPECTED_TOOL_CALL"
             | "TOO_MANY_TOOL_CALLS" => Kind::Protocol,
             _ => Kind::Unknown,
         };
-        let mut error = ClassifiedProviderError::new(
-            kind,
-            reason == "MALFORMED_RESPONSE",
-            format!("Gemini generation terminated with finishReason={reason}"),
-        );
+        let mut message = format!("Gemini generation terminated with finishReason={reason}");
+        if let Some(detail) = candidate
+            .and_then(|candidate| candidate.get("finishMessage"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|detail| !detail.is_empty())
+        {
+            message.push_str(": ");
+            message.push_str(detail);
+        }
+        let mut error = ClassifiedProviderError::new(kind, reason == "MALFORMED_RESPONSE", message);
         error.code = Some(reason.to_owned());
         Ok(Some(error))
     }
