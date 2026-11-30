@@ -167,9 +167,23 @@ async fn vendor_instructions_ignore_catalog_changes_and_load_selected_skill_on_d
             matching_outputs.len() == 1,
             "selected skill tool output in wire input"
         );
-        let output = matching_outputs[0]["output"]
-            .as_str()
-            .context("skill_view output must be text")?;
+        let output_value = &matching_outputs[0]["output"];
+        let output = if let Some(text) = output_value.as_str() {
+            text.to_owned()
+        } else {
+            output_value
+                .as_array()
+                .context("skill_view output must be Responses text or content")?
+                .iter()
+                .map(|part| {
+                    ensure!(part["type"] == "input_text");
+                    part["text"]
+                        .as_str()
+                        .context("skill_view content part must contain text")
+                })
+                .collect::<Result<Vec<_>>>()?
+                .join("\n")
+        };
         ensure!(output.contains(SELECTED_BODY));
         ensure!(
             items
