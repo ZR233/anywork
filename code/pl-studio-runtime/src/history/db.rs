@@ -707,12 +707,7 @@ pub(super) async fn read_verified_body(db: &impl ConnectionTrait, body: &Body) -
     Ok(bytes)
 }
 
-pub(super) async fn insert(
-    db: &impl ConnectionTrait,
-    event: &HistoryEvent,
-    seq: u64,
-) -> Result<()> {
-    insert_event(db, event, seq).await?;
+pub(super) async fn insert_bodies(db: &impl ConnectionTrait, event: &HistoryEvent) -> Result<()> {
     for ordinal in 0..event.bodies.len() {
         let header = Body::from_event(event, ordinal);
         insert_body_header(db, &header).await?;
@@ -733,7 +728,10 @@ pub(super) async fn insert(
     Ok(())
 }
 
-async fn insert_event(db: &impl ConnectionTrait, event: &HistoryEvent, seq: u64) -> Result<()> {
+pub(super) async fn insert_event(
+    db: &impl ConnectionTrait,
+    event: &HistoryEvent,
+) -> Result<Option<u64>> {
     let source_id = event.source.as_ref().map(source_key).transpose()?;
     let (query_class, parent_id, original_kind) = match &event.original {
         Some(original) => {
@@ -754,13 +752,13 @@ async fn insert_event(db: &impl ConnectionTrait, event: &HistoryEvent, seq: u64)
         None => (None, None, None),
     };
     let row_scope = event.row_scope.map(|scope| scope.as_str().to_owned());
-    db.execute_raw(statement(
+    let inserted = db.query_one_raw(statement(
         &format!(
-            "INSERT INTO history_events({COLUMNS}) \
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO history_events({COLUMNS})
+             VALUES((SELECT COALESCE(MAX(seq),0)+1 FROM history_events),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(event_id) DO NOTHING RETURNING seq"
         ),
         vec![
-            number(seq)?.into(),
             event.event_id.clone().into(),
             event.kind.as_str().to_owned().into(),
             event.timeline_role.as_db_int().into(),
@@ -786,8 +784,14 @@ async fn insert_event(db: &impl ConnectionTrait, event: &HistoryEvent, seq: u64)
     ))
     .await
     .map_err(insert_error)?;
-    tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL event write completed");
-    Ok(())
+    if let Some(row) = inserted {
+        tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL event write completed");
+        let seq = u64::try_from(row.try_get::<i64>("", "seq")?)
+            .map_err(|_| HistoryError::Integrity("negative inserted event sequence".into()))?;
+        Ok(Some(seq))
+    } else {
+        Ok(None)
+    }
 }
 
 pub(super) async fn insert_body_header(db: &impl ConnectionTrait, body: &Body) -> Result<()> {

@@ -230,7 +230,7 @@ impl HistoryStore {
                 ..Default::default()
             })
             .await?;
-        let mut head = db::event_head(&tx).await?;
+        let mut head = self.durable_head();
         let mut identities = BTreeSet::new();
         let mut inserted = Vec::new();
         let mut records = Vec::with_capacity(events.len());
@@ -243,25 +243,26 @@ impl HistoryStore {
                     event.event_id
                 )));
             }
-            if let Some(existing) = db::event(&tx, &event.event_id).await? {
-                validate::event(event)?;
+            let size = validate::event(event)?;
+            let seq = if let Some(seq) = db::insert_event(&tx, event).await? {
+                bytes = bytes.saturating_add(size);
+                if inserted.len() >= self.inner.limits.batch_events as usize
+                    || bytes > self.inner.limits.batch_bytes as usize
+                {
+                    return Err(HistoryError::Capacity);
+                }
+                db::insert_bodies(&tx, event).await?;
+                inserted.push(event);
+                seq
+            } else {
+                let existing = db::event(&tx, &event.event_id).await?.ok_or_else(|| {
+                    HistoryError::Integrity(format!("event {} was not inserted", event.event_id))
+                })?;
                 ensure_same_event(&tx, &existing, event).await?;
-                records.push(existing.record.seq);
-                continue;
-            }
-            bytes = bytes.saturating_add(validate::event(event)?);
-            if inserted.len() >= self.inner.limits.batch_events as usize
-                || bytes > self.inner.limits.batch_bytes as usize
-            {
-                return Err(HistoryError::Capacity);
-            }
-            head = head
-                .checked_add(1)
-                .filter(|seq| *seq <= i64::MAX as u64)
-                .ok_or_else(|| HistoryError::InvalidEvent("history sequence exhausted".into()))?;
-            db::insert(&tx, event, head).await?;
-            records.push(head);
-            inserted.push(event);
+                existing.record.seq
+            };
+            head = head.max(seq);
+            records.push(seq);
         }
         // A fact can point to a later event or body in the same batch.
         for event in &inserted {

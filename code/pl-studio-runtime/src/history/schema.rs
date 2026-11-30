@@ -478,7 +478,8 @@ async fn connect_with_fk(
     .await?;
     options
         .max_connections(if read_only { 4 } else { 1 })
-        .min_connections(1)
+        .min_connections(u32::from(!read_only))
+        .connect_lazy(read_only)
         .sqlx_logging(false);
     Ok(Database::connect(options).await?)
 }
