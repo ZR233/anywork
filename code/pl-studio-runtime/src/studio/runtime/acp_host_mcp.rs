@@ -2180,6 +2180,7 @@ mod tests {
         let mut service = None;
         let mut client = None;
         let result = async {
+            save_acp_child_profile(&fixture)?;
             let mut open = fixture.open().await?;
             target = Some(open.target.clone());
             Fixture::ready(&mut open).await?;
