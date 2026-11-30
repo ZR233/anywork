@@ -462,28 +462,33 @@ class _ChatItemViewState extends State<ChatItemView> {
             ? null
             : (onOutputRead, onToolDataRead, acceptance) => [
                 for (final body in feedContents)
-                  TimelineBodyReadIntent(
-                    scrollable: true,
-                    onRead: switch (body.key) {
-                      'tool.result' => onOutputRead,
-                      'tool.output-artifacts' => (window) => onToolDataRead(
-                        body.key,
-                        body.byteLength,
-                        window,
-                      ),
-                      _ => null,
-                    },
-                    bodyBuilder: body.key == 'tool.output-artifacts'
-                        ? (_) => const SizedBox.shrink()
-                        : (text) => timelineToolWindowBody(
-                            context,
-                            tool,
-                            text,
-                            input: body.key == 'tool.arguments',
-                            markdownBuilder: widget.bodyBuilder,
-                            acceptance: acceptance,
-                          ),
-                    child: _body(body, disclosed: true),
+                  TimelineToolOutputWindow(
+                    key: ValueKey('${item.id}:${body.key}'),
+                    item: tool,
+                    bodyKey: body.key,
+                    child: TimelineBodyReadIntent(
+                      scrollable: true,
+                      onRead: switch (body.key) {
+                        'tool.result' => onOutputRead,
+                        'tool.output-artifacts' => (window) => onToolDataRead(
+                          body.key,
+                          body.byteLength,
+                          window,
+                        ),
+                        _ => null,
+                      },
+                      bodyBuilder: body.key == 'tool.output-artifacts'
+                          ? (_) => const SizedBox.shrink()
+                          : (text) => timelineToolWindowBody(
+                              context,
+                              tool,
+                              text,
+                              input: body.key == 'tool.arguments',
+                              markdownBuilder: widget.bodyBuilder,
+                              acceptance: acceptance,
+                            ),
+                      child: _body(body, disclosed: true),
+                    ),
                   ),
               ],
       );

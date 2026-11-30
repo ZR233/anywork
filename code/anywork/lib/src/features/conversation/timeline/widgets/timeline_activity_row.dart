@@ -39,6 +39,7 @@ class TimelineActivityRow extends StatelessWidget {
     this.expandable = true,
     this.semanticsLabel,
     this.meta,
+    this.essentialMeta,
     this.metaKey,
     this.emphasized = false,
     this.header = false,
@@ -113,6 +114,7 @@ class TimelineActivityRow extends StatelessWidget {
 
   final String? semanticsLabel;
   final String? meta;
+  final String? essentialMeta;
   final Key? metaKey;
   final bool emphasized;
 
@@ -262,7 +264,20 @@ class TimelineActivityRow extends StatelessWidget {
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
                 heightFactor: 1,
-                child: title,
+                child: !showMeta && essentialMeta != null
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          title,
+                          Padding(
+                            padding: EdgeInsetsDirectional.only(
+                              start: showLeading ? leadingWidth + rowGap : 0,
+                            ),
+                            child: Text(essentialMeta!, style: metaStyle),
+                          ),
+                        ],
+                      )
+                    : title,
               ),
             ),
           );

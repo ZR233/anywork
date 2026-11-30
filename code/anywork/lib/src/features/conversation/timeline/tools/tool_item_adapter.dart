@@ -289,6 +289,7 @@ class TimelineToolRowSummary {
     required this.icon,
     required this.label,
     this.meta,
+    this.essentialMeta,
     this.active = false,
     this.isIssue = false,
     this.isStopped = false,
@@ -300,6 +301,9 @@ class TimelineToolRowSummary {
   final TimelineToolIcon icon;
   final String label;
   final String? meta;
+
+  /// A terminal failure must remain readable when optional metadata is hidden.
+  final String? essentialMeta;
   final bool active;
   final bool isIssue;
   final bool isStopped;
@@ -604,6 +608,11 @@ abstract class TimelineToolItemAdapter {
   /// Whether this adapter consumes explicit values from `tool.output-artifacts`.
   /// This is independent of whether authored `tool.result` text is read.
   bool get readsToolData => true;
+
+  /// Applies the current artifact projection before mounting a text reader.
+  /// Most tools always keep their authored output; terminal adapters can avoid
+  /// showing the text receipt again once its structured streams are available.
+  bool showsOutputWindow(TimelineToolItemContext context) => true;
 
   /// Whether attachments are backed by `tool.output-artifacts` media records.
   bool get usesFileArtifactsMedia => false;

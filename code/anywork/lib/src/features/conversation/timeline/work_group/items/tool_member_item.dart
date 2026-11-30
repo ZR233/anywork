@@ -176,7 +176,16 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
         context.isLive &&
         isTimelineToolActive(tool.statusString) &&
         feedContents.every((body) => body.key != 'tool.result') &&
-        (member.resultPreview?.trim().isNotEmpty ?? false);
+        (member.resultPreview?.trim().isNotEmpty ?? false) &&
+        // Canonical running payloads already carry this same tail as inline
+        // tool.result. Lightweight members leave output empty and need the
+        // additional tail below; neither path should render it twice.
+        !(tool.output == member.resultPreview &&
+            adapter.readsOutput(
+              tool.statusString,
+              output: tool.output,
+              toolData: tool.toolData,
+            ));
     final hasAttachments =
         item.attachments.isNotEmpty && context.attachmentBuilder != null;
 
@@ -218,28 +227,33 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
           ? null
           : (onOutputRead, onToolDataRead, acceptance) => [
               for (final body in feedContents)
-                TimelineBodyReadIntent(
-                  scrollable: true,
-                  onRead: switch (body.key) {
-                    'tool.result' => onOutputRead,
-                    'tool.output-artifacts' => (window) => onToolDataRead(
-                      body.key,
-                      body.byteLength,
-                      window,
-                    ),
-                    _ => null,
-                  },
-                  bodyBuilder: body.key == 'tool.output-artifacts'
-                      ? (_) => const SizedBox.shrink()
-                      : (text) => timelineToolWindowBody(
-                          context.buildContext,
-                          tool,
-                          text,
-                          input: body.key == 'tool.arguments',
-                          markdownBuilder: context.bodyBuilder,
-                          acceptance: acceptance,
-                        ),
-                  child: _buildWindowBody(context, item, body),
+                TimelineToolOutputWindow(
+                  key: ValueKey('${item.id}:${body.key}'),
+                  item: tool,
+                  bodyKey: body.key,
+                  child: TimelineBodyReadIntent(
+                    scrollable: true,
+                    onRead: switch (body.key) {
+                      'tool.result' => onOutputRead,
+                      'tool.output-artifacts' => (window) => onToolDataRead(
+                        body.key,
+                        body.byteLength,
+                        window,
+                      ),
+                      _ => null,
+                    },
+                    bodyBuilder: body.key == 'tool.output-artifacts'
+                        ? (_) => const SizedBox.shrink()
+                        : (text) => timelineToolWindowBody(
+                            context.buildContext,
+                            tool,
+                            text,
+                            input: body.key == 'tool.arguments',
+                            markdownBuilder: context.bodyBuilder,
+                            acceptance: acceptance,
+                          ),
+                    child: _buildWindowBody(context, item, body),
+                  ),
                 ),
             ],
     );
@@ -330,6 +344,7 @@ TimelineToolPresentation _enrichToolTimestamps(
     wait: base.wait,
     executionPresent: base.executionPresent,
     frozenObservation: base.frozenObservation,
+    forwardedCallIds: base.forwardedCallIds,
   );
 }
 

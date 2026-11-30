@@ -374,43 +374,65 @@ void main() {
     },
   );
 
-  testWidgets(
-    'ToolMemberItem reuses TimelineToolItemView and shows live tail in body',
-    (tester) async {
-      await tester.pumpWidget(
-        _host(
-          WorkGroupMemberView(
-            isLive: true,
-            now: () => DateTime.fromMillisecondsSinceEpoch(3000, isUtc: true),
-            member: WorkGroupToolCall(
-              id: 'call:1',
-              seq: 1,
-              callId: '1',
-              toolName: 'exec',
-              presentationContract: 'builtin.exec@2',
-              status: 'running',
-              summary: 'exec',
-              arguments: '{"command":"cargo test"}',
-              resultPreview: '[stderr] compiling crate',
-              payloadJson: '{}',
-              bodies: const [],
-              startedAtMs: 1000,
+  for (final payload in [
+    '{}',
+    jsonEncode({
+      'contract': 'anywork.chat/1',
+      'type': 'tool',
+      'data': {
+        'invocation': {
+          'toolCallId': '1',
+          'name': 'exec_command',
+          'presentationContract': 'builtin.exec@2',
+        },
+        'state': {'kind': 'running'},
+      },
+      'bodies': const [],
+    }),
+  ]) {
+    testWidgets(
+      'ToolMemberItem shows live tail once (${payload == '{}' ? 'lightweight' : 'canonical'})',
+      (tester) async {
+        await tester.pumpWidget(
+          _host(
+            WorkGroupMemberView(
+              isLive: true,
+              now: () => DateTime.fromMillisecondsSinceEpoch(3000, isUtc: true),
+              member: WorkGroupToolCall(
+                id: 'call:1',
+                seq: 1,
+                callId: '1',
+                toolName: 'exec',
+                presentationContract: 'builtin.exec@2',
+                status: 'running',
+                summary: 'exec',
+                arguments: '{"command":"cargo test"}',
+                resultPreview: '[stderr] compiling crate',
+                payloadJson: payload,
+                bodies: const [],
+                startedAtMs: 1000,
+              ),
             ),
           ),
-        ),
-      );
+        );
 
-      expect(find.byType(TimelineToolItemView), findsOneWidget);
-      expect(find.text('cargo test · 正在运行'), findsOneWidget);
-      expect(find.text('用时 2 秒'), findsOneWidget);
-      expect(find.textContaining('[stderr]'), findsNothing);
+        expect(find.byType(TimelineToolItemView), findsOneWidget);
+        expect(find.text('cargo test · 正在运行'), findsOneWidget);
+        expect(find.text('用时 2 秒'), findsOneWidget);
+        expect(find.textContaining('[stderr]'), findsNothing);
 
-      await tester.tap(find.byType(TimelineActivityRow));
-      await tester.pump(const Duration(milliseconds: 300));
-      expect(find.byType(StudioCodeBlock), findsOneWidget);
-      expect(find.textContaining('[stderr] compiling crate'), findsOneWidget);
-    },
-  );
+        await tester.tap(find.byType(TimelineActivityRow));
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(
+          tester
+              .widgetList<StudioCodeBlock>(find.byType(StudioCodeBlock))
+              .map((block) => block.text),
+          ['cargo test', '[stderr] compiling crate'],
+        );
+        expect(find.textContaining('[stderr] compiling crate'), findsOneWidget);
+      },
+    );
+  }
 
   testWidgets('MediaToolMemberItem routes to attachmentBuilder when provided', (
     tester,

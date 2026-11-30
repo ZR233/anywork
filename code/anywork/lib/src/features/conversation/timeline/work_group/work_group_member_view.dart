@@ -63,6 +63,7 @@ class WorkGroupMemberView extends StatelessWidget {
                     WorkGroupMemberView(
                       key: ValueKey(parent.id),
                       member: parent,
+                      initiallyExpanded: true,
                       isLive: isLive,
                       now: now,
                       bodyBuilder: bodyBuilder,

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
@@ -26,6 +27,56 @@ Widget _host(Widget child, {String language = 'en'}) => MaterialApp(
 );
 
 void main() {
+  for (final isLive in [false, true]) {
+    testWidgets(
+      'forwarded Rust shell streams appear once before raw disclosure (live=$isLive)',
+      (tester) async {
+        final fixture =
+            (jsonDecode(
+              File('test/fixtures/tool_data_rust.json').readAsStringSync(),
+            ) as List).cast<Map<String, Object?>>().singleWhere(
+              (entry) => entry['name'] == 'exec_nonzero',
+            );
+        final output = fixture['output'] as Map<String, Object?>;
+        final data =
+            ((output['outputArtifacts'] as List).single as Map)['toolData'];
+        final parent = forwardingExec(
+          forwardedCallIds: ['child'],
+          result: output['result'] as String,
+          toolData: {'output': jsonEncode(data), 'error': null},
+        );
+        final shell = forwardingTool(
+          callId: 'child',
+          seq: 2,
+          name: 'exec_command',
+          contract: 'builtin.exec@2',
+          status: 'failed',
+          arguments: '{"command":"fixture"}',
+          result: output['result'] as String,
+          toolData: data,
+        );
+        await tester.pumpWidget(
+          _host(WorkGroupMembersView(members: [parent, shell], isLive: isLive)),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('fixture · Command failed'));
+        await tester.pumpAndSettle();
+        expect(find.text('return inspect_project()'), findsOneWidget);
+        expect(find.text('hello\n'), findsOneWidget);
+        expect(find.text('failure\n'), findsOneWidget);
+        expect(find.text(output['result'] as String), findsNothing);
+        final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
+        await tester.ensureVisible(raw);
+        await tester.tap(
+          find.descendant(of: raw, matching: find.text('Result')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(output['result'] as String), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   test(
     'single and multiple forwarding keeps display order and original identity',
     () {
@@ -240,9 +291,13 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Original child result'), findsNWidgets(2));
         expect(find.text('exec · Completed'), findsOneWidget);
+        expect(find.text('return inspect_project()'), findsOneWidget);
         expect(reads, isEmpty);
-        await tester.ensureVisible(find.text('exec · Completed'));
-        await tester.tap(find.text('exec · Completed'));
+        final raw = find.byKey(ValueKey('timeline-exec-raw:${parent.id}'));
+        await tester.ensureVisible(raw);
+        await tester.tap(
+          find.descendant(of: raw, matching: find.text('Result')),
+        );
         await tester.pumpAndSettle();
         expect(reads, [reference]);
         expect(find.text(result), findsOneWidget);

@@ -179,6 +179,13 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
         outputArtifacts: artifacts == null ? const [] : [artifacts],
         toolData: toolData,
         outputArtifactIdentity: artifactBody?.feedReference,
+        forwardedCallIds: switch (output?['forwardedCallIds']) {
+          final List ids
+              when ids.isNotEmpty &&
+                  ids.every((id) => id is String && id.isNotEmpty) =>
+            List<String>.unmodifiable(ids.cast<String>()),
+          _ => const [],
+        },
         wait:
             (adapter is WaitToolItem || adapter is SleepToolItem) &&
                 item.data['wait'] != null

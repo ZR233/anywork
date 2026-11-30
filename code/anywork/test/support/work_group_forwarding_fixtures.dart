@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:anywork_client/models.dart';
 
+import 'chat_fixtures.dart';
+
 WorkGroupToolCall forwardingTool({
   required String callId,
   required int seq,
@@ -13,6 +15,7 @@ WorkGroupToolCall forwardingTool({
   Object? forwardedCallIds,
   int? exitCode,
   List<BodyRef> bodies = const [],
+  Object? toolData,
 }) => WorkGroupToolCall(
   id: 'tool:$callId',
   callId: callId,
@@ -46,7 +49,15 @@ WorkGroupToolCall forwardingTool({
         },
       },
     },
-    'bodies': const [],
+    'bodies': [
+      if (toolData != null)
+        inlineBody(
+          'tool.output-artifacts',
+          jsonEncode([
+            {'toolData': toolData},
+          ]),
+        ),
+    ],
   }),
 );
 
@@ -58,6 +69,7 @@ WorkGroupToolCall forwardingExec({
   String? result = 'Original forwarding result',
   int? exitCode,
   List<BodyRef> bodies = const [],
+  Object? toolData,
 }) => forwardingTool(
   callId: callId,
   seq: seq,
@@ -69,4 +81,5 @@ WorkGroupToolCall forwardingExec({
   forwardedCallIds: forwardedCallIds,
   exitCode: exitCode,
   bodies: bodies,
+  toolData: toolData,
 );
