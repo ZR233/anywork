@@ -2696,8 +2696,7 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
     thread
         .attach_history(pl_core::thread::history_sink::HistorySinkHandle::new(
             OutputQuotaStore {
-                // Give the settlement the real operation ceiling. Measure tool input before
-                // the terminal frame makes the settlement eligible for admission.
+                // Only the model attempt that exposes the staged tool input is metered here.
                 limit: u64::MAX,
                 // Tool execution and its running/result receipts have independent reservations;
                 // this regression limits only the one model attempt that exposes the call twice.
@@ -2771,25 +2770,23 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         .await
         .expect("the staged identity stream must not stall")
         .expect("the turn task returns")
-        .expect("the terminal settlement and tool dispatch complete");
+        .expect("the model call and tool dispatch complete");
     assert_eq!(completed.model_steps, 1, "one model step produced the call");
-    assert!(
+    assert_eq!(
         charges
             .lock()
             .expect("model charge log")
             .iter()
-            .any(|&charge| charge > store_charge_before_terminal),
-        "the terminal settlement adds a real charge to the same reservation"
+            .copied()
+            .max(),
+        Some(store_charge_before_terminal),
+        "the call receipt must not consume the reliable output reservation"
     );
-    let admitted = settlements
-        .0
-        .lock()
-        .expect("admitted settlement log")
-        .clone();
+    let admitted = settlements.0.lock().expect("call receipt log").clone();
     assert_eq!(
         admitted.len(),
         1,
-        "the funded settlement reached the store once"
+        "the call sink receives one terminal receipt"
     );
     assert_eq!(admitted[0].attempt_id, "live-attempt:0");
     let snapshot = thread.snapshot();
