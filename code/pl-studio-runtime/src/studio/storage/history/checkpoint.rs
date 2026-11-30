@@ -1,10 +1,11 @@
 //! The latest recovery state shares the history transaction; context records are incremental.
 
 use super::{HistoryStore, applied_write_seq, begin_write, integer, statement};
-use crate::studio::storage::legacy_checkpoint::ThreadCheckpoint;
+use crate::studio::storage::legacy_checkpoint::{ThreadCheckpoint, restore_tool_bodies};
 use anyhow::{Context, Result, ensure};
 use pl_core::context::{ContextRecord, content_hash};
 use sea_orm::{ConnectionTrait, TransactionTrait};
+use std::path::Path;
 
 impl HistoryStore {
     /// Reads one consistent checkpoint/context/history generation without creating a database.
@@ -13,7 +14,7 @@ impl HistoryStore {
             return Ok(None);
         };
         let tx = connection.db.begin().await?;
-        let mut result = read(&tx, &self.state.thread_id).await?;
+        let mut result = read(&tx, &self.state.thread_id, self.state.session_dir()?).await?;
         tx.commit().await?;
         if let Some(checkpoint) = result.as_mut() {
             crate::studio::producer_migration::permission_responses(
@@ -56,7 +57,10 @@ impl HistoryStore {
             applied_write_seq(&tx).await? == integer(checkpoint.history_fence)?,
             "history changed while importing checkpoint"
         );
-        if read(&tx, &self.state.thread_id).await?.is_none() {
+        if read(&tx, &self.state.thread_id, self.state.session_dir()?)
+            .await?
+            .is_none()
+        {
             let mut checkpoint = checkpoint.clone();
             for row in tx
                 .query_all_raw(statement(
@@ -339,12 +343,12 @@ async fn write(tx: &impl ConnectionTrait, checkpoint: &ThreadCheckpoint) -> Resu
 pub(super) async fn read(
     tx: &impl ConnectionTrait,
     thread_id: &str,
+    session_dir: &Path,
 ) -> Result<Option<Box<ThreadCheckpoint>>> {
-    read_with(tx, thread_id, ThreadCheckpoint::SCHEMA_VERSION, |payload| {
+    read_with(tx, thread_id, session_dir, |envelope, _| {
         // This reader belongs to the frozen schema-24 import backend. It is also used by its
         // historical preparation steps, including databases that already applied CheckpointV5.
-        let (mut checkpoint, legacy) =
-            ThreadCheckpoint::decode_history_upgrade(serde_json::from_str(payload)?)?;
+        let (mut checkpoint, legacy) = ThreadCheckpoint::decode_history_upgrade(envelope)?;
         checkpoint.schema_version = ThreadCheckpoint::SCHEMA_VERSION;
         Ok((Box::new(checkpoint), legacy))
     })
@@ -353,23 +357,21 @@ pub(super) async fn read(
 
 /// The schema step shares every hash, identity, context and fence check with ordinary reads.
 /// Only this explicit writer boundary can decode a retired envelope.
-pub(super) async fn migrate_envelope(tx: &impl ConnectionTrait, thread_id: &str) -> Result<()> {
-    #[derive(serde::Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Header {
-        schema_version: u32,
-    }
+pub(super) async fn migrate_envelope(
+    tx: &impl ConnectionTrait,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
     let mut upgraded = false;
     let mut retained_envelope = None;
-    let checkpoint = read_with(tx, thread_id, ThreadCheckpoint::SCHEMA_VERSION, |payload| {
-        let header: Header = serde_json::from_str(payload)?;
-        if header.schema_version == ThreadCheckpoint::SCHEMA_VERSION {
-            let (checkpoint, legacy) =
-                ThreadCheckpoint::decode_history_upgrade(serde_json::from_str(payload)?)?;
+    let checkpoint = read_with(tx, thread_id, session_dir, |envelope, payload| {
+        let version: u32 = serde_json::from_value(envelope["schemaVersion"].clone())?;
+        if version == ThreadCheckpoint::SCHEMA_VERSION {
+            let (checkpoint, legacy) = ThreadCheckpoint::decode_history_upgrade(envelope)?;
             return Ok((Box::new(checkpoint), legacy));
         }
-        let current = Box::new(ThreadCheckpoint::decode_legacy(payload)?);
-        if header.schema_version >= 4 {
+        let current = Box::new(ThreadCheckpoint::decode_legacy(envelope)?);
+        if version >= 4 {
             // Keep the original fields, changing only the versioned framework slots.
             let mut raw: serde_json::Value = serde_json::from_str(payload)?;
             super::super::tool_result_upgrade::upgrade_state(&mut raw)?;
@@ -426,14 +428,14 @@ pub(super) async fn migrate_envelope(tx: &impl ConnectionTrait, thread_id: &str)
 async fn read_with(
     tx: &impl ConnectionTrait,
     thread_id: &str,
-    expected_schema: u32,
-    decode: impl FnOnce(&str) -> Result<(Box<ThreadCheckpoint>, bool)>,
+    session_dir: &Path,
+    decode: impl FnOnce(serde_json::Value, &str) -> Result<(Box<ThreadCheckpoint>, bool)>,
 ) -> Result<Option<Box<ThreadCheckpoint>>> {
     let Some(ValidatedEnvelope {
         mut checkpoint,
         context_count: count,
         legacy_result,
-    }) = read_envelope_with(tx, thread_id, expected_schema, decode).await?
+    }) = read_envelope_with(tx, thread_id, session_dir, decode).await?
     else {
         return Ok(None);
     };
@@ -484,8 +486,8 @@ struct ValidatedEnvelope {
 async fn read_envelope_with(
     tx: &impl ConnectionTrait,
     thread_id: &str,
-    expected_schema: u32,
-    decode: impl FnOnce(&str) -> Result<(Box<ThreadCheckpoint>, bool)>,
+    session_dir: &Path,
+    decode: impl FnOnce(serde_json::Value, &str) -> Result<(Box<ThreadCheckpoint>, bool)>,
 ) -> Result<Option<ValidatedEnvelope>> {
     let Some(row) = tx.query_one_raw(statement(
         "SELECT revision,context_revision,context_count,payload,payload_hash FROM session_checkpoint WHERE id=1", vec![],
@@ -495,10 +497,12 @@ async fn read_envelope_with(
         content_hash(payload.as_bytes()) == row.try_get::<String>("", "payload_hash")?,
         "checkpoint content hash mismatch"
     );
-    let (checkpoint, legacy_result) = decode(&payload)?;
+    let mut envelope = serde_json::from_str(&payload)?;
+    restore_tool_bodies(&mut envelope, session_dir).await?;
+    let (checkpoint, legacy_result) = decode(envelope, &payload)?;
     ensure!(
         checkpoint.thread_id == thread_id
-            && checkpoint.schema_version == expected_schema
+            && checkpoint.schema_version == ThreadCheckpoint::SCHEMA_VERSION
             && checkpoint.is_materialized()
             && checkpoint.state.context.records.is_empty()
             && checkpoint.state_revision == checkpoint.state.commit_sequence

@@ -3,10 +3,14 @@ use super::*;
 use crate::studio::producer_migration::{RawObject, edit, field, replace_payload};
 use pl_core::context::{ContextContent, content_hash};
 
-pub(super) async fn migrate(db: &impl ConnectionTrait, thread_id: &str) -> Result<()> {
+pub(super) async fn migrate(
+    db: &impl ConnectionTrait,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
     // The canonical reader validates all hashes, ordinals, identities, revisions and the fence
     // before a producer decoder sees any saved content. SeaORM owns the surrounding transaction.
-    let Some(original) = checkpoint::read(db, thread_id).await? else {
+    let Some(original) = checkpoint::read(db, thread_id, session_dir).await? else {
         return Ok(());
     };
     let mut current = original.clone();

@@ -1086,12 +1086,18 @@ mod tests {
         seed_legacy_rows(&db, &database_id).await?;
         db.close().await?;
 
-        assert!(super::super::requires_history_upgrade(&history_path, "thread-1").await?);
+        assert!(
+            super::super::requires_history_upgrade(&history_path, "thread-1", directory.path())
+                .await?
+        );
         let report =
             super::super::upgrade_history(&history_path, "thread-1", directory.path()).await?;
         assert_eq!(report.status, super::super::UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, database_id);
-        assert!(!super::super::requires_history_upgrade(&history_path, "thread-1").await?);
+        assert!(
+            !super::super::requires_history_upgrade(&history_path, "thread-1", directory.path())
+                .await?
+        );
 
         let db = super::super::super::schema::connect(&history_path, false, false).await?;
         let usage = payload_json(&db, "usage-1").await?;

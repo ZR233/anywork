@@ -712,7 +712,10 @@ mod frozen_name_tests {
 
     #[test]
     fn placeholder_names_match_the_frozen_v24_migrator() {
-        let migrations = crate::studio::storage::history::frozen_v24_migrations("ledger");
+        let migrations = crate::studio::storage::history::frozen_v24_migrations(
+            "ledger",
+            std::path::Path::new("."),
+        );
         let actual: Vec<&str> = migrations.iter().map(|step| step.name()).collect();
         assert_eq!(actual, FROZEN_V24_MIGRATION_NAMES);
     }

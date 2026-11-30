@@ -74,17 +74,29 @@ const EXECUTION_FACTS: &str = "m20261114_000001_execution_facts";
 const DISPLAY_BLOCK_ORDER: &str = "m20261113_000002_display_block_order";
 const WORK_SNAPSHOTS: &str = "m20261113_000001_work_snapshots";
 
+#[derive(Clone)]
 struct Migrator {
     thread_id: String,
+    // Proof and backup databases still reference bodies in the original session directory.
+    session_dir: PathBuf,
+}
+
+impl Migrator {
+    fn new(thread_id: &str, session_dir: &Path) -> Self {
+        Self {
+            thread_id: thread_id.to_owned(),
+            session_dir: session_dir.to_owned(),
+        }
+    }
 }
 
 /// Frozen migration definitions used to recognize already-applied v24 ledger entries.
 #[cfg(test)]
-pub(super) fn migrations_for_upgrade(thread_id: &str) -> Vec<Box<dyn MigrationTrait>> {
-    Migrator {
-        thread_id: thread_id.to_owned(),
-    }
-    .migrations()
+pub(super) fn migrations_for_upgrade(
+    thread_id: &str,
+    session_dir: &Path,
+) -> Vec<Box<dyn MigrationTrait>> {
+    Migrator::new(thread_id, session_dir).migrations()
 }
 
 impl MigratorTraitSelf for Migrator {
@@ -96,13 +108,13 @@ impl MigratorTraitSelf for Migrator {
             Box::new(InputPresentation),
             Box::new(InputBindings),
             Box::new(ContextSources {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(ToolAnswers {
                 thread_id: self.thread_id.clone(),
             }),
             Box::new(CheckpointV5 {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             // This content-only step precedes the lifecycle-gated recovery steps. SeaORM
             // preserves vector order and skips applied names, including on fully recovered v8 DBs.
@@ -110,27 +122,29 @@ impl MigratorTraitSelf for Migrator {
             // Published v8/v9 databases may still have a schema-5 checkpoint even when the
             // original checkpoint step is applied. Upgrade it before any current-only reader.
             Box::new(MeteringFacts {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(ProducerPayloads {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(ReviewReceipt {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(AtomicTimeline {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(CombinedContent {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(demand_conversation::DemandConversation {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(model_route_head::RootModelRouteHead {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
-            Box::new(atom_metadata::AtomMetadata),
+            Box::new(atom_metadata::AtomMetadata {
+                session_dir: self.session_dir.clone(),
+            }),
             Box::new(member_read_metadata::MemberReadMetadata),
             Box::new(background_results::BackgroundResults),
             Box::new(timeline_items::TimelineItems),
@@ -153,11 +167,13 @@ impl MigratorTraitSelf for Migrator {
             )),
             Box::new(work_snapshots::WorkSnapshots),
             Box::new(display_block_order::DisplayBlockOrder),
-            Box::new(execution_facts::ExecutionFacts),
+            Box::new(execution_facts::ExecutionFacts {
+                session_dir: self.session_dir.clone(),
+            }),
             Box::new(AlreadyApplied(PROJECT_KIND)),
             Box::new(AlreadyApplied(MODEL_ACCESS)),
             Box::new(WorkspaceReceipt {
-                thread_id: self.thread_id.clone(),
+                source: self.clone(),
             }),
             Box::new(AlreadyApplied(BOT_ROOT)),
             Box::new(AlreadyApplied(EXECUTION_IDENTITY)),
@@ -194,17 +210,27 @@ const PROJECT_KIND: &str = "m20261027_000004_history_project_kind";
 pub(crate) async fn seed_pre24_fixture(
     db: &DatabaseConnection,
     version: i64,
+    session_dir: &Path,
     checkpoint: &crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
 ) -> Result<()> {
     let milestone = match version {
+        4 => "m20261026_000004_history_context_sources",
         8 => RETIRE_ORDINALS,
+        9 => METERING_FACTS,
+        10 => COMBINED_CONTENT,
         17 => COMPLETION_BOUNDARY,
         23 => EXECUTION_FACTS,
         _ => anyhow::bail!("unknown pre-24 fixture version {version}"),
     };
-    let migrator = Migrator {
-        thread_id: checkpoint.thread_id.clone(),
-    };
+    if version == 4 {
+        // CreateHistory adopts the saved format marker. An empty database starts at version 8.
+        db.execute_unprepared(LEGACY_HISTORY_SCHEMA).await?;
+        db.execute_raw(statement(
+            "INSERT INTO history_meta(id,schema_version,database_id,thread_id,applied_write_seq) VALUES(1,4,?,?,0)",
+            vec![crate::studio::new_id("history-db").into(), checkpoint.thread_id.clone().into()],
+        )).await?;
+    }
+    let migrator = Migrator::new(&checkpoint.thread_id, session_dir);
     let steps = migrator
         .migrations()
         .iter()
@@ -235,23 +261,20 @@ fn is_lifecycle_migration(name: &str) -> bool {
 pub(super) async fn needs_content_preparation(
     db: &impl ConnectionTrait,
     thread_id: &str,
+    session_dir: &Path,
 ) -> Result<bool> {
-    Ok(Migrator {
-        thread_id: thread_id.to_owned(),
-    }
-    .get_pending_migrations_read_only(db)
-    .await?
-    .iter()
-    .any(|step| !is_lifecycle_migration(step.name())))
+    Ok(Migrator::new(thread_id, session_dir)
+        .get_pending_migrations_read_only(db)
+        .await?
+        .iter()
+        .any(|step| !is_lifecycle_migration(step.name())))
 }
 
-async fn prepare(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
-    preflight(db, thread_id)
+async fn prepare(db: &DatabaseConnection, thread_id: &str, session_dir: &Path) -> Result<()> {
+    preflight(db, thread_id, session_dir)
         .await
         .map_err(|error| crate::studio::startup::migration_error("history", "preflight", error))?;
-    let migrator = Migrator {
-        thread_id: thread_id.to_owned(),
-    };
+    let migrator = Migrator::new(thread_id, session_dir);
     let pending = migrator.get_pending_migrations_read_only(db).await?;
     let steps = pending
         .iter()
@@ -286,19 +309,27 @@ async fn prepare(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub(crate) async fn initialize(db: &DatabaseConnection, thread_id: &str) -> Result<(String, i64)> {
-    prepare(db, thread_id).await?;
+pub(crate) async fn initialize(
+    db: &DatabaseConnection,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<(String, i64)> {
+    prepare(db, thread_id, session_dir).await?;
     // Publish only the actual identity/format verified after the content migrations, never an
     // assumed current version derived from a successful (possibly zero-step) preparation.
-    validate_existing(db, thread_id).await
+    validate_existing(db, thread_id, session_dir).await
 }
 
-pub(super) async fn inspect_existing(path: &Path, thread_id: &str) -> Result<()> {
+pub(super) async fn inspect_existing(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
     if !tokio::fs::try_exists(path).await? {
         return Ok(());
     }
     let db = connect_read_only(path).await?;
-    let result = preflight(&db, thread_id)
+    let result = preflight(&db, thread_id, session_dir)
         .await
         .map_err(|error| crate::studio::startup::migration_error("history", "preflight", error));
     let close = db.close().await;
@@ -309,8 +340,12 @@ pub(super) async fn inspect_existing(path: &Path, thread_id: &str) -> Result<()>
 
 /// Layout evidence may consult TOML only after proving this is an initialized, supported history
 /// family for the same Thread. An arbitrary empty/unversioned SQLite file is not that window.
-pub(crate) async fn validate_layout_source(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
-    preflight(db, thread_id).await?;
+pub(crate) async fn validate_layout_source(
+    db: &DatabaseConnection,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
+    preflight(db, thread_id, session_dir).await?;
     ensure!(
         db.query_one_raw(statement(
             "SELECT thread_id FROM history_meta WHERE id=1",
@@ -323,10 +358,8 @@ pub(crate) async fn validate_layout_source(db: &DatabaseConnection, thread_id: &
     Ok(())
 }
 
-async fn preflight(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
-    let migrator = Migrator {
-        thread_id: thread_id.to_owned(),
-    };
+async fn preflight(db: &DatabaseConnection, thread_id: &str, session_dir: &Path) -> Result<()> {
+    let migrator = Migrator::new(thread_id, session_dir);
     let meta = db
         .query_one_raw(statement(
             "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='history_meta'",
@@ -385,6 +418,9 @@ async fn preflight(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
         "execution facts format conflicts with migration record; original history preserved"
     );
     let atomic_pending = pending.iter().any(|step| step.name() == ATOMIC_TIMELINE);
+    let completion_pending = pending
+        .iter()
+        .any(|step| step.name() == COMPLETION_BOUNDARY);
     let metering_pending = pending.iter().any(|step| step.name() == METERING_FACTS);
     let combined_pending = pending.iter().any(|step| step.name() == COMBINED_CONTENT);
     let retire_pending = pending.iter().any(|step| step.name() == RETIRE_ORDINALS);
@@ -476,7 +512,7 @@ async fn preflight(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
         } else {
             // CompletionBoundary already archived the old view tables at schema 17.
             // Its published input gate is distinct from the earlier demand-view layout.
-            if version < 18 && (version != 17 || !completion_boundary::applied(db).await?) {
+            if version < 18 && (version != 17 || completion_pending) {
                 demand_conversation::validate_tables(db).await?;
             }
             match version {
@@ -641,7 +677,7 @@ async fn preflight(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
                         .any(|step| step.name() == MEMBER_READ_METADATA)
                     {
                         validate_member_metadata_source(db).await?;
-                    } else if completion_boundary::applied(db).await? {
+                    } else if !completion_pending {
                         completion_boundary::validate(db).await?;
                     } else {
                         validate_timeline_structure(db).await?;
@@ -720,7 +756,7 @@ async fn preflight(db: &DatabaseConnection, thread_id: &str) -> Result<()> {
         }
     }
     if version == 10 && !metering_pending {
-        checkpoint::read(db, thread_id).await?;
+        checkpoint::read(db, thread_id, session_dir).await?;
     }
     if SchemaManager::new(db)
         .has_table("session_checkpoint")
@@ -837,10 +873,14 @@ pub(super) async fn validate_identity_collations(db: &DatabaseConnection) -> Res
 
 /// Ordinary readers accept only the prepared content format; lifecycle migrations may remain
 /// pending until explicit recovery supplies model and execution identity facts.
-pub(super) async fn validate_current(db: &impl ConnectionTrait, thread_id: &str) -> Result<()> {
+pub(super) async fn validate_current(
+    db: &impl ConnectionTrait,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<()> {
     validate_current_structure(db).await?;
     ensure!(
-        !needs_content_preparation(db, thread_id).await?,
+        !needs_content_preparation(db, thread_id, session_dir).await?,
         "history content requires explicit storage preparation; existing data preserved"
     );
     Ok(())
@@ -1209,7 +1249,7 @@ async fn has_unique_key(
 
 struct RetireOrdinals;
 struct MeteringFacts {
-    thread_id: String,
+    source: Migrator,
 }
 impl MigrationName for MeteringFacts {
     fn name(&self) -> &str {
@@ -1223,10 +1263,10 @@ impl MigrationTrait for MeteringFacts {
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
-        checkpoint::migrate_envelope(db, &self.thread_id)
+        checkpoint::migrate_envelope(db, &self.source.thread_id, &self.source.session_dir)
             .await
             .map_err(conversion)?;
-        super::producer::migrate(db, &self.thread_id)
+        super::producer::migrate(db, &self.source.thread_id, &self.source.session_dir)
             .await
             .map_err(conversion)?;
         set_version(db, 10).await
@@ -1234,7 +1274,7 @@ impl MigrationTrait for MeteringFacts {
 }
 
 struct ProducerPayloads {
-    thread_id: String,
+    source: Migrator,
 }
 impl MigrationName for ProducerPayloads {
     fn name(&self) -> &str {
@@ -1247,9 +1287,13 @@ impl MigrationTrait for ProducerPayloads {
         Some(true)
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        super::producer::migrate(manager.get_connection(), &self.thread_id)
-            .await
-            .map_err(conversion)
+        super::producer::migrate(
+            manager.get_connection(),
+            &self.source.thread_id,
+            &self.source.session_dir,
+        )
+        .await
+        .map_err(conversion)
     }
 }
 impl MigrationName for RetireOrdinals {
@@ -1275,7 +1319,7 @@ impl MigrationTrait for RetireOrdinals {
 }
 
 struct AtomicTimeline {
-    thread_id: String,
+    source: Migrator,
 }
 
 impl MigrationName for AtomicTimeline {
@@ -1293,13 +1337,12 @@ impl MigrationTrait for AtomicTimeline {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
         let source_version = version(db).await?;
-        let metering_applied = Migrator {
-            thread_id: self.thread_id.clone(),
-        }
-        .get_applied_migrations_read_only(db)
-        .await?
-        .iter()
-        .any(|step| step.name() == METERING_FACTS);
+        let metering_applied = self
+            .source
+            .get_applied_migrations_read_only(db)
+            .await?
+            .iter()
+            .any(|step| step.name() == METERING_FACTS);
         if source_version != 9 && !(source_version == 10 && metering_applied) {
             return Err(DbErr::Migration(
                 "atomic timeline migration requires history format 9 or metering-applied format 10"
@@ -1307,7 +1350,7 @@ impl MigrationTrait for AtomicTimeline {
             ));
         }
         validate_v9_tables(db).await.map_err(conversion)?;
-        super::timeline::migrate(db, &self.thread_id)
+        super::timeline::migrate(db, &self.source.thread_id)
             .await
             .map_err(conversion)?;
         validate_tables(db).await.map_err(conversion)?;
@@ -1316,7 +1359,7 @@ impl MigrationTrait for AtomicTimeline {
 }
 
 struct CombinedContent {
-    thread_id: String,
+    source: Migrator,
 }
 
 impl MigrationName for CombinedContent {
@@ -1333,9 +1376,7 @@ impl MigrationTrait for CombinedContent {
 
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
-        let migrator = Migrator {
-            thread_id: self.thread_id.clone(),
-        };
+        let migrator = &self.source;
         if version(db).await? != 10
             || migrator
                 .get_pending_migrations_read_only(db)
@@ -1370,10 +1411,10 @@ impl MigrationTrait for CombinedContent {
             ));
         }
         validate_tables(db).await.map_err(conversion)?;
-        validate_timeline_data(db, &self.thread_id)
+        validate_timeline_data(db, &self.source.thread_id)
             .await
             .map_err(conversion)?;
-        checkpoint::read(db, &self.thread_id)
+        checkpoint::read(db, &self.source.thread_id, &self.source.session_dir)
             .await
             .map_err(conversion)?;
         set_version(db, 11).await
@@ -1588,7 +1629,7 @@ impl MigrationTrait for InputBindings {
 }
 
 struct ContextSources {
-    thread_id: String,
+    source: Migrator,
 }
 impl MigrationName for ContextSources {
     fn name(&self) -> &str {
@@ -1603,7 +1644,7 @@ impl MigrationTrait for ContextSources {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
         if version(db).await? < 6 {
-            migrate_context_sources(db, &self.thread_id)
+            migrate_context_sources(db, &self.source.thread_id, &self.source.session_dir)
                 .await
                 .map_err(conversion)?;
             set_version(db, 6).await?;
@@ -1638,7 +1679,7 @@ impl MigrationTrait for ToolAnswers {
 }
 
 struct CheckpointV5 {
-    thread_id: String,
+    source: Migrator,
 }
 impl MigrationName for CheckpointV5 {
     fn name(&self) -> &str {
@@ -1652,7 +1693,7 @@ impl MigrationTrait for CheckpointV5 {
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
-        checkpoint::migrate_envelope(db, &self.thread_id)
+        checkpoint::migrate_envelope(db, &self.source.thread_id, &self.source.session_dir)
             .await
             .map_err(conversion)?;
         Ok(())
@@ -1679,12 +1720,12 @@ impl MigrationTrait for AlreadyApplied {
 }
 
 struct WorkspaceReceipt {
-    thread_id: String,
+    source: Migrator,
 }
 
 /// Explicit representation maintenance also runs for databases that already applied workspace v2.
 struct ReviewReceipt {
-    thread_id: String,
+    source: Migrator,
 }
 impl MigrationName for ReviewReceipt {
     fn name(&self) -> &str {
@@ -1698,7 +1739,7 @@ impl MigrationTrait for ReviewReceipt {
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         WorkspaceReceipt {
-            thread_id: self.thread_id.clone(),
+            source: self.source.clone(),
         }
         .up(manager)
         .await
@@ -1716,7 +1757,7 @@ impl MigrationTrait for WorkspaceReceipt {
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         let db = manager.get_connection();
-        let Some(original) = checkpoint::read(db, &self.thread_id)
+        let Some(original) = checkpoint::read(db, &self.source.thread_id, &self.source.session_dir)
             .await
             .map_err(conversion)?
         else {

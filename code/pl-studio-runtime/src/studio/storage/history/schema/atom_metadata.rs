@@ -11,7 +11,9 @@ use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) struct AtomMetadata;
+pub(super) struct AtomMetadata {
+    pub(super) session_dir: PathBuf,
+}
 // Frozen legacy delivery encoding: rename_all applies to variants only.
 #[derive(Deserialize)]
 #[serde(tag = "kind", content = "value", rename_all = "camelCase")]
@@ -42,7 +44,7 @@ impl MigrationTrait for AtomMetadata {
             )
             .await?;
             db.execute_unprepared(sources::CREATE_SCHEMA).await?;
-            migrate(db).await?;
+            migrate(db, &self.session_dir).await?;
             validate_tables(db).await?;
             set_version(db, 14).await?;
             Ok(())
@@ -593,7 +595,7 @@ async fn active_atoms(
     }
     Ok(atoms.into_values().collect())
 }
-async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
+async fn migrate(db: &impl ConnectionTrait, session_dir: &Path) -> Result<()> {
     let identity = db
         .query_one_raw(statement(
             "SELECT database_id,thread_id,applied_write_seq FROM history_meta WHERE id=1",
@@ -623,7 +625,7 @@ async fn migrate(db: &impl ConnectionTrait) -> Result<()> {
     fields.insert("atoms".into(), json!([]));
     let mut current: CurrentProjection = serde_json::from_value(old)?;
     super::legacy_current::validate_database(&current, &database)?;
-    let checkpoint = checkpoint::read(db, &thread).await?;
+    let checkpoint = checkpoint::read(db, &thread, session_dir).await?;
     let mut after = 0i64;
     loop {
         let Some(row)=db.query_one_raw(statement("SELECT seq,item_id,payload,query_class FROM conversation_items WHERE seq>? ORDER BY seq LIMIT 1",vec![after.into()])).await? else {break};

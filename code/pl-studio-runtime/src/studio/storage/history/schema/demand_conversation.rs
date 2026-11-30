@@ -12,7 +12,7 @@ use pl_core::chat::{ChatContent, ChatContentKey, ContentData, ContentDescriptor}
 use std::sync::Arc;
 
 pub(super) struct DemandConversation {
-    pub(super) thread_id: String,
+    pub(super) source: Migrator,
 }
 
 impl MigrationName for DemandConversation {
@@ -36,8 +36,8 @@ impl MigrationTrait for DemandConversation {
             validate_tables_source(db).await?;
             db.execute_unprepared(conversation::migration::CREATE_SCHEMA)
                 .await?;
-            let expected = conversation::migration::backfill(db, &self.thread_id).await?;
-            seed_current(db, &self.thread_id).await?;
+            let expected = conversation::migration::backfill(db, &self.source.thread_id).await?;
+            seed_current(db, &self.source.thread_id, &self.source.session_dir).await?;
             validate_tables(db).await?;
             ensure!(
                 conversation::latest_append_seq(db).await? == expected,
@@ -184,6 +184,7 @@ pub(super) async fn validate_tables(db: &impl ConnectionTrait) -> Result<()> {
 pub(in super::super) async fn seed_current(
     db: &impl ConnectionTrait,
     thread_id: &str,
+    session_dir: &Path,
 ) -> Result<()> {
     let watermark = u64::try_from(super::super::applied_write_seq(db).await?)?;
     let identity = db
@@ -195,7 +196,7 @@ pub(in super::super) async fn seed_current(
         .context("history identity missing")?
         .try_get::<String>("", "database_id")?;
     let mut projection = CurrentProjection::empty(watermark, ThreadStatus::Idle);
-    let Some(checkpoint) = checkpoint::read(db, thread_id).await? else {
+    let Some(checkpoint) = checkpoint::read(db, thread_id, session_dir).await? else {
         // v2 imports can prepare their SQLite facts before importing the external checkpoint.
         // There is no persisted execution source yet; that explicit import reseeds this projection
         // in its checkpoint transaction before its preparation barrier is released.

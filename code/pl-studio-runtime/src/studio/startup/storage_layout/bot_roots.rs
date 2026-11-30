@@ -225,7 +225,7 @@ async fn read_frozen_owner(
         }
         let db = read_only(&proof.join("history.sqlite")).await?;
         let result = async {
-            crate::studio::storage::history::validate_layout_source(&db, thread_id).await?;
+            crate::studio::storage::history::validate_layout_source(&db, thread_id, source).await?;
             // Supported early schemas can predate the checkpoint table. The official preflight
             // above, not table absence alone, proves whether that layout is legitimate.
             if db

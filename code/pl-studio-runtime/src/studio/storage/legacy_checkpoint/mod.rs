@@ -757,8 +757,8 @@ impl ThreadCheckpoint {
     ///
     /// # Errors
     /// Rejects a non-legacy version, a non-empty current-context manifest, and malformed JSON.
-    pub fn decode_legacy(envelope: &str) -> Result<Self, CheckpointLegacyError> {
-        LegacyThreadCheckpoint::decode_value(serde_json::from_str(envelope)?)?.into_current()
+    pub fn decode_legacy(envelope: Value) -> Result<Self, CheckpointLegacyError> {
+        LegacyThreadCheckpoint::decode_value(envelope)?.into_current()
     }
 
     /// Schema 24 stores the checkpoint head and separately hashed context records. Its old v6
@@ -2131,9 +2131,8 @@ mod tests {
         state.remove("execution");
         state.remove("executionSequence");
         state.remove("requiredDurableSequence");
-        let envelope = serde_json::to_string(&value).unwrap();
         assert!(ThreadCheckpoint::is_legacy_schema(4));
-        let decoded = ThreadCheckpoint::decode_legacy(&envelope).unwrap();
+        let decoded = ThreadCheckpoint::decode_legacy(value).unwrap();
         assert_eq!(decoded.schema_version, ThreadCheckpoint::SCHEMA_VERSION);
         assert!(decoded.state.continuation.is_none());
         assert!(decoded.state.execution.is_none());

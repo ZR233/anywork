@@ -30,8 +30,9 @@ pub(crate) use schema::validate_layout_source;
 #[cfg(test)]
 pub(crate) fn frozen_v24_migrations(
     thread_id: &str,
+    session_dir: &Path,
 ) -> Vec<Box<dyn sea_orm_migration::MigrationTrait>> {
-    schema::migrations_for_upgrade(thread_id)
+    schema::migrations_for_upgrade(thread_id, session_dir)
 }
 
 /// Frozen schema-24 source handle used by the one-shot upgrade and migration fixtures.
@@ -64,6 +65,14 @@ struct HistoryStoreState {
     /// takes the read side first: a reader runs either before the file exists (an empty history) or
     /// after the database is fully initialized. Every read uses the independent read-only pool.
     init: tokio::sync::RwLock<()>,
+}
+
+impl HistoryStoreState {
+    fn session_dir(&self) -> Result<&Path> {
+        self.path
+            .parent()
+            .context("history database path has no parent directory")
+    }
 }
 
 /// One live connection plus the database identity it validated.
@@ -171,7 +180,8 @@ impl HistoryStore {
                 let db = connect_read_only(&self.state.path).await?;
                 schema::validate_identity_collations(&db).await?;
                 let (database_id, schema_version) =
-                    validate_existing(&db, &self.state.thread_id).await?;
+                    validate_existing(&db, &self.state.thread_id, self.state.session_dir()?)
+                        .await?;
                 Ok::<HistoryConnection, anyhow::Error>(HistoryConnection {
                     db,
                     database_id,
@@ -241,18 +251,14 @@ impl HistoryStore {
         self,
         mode: crate::studio::paths::SqliteFileMode,
     ) -> Result<HistoryConnection> {
-        schema::inspect_existing(&self.state.path, &self.state.thread_id).await?;
-        let parent = self
-            .state
-            .path
-            .parent()
-            .context("history database path has no parent directory")?;
+        let parent = self.state.session_dir()?;
+        schema::inspect_existing(&self.state.path, &self.state.thread_id, parent).await?;
         if matches!(mode, crate::studio::paths::SqliteFileMode::Create) {
             tokio::fs::create_dir_all(parent).await?;
         }
         let db = connect(&self.state.path, mode).await?;
         let (database_id, schema_version) =
-            match schema::initialize(&db, &self.state.thread_id).await {
+            match schema::initialize(&db, &self.state.thread_id, parent).await {
                 Ok(identity) => identity,
                 Err(error) => {
                     if let Err(cleanup) = db.close().await {
@@ -378,13 +384,17 @@ async fn connect_read_only(path: &Path) -> Result<DatabaseConnection> {
 ///
 /// A missing identity row, an unsupported schema version, a foreign Thread or an empty database id
 /// fails closed so a cold read reports the damage instead of adopting or rebuilding the store.
-async fn validate_existing(db: &impl ConnectionTrait, thread_id: &str) -> Result<(String, i64)> {
+async fn validate_existing(
+    db: &impl ConnectionTrait,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<(String, i64)> {
     let (database_id, version) = validate_existing_identity(db, thread_id).await?;
     ensure!(
         version == HISTORY_SCHEMA_VERSION,
         "history schema {version} requires explicit storage preparation or is unsupported; existing data preserved"
     );
-    schema::validate_current(db, thread_id).await?;
+    schema::validate_current(db, thread_id, session_dir).await?;
     Ok((database_id, version))
 }
 

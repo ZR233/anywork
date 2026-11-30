@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) struct RootModelRouteHead {
-    pub(super) thread_id: String,
+    pub(super) source: Migrator,
 }
 
 impl MigrationName for RootModelRouteHead {
@@ -28,7 +28,8 @@ impl MigrationTrait for RootModelRouteHead {
             validate_source(db).await?;
             // Reuse all canonical hash, identity, context and fence validation. Only this
             // explicit migration reads the full checkpoint to backfill the narrow head.
-            let original = checkpoint::read(db, &self.thread_id).await?;
+            let original =
+                checkpoint::read(db, &self.source.thread_id, &self.source.session_dir).await?;
             db.execute_unprepared(
                 "ALTER TABLE history_meta ADD COLUMN model_route_json TEXT NULL;
                  ALTER TABLE history_meta ADD COLUMN model_route_hash TEXT NULL",

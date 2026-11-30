@@ -160,7 +160,7 @@ impl StudioStore {
         thread_id: &str,
     ) -> anyhow::Result<()> {
         let path = session.history_database();
-        if crate::history::requires_history_upgrade(&path, thread_id).await? {
+        if crate::history::requires_history_upgrade(&path, thread_id, session.root()).await? {
             self.thread_persistence
                 .retire_history_for_upgrade(thread_id)
                 .await?;

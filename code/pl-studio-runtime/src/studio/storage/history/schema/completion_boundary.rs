@@ -52,18 +52,6 @@ impl MigrationTrait for CompletionBoundary {
     }
 }
 
-pub(in crate::studio::storage::history) async fn applied(
-    db: &impl ConnectionTrait,
-) -> Result<bool> {
-    Ok(Migrator {
-        thread_id: String::new(),
-    }
-    .get_applied_migrations_read_only(db)
-    .await?
-    .iter()
-    .any(|step| step.name() == COMPLETION_BOUNDARY))
-}
-
 pub(super) async fn validate(db: &impl ConnectionTrait) -> Result<()> {
     ensure!(
         version(db).await? == 17,
