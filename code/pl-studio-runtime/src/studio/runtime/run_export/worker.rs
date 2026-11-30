@@ -19,7 +19,7 @@ use super::types::{
 };
 use super::usage::{ThreadUsageInput, UsageAccumulator};
 use crate::history::{HistoryCut, HistoryReader};
-use crate::studio::storage::calls::{CallStatus, CallsStore};
+use crate::studio::storage::calls::{CallsStore, fold_receipt};
 
 /// Shared immutable member final cut passed cleanly when `ProjectionWorker` retires.
 #[derive(Clone)]
@@ -458,9 +458,6 @@ impl WriterWorker {
         summary: &mut pl_core::thread::UsageSummary,
         trace_failure: &mut Option<ExecutionErrorV3>,
     ) -> Result<()> {
-        use pl_core::usage::{UsageOutcome, UsageSource};
-        use pl_model::completion::InferenceAttemptOutcome;
-
         let mut after = None;
         loop {
             let entries = calls
@@ -470,38 +467,9 @@ impl WriterWorker {
                 return Ok(());
             }
             for entry in entries {
+                let status = fold_receipt(summary, thread_id, &entry.receipt);
                 let record = entry.receipt.billing;
-                let attempt = record
-                    .attempt
-                    .as_ref()
-                    .expect("validated call ledger receipt");
-                let (status, outcome) = match attempt.outcome {
-                    InferenceAttemptOutcome::Succeeded => {
-                        (CallStatus::Committed, UsageOutcome::Succeeded)
-                    }
-                    InferenceAttemptOutcome::Failed => (CallStatus::Failed, UsageOutcome::Failed),
-                    InferenceAttemptOutcome::Cancelled => {
-                        (CallStatus::Cancelled, UsageOutcome::Cancelled)
-                    }
-                };
                 self.usage.record(&record);
-                summary.add_usage_sample(
-                    &pl_model::model::usage::model_usage(&record.accounting.usage),
-                    UsageSource {
-                        thread_id: thread_id.to_owned(),
-                        call_id: record.inference_id.clone(),
-                        turn_id: entry.receipt.turn_id.clone(),
-                        // The independent call ledger has no Core effect sequence.
-                        effect_sequence: 0,
-                        observed_at: entry.position.0,
-                        purpose: record.purpose.clone(),
-                        outcome,
-                    },
-                    false,
-                    None,
-                    Some(attempt.usage_is_terminal),
-                );
-                crate::studio::thread_projection::fold_billing_pricing(summary, &record);
                 after = Some(entry.position);
                 if trace_failure.is_none()
                     && let Err(error) = self

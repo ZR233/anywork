@@ -571,6 +571,10 @@ impl MigrationTrait for ApiCallLedger {
                     ON api_call_ledger(root_thread_id, recorded_at, inference_id);
                 CREATE INDEX api_call_ledger_by_run
                     ON api_call_ledger(thread_id, run_id, recorded_at, inference_id);
+                CREATE TABLE call_usage_totals (
+                    thread_id TEXT PRIMARY KEY NOT NULL,
+                    summary_json TEXT NOT NULL
+                );
                 UPDATE calls_meta SET schema_version=12 WHERE id=1;",
             )
             .await?;
@@ -2215,7 +2219,8 @@ mod storage_fault_tests {
         }
 
         let store = CallsStore::open(&path).await?;
-        let projection = SessionUsageProjection {
+        let mut processed = store.subscribe_processed_ticket();
+        store.seed_fixture_usage(SessionUsageProjection {
             root_thread_id: "root".into(),
             thread_id: "child".into(),
             revision: 2,
@@ -2228,29 +2233,22 @@ mod storage_fault_tests {
                     amount: 8.0,
                 }],
             }],
-        };
-        let mut stale = projection.clone();
-        stale.revision = 1;
-        stale.has_incomplete_usage = true;
-        stale.purpose_costs[0].estimated_costs[0].amount = 13.0;
-        let mut processed = store.subscribe_processed_ticket();
-        // Persist the new History revision first so the late update exercises the SQL fence.
-        for summary in [projection.clone(), projection, stale] {
-            store.replace_session_usage(summary)?;
-            let ticket = store.admitted_ticket();
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                processed.wait_for(|done| *done >= ticket),
-            )
-            .await??;
-        }
-        assert!(!store.statistics_gap());
+        })?;
+        let ticket = store.admitted_ticket();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            processed.wait_for(|done| *done >= ticket),
+        )
+        .await??;
         let rollup = &store.session_cost_rollups().await?[0];
-        assert!(!rollup.has_incomplete_usage);
-        assert!(!rollup.has_unpriced_usage);
-        assert_eq!(rollup.estimated_costs.len(), 1);
-        assert_eq!(rollup.estimated_costs[0].currency, "USD");
-        assert_eq!(rollup.estimated_costs[0].amount, 8.0);
+        assert_eq!(
+            rollup
+                .estimated_costs
+                .iter()
+                .map(|cost| (cost.currency.as_str(), cost.amount))
+                .collect::<Vec<_>>(),
+            [("EUR", 2.0), ("USD", 12.5)],
+        );
         store.close().await?;
         Ok(())
     }

@@ -45,7 +45,7 @@ use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
 mod event;
 mod log;
 mod native;
-pub(crate) use native::NativeCallSink;
+pub(crate) use native::{NativeCallSink, fold_receipt};
 #[cfg(feature = "benchmarks")]
 pub(crate) mod observation;
 mod performance;
@@ -459,6 +459,7 @@ impl CallsStore {
                         "call_log_index",
                         "api_call_ledger",
                         "call_usage_summary",
+                        "call_usage_totals",
                         "performance_samples",
                         "legacy_call_fences",
                         "legacy_auxiliary_usage",
@@ -480,57 +481,47 @@ impl CallsStore {
         Ok(())
     }
 
-    /// 用可靠 writer 的 revision 绝对投影替换某个 root/thread 的累计费用摘要。
-    ///
-    /// 主代理从 Thread 折叠出的权威累计值（含 purpose 拆分）调用本接口；更小的 revision 被忽略，
-    /// 因此重复投递同一投影是幂等的，且摘要不依赖将被删除的日志正文。
     #[cfg(any(test, feature = "benchmarks"))]
-    pub(crate) fn replace_session_usage(&self, projection: SessionUsageProjection) -> Result<()> {
-        ensure!(
-            !self.writer.stopping.load(Ordering::Acquire),
-            "call writer is stopping"
-        );
-        let mutation = CallMutation::Summary(PreparedSummary::new(projection)?);
-        let bytes = mutation.estimated_bytes();
-        {
-            let mut queue = self
-                .writer
-                .queue
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let CallMutation::Summary(newest) = &mutation {
-                for entry in queue.iter() {
-                    if let CallMutation::Summary(previous) = &entry.mutation
-                        && previous.thread_id == newest.thread_id
-                    {
-                        ensure!(
-                            previous.revision != newest.revision || previous.hash == newest.hash,
-                            "conflicting call summary revision"
-                        );
-                        if previous.revision >= newest.revision {
-                            return Ok(());
-                        }
-                    }
-                }
-                queue.retain(|entry| !matches!(&entry.mutation, CallMutation::Summary(previous) if previous.thread_id == newest.thread_id && previous.revision <= newest.revision));
-            }
-            ensure!(
-                queue.len() < MAX_QUEUE_MUTATIONS
-                    && queue_bytes(&queue).saturating_add(bytes) <= MAX_QUEUE_BYTES,
-                "call summary queue is full"
-            );
-            queue.push_back(QueuedCallMutation {
-                ticket: self.next_ticket(),
-                accepted_at: tokio::time::Instant::now(),
-                bytes,
-                mutation,
+    pub(crate) fn seed_fixture_usage(&self, fixture: SessionUsageProjection) -> Result<()> {
+        let usage_status = if fixture.has_incomplete_usage {
+            pl_core::usage::UsageStatus::Partial
+        } else {
+            pl_core::usage::UsageStatus::Reported
+        };
+        let mut purposes = fixture.purpose_costs;
+        if purposes.is_empty() {
+            purposes.push(PurposeUsageProjection {
+                purpose: None,
+                estimated_costs: Vec::new(),
             });
-            #[cfg(feature = "benchmarks")]
-            self.writer
-                .observation
-                .queue(queue.len(), queue_bytes(&queue));
         }
-        self.writer.work_notify.notify_one();
+        for (purpose_index, purpose) in purposes.into_iter().enumerate() {
+            let costs = if purpose.estimated_costs.is_empty() {
+                vec![None]
+            } else {
+                purpose.estimated_costs.into_iter().map(Some).collect()
+            };
+            for (cost_index, cost) in costs.into_iter().enumerate() {
+                let call_id = format!(
+                    "fixture:{}:{}:{}:{purpose_index}:{cost_index}",
+                    fixture.root_thread_id, fixture.thread_id, fixture.revision
+                );
+                self.admit_billing_record(CallLogRecord {
+                    version: event::CALL_LOG_RECORD_VERSION,
+                    kind: event::CALL_LOG_KIND_BILLING.into(),
+                    thread_id: fixture.thread_id.clone(),
+                    root_thread_id: Some(fixture.root_thread_id.clone()),
+                    call_id,
+                    status: CallStatus::Failed.as_str().into(),
+                    terminal: true,
+                    purpose: purpose.purpose.clone(),
+                    cost,
+                    usage_status: Some(usage_status),
+                    has_unpriced_usage: fixture.has_unpriced_usage,
+                    ..CallLogRecord::default()
+                })?;
+            }
+        }
         Ok(())
     }
 
@@ -561,6 +552,10 @@ impl CallsStore {
     #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) fn subscribe_processed_ticket(&self) -> watch::Receiver<u64> {
         self.writer.processed_ticket.subscribe()
+    }
+
+    pub(crate) fn usage_version(&self) -> u64 {
+        self.writer.materials.borrow().versions.costs
     }
 
     pub(crate) fn subscribe_materials(&self) -> watch::Receiver<CallsMaterialProgress> {
@@ -701,12 +696,17 @@ impl CallsStore {
         status: CallStatus,
         retention: CallRetention,
     ) -> Result<u64> {
+        let record = event::billing_record(root_thread_id, thread_id, retention, billing, status);
+        self.admit_billing_record(record)
+    }
+
+    #[cfg(any(test, feature = "benchmarks"))]
+    fn admit_billing_record(&self, record: CallLogRecord) -> Result<u64> {
         if self.writer.stopping.load(Ordering::Acquire) {
             self.writer.statistics_gap.store(true, Ordering::Release);
             publish_status(&self.writer);
             bail!("call writer is stopping");
         }
-        let record = event::billing_record(root_thread_id, thread_id, retention, billing, status);
         let record = PreparedRecord::new(record)?;
         #[cfg(feature = "benchmarks")]
         {

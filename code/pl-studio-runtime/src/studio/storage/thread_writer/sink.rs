@@ -967,10 +967,6 @@ impl ThreadStorageSink {
             self.0.channel.commit_residents(&progress, &index);
             drop(index);
         }
-        // 首次受理从 checkpoint 继承已折叠的累计摘要，然后只折叠本 incarnation 的新 effect。
-        if progress.usage.applied_sequence == 0 && write.state.usage_summary.applied_sequence > 0 {
-            progress.usage = write.state.usage_summary.clone();
-        }
         progress.pressure_paused = write.state.persistence.pressure_paused;
         report(&self.0, &progress);
         drop(progress);
@@ -1011,16 +1007,28 @@ pub(super) fn cold_error(message: &str) -> ColdStoreError {
 
 impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
     fn fold_usage(&self, summary: &mut UsageSummary, effect: &pl_core::thread::ThreadEffectBatch) {
-        match crate::studio::thread_projection::PreparedAccounting::shared(effect) {
-            Ok(accounting) => accounting.fold_into(summary),
-            Err(error) => record_error(
-                &self.0,
-                crate::HistoryFault::WriteFailed,
-                FaultTarget::NextWrite,
-                error.to_string(),
-                &["accounting_contract"],
-            ),
+        use pl_core::thread::AttemptOutcome;
+        use pl_core::usage::{UsageOutcome, UsageSource};
+
+        if let Some(attempt) = &effect.attempt {
+            summary.binding.clone_from(&attempt.usage_binding);
+            if let AttemptOutcome::Committed(output) = &attempt.outcome {
+                summary.observe_committed_usage(
+                    &output.usage,
+                    UsageSource {
+                        thread_id: effect.thread_id.clone(),
+                        call_id: attempt.attempt_id.clone(),
+                        turn_id: Some(attempt.turn_id.clone()),
+                        effect_sequence: effect.sequence,
+                        observed_at: effect.committed_at,
+                        purpose: Some("turn".into()),
+                        outcome: UsageOutcome::Succeeded,
+                    },
+                    None,
+                );
+            }
         }
+        summary.applied_sequence = effect.sequence;
     }
     fn reserve_observed_item(
         &self,

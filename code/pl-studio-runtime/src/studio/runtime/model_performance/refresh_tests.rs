@@ -310,13 +310,10 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
     let mut progress = calls.subscribe_materials();
     for summary in [
         own_usage("root", 1, 10.0),
-        own_usage("child", 1, 20.0),
         own_usage("grandchild", 1, 30.0),
         own_usage("child", 2, 25.0),
-        own_usage("child", 2, 25.0),
-        own_usage("child", 1, 20.0),
     ] {
-        calls.replace_session_usage(summary)?;
+        calls.seed_fixture_usage(summary)?;
     }
     let mut auxiliary = own_usage("auxiliary", 1, 0.0);
     auxiliary.has_unpriced_usage = true;
@@ -327,14 +324,14 @@ async fn close_publishes_each_threads_latest_saved_summary_after_observer_cancel
             amount: 3.0,
         }],
     }];
-    calls.replace_session_usage(auxiliary)?;
+    calls.seed_fixture_usage(auxiliary)?;
     let mut incomplete = own_usage("unreported", 1, 0.0);
     incomplete.purpose_costs.clear();
     incomplete.has_incomplete_usage = true;
-    calls.replace_session_usage(incomplete)?;
+    calls.seed_fixture_usage(incomplete)?;
     let mut other_root = own_usage("other-root", 1, 99.0);
     other_root.root_thread_id = "other-root".into();
-    calls.replace_session_usage(other_root)?;
+    calls.seed_fixture_usage(other_root)?;
     let ticket = calls.admitted_ticket();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {

@@ -25,7 +25,7 @@ Native 追加历史使用 schema 27，由身份元数据 `history_store_meta` �
 | 会话 Current | 单会话 `current.json` 的完整暂停恢复对象 | 内存 snapshot、Current State/body/collection |
 | 会话可靠历史 | 单会话 schema 27 `history.sqlite` 的原子事件与混合正文 | 内存页面、Current overlay、工作组视图折叠、传输 DTO、调用诊断 |
 | 独立产品业务 | `studio.sqlite` 中模型评价等各领域事实 | 不承担会话正文恢复 |
-| 调用观察 | `calls.sqlite` 与滚动 JSONL，按自身保留期管理 | 不代替可靠累计用量、会话正文或检查点 |
+| 调用账本与统计 | Schema 12 `calls.sqlite`，按推理 ID 提交账本、费用与性能样本 | 滚动 JSONL 是独立诊断，按自己的保留期管理 |
 
 各载体结构版本及迁移完成记录由对应代码与官方迁移序列维护，不另建版本目录或平行迁移框架。数据库表、`current.json`、History 协议与生产者载荷具有不同版本责任，不能因某个 schema 版本相同便假定其他载荷无需校验，也不能将职责不同的投影合并成第二个可写事实源。
 
@@ -38,6 +38,8 @@ Native 追加历史使用 schema 27，由身份元数据 `history_store_meta` �
 Native 历史当前为 schema 27，Current JSON schema 为 1；`calls.sqlite` 使用自己的格式与迁移序列。旧历史格式 `10`／`11`、checkpoint `6`、模型回执 `5`、压缩回执 `4`、以及 schema 24／25 的既有持久化分组结构只作为显式迁移输入，正常 schema 27 reader 不再按这些格式运行。迁移成功后事件、正文、Turn/Source/Cost/Accounting 与 Current 分别按当前结构读取；旧性能样本缺少原始用量有效性证据时保持 `LegacyUnknown`，不能为汇总补造数值。
 
 历史格式 `10`／`11` 及既有原子 Timeline 阶段只作为 v24 迁移输入的冻结来源。迁移必须同时核对 official Applied 记录与实际表结构，不能仅凭数字、缺表或旧 checkpoint 版本猜测。已具备原子表的输入不得重建或重排 canonical 身份，已完成计量的输入不得重算累计；正文、未知时间、费用与 provenance 保留，标记与结构矛盾时停止并保全现场。schema 27 reader 不执行这些旧步骤。
+
+调用库 Schema 12 在现有版本事务中新增 `api_call_ledger` 与每线程 `call_usage_totals`，保留既有费用摘要和性能样本。新调用按 `inference_id` 去重，同一事务累计费用、线程用量并更新性能样本。运行导出用 `thread_id` 与运行编号查询原始回执。历史库中缺少调用账本对应记录的旧计量仍保留原件，运行期无需扫描会话历史重建统计。
 
 调用库格式 `9` 退役全 effect 的生产水位账本。原 `call_watermarks` 在版本化事务中更名为 `legacy_call_fences`，完整保留原行及接纳、落盘序号，仅供旧费用迁移校验使用；普通诊断写入、订阅与查询不再维护或消费该表。迁移失败保持原数据与版本可重试，不为退役水位扫描全部历史库，不清除已有调用正文、性能窗口或费用摘要，也不以新生产缓存替代旧账本。
 
@@ -91,7 +93,7 @@ Studio 数据根目录（默认 `~/.anywork/`）的目录结构如下：
 │   │       ├── resources/<sha256>  # 附件、工具输出与媒体共用的可靠二进制
 │   │       └── temp/               # 宿主传输与处理中间文件；归档清理
 │   ├── calls/
-│   │   ├── calls.sqlite            # 有界调用调试索引与轻量性能统计投影
+│   │   ├── calls.sqlite            # API 调用账本、累计费用、性能样本与诊断索引
 │   │   └── logs/                   # 版本化滚动 JSONL 调试日志（不作外部完整归档数据源；详见 [29.6](./29-cli-harbor.md#296-运行轨迹用量与关闭结果导出)）
 │   ├── migrations/                 # 当前领域的必要迁移记录
 │   └── temp/
@@ -414,7 +416,7 @@ Thread 的可靠队列、投影驻留、终态交付材料与执行身份索引�
 
 ## 17.8 数据库配置与发布验收基线
 
-`history.sqlite` 与 `calls.sqlite` 使用 `WAL`、外键约束（`foreign_keys = ON`）和 `5000 ms` 忙等待超时（`busy_timeout`）。历史库写连接使用 `synchronous = FULL`。调用库写连接使用 `synchronous = NORMAL`，关闭时先等待写入器排空，再执行被动检查点。构建打包时必须记录并核验实际静态链接或随包分发的 SQLite C 库版本号，不得仅凭 Rust ORM 或包装 crate 的版本号宣称已包含某项底层 WAL 修复。本版本的存储迁移与发布验收至少覆盖以下基线不变量：
+`history.sqlite` 与 `calls.sqlite` 使用 `WAL`、外键约束（`foreign_keys = ON`）和 `5000 ms` 忙等待超时（`busy_timeout`）。两库写连接均使用 `synchronous = NORMAL`。正常提交追加 WAL，显式刷盘或关闭在所属写入队列排空后执行被动检查点。突然断电可能丢失尚未同步的最近提交。构建打包时必须记录并核验实际静态链接或随包分发的 SQLite C 库版本号，不得仅凭 Rust ORM 或包装 crate 的版本号宣称已包含某项底层 WAL 修复。本版本的存储迁移与发布验收至少覆盖以下基线不变量：
 
 - v2 前会话库、调用统计库与产品数据库原样隔离、不导入、不删除；v2 源与 SQLite sidecar 完整保全后按 §17.7 迁入当前布局，未知目录不认领；
 - 账号配置、系统凭据关联等非会话配置安全完成既有结构升级；受支持数据优先迁移，无法支持或迁移的输入按 §17.2 完整备份原件与操作责任后默认启动，正常中断继续接续原操作；

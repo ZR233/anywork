@@ -46,8 +46,6 @@ pub(super) async fn apply_material_batch(
                 records.first().map(|record| record.thread_id.as_str())
             }
             CallMutation::Billing(record) => Some(record.thread_id.as_str()),
-            #[cfg(any(test, feature = "benchmarks"))]
-            CallMutation::Summary(summary) => Some(summary.thread_id.as_str()),
             CallMutation::AcpPerformance(sample) => Some(sample.thread_id.as_str()),
         };
         if thread_id.is_some_and(|id| deleted(shared, id)) {
@@ -149,19 +147,6 @@ async fn apply_mutation(
                     ..Default::default()
                 })
         }
-        #[cfg(any(test, feature = "benchmarks"))]
-        CallMutation::Summary(projection) => summary::replace(
-            &tx,
-            projection,
-            &projection.hash,
-            #[cfg(feature = "benchmarks")]
-            Some(observation),
-        )
-        .await
-        .map(|costs| MaterialChanges {
-            costs,
-            ..Default::default()
-        }),
     };
     match result {
         Ok(changes) => {
@@ -271,6 +256,9 @@ pub(super) async fn apply_billing(
         return Ok(MaterialChanges::default());
     }
     summary::add_billing(db, root, record).await?;
+    if let Some(billing) = &record.billing {
+        native::add_thread_usage(db, &record.thread_id, billing).await?;
+    }
     let mut changes = MaterialChanges {
         new_billing: true,
         costs: true,

@@ -294,8 +294,7 @@ impl ConversationStore {
             .ok_or_else(|| anyhow::anyhow!("no retained handoff"))?;
         anyhow::ensure!(
             pending.write.effect.thread_id == self.history.thread_id()
-                && pending.prepared.sequence == pending.write.effect.sequence
-                && pending.prepared.accounting.thread_id == self.history.thread_id(),
+                && pending.prepared.sequence == pending.write.effect.sequence,
             "prepared effect does not match the accepted original"
         );
         if pending.admitted {

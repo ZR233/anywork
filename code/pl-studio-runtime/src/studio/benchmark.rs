@@ -671,7 +671,7 @@ fn fixture_cost(root: usize, thread: usize, purpose: usize, currency: usize) -> 
 async fn seed_costs(calls: &CallsStore, roots: usize) -> Result<()> {
     for root in 0..roots {
         for thread in 0..THREADS_PER_ROOT {
-            calls.replace_session_usage(SessionUsageProjection {
+            calls.seed_fixture_usage(SessionUsageProjection {
                 root_thread_id: format!("root-{root:06}"),
                 thread_id: format!("root-{root:06}-thread-{thread}"),
                 revision: 1,

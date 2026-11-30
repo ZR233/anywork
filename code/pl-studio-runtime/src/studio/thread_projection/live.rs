@@ -223,7 +223,6 @@ impl LiveProjection {
                 history_database_id: self.database_id.as_deref(),
             },
         )?;
-        let accounting = super::PreparedAccounting::shared(effect)?;
         let ProjectedContent {
             items,
             review_delivery,
@@ -254,7 +253,6 @@ impl LiveProjection {
             sequence: effect.sequence,
             committed_at: effect.committed_at,
             run_id: run,
-            accounting,
             history_events: history_events.into(),
             history_turns: history_turns.into(),
             history_turn_details: Arc::new(history_turn_details),

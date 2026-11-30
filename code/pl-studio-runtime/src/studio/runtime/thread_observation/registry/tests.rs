@@ -140,7 +140,6 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                 Ok(RetainedProjection {
                     projection,
                     pending: None,
-                    usage: snapshot.usage_summary,
                 })
             })
         }

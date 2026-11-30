@@ -88,7 +88,7 @@ pub(super) struct Progress {
     /// live projection owner took it over, so this queue is the one reliable handoff between a core
     /// commit and both durable history and the live product.
     pub(super) effects: VecDeque<QueuedEffect>,
-    /// Identity and usage baseline of the original queue's frozen transaction prefix.
+    /// The original queue's frozen transaction prefix.
     pub(super) in_flight: Option<batch::FrozenBatch>,
     /// Highest fixed barrier target; cancelling a waiter does not retract its request.
     pub(super) flush_target: u64,
@@ -126,12 +126,6 @@ pub(super) struct Progress {
     pub(super) in_flight_bytes: u64,
     /// Whether the newest admitted state paused inference admission under storage pressure.
     pub(super) pressure_paused: bool,
-    /// Cumulative usage summary folded through the effects committed so far.
-    ///
-    /// This is the running value hot reads see. Each effect folds its own absolute increment out of
-    /// a clone of this value and sets the result on its checkpoint, so the summary that becomes
-    /// durable with an effect is exactly the one this field advances to on that same commit.
-    pub(super) usage: UsageSummary,
     pub(super) error: Option<String>,
     pub(super) fault: Option<crate::HistoryFault>,
     pub(super) fault_generation: u64,

@@ -63,7 +63,12 @@ impl MetricGroupAcc {
     fn record_call(&mut self, record: &InferenceBillingRecord) {
         let model_usage = pl_model::model::usage::model_usage(&record.accounting.usage);
         let analysis = analyze_usage(&model_usage);
-        if !analysis.is_complete() {
+        if !analysis.is_complete()
+            || record
+                .attempt
+                .as_ref()
+                .is_some_and(|attempt| !attempt.usage_is_terminal)
+        {
             self.any_incomplete_analysis = true;
         }
         let cache_valid = cache_subset_valid(&model_usage);

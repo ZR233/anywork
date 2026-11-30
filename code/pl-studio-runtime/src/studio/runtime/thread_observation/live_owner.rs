@@ -20,7 +20,6 @@ use std::sync::Arc;
 pub(in crate::studio) struct RetainedProjection {
     pub(in crate::studio) projection: LiveProjection,
     pub(in crate::studio) pending: Option<PendingHandoff>,
-    pub(super) usage: UsageSummary,
 }
 
 pub(super) struct ProjectionLease {
@@ -65,6 +64,9 @@ pub(super) struct LiveOwner {
     pub(super) binding: Arc<crate::studio::ThreadStorageBinding>,
     activity_published: Option<crate::ThreadActivity>,
     runtime_published: Option<crate::ThreadRuntimeSnapshot>,
+    calls: crate::studio::storage::calls::CallsStore,
+    committed_usage: UsageSummary,
+    usage_version: u64,
     model_route_published: Option<crate::ThreadModelRouteSnapshot>,
     storage_published: Option<crate::ThreadStorageState>,
     last_turn_published: Option<crate::Turn>,
@@ -148,20 +150,17 @@ impl LiveOwner {
                 .bus
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(bus.clone());
-            let usage = snapshot.usage_summary.clone();
             let runtime_epoch = handle.runtime_epoch();
             conversation
                 .initialize_projection(Arc::new({
                     let channel = channel.clone();
                     let thread = thread.clone();
                     let snapshot = snapshot.clone();
-                    let usage = usage.clone();
                     move || {
-                        let (channel, thread, snapshot, usage, history, runtime_epoch) = (
+                        let (channel, thread, snapshot, history, runtime_epoch) = (
                             channel.clone(),
                             thread.clone(),
                             snapshot.clone(),
-                            usage.clone(),
                             history.clone(),
                             runtime_epoch,
                         );
@@ -176,7 +175,6 @@ impl LiveOwner {
                             Ok(RetainedProjection {
                                 projection,
                                 pending: None,
-                                usage,
                             })
                         })
                     }
@@ -184,6 +182,19 @@ impl LiveOwner {
                 .await?;
             let retained = ProjectionLease::claim(conversation.clone())?;
             let storage_published = persistence.map(|detail| storage_state(snapshot, detail));
+            let calls = projector.store.calls().clone();
+            let usage_version = calls.usage_version();
+            let committed_usage = match calls.thread_usage(&id).await {
+                Ok(summary) => summary,
+                Err(error) => {
+                    tracing::warn!(thread_id = id, %error, "could not read committed call usage");
+                    UsageSummary::default()
+                }
+            };
+            let usage = crate::studio::thread_projection::conversation_usage(
+                &committed_usage,
+                &snapshot.usage_summary,
+            );
             let runtime = crate::studio::thread_projection::project_runtime(
                 &id,
                 snapshot,
@@ -213,6 +224,9 @@ impl LiveOwner {
                 binding,
                 activity_published: None,
                 runtime_published,
+                calls,
+                committed_usage,
+                usage_version,
                 model_route_published,
                 storage_published,
                 last_turn_published,
@@ -323,7 +337,6 @@ impl LiveOwner {
                     return Err(anyhow::anyhow!("live Thread projection failed: {error}"));
                 }
             };
-        prepared.accounting.fold_into(&mut self.retained.usage);
         self.retained.pending = Some(PendingHandoff {
             admitted: false,
             write: Arc::clone(write),
@@ -383,7 +396,7 @@ impl LiveOwner {
                 &self.thread.id,
                 pending.prepared.sequence,
                 &pending.prepared.history_events,
-                &self.retained.usage,
+                &snapshot.usage_summary,
                 owner_id,
                 snapshot.commit_sequence,
                 &self.history_reader,
@@ -745,11 +758,25 @@ impl LiveOwner {
             .runtime_published
             .as_ref()
             .map_or(self.thread.updated_at, |runtime| runtime.updated_at);
+        let version = self.calls.usage_version();
+        if version != self.usage_version {
+            self.usage_version = version;
+            match self.calls.thread_usage(&self.thread.id).await {
+                Ok(usage) => self.committed_usage = usage,
+                Err(error) => {
+                    tracing::warn!(thread_id = self.thread.id, %error, "could not refresh committed call usage")
+                }
+            }
+        }
+        let usage = crate::studio::thread_projection::conversation_usage(
+            &self.committed_usage,
+            &snapshot.usage_summary,
+        );
         let mut runtime = crate::studio::thread_projection::project_runtime(
             &self.thread.id,
             snapshot,
             at,
-            &snapshot.usage_summary,
+            &usage,
         )?;
         let mut model_route = crate::studio::model_route::projected(snapshot)?;
         runtime.live_usage = live_usage.cloned();
@@ -857,7 +884,10 @@ impl LiveOwner {
             active_turn,
             last_turn,
             activity: self.activity_published.clone(),
-            usage: snapshot.usage_summary.clone(),
+            usage: crate::studio::thread_projection::conversation_usage(
+                &self.committed_usage,
+                &snapshot.usage_summary,
+            ),
             context_metrics,
             model_route: self.model_route_published.clone(),
             runtime: self.runtime_published.clone(),

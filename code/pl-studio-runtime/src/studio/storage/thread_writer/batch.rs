@@ -32,7 +32,6 @@ const MAX_BYTES: u64 = 1024 * 1024;
 #[derive(Debug)]
 pub(super) struct FrozenBatch {
     count: usize,
-    usage: UsageSummary,
     events: Option<Arc<[HistoryEvent]>>,
 }
 
@@ -107,7 +106,6 @@ pub(super) fn select(
         }
         progress.in_flight = Some(FrozenBatch {
             count,
-            usage: progress.usage.clone(),
             events: None,
         });
     }
@@ -300,31 +298,13 @@ async fn prepare_basic_events(
 pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<HistoryStore> {
     ensure!(!effects.is_empty(), "cannot persist an empty history batch");
     let started = Instant::now();
-    let mut summary = {
-        let progress = lock_progress(inner);
-        ensure!(
-            progress
-                .in_flight
-                .as_ref()
-                .is_some_and(|batch| batch.count == effects.len()),
-            "history effects changed after the prefix was frozen"
-        );
-        progress
+    ensure!(
+        lock_progress(inner)
             .in_flight
             .as_ref()
-            .map_or_else(|| progress.usage.clone(), |batch| batch.usage.clone())
-    };
-    for effect in effects {
-        let projected = &effect.prepared;
-        ensure!(
-            projected.sequence == effect.sequence
-                && projected.accounting.sequence == effect.sequence
-                && projected.accounting.thread_id == inner.thread.id,
-            "prepared history batch {} has inconsistent handoff identities",
-            effect.sequence
-        );
-        projected.accounting.fold_into(&mut summary);
-    }
+            .is_some_and(|batch| batch.count == effects.len()),
+        "history effects changed after the prefix was frozen"
+    );
     {
         let mut progress = lock_progress(inner);
         progress.in_flight_bytes = effects.iter().map(|effect| effect.bytes).sum();
@@ -373,16 +353,6 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     inner
         .conversation
         .confirm_committed(&CommittedBatch { database_id })?;
-    {
-        let mut progress = lock_progress(inner);
-        if summary.applied_sequence >= progress.usage.applied_sequence {
-            inner
-                .store
-                .thread_persistence()
-                .set_usage(&inner.thread.id, summary.clone());
-            progress.usage = summary;
-        }
-    }
     inner
         .channel
         .order_index

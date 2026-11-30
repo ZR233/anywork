@@ -193,7 +193,22 @@ pub(super) async fn persist_diagnostics(
     log.repair_pending_index(&shared.db).await?;
     let now = crate::studio::unix_seconds();
     let mut appended = Vec::new();
-    for record in records {
+    for original in records {
+        let encoded;
+        let record = if original.billing.is_some() {
+            match PreparedRecord::new(original.record.clone()) {
+                Ok(record) => {
+                    encoded = record;
+                    &encoded
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "call diagnostic could not be encoded");
+                    continue;
+                }
+            }
+        } else {
+            original
+        };
         if deleted(shared, &record.thread_id)
             || now.saturating_sub(record.recorded_at) >= log::LOG_RETENTION_SECONDS
         {
@@ -218,7 +233,7 @@ pub(super) async fn persist_diagnostics(
         let outcome = log
             .append(event::record_day(record.recorded_at), now, &record.line)
             .await?;
-        appended.push((record, outcome));
+        appended.push((record.clone(), outcome));
     }
     log.sync_pending_with(sync).await?;
     if appended.is_empty() {
@@ -233,7 +248,14 @@ pub(super) async fn persist_diagnostics(
         shared
             .observation
             .increment(observation::Metric::LogIndexWriteSql);
-        index_record(&tx, record, &record.hash, &outcome.record, record.truncated).await?;
+        index_record(
+            &tx,
+            &record,
+            &record.hash,
+            &outcome.record,
+            record.truncated,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(())

@@ -3,6 +3,18 @@ use super::ProjectionError;
 use crate::{CacheUsageSummary, ThreadRuntimeSnapshot, ThreadRuntimeUsage};
 use pl_core::thread::ThreadSnapshot;
 
+pub(in crate::studio) fn conversation_usage(
+    committed: &pl_core::thread::UsageSummary,
+    context: &pl_core::thread::UsageSummary,
+) -> pl_core::thread::UsageSummary {
+    pl_core::thread::UsageSummary {
+        applied_sequence: context.applied_sequence,
+        binding: context.binding.clone(),
+        context: context.context.clone(),
+        ..committed.clone()
+    }
+}
+
 pub(in crate::studio) fn project_runtime(
     thread_id: &str,
     state: &ThreadSnapshot,

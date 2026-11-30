@@ -8,57 +8,21 @@ Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并�
 
 ```mermaid
 flowchart TD
-    subgraph RT["实时纯内存区 (严禁读取 SQLite 或 current.json)"]
-        UserCh["Tier 1 user_rx (用户消息 / 停止 / 审批 / 交互)"]
-        EventCh["Tier 2 event_rx (模型流事件 / 工具完成与进度 / Inbox / 定时器)"]
-        Loop["pl-agent-loop 串行执行所有者"]
-        Api["模型适配器的传输观测"]
-        Stats["ApiTelemetryBus (独立游标)"]
-        Bus["单点元事件翻译器 + MetaEventBus (纯内存递增 seq)"]
-        Unflushed["UnflushedLog (RAM 未入库日志, CoW 快照)"]
-        LiveSM["LiveStatusDataLayer (实时状态栏状态机 + 16ms 文本流合并)"]
-        SessionMeta["SessionMetaLayer (用量 / 交互 / Plan / Workflow 元数据)"]
+    Loop["会话执行所有者"] -->|"可靠交接"| Project["驻留对话投影"]
+    Project -->|"对话事实与正文"| HistoryWriter["后台历史写入器"]
+    HistoryWriter --> History[("history.sqlite · WAL")]
+    HistoryWriter -->|"提交水位 watch"| Feed["ConversationFeed"]
+    History -->|"固定历史切面与按序补读"| Feed
+    SSH["SSH 状态观察"] --> HistoryWriter
 
-        UserCh -->|"biased 优先"| Loop
-        EventCh -->|"次优先"| Loop
-        Loop -->|"LoopEventBus · 批次与原子订阅切面"| Bus
-        Api -->|"实际发送、首个有效输出、累计用量"| Stats
-        Stats -->|"同次传输的两个可比样本"| SessionMeta
-        Bus -->|"1. 纯内存入队"| Unflushed
-        Bus -->|"更新瞬态状态"| LiveSM
-        Bus -->|"更新会话元数据"| SessionMeta
-    end
+    Loop -->|"文本、进度与执行状态"| Live["实时状态与会话元数据"]
+    Project -->|"已受理的条目变化"| Live
+    Live -->|"最新快照 watch"| Feed
 
-    subgraph PERSIST["持久化与历史只读区 (异步写沉 + 冷启动恢复 + 历史翻页)"]
-        CurrentWriter["CurrentWriter (2s 节流写 current.json)"]
-        CurrentFile[("current.json")]
-        FlushWorker["HistoryPersistWorker (异步批量 INSERT 后回收 UnflushedLog)"]
-        HistoryDB[("history.sqlite (Schema 27 WAL)")]
-        Timeline["TimelineDataLayer (分页、封组、正文读取)"]
-        Commit["watch: 已提交序号"]
-
-        Loop -.->|"异步快照写沉"| CurrentWriter
-        CurrentWriter -.->|"写"| CurrentFile
-        CurrentFile -.->|"每代执行准备统一加载"| Loop
-        Unflushed -.->|"异步批量落盘"| FlushWorker
-        FlushWorker -.->|"INSERT 后回收"| HistoryDB
-        HistoryDB -.->|"仅冷启动读 MAX seq"| Bus
-        FlushWorker -->|"提交后推进"| Commit
-        Commit -->|"唤醒并按序号追平"| Timeline
-        HistoryDB -->|"只读连接"| Timeline
-    end
-
-    subgraph FRONT["FRB 单句柄 + Flutter 增量 Flyer Chat"]
-        Feed["BridgeConversationFeed (1 句柄 + 1 事件流 + 按需点查)"]
-        Flyer["Flyer Chat (ChatAnimatedList reversed + InMemoryChatController)"]
-        LiveBar["LiveStatusBar (纯视图, 零触碰 Timeline)"]
-
-        Timeline -->|"Reset / Append / PrependOlder / WorkGroupMembers / BodyWindow"| Feed
-        LiveSM -->|"LiveStatusSnapshot"| Feed
-        SessionMeta -->|"SessionMetaSnapshot"| Feed
-        Feed -->|"insert / insertAll / update / remove"| Flyer
-        Feed -->|"独立窄订阅"| LiveBar
-    end
+    Model["模型调用"] -->|"终态回执"| Ledger[("calls.sqlite · WAL")]
+    Model -->|"传输遥测"| Live
+    Ledger -->|"费用与性能统计"| Product["统计投影"]
+    Feed --> UI["FRB／HTTP 与 Flutter"]
 ```
 
 ## 26.2 `timeline_role` 作为唯一分组隔断定义（Schema 27 零迁移）
@@ -67,7 +31,7 @@ flowchart TD
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
-- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`usage_*`、`parent_report_recorded`、`review_delivery_recorded`、以及立即消息与软抢占元事件 `input_consumed`、`input_discarded`、`step_preempted`（记录 `inputId` / `ordinal` / `contextRecordId` / `injectedMidTurn` 与软抢占阶段、`triggerInputIds`、`partialRecordId`）。不进入主时间线，也不触发封组，均沿用 Schema 27。
+- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、以及立即消息与软抢占元事件 `input_consumed`、`input_discarded`、`step_preempted`（记录 `inputId` / `ordinal` / `contextRecordId` / `injectedMidTurn` 与软抢占阶段、`triggerInputIds`、`partialRecordId`）。不进入主时间线，也不触发封组，均沿用 Schema 27。
 - **软抢占部分正文的零中断回退**：模型流式阶段被立即消息触发步级软抢占时，若存在非空已生成正文（`{attempt_id}:partial`），产品投影将其以 `completed` 状态的非终局 `Commentary` `TextCompleted`（`is_final_turn_delivery = false`）持久化，同时抑制虚假的 `TurnReceiptRecorded`（`interrupted`）或取消提示，保证热内存视图与冷重启数据库重建完全一致。
 
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组事件，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。

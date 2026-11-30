@@ -6,8 +6,6 @@ pub(super) enum CallMutation {
     #[cfg(test)]
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
-    #[cfg(any(test, feature = "benchmarks"))]
-    Summary(PreparedSummary),
     AcpPerformance(Box<performance::PerformanceSample>),
 }
 
@@ -23,35 +21,8 @@ impl CallMutation {
                     .sum::<usize>()
             }
             Self::Billing(record) => record.retained_bytes(),
-            #[cfg(any(test, feature = "benchmarks"))]
-            Self::Summary(projection) => projection.bytes,
             Self::AcpPerformance(sample) => sample.retained_bytes(),
         }
-    }
-}
-
-#[cfg(any(test, feature = "benchmarks"))]
-pub(super) struct PreparedSummary {
-    pub(super) projection: SessionUsageProjection,
-    pub(super) hash: String,
-    pub(super) bytes: usize,
-}
-#[cfg(any(test, feature = "benchmarks"))]
-impl std::ops::Deref for PreparedSummary {
-    type Target = SessionUsageProjection;
-    fn deref(&self) -> &Self::Target {
-        &self.projection
-    }
-}
-#[cfg(any(test, feature = "benchmarks"))]
-impl PreparedSummary {
-    pub(super) fn new(projection: SessionUsageProjection) -> Result<Self> {
-        let encoded = serde_json::to_vec(&projection)?;
-        Ok(Self {
-            projection,
-            hash: pl_core::context::content_hash(&encoded),
-            bytes: encoded.len(),
-        })
     }
 }
 
@@ -79,6 +50,30 @@ impl std::ops::Deref for PreparedRecord {
 impl PreparedRecord {
     pub(super) fn new(record: CallLogRecord) -> Result<Self> {
         Self::with_usage_analysis(record, pl_model::model::usage::analyze)
+    }
+
+    pub(super) fn native(
+        mut record: CallLogRecord,
+        receipt: pl_core::context::OpaquePayload,
+        run_id: Option<Arc<str>>,
+    ) -> Self {
+        let analysis = record
+            .usage
+            .as_ref()
+            .map(|usage| pl_model::model::usage::analyze(&usage.report()));
+        record.usage_status = analysis.as_ref().map(|analysis| analysis.status);
+        let throughput_valid = analysis
+            .as_ref()
+            .is_some_and(|analysis| record.throughput_sample_with_analysis(analysis).is_some());
+        Self {
+            record,
+            line: String::new(),
+            hash: String::new(),
+            billing: Some(receipt),
+            run_id,
+            truncated: false,
+            throughput_valid,
+        }
     }
 
     pub(super) fn with_usage_analysis(

@@ -1208,8 +1208,7 @@ async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Resu
     .with_context(|| format!("manual compaction fixture: {:?}", provider.recorded()))?;
     assert!(compacted.revision > base.revision);
     assert!(owner.snapshot().turns.is_empty());
-    assert_eq!(owner.snapshot().usage_summary.totals.inference_count, 1);
-    assert_eq!(owner.snapshot().usage_summary.totals.total_tokens, 18);
+    assert_eq!(owner.snapshot().usage_summary.context.tokens, 18);
     let history = fixture.store.history(id).await?.reader();
     let demand = HistoryDemand {
         max_rows: 1,

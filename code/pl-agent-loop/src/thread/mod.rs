@@ -44,9 +44,7 @@ mod nested;
 mod turn;
 pub(crate) mod usage;
 pub use events::{CoreCommitEvent, CoreEvent, CoreLiveEvent};
-pub use journal::{
-    ContextCompactionEvent, ContextCompactionOutcome, PreparedAccountingSlot, ThreadEffectBatch,
-};
+pub use journal::{ContextCompactionEvent, ContextCompactionOutcome, ThreadEffectBatch};
 use owner::{Owner, PendingCall};
 pub use subscription::ThreadSubscription;
 use tokio_util::sync::CancellationToken;

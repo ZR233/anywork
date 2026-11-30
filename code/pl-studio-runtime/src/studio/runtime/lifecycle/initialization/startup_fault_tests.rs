@@ -788,7 +788,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let calls = CallsStore::open(&paths.calls_database()).await?;
     calls.start().await;
     let mut processed = calls.subscribe_processed_ticket();
-    calls.replace_session_usage(SessionUsageProjection {
+    calls.seed_fixture_usage(SessionUsageProjection {
         root_thread_id: "cold".into(),
         thread_id: "cold".into(),
         revision: 7,

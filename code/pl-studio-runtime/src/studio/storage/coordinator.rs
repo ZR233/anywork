@@ -10,7 +10,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use pl_core::thread::UsageSummary;
 use tokio::sync::{Notify, watch};
 
 use crate::history::{HistoryStore, HistoryStoreShare};
@@ -215,7 +214,6 @@ struct Observations {
     ///
     /// The projection reads this instead of re-aggregating whatever attempts are still resident, so
     /// a hot increment, a reconnect first frame and a cold restore read one cumulative value.
-    usage: Mutex<BTreeMap<String, UsageSummary>>,
     /// Last observed global call-write queue pressure.
     calls: Mutex<CallsQueueMetrics>,
     /// Explicit `state.prev.toml` fallback diagnostics, owned by this coordinator.
@@ -432,12 +430,6 @@ impl ThreadPersistenceCoordinator {
             );
             threads.remove(thread_id);
         }
-        self.0
-            .observations
-            .usage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(thread_id);
         self.0
             .stores
             .conversations
@@ -1073,18 +1065,6 @@ impl ThreadPersistenceCoordinator {
         store.clone()
     }
 
-    /// Publishes the cumulative usage summary of one Thread.
-    ///
-    /// The value is absolute, so a repeated report of the same fold is idempotent.
-    pub(crate) fn set_usage(&self, thread_id: &str, summary: UsageSummary) {
-        self.0
-            .observations
-            .usage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(thread_id.to_owned(), summary);
-    }
-
     /// Samples and adopts global call-write pressure under one ordered boundary.
     pub(crate) fn report_calls(&self, calls: &CallsStore) {
         self.report_calls_with(|| calls.metrics());
@@ -1123,17 +1103,6 @@ impl ThreadPersistenceCoordinator {
         }
         *current = metrics;
         true
-    }
-
-    /// Seeds the summary from a loaded checkpoint without overwriting a fresher reported value.
-    pub(crate) fn seed_usage(&self, thread_id: &str, summary: UsageSummary) {
-        self.0
-            .observations
-            .usage
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(thread_id.to_owned())
-            .or_insert(summary);
     }
 
     pub(crate) fn retry_now(&self) {
@@ -1659,7 +1628,7 @@ mod tests {
         assert_eq!(thread.last_error.as_deref(), Some("retained failure"));
 
         let adopted_calls = coordinator.0.observations.calls.lock().unwrap().clone();
-        calls.replace_session_usage(super::super::calls::SessionUsageProjection {
+        calls.seed_fixture_usage(super::super::calls::SessionUsageProjection {
             root_thread_id: "joint-report".into(),
             thread_id: "joint-report".into(),
             revision: 1,

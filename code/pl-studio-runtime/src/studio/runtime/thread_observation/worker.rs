@@ -76,6 +76,7 @@ pub(super) async fn run(
     let mut live_telemetry = super::telemetry::LiveTelemetry::default();
     let mut handoff = state.channel.subscribe();
     let mut persistence = projector.store.thread_persistence().subscribe();
+    let mut usage = projector.store.calls().subscribe_materials();
     let mut settings = projector.settings_updates.clone();
     settings.borrow_and_update();
     let mut settings_open = true;
@@ -97,6 +98,7 @@ pub(super) async fn run(
     // The live projection still follows every owner snapshot through the same single publisher.
     let mut projected = None;
     loop {
+        let usage_version = usage.borrow_and_update().versions.costs;
         let issue_id = format!("tool-cleanup:{}", worker.id);
         let issue = (!current.tool_cleanup.failures.is_empty()
             || current.runtime_bundle.model_cleanup_failure.is_some())
@@ -255,7 +257,7 @@ pub(super) async fn run(
                                         history: live.history_reader.clone(),
                                         history_cut,
                                         history_seq,
-                                        summary: live.retained.usage.clone(),
+                                        summary: current.usage_summary.clone(),
                                         status,
                                         aborted,
                                         error,
@@ -341,6 +343,7 @@ pub(super) async fn run(
             // A typed storage change with no owner frame still has to reach subscribers; re-run the
             // pass so the owner republishes the state it just read.
             _ = persistence.changed() => current = worker.thread.snapshot(),
+            Ok(()) = async { usage.wait_for(|progress| progress.versions.costs != usage_version).await.map(|_| ()) } => current = worker.thread.snapshot(),
             changed = settings.changed(), if settings_open => {
                 settings_open = changed.is_ok();
                 settings.borrow_and_update();

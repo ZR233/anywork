@@ -62,6 +62,13 @@ impl CallsStore {
         }
     }
 
+    pub(crate) async fn thread_usage(
+        &self,
+        thread_id: &str,
+    ) -> Result<pl_core::thread::UsageSummary> {
+        read_thread_usage(&self.writer.db, thread_id).await
+    }
+
     pub(crate) async fn list_run_ledger(
         &self,
         thread_id: &str,
@@ -100,6 +107,90 @@ impl CallsStore {
     }
 }
 
+async fn read_thread_usage(
+    db: &impl ConnectionTrait,
+    thread_id: &str,
+) -> Result<pl_core::thread::UsageSummary> {
+    let row = db
+        .query_one_raw(statement(
+            "SELECT summary_json FROM call_usage_totals WHERE thread_id=?",
+            vec![thread_id.into()],
+        ))
+        .await?;
+    row.map(|row| {
+        Ok(serde_json::from_str(
+            &row.try_get::<String>("", "summary_json")?,
+        )?)
+    })
+    .transpose()
+    .map(Option::unwrap_or_default)
+}
+
+pub(super) async fn add_thread_usage(
+    tx: &DatabaseTransaction,
+    thread_id: &str,
+    billing: &pl_core::context::OpaquePayload,
+) -> Result<()> {
+    let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(billing)?;
+    let mut summary = read_thread_usage(tx, thread_id).await?;
+    fold_receipt(&mut summary, thread_id, &receipt);
+    tx.execute_raw(statement(
+        "INSERT INTO call_usage_totals(thread_id,summary_json) VALUES(?,?)
+         ON CONFLICT(thread_id) DO UPDATE SET summary_json=excluded.summary_json",
+        vec![thread_id.into(), serde_json::to_string(&summary)?.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
+pub(crate) fn fold_receipt(
+    summary: &mut pl_core::thread::UsageSummary,
+    thread_id: &str,
+    receipt: &pl_model::runtime::ModelSubAttemptReceipt,
+) -> CallStatus {
+    use pl_core::usage::{UsageOutcome, UsageSource};
+    use pl_model::completion::InferenceAttemptOutcome;
+
+    let record = &receipt.billing;
+    let attempt = record
+        .attempt
+        .as_ref()
+        .expect("validated call ledger receipt");
+    let (status, outcome) = match attempt.outcome {
+        InferenceAttemptOutcome::Succeeded => (CallStatus::Committed, UsageOutcome::Succeeded),
+        InferenceAttemptOutcome::Failed => (CallStatus::Failed, UsageOutcome::Failed),
+        InferenceAttemptOutcome::Cancelled => (CallStatus::Cancelled, UsageOutcome::Cancelled),
+    };
+    let source = UsageSource {
+        thread_id: thread_id.to_owned(),
+        call_id: record.inference_id.clone(),
+        turn_id: receipt.turn_id.clone(),
+        effect_sequence: 0,
+        observed_at: record.recorded_at,
+        purpose: record.purpose.clone(),
+        outcome,
+    };
+    let usage = pl_model::model::usage::model_usage(&record.accounting.usage);
+    if status == CallStatus::Committed
+        && record.purpose.as_deref() == Some("turn")
+        && let Some(timing) = record.timing
+        && let Some(output_tokens) =
+            pl_model::model::usage::throughput_output_tokens(timing, &record.accounting.usage)
+    {
+        summary.observe_committed_usage(
+            &usage,
+            source.clone(),
+            Some(pl_core::usage::UsageThroughputSample {
+                output_tokens,
+                response_millis: timing.response_millis,
+            }),
+        );
+    }
+    summary.add_usage_sample(&usage, source, false, None, Some(attempt.usage_is_terminal));
+    crate::studio::thread_projection::fold_billing_pricing(summary, record);
+    status
+}
+
 impl NativeCall {
     pub(super) fn prepare(self) -> Result<PreparedRecord> {
         use pl_model::completion::InferenceAttemptOutcome;
@@ -132,10 +223,11 @@ impl NativeCall {
             status,
         );
         record.turn_id = receipt.turn_id;
-        let mut prepared = PreparedRecord::new(record)?;
-        prepared.billing = Some(self.receipt.payload);
-        prepared.run_id = self.run_id;
-        Ok(prepared)
+        Ok(PreparedRecord::native(
+            record,
+            self.receipt.payload,
+            self.run_id,
+        ))
     }
 }
 
