@@ -3,9 +3,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::{
     completion::{
-        AssistantReplay, AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest,
-        ContentPart, Message, MessageContent, MessageRole, ReasoningConfig, SystemPrompt,
-        ToolCallKind, ToolResultReceipt, ToolResultRecord, ToolSpec,
+        AssistantReplay, AttachmentInput, AttachmentModality, AttachmentSource,
+        CompletionPresentationPartKind, CompletionRequest, ContentPart, Message, MessageContent,
+        MessageRole, ReasoningConfig, SystemPrompt, ToolCallKind, ToolResultReceipt,
+        ToolResultRecord, ToolSpec,
     },
     config::{
         AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, ModelCatalogId,
@@ -233,6 +234,14 @@ async fn discovery_query_supports_gemini_pagination_with_x_goog_api_key_and_reje
 }
 
 async fn serve_gemini_sse(listener: TcpListener, replies: Vec<Vec<Value>>) -> Vec<Value> {
+    serve_gemini_sse_with_truncation(listener, replies, false).await
+}
+
+async fn serve_gemini_sse_with_truncation(
+    listener: TcpListener,
+    replies: Vec<Vec<Value>>,
+    truncate_first_body: bool,
+) -> Vec<Value> {
     let mut captured_bodies = Vec::new();
     for (step, frames) in replies.into_iter().enumerate() {
         let (mut socket, _) = listener.accept().await.unwrap();
@@ -274,7 +283,7 @@ async fn serve_gemini_sse(listener: TcpListener, replies: Vec<Vec<Value>>) -> Ve
             .collect();
         let resp = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nx-goog-request-id: goog-req-{step}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
-            sse.len()
+            sse.len() + usize::from(truncate_first_body && step == 0)
         );
         socket.write_all(resp.as_bytes()).await.unwrap();
     }
@@ -385,6 +394,15 @@ async fn runtime_replays_single_gemini_tool_with_empty_id_over_mock_http() {
         panic!("expected Gemini replay");
     };
     assert_eq!(parts[1], original_call);
+    let summaries: Vec<_> = resp1
+        .presentation_items
+        .iter()
+        .flat_map(|item| &item.parts)
+        .filter(|part| part.kind == CompletionPresentationPartKind::SummaryText)
+        .map(|part| part.text.as_str())
+        .collect();
+    assert_eq!(summaries, ["Checking tool"]);
+    assert!(resp1.reasoning_content.is_none());
     assert_eq!(resp1.accounting.usage.output_tokens, Some(10));
     assert_eq!(resp1.accounting.usage.reasoning_tokens, Some(6));
     assert_eq!(resp1.accounting.usage.cache_read_tokens, Some(0));
@@ -621,12 +639,77 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
 }
 
 #[tokio::test]
+async fn unspecified_gemini_finish_reason_allows_retry_after_stream_loss() {
+    for truncated in [true, false] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1beta", listener.local_addr().unwrap());
+        let server = tokio::spawn(serve_gemini_sse_with_truncation(
+            listener,
+            vec![
+                vec![json!({
+                    "responseId": "interrupted",
+                    "candidates": [{
+                        "content": {"role": "model", "parts": [{"text": "partial answer"}]},
+                        "finishReason": "FINISH_REASON_UNSPECIFIED"
+                    }],
+                    "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 4, "totalTokenCount": 16}
+                })],
+                vec![json!({
+                    "responseId": "recovered",
+                    "candidates": [{
+                        "content": {"role": "model", "parts": [{"text": "recovered answer"}]},
+                        "finishReason": "STOP"
+                    }],
+                    "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 3, "totalTokenCount": 15}
+                })],
+            ],
+            truncated,
+        ));
+        let mut endpoint = gemini_api_endpoint(Some(base));
+        endpoint.bearer_token = Some("gcp-secret".into());
+        let model = bundled_model_definition("gemini").unwrap().models.remove(0);
+        let runtime = new_with_account_id("acct-gemini", endpoint, model).unwrap();
+        let response = tokio::time::timeout(
+            Duration::from_secs(10),
+            runtime.complete(
+                CompletionRequest::builder().build(),
+                ModelInvocationContext::in_memory(Default::default()),
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_or_else(|failure| {
+            panic!("interrupted stream (truncated HTTP body: {truncated}) should retry: {failure}")
+        });
+        assert_eq!(response.response_id.as_deref(), Some("recovered"));
+        assert_eq!(response.content.as_deref(), Some("recovered answer"));
+        assert_eq!(response.orchestration.transport_attempts, 2);
+        let first: pl_model::runtime::ModelSubAttemptReceipt =
+            serde_json::from_str(response.settlements[0].content()).unwrap();
+        let failure = first.provider_failure.unwrap();
+        assert_eq!(failure.kind, pl_protocol::ProviderFailureKind::Transport);
+        assert!(failure.retry.is_retryable());
+        assert_eq!(first.billing.accounting.usage.total_tokens, Some(16));
+        assert!(!first.billing.attempt.unwrap().usage_is_terminal);
+        if truncated {
+            assert_eq!(failure.http_status, Some(200));
+            assert_eq!(failure.context.request_id.as_deref(), Some("goog-req-0"));
+            assert!(failure.message.contains("response body read failed"));
+        }
+        let bodies = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(bodies[0], bodies[1], "retry resends the original input");
+    }
+}
+
+#[tokio::test]
 async fn other_gemini_finish_reasons_keep_their_terminal_failure_and_usage() {
     for reason in [
         "SAFETY",
         "MAX_TOKENS",
         "MALFORMED_FUNCTION_CALL",
-        "FINISH_REASON_UNSPECIFIED",
         "RECITATION",
         "LANGUAGE",
         "OTHER",
@@ -650,7 +733,8 @@ async fn other_gemini_finish_reasons_keep_their_terminal_failure_and_usage() {
         let base = format!("http://{}/v1beta", listener.local_addr().unwrap());
         let server = tokio::spawn(serve_gemini_sse(
             listener,
-            vec![vec![json!({"candidates":[{"finishReason":reason}],
+            vec![vec![json!({"candidates":[{"finishReason":reason,
+                "finishMessage":"Gemini termination detail for gcp-secret"}],
                 "usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":4,"totalTokenCount":16}})]],
         ));
         let mut endpoint = gemini_api_endpoint(Some(base));
@@ -666,6 +750,18 @@ async fn other_gemini_finish_reasons_keep_their_terminal_failure_and_usage() {
             .unwrap_err();
         let source = failure.source.provider_failure_ref().unwrap();
         assert_eq!(source.code.as_deref(), Some(reason));
+        assert!(source.message.contains("Gemini termination detail"));
+        assert!(!source.message.contains("gcp-secret"));
+        use pl_protocol::ProviderFailureKind as Kind;
+        let expected_kind = match reason {
+            "ESCALATION" => Some(Kind::ContentBlocked),
+            "MISSING_THOUGHT_SIGNATURE" => Some(Kind::InvalidRequest),
+            "PUP_LIMITED_DISABLED" => Some(Kind::Authorization),
+            _ => None,
+        };
+        if let Some(kind) = expected_kind {
+            assert_eq!(source.kind, kind, "finishReason={reason}");
+        }
         assert!(!source.retry.is_retryable());
         assert_eq!(failure.settlements.len(), 1);
         assert_eq!(failure.accounting.usage.total_tokens, Some(16));

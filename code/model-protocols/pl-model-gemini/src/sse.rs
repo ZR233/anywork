@@ -1,11 +1,15 @@
 use std::collections::BTreeSet;
 
-use pl_model_wire::completion::ModelTextChannel;
+use pl_model_types::ModelMemberState;
 use pl_model_wire::completion::replay::{gemini_function_call, gemini_function_call_id};
 use pl_model_wire::completion::stream::event::{
-    ModelBlockKind, ModelStreamEvent, ToolInputDeltaPayload,
+    ModelBlockField, ModelBlockKind, ModelStreamEvent, ProviderBlockIdentity, ToolInputDeltaPayload,
 };
 use pl_model_wire::completion::stream::replay::ReplayUpdate;
+use pl_model_wire::completion::{
+    CompletionPresentationItem, CompletionPresentationItemKind, CompletionPresentationPart,
+    CompletionPresentationPartKind, ModelTextChannel,
+};
 use pl_model_wire::provider_error::{ClassifiedProviderError, StreamFrameContext};
 use pl_model_wire::wire_codec::{CapturedUsageObservation, DecodedSseFrame, WireStreamDecoder};
 use pl_protocol::{ProviderFailure, Result};
@@ -17,14 +21,20 @@ use crate::usage::GeminiUsageMetadata;
 pub struct GeminiStreamDecoder {
     response_id: Option<String>,
     sent_started: bool,
-    open_text_block: Option<String>,
-    next_text_seq: u64,
+    open_block: Option<GeminiBlock>,
+    next_block_seq: u64,
     next_tool_seq: u64,
     finished_ok: bool,
     failed: bool,
     saw_output: bool,
-    incomplete_failure: Option<ProviderFailure>,
     upstream_call_ids: BTreeSet<String>,
+}
+
+struct GeminiBlock {
+    id: String,
+    kind: ModelBlockKind,
+    provider: Option<ProviderBlockIdentity>,
+    summary: Option<String>,
 }
 
 impl Default for GeminiStreamDecoder {
@@ -38,29 +48,99 @@ impl GeminiStreamDecoder {
         Self {
             response_id: None,
             sent_started: false,
-            open_text_block: None,
-            next_text_seq: 0,
+            open_block: None,
+            next_block_seq: 0,
             next_tool_seq: 0,
             finished_ok: false,
             failed: false,
             saw_output: false,
-            incomplete_failure: None,
             upstream_call_ids: BTreeSet::new(),
         }
     }
 
-    fn close_open_text_block(&mut self, events: &mut Vec<ModelStreamEvent>) {
-        if let Some(id) = self.open_text_block.take() {
+    fn close_open_block(&mut self, events: &mut Vec<ModelStreamEvent>, state: ModelMemberState) {
+        if let Some(block) = self.open_block.take() {
             events.push(ModelStreamEvent::BlockClosed {
-                id,
-                kind: ModelBlockKind::Text {
-                    channel: ModelTextChannel::Final,
-                },
+                id: block.id.clone(),
+                kind: block.kind,
                 authoritative_content: None,
                 provider_metadata: None,
-                provider: None,
+                provider: block.provider,
             });
+            if let Some(text) = block.summary {
+                events.push(ModelStreamEvent::PresentationItem {
+                    item: CompletionPresentationItem {
+                        provider_item_id: block.id,
+                        output_index: None,
+                        kind: CompletionPresentationItemKind::Reasoning,
+                        parts: vec![CompletionPresentationPart {
+                            content_index: 0,
+                            provider_part_id: None,
+                            kind: CompletionPresentationPartKind::SummaryText,
+                            text,
+                        }],
+                    },
+                    state: Some(state),
+                });
+            }
         }
+    }
+
+    fn append_text(&mut self, text: &str, is_thought: bool, events: &mut Vec<ModelStreamEvent>) {
+        let (kind, field) = if is_thought {
+            (
+                ModelBlockKind::ReasoningSummary,
+                ModelBlockField::ReasoningSummary,
+            )
+        } else {
+            self.saw_output = true;
+            (
+                ModelBlockKind::Text {
+                    channel: ModelTextChannel::Final,
+                },
+                ModelBlockField::Text,
+            )
+        };
+        if self
+            .open_block
+            .as_ref()
+            .is_some_and(|block| block.kind != kind)
+        {
+            self.close_open_block(events, ModelMemberState::Completed);
+        }
+        let block = self.open_block.get_or_insert_with(|| {
+            self.next_block_seq += 1;
+            let id = format!("gemini:{}", self.next_block_seq);
+            // GenerateContent has no item IDs for thought text. Use the ordered
+            // block identity within this response for each contiguous summary.
+            let provider = is_thought.then(|| ProviderBlockIdentity {
+                item_id: id.clone(),
+                content_index: 0,
+            });
+            events.push(ModelStreamEvent::BlockOpened {
+                id: id.clone(),
+                kind,
+                provider_metadata: None,
+                provider: provider.clone(),
+            });
+            GeminiBlock {
+                id,
+                kind,
+                provider,
+                summary: is_thought.then(String::new),
+            }
+        });
+        if let Some(summary) = &mut block.summary {
+            summary.push_str(text);
+        }
+        events.push(ModelStreamEvent::BlockDelta {
+            id: block.id.clone(),
+            kind,
+            field,
+            delta: text.to_owned(),
+            section_index: None,
+            provider: block.provider.clone(),
+        });
     }
 
     fn fail_invalid_response(
@@ -71,7 +151,7 @@ impl GeminiStreamDecoder {
         failure: ProviderFailure,
     ) -> DecodedSseFrame {
         self.failed = true;
-        self.close_open_text_block(&mut events);
+        self.close_open_block(&mut events, ModelMemberState::Interrupted);
         let usage_capture = append_usage(
             value,
             self.response_id.as_deref(),
@@ -111,7 +191,7 @@ impl WireStreamDecoder for GeminiStreamDecoder {
         if error_envelope.is_some() || (failure.is_some() && !value.is_object()) {
             self.failed = true;
             let mut events = Vec::new();
-            self.close_open_text_block(&mut events);
+            self.close_open_block(&mut events, ModelMemberState::Interrupted);
             let usage_capture = error_envelope.and_then(|envelope| {
                 append_usage(envelope, self.response_id.as_deref(), true, &mut events)
             });
@@ -164,7 +244,7 @@ impl WireStreamDecoder for GeminiStreamDecoder {
                     return Err(failure.into());
                 };
                 self.failed = true;
-                self.close_open_text_block(&mut events);
+                self.close_open_block(&mut events, ModelMemberState::Interrupted);
                 events.push(ModelStreamEvent::Failed { failure });
                 return Ok(DecodedSseFrame {
                     events,
@@ -249,17 +329,8 @@ impl WireStreamDecoder for GeminiStreamDecoder {
         };
         let finish_reason = candidate
             .and_then(|c| c.get("finishReason"))
-            .and_then(Value::as_str);
-        if finish_reason == Some("FINISH_REASON_UNSPECIFIED") {
-            // The protobuf default is not a terminal reason. Preserve it for diagnostics
-            // if EOF arrives without STOP, without cutting off later signed parts.
-            let mut failure =
-                context.protocol_failure("Gemini stream ended without a terminal finishReason");
-            failure.code = Some("FINISH_REASON_UNSPECIFIED".to_owned());
-            self.incomplete_failure = Some(failure);
-        }
-        let finish_reason =
-            finish_reason.filter(|reason| !matches!(*reason, "" | "FINISH_REASON_UNSPECIFIED"));
+            .and_then(Value::as_str)
+            .filter(|reason| !matches!(*reason, "" | "FINISH_REASON_UNSPECIFIED"));
 
         if let Some(model) = &model_version {
             events.push(ModelStreamEvent::ResponseModelObserved {
@@ -291,39 +362,7 @@ impl WireStreamDecoder for GeminiStreamDecoder {
                 if let Some(text) = part.get("text").and_then(Value::as_str)
                     && !text.is_empty()
                 {
-                    if is_thought {
-                        events.push(ModelStreamEvent::ReasoningRawDelta {
-                            id: "thinking".to_owned(),
-                            content_index: 0,
-                            delta: text.to_owned(),
-                            provider: None,
-                        });
-                    } else {
-                        self.saw_output = true;
-                        let block_id = match &self.open_text_block {
-                            Some(id) => id.clone(),
-                            None => {
-                                self.next_text_seq += 1;
-                                let id = format!("final:{}", self.next_text_seq);
-                                self.open_text_block = Some(id.clone());
-                                events.push(ModelStreamEvent::BlockOpened {
-                                    id: id.clone(),
-                                    kind: ModelBlockKind::Text {
-                                        channel: ModelTextChannel::Final,
-                                    },
-                                    provider_metadata: None,
-                                    provider: None,
-                                });
-                                id
-                            }
-                        };
-                        events.push(ModelStreamEvent::text_delta(
-                            block_id,
-                            ModelTextChannel::Final,
-                            text.to_owned(),
-                            None,
-                        ));
-                    }
+                    self.append_text(text, is_thought, &mut events);
                 }
                 let function_call = match gemini_function_call(part) {
                     Ok(function_call) => function_call,
@@ -376,7 +415,7 @@ impl WireStreamDecoder for GeminiStreamDecoder {
                             ),
                         ));
                     }
-                    self.close_open_text_block(&mut events);
+                    self.close_open_block(&mut events, ModelMemberState::Completed);
                     self.saw_output = true;
                     self.next_tool_seq += 1;
                     let stream_id = Some(format!("gemini_tool:{}", self.next_tool_seq));
@@ -423,7 +462,7 @@ impl WireStreamDecoder for GeminiStreamDecoder {
         let reached_terminal = failure.is_some();
         if let Some(failure) = failure {
             self.failed = true;
-            self.close_open_text_block(&mut events);
+            self.close_open_block(&mut events, ModelMemberState::Interrupted);
             events.push(ModelStreamEvent::Failed { failure });
         } else if finish_reason == Some("STOP") {
             self.finished_ok = true;
@@ -437,20 +476,12 @@ impl WireStreamDecoder for GeminiStreamDecoder {
     }
 
     fn finish(&mut self) -> Vec<ModelStreamEvent> {
-        if self.failed {
+        if self.failed || !self.finished_ok {
             return Vec::new();
-        }
-        if !self.finished_ok {
-            return self
-                .incomplete_failure
-                .take()
-                .map(|failure| ModelStreamEvent::Failed { failure })
-                .into_iter()
-                .collect();
         }
         self.finished_ok = false;
         let mut events = Vec::new();
-        self.close_open_text_block(&mut events);
+        self.close_open_block(&mut events, ModelMemberState::Completed);
         if !self.saw_output {
             self.failed = true;
             events.push(ModelStreamEvent::Failed {
