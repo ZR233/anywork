@@ -237,9 +237,12 @@ impl ConnectorManager {
             tokio::fs::create_dir_all(workspace.join(disk)).await?;
         }
         let resources = FileResourceStore::new(directory.join("resources"));
-        let mut content = vec![ContextContent::Text {
-            text: inbound.text.clone().into(),
-        }];
+        let mut content = Vec::with_capacity(1 + inbound.attachments.len());
+        if !inbound.text.is_empty() {
+            content.push(ContextContent::Text {
+                text: inbound.text.clone().into(),
+            });
+        }
         let mut attachment_refs = std::collections::HashMap::new();
         for path in platform
             .download_attachments(&id, &inbound.message, &inbound.attachments, cancel)

@@ -125,6 +125,10 @@ impl FeishuPeer {
                 "/open-apis/im/v1/messages",
                 get(http::message_list).post(http::message_send),
             )
+            .route(
+                "/open-apis/im/v1/messages/{message_id}/resources/{key}",
+                get(files::download),
+            )
             .route("/open-apis/im/v1/images", post(files::upload))
             .route("/open-apis/im/v1/files", post(files::upload))
             .layer(axum::extract::DefaultBodyLimit::max(31 * 1024 * 1024))

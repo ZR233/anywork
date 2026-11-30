@@ -1,7 +1,7 @@
 //! Shared peer state. Independent endpoint kinds are counted separately;
 //! hang/release uses a watch predicate rather than sleep.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -121,6 +121,7 @@ pub(crate) struct ImState {
     pub send: VecDeque<SendDisposition>,
     pub upload: VecDeque<SendDisposition>,
     pub upload_hang: HangGate,
+    pub inbound_resources: HashMap<(String, String, String), Vec<u8>>,
     pub send_seq: u64,
     pub hang: HangGate,
     /// Directory response timing only. Independent from the send and token
@@ -523,6 +524,7 @@ impl Inner {
                 send: VecDeque::from([SendDisposition::Succeed]),
                 upload: VecDeque::new(),
                 upload_hang: HangGate::new(),
+                inbound_resources: HashMap::new(),
                 send_seq: 0,
                 hang: HangGate::new(),
                 chat_list_hang: HangGate::new(),

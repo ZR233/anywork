@@ -8,6 +8,19 @@ const STOP: &str = "正在生成时停用连接器";
 const STOP_PREVIEW: &str = "尚未完成的答复";
 const PREVIEW: &str = "准备记录会话笔记";
 const NOTE: &str = "connector-isolation-note";
+const ATTACHMENT_ID: &str = "om_connector_attachment";
+const ATTACHMENT_KEY: &str = "file_fixture_connector_649";
+const ATTACHMENT_NAME: &str = "connector-evidence.txt";
+const ATTACHMENT_BYTES: &[u8] = b"fixture connector original bytes\n";
+const ATTACHMENT_REPLY: &str = "附件已验证";
+
+fn attachment_id() -> String {
+    let digest = pl_core::context::content_hash(ATTACHMENT_BYTES);
+    format!(
+        "pl.studio.resource:{}",
+        digest.trim_start_matches("sha256:")
+    )
+}
 
 fn first_reply_stage() -> &'static pl_provider_fixture::ReplyStage {
     static STAGE: std::sync::OnceLock<pl_provider_fixture::ReplyStage> = std::sync::OnceLock::new();
@@ -103,6 +116,8 @@ pub(crate) async fn run(session: &mut Session) -> Result<CaseResult> {
         directory.state.value().is_some() && after.state.value() == directory.state.value(),
         "connector modified the desktop directory"
     );
+    attachment_roundtrip(session).await?;
+
     send(session, "om_connector_disable", STOP).await?;
     http::wait_until(http::PREDICATE_TIMEOUT, || async {
         Ok(session.control()?.card_entities().await.iter().any(|card| {
@@ -142,8 +157,56 @@ pub(crate) async fn run(session: &mut Session) -> Result<CaseResult> {
     );
     Ok(report::passed(
         CASE,
-        "Three finalized cards with staged preview/reset; isolated Current, History and session note survive restart, cold duplicate and /new; desktop directory unchanged; disable drains the parked turn",
+        "Three finalized cards with staged preview/reset; isolated Current, History and session note survive restart, cold duplicate and /new; desktop directory unchanged; exact attachment round-trip; disable drains the parked turn",
     ))
+}
+
+async fn attachment_roundtrip(session: &Session) -> Result<()> {
+    let control = session.control()?;
+    control
+        .add_message_resource(
+            ATTACHMENT_ID,
+            ATTACHMENT_KEY,
+            "file",
+            ATTACHMENT_BYTES.to_vec(),
+        )
+        .await;
+    let mut event = pl_provider_fixture::feishu::trusted_direct(ATTACHMENT_ID, "");
+    event.body = pl_provider_fixture::feishu::EventBody::Unsupported {
+        message_type: "file".into(),
+        content: serde_json::json!({"file_key": ATTACHMENT_KEY, "file_name": ATTACHMENT_NAME})
+            .to_string(),
+    };
+    control.send_event(event).await?;
+    session.wait_finalized_cards(ATTACHMENT_REPLY, 1).await?;
+    let report = control.snapshot_report().await;
+    ensure!(
+        report
+            .calls
+            .iter()
+            .any(|call| call.accepted && call.kind == Some(CallKind::MessageResourceDownload)),
+        "the production transport did not download the original attachment"
+    );
+    let expected = pl_core::context::content_hash(ATTACHMENT_BYTES);
+    let upload = report
+        .calls
+        .iter()
+        .find(|call| call.accepted && call.kind == Some(CallKind::FileUpload))
+        .and_then(|call| call.send_body.as_ref())
+        .context("show_files did not upload a file")?;
+    ensure!(
+        upload["sha256"] == expected.trim_start_matches("sha256:"),
+        "uploaded bytes changed"
+    );
+    ensure!(
+        report.calls.iter().any(|call| {
+            call.accepted
+                && call.msg_type.as_deref() == Some("file")
+                && call.assigned_message_id.is_some()
+        }),
+        "Feishu had no delivered file message"
+    );
+    Ok(())
 }
 
 pub(super) async fn session_directory(session: &Session, bot: &str, chat: &str) -> Result<PathBuf> {
@@ -231,6 +294,16 @@ pub(crate) fn model_steps() -> Vec<Step> {
         name: "read_session_note",
         arguments: "{}".into(),
     };
+    let show_file = RealtimeToolCall {
+        item_id: "show-original",
+        call_id: "show-original",
+        name: "show_files",
+        arguments: serde_json::json!({
+            "files": [{"kind": "attachment", "attachmentId": attachment_id()}]
+        })
+        .to_string(),
+    }
+    .program("show_files");
     let (stop_before, stop_after) = pl_provider_fixture::responses_authoritative_final(
         STOP_PREVIEW,
         STOP,
@@ -281,10 +354,46 @@ pub(crate) fn model_steps() -> Vec<Step> {
             6,
             Reply::Sse(responses_text(THIRD, "connector-third", model)),
         ),
+        Step {
+            protocol,
+            request: pl_provider_fixture::RequestMatch::PromptIdentity {
+                prefix: "飞书附件已保存到本会话的工作区。请使用文件工具读取原件：".into(),
+                suffix: format!("。资源标识：{}", attachment_id()),
+                step: 7,
+            },
+            reply: Reply::Sse(responses_tool_calls(
+                "connector-attachment-select",
+                model,
+                &[discovery("select-show-files", "show_files")],
+            )),
+            optional: false,
+        },
+        Step::tool_output(
+            protocol,
+            "select-show-files",
+            "show_files",
+            8,
+            Reply::Sse(responses_tool_calls(
+                "connector-attachment-show",
+                model,
+                &[show_file],
+            )),
+        ),
+        Step::tool_output(
+            protocol,
+            "show-original",
+            attachment_id(),
+            9,
+            Reply::Sse(responses_text(
+                ATTACHMENT_REPLY,
+                "connector-attachment-final",
+                model,
+            )),
+        ),
         Step::prompt(
             protocol,
             STOP,
-            7,
+            10,
             stop_stage().gated(stop_before, stop_after),
         ),
     ]

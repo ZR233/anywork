@@ -202,7 +202,6 @@ impl SessionTool {
             Operation::Search => {
                 content::search(
                     &runtime,
-                    &self.reads,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                     &context.cancellation,
                 )

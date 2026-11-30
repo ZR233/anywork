@@ -91,6 +91,7 @@ pub enum CallKind {
     MessageSend,
     ImageUpload,
     FileUpload,
+    MessageResourceDownload,
     CardCreate,
     CardUpdate,
     CardSettings,

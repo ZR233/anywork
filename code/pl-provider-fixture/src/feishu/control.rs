@@ -239,6 +239,16 @@ impl FeishuControl {
         }
     }
 
+    /// Exposes synthetic bytes only for the exact message resource and type.
+    pub async fn add_message_resource(&self, message: &str, key: &str, kind: &str, bytes: Vec<u8>) {
+        self.shared
+            .lock()
+            .await
+            .im
+            .inbound_resources
+            .insert((message.into(), key.into(), kind.into()), bytes);
+    }
+
     pub async fn set_upload_script(&self, steps: Vec<SendDisposition>) {
         let mut inner = self.shared.lock().await;
         if steps
