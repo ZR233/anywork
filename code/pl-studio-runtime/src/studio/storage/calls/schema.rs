@@ -560,6 +560,7 @@ impl MigrationTrait for ApiCallLedger {
                     inference_id TEXT PRIMARY KEY NOT NULL,
                     root_thread_id TEXT NOT NULL,
                     thread_id TEXT NOT NULL,
+                    run_id TEXT,
                     recorded_at INTEGER NOT NULL,
                     content_hash TEXT NOT NULL,
                     billing_json TEXT NOT NULL
@@ -568,6 +569,8 @@ impl MigrationTrait for ApiCallLedger {
                     ON api_call_ledger(thread_id, recorded_at, inference_id);
                 CREATE INDEX api_call_ledger_by_root
                     ON api_call_ledger(root_thread_id, recorded_at, inference_id);
+                CREATE INDEX api_call_ledger_by_run
+                    ON api_call_ledger(thread_id, run_id, recorded_at, inference_id);
                 UPDATE calls_meta SET schema_version=12 WHERE id=1;",
             )
             .await?;

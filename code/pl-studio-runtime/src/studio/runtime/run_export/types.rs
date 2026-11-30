@@ -506,12 +506,14 @@ impl ExecutionLifecycleExportV3 {
 }
 
 pub(super) fn handoff_fingerprint(
-    accounting: &crate::studio::thread_projection::PreparedAccounting,
     lifecycle: &[ExecutionLifecycleExportV3],
+    current_owner_id: &str,
+    current_revision: u64,
 ) -> String {
     crate::hash::canonical_json_hash(&serde_json::json!([
-        accounting.export_fingerprint(),
-        lifecycle
+        lifecycle,
+        current_owner_id,
+        current_revision
     ]))
 }
 

@@ -242,6 +242,7 @@ impl StudioThreadFactory {
         context: &'static str,
     ) -> Result<crate::studio::storage::thread_writer::ThreadStorageSink, ThreadAssemblyError> {
         let thread_id = thread.id.clone();
+        let exporter = self.enrolled_exporter(&thread.root_thread_id);
         let sink = crate::studio::storage::thread_writer::ThreadStorageSink::new(
             self.services.store.clone(),
             thread,
@@ -260,7 +261,10 @@ impl StudioThreadFactory {
             )
             .await;
         }
-        Ok(sink)
+        Ok(match exporter {
+            Some(exporter) => sink.with_export_run(exporter.run_id()),
+            None => sink,
+        })
     }
 
     pub(super) async fn open_native_export_history(

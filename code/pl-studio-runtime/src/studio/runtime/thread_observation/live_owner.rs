@@ -384,7 +384,7 @@ impl LiveOwner {
                 .unwrap_or(&self.thread.id);
             Box::pin(exporter.admit_live_handoff(
                 &self.thread.id,
-                &pending.prepared.accounting,
+                pending.prepared.sequence,
                 &pending.prepared.history_events,
                 &self.retained.usage,
                 owner_id,

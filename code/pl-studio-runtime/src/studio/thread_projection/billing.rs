@@ -8,9 +8,7 @@ use pl_core::thread::ThreadEffectBatch;
 pub(crate) struct BillingFact {
     pub status: super::super::storage::calls::CallStatus,
     pub record: InferenceBillingRecord,
-    pub auxiliary: bool,
     pub turn_id: Option<String>,
-    pub settlement: pl_core::context::OpaquePayload,
 }
 
 fn sub_attempt_fact(settlement: &ApiCallEvent) -> Result<BillingFact> {
@@ -29,11 +27,6 @@ fn sub_attempt_fact(settlement: &ApiCallEvent) -> Result<BillingFact> {
             InferenceAttemptOutcome::Cancelled => CallStatus::Cancelled,
         },
         turn_id: settlement.turn_id.clone(),
-        settlement: settlement.payload.clone(),
-        auxiliary: matches!(
-            receipt.billing.purpose.as_deref(),
-            Some("title" | "review" | "compaction")
-        ),
         record: receipt.billing,
     })
 }

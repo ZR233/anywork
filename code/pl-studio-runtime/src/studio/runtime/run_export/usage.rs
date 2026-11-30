@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use crate::{InferenceBillingRecord, PricingOutcome};
-use anyhow::{Result, ensure};
 use pl_core::model::ModelUsage;
 use pl_core::thread::UsageSummary;
 use pl_core::usage::{UsageAnalysis, UsageField, analyze_usage};
@@ -12,7 +11,6 @@ use super::types::{
     ModelUsageExportV3, ThreadUsageExportV3, UsageCoverage, UsageExportV3, UsageKnownTotalsV3,
     UsageMetricKey, UsageTotalsV3,
 };
-use crate::studio::thread_projection::PreparedAccounting;
 
 #[derive(Debug, Default)]
 struct MetricGroupAcc {
@@ -297,7 +295,6 @@ pub struct ThreadUsageInput<'a> {
     pub thread_id: &'a str,
     pub through_effect_seq: u64,
     pub summary: &'a UsageSummary,
-    pub replayed: &'a UsageSummary,
 }
 
 /// Output of full run usage aggregation + raw-receipt reconciliation.
@@ -309,9 +306,7 @@ pub struct BuiltUsageExport {
     pub reconcile_error: Option<String>,
 }
 
-/// Replays every admitted raw `PreparedAccounting` through the canonical reducer and verifies
-/// exact field-for-field agreement with each thread's authoritative `UsageSummary`, then builds
-/// `UsageExportV3` with frozen model identities and honest unknown-value handling.
+/// Builds the run totals using frozen receipts read from the call ledger.
 pub struct UsageAccumulator {
     run: MetricGroupAcc,
     by_model: BTreeMap<(Option<String>, Option<String>), MetricGroupAcc>,
@@ -327,38 +322,28 @@ impl Default for UsageAccumulator {
 }
 
 impl UsageAccumulator {
-    pub fn record(&mut self, prepared: &PreparedAccounting) {
-        for fact in prepared.facts.iter() {
-            self.run.record_call(&fact.record);
-            let account_id =
-                (!fact.record.account_id.is_empty()).then(|| fact.record.account_id.clone());
-            let model_id = fact
-                .record
-                .model_id
-                .as_deref()
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned);
-            self.by_model
-                .entry((account_id, model_id))
-                .or_insert_with(MetricGroupAcc::new_complete_zero)
-                .record_call(&fact.record);
-        }
+    pub fn record(&mut self, record: &InferenceBillingRecord) {
+        self.run.record_call(record);
+        let account_id = (!record.account_id.is_empty()).then(|| record.account_id.clone());
+        let model_id = record
+            .model_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned);
+        self.by_model
+            .entry((account_id, model_id))
+            .or_insert_with(MetricGroupAcc::new_complete_zero)
+            .record_call(record);
     }
 
     pub fn finish(
         &self,
-        trace_complete: bool,
+        members_complete: bool,
+        reconcile_error: Option<String>,
         threads: &[ThreadUsageInput<'_>],
     ) -> BuiltUsageExport {
-        let mut reconcile_error = None;
-        for thread in threads {
-            if let Err(error) = reconcile_single_thread(thread) {
-                reconcile_error = Some(error.to_string());
-                break;
-            }
-        }
         let reconciled = reconcile_error.is_none();
-        let coverage = if trace_complete && reconciled {
+        let coverage = if members_complete && reconciled {
             UsageCoverage::Complete
         } else {
             UsageCoverage::Partial
@@ -422,42 +407,4 @@ impl UsageAccumulator {
             reconcile_error,
         }
     }
-}
-
-fn reconcile_single_thread(thread: &ThreadUsageInput<'_>) -> Result<()> {
-    let expected_seq = thread.through_effect_seq;
-    ensure!(
-        thread.summary.applied_sequence == expected_seq,
-        "thread {} summary applied_sequence ({}) differs from final effect cut ({})",
-        thread.thread_id,
-        thread.summary.applied_sequence,
-        expected_seq
-    );
-    ensure!(
-        thread.replayed == thread.summary,
-        "thread {} replayed raw billing receipts differ from authoritative UsageSummary (applied_seq={})",
-        thread.thread_id,
-        expected_seq
-    );
-    Ok(())
-}
-
-/// Incremental replay retains the native reducer result, not every raw billing record.
-pub fn fold_next_accounting(
-    thread_id: &str,
-    prepared: &PreparedAccounting,
-    replayed: &mut UsageSummary,
-) -> Result<()> {
-    ensure!(
-        prepared.thread_id == thread_id,
-        "accounting receipt belongs to another thread"
-    );
-    ensure!(
-        replayed.applied_sequence.checked_add(1) == Some(prepared.sequence),
-        "accounting effect gap for thread {thread_id}: after {}, got {}",
-        replayed.applied_sequence,
-        prepared.sequence
-    );
-    prepared.fold_into(replayed);
-    Ok(())
 }

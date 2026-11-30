@@ -228,20 +228,24 @@ pub(super) async fn apply_billing(
         .root_thread_id
         .as_deref()
         .context("billing record is missing its root thread")?;
-    let billing = record
+    let native_billing = record
         .billing
         .as_ref()
-        .map_or(record.line.as_str(), |receipt| receipt.content());
+        .map(serde_json::to_string)
+        .transpose()?;
+    let billing = native_billing.as_deref().unwrap_or(&record.line);
+    let run_id = record.run_id.as_deref();
     let hash = pl_core::context::content_hash(billing.as_bytes());
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
-                inference_id,root_thread_id,thread_id,recorded_at,content_hash,billing_json)
-             VALUES(?,?,?,?,?,?) ON CONFLICT(inference_id) DO NOTHING",
+                inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json)
+             VALUES(?,?,?,?,?,?,?) ON CONFLICT(inference_id) DO NOTHING",
             vec![
                 record.call_id.clone().into(),
                 root.into(),
                 record.thread_id.clone().into(),
+                run_id.into(),
                 record.recorded_at.into(),
                 hash.clone().into(),
                 billing.into(),
@@ -251,7 +255,7 @@ pub(super) async fn apply_billing(
     if inserted.rows_affected() == 0 {
         let existing = db
             .query_one_raw(statement(
-                "SELECT content_hash,root_thread_id,thread_id FROM api_call_ledger WHERE inference_id=?",
+                "SELECT content_hash,root_thread_id,thread_id,run_id FROM api_call_ledger WHERE inference_id=?",
                 vec![record.call_id.clone().into()],
             ))
             .await?
@@ -259,7 +263,8 @@ pub(super) async fn apply_billing(
         ensure!(
             existing.try_get::<String>("", "content_hash")? == hash
                 && existing.try_get::<String>("", "root_thread_id")? == root
-                && existing.try_get::<String>("", "thread_id")? == record.thread_id,
+                && existing.try_get::<String>("", "thread_id")? == record.thread_id
+                && existing.try_get::<Option<String>>("", "run_id")?.as_deref() == run_id,
             "model call {} conflicts with the durable call record",
             record.call_id
         );

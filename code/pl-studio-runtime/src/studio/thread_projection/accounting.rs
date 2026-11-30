@@ -19,7 +19,7 @@ pub(crate) struct PreparedAccounting {
     binding: Option<Option<ModelUsageBinding>>,
     primary_turn_id: Option<String>,
     committed_context: Option<crate::InferenceBillingRecord>,
-    pub(crate) facts: Arc<[BillingFact]>,
+    facts: Arc<[BillingFact]>,
     retained_bytes: u64,
 }
 
@@ -77,7 +77,6 @@ impl PreparedAccounting {
             // pricing strings instead of a fixed allowance that could hide a large retained body.
             retained_bytes = retained_bytes
                 .saturating_add((serde_json::to_vec(&fact.record)?.len() as u64).saturating_mul(2))
-                .saturating_add(fact.settlement.content().len() as u64)
                 .saturating_add(std::mem::size_of::<BillingFact>() as u64);
             if !identities.insert(fact.record.inference_id.as_str()) {
                 return Err(ProjectionError::DuplicateCall(
@@ -140,16 +139,7 @@ impl PreparedAccounting {
                     .as_ref()
                     .map(|attempt| attempt.usage_is_terminal),
             );
-            summary.pricing.incomplete |= fact.record.accounting.has_unpriced_usage();
-            let costs_valid = merge_costs(
-                &mut summary.pricing.estimated_costs,
-                &fact.record.accounting.estimated_costs(),
-            );
-            let savings_valid = merge_costs(
-                &mut summary.pricing.estimated_cache_savings,
-                &fact.record.accounting.estimated_cache_savings(),
-            );
-            summary.pricing.incomplete |= !costs_valid || !savings_valid;
+            fold_billing_pricing(summary, &fact.record);
         }
         if let Some(record) = &self.committed_context {
             summary.observe_committed_usage(
@@ -172,27 +162,22 @@ impl PreparedAccounting {
     pub(in crate::studio) fn retained_bytes(&self) -> u64 {
         self.retained_bytes
     }
+}
 
-    pub(in crate::studio) fn export_fingerprint(&self) -> String {
-        crate::hash::canonical_json_hash(&serde_json::json!({
-            "threadId": self.thread_id,
-            "sequence": self.sequence,
-            "committedAt": self.committed_at,
-            "binding": self.binding,
-            "primaryTurnId": self.primary_turn_id,
-            "committedContext": self.committed_context,
-            "facts": self.facts.iter().map(|fact| serde_json::json!({
-                "status": fact.status.as_str(), "auxiliary": fact.auxiliary, "record": fact.record,
-                "turnId": fact.turn_id,
-                "settlement": fact.settlement,
-            })).collect::<Vec<_>>(),
-        }))
-    }
-
-    #[cfg(test)]
-    pub(in crate::studio) fn binding(&self) -> Option<&Option<ModelUsageBinding>> {
-        self.binding.as_ref()
-    }
+pub(in crate::studio) fn fold_billing_pricing(
+    summary: &mut UsageSummary,
+    record: &crate::InferenceBillingRecord,
+) {
+    summary.pricing.incomplete |= record.accounting.has_unpriced_usage();
+    let costs_valid = merge_costs(
+        &mut summary.pricing.estimated_costs,
+        &record.accounting.estimated_costs(),
+    );
+    let savings_valid = merge_costs(
+        &mut summary.pricing.estimated_cache_savings,
+        &record.accounting.estimated_cache_savings(),
+    );
+    summary.pricing.incomplete |= !costs_valid || !savings_valid;
 }
 
 fn throughput(record: &crate::InferenceBillingRecord) -> Option<UsageThroughputSample> {

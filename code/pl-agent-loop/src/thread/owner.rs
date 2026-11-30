@@ -1303,7 +1303,6 @@ impl Owner {
                 completed: std::mem::take(&mut self.pending_model_members).into(),
                 started: std::mem::take(&mut self.pending_model_member_starts).into(),
                 content_available: std::mem::take(&mut self.pending_model_member_content_available),
-                settlements: Default::default(),
                 connections: std::mem::take(&mut self.pending_model_connection_events).into(),
             },
             std::mem::take(&mut self.pending_context_compactions).into(),

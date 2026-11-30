@@ -109,8 +109,6 @@ pub struct ThreadEffectBatch {
     /// First public content evidence; absent older effects do not imply known empty parts.
     #[serde(default)]
     pub model_member_content_available: Vec<crate::model::ModelContentAvailableMember>,
-    #[serde(default)]
-    pub model_sub_attempt_settlements: Arc<[crate::model::ApiCallEvent]>,
     /// Canonical model transport disconnect/reconnect boundary events admitted during the attempt.
     #[serde(default)]
     pub model_connection_events: Arc<[crate::model::ModelConnectionEvent]>,
@@ -234,7 +232,6 @@ impl ThreadEffectBatch {
             completed: model_members,
             started: model_member_starts,
             content_available: model_member_content_available,
-            settlements: model_sub_attempt_settlements,
             connections: model_connection_events,
         } = members;
         let context = if previous.context == current.context {
@@ -375,7 +372,6 @@ impl ThreadEffectBatch {
             && model_members.is_empty()
             && model_member_starts.is_empty()
             && model_member_content_available.is_empty()
-            && model_sub_attempt_settlements.is_empty()
             && model_connection_events.is_empty()
             && context_compactions.is_empty()
             && step_preemptions.is_empty()
@@ -411,7 +407,6 @@ impl ThreadEffectBatch {
             model_members,
             model_member_starts,
             model_member_content_available,
-            model_sub_attempt_settlements,
             model_connection_events,
             context_compactions,
             step_preemptions,

@@ -52,7 +52,7 @@ impl Drop for Inner {
 
 /// Cloneable sink attached to one core owner incarnation.
 #[derive(Clone)]
-pub(crate) struct ThreadStorageSink(pub(super) Arc<Inner>);
+pub(crate) struct ThreadStorageSink(pub(super) Arc<Inner>, Option<Arc<str>>);
 
 /// One actual writer incarnation, retained through attachment and all close joins.
 #[derive(Debug)]
@@ -406,14 +406,20 @@ impl ThreadStorageSink {
             }
         }));
         drop(workers);
-        Ok(Self(inner))
+        Ok(Self(inner, None))
+    }
+
+    pub(in crate::studio) fn with_export_run(mut self, run_id: &str) -> Self {
+        self.1 = Some(Arc::from(run_id));
+        self
     }
 
     pub(crate) fn native_call_sink(&self) -> crate::studio::storage::calls::NativeCallSink {
-        self.0
-            .store
-            .calls()
-            .native_call_sink(&self.0.thread.root_thread_id, &self.0.thread.id)
+        self.0.store.calls().native_call_sink(
+            &self.0.thread.root_thread_id,
+            &self.0.thread.id,
+            self.1.clone(),
+        )
     }
 
     pub(crate) fn binding(&self) -> ThreadStorageBinding {

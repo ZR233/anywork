@@ -4,7 +4,7 @@ use super::types::{
     MAX_QUEUED_METADATA_BYTES, TraceSummaryV3,
 };
 use crate::history::{HistoryCut, HistoryReader};
-use crate::studio::thread_projection::PreparedAccounting;
+use crate::studio::storage::calls::CallsStore;
 use anyhow::Result;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -36,6 +36,7 @@ pub enum ExportCommand {
     },
     LiveHandoff(Box<LiveHandoff>),
     Finalize {
+        calls: Option<CallsStore>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
@@ -46,7 +47,6 @@ pub enum ExportCommand {
 pub(in crate::studio) struct LiveHandoff {
     pub(super) thread_id: String,
     pub(super) effect_seq: u64,
-    pub(super) accounting: PreparedAccounting,
     pub(super) lifecycle: Arc<[ExecutionLifecycleExportV3]>,
     pub(super) history: HistoryReader,
     pub(super) history_cut: HistoryCut,
@@ -173,6 +173,7 @@ impl BoundedExportQueue {
     /// has not exited, so finalize can still flush/report partial state.
     pub async fn enqueue_finalize(
         &self,
+        calls: Option<CallsStore>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
@@ -193,6 +194,7 @@ impl BoundedExportQueue {
             }
             guard.queue.push_back(QueuedItem {
                 cmd: ExportCommand::Finalize {
+                    calls,
                     agent_ok,
                     flush_ok,
                     pending_after,
@@ -269,13 +271,4 @@ impl BoundedExportQueue {
         drop(guard);
         self.slot_notify.notify_waiters();
     }
-}
-
-/// Estimates serialized metadata byte size charged against the 16 MiB queue bound without copying
-/// body content into the queue.
-pub fn estimate_handoff_metadata_bytes(accounting: &PreparedAccounting) -> usize {
-    usize::try_from(accounting.retained_bytes())
-        .unwrap_or(usize::MAX)
-        .saturating_add(std::mem::size_of::<ExportCommand>())
-        .saturating_add(accounting.thread_id.len())
 }

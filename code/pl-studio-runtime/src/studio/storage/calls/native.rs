@@ -6,6 +6,7 @@ use pl_core::thread::ApiCallEventSink;
 pub(super) struct NativeCall {
     root_thread_id: Arc<str>,
     thread_id: Arc<str>,
+    run_id: Option<Arc<str>>,
     receipt: ApiCallEvent,
 }
 
@@ -13,6 +14,7 @@ pub(super) struct NativeCall {
 pub(crate) struct NativeCallSink {
     root_thread_id: Arc<str>,
     thread_id: Arc<str>,
+    run_id: Option<Arc<str>>,
     writer: Arc<CallsWriter>,
 }
 
@@ -30,6 +32,7 @@ impl ApiCallEventSink for NativeCallSink {
         let event = NativeCall {
             root_thread_id: self.root_thread_id.clone(),
             thread_id: self.thread_id.clone(),
+            run_id: self.run_id.clone(),
             receipt,
         };
         if self.writer.native_tx.try_send(event).is_err() {
@@ -39,13 +42,61 @@ impl ApiCallEventSink for NativeCallSink {
     }
 }
 
+pub(crate) struct RunLedgerEntry {
+    pub(crate) position: (i64, String),
+    pub(crate) receipt: pl_model::runtime::ModelSubAttemptReceipt,
+}
+
 impl CallsStore {
-    pub(crate) fn native_call_sink(&self, root: &str, thread: &str) -> NativeCallSink {
+    pub(crate) fn native_call_sink(
+        &self,
+        root: &str,
+        thread: &str,
+        run_id: Option<Arc<str>>,
+    ) -> NativeCallSink {
         NativeCallSink {
             root_thread_id: Arc::from(root),
             thread_id: Arc::from(thread),
+            run_id,
             writer: self.writer.clone(),
         }
+    }
+
+    pub(crate) async fn list_run_ledger(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        after: Option<&(i64, String)>,
+    ) -> Result<Vec<RunLedgerEntry>> {
+        const SELECT: &str = "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger
+            WHERE thread_id=? AND run_id=?";
+        const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 64";
+        let mut params = vec![thread_id.into(), run_id.into()];
+        let sql = if let Some((recorded_at, inference_id)) = after {
+            params.extend([(*recorded_at).into(), inference_id.as_str().into()]);
+            format!("{SELECT} AND (recorded_at,inference_id) > (?,?) {ORDER}")
+        } else {
+            format!("{SELECT} {ORDER}")
+        };
+        self.writer
+            .db
+            .query_all_raw(statement(&sql, params))
+            .await?
+            .into_iter()
+            .map(|row| {
+                let inference_id: String = row.try_get("", "inference_id")?;
+                let payload = serde_json::from_str(&row.try_get::<String>("", "billing_json")?)?;
+                let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(&payload)?;
+                ensure!(
+                    receipt.billing.inference_id == inference_id,
+                    "run ledger receipt identity mismatch"
+                );
+                Ok(RunLedgerEntry {
+                    position: (row.try_get("", "recorded_at")?, inference_id),
+                    receipt,
+                })
+            })
+            .collect()
     }
 }
 
@@ -83,6 +134,7 @@ impl NativeCall {
         record.turn_id = receipt.turn_id;
         let mut prepared = PreparedRecord::new(record)?;
         prepared.billing = Some(self.receipt.payload);
+        prepared.run_id = self.run_id;
         Ok(prepared)
     }
 }

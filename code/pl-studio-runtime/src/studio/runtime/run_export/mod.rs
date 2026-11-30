@@ -1,8 +1,7 @@
 //! Versioned run export coordinator for `anywk exec --output-dir`.
 //!
 //! Coordinates startup manifest (`run.json`), real-time streaming of completed records and raw
-//! content blobs (`events.jsonl` + `contents/<sha256>.bin`), idempotent accounting handoffs with
-//! bounded backpressure, and atomic `result.json` / `runSealed` closure after persistence flush.
+//! content blobs (`events.jsonl` + `contents/<sha256>.bin`), and atomic `result.json` / `runSealed` closure after persistence flush.
 
 mod blob_sink;
 mod manifest;
@@ -27,9 +26,7 @@ pub use manifest::{
     prepare_output_dir, sha256_hex, validate_output_dir_preflight, write_result_atomic,
     write_run_manifest,
 };
-use queue::{
-    BoundedExportQueue, ExportCommand, FinalizeWriterOutcome, estimate_handoff_metadata_bytes,
-};
+use queue::{BoundedExportQueue, ExportCommand, FinalizeWriterOutcome};
 pub use types::{
     BuildInfoV3, ChatItemHeaderExportV3, CompletionCursorV3, ConfigInputEntryV3, EventBodyV3,
     EventSourceV3, EventV3, ExecutionErrorStage, ExecutionErrorV3, ExecutionLifecycleExportV3,
@@ -45,7 +42,7 @@ use worker::{
 };
 
 use crate::history::{HistoryCut, HistoryEvent, HistoryReader};
-use crate::studio::thread_projection::PreparedAccounting;
+use crate::studio::storage::calls::CallsStore;
 
 /// Host handle enabling atomic run export across `StudioRuntime` lifecycle stages.
 #[derive(Clone)]
@@ -197,7 +194,9 @@ impl RunExporter {
         if let Some(report) = self.inner.cached_report() {
             return report;
         }
-        self.inner.finalize_internal(false, false, None, None).await
+        self.inner
+            .finalize_internal(None, false, false, None, None)
+            .await
     }
 
     /// Atomically writes `result.json` into `<output-dir>/result.json`.
@@ -207,6 +206,10 @@ impl RunExporter {
 }
 
 impl RunExportCoordinator {
+    pub(in crate::studio) fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
     /// Marks `root_thread_id` as a run root created after exporter activation.
     pub fn enroll_root(&self, root_thread_id: &str) {
         let mut guard = self
@@ -433,20 +436,18 @@ impl RunExportCoordinator {
         }
     }
 
-    /// Admits one frozen `PreparedAccounting` handoff from `LiveOwner::finish_pending` before
-    /// `handover_pending`. Never propagates errors to abort Studio's own handoff.
+    /// Admits lifecycle facts and the committed History cut for one effect.
     #[allow(clippy::too_many_arguments)]
     pub async fn admit_live_handoff(
         &self,
         thread_id: &str,
-        accounting: &PreparedAccounting,
+        effect_seq: u64,
         events: &Arc<[HistoryEvent]>,
         latest_usage: &UsageSummary,
         current_owner_id: &str,
         current_revision: u64,
         history: &HistoryReader,
     ) {
-        let effect_seq = accounting.sequence;
         {
             let guard = self
                 .shared_members
@@ -487,7 +488,7 @@ impl RunExportCoordinator {
                 return;
             }
         };
-        let effect_fp = types::handoff_fingerprint(accounting, &lifecycle);
+        let effect_fp = types::handoff_fingerprint(&lifecycle, current_owner_id, current_revision);
         {
             let mut guard = self
                 .state
@@ -503,7 +504,7 @@ impl RunExportCoordinator {
                 }
                 drop(guard);
                 self.queue.fail_permanently(ExecutionErrorV3::export("effectRedeliveryConflict", format!(
-                        "conflicting accounting redelivery for thread {thread_id} at effect_seq {effect_seq}"
+                        "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
                     )));
                 return;
             }
@@ -535,14 +536,14 @@ impl RunExportCoordinator {
             }
         }
 
-        let metadata_bytes = estimate_handoff_metadata_bytes(accounting)
+        let metadata_bytes = std::mem::size_of::<ExportCommand>()
+            .saturating_add(thread_id.len())
             .saturating_add(history_cut.token.len())
             .saturating_add(current_owner_id.len())
             .saturating_add(lifecycle_bytes);
         let cmd = ExportCommand::LiveHandoff(Box::new(queue::LiveHandoff {
             thread_id: thread_id.to_string(),
             effect_seq,
-            accounting: accounting.clone(),
             lifecycle,
             history: history.clone(),
             history_cut: history_cut.clone(),
@@ -631,12 +632,13 @@ impl RunExportCoordinator {
     /// Runs inside `shutdown.rs::write_chain` after `flush_persistence` and before `store.close()`.
     pub async fn finalize_during_shutdown(
         &self,
+        calls: CallsStore,
         deadline: Option<tokio::time::Instant>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
     ) -> RunExportReport {
-        self.finalize_internal(agent_ok, flush_ok, pending_after, deadline)
+        self.finalize_internal(Some(calls), agent_ok, flush_ok, pending_after, deadline)
             .await
     }
 
@@ -658,6 +660,7 @@ impl RunExportCoordinator {
 
     async fn finalize_internal(
         &self,
+        calls: Option<CallsStore>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
@@ -670,7 +673,7 @@ impl RunExportCoordinator {
         let finalize_start = Instant::now();
         let outcome = match self
             .queue
-            .enqueue_finalize(agent_ok, flush_ok, pending_after)
+            .enqueue_finalize(calls, agent_ok, flush_ok, pending_after)
             .await
         {
             Ok(rx) => await_finalize_with_budget(&self.queue, rx, deadline).await,

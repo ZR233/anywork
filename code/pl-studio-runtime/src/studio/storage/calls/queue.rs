@@ -63,6 +63,7 @@ pub(super) struct PreparedRecord {
     pub(super) line: String,
     pub(super) hash: String,
     pub(super) billing: Option<pl_core::context::OpaquePayload>,
+    pub(super) run_id: Option<Arc<str>>,
     pub(super) truncated: bool,
     /// Bound to `record` after final truncation selection; never decoded from JSONL.
     pub(super) throughput_valid: bool,
@@ -119,6 +120,7 @@ impl PreparedRecord {
             line,
             hash,
             billing: None,
+            run_id: None,
             truncated,
             throughput_valid,
         })
