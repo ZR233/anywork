@@ -31,11 +31,21 @@ fn binding_kind(definition: &ToolDefinition) -> BindingKind {
 }
 
 pub(crate) fn call_form(definition: &ToolDefinition) -> String {
-    let name = definition.name();
+    let mut name = String::with_capacity(definition.name().len() + 2);
+    name.push('"');
+    for ch in definition.name().chars() {
+        if ch.is_control() || matches!(ch, '"' | '\\') {
+            // Lua accepts Rust's escape_default forms, including the delimited \u{0}.
+            name.extend(ch.escape_default());
+        } else {
+            name.push(ch);
+        }
+    }
+    name.push('"');
     match binding_kind(definition) {
-        BindingKind::JsonValue => format!("tools[{name:?}](args)"),
-        BindingKind::Text => format!("tools[{name:?}](text)"),
-        BindingKind::McpJson => format!("mcp.call({name:?}, json_text)"),
+        BindingKind::JsonValue => format!("tools[{name}](args)"),
+        BindingKind::Text => format!("tools[{name}](text)"),
+        BindingKind::McpJson => format!("mcp.call({name}, json_text)"),
     }
 }
 
@@ -546,6 +556,41 @@ impl Tool for LuaTool {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn discovered_call_form_round_trips_a_native_tool_name() {
+        use super::{BindingKind, ExecInput, ToolDefinition, call_form};
+        use pl_tool_lua::{Binding, CallFailure, ToolHost};
+        use serde_json::{Value, json};
+
+        let name = "搜索 \"a\\b\"\n\u{0}12";
+
+        struct EchoName(String);
+        impl ToolHost for EchoName {
+            fn bindings(&self) -> Vec<Binding> {
+                vec![Binding {
+                    name: self.0.clone(),
+                    kind: BindingKind::Text,
+                    parallel: false,
+                }]
+            }
+
+            async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+                Ok(Some(json!(name)))
+            }
+        }
+
+        let definition = ToolDefinition::text(name, "Echo tool name").unwrap();
+        let input: ExecInput = serde_json::from_value(json!({
+            "code": format!("local text = 'probe'; return {}", call_form(&definition)),
+        }))
+        .unwrap();
+        let result = pl_tool_lua::execute(input, EchoName(name.to_owned()), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result.error, None);
+        assert_eq!(result.output, name);
+    }
+
     #[test]
     fn selected_output_including_diagnostics_respects_utf8_byte_budget() {
         for maximum in [256, 8192] {

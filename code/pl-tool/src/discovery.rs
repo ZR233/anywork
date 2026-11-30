@@ -72,14 +72,14 @@ struct LuaBinding<'a> {
     parallel: bool,
     input: LuaInput<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    output_schema: Option<&'a Value>,
+    output_schema: Option<Value>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum LuaInput<'a> {
     Json {
-        schema: &'a Value,
+        schema: Value,
     },
     Text,
     Grammar {
@@ -211,16 +211,24 @@ impl<'a> From<&'a ToolCatalogEntry> for SelectedTool<'a> {
                 call: crate::lua::call_form(definition),
                 parallel,
                 input: match definition.input() {
-                    InputFormat::JsonSchema(schema) => LuaInput::Json { schema },
+                    InputFormat::JsonSchema(schema) => LuaInput::Json {
+                        schema: model_schema(schema),
+                    },
                     InputFormat::Text => LuaInput::Text,
                     InputFormat::Grammar { syntax, definition } => {
                         LuaInput::Grammar { syntax, definition }
                     }
                 },
-                output_schema: definition.output_schema(),
+                output_schema: definition.output_schema().map(model_schema),
             }),
         }
     }
+}
+
+fn model_schema(schema: &Value) -> Value {
+    let mut projected = schema.clone();
+    pl_model::completion::tool_schema::project_schema_for_model(&mut projected);
+    projected
 }
 
 pub fn discover_tools_definition() -> ToolDefinition {
@@ -272,12 +280,12 @@ mod tests {
         ];
         for (definition, call, input) in cases {
             let entry = ToolCatalogEntry {
-                declaration: ModelToolDeclaration {
+                declaration: std::sync::Arc::new(ModelToolDeclaration {
                     tool_id: definition.name().into(),
                     definition,
                     allow_programmatic: false,
                     presentation_contract: None,
-                },
+                }),
                 exposure: ToolExposure::NestedOnly { parallel: false },
             };
             let result = serde_json::to_value(SelectedTool::from(&entry)).unwrap();

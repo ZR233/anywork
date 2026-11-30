@@ -482,9 +482,25 @@ async fn discovery_thread(fixture: &FixtureServer) -> ThreadHandle {
 
 #[tokio::test]
 async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_stable() {
-    let input = json!({"type":"object","properties":{"n":{"$ref":"#/$defs/Number"}},
-        "$defs":{"Number":{"type":"integer","minimum":1}},"required":["n"]});
-    let output = json!({"type":"string","description":"Original JSON text"});
+    let literal = json!({"title":"literal title","default":7,"examples":[4]});
+    let input = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema", "title":"GeneratedInput",
+        "type":"object", "required":["n"], "additionalProperties":false,
+        "properties":{"n":{"$ref":"#/$defs/Number"},"hint":{"const":literal}},
+        "$defs":{"Number":{"type":"integer","minimum":1,"title":"GeneratedNumber"},
+            "Unused":{"type":"string"}},
+    });
+    let output = json!({"title":"GeneratedOutput", "description":"Original JSON text",
+        "anyOf":[{"type":"string","minLength":1,"examples":["example"]},{"enum":[literal]}],
+    });
+    let projected_input = json!({
+        "type":"object", "required":["n"], "additionalProperties":false,
+        "properties":{"n":{"$ref":"#/$defs/Number"},"hint":{"const":literal}},
+        "$defs":{"Number":{"type":"integer","minimum":1}},
+    });
+    let projected_output = json!({"description":"Original JSON text",
+        "anyOf":[{"type":"string","minLength":1},{"enum":[literal]}],
+    });
     let description = format!("{}\nDetailed author guidance", "读".repeat(135));
     let mut first_requests = Vec::new();
     let mut selections = Vec::new();
@@ -580,7 +596,8 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         assert_eq!(
             tools[0]["lua"],
             json!({"call":"mcp.call(\"mcp__fixture__write\", json_text)",
-            "parallel":false,"input":{"kind":"json","schema":input},"outputSchema":output})
+            "parallel":false,"input":{"kind":"json","schema":projected_input},
+            "outputSchema":projected_output})
         );
         assert_eq!(tools[1]["lua"]["parallel"], true);
         assert_eq!(
@@ -588,9 +605,32 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             json!({"id":"fixture.status","name":"fixture_status",
             "description":"Read the status","topLevel":true})
         );
+        let snapshot = thread.snapshot();
+        let authored = &snapshot
+            .discovered_tools
+            .iter()
+            .find(|tool| tool.tool_id == "fixture.write")
+            .unwrap()
+            .definition;
+        assert_eq!(
+            authored.input(),
+            &pl_agent_tool::InputFormat::JsonSchema(input.clone())
+        );
+        assert_eq!(authored.output_schema(), Some(&output));
         selections.push(serde_json::to_vec(selection).unwrap());
         thread.close().await.unwrap();
         let requests = fixture.finish().await.unwrap();
+        let delivered = requests[3].body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == "select")
+            .and_then(|item| pl_provider_fixture::responses_output_text(&item["output"]))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&delivered).unwrap(),
+            *selection
+        );
         first_requests.push(serde_json::to_vec(&requests[0].body["tools"]).unwrap());
         let mut exec_declaration = None;
         for (step, request) in requests.iter().enumerate() {
@@ -710,6 +750,194 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
             .to_string()
             .contains("Edit authored text")
     );
+}
+
+#[tokio::test]
+async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
+    use pl_core::model::{ModelError, ModelRequest, PreparedModelCall};
+    use pl_core::thread::context_preparation::{
+        ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
+    };
+    use pl_core::tool::opaque::ToolAuthorization;
+    use std::time::Duration;
+    use tokio::sync::Notify;
+
+    #[derive(Debug)]
+    struct Restricted;
+    impl ContextPreparationHook for Restricted {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            ContextPreparation::Prepared {
+                inputs: Default::default(),
+                instruction_binding: None,
+                rejected_mutations: vec![],
+                replacement: None,
+                facts: request.current_facts.to_vec(),
+                mutations: vec![],
+                excluded_tool_ids: vec!["scope_direct".into(), "scope_deferred".into()],
+            }
+        }
+    }
+
+    struct HoldFirstRequest {
+        model: host::Calls,
+        gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    }
+    impl ModelSession for HoldFirstRequest {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let prepared = self.model.prepare(request).await?;
+            if let Some((entered, release)) = self.gate.take() {
+                return Ok(PreparedModelCall::new(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    prepared.execute().await
+                }));
+            }
+            Ok(prepared)
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            self.model.close().await
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let thread = ThreadHandle::start(
+        "discovery-exclusions".into(),
+        DynModelSession::new(HoldFirstRequest {
+            model: host::Calls {
+                calls: [
+                    (
+                        "discover_tools".into(),
+                        json!({"query":"scope_"}).to_string(),
+                    ),
+                    (
+                        "discover_tools".into(),
+                        json!({"ids":["scope_direct","scope_deferred","scope_revoked","scope_visible"]})
+                            .to_string(),
+                    ),
+                    (
+                        "exec".into(),
+                        json!({"code": r#"
+                    for _, name in ipairs({"scope_direct", "scope_deferred"}) do
+                        assert(not pcall(function() return tools[name]({}) end))
+                    end
+                    assert(tools.scope_visible({}) == '{}')
+                    return 'only visible tool ran'
+                "#})
+                        .to_string(),
+                    ),
+                ]
+                .into(),
+                requests: requests.clone(),
+            },
+            gate: Some((entered.clone(), release.clone())),
+        }),
+    )
+    .unwrap();
+    let excluded_calls = Arc::new(AtomicUsize::new(0));
+    let visible_calls = Arc::new(AtomicUsize::new(0));
+    let authorization = ToolAuthorization::unique();
+    let make_tool = |id, description, calls| {
+        discovery_probe(
+            id,
+            ToolDefinition::json(id, description, json!({"type":"object"})).unwrap(),
+            ToolExposure::Dual { parallel: false },
+            calls,
+        )
+    };
+    let registrations = || {
+        vec![
+            discovery_registration(),
+            lua_registration(),
+            make_tool("scope_direct", "Excluded direct guidance", &excluded_calls),
+            make_tool(
+                "scope_deferred",
+                "Excluded deferred guidance",
+                &excluded_calls,
+            ),
+            make_tool("scope_revoked", "Revoked guidance", &excluded_calls)
+                .with_authorization(authorization.clone()),
+            make_tool("scope_visible", "Visible guidance", &visible_calls),
+        ]
+    };
+    thread.register_tools(registrations()).await.unwrap();
+    thread
+        .reveal_tools(vec!["scope_direct".into()])
+        .await
+        .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(Restricted)))
+        .await
+        .unwrap();
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(host::turn("restricted-discovery")).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let mut replacement = registrations();
+    replacement.push(make_tool(
+        "scope_added_later",
+        "Later guidance",
+        &excluded_calls,
+    ));
+    thread.register_tools(replacement).await.unwrap();
+    authorization.revoke();
+    release.notify_one();
+    running.await.unwrap().unwrap();
+
+    let effects = thread.effects().await.unwrap();
+    let receipts: Vec<_> = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .filter(|delivery| delivery.tool_id == "discover_tools")
+        .map(|delivery| delivery.output.data().unwrap())
+        .collect();
+    let [search, selection] = receipts.as_slice() else {
+        panic!("unexpected discovery receipts")
+    };
+    assert_eq!(
+        **search,
+        json!({"candidates":[{"id":"scope_visible","summary":"Visible guidance"}],"truncated":false})
+    );
+    assert_eq!(
+        selection["unavailableIds"],
+        json!(["scope_direct", "scope_deferred", "scope_revoked"])
+    );
+    assert_eq!(selection["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(selection["tools"][0]["id"], "scope_visible");
+    assert!(!selection.to_string().contains("Excluded"));
+    let exec = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .find(|delivery| delivery.tool_id == "exec")
+        .unwrap();
+    assert_eq!(
+        exec.output.data().unwrap()["output"],
+        "only visible tool ran"
+    );
+    assert_eq!(visible_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(excluded_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        thread
+            .snapshot()
+            .discovered_tools
+            .iter()
+            .all(|tool| tool.tool_id != "scope_deferred")
+    );
+    assert!(requests.lock().unwrap().iter().all(|request| {
+        request
+            .tools
+            .iter()
+            .all(|tool| !matches!(tool.tool_id.as_str(), "scope_direct" | "scope_deferred"))
+    }));
+    thread.close().await.unwrap();
 }
 
 struct Gate {

@@ -1,7 +1,7 @@
 //! Frozen tool execution, control validation and atomic result commit.
 use super::barrier::{BarrierAlreadyActive, BarrierResolveContext, PreparedBarrier};
 use super::*;
-use crate::tool::opaque::ToolError;
+use crate::tool::{ToolOutput, opaque::ToolError};
 use pl_agent_tool::{ToolData, ToolResult};
 
 #[derive(Clone)]
@@ -231,11 +231,7 @@ impl Owner {
             cancellation: cancellation.clone(),
             extensions: Arc::new(self.state.extensions.clone()),
             extension_sequence: self.state.extension_sequence,
-            catalog: if call.executor.may_discover_tools() {
-                self.tools.catalog()
-            } else {
-                Arc::from([])
-            },
+            catalog: Arc::from([]),
         };
         let identity = crate::tool::task::ExecutionIdentity::new(
             call.call.call_id.clone(),
@@ -253,6 +249,7 @@ impl Owner {
                         cold,
                         cold_error,
                         plan_wait,
+                        call.discovery_plan.clone(),
                     )
                     .await
                     .map_err(Arc::new)
@@ -546,13 +543,13 @@ impl Owner {
         &mut self,
         completion: ToolExecutionCompletion,
     ) -> Result<ToolCompletion, ThreadError> {
-        let (output, mut outcome) = observed_completion(&completion);
+        let (mut output, mut outcome) = observed_completion(&completion);
         let ToolExecutionCompletion {
             call,
             cancellation,
             output: execution_result,
         } = completion;
-        let has_author_output = match execution_result {
+        let mut has_author_output = match execution_result {
             Ok(_) => true,
             Err(error) => error.observed_output().is_some(),
         };
@@ -587,10 +584,21 @@ impl Owner {
             )));
         }
 
-        if matches!(outcome, ToolOutcome::Succeeded)
-            && let Err(error) = self.tools.validate_reveal(output.revealed_tools())
+        if !output.revealed_tools().is_empty()
+            && (!authorized
+                || !call.discovery_plan.as_ref().is_some_and(|plan| {
+                    plan.allows_selection(output.revealed_tools(), &self.tools)
+                }))
         {
-            outcome = ToolOutcome::Failed(Arc::new(crate::tool::opaque::ToolError::new(error)));
+            // Discovery material is request-scoped. A stale or out-of-scope selection must not
+            // enter the model context as observed output from a failed call.
+            output = ToolOutput::text(ThreadError::ToolPermissionRevoked.to_string());
+            has_author_output = false;
+            if matches!(outcome, ToolOutcome::Succeeded) {
+                outcome = ToolOutcome::Failed(Arc::new(ToolError::new(
+                    ThreadError::ToolPermissionRevoked,
+                )));
+            }
         }
         let interaction_id = crate::tool::opaque::tool_interaction_id(&id);
         if matches!(outcome, ToolOutcome::Succeeded)

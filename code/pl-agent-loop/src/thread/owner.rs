@@ -16,6 +16,7 @@ pub(super) struct PendingCall {
     pub(super) executor: crate::tool::opaque::FrozenTool,
     pub(super) parent_call_id: Option<String>,
     pub(super) nested_plan: Option<Arc<crate::tool::opaque::ToolPlan>>,
+    pub(super) discovery_plan: Option<crate::tool::opaque::DiscoveryPlan>,
     pub(super) restored_wait: Option<barrier::PreparedBarrier>,
     pub(super) rebound_after_restart: bool,
 }
@@ -923,6 +924,7 @@ impl Owner {
             LoopEvent::ValidateExecution {
                 caller,
                 executor,
+                discovery,
                 reply,
             } => {
                 let result = if self.state.lifecycle != ThreadLifecycle::Open
@@ -943,7 +945,9 @@ impl Owner {
                 } else if !executor.remains_authorized(&self.tools) {
                     Err(ThreadError::ToolPermissionRevoked)
                 } else {
-                    Ok(())
+                    Ok(discovery
+                        .map(|plan| plan.catalog(&self.tools))
+                        .unwrap_or_else(|| Arc::from([])))
                 };
                 let _ = reply.send(result);
             }
