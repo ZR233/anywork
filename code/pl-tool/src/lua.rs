@@ -522,9 +522,11 @@ pub fn sdk<'a>(declarations: impl IntoIterator<Item = (&'a str, &'a ToolDefiniti
 
 // Embedded SDK declarations are model input too. Reuse the model's schema-position-aware
 // projection; never recursively filter arbitrary JSON data or mutate authored declarations.
+// Stable key order also keeps the SDK text independent of serde_json map features.
 fn sdk_schema(schema: &serde_json::Value) -> String {
     let mut schema = schema.clone();
     pl_model::completion::tool_schema::project_schema_for_model(&mut schema);
+    schema.sort_all_objects();
     schema.to_string()
 }
 

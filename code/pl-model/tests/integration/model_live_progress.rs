@@ -2176,6 +2176,7 @@ async fn measure_retry_prefix_cost(failed_body: &str) -> (u64, u64, u64) {
     let mut costs = Vec::new();
     let mut before_retry_body = 0;
     let mut recovery_cost = 0;
+    // Progress can appear before the first-content fact is admitted and charged.
     for (generation, reached, body) in [
         (0, &first_reached, failed_body),
         (1, &retry_reached, "accepted retry body"),
@@ -2187,16 +2188,20 @@ async fn measure_retry_prefix_cost(failed_body: &str) -> (u64, u64, u64) {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 let snapshot = thread.snapshot();
-                let starts = thread.effects().await.unwrap();
+                let effects = thread.effects().await.unwrap();
                 if snapshot.model_progress.as_ref().is_some_and(|p| {
                     p.progress.observation().generation == generation
                         && p.progress
                             .observed_part("same-item", PresentationPart::OutputText(0))
                             .is_some_and(|part| part.text() == body)
-                }) && starts
+                }) && effects
                     .iter()
-                    .flat_map(|e| e.model_member_starts.iter())
-                    .any(|s| s.generation == generation)
+                    .flat_map(|effect| &effect.model_member_content_available)
+                    .any(|member| {
+                        member.generation == generation
+                            && matches!(&member.identity, ObservedPartIdentity::Provider(part)
+                                if part.item_id.as_ref() == "same-item")
+                    })
                 {
                     break;
                 }
