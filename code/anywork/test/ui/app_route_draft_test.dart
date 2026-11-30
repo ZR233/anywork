@@ -2,7 +2,6 @@ import '../support/test_app_lifecycle.dart';
 import '../support/test_statistics_feed.dart';
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:anywork/src/app/anywork_app.dart';
 import 'package:anywork/src/app/app_graph.dart';
@@ -14,8 +13,6 @@ import 'package:anywork/src/features/settings/statistics/view_models/statistics_
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/platform/host_app_icons.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
-import 'package:anywork/src/shared/studio_driver_projection.dart';
-import 'package:anywork/src/shared/studio_driver_state.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -352,7 +349,6 @@ void main() {
       expect(connection.delivered.length, hiddenFrames);
       expect(transport.bootstrapCalls, 1);
 
-      transport.botProjectId = workspaceId;
       final bots = await pumpClientFuture(
         tester,
         graph.client.botsCommands.saveBot(
@@ -402,180 +398,34 @@ void main() {
           expect(router.routerDelegate.state.name, BotDetailsRoute.name);
           expect(router.routerDelegate.state.pathParameters, {'botId': botId});
           expect(graph.client.conversations.visibleThreadId.value, isNull);
-          // The bound route has an ID observation independent of the sidebar query.
-          final directoryDemand = graph.client.threadDirectory.observeThreads(
-            DirectoryQuery(
-              workspaceId: workspaceId,
-              search: '__no_sidebar_match__',
-            ),
-            DirectoryWindow(),
-          );
-          final directoryFrame = await directoryDemand.state
-              .waitFor((state) => state.frame != null)
-              .timeout(const Duration(seconds: 5));
-          expect(directoryFrame.frame!.threadIds, isEmpty);
-          final metadataDemand = graph.client.threadDirectory.observeThread(
-            'thread-alt',
-          );
-          final metadataFrame = await metadataDemand.state
-              .waitFor((state) => state.frame != null)
-              .timeout(const Duration(seconds: 5));
-          expect(metadataFrame.frame!.row?.threadId, 'thread-alt');
-          addTearDown(() async {
-            await pumpClientFuture(
-              tester,
-              metadataDemand.release(),
-              'route metadata release',
-            );
-            await pumpClientFuture(
-              tester,
-              directoryDemand.release(),
-              'route directory release',
-            );
-          });
-          // The bound route opens directly, independently of the hidden Studio page.
-          graph.client.selection.beginNewThread();
+          final feedCount = transport.feeds.length;
           await tester.tap(
-            find.byKey(StudioDriverKeys.botsConversation('route-chat')),
-          );
-          await pumpClientUntil(
-            tester,
-            () =>
-                graph.client.conversations.visibleThreadId.value ==
-                    'thread-alt' &&
-                graph.timeline.lease('thread-alt') != null,
-            'registered bot chat receives a fresh baseline',
+            find.byKey(StudioDriverKeys.botsConversationActions('route-chat')),
           );
           await tester.pumpAndSettle();
-          final botFeed = transport.feedFor('thread-alt');
-          final botLease = graph.timeline.lease('thread-alt')!;
-          expect(botLease, isNot(same(newLease)));
-          expect(router.routerDelegate.state.name, BotConversationRoute.name);
-          expect(router.routerDelegate.state.pathParameters, {
-            'botId': botId,
-            'chatId': 'route-chat',
-            'threadId': 'thread-alt',
-          });
-          expect(_composerText(tester), isEmpty);
-          await tester.enterText(
-            find.byKey(StudioDriverKeys.composerInput),
-            'Bot draft follows route target',
-          );
-          await tester.pump();
-          final facts = queryStudioDriverFacts(
-            graph.client,
-            timeline: graph.timeline,
-            accountsRepository: graph.accounts,
-            modelsRepository: graph.models,
-            usageRepository: graph.accountUsage,
-            acpService: graph.acp,
-          );
-          expect(facts.timeline!.threadId, 'thread-alt');
-          expect(facts.workspace!.threadId, 'thread-alt');
-          expect(facts.workspacesByThread, contains('thread-alt'));
-          expect(facts.threadComposer.draft, 'Bot draft follows route target');
-          final observed = jsonDecode(
-            StudioDriverState.snapshotJson(observed: facts),
-          ) as Map;
-          expect(observed['navigation']['visibleThreadId'], 'thread-alt');
-          expect(observed['navigation']['selectedThreadId'], isNull);
-          expect(observed['navigation']['isStartPage'], isFalse);
-          // The visible Conversation owns exact-ID metadata even though the
-          // independent sidebar query still has no matching rows.
-          expect(graph.client.findThread('thread-alt'), isNotNull);
-          expect(facts.workspace!.threadId, 'thread-alt');
-          expect(directoryDemand.state.value.frame!.threadIds, isEmpty);
-          expect(find.byKey(StudioDriverKeys.sessionMode), findsOneWidget);
-          expect(graph.client.selection.state.selectedThreadId, isNull);
-          unawaited(
-            showDialog<void>(
-              context: tester.element(find.byKey(StudioDriverKeys.timeline)),
-              builder: (_) => const AlertDialog(content: Text('Dialog')),
+          await tester.tap(
+            find.text(
+              AppLocalizations.of(
+                tester.element(find.byKey(StudioDriverKeys.botsBack)),
+              ).botsPlatformTools,
             ),
           );
           await tester.pumpAndSettle();
-          expect(graph.timeline.lease('thread-alt'), same(botLease));
-          expect(botFeed.requestCloseCalls, 0);
-          Navigator.of(tester.element(find.byType(AlertDialog))).pop();
-          await tester.pumpAndSettle();
-
-          await tester.tap(find.byKey(StudioDriverKeys.botsPlatformTools));
-          await pumpClientUntil(
-            tester,
-            () => botFeed.joined.isCompleted,
-            'platform tools close the hidden bot chat feed',
-          );
-          await tester.pumpAndSettle();
-          expect(graph.client.conversations.visibleThreadId.value, isNull);
-          expect(graph.timeline.lease('thread-alt'), isNull);
           expect(router.routerDelegate.state.name, BotPlatformToolsRoute.name);
           expect(router.routerDelegate.state.pathParameters, {
             'botId': botId,
             'chatId': 'route-chat',
           });
+          expect(graph.client.conversations.visibleThreadId.value, isNull);
+          expect(transport.feeds, hasLength(feedCount));
+          expect(find.byKey(StudioDriverKeys.composerInput), findsNothing);
           await tester.tap(find.byKey(StudioDriverKeys.botsBack));
-          await pumpClientUntil(
-            tester,
-            () => graph.timeline.lease('thread-alt') != null,
-            'returning from platform tools acquires a new bot baseline',
-          );
           await tester.pumpAndSettle();
-          expect(_composerText(tester), 'Bot draft follows route target');
-          final returnedFeed = transport.feedFor('thread-alt');
-          expect(graph.timeline.lease('thread-alt'), isNot(same(botLease)));
-          await tester.tap(find.byKey(StudioDriverKeys.botsChatBack));
-          await pumpClientUntil(
-            tester,
-            () => returnedFeed.joined.isCompleted,
-            'returning to bot details retires the bot chat',
-          );
-          await tester.pumpAndSettle();
-          expect(graph.client.conversations.visibleThreadId.value, isNull);
-          expect(graph.timeline.lease('thread-alt'), isNull);
-          expect(composer.stamp, composerStamp);
           expect(router.routerDelegate.state.name, BotDetailsRoute.name);
-          final feedCount = transport.feeds.length;
-          unawaited(
-            BotConversationRoute(
-              botId: botId,
-              chatId: 'route-chat',
-              threadId: 'missing-thread',
-            ).push<void>(tester.element(find.byKey(StudioDriverKeys.botsBack))),
-          );
-          await tester.pumpAndSettle();
-          await pumpClientUntil(
-            tester,
-            () => find
-                .byKey(const ValueKey('conversation-directory-retry'))
-                .evaluate()
-                .isNotEmpty,
-            'unavailable route does not display the previous selection',
-          );
-          expect(graph.client.conversations.visibleThreadId.value, isNull);
-          expect(find.byKey(StudioDriverKeys.timeline), findsNothing);
-          expect(transport.feeds, hasLength(feedCount));
-          await tester.tap(
-            find.byKey(const ValueKey('conversation-directory-retry')),
-          );
-          await tester.pumpAndSettle();
-          expect(
-            find.byKey(const ValueKey('conversation-directory-retry')),
-            findsOneWidget,
-          );
-          expect(transport.feeds, hasLength(feedCount));
-          expect(
-            graph.client.drafts.existingComposer('missing-thread'),
-            isNull,
-          );
-          await tester.tap(find.byKey(StudioDriverKeys.botsChatBack));
-          await tester.pumpAndSettle();
+          expect(composer.stamp, composerStamp);
           await tester.tap(find.byKey(StudioDriverKeys.botsBack));
           await tester.pumpAndSettle();
           expect(router.routerDelegate.state.name, SettingsRoute.name);
-          expect(
-            graph.client.drafts.existingComposer('missing-thread'),
-            isNull,
-          );
           graph.client.selection.selectThread(
             threadId: 'thread-main',
             workspaceId: workspaceId,
@@ -675,7 +525,6 @@ DateTime _deadline() => DateTime.now().add(const Duration(seconds: 5));
 /// 只选择权威发布时点；状态与正文均由 Demo 自身发布点生成，不向旧 feed 注入事实。
 final class _RouteTurnTransport extends RecordingDemoTransport {
   int _turnUpdates = 0;
-  late String botProjectId;
   List<TimelineItem>? baseline;
 
   @override
@@ -712,15 +561,7 @@ final class _RouteTurnTransport extends RecordingDemoTransport {
         chatId: 'route-chat',
         kind: BotConversationKind.direct,
         source: BotConversationSource.observedDirect,
-        name: 'Bound route conversation',
-        threadBinding: BotConversationThreadBinding(
-          botId: request.botId,
-          chatId: 'route-chat',
-          workspaceId: botProjectId,
-          threadId: 'thread-alt',
-          revision: 1,
-          state: BotConversationThreadState.bound,
-        ),
+        name: 'Platform route conversation',
       ),
     ],
   );

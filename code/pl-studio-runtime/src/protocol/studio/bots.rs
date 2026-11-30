@@ -256,7 +256,6 @@ pub struct BotSnapshot {
     pub pairing: Vec<BotPairingRequest>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diagnostic: Option<BotDiagnostic>,
-    pub can_change_project: bool,
     pub can_change_app_id: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -455,8 +454,6 @@ pub struct BotConversation {
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_observed_at: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_binding: Option<BotConversationThreadBinding>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
@@ -464,49 +461,6 @@ pub struct BotConversation {
 pub enum BotConversationKind {
     Group,
     Direct,
-}
-
-/// 本机会话绑定状态。无绑定时 revision 为 0，且不暴露魔法 Thread ID。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", tag = "kind", deny_unknown_fields)]
-pub enum BotConversationThreadState {
-    Creating,
-    Bound,
-    NeedsAttention,
-}
-
-/// 机器人/平台会话到本机 Thread 的权威绑定投影。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BotConversationThreadBinding {
-    pub bot_id: String,
-    pub chat_id: String,
-    pub workspace_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thread_id: Option<String>,
-    pub revision: u64,
-    pub state: BotConversationThreadState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diagnostic: Option<BotDiagnostic>,
-}
-
-/// 本地显式新建本机会话。不开放给模型工具。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CreateBotConversationThreadRequest {
-    pub operation_id: String,
-    pub bot_id: String,
-    pub chat_id: String,
-    pub expected_config_revision: u64,
-    pub expected_binding_revision: u64,
-}
-
-/// 显式新建本机会话的权威回执。
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BotConversationThreadReply {
-    pub binding: BotConversationThreadBinding,
-    pub receipt: StudioCommandReceipt,
 }
 
 /// 会话分页查询。cursor 绑定 bot 与查询身份。

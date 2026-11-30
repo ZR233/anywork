@@ -180,25 +180,6 @@ impl StudioRuntime {
             _usage: usage,
         })
     }
-
-    /// Materializes a deferred channel attachment only after the bound adapter admits its size.
-    pub(crate) async fn read_deferred_display_for_channel(
-        &self,
-        thread_id: &str,
-        target: &DeferredWorkspaceFile,
-        cancel: &CancellationToken,
-    ) -> Result<Option<Vec<u8>>> {
-        let binding = self.display_file_binding(thread_id)?;
-        let (_pause, pause) = watch::channel(false);
-        let control = TransferControl {
-            pause,
-            user_cancel: cancel,
-            binding_cancel: &binding.cancel,
-        };
-        let mut bytes = Vec::new();
-        let read = binding.copy(target, &mut bytes, control, |_, _| {}).await?;
-        Ok(read.map(|_| bytes))
-    }
 }
 
 fn file_display_details(body: &[u8]) -> Result<serde_json::Value> {

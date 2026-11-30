@@ -4,7 +4,6 @@ mod acp_lsp;
 pub(in crate::studio) use acp_lsp::PreparedAcpLsp;
 mod acp_workspace;
 pub(in crate::studio) use acp_workspace::{AcpWorkspaceRequest, PreparedAcpWorkspace};
-mod bot_workspace;
 mod child_resources;
 mod close_child;
 mod errors;
@@ -59,7 +58,7 @@ pub(in crate::studio) struct StudioThreadServices {
     pub skills: crate::studio::runtime::SkillCatalogRuntime,
     pub thread_modes: crate::mode::ThreadModeManager,
     pub ssh_manager: Arc<pl_tool::remote::SshManager>,
-    pub bots: crate::bots::BotRuntime,
+    pub bots: crate::connectors::manager::ConnectorManager,
     pub run_export: Option<Arc<crate::studio::runtime::run_export::RunExportCoordinator>>,
     pub non_interactive: bool,
 }

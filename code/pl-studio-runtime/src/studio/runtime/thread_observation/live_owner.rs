@@ -154,24 +154,17 @@ impl LiveOwner {
             conversation
                 .initialize_projection(Arc::new({
                     let channel = channel.clone();
-                    let thread = thread.clone();
-                    let snapshot = snapshot.clone();
                     move || {
-                        let (channel, thread, snapshot, history, runtime_epoch) = (
-                            channel.clone(),
-                            thread.clone(),
-                            snapshot.clone(),
-                            history.clone(),
-                            runtime_epoch,
-                        );
+                        let channel = channel.clone();
+                        let database_id = history.database_id().to_owned();
                         Box::pin(async move {
                             let mut projection = LiveProjection::new();
                             projection.bind_execution(
                                 channel.order_index(),
                                 runtime_epoch,
-                                history.database_id().to_owned(),
+                                database_id,
                             )?;
-                            projection.restore_current(&thread, &snapshot)?;
+                            projection.restore_current()?;
                             Ok(RetainedProjection {
                                 projection,
                                 pending: None,
@@ -322,21 +315,20 @@ impl LiveOwner {
             "a retained handoff must finish before projecting another effect"
         );
         let started = std::time::Instant::now();
-        let prepared =
-            match self
-                .retained
-                .projection
-                .prepare_committed(&self.thread, effect, &write.state)
-            {
-                Ok(prepared) => prepared,
-                Err(error) => {
-                    self.channel.fail_projection(
-                        effect.sequence,
-                        format!("live Thread projection failed: {error}"),
-                    );
-                    return Err(anyhow::anyhow!("live Thread projection failed: {error}"));
-                }
-            };
+        let prepared = match self.retained.projection.prepare_committed(
+            (&self.thread).into(),
+            effect,
+            &write.state,
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.channel.fail_projection(
+                    effect.sequence,
+                    format!("live Thread projection failed: {error}"),
+                );
+                return Err(anyhow::anyhow!("live Thread projection failed: {error}"));
+            }
+        };
         self.retained.pending = Some(PendingHandoff {
             admitted: false,
             write: Arc::clone(write),
@@ -703,10 +695,11 @@ impl LiveOwner {
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
-        let projected =
-            self.retained
-                .projection
-                .prepare_committed(&self.thread, &write.effect, &write.state);
+        let projected = self.retained.projection.prepare_committed(
+            (&self.thread).into(),
+            &write.effect,
+            &write.state,
+        );
         let prepared = match projected {
             Ok(prepared) => prepared,
             Err(error) => {

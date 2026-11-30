@@ -67,8 +67,3 @@ Future<BridgeBotSendResult> sendBotMessage({
 }) => RustLib.instance.api.crateApiStudioHandlersBotsSendBotMessage(
   request: request,
 );
-
-Future<BridgeBotConversationThreadReply> createBotConversationThread({
-  required BridgeCreateBotConversationThreadRequest request,
-}) => RustLib.instance.api
-    .crateApiStudioHandlersBotsCreateBotConversationThread(request: request);

@@ -560,7 +560,6 @@ impl StudioRuntime {
             .await?;
         pipeline.extend_ids(frozen.thread_ids());
         scope.cancel_preparations();
-        pipeline.quiesce(self).await?;
         pipeline
             .cancel_titles(self, ThreadTitleCancellationCause::ThreadArchive)
             .await;

@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'bots.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 @freezed
 sealed class BridgeBotConnectionState with _$BridgeBotConnectionState {
@@ -40,7 +40,6 @@ class BridgeBotConversation {
   final BridgeBotConversationSource source;
   final String? name;
   final PlatformInt64? lastObservedAt;
-  final BridgeBotConversationThreadBinding? threadBinding;
 
   const BridgeBotConversation({
     required this.chatId,
@@ -48,7 +47,6 @@ class BridgeBotConversation {
     required this.source,
     this.name,
     this.lastObservedAt,
-    this.threadBinding,
   });
 
   @override
@@ -57,8 +55,7 @@ class BridgeBotConversation {
       kind.hashCode ^
       source.hashCode ^
       name.hashCode ^
-      lastObservedAt.hashCode ^
-      threadBinding.hashCode;
+      lastObservedAt.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -69,8 +66,7 @@ class BridgeBotConversation {
           kind == other.kind &&
           source == other.source &&
           name == other.name &&
-          lastObservedAt == other.lastObservedAt &&
-          threadBinding == other.threadBinding;
+          lastObservedAt == other.lastObservedAt;
 }
 
 enum BridgeBotConversationKind { group, direct }
@@ -101,72 +97,6 @@ class BridgeBotConversationPage {
 }
 
 enum BridgeBotConversationSource { remoteGroup, observedDirect }
-
-class BridgeBotConversationThreadBinding {
-  final String botId;
-  final String chatId;
-  final String workspaceId;
-  final String? threadId;
-  final BigInt revision;
-  final BridgeBotConversationThreadState state;
-  final BridgeBotDiagnostic? diagnostic;
-
-  const BridgeBotConversationThreadBinding({
-    required this.botId,
-    required this.chatId,
-    required this.workspaceId,
-    this.threadId,
-    required this.revision,
-    required this.state,
-    this.diagnostic,
-  });
-
-  @override
-  int get hashCode =>
-      botId.hashCode ^
-      chatId.hashCode ^
-      workspaceId.hashCode ^
-      threadId.hashCode ^
-      revision.hashCode ^
-      state.hashCode ^
-      diagnostic.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeBotConversationThreadBinding &&
-          runtimeType == other.runtimeType &&
-          botId == other.botId &&
-          chatId == other.chatId &&
-          workspaceId == other.workspaceId &&
-          threadId == other.threadId &&
-          revision == other.revision &&
-          state == other.state &&
-          diagnostic == other.diagnostic;
-}
-
-class BridgeBotConversationThreadReply {
-  final BridgeBotConversationThreadBinding binding;
-  final BridgeStudioCommandReceipt receipt;
-
-  const BridgeBotConversationThreadReply({
-    required this.binding,
-    required this.receipt,
-  });
-
-  @override
-  int get hashCode => binding.hashCode ^ receipt.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeBotConversationThreadReply &&
-          runtimeType == other.runtimeType &&
-          binding == other.binding &&
-          receipt == other.receipt;
-}
-
-enum BridgeBotConversationThreadState { creating, bound, needsAttention }
 
 enum BridgeBotCredentialAvailability {
   missing,
@@ -577,7 +507,6 @@ class BridgeBotSnapshot {
   final BridgeBotCredentialOperation credentialOperation;
   final List<BridgeBotPairingRequest> pairing;
   final BridgeBotDiagnostic? diagnostic;
-  final bool canChangeProject;
   final bool canChangeAppId;
   final PlatformInt64 createdAt;
   final PlatformInt64 updatedAt;
@@ -601,7 +530,6 @@ class BridgeBotSnapshot {
     required this.credentialOperation,
     required this.pairing,
     this.diagnostic,
-    required this.canChangeProject,
     required this.canChangeAppId,
     required this.createdAt,
     required this.updatedAt,
@@ -627,7 +555,6 @@ class BridgeBotSnapshot {
       credentialOperation.hashCode ^
       pairing.hashCode ^
       diagnostic.hashCode ^
-      canChangeProject.hashCode ^
       canChangeAppId.hashCode ^
       createdAt.hashCode ^
       updatedAt.hashCode;
@@ -655,7 +582,6 @@ class BridgeBotSnapshot {
           credentialOperation == other.credentialOperation &&
           pairing == other.pairing &&
           diagnostic == other.diagnostic &&
-          canChangeProject == other.canChangeProject &&
           canChangeAppId == other.canChangeAppId &&
           createdAt == other.createdAt &&
           updatedAt == other.updatedAt;
@@ -739,41 +665,6 @@ class BridgeCancelBotRegistrationRequest {
           runtimeType == other.runtimeType &&
           operationId == other.operationId &&
           attemptId == other.attemptId;
-}
-
-class BridgeCreateBotConversationThreadRequest {
-  final String operationId;
-  final String botId;
-  final String chatId;
-  final BigInt expectedConfigRevision;
-  final BigInt expectedBindingRevision;
-
-  const BridgeCreateBotConversationThreadRequest({
-    required this.operationId,
-    required this.botId,
-    required this.chatId,
-    required this.expectedConfigRevision,
-    required this.expectedBindingRevision,
-  });
-
-  @override
-  int get hashCode =>
-      operationId.hashCode ^
-      botId.hashCode ^
-      chatId.hashCode ^
-      expectedConfigRevision.hashCode ^
-      expectedBindingRevision.hashCode;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is BridgeCreateBotConversationThreadRequest &&
-          runtimeType == other.runtimeType &&
-          operationId == other.operationId &&
-          botId == other.botId &&
-          chatId == other.chatId &&
-          expectedConfigRevision == other.expectedConfigRevision &&
-          expectedBindingRevision == other.expectedBindingRevision;
 }
 
 class BridgeListBotConversationsRequest {

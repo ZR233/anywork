@@ -70,23 +70,9 @@ impl StudioThreadFactory {
                 .await?;
             return Err(ThreadAssemblyError::Closed);
         }
-        let mut project = self.project_record(&thread.workspace_id).await?;
+        let project = self.project_record(&thread.workspace_id).await?;
         let workspace_usage = self
-            .reserve_native_workspace(
-                id,
-                &thread.root_thread_id,
-                &project,
-                &request.workspace_owner,
-            )
-            .await?;
-        let bot_root = self
-            .bind_bot_project(
-                id,
-                &thread.root_thread_id,
-                &mut project,
-                &workspace_usage,
-                super::bot_workspace::BotWorkspacePreparation::Existing,
-            )
+            .reserve_native_workspace(id, &project, &request.workspace_owner)
             .await?;
         let workspace_mismatch = |reason: &str| ThreadAssemblyError::Workspace {
             thread_id: id.to_owned(),
@@ -162,13 +148,9 @@ impl StudioThreadFactory {
                 "saved child root workspace mode changed",
             ));
         }
-        let local_root = bot_root
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(&root_thread.session.workspace_path));
-        let project_copy = project.clone();
+        let local_root = PathBuf::from(&root_thread.session.workspace_path);
         let root = Self::resolve_canonical_project_root(
-            project_copy,
-            bot_root,
+            project.clone(),
             "resolve restored session workspace",
         )
         .await?;

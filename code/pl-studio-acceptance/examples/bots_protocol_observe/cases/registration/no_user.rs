@@ -9,7 +9,6 @@ use super::observe::{
 };
 use crate::http;
 use crate::report::{self, CaseResult};
-use crate::sqlite;
 use crate::topic::BotsTopicWatch;
 use anyhow::{Context, Result, bail, ensure};
 use pl_provider_fixture::feishu::{
@@ -164,20 +163,14 @@ async fn run_inner(session: &mut Session, deadline: Instant) -> Result<CaseResul
         threads_after == threads_before,
         "unknown DM must not create a canonical Thread"
     );
-    let bindings = sqlite::bindings(&session.home, &bot_id)
-        .await
-        .context("no-user thread_bindings read failed")?;
+    let root = session.home.join("data").join("bots").join(&bot_id);
+    let state: serde_json::Value =
+        serde_json::from_slice(&tokio::fs::read(root.join("runtime-state.json")).await?)?;
     ensure!(
-        bindings.is_empty(),
-        "no-user unknown DM must not bind a Thread"
-    );
-    let inbound = sqlite::inbound(&session.home, &bot_id)
-        .await
-        .context("no-user inbound_work read failed")?;
-    ensure!(
-        inbound.iter().all(|row| row.status != "completed"
-            || (row.message_id != UNKNOWN_DM_ID && row.message_id != UNKNOWN_DM_DUP_ID)),
-        "unknown DM must not complete inbound execution"
+        state["state"]["active_sessions"]
+            .as_object()
+            .is_some_and(serde_json::Map::is_empty),
+        "unknown DM must not open a connector session"
     );
     drop(watch);
     Ok(report::passed(

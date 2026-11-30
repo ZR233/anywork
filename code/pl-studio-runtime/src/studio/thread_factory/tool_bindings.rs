@@ -154,7 +154,7 @@ impl StudioThreadFactory {
         snapshot: &ThreadSnapshot,
     ) -> Vec<pl_core::thread::RuntimeFact> {
         let mut facts = Vec::new();
-        if let Some(fact) = super::session_files::session_files_fact(&binding.workspace)
+        if let Some(fact) = crate::agent_host::tools::session_files_fact(&binding.workspace)
             && snapshot
                 .runtime_facts
                 .iter()
@@ -298,7 +298,7 @@ impl StudioThreadFactory {
             .map_err(|error| super::errors::resource_error("read Native directory", error))?
             .map(crate::studio::ThreadRecord::from_directory_thread)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
-        let mut project = self
+        let project = self
             .services
             .product_events
             .project_snapshot()
@@ -311,21 +311,6 @@ impl StudioThreadFactory {
                     "project target disappeared; reactivate this Thread".into(),
                 )
             })?;
-        if let Some(bot) = self
-            .services
-            .bots
-            .config_for_thread(&thread.root_thread_id)
-            .await
-            .map_err(|error| resource_error("read current bot owner", error))?
-        {
-            project.path = self
-                .services
-                .bots
-                .workspace_root(&bot)
-                .to_string_lossy()
-                .into_owned();
-            project.ssh_alias = None;
-        }
         if let Err(error) = ensure_same_target(&binding.project, &project) {
             self.revoke_tool_binding(id, &binding);
             return Err(error);

@@ -217,7 +217,8 @@ impl ResolvedAgentDefinition {
 /// [`ResolvedAgentDefinition`]。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum VerifiedAgentIdentity {
-    /// 已核实机器人归属的根会话。
+    /// 用于旧版飞书存档的身份解码。
+    #[allow(dead_code)]
     BotRoot,
     /// 保存事实可证明根角色，但没有可验证渠道的旧通用根会话。
     GenericRoot,

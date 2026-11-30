@@ -69,12 +69,6 @@ RouteBase get $studioRoute => GoRouteData.$route(
       factory: $BotDetailsRoute._fromState,
     ),
     GoRouteData.$route(
-      path: 'bots/:botId/chats/:chatId/threads/:threadId',
-      name: 'bot-conversation',
-      hasOverriddenOnExit: false,
-      factory: $BotConversationRoute._fromState,
-    ),
-    GoRouteData.$route(
       path: 'bots/:botId/chats/:chatId/platform',
       name: 'bot-platform-tools',
       hasOverriddenOnExit: false,
@@ -354,35 +348,6 @@ mixin $BotDetailsRoute on GoRouteData {
   @override
   String get location =>
       GoRouteData.$location('/bots/${Uri.encodeComponent(_self.botId)}');
-
-  @override
-  void go(BuildContext context) => context.go(location);
-
-  @override
-  Future<T?> push<T>(BuildContext context) => context.push<T>(location);
-
-  @override
-  void pushReplacement(BuildContext context) =>
-      context.pushReplacement(location);
-
-  @override
-  void replace(BuildContext context) => context.replace(location);
-}
-
-mixin $BotConversationRoute on GoRouteData {
-  static BotConversationRoute _fromState(GoRouterState state) =>
-      BotConversationRoute(
-        botId: state.pathParameters['botId']!,
-        chatId: state.pathParameters['chatId']!,
-        threadId: state.pathParameters['threadId']!,
-      );
-
-  BotConversationRoute get _self => this as BotConversationRoute;
-
-  @override
-  String get location => GoRouteData.$location(
-    '/bots/${Uri.encodeComponent(_self.botId)}/chats/${Uri.encodeComponent(_self.chatId)}/threads/${Uri.encodeComponent(_self.threadId)}',
-  );
 
   @override
   void go(BuildContext context) => context.go(location);

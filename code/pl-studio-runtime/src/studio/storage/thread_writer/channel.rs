@@ -601,7 +601,7 @@ impl HistoryChannel {
     }
 
     /// Wait for a fixed prefix already owned by this channel, including unprepared effects.
-    pub(super) async fn await_admitted_durable(&self, id: &str, sequence: u64) -> Result<()> {
+    pub(crate) async fn await_admitted_durable(&self, id: &str, sequence: u64) -> Result<()> {
         self.request_flush(sequence);
         let mut status = self.subscribe();
         loop {

@@ -182,57 +182,6 @@ class BotsCommands {
     );
   }
 
-  Future<BotConversationThreadReply> createConversationThread({
-    required String botId,
-    required String chatId,
-    required int expectedConfigRevision,
-    required int expectedBindingRevision,
-  }) {
-    if (_client.isClosed) return Future.error(StateError('Client is closed'));
-    final frozenBotId = botId;
-    final frozenChatId = chatId;
-    final frozenConfigRevision = expectedConfigRevision;
-    final frozenBindingRevision = expectedBindingRevision;
-    final operation = _client.mutations.begin(
-      target: 'bots:thread:$frozenBotId:$frozenChatId',
-    );
-    return _lane.enqueue(() async {
-      try {
-        final reply = await _api.createBotConversationThread(
-          CreateBotConversationThreadRequest(
-            operationId: operation.id.value,
-            botId: frozenBotId,
-            chatId: frozenChatId,
-            expectedConfigRevision: frozenConfigRevision,
-            expectedBindingRevision: frozenBindingRevision,
-          ),
-        );
-        if (reply.binding.botId != frozenBotId ||
-            reply.binding.chatId != frozenChatId) {
-          throw const StudioFailure(
-            code: StudioFailureCode.protocol,
-            message: 'Thread binding response belongs to another conversation',
-            retryable: false,
-            correlationId: 'client-bots-binding',
-          );
-        }
-        _client.botsQueries.applyBinding(reply.binding);
-        operation.accept(reply.receipt.toCommitReceipt());
-        for (final stamp in reply.receipt.targets) {
-          if (stamp.resourceKey == 'bot:$frozenBotId:chat:$frozenChatId' &&
-              stamp.revision <= reply.binding.revision) {
-            _client.mutations.observe(stamp);
-          }
-        }
-        _confirm(operation);
-        return reply;
-      } catch (error) {
-        _fail(operation, error);
-        rethrow;
-      }
-    });
-  }
-
   /// 首次 await 前冻结 bot/chat/text/operation。未知结果不得由 Widget 重建自动重发。
   Future<BotSendResult> sendMessage({
     required String botId,

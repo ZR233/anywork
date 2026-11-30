@@ -212,7 +212,6 @@ pub struct BridgeBotSnapshot {
     pub credential_operation: BridgeBotCredentialOperation,
     pub pairing: Vec<BridgeBotPairingRequest>,
     pub diagnostic: Option<BridgeBotDiagnostic>,
-    pub can_change_project: bool,
     pub can_change_app_id: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -369,24 +368,6 @@ pub enum BridgeBotConversationKind {
     Direct,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BridgeBotConversationThreadState {
-    Creating,
-    Bound,
-    NeedsAttention,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeBotConversationThreadBinding {
-    pub bot_id: String,
-    pub chat_id: String,
-    pub workspace_id: String,
-    pub thread_id: Option<String>,
-    pub revision: u64,
-    pub state: BridgeBotConversationThreadState,
-    pub diagnostic: Option<BridgeBotDiagnostic>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeBotConversation {
     pub chat_id: String,
@@ -394,22 +375,6 @@ pub struct BridgeBotConversation {
     pub source: BridgeBotConversationSource,
     pub name: Option<String>,
     pub last_observed_at: Option<i64>,
-    pub thread_binding: Option<BridgeBotConversationThreadBinding>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeCreateBotConversationThreadRequest {
-    pub operation_id: String,
-    pub bot_id: String,
-    pub chat_id: String,
-    pub expected_config_revision: u64,
-    pub expected_binding_revision: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct BridgeBotConversationThreadReply {
-    pub binding: BridgeBotConversationThreadBinding,
-    pub receipt: BridgeStudioCommandReceipt,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

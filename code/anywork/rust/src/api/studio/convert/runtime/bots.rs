@@ -4,15 +4,13 @@ use crate::api::studio::convert::commands::command_receipt;
 use crate::api::studio::types::*;
 use pl_studio_runtime::{
     BotConnectionState, BotConversation, BotConversationKind, BotConversationPage,
-    BotConversationSource, BotConversationThreadBinding, BotConversationThreadReply,
-    BotConversationThreadState, BotCredentialAvailability, BotCredentialOperation, BotDiagnostic,
+    BotConversationSource, BotCredentialAvailability, BotCredentialOperation, BotDiagnostic,
     BotMessage, BotMessageBody, BotMessagePage, BotPairingRequest, BotPendingCredentialOperation,
     BotPlatform, BotRegistrationAttempt, BotRegistrationStatus, BotSecretUpdate, BotSendResult,
     BotSendSegment, BotSendStatus, BotSnapshot, BotsCommandReply, BotsStateSnapshot,
-    CancelBotRegistrationRequest, CreateBotConversationThreadRequest, ListBotConversationsRequest,
-    ReadBotMessagesRequest, RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest,
-    SetBotEnabledRequest, SetBotTrustedChatRequest, SetBotTrustedUserRequest,
-    StartBotRegistrationRequest,
+    CancelBotRegistrationRequest, ListBotConversationsRequest, ReadBotMessagesRequest,
+    RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest, SetBotEnabledRequest,
+    SetBotTrustedChatRequest, SetBotTrustedUserRequest, StartBotRegistrationRequest,
 };
 
 pub(crate) fn bridge_bots_state(value: BotsStateSnapshot) -> BridgeBotsStateSnapshot {
@@ -60,7 +58,6 @@ fn bridge_bot_snapshot(value: BotSnapshot) -> BridgeBotSnapshot {
         credential_operation: bridge_credential_operation(value.credential_operation),
         pairing: value.pairing.into_iter().map(bridge_pairing).collect(),
         diagnostic: value.diagnostic.map(bridge_diagnostic),
-        can_change_project: value.can_change_project,
         can_change_app_id: value.can_change_app_id,
         created_at: value.created_at,
         updated_at: value.updated_at,
@@ -331,18 +328,6 @@ pub(crate) fn protocol_send_message(value: BridgeSendBotMessageRequest) -> SendB
     }
 }
 
-pub(crate) fn protocol_create_thread(
-    value: BridgeCreateBotConversationThreadRequest,
-) -> CreateBotConversationThreadRequest {
-    CreateBotConversationThreadRequest {
-        operation_id: value.operation_id,
-        bot_id: value.bot_id,
-        chat_id: value.chat_id,
-        expected_config_revision: value.expected_config_revision,
-        expected_binding_revision: value.expected_binding_revision,
-    }
-}
-
 pub(crate) fn bridge_bots_command_reply(value: BotsCommandReply) -> BridgeBotsCommandReply {
     BridgeBotsCommandReply {
         snapshot: bridge_bots_state(value.snapshot),
@@ -380,36 +365,6 @@ fn bridge_conversation(value: BotConversation) -> BridgeBotConversation {
         },
         name: value.name,
         last_observed_at: value.last_observed_at,
-        thread_binding: value.thread_binding.map(bridge_thread_binding),
-    }
-}
-
-fn bridge_thread_binding(
-    value: BotConversationThreadBinding,
-) -> BridgeBotConversationThreadBinding {
-    BridgeBotConversationThreadBinding {
-        bot_id: value.bot_id,
-        chat_id: value.chat_id,
-        workspace_id: value.workspace_id,
-        thread_id: value.thread_id,
-        revision: value.revision,
-        state: match value.state {
-            BotConversationThreadState::Creating => BridgeBotConversationThreadState::Creating,
-            BotConversationThreadState::Bound => BridgeBotConversationThreadState::Bound,
-            BotConversationThreadState::NeedsAttention => {
-                BridgeBotConversationThreadState::NeedsAttention
-            }
-        },
-        diagnostic: value.diagnostic.map(bridge_diagnostic),
-    }
-}
-
-pub(crate) fn bridge_conversation_thread_reply(
-    value: BotConversationThreadReply,
-) -> BridgeBotConversationThreadReply {
-    BridgeBotConversationThreadReply {
-        binding: bridge_thread_binding(value.binding),
-        receipt: command_receipt(value.receipt),
     }
 }
 

@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+use crate::agent_host::current_file::CURRENT_FILE_NAME;
 use crate::config::STUDIO_CONFIG_DIR_NAME;
 
 const STUDIO_DIR_NAME: &str = "studio";
@@ -20,7 +22,6 @@ const BOTS_DIR_NAME: &str = "bots";
 const CALLS_DIR_NAME: &str = "calls";
 const ATTACHMENT_DRAFTS_DIR_NAME: &str = "attachment-drafts";
 const HISTORY_FILE_NAME: &str = "history.sqlite";
-pub(in crate::studio) const CURRENT_FILE_NAME: &str = "current.json";
 const ATTACHMENTS_FILE_NAME: &str = "attachments.toml";
 const RESOURCES_DIR_NAME: &str = "resources";
 const SCRATCH_DIR_NAME: &str = "temp";

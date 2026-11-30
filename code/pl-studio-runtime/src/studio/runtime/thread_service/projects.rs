@@ -437,7 +437,6 @@ impl StudioRuntime {
         for (_, scope) in &scopes {
             scope.cancel_preparations();
         }
-        pipeline.quiesce(self).await?;
         pipeline
             .cancel_titles(self, ThreadTitleCancellationCause::ProjectArchive)
             .await;

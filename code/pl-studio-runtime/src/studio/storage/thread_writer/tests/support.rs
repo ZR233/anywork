@@ -129,7 +129,11 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         ),
     ))?;
     let source = crate::worker_assets::RemoteHelperSource::External;
-    let bots = crate::bots::BotRuntime::new(store.paths().clone(), config.clone(), events.clone())?;
+    let bots = crate::connectors::manager::ConnectorManager::new(
+        store.paths().clone(),
+        config.clone(),
+        events.clone(),
+    )?;
     let worktrees =
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
     let factory = StudioThreadFactory::new(StudioThreadServices {
@@ -207,7 +211,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
                     tokio::time::sleep(Duration::from_millis(5)).await;
                     continue;
                 }
-                match projection.prepare_committed(&thread, &write.effect, &write.state) {
+                match projection.prepare_committed((&thread).into(), &write.effect, &write.state) {
                     Ok(prepared) => {
                         if let Err(error) = channel.accept_prepared(Some(&write), prepared) {
                             failed.insert(sequence);
@@ -246,7 +250,7 @@ async fn saved_current(
 pub(super) async fn live_projection(
     sink: &ThreadStorageSink,
 ) -> Result<crate::studio::thread_projection::LiveProjection> {
-    let current = saved_current(&sink.0.store, &sink.0.thread).await?;
+    let current = saved_current(&sink.0.desktop().store, &sink.0.desktop().thread).await?;
     let epoch = match current {
         Some(current) => current.saved_runtime_epoch,
         None => RuntimeEpoch::new(),
@@ -256,8 +260,9 @@ pub(super) async fn live_projection(
         sink.0.channel.order_index(),
         epoch,
         sink.0
+            .desktop()
             .store
-            .history(&sink.0.thread.id)
+            .history(&sink.0.thread_id)
             .await?
             .database_id()
             .to_owned(),
@@ -307,7 +312,8 @@ pub(crate) async fn save_terminal_report(
         RuntimeEpoch::new(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
-    let prepared = projection.prepare_committed(thread, &terminal.effect, &terminal.state)?;
+    let prepared =
+        projection.prepare_committed(thread.into(), &terminal.effect, &terminal.state)?;
     let mut handed = (*prepared).clone();
     handed.parent_report = Some(Arc::new(message));
     let handed = Arc::new(handed);
@@ -383,15 +389,17 @@ impl Fixture {
         &mut self,
         write: &Arc<HistoryExport>,
     ) -> Result<Arc<PreparedEffect>> {
-        let id = self.sink.0.thread.id.clone();
+        let id = self.sink.0.thread_id.clone();
         self.sink.admit(&id, write.clone())?;
         self.project(write)
     }
 
     pub(super) fn project(&mut self, write: &Arc<HistoryExport>) -> Result<Arc<PreparedEffect>> {
-        let prepared =
-            self.projection
-                .prepare_committed(&self.sink.0.thread, &write.effect, &write.state)?;
+        let prepared = self.projection.prepare_committed(
+            (&self.sink.0.desktop().thread).into(),
+            &write.effect,
+            &write.state,
+        )?;
         ensure!(
             self.sink.0.channel.prepare(prepared.clone()),
             "handoff refused"
@@ -407,7 +415,7 @@ impl Fixture {
         self.sink
             .0
             .channel
-            .await_handoff_durable(&self.sink.0.thread.id, sequence)
+            .await_handoff_durable(&self.sink.0.thread_id, sequence)
             .await?;
         self.sink.0.channel.stop_and_join().await
     }

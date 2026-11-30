@@ -1,15 +1,13 @@
 use crate::api::studio::bridge_runtime::active_bridge;
 use crate::api::studio::convert::runtime::{
-    bridge_bots_command_reply, bridge_conversation_page, bridge_conversation_thread_reply,
-    bridge_message_page, bridge_send_result, protocol_cancel_registration, protocol_create_thread,
-    protocol_list_conversations, protocol_read_messages, protocol_retry_connection,
-    protocol_save_bot, protocol_send_message, protocol_set_enabled, protocol_set_trusted_chat,
-    protocol_set_trusted_user, protocol_start_registration,
+    bridge_bots_command_reply, bridge_conversation_page, bridge_message_page, bridge_send_result,
+    protocol_cancel_registration, protocol_list_conversations, protocol_read_messages,
+    protocol_retry_connection, protocol_save_bot, protocol_send_message, protocol_set_enabled,
+    protocol_set_trusted_chat, protocol_set_trusted_user, protocol_start_registration,
 };
 use crate::api::studio::types::{
-    BridgeBotConversationPage, BridgeBotConversationThreadReply, BridgeBotMessagePage,
-    BridgeBotSendResult, BridgeBotsCommandReply, BridgeCancelBotRegistrationRequest,
-    BridgeCreateBotConversationThreadRequest, BridgeError, BridgeListBotConversationsRequest,
+    BridgeBotConversationPage, BridgeBotMessagePage, BridgeBotSendResult, BridgeBotsCommandReply,
+    BridgeCancelBotRegistrationRequest, BridgeError, BridgeListBotConversationsRequest,
     BridgeReadBotMessagesRequest, BridgeRetryBotConnectionRequest, BridgeSaveBotRequest,
     BridgeSendBotMessageRequest, BridgeSetBotEnabledRequest, BridgeSetBotTrustedChatRequest,
     BridgeSetBotTrustedUserRequest, BridgeStartBotRegistrationRequest,
@@ -128,18 +126,6 @@ pub async fn send_bot_message(
         bridge
             .studio
             .send_bot_message(protocol_send_message(request))
-            .await?,
-    ))
-}
-
-pub async fn create_bot_conversation_thread(
-    request: BridgeCreateBotConversationThreadRequest,
-) -> Result<BridgeBotConversationThreadReply, BridgeError> {
-    let bridge = active_bridge().await?;
-    Ok(bridge_conversation_thread_reply(
-        bridge
-            .studio
-            .create_bot_conversation_thread(protocol_create_thread(request))
             .await?,
     ))
 }

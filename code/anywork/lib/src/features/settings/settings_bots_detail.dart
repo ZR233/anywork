@@ -19,7 +19,6 @@ class _BotDetail extends StatelessWidget {
     required this.onClearPairingRequest,
     required this.onTrustChat,
     required this.onLoadConversations,
-    required this.onCreateThread,
     required this.onSend,
     required this.onEdit,
     required this.onLoadMessages,
@@ -52,7 +51,6 @@ class _BotDetail extends StatelessWidget {
   final void Function(String chatId, bool trusted) onTrustChat;
   final void Function(String? cursor) onLoadConversations;
   final void Function(String? cursor) onLoadMessages;
-  final ValueChanged<BotConversation> onCreateThread;
   final VoidCallback onSend;
   final VoidCallback onOpenConsole;
   final VoidCallback onOpenBot;
@@ -207,10 +205,6 @@ class _BotDetail extends StatelessWidget {
                                 : context.l10n.settingsBotsApproveGroup,
                           ),
                         ),
-                      MenuItemButton(
-                        onPressed: () => onCreateThread(conversation),
-                        child: Text(context.l10n.settingsBotsNewThread),
-                      ),
                     ],
                   ),
                 ),

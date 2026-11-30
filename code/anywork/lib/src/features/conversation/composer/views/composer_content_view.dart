@@ -1,13 +1,9 @@
-import 'dart:async';
-
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../app/routing/app_route.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../../../../shared/composer_configuration_bar.dart';
-import '../../../../shared/studio_menu_label.dart';
 import '../../../status/session_selectors.dart';
 import '../../../shell/thread_preparation_card.dart';
 import '../../interactions/connectors/child_interaction_connector.dart';
@@ -234,37 +230,6 @@ class _ComposerContentViewState extends State<ComposerContentView> {
       onSelected: actions.setMode,
     );
     final inlineMode = row.mode == null ? null : modeSelector(false);
-    const botIconSize = 16.0;
-    final botLabel = StudioMenuLabel(
-      label: '${route?.modelId ?? ''} · ${context.l10n.botsManagedModel}',
-      leading: const Icon(Icons.smart_toy_outlined, size: botIconSize),
-      maxWidth: double.infinity,
-    );
-    Widget botSettings(bool inMenu) {
-      final botId = view.modelRoute!.botId!;
-      void open() => unawaited(BotDetailsRoute(botId: botId).push(context));
-      return inMenu
-          ? MenuItemButton(
-              key: const ValueKey('bot-model-settings'),
-              onPressed: open,
-              leadingIcon: const Icon(
-                Icons.smart_toy_outlined,
-                size: botIconSize,
-              ),
-              child: Text(botLabel.label),
-            )
-          : TextButton(
-              key: const ValueKey('bot-model-settings'),
-              onPressed: open,
-              style: TextButton.styleFrom(
-                padding: EdgeInsets.zero,
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-              ),
-              child: botLabel,
-            );
-    }
-
     return ComposerConfigurationBar(
       moreTooltip: context.l10n.acpConfigMoreLabel,
       entries: [
@@ -275,34 +240,25 @@ class _ComposerContentViewState extends State<ComposerContentView> {
             measureInlineWidth: inlineMode.measureInlineWidth,
             menuItem: modeSelector(true),
           ),
-        if (view.modelRoute?.botId != null)
-          ComposerConfigurationEntry(
-            id: 'bot-model',
-            inline: botSettings(false),
-            measureInlineWidth: (context) =>
-                botLabel.measureWidth(context, leadingWidth: botIconSize),
-            menuItem: botSettings(true),
-          )
-        else
-          ...modelRouteConfigurationEntries(
-            accounts: view.accounts,
-            accountId: route?.accountId,
-            modelId: route?.modelId,
-            effort: route?.effort,
-            serviceTier: route?.serviceTier,
-            enabled: view.settingsLoaded,
-            pending: view.routePending,
-            available: route?.available ?? false,
-            routeUnavailableReason: route?.unavailableReason,
-            unavailableReason:
-                view.routeFailure ??
-                context.l10n.statusModelRouteUnavailableFallback,
-            blockedReason: blockedReason,
-            onExplain: (message) => setState(() => _notice = message),
-            onModelSelected: actions.setModel,
-            onEffortSelected: actions.setEffort,
-            onServiceTierSelected: actions.setServiceTier,
-          ),
+        ...modelRouteConfigurationEntries(
+          accounts: view.accounts,
+          accountId: route?.accountId,
+          modelId: route?.modelId,
+          effort: route?.effort,
+          serviceTier: route?.serviceTier,
+          enabled: view.settingsLoaded,
+          pending: view.routePending,
+          available: route?.available ?? false,
+          routeUnavailableReason: route?.unavailableReason,
+          unavailableReason:
+              view.routeFailure ??
+              context.l10n.statusModelRouteUnavailableFallback,
+          blockedReason: blockedReason,
+          onExplain: (message) => setState(() => _notice = message),
+          onModelSelected: actions.setModel,
+          onEffortSelected: actions.setEffort,
+          onServiceTierSelected: actions.setServiceTier,
+        ),
       ],
     );
   }

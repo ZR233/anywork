@@ -13,7 +13,7 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
     use pl_core::thread::current::ThreadCurrent;
     use serde_json::json;
 
-    let original = include_bytes!("../../current_file/current_v2.json");
+    let original = include_bytes!("../../../../agent_host/current_file/current_v2.json");
     let directory = tempfile::tempdir()?;
     let store = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
     let thread = test_thread("saved-tool-catalog");
@@ -189,7 +189,7 @@ async fn tool_result_lookup_ends_on_projection_failure_and_writer_close() -> Res
                 "{error}"
             );
         }
-        history_store(&fixture.sink.0).await?.close().await?;
+        fixture.sink.0.history.clone().close().await?;
     }
     Ok(())
 }
@@ -234,7 +234,7 @@ async fn assert_saved_tool_payload_is_queryable(
     };
 
     let mut fixture = Fixture::new("retained-tool-result").await?;
-    let id = fixture.sink.0.thread.id.clone();
+    let id = fixture.sink.0.thread_id.clone();
     let data = serde_json::json!({
         "output": "完整原始结果🧭".repeat(2048),
         "modelOutputBytes": 128,
@@ -348,7 +348,7 @@ async fn assert_saved_tool_payload_is_queryable(
     export.state.deliveries = Arc::clone(&deliveries);
     effect.tasks = Arc::from([task.clone()]);
     effect.deliveries = Arc::clone(&deliveries);
-    let history = history_store(&fixture.sink.0).await?;
+    let history = fixture.sink.0.history.clone();
     let channel = Arc::clone(&fixture.sink.0.channel);
     // Leave the live projection paused after the channel takes ownership of the original.
     fixture.sink.admit(&id, write)?;
@@ -402,7 +402,7 @@ async fn assert_saved_tool_payload_is_queryable(
     current.state.tasks.insert(task.id.clone(), task.clone());
     let paths = fixture.store.registered_session_paths(&id)?;
     let current_file =
-        crate::studio::storage::current_file::CurrentFile::new(paths.root().to_owned(), id.clone());
+        crate::agent_host::current_file::CurrentFile::new(paths.root().to_owned(), id.clone());
     if cancelled {
         current.state.deliveries = deliveries;
         current_file.save(current).await?;
@@ -577,9 +577,9 @@ async fn rejecting_one_prepared_event_exposes_no_prefix_of_its_effect() -> Resul
     let write = visible_input_ticket("whole-effect-admission", 1, "input")?;
     fixture
         .sink
-        .admit(&fixture.sink.0.thread.id, write.clone())?;
+        .admit(&fixture.sink.0.thread_id, write.clone())?;
     let prepared = fixture.projection.prepare_committed(
-        &fixture.sink.0.thread,
+        (&fixture.sink.0.desktop().thread).into(),
         &write.effect,
         &write.state,
     )?;
@@ -592,7 +592,7 @@ async fn rejecting_one_prepared_event_exposes_no_prefix_of_its_effect() -> Resul
     assert!(channel.prepare(Arc::new(rejected)));
     channel.request_flush(1);
     let selected = ready(fixture.select(Instant::now()));
-    let history = history_store(&fixture.sink.0).await?;
+    let history = fixture.sink.0.history.clone();
     let reader = history.reader();
     assert_eq!(reader.capture_position().await?.1, 0);
 
@@ -616,7 +616,7 @@ async fn rejecting_one_prepared_event_exposes_no_prefix_of_its_effect() -> Resul
 #[tokio::test]
 async fn queue_retention_is_charged_once_and_released_only_after_flush() -> Result<()> {
     let mut fixture = Fixture::new("queue-retention").await?;
-    let id = fixture.sink.0.thread.id.clone();
+    let id = fixture.sink.0.thread_id.clone();
     let process = fixture.sink.0.channel.process_bytes.clone();
     let baseline = process.load(Ordering::Acquire);
     let write = visible_input_ticket(&id, 1, "queue-input")?;
@@ -659,12 +659,12 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
     let mut fixture = Fixture::new("stable-payload").await?;
     let write = visible_input_ticket("stable-payload", 9, "stable-input")?;
     let first = fixture.projection.prepare_committed(
-        &fixture.sink.0.thread,
+        (&fixture.sink.0.desktop().thread).into(),
         &write.effect,
         &write.state,
     )?;
     let second = fixture.projection.prepare_committed(
-        &fixture.sink.0.thread,
+        (&fixture.sink.0.desktop().thread).into(),
         &write.effect,
         &write.state,
     )?;
@@ -1269,7 +1269,11 @@ async fn stopped_writer_joins_workers_and_history_reopens_with_a_new_owner() -> 
     let mut projection = live_projection(&reopened).await?;
     let next = ticket(id, 1);
     reopened.admit(id, next.clone())?;
-    let prepared = projection.prepare_committed(&reopened.0.thread, &next.effect, &next.state)?;
+    let prepared = projection.prepare_committed(
+        (&reopened.0.desktop().thread).into(),
+        &next.effect,
+        &next.state,
+    )?;
     reopened.0.channel.prepare(prepared);
     reopened.0.channel.await_handoff_durable(id, 1).await?;
     let page = store
@@ -1304,5 +1308,131 @@ async fn worker_join_failure_remains_a_failure_after_retry() -> Result<()> {
         channel.stop_and_join().await.is_err(),
         "retry cannot erase an observed worker failure"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -> Result<()> {
+    use crate::agent_host::{
+        current_file::CurrentFile,
+        current_writer::{CurrentSource, CurrentWriter},
+    };
+    use crate::history::{HistoryLimits, HistoryStore};
+    use crate::thread_assembler::ClosePurpose;
+    use pl_core::thread::{ThreadHandle, history_sink::HistorySinkHandle};
+
+    let directory = tempfile::tempdir()?;
+    let id = "standalone-history";
+    let path = directory.path().join("history.sqlite");
+    let history = HistoryStore::open(&path, id, HistoryLimits::default()).await?;
+    let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
+    let thread = ThreadHandle::start_current(id.to_owned(), None)?;
+    let sink = ThreadStorageSink::start(
+        history.clone(),
+        channel.clone(),
+        None,
+        Some((thread.runtime_epoch(), None)),
+    )
+    .await?;
+    thread.attach_history(HistorySinkHandle::new(sink)).await?;
+    let file = CurrentFile::new(directory.path().to_owned(), id.to_owned());
+    let current = CurrentWriter::with_saved_hook(file.clone(), || {}, |_| {});
+    let epoch = thread.runtime_epoch();
+    current
+        .activate(None, epoch, CurrentSource::from_thread(thread.clone()))
+        .await?;
+    let export = visible_input_ticket(id, 1, "standalone-input")?;
+    let accepted = thread
+        .submit_input(export.state.inputs[0].input.clone(), None)
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, accepted.accepted_sequence),
+    )
+    .await??;
+    current.close(epoch, ClosePurpose::Preserve).await?;
+    let checkpoint = file
+        .load()
+        .await?
+        .context("isolated Current missing after close")?;
+    assert!(
+        checkpoint
+            .state
+            .inputs
+            .iter()
+            .any(|input| input.input.id == "standalone-input")
+    );
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, thread.snapshot().commit_sequence),
+    )
+    .await??;
+    channel.stop_and_join().await?;
+    history.close().await?;
+
+    let restored = ThreadHandle::restore_current(checkpoint, None)?;
+    assert!(
+        restored
+            .snapshot()
+            .inputs
+            .iter()
+            .any(|input| input.input.id == "standalone-input")
+    );
+    let history = HistoryStore::open(&path, id, HistoryLimits::default()).await?;
+    let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
+    let sink = ThreadStorageSink::start(
+        history.clone(),
+        channel.clone(),
+        None,
+        Some((restored.runtime_epoch(), None)),
+    )
+    .await?;
+    restored
+        .attach_history(HistorySinkHandle::new(sink))
+        .await?;
+    let export = visible_input_ticket(id, 1, "after-cold-restore")?;
+    let accepted = restored
+        .submit_input(export.state.inputs[0].input.clone(), None)
+        .await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, accepted.accepted_sequence),
+    )
+    .await??;
+    restored.close().await?;
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        channel.await_admitted_durable(id, restored.snapshot().commit_sequence),
+    )
+    .await??;
+    channel.stop_and_join().await?;
+    history.close().await?;
+
+    let reader = HistoryStore::open_reader(&path, id, HistoryLimits::default()).await?;
+    let page = reader
+        .events_page(
+            HistoryEventsQuery::AllEvents,
+            None,
+            None,
+            HistoryDemand {
+                max_rows: 32,
+                max_bytes: 64 * 1024,
+            },
+        )
+        .await?;
+    assert!(
+        page.entries
+            .iter()
+            .any(|event| event.entity_id.as_deref() == Some("standalone-input")),
+        "reopened history lost the accepted input"
+    );
+    assert!(
+        page.entries
+            .iter()
+            .any(|event| event.entity_id.as_deref() == Some("after-cold-restore")),
+        "cold-restored owner did not persist the next input"
+    );
+    reader.close().await;
+    assert!(!directory.path().join("studio.sqlite").exists());
     Ok(())
 }

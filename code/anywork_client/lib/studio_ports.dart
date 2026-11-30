@@ -359,9 +359,6 @@ abstract class StudioTransport
   );
   Future<BotMessagePage> readBotMessages(ReadBotMessagesRequest request);
   Future<BotSendResult> sendBotMessage(SendBotMessageRequest request);
-  Future<BotConversationThreadReply> createBotConversationThread(
-    CreateBotConversationThreadRequest request,
-  );
 }
 
 /// Update commands return Rust-owned canonical snapshots; application routing

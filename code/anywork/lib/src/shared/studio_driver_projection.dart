@@ -622,7 +622,6 @@ StudioDriverBotsFacts? _botsFacts(AnyworkClient client) {
           trustedUserCount: bot.trustedOpenIds.length,
           trustedGroupCount: bot.trustedChatIds.length,
           pairingCount: bot.pairing.length,
-          canChangeProject: bot.canChangeProject,
           canChangeAppId: bot.canChangeAppId,
         ),
     ],

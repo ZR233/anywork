@@ -1025,7 +1025,8 @@ async fn prepare_current(
 ) -> Result<Option<PathBuf>> {
     let current_path = session_dir.join("current.json");
     if current_path.is_file() {
-        let (_, bytes) = crate::studio::storage::read_for_upgrade(session_dir, thread_id).await?;
+        let (_, bytes) =
+            crate::agent_host::current_file::read_for_upgrade(session_dir, thread_id).await?;
         File::options()
             .write(true)
             .open(&current_path)?
@@ -1044,11 +1045,11 @@ async fn prepare_current(
         return Ok(None);
     };
     let current = build_current(source, checkpoint, thread_id, session_dir).await?;
-    crate::studio::storage::verify_for_upgrade(session_dir, thread_id, &current).await?;
+    crate::agent_host::current_file::verify_for_upgrade(session_dir, thread_id, &current).await?;
     let bytes = serde_json::to_vec(&current)?;
     (files.write_current)(&current_path, &bytes)?;
     let (restored, restored_bytes) =
-        crate::studio::storage::read_for_upgrade(session_dir, thread_id).await?;
+        crate::agent_host::current_file::read_for_upgrade(session_dir, thread_id).await?;
     if restored.thread_id != thread_id || restored_bytes != bytes {
         return Err(HistoryError::Integrity("published current changed".into()));
     }

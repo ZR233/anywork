@@ -82,79 +82,23 @@ impl StudioThreadFactory {
         snapshot: Option<&ThreadSnapshot>,
         check: ExecutionWorkspaceCheck,
     ) -> Result<()> {
+        if check == ExecutionWorkspaceCheck::Prepare {
+            let frozen_owner = snapshot
+                .map(crate::studio::bot_owner::bot_owner)
+                .transpose()?
+                .flatten();
+            ensure!(
+                frozen_owner.is_none()
+                    && !self
+                        .services
+                        .bots
+                        .is_legacy_session(&thread.root_thread_id)
+                        .await?,
+                "升级前的机器人会话仅供读取历史"
+            );
+        }
         let associated = self.project_record(&thread.workspace_id).await?;
         let frozen = self.services.store.workspace_identity(&thread.id).await?;
-        if let Some(bot) = self
-            .services
-            .bots
-            .saved_config_for_thread(&thread.root_thread_id)
-            .await?
-        {
-            ensure!(
-                bot.workspace_id == thread.workspace_id
-                    && thread.workspace_mode == crate::ThreadWorkspaceMode::Local,
-                WorktreeError::IdentityMismatch(
-                    "bot execution directory association is incompatible".into()
-                )
-            );
-            let complete = self
-                .services
-                .bots
-                .workspace_migration_complete(&bot, &thread.id, &associated.path)
-                .await?;
-            if !complete {
-                ensure!(
-                    associated.ssh_alias.is_none(),
-                    WorktreeError::IdentityMismatch(
-                        "old bot migration source has no proven local binding".into()
-                    )
-                );
-                self.verify_project_workspace(&associated)
-                    .await
-                    .context("bot migration still requires its original source")
-                    .map_err(WorkspacePreparationFailure)?;
-                let source = Path::new(&associated.path)
-                    .join(pl_tool::workspace::SessionFiles::new(&thread.id).root());
-                pl_tool::workspace::path_safety::validate_path_for_write_async(
-                    Path::new(&associated.path),
-                    &source,
-                )
-                .await
-                .map_err(|source| WorkspacePreparationFailure(source.into()))?;
-            }
-            let managed = self.services.bots.workspace_root(&bot);
-            let mut effective = associated;
-            effective.path = managed.to_string_lossy().into_owned();
-            effective.ssh_alias = None;
-            if !complete
-                && frozen.is_none()
-                && thread.parent_thread_id.is_none()
-                && check == ExecutionWorkspaceCheck::Prepare
-                && !tokio::fs::try_exists(&managed)
-                    .await
-                    .map_err(|source| WorkspacePreparationFailure(source.into()))?
-            {
-                // Only preparation may materialize a missing managed target, while its still-needed
-                // original source has just been proved. Audit/execution never infer completion.
-                return Ok(());
-            }
-            let identity = self
-                .resolve_workspace_identity(&effective, &managed)
-                .await
-                .map_err(WorkspacePreparationFailure)?;
-            ensure!(
-                frozen.as_ref().is_none_or(|frozen| *frozen == identity),
-                WorktreeError::IdentityMismatch("bot physical execution identity changed".into())
-            );
-            Self::verify_resolved_execution_identity(&identity)
-                .await
-                .map_err(WorkspacePreparationFailure)?;
-            if check == ExecutionWorkspaceCheck::Prepare && thread.parent_thread_id.is_some() {
-                self.verify_saved_bot_child_workspace(thread, snapshot, &identity)
-                    .await?;
-            }
-            return Ok(());
-        }
         if check == ExecutionWorkspaceCheck::Audit {
             ensure!(
                 snapshot.is_some() || frozen.is_some() || thread.parent_thread_id.is_none(),

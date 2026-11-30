@@ -11,8 +11,7 @@ import '../../features/settings/accounts/connectors/account_model_connector.dart
 import '../../features/settings/accounts/connectors/account_navigation.dart';
 import '../../features/settings/accounts/state/account_presentations.dart';
 import '../../features/settings/accounts/state/account_view_state.dart';
-import '../../features/settings/settings_bots_tab.dart'
-    show BotChatPage, BotDetailsPage;
+import '../../features/settings/settings_bots_tab.dart' show BotDetailsPage;
 import '../../features/settings/settings_page.dart';
 import '../../features/settings/settings_section.dart';
 import '../../features/shell/studio_shell.dart';
@@ -75,10 +74,6 @@ AccountModelTab _decodeAccountModelTab(String value) =>
     TypedGoRoute<BotDetailsRoute>(
       path: 'bots/:botId',
       name: BotDetailsRoute.name,
-    ),
-    TypedGoRoute<BotConversationRoute>(
-      path: 'bots/:botId/chats/:chatId/threads/:threadId',
-      name: BotConversationRoute.name,
     ),
     TypedGoRoute<BotPlatformToolsRoute>(
       path: 'bots/:botId/chats/:chatId/platform',
@@ -304,22 +299,6 @@ class BotDetailsRoute extends GoRouteData with $BotDetailsRoute {
   @override
   Widget build(BuildContext context, GoRouterState state) =>
       BotDetailsPage(key: ValueKey((botId, null)), botId: botId);
-}
-
-class BotConversationRoute extends GoRouteData with $BotConversationRoute {
-  const BotConversationRoute({
-    required this.botId,
-    required this.chatId,
-    required this.threadId,
-  });
-  static const name = 'bot-conversation';
-  final String botId;
-  final String chatId;
-  final String threadId;
-
-  @override
-  Widget build(BuildContext context, GoRouterState state) =>
-      BotChatPage(botId: botId, chatId: chatId, threadId: threadId);
 }
 
 class BotPlatformToolsRoute extends GoRouteData with $BotPlatformToolsRoute {

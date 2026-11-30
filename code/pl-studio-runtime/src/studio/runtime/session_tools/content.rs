@@ -393,7 +393,15 @@ struct Cursor {
     directory_cursor: Option<String>,
     directory_done: bool,
     session_id: Option<String>,
-    history_cursor: Option<String>,
+    history: Option<SearchHistoryBoundary>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SearchHistoryBoundary {
+    database_id: String,
+    through: u64,
+    before: u64,
 }
 
 #[derive(Serialize)]
@@ -414,7 +422,6 @@ struct SearchPage {
 
 pub(super) async fn search(
     runtime: &StudioRuntime,
-    owners: &ReadOwners,
     args: SearchInput,
     cancel: &CancellationToken,
 ) -> Result<pl_core::tool::ToolOutput> {
@@ -422,7 +429,6 @@ pub(super) async fn search(
         !args.query.trim().is_empty() && args.query.chars().count() <= 200,
         "query must contain 1 to 200 characters"
     );
-    let _ = owners;
     let fingerprint = crate::canonical_content_hash(&serde_json::to_vec(&(
         &args.query,
         &args.workspace_id,
@@ -486,43 +492,57 @@ pub(super) async fn search(
             runtime.open_history_reader(&session, crate::history::HISTORY_PROTOCOL_VERSION),
         )
         .await?;
-        let page = search_read(
-            cancel,
-            reader.events_page(
-                crate::history::HistoryEventsQuery::TextOriginals,
-                None,
-                cursor.history_cursor.clone(),
-                crate::history::HistoryDemand {
-                    max_rows: 1,
-                    max_bytes: 1024 * 1024,
-                },
-            ),
-        )
-        .await?;
-        for detail in page.entries {
-            if let Some(text) = search_text(&reader, &detail).await?
-                && let Some(snippet) = matched_snippet(&text, &needle)
-            {
-                matches.push(Match {
-                    session_id: session.clone(),
-                    event_id: detail.event_id.clone(),
-                    snippet,
-                });
+        let observed = async {
+            // Public History tokens are scoped to one reader. This tool reopens readers
+            // between pages, so pass the existing internal, database-qualified window.
+            let boundary = cursor.history.as_ref();
+            ensure!(
+                boundary.is_none_or(|page| page.database_id == reader.database_id()),
+                "search cursor belongs to another history database"
+            );
+            let (through, mut rows, more) = search_read(
+                cancel,
+                reader.events_window(
+                    crate::history::HistoryEventsQuery::TextOriginals,
+                    boundary.map(|page| page.through),
+                    boundary.map(|page| page.before),
+                    false,
+                    crate::history::HistoryDemand {
+                        max_rows: 1,
+                        max_bytes: 1024 * 1024,
+                    },
+                ),
+            )
+            .await?;
+            let mut next = None;
+            if let Some(detail) = rows.pop() {
+                if let Some(text) = search_read(cancel, search_text(&reader, &detail)).await?
+                    && let Some(snippet) = matched_snippet(&text, &needle)
+                {
+                    matches.push(Match {
+                        session_id: session.clone(),
+                        event_id: detail.event_id,
+                        snippet,
+                    });
+                }
+                if more {
+                    next = Some(SearchHistoryBoundary {
+                        database_id: reader.database_id().to_owned(),
+                        through,
+                        before: detail.seq,
+                    });
+                }
             }
-            if matches.len() >= 10 {
-                break;
-            }
+            Ok::<_, anyhow::Error>(next)
         }
+        .await;
         reader.close().await;
-        if matches.len() >= 10 {
-            cursor.history_cursor = page.next;
-            break;
-        }
-        if let Some(next) = page.next {
-            cursor.history_cursor = Some(next);
-        } else {
+        cursor.history = observed?;
+        if cursor.history.is_none() {
             cursor.session_id = None;
-            cursor.history_cursor = None;
+        }
+        if matches.len() >= 10 {
+            break;
         }
     }
     let complete = cursor.directory_done && cursor.session_id.is_none();
@@ -588,12 +608,18 @@ mod tests {
             directory_cursor: None,
             directory_done: false,
             session_id: Some("s".into()),
-            history_cursor: Some("h".into()),
+            history: Some(SearchHistoryBoundary {
+                database_id: "h".into(),
+                through: 100,
+                before: 90,
+            }),
         };
         let token = encode(&cursor).unwrap();
         let decoded: Cursor = decode(&token).unwrap();
         assert_eq!(decoded.session_id.as_deref(), Some("s"));
-        assert_eq!(decoded.history_cursor.as_deref(), Some("h"));
+        let window = decoded.history.unwrap();
+        assert_eq!(window.database_id, "h");
+        assert_eq!((window.through, window.before), (100, 90));
         let foreign = encode(&Match {
             session_id: "other".into(),
             event_id: "e".into(),

@@ -8,12 +8,57 @@ use super::{
 use axum::{
     Json,
     body::Body,
-    extract::{Multipart, State},
-    http::{HeaderMap, Uri},
+    extract::{Multipart, Path, Query, State},
+    http::{HeaderMap, StatusCode, Uri, header::CONTENT_TYPE},
     response::{IntoResponse, Response},
 };
 use serde_json::json;
 use sha2::{Digest, Sha256};
+
+#[derive(serde::Deserialize)]
+pub(crate) struct DownloadQuery {
+    #[serde(rename = "type")]
+    kind: String,
+}
+
+pub(crate) async fn download(
+    State(state): State<HttpState>,
+    Path((message, key)): Path<(String, String)>,
+    Query(query): Query<DownloadQuery>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let kind = CallKind::MessageResourceDownload;
+    if !headers_authorized(&state, &headers).await {
+        record_reject(
+            &state.shared,
+            "GET",
+            uri.path(),
+            Some(kind),
+            "unauthorized download".into(),
+        )
+        .await;
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let mut peer = state.shared.lock().await;
+    let Some(bytes) = peer
+        .im
+        .inbound_resources
+        .get(&(message, key, query.kind))
+        .cloned()
+    else {
+        peer.record(
+            "GET",
+            uri.path(),
+            Some(kind),
+            false,
+            Some("unknown message resource".into()),
+        );
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    peer.record("GET", uri.path(), Some(kind), true, None);
+    ([(CONTENT_TYPE, "application/octet-stream")], bytes).into_response()
+}
 
 pub(crate) async fn upload(
     State(state): State<HttpState>,

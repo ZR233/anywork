@@ -3,6 +3,7 @@ mod content;
 
 use std::collections::HashMap;
 
+use crate::resource_store::FileResourceStore;
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, InteractionContent, InteractionPurpose,
     InteractionRequest, InteractionResolution, InteractionStatus, ToolApprovalResolution,
@@ -11,7 +12,7 @@ use crate::{
 use crate::{ThreadDirectoryFilter, ThreadDirectoryQuery};
 use anyhow::{Context, Result, ensure};
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
-use pl_core::context::OpaquePayload;
+use pl_core::context::{OpaquePayload, ResourceReader, ResourceReference};
 use pl_core::tool::{
     ToolOutput,
     opaque::{CallContext, Registration, ToolError},
@@ -20,9 +21,10 @@ use pl_model::completion::ToolCallPolicy;
 use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 use super::StudioRuntime;
-use crate::bots::BotRuntime;
+use crate::connectors::manager::ConnectorManager;
 use crate::thread_assembler::ThreadAssemblyError;
 
 #[derive(Clone, Copy)]
@@ -58,8 +60,9 @@ impl Operation {
 
 struct SessionTool {
     definition: ToolDefinition,
-    bots: BotRuntime,
+    bots: ConnectorManager,
     source_thread_id: String,
+    connector: Arc<ConnectorToolSource>,
     operation: Operation,
     reads: content::ReadOwners,
 }
@@ -72,10 +75,18 @@ impl std::fmt::Debug for SessionTool {
     }
 }
 
-pub(crate) fn registrations(
-    bots: BotRuntime,
+pub(crate) struct ConnectorToolSource {
+    pub(crate) bot_id: String,
+    pub(crate) resources: FileResourceStore,
+    pub(crate) attachments: HashMap<String, (String, ResourceReference)>,
+}
+
+pub(crate) fn connector_registrations(
+    bots: ConnectorManager,
     thread_id: &str,
+    source: ConnectorToolSource,
 ) -> Result<Vec<Registration>, ThreadAssemblyError> {
+    let connector = Arc::new(source);
     [
         Operation::List,
         Operation::Get,
@@ -103,7 +114,7 @@ pub(crate) fn registrations(
         };
         let definition = ToolDefinition::json(operation.name(), description, input_schema)?;
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), operation, reads:Default::default() };
+        let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
         let registration = prepared.attach(ToolHandle::new(tool));
         Ok(if matches!(operation, Operation::Send | Operation::ApprovePlan | Operation::RevisePlan | Operation::Answer | Operation::DecideApproval) { registration.foreground() } else { registration.with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false }) })
     }).collect()
@@ -153,11 +164,7 @@ impl SessionTool {
             !context.cancellation.is_cancelled(),
             "session tool cancelled"
         );
-        let bot = self
-            .bots
-            .config_for_thread(&self.source_thread_id)
-            .await?
-            .context("session tool is no longer bound to a bot")?;
+        let bot = self.bots.connector_config(&self.connector.bot_id).await?;
         ensure!(bot.enabled, "bot is disabled");
         let runtime = self
             .bots
@@ -195,7 +202,6 @@ impl SessionTool {
             Operation::Search => {
                 content::search(
                     &runtime,
-                    &self.reads,
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?,
                     &context.cancellation,
                 )
@@ -205,7 +211,13 @@ impl SessionTool {
                 let args: SendInput =
                     pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
                 runtime
-                    .send_from_bot(&bot.id, &self.source_thread_id, &context, args)
+                    .send_from_bot(
+                        &bot.id,
+                        &self.source_thread_id,
+                        &self.connector,
+                        &context,
+                        args,
+                    )
                     .await
             }
             Operation::ReadInteraction => {
@@ -536,6 +548,7 @@ impl StudioRuntime {
         &self,
         bot_id: &str,
         source: &str,
+        connector: &ConnectorToolSource,
         context: &CallContext,
         args: SendInput,
     ) -> Result<ToolOutput> {
@@ -557,19 +570,51 @@ impl StudioRuntime {
             accepted: true,
             duplicate,
         };
-        if matches!(
-            self.bot_input_fact(&args.session_id, &input_id)?,
-            crate::bots::BotInputRead::Ready { .. }
-        ) {
-            return output(&receipt(true));
+        if let Some(handle) = self
+            .session_of(&args.session_id)
+            .and_then(|session| session.thread(&args.session_id))
+        {
+            let state = handle.snapshot();
+            if state
+                .inputs
+                .iter()
+                .any(|record| record.input.id == input_id)
+                || state
+                    .terminal_inputs
+                    .iter()
+                    .any(|receipt| receipt.id == input_id)
+            {
+                return output(&receipt(true));
+            }
         }
         let target = self.read_thread(&args.session_id).await?;
         ensure!(!target.archived, "target session is archived");
-        // Only canonical attachments belonging to the sending session may be forwarded.
-        let records = self
-            .store
-            .load_attachments(source, &args.attachment_ids)
-            .await?;
+        // New arrivals carry their platform filename. Older selections resolve through the
+        // same frozen-context capability and committed archive facts as show_files.
+        let mut attachments = Vec::new();
+        for id in &args.attachment_ids {
+            let (filename, reference) = if let Some(current) = connector.attachments.get(id) {
+                current.clone()
+            } else {
+                let pl_tool::file_display::FileDisplayResult::Ready {
+                    filename, resource, ..
+                } = pl_tool::file_display::archived_file(context, id).await?
+                else {
+                    anyhow::bail!("attachment is not a retained file of this connector session");
+                };
+                (filename, resource)
+            };
+            let bytes = connector
+                .resources
+                .read(reference, context.cancellation.clone())
+                .await?;
+            let filename = if filename == "file" && std::str::from_utf8(&bytes).is_ok() {
+                "attachment.txt".to_owned()
+            } else {
+                filename
+            };
+            attachments.push((id.clone(), filename, bytes.to_vec()));
+        }
         let mut sources = Vec::new();
         let uploads = self
             .bots
@@ -577,23 +622,19 @@ impl StudioRuntime {
             .paths
             .bot_dir(bot_id)
             .join("workspace")
-            .join(pl_tool::workspace::SessionFiles::new(source).root())
-            .join("uploads");
-        for record in records {
+            .join(pl_tool::workspace::SessionFiles::new(source).uploads());
+        for (id, filename, bytes) in attachments {
             ensure!(
                 !context.cancellation.is_cancelled(),
                 "session message cancelled before admission"
             );
-            let filename = std::path::Path::new(record.filename.as_deref().unwrap_or("attachment"))
+            let filename = std::path::Path::new(&filename)
                 .file_name()
                 .context("attachment has no filename")?;
             let destination = uploads
-                .join(hex::encode(Sha256::digest(record.id.as_bytes())))
+                .join(hex::encode(Sha256::digest(id.as_bytes())))
                 .join(filename);
             tokio::fs::create_dir_all(destination.parent().context("attachment parent missing")?)
-                .await?;
-            let bytes = self
-                .read_thread_attachment(source.into(), record.id)
                 .await?;
             let output = destination.clone();
             tokio::task::spawn_blocking(move || {
@@ -622,15 +663,18 @@ impl StudioRuntime {
                 "session message cancelled before submission"
             ))
         } else {
-            self.submit_prompt(super::super::StudioSubmitPromptRequest {
-                thread_id: args.session_id.clone(),
-                input: crate::StudioPromptInput {
-                    input_id: input_id.clone(),
-                    text: format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text),
-                    attachment_draft_ids: draft_ids.clone(),
+            self.submit_prompt_cancellable(
+                super::super::StudioSubmitPromptRequest {
+                    thread_id: args.session_id.clone(),
+                    input: crate::StudioPromptInput {
+                        input_id: input_id.clone(),
+                        text: format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text),
+                        attachment_draft_ids: draft_ids.clone(),
+                    },
+                    options: Default::default(),
                 },
-                options: Default::default(),
-            })
+                &context.cancellation,
+            )
             .await
         };
         for id in draft_ids {

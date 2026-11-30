@@ -52,7 +52,7 @@ async fn continuous_arrival_keeps_the_original_deadline_and_retry_boundary() -> 
 async fn barriers_pressure_and_prepared_gaps_end_the_window() -> Result<()> {
     for mode in ["flush", "handoff-barrier", "pressure", "queue-full", "gap"] {
         let mut fixture = Fixture::new(&format!("batch-cut-{mode}")).await?;
-        let id = fixture.sink.0.thread.id.clone();
+        let id = fixture.sink.0.thread_id.clone();
         let channel = fixture.sink.0.channel.clone();
         let gate = channel.step_lock.lock().await;
         fixture.handoff(&ticket(&id, 1)).await?;

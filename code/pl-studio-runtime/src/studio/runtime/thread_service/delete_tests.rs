@@ -453,7 +453,7 @@ async fn cold_child(
             runtime.store.thread_persistence().clone(),
             None,
             epoch,
-            crate::studio::storage::current_writer::CurrentSource::from_thread(owner.clone()),
+            crate::agent_host::current_writer::CurrentSource::from_thread(owner.clone()),
         )
         .await?;
     owner

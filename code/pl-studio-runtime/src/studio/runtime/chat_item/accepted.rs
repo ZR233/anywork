@@ -2,12 +2,11 @@
 use super::*;
 use crate::ExecutionItem;
 use crate::studio::thread_projection::{
-    InputProjection, ProjectionError, matches_parent_message, parent_message_shape,
-    project_input_shape,
+    InputProjection, ProjectionError, ProjectionSubject, parent_message_shape, project_input_shape,
 };
 use crate::{
     ChatAtomLifecycle, ChatDeliveryKind, ChatFactPosition, ChatSourceId, ChatTerminalOutcome,
-    Thread, ThreadContentLifecycle,
+    ThreadContentLifecycle,
 };
 use pl_core::{
     context::OpaquePayload,
@@ -15,7 +14,7 @@ use pl_core::{
 };
 
 pub(crate) fn accepted_input_draft(
-    thread: &Thread,
+    thread: ProjectionSubject<'_>,
     record: &InputRecord,
     accepted_at: ChatFactPosition,
     timestamp: i64,
@@ -44,7 +43,7 @@ pub(crate) fn accepted_input_draft(
     let item = ExecutionItem::new(
         record.input.id.clone(),
         crate::ItemStamp {
-            thread_id: std::borrow::Cow::Owned(thread.id.clone()),
+            thread_id: std::borrow::Cow::Owned(thread.id.to_owned()),
             turn_id: std::borrow::Cow::Owned(String::new()),
             ordinal: record.ordinal,
             revision: record.accepted_sequence,
@@ -67,7 +66,7 @@ pub(crate) fn accepted_input_draft(
 }
 
 pub(crate) fn accepted_inbox_draft(
-    thread: &Thread,
+    thread: ProjectionSubject<'_>,
     record: &InboxRecord,
     accepted_at: ChatFactPosition,
     timestamp: i64,
@@ -82,7 +81,7 @@ pub(crate) fn accepted_inbox_draft(
     validate_admission(thread, accepted_at, database_id)?;
     // Preserve the existing trusted parent route. A source prefix or a role claimed in its body
     // cannot grant public eligibility; other adapters must establish that at their own admission.
-    if !matches_parent_message(thread, message) {
+    if !thread.matches_parent_message(message) {
         return Ok(None);
     }
     let id = crate::studio::thread_projection::order::message_id(&message.id);
@@ -94,7 +93,7 @@ pub(crate) fn accepted_inbox_draft(
     let item = ExecutionItem::new(
         id,
         crate::ItemStamp {
-            thread_id: std::borrow::Cow::Owned(thread.id.clone()),
+            thread_id: std::borrow::Cow::Owned(thread.id.to_owned()),
             turn_id: std::borrow::Cow::Owned(String::new()),
             ordinal: record.sequence,
             revision: accepted_at.effect_seq,
@@ -118,7 +117,7 @@ pub(crate) fn accepted_inbox_draft(
 }
 
 fn validate_admission(
-    thread: &Thread,
+    thread: ProjectionSubject<'_>,
     at: ChatFactPosition,
     database: &str,
 ) -> Result<(), ProjectionError> {
@@ -214,9 +213,10 @@ mod tests {
     #[test]
     fn accepted_input_keeps_original_time_identity_payload_and_no_future_execution_binding()
     -> Result<()> {
-        let thread = Thread::placeholder("thread");
+        let thread = crate::Thread::placeholder("thread");
         let mut record = input("queued");
-        let first = accepted_input_draft(&thread, &record, at(), 123, "database")?.unwrap();
+        let first =
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
         let atom: ChatAtom = serde_json::from_slice(&first.metadata)?;
         assert_eq!(first.item_id, "queued");
 
@@ -256,51 +256,53 @@ mod tests {
         };
         record.revision += 1;
         assert_eq!(
-            accepted_input_draft(&thread, &record, at(), 123, "database")?.unwrap(),
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap(),
             first
         );
         record.state = InputState::Discarded;
         record.revision += 1;
         assert_eq!(
-            accepted_input_draft(&thread, &record, at(), 123, "database")?.unwrap(),
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap(),
             first
         );
         let another =
-            accepted_input_draft(&thread, &input("another"), at(), 123, "database")?.unwrap();
+            accepted_input_draft((&thread).into(), &input("another"), at(), 123, "database")?
+                .unwrap();
         assert_ne!(first.item_id, another.item_id);
         Ok(())
     }
 
     #[test]
     fn hidden_input_is_omitted_and_legacy_control_or_corruption_is_rejected() -> Result<()> {
-        let thread = Thread::placeholder("thread");
+        let thread = crate::Thread::placeholder("thread");
         let mut record = input("hidden");
         record.input.payload = OpaquePayload::new(
             "pl.studio.prompt",
             1,
             "{\"text\":\"answer\",\"presentation\":\"hidden\",\"attachments\":[],\"request\":null}",
         )?;
-        assert!(accepted_input_draft(&thread, &record, at(), 123, "database")?.is_none());
+        assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.is_none());
         record.input.payload = OpaquePayload::new("pl.studio.prompt", 1, "{broken")?;
-        assert!(accepted_input_draft(&thread, &record, at(), 123, "database").is_err());
+        assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database").is_err());
         record.input.purpose = pl_core::thread::input::InputPurpose::Continuation;
-        assert!(accepted_input_draft(&thread, &record, at(), 123, "database").is_err());
+        assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database").is_err());
         record.input = input("wrong-admission").input;
         record.accepted_sequence = 8;
-        assert!(accepted_input_draft(&thread, &record, at(), 123, "database").is_err());
+        assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database").is_err());
         Ok(())
     }
 
     #[test]
     fn original_request_is_retained_without_making_empty_input_body_present() -> Result<()> {
-        let thread = Thread::placeholder("thread");
+        let thread = crate::Thread::placeholder("thread");
         let mut record = input("empty");
         record.input.payload = OpaquePayload::new(
             "pl.studio.prompt",
             1,
             r#"{"text":"","presentation":"visible","attachments":[],"request":{"inputId":"empty","text":"","attachmentDraftIds":[]}}"#,
         )?;
-        let draft = accepted_input_draft(&thread, &record, at(), 123, "database")?.unwrap();
+        let draft =
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
         let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.content_present, Some(false));
         // Admission remains a Single fact even when its visible text is empty.
@@ -326,7 +328,7 @@ mod tests {
     #[test]
     fn parent_inbox_is_received_once_with_original_source_and_never_infers_tool_or_system_roles()
     -> Result<()> {
-        let mut thread = Thread::placeholder("child");
+        let mut thread = crate::Thread::placeholder("child");
         thread.parent_thread_id = Some("parent".into());
         let mut record = InboxRecord {
             sequence: 17,
@@ -338,7 +340,8 @@ mod tests {
                 context: vec![],
             },
         };
-        let draft = accepted_inbox_draft(&thread, &record, at(), 123, "database")?.unwrap();
+        let draft =
+            accepted_inbox_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
         assert_eq!(
             draft.item_id,
             crate::studio::thread_projection::order::message_id("received")
@@ -360,13 +363,13 @@ mod tests {
             "plain text reuses its original body manifest"
         );
         record.message.source_id = "agent:untrusted".into();
-        assert!(accepted_inbox_draft(&thread, &record, at(), 123, "database")?.is_none());
+        assert!(accepted_inbox_draft((&thread).into(), &record, at(), 123, "database")?.is_none());
         Ok(())
     }
 
     #[test]
     fn attachment_only_admission_keeps_the_original_attachment_manifest() -> Result<()> {
-        let thread = Thread::placeholder("thread");
+        let thread = crate::Thread::placeholder("thread");
         let mut record = input("attachment");
         let attachment = crate::studio::AttachmentRecord {
             id: "asset".into(),
@@ -389,7 +392,8 @@ mod tests {
             })
             .to_string(),
         )?;
-        let draft = accepted_input_draft(&thread, &record, at(), 123, "database")?.unwrap();
+        let draft =
+            accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.unwrap();
         let atom: ChatAtom = serde_json::from_slice(&draft.metadata)?;
         assert_eq!(atom.content_present, Some(true));
         let envelope: serde_json::Value = serde_json::from_slice(&draft.payload)?;

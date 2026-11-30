@@ -62,12 +62,7 @@ class _AnyworkAppState extends ConsumerState<AnyworkApp> {
     if (_router.routerDelegate.currentConfiguration.isEmpty) return;
     final state = _router.routerDelegate.state;
     _graph.client.selection.beginNavigation();
-    _graph.setConversationPageVisible(
-      state.name == StudioRoute.name || state.name == BotConversationRoute.name,
-      threadId: state.name == BotConversationRoute.name
-          ? state.pathParameters['threadId']!
-          : null,
-    );
+    _graph.setConversationPageVisible(state.name == StudioRoute.name);
   }
 
   @override

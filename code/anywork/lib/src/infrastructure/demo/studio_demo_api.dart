@@ -1285,7 +1285,6 @@ class DemoStudioTransport extends StudioTransport
   final List<BotPendingCredentialOperation> _pendingCredentialOps = [];
   final Map<String, List<BotConversation>> _botConversations = {};
   final Map<String, List<BotMessage>> _botMessages = {};
-  final Map<String, BotConversationThreadBinding> _botBindings = {};
 
   Duration get promptStartDelay => const Duration(milliseconds: 120);
 
@@ -6473,7 +6472,6 @@ class DemoStudioTransport extends StudioTransport
         connection: existing?.connection ?? const BotConnectionDisabled(),
         credential: credential,
         pairing: existing?.pairing ?? const [],
-        canChangeProject: existing?.canChangeProject ?? true,
         canChangeAppId: existing?.canChangeAppId ?? true,
         createdAt: existing?.createdAt ?? 0,
         updatedAt: 1,
@@ -6564,7 +6562,6 @@ class DemoStudioTransport extends StudioTransport
         credentialOperation: existing.credentialOperation,
         pairing: existing.pairing,
         diagnostic: existing.diagnostic,
-        canChangeProject: existing.canChangeProject,
         canChangeAppId: existing.canChangeAppId,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt + 1,
@@ -6605,7 +6602,6 @@ class DemoStudioTransport extends StudioTransport
         credentialOperation: existing.credentialOperation,
         pairing: existing.pairing,
         diagnostic: existing.diagnostic,
-        canChangeProject: existing.canChangeProject,
         canChangeAppId: existing.canChangeAppId,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt + 1,
@@ -6661,7 +6657,6 @@ class DemoStudioTransport extends StudioTransport
             if (item.openId != request.openId) item,
         ],
         diagnostic: existing.diagnostic,
-        canChangeProject: existing.canChangeProject,
         canChangeAppId: existing.canChangeAppId,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt + 1,
@@ -6714,7 +6709,6 @@ class DemoStudioTransport extends StudioTransport
         credentialOperation: existing.credentialOperation,
         pairing: existing.pairing,
         diagnostic: existing.diagnostic,
-        canChangeProject: existing.canChangeProject,
         canChangeAppId: existing.canChangeAppId,
         createdAt: existing.createdAt,
         updatedAt: existing.updatedAt + 1,
@@ -6752,41 +6746,6 @@ class DemoStudioTransport extends StudioTransport
       chatId: request.chatId,
       status: BotSendStatus.succeeded,
       segments: [BotSendSegment(index: 0, status: BotSendStatus.succeeded)],
-      receipt: _demoReceipt(
-        OperationId(request.operationId),
-        changed: true,
-        targets: const [],
-        effect: EffectPoint.immediate,
-      ),
-    );
-  }
-
-  @override
-  Future<BotConversationThreadReply> createBotConversationThread(
-    CreateBotConversationThreadRequest request,
-  ) async {
-    final key = '${request.botId}/${request.chatId}';
-    final existing = _botBindings[key];
-    if (existing != null &&
-        existing.revision != request.expectedBindingRevision) {
-      throw StudioFailure(
-        code: StudioFailureCode.staleRevision,
-        message: 'Bot binding revision conflict',
-        retryable: true,
-        correlationId: request.operationId,
-      );
-    }
-    final binding = BotConversationThreadBinding(
-      botId: request.botId,
-      chatId: request.chatId,
-      workspaceId: _findBot(request.botId)?.workspaceId ?? '',
-      threadId: existing?.threadId ?? 'thread-bot-${request.chatId}',
-      revision: (existing?.revision ?? 0) + 1,
-      state: BotConversationThreadState.bound,
-    );
-    _botBindings[key] = binding;
-    return BotConversationThreadReply(
-      binding: binding,
       receipt: _demoReceipt(
         OperationId(request.operationId),
         changed: true,

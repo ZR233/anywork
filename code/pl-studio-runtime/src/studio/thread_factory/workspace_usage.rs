@@ -2,9 +2,7 @@
 use super::{StudioThreadFactory, errors::resource_error};
 use crate::studio::{
     WorkspaceRecord,
-    worktree::worktree_lease::{
-        WorkspaceEndpoint, WorkspaceIdentity, WorkspaceUsageLease, WorktreeLease,
-    },
+    worktree::worktree_lease::{WorkspaceIdentity, WorkspaceUsageLease, WorktreeLease},
 };
 use crate::thread_assembler::ThreadAssemblyError;
 use anyhow::Result;
@@ -116,27 +114,6 @@ impl StudioThreadFactory {
             .reserve_project_workspace(id, &self.services.ssh_manager, project)
             .await
     }
-    pub(super) async fn reserve_thread_workspace_use(
-        &self,
-        id: &str,
-        root_id: &str,
-        project: &WorkspaceRecord,
-    ) -> Result<WorkspaceUsageLease> {
-        if self
-            .services
-            .bots
-            .config_for_thread(root_id)
-            .await?
-            .is_some()
-        {
-            self.services
-                .worktrees
-                .reserve_workspace(id, WorkspaceEndpoint::Local)
-        } else {
-            self.reserve_workspace_use(id, project).await
-        }
-    }
-
     pub(in crate::studio) async fn resolve_workspace_identity(
         &self,
         project: &WorkspaceRecord,

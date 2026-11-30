@@ -2436,28 +2436,6 @@ class FrbStudioTransport
       ),
     );
   }
-
-  @override
-  Future<BotConversationThreadReply> createBotConversationThread(
-    CreateBotConversationThreadRequest request,
-  ) async {
-    await _ensureReady();
-    return _conversationThreadReplyFromFrb(
-      await _bridgeCall(
-        () => frb_bots.createBotConversationThread(
-          request: frb_bots_types.BridgeCreateBotConversationThreadRequest(
-            operationId: request.operationId,
-            botId: request.botId,
-            chatId: request.chatId,
-            expectedConfigRevision: BigInt.from(request.expectedConfigRevision),
-            expectedBindingRevision: BigInt.from(
-              request.expectedBindingRevision,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 /// DTO 到领域的一次转换：数据层消费 typed 报告，界面只读领域形状。

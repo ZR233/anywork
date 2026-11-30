@@ -483,7 +483,6 @@ final class StudioDriverBotFacts {
     required this.trustedUserCount,
     required this.trustedGroupCount,
     required this.pairingCount,
-    required this.canChangeProject,
     required this.canChangeAppId,
   });
 
@@ -498,7 +497,6 @@ final class StudioDriverBotFacts {
   final int trustedUserCount;
   final int trustedGroupCount;
   final int pairingCount;
-  final bool canChangeProject;
   final bool canChangeAppId;
 }
 
@@ -1217,7 +1215,6 @@ abstract final class StudioDriverState {
             'trustedUserCount': bot.trustedUserCount,
             'trustedGroupCount': bot.trustedGroupCount,
             'pairingCount': bot.pairingCount,
-            'canChangeProject': bot.canChangeProject,
             'canChangeAppId': bot.canChangeAppId,
           },
       ],

@@ -32,7 +32,7 @@ impl SavedToolDeclaration {
     }
 }
 
-pub(super) fn upgrade_catalog(catalog: &mut Value) -> Result<()> {
+pub(crate) fn upgrade_catalog(catalog: &mut Value) -> Result<()> {
     for tool in catalog
         .as_array_mut()
         .context("invalid saved tool catalog")?

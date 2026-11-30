@@ -295,7 +295,7 @@ pub(crate) fn upgrade_record(record: &mut Value) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn upgrade_state(root: &mut Value) -> Result<()> {
+pub(crate) fn upgrade_state(root: &mut Value) -> Result<()> {
     let state = root
         .get_mut("state")
         .and_then(Value::as_object_mut)

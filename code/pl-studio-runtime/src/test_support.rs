@@ -6,8 +6,7 @@ use crate::thread_assembler::StudioThreadSpec;
 
 pub(crate) mod storage {
     pub(crate) use crate::studio::storage::thread_writer::storage_fault_tests::{
-        CloseFactoryFixture, close_factory, register_test_thread, save_terminal_report,
-        spawn_live_projection_for_thread,
+        close_factory, register_test_thread, save_terminal_report, spawn_live_projection_for_thread,
     };
     pub(crate) use crate::studio::storage::thread_writer::{HistoryChannel, ThreadStorageSink};
 }

@@ -177,7 +177,7 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
             store.thread_persistence().clone(),
             None,
             epoch,
-            crate::studio::storage::current_writer::CurrentSource::from_thread(thread.clone()),
+            crate::agent_host::current_writer::CurrentSource::from_thread(thread.clone()),
         )
         .await?;
     let assignment = crate::AgentWorkspaceAssignmentSnapshot {
@@ -256,7 +256,7 @@ async fn save_pending_report(
             store.thread_persistence().clone(),
             None,
             epoch,
-            crate::studio::storage::current_writer::CurrentSource::from_thread(owner.clone()),
+            crate::agent_host::current_writer::CurrentSource::from_thread(owner.clone()),
         )
         .await?;
     let pending =

@@ -2,13 +2,33 @@
 
 use anyhow::Result;
 
-use crate::studio::store::directory::ProjectRemoval;
+use crate::studio::{paths::StudioPaths, store::directory::ProjectRemoval};
 use crate::{
     StudioProductEventEnvelope, StudioProductEventKind, StudioProjectDirectoryData,
     StudioProjectDirectoryState,
 };
 
 use super::ProductEventBus;
+
+/// Old releases registered the connector's managed workspace as an ordinary project.
+/// Keep its stored project and history readable by identity, outside the ProjectDirectory.
+fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
+    if project.kind != crate::WorkspaceKind::Project || project.ssh_alias.is_some() {
+        return true;
+    }
+    let Ok(suffix) = dunce::simplified(std::path::Path::new(&project.path))
+        .strip_prefix(dunce::simplified(&paths.bots_dir()))
+    else {
+        return true;
+    };
+    let mut parts = suffix.iter();
+    !matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(bot), Some(workspace), None)
+            if workspace == "workspace" && bot.to_str().is_some_and(|id|
+                crate::connectors::manager::validate_bot_id(id).is_ok())
+    )
+}
 
 impl ProductEventBus {
     /// 启动命令显式建立目录初始 revision 与 Project 小集合；普通 read 不改变 revision。
@@ -46,10 +66,18 @@ impl ProductEventBus {
             state: self.resource(
                 &self.revisions.project,
                 StudioProjectDirectoryData {
-                    projects: projects.clone(),
+                    projects: self.public_projects(&projects),
                 },
             ),
         })
+    }
+
+    fn public_projects(&self, projects: &[crate::WorkspaceRecord]) -> Vec<crate::WorkspaceRecord> {
+        projects
+            .iter()
+            .filter(|project| is_public_project(self.store.paths(), project))
+            .cloned()
+            .collect()
     }
 
     pub(in crate::studio) async fn project_snapshot(&self) -> Vec<crate::WorkspaceRecord> {
@@ -121,7 +149,7 @@ impl ProductEventBus {
             state: self.resource(
                 &self.revisions.project,
                 StudioProjectDirectoryData {
-                    projects: projects.clone(),
+                    projects: self.public_projects(&projects),
                 },
             ),
         };

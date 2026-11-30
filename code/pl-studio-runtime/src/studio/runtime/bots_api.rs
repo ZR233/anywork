@@ -8,121 +8,24 @@ use anyhow::Result;
 
 use super::StudioRuntime;
 
-fn bot_err(error: crate::bots::FeishuError) -> anyhow::Error {
+fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
     anyhow::Error::from(error.studio_error())
 }
 
 impl StudioRuntime {
-    pub(crate) fn current_bot_owner(&self, thread_id: &str) -> Result<Option<String>> {
-        let Some(member) = self
-            .agent_facility
-            .product_events
-            .directory_member(thread_id)?
-        else {
-            return Ok(None);
-        };
-        if !member.is_native() {
-            return Ok(None);
-        }
-        self.session_of(&member.root_thread_id)
-            .and_then(|session| session.observed_thread(&member.root_thread_id))
-            .map(|owner| crate::studio::bot_owner::bot_owner(&owner.snapshot()))
-            .transpose()
-            .map(Option::flatten)
+    pub(crate) fn connector_calls(&self) -> crate::studio::storage::calls::CallsStore {
+        self.store.calls().clone()
     }
 
-    /// The bot reply owner serializes this final check with Thread-scoped sealing.
-    /// Do not take lifecycle_lock: archive holds it while joining these producers.
-    pub(crate) async fn ensure_bot_dispatch_allowed(
+    pub(crate) async fn connector_skills(
         &self,
-        workspace_id: &str,
-        thread_id: &str,
-    ) -> Result<()> {
-        if let Some(session) = self.session_of(thread_id) {
-            session.ensure_agent_admission_open(thread_id)?;
-        }
-        let catalog = self.store.catalog();
-        if let Some(agent) = catalog.agent_by_thread(thread_id) {
-            let session = catalog.get_session(&agent.session_id);
-            anyhow::ensure!(
-                session.is_some_and(|session| {
-                    session.workspace_id == workspace_id && !session.archived
-                }),
-                "bot Thread is archived or belongs to another workspace"
-            );
-        }
-        Ok(())
-    }
-
-    pub(crate) async fn prepare_bot_attachment_drafts(
-        &self,
-        thread_id: &str,
-        sources: Vec<crate::StudioAttachmentDraftSource>,
-        cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<crate::AdmitAttachmentDraftsResponse> {
-        // Only admission is cancellable. Once admitted, the reply retains this
-        // future through the actual file/resource handoff before reporting stop.
-        let _guard = tokio::select! {
-            _ = cancel.cancelled() => anyhow::bail!("bot attachment admission cancelled"),
-            guard = self.lifecycle_lock.lock() => guard,
-        };
-        anyhow::ensure!(!cancel.is_cancelled(), "bot attachment admission cancelled");
-        let thread = self.ensure_thread_owner(thread_id).await?;
-        self.reconcile_bot_model(thread_id, &thread).await?;
-        self.admit_attachment_drafts(crate::AdmitAttachmentDraftsRequest {
-            context: crate::StudioAttachmentAdmissionContext::ExistingThread {
-                thread_id: thread_id.into(),
-            },
-            sources,
-        })
-        .await
-    }
-
-    /// Called under the existing lifecycle admission lock before a new user input is accepted.
-    pub(super) async fn reconcile_bot_model(
-        &self,
-        id: &str,
-        thread: &pl_core::thread::ThreadHandle,
-    ) -> Result<()> {
-        let state = thread.snapshot();
-        let Some(bot) = self.bots.config_for_thread(id).await.map_err(bot_err)? else {
-            return Ok(());
-        };
-        let selector = self.bots.model_selector(&bot).map_err(bot_err)?;
-        let (previous, saved) = crate::studio::model_route::route_record(&state, false)?
-            .ok_or_else(|| anyhow::anyhow!("bot session has no model route"))?;
-        if saved.model == selector
-            && saved.service_tier.is_none()
-            && state
-                .extensions
-                .contains_key(crate::studio::bot_owner::BOT_OWNER_EXTENSION)
-        {
-            return Ok(());
-        }
-        let settings = self.config_runtime.read()?;
-        let route = settings
-            .config
-            .models
-            .resolve_route(crate::config::root_agent_route_id(), &selector)?;
-        crate::studio::model_binding::validate_context(&state, &route)?;
-        let mut mutations = vec![pl_core::thread::extensions::ExtensionMutation::Put {
-            id: crate::studio::model_route::MODEL_ROUTE_EXTENSION.into(),
-            expected_revision: Some(previous.revision),
-            payload: crate::studio::model_route::encode(&selector.into())?,
-        }];
-        if !state
-            .extensions
-            .contains_key(crate::studio::bot_owner::BOT_OWNER_EXTENSION)
-        {
-            mutations.push(pl_core::thread::extensions::ExtensionMutation::Put {
-                id: crate::studio::bot_owner::BOT_OWNER_EXTENSION.into(),
-                expected_revision: None,
-                payload: crate::studio::bot_owner::encode_bot_owner(&bot.id)?,
-            });
-        }
-        thread.mutate_extensions(mutations).await?;
-        self.tool_catalog_updates.notify_one();
-        Ok(())
+        root: &std::path::Path,
+        config: &pl_tool::skill::SkillsConfig,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<std::sync::Arc<pl_tool::skill::FrozenSkillCatalog>> {
+        self.skills
+            .freeze_thread_catalog(root, config, cancel, None)
+            .await
     }
 
     pub async fn read_bots(&self) -> Result<BotsStateSnapshot> {
@@ -271,17 +174,6 @@ impl StudioRuntime {
                 request.text,
                 &self.owner_epoch,
             )
-            .await
-            .map_err(bot_err)
-    }
-
-    pub async fn create_bot_conversation_thread(
-        &self,
-        request: crate::CreateBotConversationThreadRequest,
-    ) -> Result<crate::BotConversationThreadReply> {
-        Self::validate_operation_id(&request.operation_id)?;
-        self.bots
-            .create_conversation_thread(request, &self.owner_epoch)
             .await
             .map_err(bot_err)
     }

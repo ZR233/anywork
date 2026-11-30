@@ -1,5 +1,4 @@
 //! Root activation uses the same physical tools as children and restores complete current facts.
-use super::bot_workspace::BotWorkspacePreparation;
 use super::{
     StudioThreadFactory,
     errors::{resource_error, workspace_error},
@@ -68,36 +67,13 @@ impl StudioThreadFactory {
             )
             .await
             .map_err(|error| resource_error("record root assembly owner", error))?;
-        let mut project = self.project_record(&thread.workspace_id).await?;
+        let project = self.project_record(&thread.workspace_id).await?;
         let workspace_usage = self
-            .reserve_native_workspace(id, id, &project, &workspace_owner)
+            .reserve_native_workspace(id, &project, &workspace_owner)
             .await?;
-        let bot = self
-            .services
-            .bots
-            .saved_config_for_thread(id)
-            .await
-            .map_err(|error| resource_error("resolve bot ownership", error))?;
         let config = self.services.config_runtime.read()?.config;
-        // Only decoded, validated ownership selects the bot definition: the live binding and the
-        // fact frozen in this session must agree when both exist. Titles, user text, paths and
-        // arbitrary metadata never decide the Agent role.
-        let bot_owner = crate::studio::bot_owner::verified_bot_owner(
-            bot.as_ref().map(|bot| bot.id.as_str()),
-            saved_snapshot.as_ref(),
-        )
-        .map_err(|error| resource_error("verify bot ownership", error))?;
-        let agent = ResolvedAgentDefinition::root(if bot_owner.is_some() {
-            AgentRootEntry::Bot
-        } else {
-            AgentRootEntry::Studio
-        })?;
-        // 旧快照的身份由已核实事实决定：有 bot 归属证明时沿用飞书渠道，否则是明确渠道未指定
-        // 的 legacy-root；两者都不会伪装成当前内置的普通根定义。
-        let saved_identity = match bot_owner {
-            Some(_) => VerifiedAgentIdentity::BotRoot,
-            None => VerifiedAgentIdentity::GenericRoot,
-        };
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio)?;
+        let saved_identity = VerifiedAgentIdentity::GenericRoot;
         let is_new = current.is_none();
         let mut saved = saved_snapshot.unwrap_or_default();
         if let Some(current) = &mut current {
@@ -125,20 +101,6 @@ impl StudioThreadFactory {
                 "root preparation is missing its frozen delegation".into(),
             )
         })?;
-        if bot.is_some() {
-            self.bind_bot_project(
-                id,
-                id,
-                &mut project,
-                &workspace_usage,
-                if is_new {
-                    BotWorkspacePreparation::New
-                } else {
-                    BotWorkspacePreparation::Existing
-                },
-            )
-            .await?;
-        }
         let directory_mode = thread
             .mode
             .clone()
@@ -167,18 +129,7 @@ impl StudioThreadFactory {
             Some(frozen) => frozen,
             None => config.mode_model_route(&selected_mode)?.clone().into(),
         };
-        // Restore with the saved route. Bot settings are reconciled at the next input
-        // admission, so reopening a Thread cannot change an already frozen request.
-        let route_selector = match (saved_route, &bot) {
-            (Some(saved), _) => saved.route,
-            (None, Some(bot)) => self
-                .services
-                .bots
-                .model_selector(bot)
-                .map_err(|error| resource_error("resolve bot model", error))?
-                .into(),
-            (None, None) => default_route.clone(),
-        };
+        let route_selector = saved_route.map_or(default_route, |saved| saved.route);
         let resolved_route = route_selector.resolve(&config).and_then(|route| {
             crate::studio::delegation::validate_credential(&route)?;
             Ok(route)
@@ -204,15 +155,9 @@ impl StudioThreadFactory {
         tracing::debug!(target: "thread_preparation", thread_id = id, stage = "activation_workspace", "starting");
         let workspace_mode = thread.workspace_mode;
         let project_copy = project.clone();
-        let bot_root = bot
-            .as_ref()
-            .map(|_| std::path::PathBuf::from(&project.path));
-        let local_root = bot_root
-            .clone()
-            .unwrap_or_else(|| std::path::PathBuf::from(&thread.workspace_path));
+        let local_root = std::path::PathBuf::from(&thread.workspace_path);
         let canonical_project_root =
-            Self::resolve_canonical_project_root(project_copy, bot_root, "resolve root workspace")
-                .await?;
+            Self::resolve_canonical_project_root(project_copy, "resolve root workspace").await?;
         let (root, verified_lease) =
             crate::studio::worktree::workspace_preparation::root_session_workspace_root(
                 &self.services.store,
@@ -267,17 +212,6 @@ impl StudioThreadFactory {
                 crate::studio::delegation::EXTENSION.into(),
                 crate::studio::delegation::encode(delegation)
                     .map_err(|error| resource_error("freeze delegation selection", error))?,
-            );
-        }
-        if let Some(bot) = &bot
-            && !saved
-                .extensions
-                .contains_key(crate::studio::bot_owner::BOT_OWNER_EXTENSION)
-        {
-            initial_extensions.insert(
-                crate::studio::bot_owner::BOT_OWNER_EXTENSION.into(),
-                crate::studio::bot_owner::encode_bot_owner(&bot.id)
-                    .map_err(|error| resource_error("freeze bot owner", error))?,
             );
         }
         if !saved.extensions.contains_key("studio.mode") {

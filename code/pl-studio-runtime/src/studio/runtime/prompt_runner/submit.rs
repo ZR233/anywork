@@ -162,9 +162,6 @@ impl StudioRuntime {
                     .into());
                 }
             }
-            // Validate the caller's observed revision before applying the bot's next-input
-            // configuration; this admission's own update is not a stale desktop request.
-            self.reconcile_bot_model(&thread_id, &thread).await?;
             let original_request = input.clone();
             let crate::StudioPromptInput {
                 input_id,

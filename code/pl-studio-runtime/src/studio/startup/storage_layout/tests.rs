@@ -1260,8 +1260,10 @@ async fn bot_workspace_completion(paths: &StudioPaths, thread: &str) -> Result<b
     let config = crate::config::ConfigRuntime::initialize(crate::config::ConfigStore::new(
         crate::config::ConfigPaths::from_config_dir(paths.home()),
     ))?;
-    let bots = crate::bots::BotRuntime::new(paths.clone(), config, events)?;
-    let config = crate::bots::load_config(&paths.bot_dir("bot-test-one").join("config.toml"))?;
+    let bots = crate::connectors::manager::ConnectorManager::new(paths.clone(), config, events)?;
+    let config = crate::connectors::manager::load_config(
+        &paths.bot_dir("bot-test-one").join("config.toml"),
+    )?;
     let associated = store
         .workspaces()
         .get(&config.workspace_id)

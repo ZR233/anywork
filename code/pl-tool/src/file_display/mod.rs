@@ -3,6 +3,7 @@ mod archive;
 mod thread;
 
 pub use crate::workspace_file::DeferredWorkspaceFile;
+pub use archive::archived_file;
 pub use pl_core::context::ResourceReference;
 use pl_core::tool::opaque::ToolError;
 pub use pl_model::completion::AttachmentModality;

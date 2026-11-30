@@ -33,12 +33,12 @@ impl LiveProjection {
     /// the same Turn resolves them without a second projection or a storage lookup.
     pub(super) fn project(
         &mut self,
-        thread: &crate::Thread,
+        thread: super::super::ProjectionSubject<'_>,
         effect: &ThreadEffectBatch,
         state: &ThreadSnapshot,
     ) -> Result<ProjectedContent, ProjectionError> {
         let review_delivery =
-            review_delivery_facts(&thread.id, effect).map_err(ProjectionError::ReviewDelivery)?;
+            review_delivery_facts(thread.id, effect).map_err(ProjectionError::ReviewDelivery)?;
         let (turn_failures, hidden_inputs) = self.projection_facts(effect, state);
         let provisional = super::super::project_effect_items(
             thread,
@@ -106,7 +106,7 @@ impl LiveProjection {
         // content never depends on what a subscriber happened to observe.
         if let Some(attempt) = &effect.attempt {
             for (id, item) in self.attempt_preview_items(
-                &thread.id,
+                thread.id,
                 state,
                 &attempt.attempt_id,
                 &attempt.turn_id,
@@ -319,7 +319,7 @@ impl LiveProjection {
     /// published.
     fn prepare_completion_drafts(
         &self,
-        thread: &crate::Thread,
+        thread: super::super::ProjectionSubject<'_>,
         state: &ThreadSnapshot,
         effect: &ThreadEffectBatch,
         items: &[ExecutionItem],

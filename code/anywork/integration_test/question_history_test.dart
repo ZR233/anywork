@@ -118,13 +118,7 @@ void main() {
       if (router.routerDelegate.currentConfiguration.isEmpty) return;
       final state = router.routerDelegate.state;
       graph.client.selection.beginNavigation();
-      graph.setConversationPageVisible(
-        state.name == StudioRoute.name ||
-            state.name == BotConversationRoute.name,
-        threadId: state.name == BotConversationRoute.name
-            ? state.pathParameters['threadId']!
-            : null,
-      );
+      graph.setConversationPageVisible(state.name == StudioRoute.name);
     }
 
     router.routerDelegate.addListener(syncConversationRoute);
@@ -297,14 +291,11 @@ void main() {
         timeout: const Duration(minutes: 2),
       );
     } catch (error, stack) {
-      final routeState = router.routerDelegate.state;
       await _reportMissingQuestionControls(
         tester: tester,
         graph: graph,
         container: container,
-        routeTargetThreadId: routeState.name == BotConversationRoute.name
-            ? routeState.pathParameters['threadId']
-            : graph.client.selection.state.needsOpen
+        routeTargetThreadId: graph.client.selection.state.needsOpen
             ? null
             : graph.client.selection.state.selectedThreadId,
         originalError: error,

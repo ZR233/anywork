@@ -488,5 +488,3 @@ impl Fixture {
         Ok(())
     }
 }
-
-pub(crate) use crate::test_support::storage::CloseFactoryFixture;

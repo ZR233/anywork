@@ -95,54 +95,15 @@ impl StudioThreadFactory {
         } else {
             None
         };
-        let bot = self
-            .services
-            .bots
-            .config_for_thread(&root_thread.agent.thread_id)
-            .await
-            .map_err(|error| resource_error("read current bot owner", error))?;
-        let managed_root = bot
-            .as_ref()
-            .map(|bot| self.services.bots.workspace_root(bot));
-        self.check_bot_spawn_workspace(request, mode, &root_thread, managed_root.as_deref())
-            .await?;
         let workspace_usage = self
-            .reserve_native_workspace(
-                &request.id,
-                &parent.root_thread_id,
-                &project,
-                &request.workspace_owner,
-            )
+            .reserve_native_workspace(&request.id, &project, &request.workspace_owner)
             .await?;
-        let bot_root = self
-            .bind_bot_project(
-                &request.id,
-                &parent.root_thread_id,
-                &mut project,
-                &workspace_usage,
-                super::bot_workspace::BotWorkspacePreparation::New,
-            )
-            .await?;
-        let local_root = bot_root
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(&root_thread.session.workspace_path));
+        let local_root = PathBuf::from(&root_thread.session.workspace_path);
         let project_root = if let Some(assignment) = &reviewed {
             PathBuf::from(&assignment.project_root)
         } else {
-            match bot_root {
-                Some(root) => root,
-                None => {
-                    let project = project.clone();
-                    tokio::task::spawn_blocking(move || {
-                        crate::studio::worktree::workspace_preparation::resolved_project_root(
-                            &project,
-                        )
-                    })
-                    .await
-                    .map_err(|error| resource_error("join child project root resolver", error))?
-                    .map_err(|error| resource_error("resolve child project root", error))?
-                }
-            }
+            Self::resolve_canonical_project_root(project.clone(), "resolve child project root")
+                .await?
         };
         let (session_root, _) =
             crate::studio::worktree::workspace_preparation::root_session_workspace_root(

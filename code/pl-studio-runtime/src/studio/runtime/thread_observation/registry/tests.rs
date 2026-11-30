@@ -127,7 +127,6 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                     .holding(&thread.id)
                     .and_then(|session| session.observed_thread(&thread.id))
                     .context("original execution must remain resident")?;
-                let snapshot = handle.snapshot();
                 let history = store.history(&thread.id).await?;
                 let channel = store.thread_persistence().history_channel(&thread.id);
                 let mut projection = LiveProjection::new();
@@ -136,7 +135,7 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                     handle.runtime_epoch(),
                     history.database_id().to_owned(),
                 )?;
-                projection.restore_current(&thread.into(), &snapshot)?;
+                projection.restore_current()?;
                 Ok(RetainedProjection {
                     projection,
                     pending: None,

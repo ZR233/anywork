@@ -203,7 +203,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         .checked_add(1)
         .context("current snapshot revision exhausted")?;
     let restored = std::sync::Arc::new(restored);
-    let source = crate::studio::storage::current_writer::CurrentSource::new(
+    let source = crate::agent_host::current_writer::CurrentSource::new(
         {
             let restored = restored.clone();
             move |epoch, _| {
