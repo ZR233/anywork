@@ -275,7 +275,7 @@ fn wait_and_sleep_fold_to_one_tool_with_original_turn_and_both_deferred_bodies()
 }
 
 #[tokio::test]
-async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphism() -> Result<()> {
+async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
@@ -300,11 +300,9 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
     let _ = feed.next_event().await.unwrap();
     let _ = feed.next_event().await.unwrap();
 
-    // Reset read count check baseline after initial cold open of empty DB.
-    let baseline_reads = store.read_query_count();
     let paused_flush = store.pause_flush().await;
 
-    // 1. User input -> Boundary(2) emitted immediately.
+    // 1. The user input is presented once the transaction is committed.
     let user_ev = make_text_event(
         "input-1",
         HistoryEventKind::InputAccepted,
@@ -315,7 +313,22 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
         "turn-1",
         &db_id,
     )?;
-    bus.admit_and_broadcast(vec![user_ev]).await?;
+    bus.admit_history(vec![user_ev]).await?;
+    assert_eq!(store.durable_head(), 0);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(25), async {
+            while let Some(event) = feed.next_event().await {
+                if matches!(event, ConversationEvent::Timeline(_)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .is_err(),
+        "the input must wait for its SQLite commit"
+    );
+    drop(paused_flush);
+    store.flush().await?;
 
     let mut live_items = Vec::new();
     loop {
@@ -364,9 +377,8 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
         "turn-1",
         &db_id,
     )?;
-    let seqs = bus.admit_and_broadcast(vec![work1, work2, work3]).await?;
+    let seqs = bus.admit_history(vec![work1, work2, work3]).await?;
     let first_work_seq = seqs[0];
-    assert_eq!(store.read_query_count(), baseline_reads);
 
     // 3. TextStreamStarted only changes live status; Work stays pending until Boundary.
     bus.emit_core_event(pl_core::thread::CoreEvent::Live(
@@ -402,7 +414,7 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
         "turn-1",
         &db_id,
     )?;
-    bus.admit_and_broadcast(vec![ans]).await?;
+    bus.admit_history(vec![ans]).await?;
     loop {
         match tokio::time::timeout(Duration::from_secs(2), feed.next_event()).await? {
             Some(ConversationEvent::Timeline(TimelinePatch::Append { items })) => {
@@ -424,12 +436,6 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
     }
 
     // 5. Verify WorkGroup expansion folds `ToolCalled` + `ToolCompleted` into 1 ToolCall member + 1 Reasoning member.
-    assert_eq!(
-        store.durable_head(),
-        0,
-        "Boundary must be visible before any flush"
-    );
-    assert_eq!(store.read_query_count(), baseline_reads);
     let members = match &live_items[1] {
         TimelineItem::WorkGroup {
             after_boundary_seq,
@@ -449,12 +455,7 @@ async fn live_turns_use_zero_sqlite_reads_and_seal_naturally_with_cold_isomorphi
         if call_id == "call-1" && status == "succeeded" && args.contains("ls") && res == "Cargo.toml"
     ));
 
-    // Zero SQLite reads happened during the entire live turn before the explicit expand query!
-    // (`load_work_group_members` was the single on-demand read query after the turn.)
-    assert_eq!(store.read_query_count(), baseline_reads + 1);
-
-    // 6. Close feed & store, reopen cold from SQLite, and assert 100% isomorphic timeline IDs!
-    drop(paused_flush);
+    // Reopen SQLite and assert that live and rebuilt timeline IDs agree.
     feed.close().await;
     bus.close().await;
     store.close().await?;
@@ -625,10 +626,10 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
         "turn-2",
         &db_id,
     )?;
-    bus.admit_and_broadcast(vec![b1, w1, b2]).await?;
+    bus.admit_history(vec![b1, w1, b2]).await?;
     store.flush().await?;
     let paused_flush = store.pause_flush().await;
-    bus.admit_and_broadcast(vec![w2, b3]).await?;
+    bus.admit_history(vec![w2, b3]).await?;
     let mut memory_layer = super::timeline_layer::TimelineDataLayer::new();
     let reader = store.reader();
     let expected = match memory_layer.load_initial_page(&reader, 64, false).await? {
@@ -839,7 +840,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-1",
         &db_id,
     )?;
-    bus.admit_and_broadcast(vec![w_t1]).await?;
+    bus.admit_history(vec![w_t1]).await?;
     bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-2".into(),
@@ -848,7 +849,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         },
     ))
     .await;
-    bus.admit_and_broadcast(vec![make_text_event(
+    bus.admit_history(vec![make_text_event(
         "ans-t1",
         HistoryEventKind::TextCompleted,
         HistoryTimelineRole::Boundary,
@@ -881,7 +882,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-2",
         &db_id,
     )?;
-    let seqs_t2 = bus.admit_and_broadcast(vec![w_t2]).await?;
+    let seqs_t2 = bus.admit_history(vec![w_t2]).await?;
     let w_t2_seq = seqs_t2[0];
 
     // Expanding `wg` MUST only return `call-t1` (using latest head + bounded `before_boundary_seq`), never `call-t2`!
@@ -913,7 +914,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     // Admit another Turn 2 work item + mid-turn cold open scenario after a fresh Boundary:
-    bus.admit_and_broadcast(vec![ans1]).await?;
+    bus.admit_history(vec![ans1]).await?;
     let w_t3 = make_tool_event(
         "w-t3",
         "call-t3",
@@ -924,7 +925,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-3",
         &db_id,
     )?;
-    let seqs_t3 = bus.admit_and_broadcast(vec![w_t3]).await?;
+    let seqs_t3 = bus.admit_history(vec![w_t3]).await?;
     let w_t3_seq = seqs_t3[0];
 
     // Mid-turn cold open while `LiveStatusPhase::Working` merges pre-open & post-open work into ONE WorkGroup.
@@ -982,7 +983,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         "turn-2",
         &db_id,
     )?;
-    bus.admit_and_broadcast(vec![w_t2_b]).await?;
+    bus.admit_history(vec![w_t2_b]).await?;
     bus.emit_core_event(pl_core::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-3".into(),
@@ -991,7 +992,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         },
     ))
     .await;
-    bus.admit_and_broadcast(vec![make_text_event(
+    bus.admit_history(vec![make_text_event(
         "ans-t3",
         HistoryEventKind::TextCompleted,
         HistoryTimelineRole::Boundary,
@@ -1064,7 +1065,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         &db_id,
     )?;
     prior_bus
-        .admit_and_broadcast(vec![prior_input, prior_reply])
+        .admit_history(vec![prior_input, prior_reply])
         .await?;
     store.flush().await?;
     prior_bus.close().await;
@@ -1110,12 +1111,10 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         "turn-new",
         &db_id,
     )?;
-    let early_seq = live_bus.admit_and_broadcast(vec![early_user]).await?[0];
-    // A caught-up writer can already have reclaimed the unflushed log. The bus still replays
-    // the original in-memory record without reading its persisted equivalent.
+    let early_seq = store.accept_batch(&[early_user]).await?[0];
+    // This transaction is already committed before the live owner becomes visible.
     store.flush().await?;
     assert!(store.durable_head() >= early_seq);
-    let reads_before_attach = store.read_query_count();
     bus_tx.send(Some(live_bus.clone()))?;
     live_bus
         .emit_core_event(pl_core::thread::CoreEvent::Live(
@@ -1152,9 +1151,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         }
     }
     assert!(saw_new_user && saw_stream);
-    assert_eq!(store.read_query_count(), reads_before_attach);
 
-    let paused_flush = store.pause_flush().await;
     let work = make_tool_event(
         "live-tool-completed",
         "new-call",
@@ -1176,7 +1173,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         "turn-new",
         &db_id,
     )?;
-    let sequences = live_bus.admit_and_broadcast(vec![work, reply]).await?;
+    let sequences = live_bus.admit_history(vec![work, reply]).await?;
+    store.flush().await?;
     let (members, body_ref) = loop {
         let event = tokio::time::timeout(Duration::from_secs(2), feed.next_event())
             .await?
@@ -1201,7 +1199,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
             break (members, reference.clone());
         }
     };
-    assert!(store.durable_head() < sequences[0]);
+    assert!(store.durable_head() >= sequences[1]);
     assert!(
         matches!(members.as_slice(), [WorkGroupMember::ToolCall { call_id, .. }] if call_id == "new-call")
     );
@@ -1215,13 +1213,11 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
         Some(&long_reply[offset as usize..offset as usize + 4096])
     );
     assert!(!window.eof);
-    assert!(store.durable_head() < sequences[0]);
     assert!(matches!(
         feed.load_older(older_cursor, 4).await?,
         TimelinePatch::PrependOlder { items, .. } if items.iter().any(|item|
             matches!(item, TimelineItem::UserMessage { text, .. } if text == "hello"))
     ));
-    drop(paused_flush);
 
     bus_tx.send(None)?;
     let idle_revision = loop {
@@ -1945,7 +1941,7 @@ async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first(
 }
 
 #[tokio::test]
-async fn meta_bus_broadcasts_only_records_newly_admitted_from_mixed_replays() -> Result<()> {
+async fn meta_bus_admits_only_new_records_from_mixed_replays() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&path, "mixed-replay", HistoryLimits::default()).await?;
@@ -1966,23 +1962,19 @@ async fn meta_bus_broadcasts_only_records_newly_admitted_from_mixed_replays() ->
         store.clone(),
         pl_core::thread::current::RuntimeEpoch::new(),
     );
-    let mut rx = bus.subscribe();
     let reads = store.read_query_count();
     let mut replay = event("seen");
     replay.payload_json = r#"{"ignored":true}"#.into();
     assert_eq!(
-        bus.admit_and_broadcast(vec![event("new-a"), replay, event("new-b")])
+        bus.admit_history(vec![event("new-a"), replay, event("new-b")])
             .await?,
         [2, 3]
     );
-    let mut ids = Vec::new();
-    while let Ok(meta) = rx.try_recv() {
-        if let super::meta_bus::ThreadMetaEvent::History { record, .. } = meta {
-            ids.push(record.event_id.clone());
-        }
-    }
-    assert_eq!(ids, ["new-a", "new-b"]);
     assert_eq!(store.read_query_count(), reads);
+    store.flush().await?;
+    let rows = store.reader().committed_events_after(1, 3, 2).await?;
+    let ids: Vec<_> = rows.iter().map(|record| record.event_id.as_str()).collect();
+    assert_eq!(ids, ["new-a", "new-b"]);
     bus.close().await;
     store.close().await?;
     Ok(())
@@ -2028,7 +2020,6 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
             output_claim: None,
         }),
     });
-    let mut rx = bus.subscribe();
     let reads = store.read_query_count();
     bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit.clone()))
         .await;
@@ -2037,7 +2028,6 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
         .expect_err("capacity failure must not be acknowledged");
     assert!(format!("{error:#}").contains("history pending capacity reached"));
     assert_eq!(store.current_head(), 1);
-    assert!(rx.try_recv().is_err());
     assert!(
         tokio::time::timeout(Duration::from_secs(2), bus.flush_through_commit(1))
             .await?
@@ -2045,20 +2035,17 @@ async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry
     );
     drop(paused);
     store.flush().await?;
+    let mut committed = store.subscribe_committed();
     bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
         .await;
-    let admitted = tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if let super::meta_bus::ThreadMetaEvent::History { record, .. } = rx.recv().await? {
-                break Ok::<_, anyhow::Error>(record);
-            }
-        }
-    })
-    .await??;
-    assert_eq!(admitted.seq, 2);
-    assert_eq!(admitted.kind, HistoryEventKind::RunStarted);
+    tokio::time::timeout(Duration::from_secs(2), committed.wait_for(|seq| *seq == 2)).await??;
     bus.wait_admitted_commit(1).await?;
     assert_eq!(store.read_query_count(), reads);
+    store.flush().await?;
+    let admitted = store.reader().committed_events_after(1, 2, 1).await?;
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].seq, 2);
+    assert_eq!(admitted[0].kind, HistoryEventKind::RunStarted);
     bus.close().await;
     assert!(bus.wait_admitted_commit(2).await.is_err());
     store.close().await?;

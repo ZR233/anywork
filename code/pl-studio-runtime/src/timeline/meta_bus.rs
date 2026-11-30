@@ -2,13 +2,12 @@
 //!
 //! Consumes bounded domain batches and reliable history exports in a serial per-thread actor,
 //! translates `CoreCommitEvent` into `HistoryEvent` ONCE in pure RAM, admits into
-//! `HistoryStore::accept_new_in_memory` with ZERO SQLite reads, and broadcasts `ThreadMetaEvent`
-//! to `TimelineDataLayer`, `LiveStatusDataLayer`, and `SessionMetaLayer`.
+//! `HistoryStore::accept_new_in_memory`. Publishes the latest transient state via watches.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     fmt,
-    sync::{Arc, Mutex, RwLock, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 
 use anyhow::Result;
@@ -18,8 +17,8 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::history::{
-    HistoryEvent, HistoryEventKind, HistoryEventRecord, HistoryOriginalInfo, HistoryStore,
-    HistoryTimelineRole, HistoryUsageFact, milliseconds_from_seconds,
+    HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryStore, HistoryTimelineRole,
+    HistoryUsageFact, milliseconds_from_seconds,
 };
 use crate::studio::runtime::chat_item::{
     accepted_inbox_draft, accepted_input_draft, atom, build_active_tool_event,
@@ -43,20 +42,6 @@ use crate::{
 
 use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL};
 use super::models::{LiveStatusSnapshot, SessionMetaSnapshot};
-
-const BROADCAST_CAPACITY: usize = 2048;
-
-#[derive(Debug, Clone)]
-pub enum ThreadMetaEvent {
-    History {
-        record: Arc<HistoryEventRecord>,
-        input_id: Option<String>,
-        turn_id: Option<String>,
-    },
-    LiveStatus(Arc<LiveStatusSnapshot>),
-    SessionMeta(Arc<SessionMetaSnapshot>),
-    Closed,
-}
 
 #[derive(Clone)]
 struct TranslatorState {
@@ -91,10 +76,9 @@ struct Inner {
     thread: Mutex<Thread>,
     history: HistoryStore,
     tx: mpsc::Sender<BusInput>,
-    broadcast: broadcast::Sender<ThreadMetaEvent>,
-    recent_history: Mutex<VecDeque<Arc<HistoryEventRecord>>>,
+    latest_live: watch::Sender<Arc<LiveStatusSnapshot>>,
     live_status: Arc<LiveStatusDataLayer>,
-    latest_meta: RwLock<Option<Arc<SessionMetaSnapshot>>>,
+    latest_meta: watch::Sender<Option<Arc<SessionMetaSnapshot>>>,
     translator: tokio::sync::Mutex<TranslatorState>,
     processed_commits: Mutex<BTreeMap<u64, std::result::Result<(), Arc<anyhow::Error>>>>,
     processed_notify: watch::Sender<u64>,
@@ -141,7 +125,6 @@ fn admission_failure_through(inner: &Inner, sequence: u64) -> Option<CommitAdmis
 impl Drop for Inner {
     fn drop(&mut self) {
         self.cancel.cancel();
-        let _ = self.broadcast.send(ThreadMetaEvent::Closed);
     }
 }
 
@@ -173,7 +156,6 @@ impl MetaEventBus {
         runtime_epoch: pl_core::thread::current::RuntimeEpoch,
     ) -> Self {
         let (tx, rx) = mpsc::channel(64);
-        let (broadcast, _) = broadcast::channel(BROADCAST_CAPACITY);
         let live_status = Arc::new(LiveStatusDataLayer::new());
         let (processed_notify, _) = watch::channel(0);
         let cancel = CancellationToken::new();
@@ -184,10 +166,9 @@ impl MetaEventBus {
             thread: Mutex::new(thread),
             history,
             tx,
-            broadcast,
-            recent_history: Mutex::new(VecDeque::new()),
+            latest_live: watch::channel(Arc::new(live_status.snapshot())).0,
             live_status,
-            latest_meta: RwLock::new(None),
+            latest_meta: watch::channel(None).0,
             translator: tokio::sync::Mutex::new(TranslatorState::new(runtime_epoch)),
             processed_commits: Mutex::new(BTreeMap::new()),
             processed_notify,
@@ -290,45 +271,25 @@ impl MetaEventBus {
         &self.inner.live_status
     }
 
-    #[must_use]
-    pub fn subscribe(&self) -> broadcast::Receiver<ThreadMetaEvent> {
-        self.inner.broadcast.subscribe()
+    pub(super) fn subscribe_live(&self) -> watch::Receiver<Arc<LiveStatusSnapshot>> {
+        self.inner.latest_live.subscribe()
     }
 
-    /// Call after subscribing. The receiver may also contain these records, which are deduped
-    /// by sequence at the feed. A missed range requires an explicit cold re-open.
-    pub(super) fn replay_history_after(&self, after: u64) -> Option<Vec<Arc<HistoryEventRecord>>> {
-        let recent = self
-            .inner
-            .recent_history
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let head = self.inner.history.current_head();
-        let records: Vec<_> = recent
-            .iter()
-            .filter(|record| record.seq > after)
-            .cloned()
-            .collect();
-        (head.saturating_sub(after) == records.len() as u64).then_some(records)
+    pub(super) fn subscribe_meta(&self) -> watch::Receiver<Option<Arc<SessionMetaSnapshot>>> {
+        self.inner.latest_meta.subscribe()
+    }
+
+    pub(super) async fn closed(&self) {
+        self.inner.cancel.cancelled().await;
     }
 
     #[must_use]
     pub fn latest_meta(&self) -> Option<Arc<SessionMetaSnapshot>> {
-        self.inner
-            .latest_meta
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        self.inner.latest_meta.borrow().clone()
     }
 
     pub fn update_session_meta(&self, meta: SessionMetaSnapshot) {
-        let arc = Arc::new(meta);
-        *self
-            .inner
-            .latest_meta
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(arc.clone());
-        let _ = self.inner.broadcast.send(ThreadMetaEvent::SessionMeta(arc));
+        self.inner.latest_meta.send_replace(Some(Arc::new(meta)));
     }
 
     pub fn update_thread(&self, thread: Thread) {
@@ -339,9 +300,9 @@ impl MetaEventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = thread;
     }
 
-    /// Publishes only newly admitted stable identities; replay candidates are not broadcast.
+    /// Admits only newly seen stable identities and updates transient state.
     /// Cumulative usage is prepared exclusively by the durable translator with its memory revision.
-    pub async fn admit_and_broadcast(&self, events: Vec<HistoryEvent>) -> Result<Vec<u64>> {
+    pub async fn admit_history(&self, events: Vec<HistoryEvent>) -> Result<Vec<u64>> {
         let _serial = self.inner.translator.lock().await;
         anyhow::ensure!(
             !events.iter().any(|event| matches!(
@@ -354,7 +315,7 @@ impl MetaEventBus {
             "cumulative usage must be prepared and admitted through the durable commit translator"
         );
         let revision = self.inner.history.memory_admission_revision();
-        admit_and_broadcast_inner(&self.inner, &events, revision)
+        admit_history_inner(&self.inner, &events, revision)
     }
 
     /// Waits for successful in-memory acceptance. Earlier failed commits cannot be hidden by a
@@ -411,7 +372,6 @@ impl MetaEventBus {
 
     pub async fn close(&self) {
         self.inner.cancel.cancel();
-        let _ = self.inner.broadcast.send(ThreadMetaEvent::Closed);
         self.inner.tasks.close();
         self.inner.tasks.wait().await;
     }
@@ -433,7 +393,7 @@ async fn run_serial_actor(
                 if let Some(inner) = weak.upgrade()
                     && let Some(snapshot) = inner.live_status.flush_coalesced()
                 {
-                    let _ = inner.broadcast.send(ThreadMetaEvent::LiveStatus(Arc::new(snapshot)));
+                    inner.latest_live.send_replace(Arc::new(snapshot));
                 }
             }
             maybe = rx.recv() => {
@@ -446,11 +406,11 @@ async fn run_serial_actor(
                 match event {
                     BusInput::Rebase(baseline) => {
                         let snapshot = inner.live_status.replace_from_baseline(&baseline);
-                        let _ = inner.broadcast.send(ThreadMetaEvent::LiveStatus(Arc::new(snapshot)));
+                        inner.latest_live.send_replace(Arc::new(snapshot));
                     }
                     BusInput::Event(CoreEvent::Live(live)) => {
                         if let Some(snapshot) = inner.live_status.on_live_event(&live) {
-                            let _ = inner.broadcast.send(ThreadMetaEvent::LiveStatus(Arc::new(snapshot)));
+                            inner.latest_live.send_replace(Arc::new(snapshot));
                         }
                     }
                     BusInput::Event(CoreEvent::Durable(commit)) => {
@@ -510,54 +470,24 @@ async fn handle_durable_commit(inner: &Arc<Inner>, commit: Arc<CoreCommitEvent>)
         &database_id,
         &commit.export,
     )?;
-    admit_and_broadcast_inner(inner, &events, revision)?;
+    admit_history_inner(inner, &events, revision)?;
     candidate.translated_commit_seqs.insert(commit_seq);
     *translator = candidate;
     Ok(())
 }
 
-fn admit_and_broadcast_inner(
+fn admit_history_inner(
     inner: &Arc<Inner>,
     events: &[HistoryEvent],
     usage_revision: u64,
 ) -> Result<Vec<u64>> {
-    let records = {
-        let mut recent = inner
-            .recent_history
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let records = inner
-            .history
-            .accept_new_in_memory(events, usage_revision)?
-            .into_iter()
-            .map(Arc::new)
-            .collect::<Vec<_>>();
-        for record in &records {
-            if recent.len() == BROADCAST_CAPACITY {
-                recent.pop_front();
-            }
-            recent.push_back(Arc::clone(record));
-        }
-        records
-    };
+    let records = inner.history.accept_new_in_memory(events, usage_revision)?;
     let mut seqs = Vec::with_capacity(records.len());
     for record in records {
         seqs.push(record.seq);
-        let input_id = match &record.source {
-            Some(ChatSourceId::Input { input_id }) => Some(input_id.clone()),
-            _ => None,
-        };
-        let turn_id = record.turn_id.clone();
         if let Some(snapshot) = inner.live_status.on_history_record(&record) {
-            let _ = inner
-                .broadcast
-                .send(ThreadMetaEvent::LiveStatus(Arc::new(snapshot)));
+            inner.latest_live.send_replace(Arc::new(snapshot));
         }
-        let _ = inner.broadcast.send(ThreadMetaEvent::History {
-            record,
-            input_id,
-            turn_id,
-        });
     }
     Ok(seqs)
 }

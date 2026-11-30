@@ -79,7 +79,7 @@ pub(super) struct Inner {
     pub state: Mutex<State>,
     pub(super) known: Mutex<KnownIndex>,
     pub read_query_count: AtomicU64,
-    durable_head: AtomicU64,
+    committed: watch::Sender<u64>,
     worker_notify: Arc<Notify>,
     pub event_permits: Arc<Semaphore>,
     pub byte_permits: Arc<Semaphore>,
@@ -164,7 +164,7 @@ impl HistoryStore {
                 }),
                 known: Mutex::new(KnownIndex::default()),
                 read_query_count: AtomicU64::new(0),
-                durable_head: AtomicU64::new(head),
+                committed: watch::channel(head).0,
                 worker_notify: Arc::new(Notify::new()),
                 event_permits: Arc::new(Semaphore::new(limits.pending_events as usize)),
                 byte_permits: Arc::new(Semaphore::new(limits.pending_bytes as usize)),
@@ -267,7 +267,7 @@ impl HistoryStore {
                 }),
                 known: Mutex::new(known),
                 read_query_count: AtomicU64::new(0),
-                durable_head: AtomicU64::new(head),
+                committed: watch::channel(head).0,
                 worker_notify: Arc::new(Notify::new()),
                 event_permits: Arc::new(Semaphore::new(limits.pending_events as usize)),
                 byte_permits: Arc::new(Semaphore::new(limits.pending_bytes as usize)),
@@ -290,7 +290,11 @@ impl HistoryStore {
     }
 
     pub fn durable_head(&self) -> u64 {
-        self.inner.durable_head.load(Ordering::Relaxed)
+        *self.inner.committed.borrow()
+    }
+
+    pub(crate) fn subscribe_committed(&self) -> watch::Receiver<u64> {
+        self.inner.committed.subscribe()
     }
 
     pub fn current_head(&self) -> u64 {
@@ -883,9 +887,7 @@ impl HistoryStore {
                 state.write_error = None;
                 let pending = Arc::make_mut(&mut state.pending);
                 pending.remove_through(committed_seq)?;
-                self.inner
-                    .durable_head
-                    .fetch_max(committed_seq, Ordering::Relaxed);
+                self.inner.committed.send_replace(committed_seq);
                 Ok(())
             }
             Err(error) => {

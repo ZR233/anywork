@@ -27,8 +27,7 @@ impl StudioRuntime {
             .await
     }
 
-    /// Opens a unified `ConversationFeed` for `thread_id` (live `MetaEventBus` if resident +
-    /// bounded `HistoryReader` stitching `history.sqlite ∪ Pending` on cold open & paging).
+    /// Opens a conversation feed whose timeline reads committed SQLite rows.
     pub async fn open_conversation_feed(
         &self,
         thread_id: &str,
@@ -55,14 +54,14 @@ impl StudioRuntime {
             .await?;
         let (reader, initial_meta) = if let Some(bus) = bus {
             (
-                bus.history().reader(),
+                self.store.open_committed_history_reader(thread_id).await?,
                 (*bus.latest_meta().expect("published observation metadata")).clone(),
             )
         } else {
             if prepare_saved_history {
                 self.store.prepare_conversation_history(thread_id).await?;
             }
-            let reader = self.store.open_history_reader(thread_id).await?;
+            let reader = self.store.open_committed_history_reader(thread_id).await?;
             match self.build_cold_session_meta(thread, Some(&reader)).await {
                 Ok(meta) => (reader, meta),
                 Err(error) => {

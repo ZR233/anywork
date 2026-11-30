@@ -205,7 +205,7 @@ impl TimelineDataLayer {
         })
     }
 
-    /// Processes a live `HistoryEventRecord` broadcast from `MetaEventBus`.
+    /// Applies the next committed history record.
     /// Buffers `Work` (`1`) in `pending_work` and seals `WorkGroup` only on a grouping separator.
     pub fn on_history_record(
         &mut self,

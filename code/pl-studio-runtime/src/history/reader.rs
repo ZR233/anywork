@@ -36,8 +36,7 @@ pub struct HistoryReader {
     inner: Arc<ReaderInner>,
 }
 
-// Admission pins the entire source, including cancellation and operation accounting.
-// Queries never consult ReaderState again after an await or a source attachment.
+// An admitted query keeps the connection and its operation accounting alive.
 struct ReaderQuery {
     inner: Arc<ReaderInner>,
     store: Arc<Inner>,
@@ -67,34 +66,6 @@ impl HistoryReader {
 
     pub fn database_id(&self) -> &str {
         &self.inner.database_id
-    }
-
-    /// Keeps this reader's token identity while attaching the execution owner's pending source.
-    pub(crate) fn attach_store(&self, store: &HistoryStore) -> Result<()> {
-        let previous = {
-            let mut reader = self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if reader.closed {
-                return Err(HistoryError::Closed);
-            }
-            if store.database_id() != self.database_id() {
-                return Err(HistoryError::InvalidCursor);
-            }
-            let source = store
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if source.closing {
-                return Err(HistoryError::Closed);
-            }
-            reader.source.replace(store.inner.clone())
-        };
-        drop(previous);
-        Ok(())
     }
 
     async fn run<T, F>(&self, make: impl FnOnce(ReaderQuery) -> F + Send + 'static) -> Result<T>
@@ -729,6 +700,27 @@ impl HistoryReader {
                 None
             };
             Ok(HistoryEventsPage { cut, entries, next })
+        })
+        .await
+    }
+
+    pub(crate) async fn committed_events_after(
+        &self,
+        after: u64,
+        through: u64,
+        limit: usize,
+    ) -> Result<Vec<HistoryEventRecord>> {
+        self.run(move |reader| async move {
+            let records = db::events_filtered(
+                &reader.store.reader,
+                &HistoryEventsQuery::AllEvents,
+                after,
+                through,
+                true,
+                limit,
+            )
+            .await?;
+            Ok(records.into_iter().map(|row| row.record).collect())
         })
         .await
     }
@@ -1402,54 +1394,25 @@ mod source_tests {
     use tokio::sync::oneshot;
 
     #[tokio::test]
-    async fn admitted_query_keeps_source_and_cut_when_owner_attaches() -> anyhow::Result<()> {
+    async fn read_only_source_observes_only_commits_and_preserves_old_cut() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("history.sqlite");
         let store = HistoryStore::open(&path, "source", HistoryLimits::default()).await?;
         let reader = HistoryStore::open_reader(&path, "source", HistoryLimits::default()).await?;
         let cut = reader.capture().await?;
-        let cold = Arc::downgrade(reader.inner.state.lock().unwrap().source.as_ref().unwrap());
         let paused_flush = store.pause_flush().await;
-        let (admitted_tx, admitted_rx) = oneshot::channel();
-        let (resume_tx, resume_rx) = oneshot::channel();
-        let query_reader = reader.clone();
-        let old_cut = cut.clone();
-        let query = tokio::spawn(async move {
-            query_reader
-                .run(|query| async move {
-                    admitted_tx.send(()).unwrap();
-                    resume_rx.await.unwrap();
-                    let snapshot = query.snapshot().await?;
-                    let head = snapshot.head;
-                    snapshot.tx.commit().await?;
-                    Ok((head, query.inner.codec.through(&old_cut)?))
-                })
-                .await
-        });
-        tokio::time::timeout(Duration::from_secs(2), admitted_rx).await??;
-        let mut event = HistoryEvent::new(
+        let event = HistoryEvent::new(
             "new-owner-event",
             HistoryEventKind::RunStarted,
             HistoryTimelineRole::Hidden,
             1,
         );
-        event.run_id = Some("run".into());
         store.accept_in_memory(&[event]).await?;
-        reader.attach_store(&store)?;
+        assert_eq!(reader.head().await?, 0);
+        drop(paused_flush);
+        store.flush().await?;
         assert_eq!(reader.head().await?, 1);
-        assert!(
-            cold.upgrade().is_some(),
-            "in-flight query must retain its source"
-        );
-        resume_tx.send(()).unwrap();
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), query).await???,
-            (0, 0)
-        );
-        assert!(
-            cold.upgrade().is_none(),
-            "completed query must release the old source"
-        );
+
         let old_page = reader
             .events_page(
                 HistoryEventsQuery::AllEvents,
@@ -1461,19 +1424,15 @@ mod source_tests {
                 },
             )
             .await?;
-        assert!(
-            old_page.entries.is_empty(),
-            "old cut must exclude the new owner event"
-        );
-        reader.close().await;
-        drop(paused_flush);
+        assert!(old_page.entries.is_empty());
         store.close().await?;
+        assert_eq!(reader.head().await?, 1);
+        reader.close().await;
         Ok(())
     }
 
     #[tokio::test]
-    async fn source_close_cancels_and_joins_its_query_after_owner_attachment() -> anyhow::Result<()>
-    {
+    async fn closing_source_cancels_and_joins_its_query() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("history.sqlite");
         let store = HistoryStore::open(&path, "source", HistoryLimits::default()).await?;
@@ -1502,26 +1461,21 @@ mod source_tests {
         });
         tokio::time::timeout(Duration::from_secs(2), admitted_rx).await??;
         assert_eq!(cold.inner.operations.len(), 1);
-        reader.attach_store(&store)?;
         tokio::time::timeout(Duration::from_secs(2), cold.close()).await??;
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(2), query).await??,
             Err(HistoryError::Closed)
         ));
         assert!(cold.inner.operations.is_empty());
-        assert_eq!(
-            reader.head().await?,
-            0,
-            "new queries must use the attached owner"
-        );
+        assert!(matches!(reader.head().await, Err(HistoryError::Closed)));
+        assert_eq!(store.reader().head().await?, 0);
         reader.close().await;
         store.close().await?;
         Ok(())
     }
 
     #[tokio::test]
-    async fn reader_close_revokes_queries_and_attachment_without_closing_owner()
-    -> anyhow::Result<()> {
+    async fn reader_close_revokes_queries_without_closing_owner() -> anyhow::Result<()> {
         let temp = tempfile::tempdir()?;
         let store = HistoryStore::open(
             temp.path().join("history.sqlite"),
@@ -1545,10 +1499,6 @@ mod source_tests {
         tokio::time::timeout(Duration::from_secs(2), admitted_rx).await??;
         assert_eq!(store.inner.operations.len(), owner_operations + 1);
         reader.request_close();
-        assert!(matches!(
-            reader.attach_store(&store),
-            Err(HistoryError::Closed)
-        ));
         assert!(matches!(reader.head().await, Err(HistoryError::Closed)));
         tokio::time::timeout(Duration::from_secs(2), reader.close()).await?;
         assert!(matches!(

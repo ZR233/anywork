@@ -182,6 +182,22 @@ impl StudioStore {
         if let Some(history) = self.thread_persistence.shared_history(thread_id) {
             return Ok(history.reader());
         }
+        self.open_history_database_read_only(thread_id).await
+    }
+
+    pub(crate) async fn open_committed_history_reader(
+        &self,
+        thread_id: &str,
+    ) -> anyhow::Result<crate::history::HistoryReader> {
+        let _maintenance = self.history_admission.write().await;
+        self.open_history_database_read_only(thread_id).await
+    }
+
+    async fn open_history_database_read_only(
+        &self,
+        thread_id: &str,
+    ) -> anyhow::Result<crate::history::HistoryReader> {
+        self.ensure_delete_read_allowed(thread_id).await?;
         let paths = self.registered_session_paths(thread_id)?;
         let path = paths.history_database();
         if !tokio::fs::try_exists(&path).await? {
