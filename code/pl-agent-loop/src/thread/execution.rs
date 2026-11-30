@@ -872,7 +872,7 @@ impl Owner {
                 .get(&call.call_id)
                 .ok_or(ThreadError::MissingCall)?;
             let foreground = pending.executor.requires_foreground_execution();
-            let plan_wait = pending.executor.is_plan_wait();
+            let plan_wait = pending.executor.plan_barrier().is_some();
             let background = pending.executor.requests_background(&call.arguments);
             if foreground && !batch.waiting.is_empty() {
                 return Ok(false);

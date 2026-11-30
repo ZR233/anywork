@@ -388,6 +388,7 @@ mod tests {
             service_tier: None,
         };
         let executed = Arc::new(AtomicUsize::new(0));
+        let tool = ReviewedTool(executed.clone());
         let decision = Arc::new(Mutex::new(None));
         let thread = ThreadHandle::start(
             "review-fail-closed".into(),
@@ -401,9 +402,10 @@ mod tests {
             .register_tools(vec![
                 Registration::prepare(
                     "reviewed-tool".into(),
-                    OpaquePayload::text("review fixture"),
+                    pl_agent_tool::Tool::definition(&tool).clone(),
+                    false,
                 )?
-                .attach(RuntimeTool::new(ReviewedTool(executed.clone())))
+                .attach(RuntimeTool::new(tool))
                 .with_execution_policy(ExecutionPolicyHandle::new(Policy(
                     reviewer(&route)?,
                     decision.clone(),

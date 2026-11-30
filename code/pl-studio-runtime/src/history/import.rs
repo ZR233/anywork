@@ -263,6 +263,7 @@ async fn source_window(source: &impl HistoryBodySource, offset: u64) -> Result<V
 }
 
 struct V24Inner {
+    session_dir: std::path::PathBuf,
     connection: DatabaseConnection,
     tx: DatabaseTransaction,
 }
@@ -306,7 +307,7 @@ pub struct V24ColumnReader {
 }
 impl V24HistorySource {
     /// Pins one read-only source snapshot. This never performs a published-format upgrade.
-    pub async fn open(path: impl AsRef<Path>, thread_id: &str) -> Result<Self> {
+    pub async fn open(path: impl AsRef<Path>, thread_id: &str, session_dir: &Path) -> Result<Self> {
         let connection = schema::connect(path.as_ref(), true, false).await?;
         let tx = connection.begin().await?;
         let meta = tx
@@ -324,7 +325,11 @@ impl V24HistorySource {
             ));
         }
         Ok(Self {
-            inner: Arc::new(V24Inner { connection, tx }),
+            inner: Arc::new(V24Inner {
+                connection,
+                tx,
+                session_dir: session_dir.to_owned(),
+            }),
         })
     }
     pub async fn originals_page(&self, after: u64, max_rows: u32) -> Result<Vec<V24Original>> {
@@ -391,7 +396,13 @@ impl V24HistorySource {
                 "schema 24 checkpoint hash mismatch".into(),
             ));
         }
-        let (checkpoint, legacy_result) = ThreadCheckpoint::decode_history_upgrade(&payload)
+        let mut envelope = serde_json::from_str(&payload)?;
+        crate::studio::storage::legacy_checkpoint::restore_tool_bodies(
+            &mut envelope,
+            &self.inner.session_dir,
+        )
+        .await?;
+        let (checkpoint, legacy_result) = ThreadCheckpoint::decode_history_upgrade(envelope)
             .map_err(|error| HistoryError::Storage(error.into()))?;
         let mut checkpoint = Box::new(checkpoint);
         let fence = self
@@ -747,7 +758,7 @@ mod tests {
 
         let tx = target_db.begin().await?;
         let mut importer = HistoryImport::new(&tx, database_id).await?;
-        let source = V24HistorySource::open(&source_path, "import").await?;
+        let source = V24HistorySource::open(&source_path, "import", temp.path()).await?;
         let originals = source.originals_page(0, 128).await?;
         assert_eq!(originals.len(), 1);
         let body = source

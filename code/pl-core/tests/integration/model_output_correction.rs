@@ -1,6 +1,7 @@
 //! Batch admission, bounded recovery and historical facts through the public Thread API.
 use crate::support;
 use crate::tool_support;
+use crate::tool_support::prepare_text;
 
 use pl_core::{
     context::{ContextContent, ContextSource, OpaquePayload},
@@ -305,16 +306,13 @@ async fn tool_error_during_interrupt_does_not_poison_input_driver() {
     let (thread, _, _) = start(vec![vec![call("failing", "query", None)], vec![]], false).await;
     thread
         .register_tools(vec![
-            pl_core::tool::opaque::Registration::prepare(
-                "query".into(),
-                OpaquePayload::text("query"),
-            )
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(FailingDuringStop {
-                entered: entered.clone(),
-                wait_for_stop: true,
-            }))
-            .foreground_coexisting(),
+            prepare_text("query", "query")
+                .unwrap()
+                .attach(pl_core::tool::opaque::RuntimeTool::new(FailingDuringStop {
+                    entered: entered.clone(),
+                    wait_for_stop: true,
+                }))
+                .foreground_coexisting(),
         ])
         .await
         .unwrap();
@@ -352,16 +350,13 @@ async fn tool_internal_error_is_delivered_before_next_model_request() {
     let thread = ThreadHandle::start("internal-error".into(), DynModelSession::new(model)).unwrap();
     thread
         .register_tools(vec![
-            pl_core::tool::opaque::Registration::prepare(
-                "query".into(),
-                OpaquePayload::text("query"),
-            )
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(FailingDuringStop {
-                entered: Default::default(),
-                wait_for_stop: false,
-            }))
-            .foreground_coexisting(),
+            prepare_text("query", "query")
+                .unwrap()
+                .attach(pl_core::tool::opaque::RuntimeTool::new(FailingDuringStop {
+                    entered: Default::default(),
+                    wait_for_stop: false,
+                }))
+                .foreground_coexisting(),
         ])
         .await
         .unwrap();
@@ -695,13 +690,10 @@ async fn solo_unknown_and_argument_rejections_continue_beyond_two_corrections() 
     thread
         .register_tools(vec![
             tool_support::tool("record", &log),
-            pl_core::tool::opaque::Registration::prepare(
-                "solo".into(),
-                OpaquePayload::text("solo"),
-            )
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(Solo))
-            .foreground(),
+            prepare_text("solo", "solo")
+                .unwrap()
+                .attach(pl_core::tool::opaque::RuntimeTool::new(Solo))
+                .foreground(),
         ])
         .await
         .unwrap();

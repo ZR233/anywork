@@ -876,7 +876,7 @@ impl ContextPreparationHook for HideTool {
     }
 }
 struct VisibilityModel {
-    seen: Arc<Mutex<Vec<Vec<String>>>>,
+    seen: Arc<Mutex<Vec<pl_core::model::ModelRequest>>>,
     emit_hidden: bool,
 }
 impl pl_core::model::ModelSession for VisibilityModel {
@@ -884,13 +884,7 @@ impl pl_core::model::ModelSession for VisibilityModel {
         &mut self,
         request: pl_core::model::ModelRequest,
     ) -> Result<pl_core::model::PreparedModelCall, pl_core::model::ModelError> {
-        self.seen.lock().unwrap().push(
-            request
-                .tools
-                .iter()
-                .map(|tool| tool.tool_id.clone())
-                .collect(),
-        );
+        self.seen.lock().unwrap().push(request.clone());
         let calls = if self.emit_hidden {
             vec![pl_core::model::ModelToolCall {
                 presentation_contract: None,
@@ -913,6 +907,8 @@ impl pl_core::model::ModelSession for VisibilityModel {
 
 #[tokio::test]
 async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admission() {
+    use pl_core::tool::opaque::ToolExposure;
+
     for emit_hidden in [false, true] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(Mutex::new(Vec::new()));
@@ -926,8 +922,17 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
         .unwrap();
         thread
             .register_tools(vec![
-                tool_support::tool("hidden", &calls),
-                tool_support::tool("visible", &calls),
+                tool_support::tool("hidden", &calls)
+                    .with_exposure(ToolExposure::Dual { parallel: true }),
+                tool_support::tool("nested", &calls)
+                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
+                tool_support::tool("visible", &calls).with_catalog_projection(|nested| {
+                    let ids = nested
+                        .iter()
+                        .map(|tool| tool.tool_id.as_str())
+                        .collect::<Vec<_>>();
+                    pl_agent_tool::ToolDefinition::text("visible", ids.join(",")).unwrap()
+                }),
             ])
             .await
             .unwrap();
@@ -939,16 +944,20 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
         if !emit_hidden {
             result.unwrap();
         }
-        assert!(
-            !seen.lock().unwrap().is_empty(),
-            "the provider must receive the restricted request"
-        );
-        assert!(
-            seen.lock()
-                .unwrap()
-                .iter()
-                .all(|tools| tools == &["visible"])
-        );
+        {
+            let seen = seen.lock().unwrap();
+            assert!(
+                !seen.is_empty(),
+                "the provider must receive the restricted request"
+            );
+            for request in seen.iter() {
+                let [visible] = request.tools.as_ref() else {
+                    panic!("unexpected top-level catalog: {:?}", request.tools);
+                };
+                assert_eq!(visible.tool_id, "visible");
+                assert_eq!(visible.definition.description(), "nested");
+            }
+        }
         assert!(
             calls.lock().unwrap().is_empty(),
             "excluded tools must never execute"

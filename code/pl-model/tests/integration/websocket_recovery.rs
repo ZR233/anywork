@@ -1278,15 +1278,9 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
         json!({"type":"object","properties":{"term":{"type":"string"}}}),
     )
     .unwrap();
-    let declaration =
-        pl_model::runtime::thread_tool_declaration(&pl_model::completion::tool_definition_to_spec(
-            &definition,
-            pl_model::completion::ToolCallPolicy::DirectOnly,
-        ))
-        .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("lookup".into(), declaration)
+            Registration::prepare("lookup".into(), definition.clone(), false)
                 .unwrap()
                 .attach(ToolHandle::new(RecordingLookup {
                     calls: calls.clone(),

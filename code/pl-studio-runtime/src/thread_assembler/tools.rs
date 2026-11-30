@@ -4,11 +4,15 @@ use super::{StudioThreadSpec, ThreadAssemblyError};
 use crate::resource_store::FileResourceStore;
 use pl_agent_tool::ToolHandle;
 use pl_core::{
-    context::ResourceAccess, model::ToolPresentationContract, tool::opaque::Registration,
+    context::ResourceAccess,
+    model::ToolPresentationContract,
+    tool::opaque::{Registration, ToolExposure},
 };
 use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
 use pl_tool::{exec::CommandAccess, thread_catalog::ThreadBuiltin};
 use std::sync::Arc;
+
+const SLEEP_TOOL_ID: &str = "sleep";
 
 /// Explicit physical command binding chosen from the current product configuration.
 #[derive(Debug)]
@@ -204,17 +208,7 @@ impl StudioThreadTools {
         super::host_task_tools::list(&mut super::host_task_tools::NativeTaskTools(
             &mut registrations,
         ))?;
-        let sleep = prepare_native_tool::<pl_tool::session::SleepTool>()?
-            .with_output_schema(pl_agent_tool::typed::output_schema_for::<String>())?;
-        let prepared_sleep =
-            prepare_registration("sleep", sleep.definition(), ToolCallPolicy::DirectOnly)?;
-        registrations.push(
-            prepared_sleep
-                .attach(ToolHandle::new(sleep.attach(pl_tool::session::SleepTool)))
-                .top_level_only()
-                .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
-                .with_background_request(pl_tool::session::SleepTool::requests_background),
-        );
+        registrations.push(sleep_registration()?);
         super::host_task_tools::controls(&mut super::host_task_tools::NativeTaskTools(
             &mut registrations,
         ))?;
@@ -403,20 +397,39 @@ impl StudioThreadTools {
     }
 }
 
-/// Freeze one program surface from the same registrations passed to Thread. Control tools
-/// retain their top-level declarations and authority; ordinary tools become program-only.
+fn sleep_registration() -> Result<Registration, ThreadAssemblyError> {
+    let sleep = prepare_native_tool::<pl_tool::session::SleepTool>()?
+        .with_output_schema(pl_agent_tool::typed::output_schema_for::<String>())?;
+    Ok(prepare_registration(
+        SLEEP_TOOL_ID,
+        sleep.definition(),
+        ToolCallPolicy::DirectOnly,
+    )?
+    .attach(ToolHandle::new(sleep.attach(pl_tool::session::SleepTool)))
+    .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
+    .with_background_request(pl_tool::session::SleepTool::requests_background))
+}
+
+/// Assembles the script catalog with explicit Dual bindings and routes ordinary tools to Lua.
+/// Sleep remains a top-level background task alongside the framework controls.
 fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
-    if !registrations.iter().any(Registration::permits_nesting) {
-        return registrations;
-    }
-    let mut result = Vec::new();
-    for registration in registrations {
-        if registration.permits_nesting() {
-            let parallel = registration.nested_parallel();
-            result.push(registration.nested(parallel));
-        } else {
-            result.push(registration);
-        }
+    let mut result = registrations
+        .into_iter()
+        .map(|registration| {
+            if registration.exposure() == ToolExposure::TopLevelOnly
+                && registration.tool_id() != SLEEP_TOOL_ID
+                && registration.permits_nesting()
+            {
+                registration.with_exposure(ToolExposure::NestedOnly { parallel: false })
+            } else {
+                registration
+            }
+        })
+        .collect::<Vec<_>>();
+    if !result.iter().any(|registration| {
+        registration.exposure() != ToolExposure::TopLevelOnly && registration.permits_nesting()
+    }) {
+        return result;
     }
     let tool = pl_tool::lua::LuaTool::new("");
     use pl_agent_tool::Tool;
@@ -425,7 +438,8 @@ fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
     result.push(
         prepared
             .attach(ToolHandle::new(tool))
-            .with_nested_catalog(pl_tool::lua::project_catalog)
+            .with_nested_calls()
+            .with_catalog_projection(pl_tool::lua::project_catalog)
             .with_background_request(pl_tool::lua::LuaTool::requests_background),
     );
     result
@@ -543,11 +557,125 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
             registration = registration.deferred();
         }
         if let Some(parallel) = metadata.nested {
-            registration = registration.nested(parallel);
+            registration = registration.with_exposure(ToolExposure::NestedOnly { parallel });
         }
         if metadata.native_skill_view_effect {
             registration = registration.with_extension_updates();
         }
         self.0.push(registration);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_core::{
+        context::OpaquePayload,
+        model::{
+            DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
+            ModelToolCall, PreparedModelCall,
+        },
+        thread::{
+            StepInput, ThreadHandle, ToolDispatch, ToolOutcome, task::TaskCancellationReceipt,
+        },
+    };
+    use tokio_util::sync::CancellationToken;
+
+    struct ObserveCatalog;
+    impl ModelSession for ObserveCatalog {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            assert_eq!(
+                request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.tool_id.as_str())
+                    .collect::<Vec<_>>(),
+                ["exec", "get_tool_task", SLEEP_TOOL_ID]
+            );
+            let script = request.tools[0].definition.description();
+            assert!(script.contains("list_tool_tasks"));
+            assert!(script.contains("get_tool_task"));
+            assert!(!script.contains("sleep"));
+            Ok(PreparedModelCall::new(async move {
+                Ok(ModelStepOutput {
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    tool_calls: vec![ModelToolCall {
+                        call_id: "timer".into(),
+                        tool_id: SLEEP_TOOL_ID.into(),
+                        arguments: OpaquePayload::new(
+                            "application/json",
+                            1,
+                            r#"{"durationMs":60000}"#,
+                        )
+                        .unwrap(),
+                        presentation_contract: None,
+                        rejection: None,
+                    }],
+                    content: vec![],
+                    turn_action: Default::default(),
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn studio_catalog_keeps_sleep_direct_and_preserves_explicit_dual_bindings()
+    -> anyhow::Result<()> {
+        use pl_tool::task_control::{TaskControlKind, query_definition};
+
+        let query = query_definition();
+        let prepared = prepare_registration(query.name(), &query, ToolCallPolicy::DirectOnly)?;
+        let mut registrations = vec![
+            sleep_registration()?,
+            TaskControlKind::Query
+                .registration(query, prepared)
+                .with_exposure(ToolExposure::Dual { parallel: true }),
+        ];
+        super::super::host_task_tools::list(&mut super::super::host_task_tools::NativeTaskTools(
+            &mut registrations,
+        ))?;
+        let thread = ThreadHandle::start(
+            "studio-sleep-exposure".into(),
+            DynModelSession::new(ObserveCatalog),
+        )?;
+        thread
+            .register_tools(lua_registrations(registrations))
+            .await?;
+        thread
+            .step(StepInput {
+                turn_id: "turn".into(),
+                attempt_id: "attempt".into(),
+                content: vec![],
+                cancellation: CancellationToken::new(),
+            })
+            .await?;
+        let ToolDispatch::Running(timer) = thread
+            .execute_tool("timer".into(), CancellationToken::new())
+            .await?
+        else {
+            panic!("direct sleep must return a background task receipt");
+        };
+        assert_eq!(timer.id, "task:timer");
+        assert_eq!(
+            thread.cancel_task(timer.id.clone()).await?,
+            TaskCancellationReceipt::Requested
+        );
+        let delivery = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            thread.wait_task(&timer.id, CancellationToken::new()),
+        )
+        .await??;
+        assert!(matches!(delivery.outcome, ToolOutcome::Cancelled));
+        thread.close().await?;
+        Ok(())
     }
 }

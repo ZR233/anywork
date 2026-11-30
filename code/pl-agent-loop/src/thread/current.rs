@@ -27,7 +27,7 @@ mod capture;
 mod serde_views;
 pub(crate) use capture::{CapturedStream, CurrentRead};
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 type SaveCurrent = futures::future::BoxFuture<'static, Result<(), super::cold::ColdStoreError>>;
 
@@ -197,7 +197,7 @@ pub struct ThreadCurrentState {
     pub tasks: BTreeMap<String, task::TaskRecord>,
     pub task_start_ordinal: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_wait: Option<super::plan_wait::PreparedPlanWait>,
+    pub plan_wait: Option<super::barrier::PreparedBarrier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_tail: Option<PlanTailDispatch>,
     pub tool_previews: BTreeMap<String, SavedToolProgress>,
@@ -711,6 +711,14 @@ impl ThreadCurrent {
                 .iter()
                 .chain(&delivery.delivered_context)
         }));
+        if let Some(output) = self
+            .state
+            .plan_wait
+            .as_ref()
+            .and_then(|wait| wait.interrupted_output.as_ref())
+        {
+            content.extend(output.content());
+        }
         content.extend(
             self.state
                 .runtime_facts
@@ -979,6 +987,11 @@ impl ThreadCurrent {
             let turn_id = source.turn_id.clone();
             let calls = source.tool_calls[first..].to_vec();
             let wait_id = calls[0].call_id.clone();
+            let interrupted_output = self
+                .state
+                .plan_wait
+                .as_ref()
+                .and_then(|wait| wait.interrupted_output.as_ref());
             let pending = self.state.context.pending_calls()?;
             if pending.iter().any(|call| call.call_id == wait_id) {
                 for (index, call) in calls.into_iter().enumerate() {
@@ -988,11 +1001,14 @@ impl ThreadCurrent {
                     {
                         continue;
                     }
-                    let result = if index == 0 {
-                        super::plan_wait::PlanSignal::Interrupted.output()?
-                    } else {
-                        super::turn::skipped_output(crate::tool::PlanSkipReason::InterruptedByInput)
-                    };
+                    let result = interrupted_output
+                        .filter(|_| index == 0)
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            super::turn::skipped_output(
+                                crate::tool::PlanSkipReason::InterruptedByInput,
+                            )
+                        });
                     pair_known_call_result(
                         &mut self.state.context,
                         ContextRecord {

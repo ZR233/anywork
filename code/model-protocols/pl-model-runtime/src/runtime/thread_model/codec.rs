@@ -2,7 +2,7 @@
 use super::{AdapterError, failure, usage};
 use crate::completion::{
     CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole, ModelContextItem,
-    ToolCall, ToolSpec,
+    ToolCall, ToolCallPolicy, ToolSpec, tool_definition_to_spec,
 };
 use pl_core::{
     context::{ContextContent, ContextSource, OpaquePayload},
@@ -274,19 +274,18 @@ pub(super) fn declarations(
     tools
         .iter()
         .map(|tool| {
-            if tool.declaration.format() != "pl.model.tool-spec" || tool.declaration.version() != 1
-            {
-                return Err(invalid("unknown tool declaration format"));
-            }
-            let spec: ToolSpec = serde_json::from_str(tool.declaration.content())
-                .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
             if tool.tool_id.is_empty()
-                || !ids.insert(tool.tool_id.clone())
-                || !names.insert(spec.name().to_owned())
+                || !ids.insert(tool.tool_id.as_str())
+                || !names.insert(tool.definition.name())
             {
                 return Err(invalid("duplicate or empty tool identity"));
             }
-            Ok((tool, spec))
+            let policy = if tool.allow_programmatic {
+                ToolCallPolicy::DirectAndProgrammatic
+            } else {
+                ToolCallPolicy::DirectOnly
+            };
+            Ok((tool, tool_definition_to_spec(&tool.definition, policy)))
         })
         .collect()
 }
@@ -304,15 +303,15 @@ fn tool_scheduling_rules(request: &ModelRequest) -> Result<Vec<String>, ModelErr
     if !request.solo_tool_ids.is_empty()
         && request.tool_call_mode == pl_core::model::ToolCallMode::Parallel
     {
-        let declarations = declarations(&request.tools)?;
         let names = request
             .solo_tool_ids
             .iter()
             .map(|id| {
-                declarations
+                request
+                    .tools
                     .iter()
-                    .find(|(tool, _)| &tool.tool_id == id)
-                    .map(|(_, declaration)| declaration.name())
+                    .find(|tool| &tool.tool_id == id)
+                    .map(|tool| tool.definition.name())
                     .ok_or_else(|| invalid("solo tool identity is absent from the frozen catalog"))
             })
             .collect::<Result<Vec<_>, _>>()?;

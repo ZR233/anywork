@@ -1,5 +1,7 @@
 //! Frozen tool execution, control validation and atomic result commit.
+use super::barrier::{BarrierAlreadyActive, BarrierResolveContext, PreparedBarrier};
 use super::*;
+use crate::tool::opaque::ToolError;
 use pl_agent_tool::{ToolData, ToolResult};
 
 #[derive(Clone)]
@@ -152,26 +154,29 @@ impl Owner {
         }
         self.task_metadata.insert(id.clone(), metadata);
         let call = self.pending.remove(&id).ok_or(ThreadError::MissingCall)?;
-        let inline = call.executor.is_plan_wait();
-        let plan_wait = inline.then(|| {
+        let authorized = call.executor.remains_authorized(&self.tools);
+        let codec = call.executor.plan_barrier();
+        let inline = codec.is_some();
+        let plan_wait = codec.filter(|_| authorized).map(|codec| {
             if let Some(wait) = &call.restored_wait {
                 return Ok(wait.clone());
             }
             if self.current_plan_wait.is_some() {
-                return Err(Arc::new(
-                    super::plan_wait::PreparedPlanWait::already_active(),
-                ));
+                return Err(ToolError::new(BarrierAlreadyActive));
             }
-            super::plan_wait::PreparedPlanWait::register(
+            PreparedBarrier::register(
                 id.clone(),
+                codec,
                 &call.call.arguments,
                 guarded_plan,
-                self.state.consumed_messages,
-                |index| {
-                    self.state
-                        .context
-                        .preceding_call(&id, index)
-                        .map(|call| format!("task:{}", call.call_id))
+                &BarrierResolveContext {
+                    inbox_cursor: self.state.consumed_messages,
+                    preceding_task: &|index| {
+                        self.state
+                            .context
+                            .preceding_call(&id, index)
+                            .map(|call| format!("task:{}", call.call_id))
+                    },
                 },
             )
             .map(|mut wait| {
@@ -181,7 +186,6 @@ impl Owner {
                 }
                 wait
             })
-            .map_err(Arc::new)
         });
         if let Err(error) = self.start_task(&call) {
             if let Some(metadata) = self.task_metadata.remove(&id) {
@@ -201,7 +205,6 @@ impl Owner {
         if let Some(Ok(wait)) = &plan_wait {
             self.current_plan_wait = Some(wait.clone());
         }
-        tasks.prepared_plan_wait = plan_wait;
         tasks.restored_plan_wait = call.rebound_after_restart;
         if let Some(plan) = &call.nested_plan {
             self.nested_plans.insert(
@@ -214,7 +217,6 @@ impl Owner {
                 },
             );
         }
-        let authorized = call.executor.remains_authorized(&self.tools);
         let cold = self.cold.clone();
         let cold_error = self.cold_error.clone();
         let context = crate::tool::opaque::CallContext {
@@ -241,7 +243,13 @@ impl Owner {
         let work = async move {
             let output = if authorized {
                 call.executor
-                    .execute(call.call.arguments.clone(), context, cold, cold_error)
+                    .execute(
+                        call.call.arguments.clone(),
+                        context,
+                        cold,
+                        cold_error,
+                        plan_wait,
+                    )
                     .await
                     .map_err(Arc::new)
             } else {

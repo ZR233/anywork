@@ -1,4 +1,5 @@
 use crate::support;
+use crate::tool_support::prepare_text;
 
 use std::sync::Mutex;
 
@@ -9,7 +10,7 @@ use pl_core::model::{
 use pl_core::thread::{ThreadError, ThreadHandle, ToolOutcome, TurnState};
 use pl_core::tool::{
     ToolOutput,
-    opaque::{CallContext, Registration, ToolError},
+    opaque::{CallContext, ToolError},
 };
 use tokio::sync::oneshot;
 
@@ -117,7 +118,7 @@ async fn cancelling_a_running_tool_retains_its_result_as_a_cancelled_delivery() 
     let (entered, waiting) = oneshot::channel();
     thread
         .register_tools(vec![
-            Registration::prepare("slow".into(), OpaquePayload::text("Slow tool"))
+            prepare_text("slow", "Slow tool")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(
                     CancellationAwareTool {
@@ -168,7 +169,7 @@ mod nested_cancel {
     use pl_core::thread::{
         ToolCompletion, ToolDeliveryTarget, extensions::ExtensionMutation, task,
     };
-    use pl_core::tool::opaque::RuntimeTool;
+    use pl_core::tool::opaque::{RuntimeTool, ToolExposure};
     use std::{io, process::Stdio, sync::Arc, time::Duration};
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
@@ -278,7 +279,7 @@ mod nested_cancel {
         let release = Arc::new(Notify::new());
         thread
             .register_tools(vec![
-                Registration::prepare("parent".into(), OpaquePayload::text("parent"))
+                prepare_text("parent", "parent")
                     .unwrap()
                     .attach(RuntimeTool::new(Probe::Parent {
                         reply: Mutex::new(Some(reply)),
@@ -286,13 +287,13 @@ mod nested_cancel {
                     }))
                     .with_nested_calls()
                     .foreground(),
-                Registration::prepare("child".into(), OpaquePayload::text("child"))
+                prepare_text("child", "child")
                     .unwrap()
                     .attach(RuntimeTool::new(Probe::Child {
                         started: Mutex::new(Some(started)),
                     }))
                     .with_extension_updates()
-                    .nested(false),
+                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
             ])
             .await
             .unwrap();

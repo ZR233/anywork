@@ -1,35 +1,35 @@
-//! Native ordered barriers authored and evaluated by the execution engine.
+//! Native `wait` input, barrier codec, and result contract.
 
-use super::{
-    task::{TaskRecord, TaskStatus, TaskStatusView},
-    task_access::TaskWaitMode,
-};
-use crate::{
+use super::{TaskRecord, TaskStatus, TaskStatusView};
+use pl_agent_tool::{ToolDefinition, ToolHandle};
+use pl_core::{
     context::OpaquePayload,
     model::ToolPresentationContract,
+    thread::barrier::{
+        BarrierCondition, BarrierOutcome, BarrierPlan, BarrierResolveContext, BarrierSignal,
+        PlanBarrierCodec, TaskWaitMode,
+    },
     tool::{
         PlanSkipReason, ToolOutput,
         opaque::{CallContext, PreparedRegistration, Registration, ToolError},
     },
 };
-use pl_agent_tool::{ToolDefinition, ToolHandle};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
 #[derive(Debug)]
-pub struct PlanWait(ToolDefinition);
+pub(super) struct WaitTool(ToolDefinition);
 
-impl PlanWait {
-    pub fn registration(
+impl WaitTool {
+    pub(super) fn registration(
         definition: ToolDefinition,
         prepared: PreparedRegistration,
     ) -> Registration {
         prepared
             .attach(ToolHandle::new(Self(definition)))
-            .top_level_only()
             .with_presentation_contract(ToolPresentationContract::new("builtin.wait@1"))
-            .with_plan_wait()
+            .with_plan_barrier(Arc::new(WaitCodec))
     }
 }
 
@@ -139,8 +139,6 @@ pub enum WaitStatus {
 enum WaitError {
     #[error("wait requires its execution context")]
     MissingRuntime,
-    #[error("the plan already has an active wait")]
-    AlreadyActive,
     #[error("wait timeout must be between 1 and 300000 milliseconds")]
     Timeout,
     #[error("task wait requires kind=task, mode=all or any, and nonempty unique refs")]
@@ -153,7 +151,7 @@ enum WaitError {
     Event,
 }
 
-impl pl_agent_tool::Tool for PlanWait {
+impl pl_agent_tool::Tool for WaitTool {
     type Input = OpaquePayload;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -166,57 +164,37 @@ impl pl_agent_tool::Tool for PlanWait {
     async fn execute(
         &self,
         _input: OpaquePayload,
-        context: CallContext,
+        _context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let access = context
-            .tasks
-            .as_ref()
-            .ok_or_else(|| ToolError::new(WaitError::MissingRuntime))?;
-        let wait = access
-            .prepared_plan_wait
-            .as_ref()
-            .ok_or_else(|| ToolError::new(WaitError::MissingRuntime))?
-            .as_ref()
-            .map_err(|error| ToolError::new(Arc::clone(error)))?;
-        let deadline = wait.deadline(super::current::wall_clock_ms().map_err(ToolError::new)?)?;
-        let (result, mode) = match &wait.condition {
-            WaitCondition::Delay => {
-                return access
-                    .wait_for_plan_signal(None, deadline, context.cancellation)
-                    .await
-                    .map_err(ToolError::new)?
-                    .output()
-                    .map_err(ToolError::new);
-            }
-            WaitCondition::Inbox {
-                after_cursor,
-                source_id,
-            } => {
-                return access
-                    .wait_for_plan_signal(
-                        Some((*after_cursor, source_id.as_deref())),
-                        deadline,
-                        context.cancellation,
-                    )
-                    .await
-                    .map_err(ToolError::new)?
-                    .output()
-                    .map_err(ToolError::new);
-            }
-            WaitCondition::Tasks { ids, mode } => (
-                access
-                    .wait_for_task_deadline(ids, *mode, deadline, context.cancellation)
-                    .await
-                    .map_err(ToolError::new)?,
-                *mode,
-            ),
+        Err(ToolError::new(WaitError::MissingRuntime))
+    }
+}
+
+#[derive(Debug)]
+struct WaitCodec;
+
+impl PlanBarrierCodec for WaitCodec {
+    fn decode_barrier(
+        &self,
+        arguments: &OpaquePayload,
+        ctx: &BarrierResolveContext<'_>,
+    ) -> Result<BarrierPlan, ToolError> {
+        let input: WaitSpec =
+            pl_agent_tool::typed::decode_json(arguments.content()).map_err(ToolError::new)?;
+        input.prepare(ctx)
+    }
+
+    fn format_outcome(&self, outcome: BarrierOutcome) -> Result<ToolOutput, ToolError> {
+        let result = match outcome {
+            BarrierOutcome::Tasks(result) => result,
+            BarrierOutcome::Signal(signal) => return signal_output(signal).map_err(ToolError::new),
         };
         let status = if result.user_inputs_ready {
             Some(WaitStatus::InterruptedByInput)
         } else if result.timed_out {
             Some(WaitStatus::TimedOut)
         } else {
-            match mode {
+            match result.mode {
                 TaskWaitMode::AnyOrMessage => None,
                 TaskWaitMode::Any => Some(WaitStatus::AnyTerminal),
                 TaskWaitMode::All
@@ -249,88 +227,8 @@ impl pl_agent_tool::Tool for PlanWait {
     }
 }
 
-/// Logical wait state contains portable facts only. A live timer is derived from its fixed
-/// wall-clock deadline and then observes the monotonic clock until it settles.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PreparedPlanWait {
-    pub(super) call_id: String,
-    #[serde(default)]
-    pub(super) guarded_tail: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) tool_projection: Option<OpaquePayload>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) base_context_revision: Option<u64>,
-    until_ms: i64,
-    condition: WaitCondition,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    rename_all = "camelCase",
-    rename_all_fields = "camelCase",
-    deny_unknown_fields
-)]
-enum WaitCondition {
-    Delay,
-    Inbox {
-        after_cursor: u64,
-        source_id: Option<String>,
-    },
-    Tasks {
-        ids: Vec<String>,
-        mode: TaskWaitMode,
-    },
-}
-
-impl PreparedPlanWait {
-    pub(super) fn already_active() -> ToolError {
-        ToolError::new(WaitError::AlreadyActive)
-    }
-
-    pub(super) fn has_deadline(&self) -> bool {
-        self.until_ms > 0
-    }
-
-    pub(super) fn register(
-        call_id: String,
-        arguments: &OpaquePayload,
-        guarded_tail: bool,
-        inbox_cursor: u64,
-        preceding_task: impl Fn(usize) -> Option<String>,
-    ) -> Result<Self, ToolError> {
-        let input: WaitSpec =
-            pl_agent_tool::typed::decode_json(arguments.content()).map_err(ToolError::new)?;
-        let (condition, duration_ms) = input.prepare(inbox_cursor, preceding_task)?;
-        let now_ms = super::current::wall_clock_ms().map_err(ToolError::new)?;
-        let until_ms = now_ms
-            .checked_add(i64::try_from(duration_ms).expect("validated wait duration"))
-            .ok_or_else(|| ToolError::new(WaitError::Timeout))?;
-        Ok(Self {
-            call_id,
-            guarded_tail,
-            tool_projection: None,
-            base_context_revision: None,
-            until_ms,
-            condition,
-        })
-    }
-
-    fn deadline(&self, now_ms: i64) -> Result<tokio::time::Instant, ToolError> {
-        let remaining_ms = self.until_ms.saturating_sub(now_ms).max(0).unsigned_abs();
-        tokio::time::Instant::now()
-            .checked_add(Duration::from_millis(remaining_ms))
-            .ok_or_else(|| ToolError::new(WaitError::Timeout))
-    }
-}
-
 impl WaitSpec {
-    fn prepare(
-        self,
-        inbox_cursor: u64,
-        preceding_task: impl Fn(usize) -> Option<String>,
-    ) -> Result<(WaitCondition, u64), ToolError> {
+    fn prepare(self, ctx: &BarrierResolveContext<'_>) -> Result<BarrierPlan, ToolError> {
         let input = self;
         if matches!(input.kind, Some(WaitKind::Delay)) {
             let duration = input
@@ -340,7 +238,10 @@ impl WaitSpec {
             if input.timeout_ms.is_some() || input.has_task_fields() || input.has_event_fields() {
                 return Err(ToolError::new(WaitError::Delay));
             }
-            return Ok((WaitCondition::Delay, duration));
+            return Ok(BarrierPlan {
+                condition: BarrierCondition::Delay,
+                duration_ms: duration,
+            });
         }
         let timeout = input.timeout_ms.unwrap_or(60_000);
         if !(1..=300_000).contains(&timeout) {
@@ -357,13 +258,13 @@ impl WaitSpec {
             if source_id.as_deref() == Some("") {
                 return Err(ToolError::new(WaitError::Event));
             }
-            return Ok((
-                WaitCondition::Inbox {
-                    after_cursor: input.after_cursor.unwrap_or(inbox_cursor),
+            return Ok(BarrierPlan {
+                condition: BarrierCondition::Inbox {
+                    after_cursor: input.after_cursor.unwrap_or_else(|| ctx.inbox_cursor()),
                     source_id,
                 },
-                timeout,
-            ));
+                duration_ms: timeout,
+            });
         }
         if input.duration_ms.is_some() || input.has_event_fields() {
             return Err(ToolError::new(WaitError::WaitTargets));
@@ -376,9 +277,9 @@ impl WaitSpec {
                     .refs
                     .into_iter()
                     .map(|reference| match reference {
-                        WaitTaskRef::Call { call_index } => {
-                            preceding_task(call_index).ok_or(WaitError::WaitCallIndex(call_index))
-                        }
+                        WaitTaskRef::Call { call_index } => ctx
+                            .preceding_task(call_index)
+                            .ok_or(WaitError::WaitCallIndex(call_index)),
                         WaitTaskRef::Task { task_id } => Ok(task_id),
                     })
                     .collect::<Result<Vec<_>, _>>()
@@ -397,18 +298,21 @@ impl WaitSpec {
                 )
             }
             (None, None) if input.refs.is_empty() && input.task_ids.is_empty() => {
-                return Ok((
-                    WaitCondition::Inbox {
-                        after_cursor: inbox_cursor,
+                return Ok(BarrierPlan {
+                    condition: BarrierCondition::Inbox {
+                        after_cursor: ctx.inbox_cursor(),
                         source_id: None,
                     },
-                    timeout,
-                ));
+                    duration_ms: timeout,
+                });
             }
             (None, None) if input.refs.is_empty() => (input.task_ids, TaskWaitMode::AnyOrMessage),
             _ => return Err(ToolError::new(WaitError::WaitTargets)),
         };
-        Ok((WaitCondition::Tasks { ids, mode }, timeout))
+        Ok(BarrierPlan {
+            condition: BarrierCondition::Tasks { ids, mode },
+            duration_ms: timeout,
+        })
     }
 
     fn has_task_fields(&self) -> bool {
@@ -420,33 +324,23 @@ impl WaitSpec {
     }
 }
 
-pub(super) enum PlanSignal {
-    Interrupted,
-    DelayElapsed,
-    Event(u64),
-    EventSourceGap,
-    TimedOut,
-}
-
-impl PlanSignal {
-    pub(super) fn output(self) -> Result<ToolOutput, serde_json::Error> {
-        let (status, event_cursor) = match self {
-            Self::Interrupted => (WaitStatus::InterruptedByInput, None),
-            Self::DelayElapsed => (WaitStatus::DelayElapsed, None),
-            Self::Event(cursor) => (WaitStatus::EventReceived, Some(cursor)),
-            Self::EventSourceGap => (WaitStatus::EventSourceGap, None),
-            Self::TimedOut => (WaitStatus::TimedOut, None),
-        };
-        let view = WaitTasksView {
-            tasks: Vec::new(),
-            messages_ready: event_cursor.is_some(),
-            user_inputs_ready: matches!(status, WaitStatus::InterruptedByInput),
-            timed_out: matches!(status, WaitStatus::TimedOut),
-            status: Some(status),
-            event_cursor,
-        };
-        view.output()
-    }
+fn signal_output(signal: BarrierSignal) -> Result<ToolOutput, serde_json::Error> {
+    let (status, event_cursor) = match signal {
+        BarrierSignal::Interrupted => (WaitStatus::InterruptedByInput, None),
+        BarrierSignal::DelayElapsed => (WaitStatus::DelayElapsed, None),
+        BarrierSignal::Event(cursor) => (WaitStatus::EventReceived, Some(cursor)),
+        BarrierSignal::EventSourceGap => (WaitStatus::EventSourceGap, None),
+        BarrierSignal::TimedOut => (WaitStatus::TimedOut, None),
+    };
+    let view = WaitTasksView {
+        tasks: Vec::new(),
+        messages_ready: event_cursor.is_some(),
+        user_inputs_ready: matches!(status, WaitStatus::InterruptedByInput),
+        timed_out: matches!(status, WaitStatus::TimedOut),
+        status: Some(status),
+        event_cursor,
+    };
+    view.output()
 }
 
 impl WaitTasksView {
@@ -466,6 +360,3 @@ impl WaitTasksView {
         })
     }
 }
-
-#[cfg(test)]
-mod tests;

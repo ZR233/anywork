@@ -1,4 +1,5 @@
 //! A long running Turn must not accumulate frozen copies of its original input.
+use crate::tool_support::prepare_text;
 use pl_core::{
     context::{ContextContent, OpaquePayload},
     model::{
@@ -12,7 +13,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, ToolError},
     },
 };
 use std::sync::{
@@ -140,7 +141,7 @@ async fn long_turn_checkpoint_keeps_one_current_input() {
         .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+            prepare_text("tick", "tick")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
                 .foreground_coexisting(),
@@ -211,7 +212,7 @@ async fn compacted_tool_identity_survives_turn_completion_and_restart() {
         ThreadHandle::start("deduplicate".into(), DynModelSession::new(ReusedCallModel)).unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+            prepare_text("tick", "tick")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
                 .foreground_coexisting(),
@@ -286,21 +287,39 @@ impl ModelSession for FailsOnce {
 #[tokio::test]
 async fn retry_uses_latest_failure_and_rejects_changed_context_or_tool_plan() {
     use pl_core::thread::{ContextReplacementReason, ReplaceContext, StepInput, ThreadError};
-    for mutation in ["none", "context", "tools", "presentation"] {
+    use pl_core::tool::opaque::ToolExposure;
+
+    let tick = || {
+        prepare_text("tick", "tick")
+            .unwrap()
+            .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
+    };
+    for mutation in [
+        "none",
+        "context",
+        "tools",
+        "presentation",
+        "capability",
+        "exposure",
+        "parallel",
+        "equivalent",
+    ] {
         let thread = ThreadHandle::start(
             format!("retry-{mutation}"),
             DynModelSession::new(FailsOnce(true)),
         )
         .unwrap();
-        if mutation == "presentation" {
-            thread
+        match mutation {
+            "presentation" | "capability" | "exposure" | "equivalent" => {
+                thread.register_tools(vec![tick()]).await.unwrap();
+            }
+            "parallel" => thread
                 .register_tools(vec![
-                    Registration::prepare("tick".into(), OpaquePayload::text("tick"))
-                        .unwrap()
-                        .attach(pl_core::tool::opaque::RuntimeTool::new(Tick)),
+                    tick().with_exposure(ToolExposure::Dual { parallel: false }),
                 ])
                 .await
-                .unwrap();
+                .unwrap(),
+            _ => {}
         }
         thread
             .step(StepInput {
@@ -329,32 +348,26 @@ async fn retry_uses_latest_failure_and_rejects_changed_context_or_tool_plan() {
                 })
                 .await
                 .unwrap();
-        } else if mutation == "tools" {
-            thread
-                .register_tools(vec![
-                    Registration::prepare("tick".into(), OpaquePayload::text("tick"))
-                        .unwrap()
-                        .attach(pl_core::tool::opaque::RuntimeTool::new(Tick)),
-                ])
-                .await
-                .unwrap();
-        } else if mutation == "presentation" {
-            thread
-                .register_tools(vec![
-                    Registration::prepare("tick".into(), OpaquePayload::text("tick"))
-                        .unwrap()
-                        .attach(pl_core::tool::opaque::RuntimeTool::new(Tick))
-                        .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
-                            "vendor.tick@changed",
-                        )),
-                ])
-                .await
-                .unwrap();
+        } else {
+            let replacement = match mutation {
+                "tools" | "equivalent" => Some(tick()),
+                "presentation" => Some(tick().with_presentation_contract(
+                    pl_core::model::ToolPresentationContract::new("vendor.tick@changed"),
+                )),
+                "capability" => Some(tick().with_nested_calls()),
+                "exposure" | "parallel" => {
+                    Some(tick().with_exposure(ToolExposure::Dual { parallel: true }))
+                }
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                thread.register_tools(vec![replacement]).await.unwrap();
+            }
         }
         let result = thread
             .retry_attempt("failed".into(), "retried".into(), CancellationToken::new())
             .await;
-        if mutation == "none" {
+        if matches!(mutation, "none" | "equivalent") {
             result.unwrap();
         } else {
             assert!(matches!(result, Err(ThreadError::InvalidContext)));
@@ -416,7 +429,7 @@ async fn execution_receipts_are_reliable_but_only_latest_is_resident() {
         ThreadHandle::start("receipts".into(), DynModelSession::new(RepeatingModel(0))).unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tick".into(), OpaquePayload::text("tick"))
+            prepare_text("tick", "tick")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(Receipts(
                     last.clone(),

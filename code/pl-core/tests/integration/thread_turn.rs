@@ -1,5 +1,6 @@
 use crate::support;
 use crate::tool_support;
+use crate::tool_support::prepare_text;
 
 use std::sync::{
     Arc, Mutex,
@@ -65,7 +66,11 @@ async fn empty_identity_preparation_keeps_resources_available_for_valid_registra
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let tool = RetiringTool(events);
     assert!(matches!(
-        Registration::prepare(String::new(), OpaquePayload::text("retiring")),
+        Registration::prepare(
+            String::new(),
+            pl_agent_tool::ToolDefinition::text("retiring", "Retiring fixture").unwrap(),
+            false,
+        ),
         Err(pl_core::tool::opaque::RegistryError::EmptyIdentity)
     ));
     assert!(
@@ -73,8 +78,7 @@ async fn empty_identity_preparation_keeps_resources_available_for_valid_registra
         "preparation consumed resources"
     );
 
-    let prepared =
-        Registration::prepare("retiring".into(), OpaquePayload::text("retiring")).unwrap();
+    let prepared = prepare_text("retiring", "retiring").unwrap();
     let (model, _) = ScriptedModel::new(&[]);
     let thread =
         ThreadHandle::start("prepare-resource".into(), DynModelSession::new(model)).unwrap();
@@ -97,13 +101,9 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
     for _ in 0..50 {
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         thread
-            .register_tools(vec![
-                Registration::prepare("retiring".into(), OpaquePayload::text("retiring"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                        events,
-                    ))),
-            ])
+            .register_tools(vec![prepare_text("retiring", "retiring").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+            )])
             .await
             .unwrap();
         thread.register_tools(Vec::new()).await.unwrap();
@@ -119,11 +119,9 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
         .map(|_| {
             let (events, received) = tokio::sync::mpsc::unbounded_channel();
             rejected_events.push(received);
-            Registration::prepare("duplicate".into(), OpaquePayload::text("duplicate"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                    events,
-                )))
+            prepare_text("duplicate", "duplicate").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+            )
         })
         .collect();
     assert!(thread.register_tools(candidates).await.is_err());
@@ -140,7 +138,7 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let authorization = pl_core::tool::opaque::ToolAuthorization::unique();
     authorization.revoke();
-    let rejected_tool = Registration::prepare("rejected".into(), OpaquePayload::text("rejected"))
+    let rejected_tool = prepare_text("rejected", "rejected")
         .unwrap()
         .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
             events,
@@ -168,7 +166,7 @@ async fn revoked_late_registration_is_rejected_and_closed_by_original_owner() {
     let thread = ThreadHandle::start("late-revoked".into(), DynModelSession::new(model)).unwrap();
     let authorization = ToolAuthorization::unique();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let candidate = Registration::prepare("late".into(), OpaquePayload::text("late"))
+    let candidate = prepare_text("late", "late")
         .unwrap()
         .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
             events,
@@ -249,18 +247,16 @@ async fn tool_cleanup_retains_original_failure_and_retries_only_unfinished_insta
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         thread
             .register_tools(vec![
-                Registration::prepare("failed".into(), OpaquePayload::text("failed"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(FailingClose {
+                prepare_text("failed", "failed").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(FailingClose {
                         first: AtomicBool::new(true),
                         panic_on_first,
                         events: events.clone(),
-                    })),
-                Registration::prepare("successful".into(), OpaquePayload::text("successful"))
-                    .unwrap()
-                    .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                        events,
-                    ))),
+                    }),
+                ),
+                prepare_text("successful", "successful").unwrap().attach(
+                    pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+                ),
             ])
             .await
             .unwrap();
@@ -338,7 +334,7 @@ async fn direct_tool_segment_starts_together_before_waiting_for_results() {
             ["first", "second"]
                 .into_iter()
                 .map(|id| {
-                    Registration::prepare(id.into(), OpaquePayload::text(id))
+                    prepare_text(id, id)
                         .unwrap()
                         .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                             events: events.clone(),
@@ -375,7 +371,7 @@ async fn new_input_detaches_direct_calls_and_skips_the_unstarted_serial_call() {
     let release = Arc::new(tokio::sync::Notify::new());
     let mut registrations = ["slow-first", "slow-last"]
         .map(|id| {
-            Registration::prepare(id.into(), OpaquePayload::text(id))
+            prepare_text(id, id)
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                     events: events.clone(),
@@ -386,20 +382,16 @@ async fn new_input_detaches_direct_calls_and_skips_the_unstarted_serial_call() {
         .collect::<Vec<_>>();
     let serial_started = Arc::new(AtomicBool::new(false));
     registrations.push(
-        Registration::prepare("serial".into(), OpaquePayload::text("serial"))
+        prepare_text("serial", "serial")
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(SideEffectTool(
                 serial_started.clone(),
             )))
             .foreground_coexisting(),
     );
-    registrations.push(
-        Registration::prepare("quick".into(), OpaquePayload::text("quick"))
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(RetiringTool(
-                events,
-            ))),
-    );
+    registrations.push(prepare_text("quick", "quick").unwrap().attach(
+        pl_core::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+    ));
     thread.register_tools(registrations).await.unwrap();
     let running = {
         let thread = thread.clone();
@@ -530,7 +522,7 @@ async fn stopping_at_a_foreground_barrier_keeps_unstarted_results_in_call_order(
     let release = Arc::new(tokio::sync::Notify::new());
     let later_started = Arc::new(AtomicBool::new(false));
     let mut registrations = vec![
-        Registration::prepare("gate".into(), OpaquePayload::text("gate"))
+        prepare_text("gate", "gate")
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                 events,
@@ -539,7 +531,7 @@ async fn stopping_at_a_foreground_barrier_keeps_unstarted_results_in_call_order(
             .foreground_coexisting(),
     ];
     registrations.extend(["z-later", "a-later"].map(|id| {
-        Registration::prepare(id.into(), OpaquePayload::text(id))
+        prepare_text(id, id)
             .unwrap()
             .attach(pl_core::tool::opaque::RuntimeTool::new(SideEffectTool(
                 later_started.clone(),
@@ -585,6 +577,232 @@ async fn an_accepted_result_survives_authority_revocation() {
     replaced_executor_result_is_committed(true).await;
 }
 
+#[tokio::test]
+async fn dual_exposure_shares_instance_policy_and_revocation_across_both_entry_points() {
+    use pl_agent_tool::{Tool, ToolDefinition};
+    use pl_core::{
+        model::{
+            ModelError, ModelRequest, ModelSession, ModelToolCall, PreparedModelCall, ToolCallMode,
+        },
+        thread::ToolOutcome,
+        tool::{
+            execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
+            opaque::{RegistryError, RuntimeTool, ToolAuthorization, ToolExposure},
+        },
+    };
+    use std::{
+        sync::{LazyLock, atomic::AtomicUsize},
+        time::Duration,
+    };
+    use tokio::sync::Notify;
+
+    struct Batch(bool);
+    impl ModelSession for Batch {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let calls = if std::mem::take(&mut self.0) {
+                assert_eq!(
+                    request
+                        .tools
+                        .iter()
+                        .map(|tool| tool.tool_id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["control", "dispatch", "dual"]
+                );
+                assert_eq!(request.solo_tool_ids.as_ref(), ["control"]);
+                assert_eq!(request.tool_call_mode, ToolCallMode::Parallel);
+                [
+                    ("top-before", "dual"),
+                    ("dispatch", "dispatch"),
+                    ("top-after", "dual"),
+                ]
+                .into_iter()
+                .map(|(id, tool)| ModelToolCall {
+                    call_id: id.into(),
+                    tool_id: tool.into(),
+                    arguments: OpaquePayload::text("count"),
+                    presentation_contract: None,
+                    rejection: None,
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
+            Ok(PreparedModelCall::new(async move {
+                Ok(support::response(&request, calls))
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountPolicy;
+    impl ExecutionPolicy for CountPolicy {
+        async fn authorize(
+            &self,
+            _: &OpaquePayload,
+            _: &CallContext,
+        ) -> Result<ExecutionGrant, ToolError> {
+            Ok(ExecutionGrant::default().with_capability("count"))
+        }
+    }
+
+    struct Counter(AtomicUsize);
+    impl Tool for Counter {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("dual", "Count calls on this instance").unwrap()
+            });
+            &DEFINITION
+        }
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            assert!(context.grant.contains("count"));
+            let count = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(ToolOutput::json(serde_json::json!(count)))
+        }
+    }
+
+    struct Dispatch {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    impl Tool for Dispatch {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("dispatch", "Dispatch through the frozen catalog").unwrap()
+            });
+            &DEFINITION
+        }
+        async fn execute(
+            &self,
+            input: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let access = context.tasks.as_ref().unwrap();
+            let catalog = access.nested_tools();
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].declaration.tool_id, "dual");
+            assert!(catalog[0].parallel);
+            assert!(matches!(
+                access
+                    .call_nested(
+                        "control".into(),
+                        input.clone(),
+                        context.cancellation.clone()
+                    )
+                    .await,
+                Err(ThreadError::ToolPermissionRevoked)
+            ));
+            let child = access
+                .call_nested("dual".into(), input.clone(), context.cancellation.clone())
+                .await
+                .unwrap();
+            assert!(matches!(child.outcome(), ToolOutcome::Succeeded));
+            assert_eq!(child.output().unwrap().data(), Some(&serde_json::json!(2)));
+            self.entered.notify_one();
+            self.release.notified().await;
+            let child = access
+                .call_nested("dual".into(), input, context.cancellation)
+                .await
+                .unwrap();
+            assert!(
+                matches!(child.outcome(), ToolOutcome::Failed(error) if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))
+            );
+            Ok(ToolOutput::text("nested revocation observed".into()))
+        }
+    }
+
+    let thread =
+        ThreadHandle::start("dual-exposure".into(), DynModelSession::new(Batch(true))).unwrap();
+    let control = || tool("control", &Default::default()).with_turn_completion();
+    assert!(
+        matches!(thread.register_tools(vec![control().with_exposure(ToolExposure::Dual { parallel: true })]).await,
+        Err(ThreadError::Registry(RegistryError::NestedExposureDenied(id))) if id == "control")
+    );
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let authority = ToolAuthorization::unique();
+    thread
+        .register_tools(vec![
+            control(),
+            prepare_text("dual", "dual")
+                .unwrap()
+                .attach(RuntimeTool::new(Counter(AtomicUsize::new(0))))
+                .with_execution_policy(ExecutionPolicyHandle::new(CountPolicy))
+                .with_authorization(authority.clone())
+                .with_exposure(ToolExposure::Dual { parallel: true }),
+            prepare_text("dispatch", "dispatch")
+                .unwrap()
+                .attach(RuntimeTool::new(Dispatch {
+                    entered: entered.clone(),
+                    release: release.clone(),
+                }))
+                .with_nested_calls()
+                .foreground_coexisting(),
+        ])
+        .await
+        .unwrap();
+    let run = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(turn("dual")).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    authority.revoke();
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let effects = thread.effects().await.unwrap();
+    let deliveries = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .collect::<Vec<_>>();
+    let direct = deliveries
+        .iter()
+        .find(|delivery| delivery.call_id == "top-before")
+        .unwrap();
+    assert!(matches!(direct.outcome, ToolOutcome::Succeeded));
+    assert_eq!(direct.output.data(), Some(&serde_json::json!(1)));
+    let dispatch = deliveries
+        .iter()
+        .find(|delivery| delivery.call_id == "dispatch")
+        .unwrap();
+    assert_eq!(
+        dispatch.output.data(),
+        Some(&serde_json::json!("nested revocation observed"))
+    );
+    let revoked = deliveries
+        .iter()
+        .find(|delivery| delivery.call_id == "top-after")
+        .unwrap();
+    assert!(
+        matches!(&revoked.outcome, ToolOutcome::Failed(error) if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))
+    );
+    thread.close().await.unwrap();
+}
+
 async fn replaced_executor_result_is_committed(revoke: bool) {
     let authority = pl_core::tool::opaque::ToolAuthorization::unique();
     let (model, _) = ScriptedModel::new(&["leased"]);
@@ -593,7 +811,7 @@ async fn replaced_executor_result_is_committed(revoke: bool) {
     let release = Arc::new(tokio::sync::Notify::new());
     thread
         .register_tools(vec![
-            Registration::prepare("leased".into(), OpaquePayload::text("leased"))
+            prepare_text("leased", "leased")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(InFlightTool {
                     events,
@@ -663,7 +881,7 @@ async fn tool_receives_the_committed_start_fact_as_its_history_fence() {
     let fences = Arc::new(Mutex::new(Vec::new()));
     thread
         .register_tools(vec![
-            Registration::prepare("fenced".into(), OpaquePayload::text("fenced tool"))
+            prepare_text("fenced", "fenced tool")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(FenceTool(
                     fences.clone(),

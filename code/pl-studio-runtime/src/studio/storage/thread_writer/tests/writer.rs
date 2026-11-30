@@ -7,6 +7,84 @@ use pl_core::thread::{ToolDeliveryTarget, history_sink::HistorySink};
 use sea_orm::{ConnectionTrait, Database};
 
 #[tokio::test]
+async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source() -> Result<()> {
+    use crate::studio::thread_factory::recovery::load_current_for_recovery;
+    use pl_agent_tool::InputFormat;
+    use pl_core::thread::current::ThreadCurrent;
+    use serde_json::json;
+
+    let original = include_bytes!("../../current_file/current_v2.json");
+    let directory = tempfile::tempdir()?;
+    let store = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
+    let thread = test_thread("saved-tool-catalog");
+    super::storage_fault_tests::register_test_thread(&store, &thread).await?;
+    let session = store.registered_session_paths(&thread.id)?;
+    std::fs::create_dir_all(session.root())?;
+    let path = session.current_file();
+    let backups = session.root().join("migration-backups");
+    let backup = backups.join("current-tool-declaration-v2/current.original.json");
+    std::fs::write(&path, original)?;
+    assert!(ThreadCurrent::from_json(original, &thread.id).is_err());
+    let prepared = store
+        .load_current_read_only(&thread)
+        .await?
+        .context("read-only Current")?;
+    assert_eq!(prepared.schema_version, 3);
+    assert_eq!(prepared.snapshot_revision, 23);
+    let offered = &prepared.model_call.as_ref().unwrap().tools[0];
+    assert_eq!(offered.tool_id, "offered-internal");
+    assert_eq!(offered.definition.name(), "lookup");
+    assert_eq!(
+        offered.definition.input(),
+        &InputFormat::JsonSchema(json!({"type":"object","x-input":42}))
+    );
+    assert_eq!(
+        offered.definition.output_schema(),
+        Some(&json!({"type":"string","x-output":17}))
+    );
+    assert!(offered.allow_programmatic);
+    assert_eq!(
+        offered.presentation_contract.as_ref().unwrap().as_str(),
+        "opaque.lookup@17"
+    );
+    let discovered = &prepared.state.discovered_tools[0];
+    assert_eq!(discovered.tool_id, "discovered-internal");
+    assert_eq!(discovered.definition.name(), "note");
+    assert_eq!(discovered.definition.input(), &InputFormat::Text);
+    assert!(!discovered.allow_programmatic);
+    assert_eq!(discovered.presentation_contract, None);
+    assert_eq!(std::fs::read(&path)?, original.as_slice());
+    assert!(!backups.exists());
+
+    let mut invalid: serde_json::Value = serde_json::from_slice(original)?;
+    invalid["state"]["discoveredTools"][0]["declaration"]["version"] = 99.into();
+    let invalid = serde_json::to_vec(&invalid)?;
+    std::fs::write(&path, &invalid)?;
+    assert!(load_current_for_recovery(&store, &thread).await.is_err());
+    assert_eq!(std::fs::read(&path)?, invalid);
+    assert!(!backups.exists());
+
+    std::fs::write(&path, original)?;
+    std::fs::create_dir_all(backup.parent().unwrap())?;
+    std::fs::write(&backup, b"another original")?;
+    assert!(load_current_for_recovery(&store, &thread).await.is_err());
+    assert_eq!(std::fs::read(&path)?, original.as_slice());
+    assert_eq!(std::fs::read(&backup)?, b"another original");
+    std::fs::remove_file(&backup)?;
+    load_current_for_recovery(&store, &thread)
+        .await?
+        .context("upgraded Current")?;
+    let published = ThreadCurrent::from_json(&std::fs::read(path)?, &thread.id)?;
+    assert_eq!(
+        serde_json::to_value(published)?,
+        serde_json::to_value(prepared)?
+    );
+    assert_eq!(std::fs::read(backup)?, original.as_slice());
+    assert!(!session.history_database().exists());
+    Ok(())
+}
+
+#[tokio::test]
 async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() -> Result<()> {
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
     use pl_core::thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent};
@@ -20,22 +98,21 @@ async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() ->
         serde_json::to_value(ThreadCurrent::new(thread.id.clone(), RuntimeEpoch::new()))?;
     legacy["schemaVersion"] = 1.into();
     legacy["snapshotRevision"] = 19.into();
+    legacy["state"]["discoveredTools"] = serde_json::json!([{
+        "toolId": "v1-tool", "declaration": {"format": "pl.model.tool-spec", "version": 1,
+            "content": r#"{"kind":"custom","name":"old","description":"Original","format":{"type":"text"}}"#}
+    }]);
     let original = serde_json::to_vec_pretty(&legacy)?;
     std::fs::create_dir_all(session.root())?;
     std::fs::write(session.current_file(), &original)?;
-    assert!(
-        store
-            .state_for(&thread.workspace_id, &thread.id)?
-            .load_current()
-            .await
-            .is_err()
-    );
+    assert!(store.load_current_read_only(&thread).await.is_err());
 
     let recovered = load_current_for_recovery(&store, &thread)
         .await?
         .context("missing legacy Current")?;
     assert_eq!(recovered.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(recovered.snapshot_revision, 19);
+    assert_eq!(recovered.state.discovered_tools[0].definition.name(), "old");
     assert_eq!(
         std::fs::read(
             session
@@ -1174,7 +1251,6 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         },
     };
     use pl_model::{
-        completion::ToolSpec,
         model::{ModelDefinition, ModelTransportProfile},
         runtime::ThreadModel,
     };
@@ -1227,13 +1303,12 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
     let model = ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement());
     let tools = Arc::from([ModelToolDeclaration {
         tool_id: "lookup".into(),
-        declaration: pl_model::runtime::thread_tool_declaration(&ToolSpec::Function {
-            name: "lookup".into(),
-            description: "Look up a fixture".into(),
-            input_schema: json!({"type":"object","properties":{"q":{"type":"integer"}},"required":["q"]}),
-            allowed_callers: Vec::new(),
-            output_schema: None,
-        })?,
+        definition: pl_agent_tool::ToolDefinition::json(
+            "lookup",
+            "Look up a fixture",
+            json!({"type":"object","properties":{"q":{"type":"integer"}},"required":["q"]}),
+        )?,
+        allow_programmatic: false,
         presentation_contract: None,
     }]);
     let user = |id: &str, turn: &str, text: &str| ContextRecord {

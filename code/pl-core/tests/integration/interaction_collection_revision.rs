@@ -1,4 +1,5 @@
 use crate::support;
+use crate::tool_support::prepare_text;
 
 use std::{
     sync::{
@@ -22,7 +23,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, RuntimeTool, ToolError},
+        opaque::{CallContext, RuntimeTool, ToolError},
     },
 };
 use tokio_util::sync::CancellationToken;
@@ -374,15 +375,14 @@ async fn tool_thread_with_mode(
         .attach_history(HistorySinkHandle::new(capture.clone()))
         .await
         .unwrap();
-    let registration =
-        Registration::prepare("controlled".into(), OpaquePayload::text("controlled"))
-            .unwrap()
-            .attach(RuntimeTool::new(ControlledTool {
-                permission,
-                reveal_hidden: matches!(mode, ToolMode::Reveal),
-                release: release.clone(),
-                executions: executions.clone(),
-            }));
+    let registration = prepare_text("controlled", "controlled")
+        .unwrap()
+        .attach(RuntimeTool::new(ControlledTool {
+            permission,
+            reveal_hidden: matches!(mode, ToolMode::Reveal),
+            release: release.clone(),
+            executions: executions.clone(),
+        }));
     let mut registrations = vec![match mode {
         ToolMode::Foreground => registration.with_interactions().foreground_coexisting(),
         ToolMode::Reveal => registration
@@ -392,7 +392,7 @@ async fn tool_thread_with_mode(
     }];
     if matches!(mode, ToolMode::Reveal) {
         registrations.push(
-            Registration::prepare("hidden".into(), OpaquePayload::text("hidden"))
+            prepare_text("hidden", "hidden")
                 .unwrap()
                 .attach(RuntimeTool::new(ControlledTool {
                     permission: false,

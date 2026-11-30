@@ -111,10 +111,9 @@ impl pl_agent_tool::Tool for CommandResult {
 }
 
 fn query_registration() -> Result<Registration> {
-    Ok(TaskControlKind::Query.registration(
-        query_definition(),
-        Registration::prepare(QUERY.into(), OpaquePayload::text(QUERY))?,
-    ))
+    let definition = query_definition();
+    let prepared = Registration::prepare(QUERY.into(), definition.clone(), true)?;
+    Ok(TaskControlKind::Query.registration(definition, prepared))
 }
 
 async fn run_turn(owner: &ThreadHandle, turn: &str) -> Result<()> {
@@ -210,14 +209,14 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         .attach_history(HistorySinkHandle::new(fixture.sink.clone()))
         .await?;
     let projector = spawn_live_projection_for_thread(fixture.store.clone(), id);
+    let command = pl_core::tool::opaque::RuntimeTool::new(CommandResult {
+        executions: executions.clone(),
+        result,
+    });
     owner
         .register_tools(vec![
-            Registration::prepare(TOOL_EXEC.into(), OpaquePayload::text(TOOL_EXEC))?.attach(
-                pl_core::tool::opaque::RuntimeTool::new(CommandResult {
-                    executions: executions.clone(),
-                    result,
-                }),
-            ),
+            Registration::prepare(TOOL_EXEC.into(), command.definition().clone(), false)?
+                .attach(command),
             query_registration()?,
         ])
         .await?;

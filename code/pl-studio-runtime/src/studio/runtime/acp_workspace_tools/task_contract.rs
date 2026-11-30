@@ -3,7 +3,7 @@
 use anyhow::Result;
 use pl_agent_tool::{ToolDefinition, typed::output_schema_for};
 use pl_core::thread::cold::OutputRepair;
-use pl_core::thread::task::TaskStatusView;
+use pl_tool::task_control::TaskStatusView;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

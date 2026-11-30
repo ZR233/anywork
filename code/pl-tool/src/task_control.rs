@@ -1,11 +1,9 @@
 //! Model-callable task controls over the Thread's restricted task capability.
+mod wait;
+
 use pl_core::{
     context::OpaquePayload,
-    thread::{
-        TaskAccess, ThreadError, ToolOutcome,
-        plan_wait::{PlanWait, WaitSpec, WaitTasksView},
-        task::TaskStatusView,
-    },
+    thread::{TaskAccess, ThreadError, ToolOutcome},
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
@@ -15,6 +13,32 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 pub use pl_core::thread::task::{TaskRecord, TaskStatus};
+pub use wait::{
+    InboxMatch, WaitEventSource, WaitKind, WaitMode, WaitSpec, WaitStatus, WaitTaskRef,
+    WaitTasksView,
+};
+
+/// Model-visible task status without the scheduler's internal links.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskStatusView {
+    pub task_id: String,
+    pub tool_id: String,
+    #[schemars(with = "String")]
+    pub status: TaskStatus,
+    pub cancel_requested: bool,
+}
+
+impl From<&TaskRecord> for TaskStatusView {
+    fn from(task: &TaskRecord) -> Self {
+        Self {
+            task_id: task.id.clone(),
+            tool_id: task.tool_id.clone(),
+            status: task.status,
+            cancel_requested: task.cancel_requested,
+        }
+    }
+}
 
 /// Task control appearance; scheduling and state transitions remain in core.
 #[derive(Debug, Clone, Copy)]
@@ -38,7 +62,7 @@ impl TaskControlKind {
         prepared: pl_core::tool::opaque::PreparedRegistration,
     ) -> Registration {
         match self {
-            Self::Wait => PlanWait::registration(definition, prepared),
+            Self::Wait => wait::WaitTool::registration(definition, prepared),
             Self::Query => prepared.attach(pl_agent_tool::ToolHandle::new(TaskControlTool {
                 definition,
                 cancel: false,

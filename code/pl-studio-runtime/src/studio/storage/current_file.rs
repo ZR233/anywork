@@ -35,7 +35,7 @@ pub(crate) async fn read_for_upgrade(
     thread_id: &str,
 ) -> Result<(ThreadCurrent, Vec<u8>)> {
     let file = CurrentFile::new(directory.into(), thread_id.to_owned());
-    file.load_with_bytes(true)
+    file.load_with_bytes(CurrentRead::Maintenance)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Thread current is missing"))
 }
@@ -49,17 +49,37 @@ fn current_version(bytes: &[u8]) -> Result<u32> {
     Ok(serde_json::from_slice::<Header>(bytes)?.schema_version)
 }
 
-fn decode_for_upgrade(bytes: &[u8], thread_id: &str) -> Result<ThreadCurrent> {
-    if current_version(bytes)? == 1 {
-        let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
-        super::tool_result_upgrade::upgrade_state(&mut old)?;
-        old["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
-        let mut current = ThreadCurrent::from_json(&serde_json::to_vec(&old)?, thread_id)?;
-        super::tool_result_upgrade::upgrade_pending_tool_messages(&mut current.state)?;
-        Ok(current)
-    } else {
-        Ok(ThreadCurrent::from_json(bytes, thread_id)?)
+#[derive(Clone, Copy)]
+pub(super) enum CurrentRead {
+    Strict,
+    ReadOnly,
+    Maintenance,
+}
+
+fn decode_current(bytes: &[u8], thread_id: &str, mode: CurrentRead) -> Result<ThreadCurrent> {
+    if matches!(mode, CurrentRead::Strict) {
+        return Ok(ThreadCurrent::from_json(bytes, thread_id)?);
     }
+    let version = current_version(bytes)?;
+    if version != 2 && !(version == 1 && matches!(mode, CurrentRead::Maintenance)) {
+        return Ok(ThreadCurrent::from_json(bytes, thread_id)?);
+    }
+    let mut old: serde_json::Value = serde_json::from_slice(bytes)?;
+    if version == 1 {
+        super::tool_result_upgrade::upgrade_state(&mut old)?;
+    }
+    if let Some(tools) = old.pointer_mut("/state/discoveredTools") {
+        super::saved_tools::upgrade_catalog(tools)?;
+    }
+    if let Some(tools) = old.pointer_mut("/modelCall/tools") {
+        super::saved_tools::upgrade_catalog(tools)?;
+    }
+    old["schemaVersion"] = CURRENT_SCHEMA_VERSION.into();
+    let mut current = ThreadCurrent::from_json(&serde_json::to_vec(&old)?, thread_id)?;
+    if version == 1 {
+        super::tool_result_upgrade::upgrade_pending_tool_messages(&mut current.state)?;
+    }
+    Ok(current)
 }
 
 pub(crate) async fn verify_for_upgrade(
@@ -125,9 +145,14 @@ impl CurrentFile {
         &self.thread_id
     }
 
+    #[cfg(test)]
     pub(super) async fn load(&self) -> Result<Option<ThreadCurrent>> {
+        self.read(CurrentRead::Strict).await
+    }
+
+    pub(super) async fn read(&self, mode: CurrentRead) -> Result<Option<ThreadCurrent>> {
         Ok(self
-            .load_with_bytes(false)
+            .load_with_bytes(mode)
             .await?
             .map(|(current, _)| current))
     }
@@ -149,7 +174,7 @@ impl CurrentFile {
         let schema = current_version(&bytes).context("read Current schema for maintenance")?;
         match schema {
             CURRENT_SCHEMA_VERSION => Ok(None),
-            1 => Ok(Some(bytes)),
+            1 | 2 => Ok(Some(bytes)),
             other => anyhow::bail!("unsupported current schema {other}"),
         }
     }
@@ -158,14 +183,19 @@ impl CurrentFile {
         &self,
         original: Vec<u8>,
     ) -> Result<(ThreadCurrent, Vec<u8>)> {
-        self.decode_and_verify(original, true).await
+        self.decode_and_verify(original, CurrentRead::Maintenance)
+            .await
     }
 
     /// The coordinator owns Current admission for this directory through legacy publication.
     pub(super) fn publish_legacy(&self, current: &ThreadCurrent, original: &[u8]) -> Result<()> {
         let encoded = serde_json::to_vec(current)?;
         let backup_root = self.directory.join("migration-backups");
-        let backup = backup_root.join("current-tool-result-v1");
+        let backup = backup_root.join(match current_version(original)? {
+            1 => "current-tool-result-v1",
+            2 => "current-tool-declaration-v2",
+            other => anyhow::bail!("unsupported current migration source {other}"),
+        });
         std::fs::create_dir_all(&backup)?;
         #[cfg(unix)]
         for directory in [&backup, &backup_root, &self.directory] {
@@ -180,24 +210,25 @@ impl CurrentFile {
         } else {
             pl_tool::workspace::write_file_atomically(&backup, original)?;
         }
-        pl_tool::workspace::write_file_atomically(&self.directory.join(CURRENT_FILE_NAME), &encoded)
+        let path = self.directory.join(CURRENT_FILE_NAME);
+        ensure!(
+            std::fs::read(&path)? == original,
+            "Current source changed during migration"
+        );
+        pl_tool::workspace::write_file_atomically(&path, &encoded)
             .context("publish upgraded Current")
     }
 
     async fn decode_and_verify(
         &self,
         bytes: Vec<u8>,
-        upgrade: bool,
+        mode: CurrentRead,
     ) -> Result<(ThreadCurrent, Vec<u8>)> {
         let path = self.directory.join(CURRENT_FILE_NAME);
         let file = self.clone();
         let (current, bytes) = tokio::task::spawn_blocking(move || {
-            let current = if upgrade {
-                decode_for_upgrade(&bytes, &file.thread_id)
-            } else {
-                ThreadCurrent::from_json(&bytes, &file.thread_id).map_err(anyhow::Error::from)
-            }
-            .with_context(|| format!("invalid Thread current {}", path.display()))?;
+            let current = decode_current(&bytes, &file.thread_id, mode)
+                .with_context(|| format!("invalid Thread current {}", path.display()))?;
             Ok::<_, anyhow::Error>((current, bytes))
         })
         .await
@@ -211,12 +242,12 @@ impl CurrentFile {
         Ok((current, bytes))
     }
 
-    async fn load_with_bytes(&self, upgrade: bool) -> Result<Option<(ThreadCurrent, Vec<u8>)>> {
+    async fn load_with_bytes(&self, mode: CurrentRead) -> Result<Option<(ThreadCurrent, Vec<u8>)>> {
         let started = Instant::now();
         let Some(bytes) = self.read_bytes().await? else {
             return Ok(None);
         };
-        let (current, bytes) = self.decode_and_verify(bytes, upgrade).await?;
+        let (current, bytes) = self.decode_and_verify(bytes, mode).await?;
         tracing::debug!(target: "current_work",
             thread_id = self.thread_id,
             current_load_ms = started.elapsed().as_secs_f64() * 1000.0,

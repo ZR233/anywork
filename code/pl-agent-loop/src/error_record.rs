@@ -101,6 +101,29 @@ pub(crate) struct BoundaryPanic {
     message: String,
 }
 
+impl BoundaryPanic {
+    fn from_payload(operation: &'static str, payload: Box<dyn std::any::Any + Send>) -> Self {
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| {
+                payload
+                    .downcast_ref::<&str>()
+                    .map(|message| (*message).to_owned())
+            })
+            .unwrap_or_else(|| "non-text panic payload".into());
+        Self { operation, message }
+    }
+}
+
+pub(crate) fn catch_sync_boundary<T>(
+    operation: &'static str,
+    work: impl FnOnce() -> T,
+) -> Result<T, BoundaryPanic> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+        .map_err(|payload| BoundaryPanic::from_payload(operation, payload))
+}
+
 pub(crate) async fn catch_boundary<T>(
     operation: &'static str,
     future: impl std::future::Future<Output = T> + Send,
@@ -109,16 +132,5 @@ pub(crate) async fn catch_boundary<T>(
     std::panic::AssertUnwindSafe(future)
         .catch_unwind()
         .await
-        .map_err(|payload| {
-            let message = payload
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| {
-                    payload
-                        .downcast_ref::<&str>()
-                        .map(|message| (*message).to_owned())
-                })
-                .unwrap_or_else(|| "non-text panic payload".into());
-            BoundaryPanic { operation, message }
-        })
+        .map_err(|payload| BoundaryPanic::from_payload(operation, payload))
 }

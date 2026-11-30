@@ -185,7 +185,11 @@ struct PendingReport<'a> {
 
 /// The caller holds its maintenance admission gate while deciding whether
 /// existing writers must retire. Reading an already current store never does.
-pub(crate) async fn requires_history_upgrade(path: &Path, thread_id: &str) -> Result<bool> {
+pub(crate) async fn requires_history_upgrade(
+    path: &Path,
+    thread_id: &str,
+    session_dir: &Path,
+) -> Result<bool> {
     let read = schema::connect(path, true, false).await?;
     let required = match classify_source(&read).await? {
         SourceFormat::Legacy(24) => {
@@ -193,7 +197,8 @@ pub(crate) async fn requires_history_upgrade(path: &Path, thread_id: &str) -> Re
             true
         }
         SourceFormat::Legacy(_) => {
-            crate::studio::storage::history::validate_layout_source(&read, thread_id).await?;
+            crate::studio::storage::history::validate_layout_source(&read, thread_id, session_dir)
+                .await?;
             true
         }
         SourceFormat::Schema25 => {
@@ -401,7 +406,7 @@ async fn upgrade_through_schema27(
             "pre-schema 25 history has a pending schema 25 -> 26 report".into(),
         ));
     }
-    crate::studio::storage::history::validate_layout_source(&read, thread_id).await?;
+    crate::studio::storage::history::validate_layout_source(&read, thread_id, session_dir).await?;
     let original_identity = read_legacy_identity(&read).await?;
     read.close().await?;
 
@@ -421,6 +426,7 @@ async fn upgrade_through_schema27(
         prepare_directory(session_dir, &operation_dir)?;
         prepare_older_history(
             history_path,
+            session_dir,
             &operation_dir,
             thread_id,
             original_identity,
@@ -430,6 +436,7 @@ async fn upgrade_through_schema27(
     };
     let (backup_path, backup_counts) = make_backup(
         history_path,
+        session_dir,
         &operation_dir,
         thread_id,
         &identity.0,
@@ -438,7 +445,7 @@ async fn upgrade_through_schema27(
     )
     .await?;
 
-    let source = V24HistorySource::open(history_path, thread_id).await?;
+    let source = V24HistorySource::open(history_path, thread_id, session_dir).await?;
     let counts = source_table_rows(&source).await?;
     if counts != backup_counts {
         source.close().await?;
@@ -450,7 +457,8 @@ async fn upgrade_through_schema27(
         prepare_current(&source, thread_id, session_dir, &operation_dir, files).await?;
 
     let writer = schema::connect_for_migration(history_path).await?;
-    crate::studio::storage::history::validate_layout_source(&writer, thread_id).await?;
+    crate::studio::storage::history::validate_layout_source(&writer, thread_id, session_dir)
+        .await?;
     let database_id = identity.0.clone();
     let report_thread_id = thread_id.to_owned();
     let stage_path = pending_v24.path.to_path_buf();
@@ -843,6 +851,7 @@ fn prepare_directory(anchor: &Path, target: &Path) -> Result<()> {
 
 async fn make_backup(
     history_path: &Path,
+    session_dir: &Path,
     operation_dir: &Path,
     thread_id: &str,
     database_id: &str,
@@ -851,7 +860,8 @@ async fn make_backup(
 ) -> Result<(PathBuf, BTreeMap<String, u64>)> {
     let temporary = vacuum_backup_candidate(history_path, operation_dir, 24).await?;
     let backup_read = schema::connect(&temporary, true, false).await?;
-    crate::studio::storage::history::validate_layout_source(&backup_read, thread_id).await?;
+    crate::studio::storage::history::validate_layout_source(&backup_read, thread_id, session_dir)
+        .await?;
     if legacy_identity(&backup_read, thread_id).await? != (database_id.to_owned(), watermark) {
         return Err(HistoryError::Integrity(
             "schema 24 backup identity or watermark differs".into(),
@@ -867,6 +877,7 @@ async fn make_backup(
 
 async fn prepare_older_history(
     history_path: &Path,
+    session_dir: &Path,
     operation_dir: &Path,
     thread_id: &str,
     original: LegacyIdentity,
@@ -875,7 +886,8 @@ async fn prepare_older_history(
     let version = original.version;
     let temporary = vacuum_backup_candidate(history_path, operation_dir, version).await?;
     let backup = schema::connect(&temporary, true, false).await?;
-    crate::studio::storage::history::validate_layout_source(&backup, thread_id).await?;
+    crate::studio::storage::history::validate_layout_source(&backup, thread_id, session_dir)
+        .await?;
     if read_legacy_identity(&backup).await? != original {
         return Err(HistoryError::Integrity(
             "pre-schema 24 backup identity or watermark differs".into(),
@@ -888,7 +900,7 @@ async fn prepare_older_history(
 
     // The outer upgrade holds the same writer lease across both format changes.
     let writer = schema::connect(history_path, false, false).await?;
-    prepare_schema24(&writer, thread_id).await?;
+    prepare_schema24(&writer, thread_id, session_dir).await?;
     let schema24 = legacy_identity(&writer, thread_id).await?;
     writer.close().await?;
     if !original.database_id.is_empty() && schema24.0 != original.database_id {
@@ -1070,7 +1082,10 @@ async fn materialize_checkpoint_bodies(
     checkpoint: &mut crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
 ) -> Result<()> {
     while let Some(entry) = checkpoint.pending_body().cloned() {
-        let path = checkpoint_blob_path(session_dir, entry.reference.digest())?;
+        let path = entry
+            .reference
+            .path_in(session_dir)
+            .map_err(|error| HistoryError::Integrity(error.to_string()))?;
         let bytes = tokio::fs::read(&path).await.map_err(|error| {
             HistoryError::Storage(anyhow::anyhow!(
                 "read checkpoint body {}: {error}",
@@ -1087,22 +1102,6 @@ async fn materialize_checkpoint_bodies(
             })?;
     }
     Ok(())
-}
-
-fn checkpoint_blob_path(session_dir: &Path, digest: &str) -> Result<PathBuf> {
-    let hex = digest.strip_prefix("sha256:").ok_or_else(|| {
-        HistoryError::Integrity("checkpoint body digest is not a SHA-256 address".into())
-    })?;
-    if hex.len() != 64 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(HistoryError::Integrity(
-            "checkpoint body digest is not a SHA-256 address".into(),
-        ));
-    }
-    Ok(session_dir
-        .join("blobs")
-        .join("checkpoint")
-        .join(&hex[..2])
-        .join(hex))
 }
 
 async fn verify_saved_pending_originals(
@@ -4381,9 +4380,13 @@ mod migration_tests {
         // frozen in memory and inserted directly, so this fixture does not open the
         // retired HistoryStore or run its effect writer.
         let db = schema::connect(history_path, false, true).await?;
-        let (database_id, _) = crate::studio::storage::history::schema::initialize(&db, thread_id)
-            .await
-            .map_err(HistoryError::Storage)?;
+        let (database_id, _) = crate::studio::storage::history::schema::initialize(
+            &db,
+            thread_id,
+            history_path.parent().unwrap(),
+        )
+        .await
+        .map_err(HistoryError::Storage)?;
         let completions = items
             .iter()
             .enumerate()
@@ -5211,9 +5214,14 @@ mod migration_tests {
         let checkpoint = ThreadCheckpoint::capture(thread_id.into(), 1, state.clone())
             .map_err(|error| HistoryError::Storage(error.into()))?;
         let db = schema::connect(&path, false, true).await?;
-        crate::studio::storage::history::schema::seed_pre24_fixture(&db, version, &checkpoint)
-            .await
-            .map_err(HistoryError::Storage)?;
+        crate::studio::storage::history::schema::seed_pre24_fixture(
+            &db,
+            version,
+            directory.path(),
+            &checkpoint,
+        )
+        .await
+        .map_err(HistoryError::Storage)?;
         let identity = read_legacy_identity(&db).await?;
         assert_eq!(identity.version, version);
         if fail_once {
@@ -5505,6 +5513,131 @@ mod migration_tests {
     }
 
     #[tokio::test]
+    async fn saved_tool_catalog_schema24_verifies_external_bytes_before_preparing_current()
+    -> anyhow::Result<()> {
+        verify_external_catalog_upgrade(24).await
+    }
+
+    #[tokio::test]
+    async fn saved_tool_catalog_schema23_verifies_external_bytes_before_preparing_current()
+    -> anyhow::Result<()> {
+        verify_external_catalog_upgrade(23).await
+    }
+
+    #[tokio::test]
+    async fn saved_tool_catalog_schema10_preflights_the_backup_using_source_bodies()
+    -> anyhow::Result<()> {
+        verify_external_catalog_upgrade(10).await
+    }
+
+    #[tokio::test]
+    async fn saved_tool_catalog_schema9_materializes_before_checkpoint_rewrite()
+    -> anyhow::Result<()> {
+        verify_external_catalog_upgrade(9).await
+    }
+
+    #[tokio::test]
+    async fn saved_tool_catalog_schema4_materializes_during_context_source_conversion()
+    -> anyhow::Result<()> {
+        verify_external_catalog_upgrade(4).await
+    }
+
+    async fn verify_external_catalog_upgrade(version: i64) -> anyhow::Result<()> {
+        use crate::studio::storage::legacy_checkpoint::CheckpointBodyReference;
+        use serde_json::{Value, json};
+
+        let directory = tempfile::tempdir()?;
+        let root = directory.path();
+        let path = root.join("history.sqlite");
+        let thread = "checkpoint-tools";
+        if version == 24 {
+            write_v24_fixture(&path, thread, true).await?;
+        } else {
+            let checkpoint = ThreadCheckpoint::capture(thread.into(), 0, Default::default())?;
+            let db = schema::connect(&path, false, true).await?;
+            crate::studio::storage::history::schema::seed_pre24_fixture(
+                &db,
+                version,
+                directory.path(),
+                &checkpoint,
+            )
+            .await?;
+            db.close().await?;
+        }
+        let db = schema::connect(&path, false, false).await?;
+        let identity = read_legacy_identity(&db).await?;
+        let original = db
+            .query_one_raw(statement("SELECT payload FROM session_checkpoint", vec![]))
+            .await?
+            .unwrap();
+        let mut head: Value = serde_json::from_str(&original.try_get::<String>("", "payload")?)?;
+        head["schemaVersion"] = 6.into();
+        let body = br#"{ "kind":"function", "name":"lookup", "description":"original", "input_schema":{"type":"object"} }"#;
+        let reference = CheckpointBodyReference::of(body);
+        head["state"]["discoveredTools"] = json!([{
+            "toolId":"persisted-id", "presentationContract":"saved.view@1",
+            "declaration":{"format":"pl.model.tool-spec", "version":1, "content":""}
+        }]);
+        head["externalBodies"] = json!([{
+            "slot":{"kind":"toolDeclaration", "toolIndex":0},
+            "body":{"kind":"opaque", "format":"pl.model.tool-spec", "version":1}, "reference": reference
+        }]);
+        let payload = serde_json::to_string_pretty(&head)?;
+        let hash = content_hash(payload.as_bytes());
+        db.execute_raw(statement(
+            "UPDATE session_checkpoint SET payload=?,payload_hash=? WHERE id=1",
+            vec![payload.clone().into(), hash.clone().into()],
+        ))
+        .await?;
+        db.close().await?;
+        let blob = reference.path_in(root)?;
+        std::fs::create_dir_all(blob.parent().unwrap())?;
+        let corrupt = String::from_utf8(body.to_vec())?.replace("lookup", "broken");
+        std::fs::write(&blob, corrupt)?;
+        let error = upgrade_history(&path, thread, root).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("digest or length"),
+            "{error:#}"
+        );
+        assert!(!root.join("current.json").exists());
+        let verify_original = async |path: &Path| -> anyhow::Result<()> {
+            let db = schema::connect(path, true, false).await?;
+            let saved = db
+                .query_one_raw(statement(
+                    "SELECT payload,payload_hash FROM session_checkpoint",
+                    vec![],
+                ))
+                .await?
+                .unwrap();
+            assert_eq!(saved.try_get::<String>("", "payload")?, payload);
+            assert_eq!(saved.try_get::<String>("", "payload_hash")?, hash);
+            assert!(read_legacy_identity(&db).await? == identity);
+            db.close().await?;
+            Ok(())
+        };
+        verify_original(&path).await?;
+
+        std::fs::write(&blob, body)?;
+        let report = upgrade_history(&path, thread, root).await?;
+        assert_eq!(report.database_id, identity.database_id);
+        let original_backup = report
+            .backup
+            .unwrap()
+            .with_file_name(format!("history.v{version}.sqlite"));
+        verify_original(&original_backup).await?;
+        let current = ThreadCurrent::from_json(&std::fs::read(root.join("current.json"))?, thread)?;
+        let tool = &current.state.discovered_tools[0];
+        assert_eq!(tool.tool_id, "persisted-id");
+        assert_eq!(tool.definition.name(), "lookup");
+        assert_eq!(
+            tool.presentation_contract.as_ref().unwrap().as_str(),
+            "saved.view@1"
+        );
+        assert_eq!(std::fs::read(blob)?, body.as_slice());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn schema24_model_checkpoint_conflict_does_not_publish_current() -> Result<()> {
         for (assistant_id, result_turn_id, cause) in [
             (
@@ -5525,7 +5658,7 @@ mod migration_tests {
             let db = schema::connect(&path, false, false).await?;
             install_v24_assistant_checkpoint(&db, assistant_id, result_turn_id).await?;
             db.close().await?;
-            let source = V24HistorySource::open(&path, thread_id).await?;
+            let source = V24HistorySource::open(&path, thread_id, directory.path()).await?;
             let original = source
                 .checkpoint(thread_id)
                 .await?
@@ -5548,8 +5681,12 @@ mod migration_tests {
                 .next()
                 .expect("backup operation")?
                 .path();
-            let backup =
-                V24HistorySource::open(&operation.join("history.v24.sqlite"), thread_id).await?;
+            let backup = V24HistorySource::open(
+                &operation.join("history.v24.sqlite"),
+                thread_id,
+                directory.path(),
+            )
+            .await?;
             let preserved = backup
                 .checkpoint(thread_id)
                 .await?
@@ -6367,7 +6504,9 @@ mod migration_tests {
                 assert_eq!(schema_version(&paths.history_database()).await?, 24);
                 let report = upgrade_history(&paths.history_database(), id, paths.root()).await?;
                 assert_eq!(report.status, UpgradeStatus::Upgraded);
-                assert!(!requires_history_upgrade(&paths.history_database(), id).await?);
+                assert!(
+                    !requires_history_upgrade(&paths.history_database(), id, paths.root()).await?
+                );
                 assert_eq!(std::fs::read(paths.current_file())?, current_bytes);
             }
 
@@ -6699,6 +6838,7 @@ mod migration_tests {
         prepare_directory(directory.path(), &operation)?;
         let (backup, rows) = make_backup(
             &history_path,
+            directory.path(),
             &operation,
             thread_id,
             &fixture.database_id,
@@ -7148,7 +7288,7 @@ mod migration_tests {
         tx.commit().await?;
         db.close().await?;
 
-        assert!(super::requires_history_upgrade(&history_path, thread_id).await?);
+        assert!(super::requires_history_upgrade(&history_path, thread_id, directory.path()).await?);
         let report = upgrade_history(&history_path, thread_id, directory.path()).await?;
         assert_eq!(report.status, UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, db_id);
@@ -7169,7 +7309,9 @@ mod migration_tests {
             .expect("v25 backup meta row");
         assert_eq!(backup_meta.try_get::<i64>("", "schema_version")?, 25);
         backup_db.close().await?;
-        assert!(!super::requires_history_upgrade(&history_path, thread_id).await?);
+        assert!(
+            !super::requires_history_upgrade(&history_path, thread_id, directory.path()).await?
+        );
 
         // Second call returns AlreadyCurrent cleanly
         let second = upgrade_history(&history_path, thread_id, directory.path()).await?;
@@ -8023,14 +8165,16 @@ mod migration_tests {
         db.execute_unprepared("PRAGMA user_version = 1").await?;
         db.close().await?;
 
-        assert!(super::requires_history_upgrade(&history_path, thread_id).await?);
+        assert!(super::requires_history_upgrade(&history_path, thread_id, directory.path()).await?);
         let report = upgrade_history(&history_path, thread_id, directory.path()).await?;
         assert_eq!(report.status, UpgradeStatus::Upgraded);
         assert_eq!(report.database_id, db_id);
         let backup = report.backup.as_ref().expect("v26 backup path");
         assert!(backup.starts_with(directory.path().join(BACKUP_ROOT_V26_TO_V27)));
         assert!(backup.is_file());
-        assert!(!super::requires_history_upgrade(&history_path, thread_id).await?);
+        assert!(
+            !super::requires_history_upgrade(&history_path, thread_id, directory.path()).await?
+        );
 
         let second = upgrade_history(&history_path, thread_id, directory.path()).await?;
         assert_eq!(second.status, UpgradeStatus::AlreadyCurrent);

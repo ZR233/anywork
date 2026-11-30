@@ -82,11 +82,6 @@ fn author_definitions_project_without_rewriting_schema_or_input_format() {
                         &[ToolCallerMode::Direct, ToolCallerMode::Programmatic]
                     );
                 }
-                let declaration = pl_model::runtime::thread_tool_declaration(&spec).unwrap();
-                assert_eq!(declaration.format(), "pl.model.tool-spec");
-                assert_eq!(declaration.version(), 1);
-                let restored: ToolSpec = serde_json::from_str(declaration.content()).unwrap();
-                assert_eq!(restored, spec);
             }
         }
     }

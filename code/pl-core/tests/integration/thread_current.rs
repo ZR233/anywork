@@ -1,3 +1,4 @@
+use crate::tool_support::prepare_text;
 use std::sync::Arc;
 
 use pl_core::context::{
@@ -6,7 +7,8 @@ use pl_core::context::{
 use pl_core::model::{
     CancellationToken, CurrentCaptureHandle, DynModelSession, ModelCallExit, ModelContextRecovery,
     ModelError, ModelFailureKind, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
-    ModelUsage, PreparedModelCall, ToolCallMode, ToolProgress, ToolProgressUpdate,
+    ModelToolDeclaration, ModelUsage, PreparedModelCall, ToolCallMode, ToolProgress,
+    ToolProgressUpdate,
 };
 use pl_core::thread::current::{
     CurrentError, CurrentModelCall, PendingStepInput, RuntimeEpoch, SavedModelPhase,
@@ -16,6 +18,7 @@ use pl_core::thread::{
     ModelExecutionPhase, ModelStepLimit, StepInput, ThreadHandle, ThreadSnapshot, ToolDelivery,
     ToolDeliveryTarget, ToolOutcome, TurnInput, input, task,
 };
+use pl_core::tool::opaque::ToolExposure;
 use tokio::sync::Notify;
 
 fn text(value: &str) -> ContextContent {
@@ -139,7 +142,7 @@ fn current_schema_is_complete_inline_and_excludes_legacy_fences() {
             .collect::<Vec<_>>(),
         ["call"]
     );
-    current.model_call = Some(saved_call(
+    let mut model_call = saved_call(
         epoch,
         SavedModelPhase::Streaming {
             stream: OpaquePayload::new(
@@ -149,9 +152,29 @@ fn current_schema_is_complete_inline_and_excludes_legacy_fences() {
             )
             .unwrap(),
         },
-    ));
+    );
+    let declaration = ModelToolDeclaration {
+        tool_id: "catalog.lookup".into(),
+        definition: pl_agent_tool::ToolDefinition::text("lookup", "Look up a record")
+            .unwrap()
+            .with_output_schema(serde_json::json!({"type":"string"}))
+            .unwrap(),
+        allow_programmatic: true,
+        presentation_contract: None,
+    };
+    model_call.tools = Arc::from([declaration.clone()]);
+    current.model_call = Some(model_call);
     let encoded = serde_json::to_vec(&current).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(json["schemaVersion"], 3);
+    assert_eq!(
+        json["modelCall"]["tools"][0],
+        serde_json::json!({
+            "toolId": "catalog.lookup",
+            "definition": {"name": "lookup", "description": "Look up a record", "input": "Text", "output_schema": {"type": "string"}},
+            "allowProgrammatic": true
+        })
+    );
     let fields = json["state"].as_object().unwrap();
     let expected = [
         "lifecycle",
@@ -233,18 +256,27 @@ fn current_schema_is_complete_inline_and_excludes_legacy_fences() {
         64 * 1024
     );
     let decoded = ThreadCurrent::from_json(&encoded, "thread").unwrap();
+    assert_eq!(decoded.model_call.unwrap().tools.as_ref(), &[declaration]);
     assert_eq!(decoded.state.context.records[0].content, vec![text(&full)]);
     assert_eq!(decoded.state.tool_previews["call"].source_run_id, epoch);
     assert!(matches!(
         ThreadCurrent::from_json(&encoded, "other"),
         Err(CurrentError::ThreadIdentity(_))
     ));
-    let mut unknown = json.clone();
-    unknown["schemaVersion"] = 3.into();
-    assert!(matches!(
-        ThreadCurrent::from_json(&serde_json::to_vec(&unknown).unwrap(), "thread"),
-        Err(CurrentError::Schema(3))
-    ));
+    for version in [2, 4] {
+        let mut unknown = json.clone();
+        unknown["schemaVersion"] = version.into();
+        assert!(matches!(
+            ThreadCurrent::from_json(&serde_json::to_vec(&unknown).unwrap(), "thread"),
+            Err(CurrentError::Schema(actual)) if actual == version
+        ));
+    }
+    let mut legacy = json.clone();
+    legacy["modelCall"]["tools"][0] = serde_json::json!({
+        "toolId": "catalog.lookup",
+        "declaration": {"format": "pl.model.tool-spec", "version": 1, "content": "{}"}
+    });
+    assert!(ThreadCurrent::from_json(&serde_json::to_vec(&legacy).unwrap(), "thread").is_err());
     let mut bad = json;
     bad["state"]["historyFence"] = 10.into();
     assert!(ThreadCurrent::from_json(&serde_json::to_vec(&bad).unwrap(), "thread").is_err());
@@ -1085,16 +1117,13 @@ async fn current_task_start_ordinal_outlives_completed_tasks_and_is_not_an_effec
             .unwrap();
     thread
         .register_tools(vec![
-            pl_core::tool::opaque::Registration::prepare(
-                "tool".into(),
-                OpaquePayload::text("tool"),
-            )
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(
-                KnownBeforeCommitTool(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
-            ))
-            .with_interactions()
-            .foreground(),
+            prepare_text("tool", "tool")
+                .unwrap()
+                .attach(pl_core::tool::opaque::RuntimeTool::new(
+                    KnownBeforeCommitTool(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
+                ))
+                .with_interactions()
+                .foreground(),
         ])
         .await
         .unwrap();
@@ -1200,7 +1229,7 @@ impl pl_agent_tool::Tool for PreviewTool {
 
 #[tokio::test]
 async fn current_releases_completed_tool_previews_with_their_tasks() {
-    use pl_core::tool::opaque::{Registration, RuntimeTool};
+    use pl_core::tool::opaque::RuntimeTool;
 
     let parent_call = "known-before-commit";
     let child_finished = Arc::new(Notify::new());
@@ -1212,7 +1241,7 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
     .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tool".into(), OpaquePayload::text("parent"))
+            prepare_text("tool", "parent")
                 .unwrap()
                 .attach(RuntimeTool::new(PreviewTool::Parent {
                     child_finished: child_finished.clone(),
@@ -1220,10 +1249,10 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
                 }))
                 .with_nested_calls()
                 .foreground(),
-            Registration::prepare("child".into(), OpaquePayload::text("child"))
+            prepare_text("child", "child")
                 .unwrap()
                 .attach(RuntimeTool::new(PreviewTool::Child))
-                .nested(false),
+                .with_exposure(ToolExposure::NestedOnly { parallel: false }),
         ])
         .await
         .unwrap();
@@ -1307,10 +1336,7 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
 
 #[tokio::test(start_paused = true)]
 async fn current_keeps_preview_until_background_inbox_delivery_is_consumed() {
-    use pl_core::{
-        thread::ToolDispatch,
-        tool::opaque::{Registration, RuntimeTool},
-    };
+    use pl_core::{thread::ToolDispatch, tool::opaque::RuntimeTool};
 
     let finish = Arc::new(Notify::new());
     let (model, _) = crate::support::ScriptedModel::new(&["tool"]);
@@ -1319,7 +1345,7 @@ async fn current_keeps_preview_until_background_inbox_delivery_is_consumed() {
             .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("tool".into(), OpaquePayload::text("background"))
+            prepare_text("tool", "background")
                 .unwrap()
                 .attach(RuntimeTool::new(PreviewTool::Background(finish.clone())))
                 .with_background_request(|_| true),
@@ -1507,15 +1533,12 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
     assert_ne!(thread.runtime_epoch(), epoch);
     thread
         .register_tools(vec![
-            pl_core::tool::opaque::Registration::prepare(
-                "tool".into(),
-                OpaquePayload::text("current catalog"),
-            )
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(
-                KnownBeforeCommitTool(tool_calls.clone()),
-            ))
-            .foreground(),
+            prepare_text("tool", "current catalog")
+                .unwrap()
+                .attach(pl_core::tool::opaque::RuntimeTool::new(
+                    KnownBeforeCommitTool(tool_calls.clone()),
+                ))
+                .foreground(),
         ])
         .await
         .unwrap();

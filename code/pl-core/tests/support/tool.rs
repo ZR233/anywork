@@ -1,9 +1,10 @@
 use std::sync::{Arc, Mutex};
 
+use pl_agent_tool::ToolDefinition;
 use pl_core::context::OpaquePayload;
 use pl_core::tool::{
     ToolOutput,
-    opaque::{CallContext, Registration, ToolError},
+    opaque::{CallContext, PreparedRegistration, Registration, RegistryError, ToolError},
 };
 
 #[derive(Debug)]
@@ -42,8 +43,16 @@ impl pl_agent_tool::Tool for RecordingTool {
     }
 }
 
+pub fn prepare_text(
+    id: &str,
+    description: impl Into<String>,
+) -> Result<PreparedRegistration, RegistryError> {
+    let definition = ToolDefinition::text(id, description).expect("valid fixture definition");
+    Registration::prepare(id.into(), definition, false)
+}
+
 pub fn tool(id: &str, log: &Arc<Mutex<Vec<String>>>) -> Registration {
-    Registration::prepare(id.into(), OpaquePayload::text(format!("Tool {id}")))
+    prepare_text(id, format!("Tool {id}"))
         .expect("valid tool identity")
         .attach(pl_core::tool::opaque::RuntimeTool::new(RecordingTool {
             log: log.clone(),

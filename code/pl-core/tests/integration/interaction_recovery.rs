@@ -6,6 +6,7 @@
 //! resolve or cancel command settles it, and recovery replays neither the question nor execution.
 
 use crate::support;
+use crate::tool_support::prepare_text;
 
 use pl_core::context::OpaquePayload;
 use pl_core::model::DynModelSession;
@@ -311,13 +312,10 @@ async fn close_stops_runtime_resources_while_preserving_the_pending_interaction(
     let thread = ThreadHandle::start("plan-resources".into(), DynModelSession::new(model)).unwrap();
     thread
         .register_tools(vec![
-            pl_core::tool::opaque::Registration::prepare(
-                "await".into(),
-                OpaquePayload::text("await approval"),
-            )
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(AwaitingPermission))
-            .with_background_request(|_| true),
+            prepare_text("await", "await approval")
+                .unwrap()
+                .attach(pl_core::tool::opaque::RuntimeTool::new(AwaitingPermission))
+                .with_background_request(|_| true),
         ])
         .await
         .unwrap();

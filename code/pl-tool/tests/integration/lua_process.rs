@@ -2,8 +2,10 @@
 use crate::binding_host as host;
 use pl_agent_tool::{Tool, ToolHandle};
 use pl_core::{
-    context::ResourceReference, model::DynModelSession, thread::ThreadHandle,
-    tool::opaque::ToolError,
+    context::ResourceReference,
+    model::DynModelSession,
+    thread::ThreadHandle,
+    tool::opaque::{ToolError, ToolExposure},
 };
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
@@ -214,7 +216,7 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
         .registration(
             prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
         )
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new("");
         let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
@@ -227,7 +229,7 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
                 query.clone(),
                 prepare_registration("get_tool_task", &query, ToolCallPolicy::DirectOnly).unwrap(),
             )
-            .nested(true);
+            .with_exposure(ToolExposure::NestedOnly { parallel: true });
         let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
         let finish = if diagnostic_only {
             "error('EXPECTED_FAILURE'..string.rep('中',12288))"
@@ -401,14 +403,14 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
                 .unwrap()
                 .attach(pl_tool::task_control::ListTasksTool),
         ))
-        .nested(true);
+        .with_exposure(ToolExposure::NestedOnly { parallel: true });
     let query = pl_tool::task_control::query_definition();
     let query = TaskControlKind::Query
         .registration(
             query.clone(),
             prepare_registration("get_tool_task", &query, ToolCallPolicy::DirectOnly).unwrap(),
         )
-        .nested(true);
+        .with_exposure(ToolExposure::NestedOnly { parallel: true });
     let sleep = pl_tool::session::SleepTool::declaration();
     let sleep = prepare_registration("sleep", &sleep, ToolCallPolicy::DirectOnly)
         .unwrap()
@@ -417,11 +419,11 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
                 .unwrap()
                 .attach(pl_tool::session::SleepTool),
         ))
-        .top_level_only()
+        .with_exposure(ToolExposure::TopLevelOnly)
         .with_background_request(pl_tool::session::SleepTool::requests_background);
     let mut registrations = command
         .into_iter()
-        .map(|tool| tool.nested(false))
+        .map(|tool| tool.with_exposure(ToolExposure::NestedOnly { parallel: false }))
         .collect::<Vec<_>>();
     registrations.extend([lua, list, query, sleep]);
     for (kind, definition) in [
@@ -489,7 +491,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         (
             "query-pending",
             "exec",
-            json!({"code":"local q=tools.get_tool_task({taskId='task:timer'}); assert(q.task.status=='running'); return q.task"}),
+            json!({"code":"local ok, err=pcall(function() return tools.sleep end); assert(not ok and tostring(err):find('absent from this program',1,true)); local q=tools.get_tool_task({taskId='task:timer'}); assert(q.task.status=='running'); return q.task"}),
         ),
         (
             "wait-timeout",
@@ -822,7 +824,7 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
             definition,
         )
         .registration(prepared)
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new("");
         let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
@@ -905,7 +907,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
         definition,
     )
     .registration(prepared)
-    .nested(false);
+    .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let tool = pl_tool::lua::LuaTool::new("");
     let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
@@ -1053,7 +1055,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
         .registration(
             prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
         )
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new("");
         let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
@@ -1182,7 +1184,7 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
     .registration(
         prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
     )
-    .nested(false);
+    .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let tool = pl_tool::lua::LuaTool::new("");
     let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
@@ -1271,13 +1273,13 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
         .attach(ToolHandle::new(pl_tool::binding::NativeWorkspaceTool::new(
             stdin,
         )))
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let command = command
         .registration(
             prepare_registration("exec_command", &exec_definition, ToolCallPolicy::DirectOnly)
                 .unwrap(),
         )
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let lua = pl_tool::lua::LuaTool::new("");
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()

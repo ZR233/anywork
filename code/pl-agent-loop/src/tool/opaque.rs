@@ -3,7 +3,12 @@ use super::ToolOutput;
 use crate::{
     context::OpaquePayload,
     model::{ModelToolDeclaration, ToolPresentationContract},
+    thread::{
+        ThreadError,
+        barrier::{PlanBarrierCodec, PreparedBarrier},
+    },
 };
+use pl_agent_tool::ToolDefinition;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 mod retirement;
@@ -123,7 +128,8 @@ impl ToolError {
 #[derive(Debug)]
 pub struct PreparedRegistration {
     id: String,
-    declaration: OpaquePayload,
+    definition: ToolDefinition,
+    allow_programmatic: bool,
 }
 
 impl PreparedRegistration {
@@ -136,24 +142,18 @@ impl PreparedRegistration {
                 authorization: None,
                 declaration: ModelToolDeclaration {
                     tool_id: self.id,
-                    declaration: self.declaration,
+                    definition: self.definition,
+                    allow_programmatic: self.allow_programmatic,
                     presentation_contract: Some(ToolPresentationContract::generic()),
                 },
                 executor: ExecutorLease::new(tool),
                 deferred: false,
-                may_end_turn: false,
-                may_update_extensions: false,
-                may_reveal_tools: false,
-                may_request_interaction: false,
-                may_wait_tasks: false,
-                plan_barrier: false,
+                capabilities: ToolCapabilities::default(),
+                exposure: ToolExposure::default(),
+                plan_barrier: None,
                 background_requested: None,
-                may_cancel_tasks: false,
                 scheduling: ToolScheduling::Direct,
-                nested: None,
-                may_call_nested: false,
-                nested_catalog_projection: None,
-                top_level_only: false,
+                catalog_projection: None,
             },
         }
     }
@@ -356,6 +356,80 @@ enum ToolScheduling {
     ForegroundSolo,
 }
 
+/// Framework permissions carried by a tool, independent of routing and scheduling.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct ToolCapabilities {
+    end_turn: bool,
+    update_extensions: bool,
+    reveal_tools: bool,
+    request_interaction: bool,
+    cancel_tasks: bool,
+    call_nested: bool,
+}
+
+impl ToolCapabilities {
+    fn retains(self, frozen: Self) -> bool {
+        (!frozen.end_turn || self.end_turn)
+            && (!frozen.update_extensions || self.update_extensions)
+            && (!frozen.reveal_tools || self.reveal_tools)
+            && (!frozen.request_interaction || self.request_interaction)
+            && (!frozen.cancel_tasks || self.cancel_tasks)
+            && (!frozen.call_nested || self.call_nested)
+    }
+
+    fn forbids_nesting(self) -> bool {
+        // Nested extension updates still commit through the Thread's serialized owner.
+        self.end_turn
+            || self.reveal_tools
+            || self.request_interaction
+            || self.cancel_tasks
+            || self.call_nested
+    }
+
+    fn requires_solo(self) -> bool {
+        self.end_turn
+            || self.update_extensions
+            || self.reveal_tools
+            || self.request_interaction
+            || self.cancel_tasks
+    }
+}
+
+/// Host-selected access to one registered executor. `parallel` applies to nested calls.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolExposure {
+    #[default]
+    TopLevelOnly,
+    NestedOnly {
+        parallel: bool,
+    },
+    Dual {
+        parallel: bool,
+    },
+}
+
+impl ToolExposure {
+    fn top_level(self) -> bool {
+        matches!(self, Self::TopLevelOnly | Self::Dual { .. })
+    }
+
+    fn nested_parallel(self) -> Option<bool> {
+        match self {
+            Self::TopLevelOnly => None,
+            Self::NestedOnly { parallel } | Self::Dual { parallel } => Some(parallel),
+        }
+    }
+
+    fn retains(self, frozen: Self) -> bool {
+        (!frozen.top_level() || self.top_level())
+            && frozen
+                .nested_parallel()
+                .is_none_or(|parallel| self.nested_parallel() == Some(parallel))
+    }
+}
+
+type CatalogProjection = fn(&[ModelToolDeclaration]) -> ToolDefinition;
+
 /// Internal execution lease: only the owning Thread can freeze or clone it.
 #[derive(Debug, Clone)]
 pub(crate) struct FrozenTool {
@@ -364,19 +438,12 @@ pub(crate) struct FrozenTool {
     declaration: ModelToolDeclaration,
     executor: ExecutorLease,
     deferred: bool,
-    may_end_turn: bool,
-    may_update_extensions: bool,
-    may_reveal_tools: bool,
-    may_request_interaction: bool,
-    may_wait_tasks: bool,
-    may_cancel_tasks: bool,
+    capabilities: ToolCapabilities,
+    exposure: ToolExposure,
     scheduling: ToolScheduling,
-    plan_barrier: bool,
+    plan_barrier: Option<Arc<dyn PlanBarrierCodec>>,
     background_requested: Option<fn(&OpaquePayload) -> bool>,
-    nested: Option<NestedToolPolicy>,
-    may_call_nested: bool,
-    nested_catalog_projection: Option<fn(&[ModelToolDeclaration]) -> OpaquePayload>,
-    top_level_only: bool,
+    catalog_projection: Option<CatalogProjection>,
 }
 /// Non-owning execution authority; retaining a call capability cannot retain its executor.
 #[derive(Debug, Clone)]
@@ -384,20 +451,15 @@ pub(crate) struct ExecutionAuthority {
     tool_id: String,
     authorization: Option<ToolAuthorization>,
     execution_policy: Option<super::execution_policy::PolicyIdentity>,
-    may_end_turn: bool,
-    may_update_extensions: bool,
-    may_reveal_tools: bool,
-    may_request_interaction: bool,
-    may_wait_tasks: bool,
-    may_cancel_tasks: bool,
+    capabilities: ToolCapabilities,
+    exposure: ToolExposure,
     solo: bool,
-    plan_barrier: bool,
-    nested: Option<NestedToolPolicy>,
-    may_call_nested: bool,
+    // A non-owning requirement derived from the frozen codec's presence.
+    requires_barrier: bool,
 }
 impl ExecutionAuthority {
     pub(crate) fn may_call_nested(&self) -> bool {
-        self.may_call_nested
+        self.capabilities.call_nested
     }
     pub(crate) fn remains_authorized(&self, manager: &ToolManager) -> bool {
         self.matches_registration(manager.tools.get(&self.tool_id))
@@ -413,60 +475,44 @@ impl ExecutionAuthority {
                     (Some(identity), Some(policy)) => identity.matches(policy),
                     (None, Some(_)) | (Some(_), None) => false,
                 }
-                && (!self.may_end_turn || current.may_end_turn)
-                && (!self.may_update_extensions || current.may_update_extensions)
-                && (!self.may_reveal_tools || current.may_reveal_tools)
-                && (!self.may_request_interaction || current.may_request_interaction)
-                && (!self.may_wait_tasks || current.may_wait_tasks)
-                && (!self.plan_barrier || current.plan_barrier)
-                && (!self.may_cancel_tasks || current.may_cancel_tasks)
-                && self.nested == current.nested
-                && (!self.may_call_nested || current.may_call_nested)
+                && current.capabilities.retains(self.capabilities)
+                && current.exposure.retains(self.exposure)
+                && (!self.requires_barrier || current.plan_barrier.is_some())
                 && (!current.requires_solo_call() || self.solo)
         })
     }
 }
 
-/// Host-selected nested eligibility. Encoding is interpreted by the host, never core.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NestedToolPolicy {
-    pub parallel: bool,
-}
-
 impl Registration {
-    /// Makes an ordinary tool program-only. Does not grant execution permission.
-    pub fn nested(mut self, parallel: bool) -> Self {
-        self.binding.nested = Some(NestedToolPolicy { parallel });
+    /// Chooses the entry points for this instance. The registry rejects nested exposure for
+    /// tools whose control capabilities or scheduling require a top-level call.
+    pub fn with_exposure(mut self, exposure: ToolExposure) -> Self {
+        self.binding.exposure = exposure;
         self
     }
+
+    pub fn exposure(&self) -> ToolExposure {
+        self.binding.exposure
+    }
+
     /// Grants a scoped dispatcher, with control tools excluded from its nested surface.
     pub fn with_nested_calls(mut self) -> Self {
-        self.binding.may_call_nested = true;
+        self.binding.capabilities.call_nested = true;
         self
     }
-    /// Rebuilds only the model declaration from this request's visible nested catalog.
-    pub fn with_nested_catalog(
-        mut self,
-        project: fn(&[ModelToolDeclaration]) -> OpaquePayload,
-    ) -> Self {
-        self.binding.may_call_nested = true;
-        self.binding.nested_catalog_projection = Some(project);
+    /// Projects this declaration from the visible nested catalog of the frozen request.
+    /// Use `with_nested_calls` separately when the executor needs dispatch authority.
+    pub fn with_catalog_projection(mut self, project: CatalogProjection) -> Self {
+        self.binding.catalog_projection = Some(project);
         self
-    }
-    pub fn nested_parallel(&self) -> bool {
-        self.binding.nested.is_some_and(|policy| policy.parallel)
     }
 
     pub fn declaration(&self) -> &ModelToolDeclaration {
         &self.binding.declaration
     }
+    /// Whether this registration's capabilities and scheduling allow a nested entry point.
     pub fn permits_nesting(&self) -> bool {
         self.binding.permits_nesting()
-    }
-    /// Keeps an asynchronous framework control available directly without forcing Solo scheduling.
-    pub fn top_level_only(mut self) -> Self {
-        self.binding.top_level_only = true;
-        self
     }
     /// Stable routing identity for host-owned policy and catalog assembly.
     pub fn tool_id(&self) -> &str {
@@ -515,16 +561,12 @@ impl Registration {
         self
     }
 
-    /// Grants read-only task waiting and requires foreground exclusive execution.
-    pub fn with_task_waiting(mut self) -> Self {
-        self.binding.may_wait_tasks = true;
-        self
-    }
-    /// Grants read-only waiting at an ordered barrier in the model's tool plan.
-    pub(crate) fn with_plan_wait(mut self) -> Self {
-        self.binding.may_wait_tasks = true;
-        self.binding.plan_barrier = true;
-        self.foreground_coexisting()
+    /// Registers a top-level ordered barrier. The Thread runs the wait through the frozen codec
+    /// and owns its scheduling, and the attached tool handle retains its normal close lifecycle.
+    pub fn with_plan_barrier(mut self, codec: Arc<dyn PlanBarrierCodec>) -> Self {
+        self.binding.plan_barrier = Some(codec);
+        self.with_exposure(ToolExposure::TopLevelOnly)
+            .foreground_coexisting()
     }
 
     /// Selects explicit background execution from the tool author's validated input.
@@ -535,7 +577,7 @@ impl Registration {
 
     /// Grants task cancellation and requires foreground exclusive execution.
     pub fn with_task_cancellation(mut self) -> Self {
-        self.binding.may_cancel_tasks = true;
+        self.binding.capabilities.cancel_tasks = true;
         self
     }
 
@@ -547,40 +589,45 @@ impl Registration {
 
     /// Grants host-interaction authority and requires an exclusive model call.
     pub fn with_interactions(mut self) -> Self {
-        self.binding.may_request_interaction = true;
+        self.binding.capabilities.request_interaction = true;
         self
     }
 
     /// Grants explicit deferred-tool discovery authority and requires a solo call.
     pub fn with_tool_discovery(mut self) -> Self {
-        self.binding.may_reveal_tools = true;
+        self.binding.capabilities.reveal_tools = true;
         self
     }
 
     /// Grants extension CAS authority and requires this tool to execute alone.
     pub fn with_extension_updates(mut self) -> Self {
-        self.binding.may_update_extensions = true;
+        self.binding.capabilities.update_extensions = true;
         self
     }
 
     /// Grants explicit Turn-ending authority and requires this tool to be called alone.
     pub fn with_turn_completion(mut self) -> Self {
-        self.binding.may_end_turn = true;
+        self.binding.capabilities.end_turn = true;
         self
     }
 
-    /// Prepares an open payload format before transferring any tool resources.
+    /// Prepares a model declaration before transferring any tool resources.
     ///
     /// # Errors
     /// Rejects empty stable tool identities.
     pub fn prepare(
         id: String,
-        declaration: OpaquePayload,
+        definition: ToolDefinition,
+        allow_programmatic: bool,
     ) -> Result<PreparedRegistration, RegistryError> {
         if id.is_empty() {
             return Err(RegistryError::EmptyIdentity);
         }
-        Ok(PreparedRegistration { id, declaration })
+        Ok(PreparedRegistration {
+            id,
+            definition,
+            allow_programmatic,
+        })
     }
 
     /// Freezes the current presentation contract independently of execution authority.
@@ -593,23 +640,21 @@ impl Registration {
 
 impl FrozenTool {
     fn permits_nesting(&self) -> bool {
-        !self.top_level_only
-            && self.scheduling != ToolScheduling::ForegroundSolo
-            && !self.may_end_turn
-            && !self.may_reveal_tools
-            && !self.may_request_interaction
-            && !self.may_wait_tasks
-            && !self.may_cancel_tasks
-            && !self.may_call_nested
+        self.scheduling != ToolScheduling::ForegroundSolo
+            && self.plan_barrier.is_none()
+            && !self.capabilities.forbids_nesting()
+    }
+
+    fn nested_parallel(&self) -> Option<bool> {
+        self.exposure
+            .nested_parallel()
+            .filter(|_| self.permits_nesting())
     }
     pub(crate) fn declaration(&self) -> &ModelToolDeclaration {
         &self.declaration
     }
     pub(crate) fn may_call_nested(&self) -> bool {
-        self.may_call_nested
-    }
-    pub(crate) fn nested_policy(&self) -> Option<NestedToolPolicy> {
-        self.nested
+        self.capabilities.call_nested
     }
     fn authorization_active(&self) -> bool {
         authorization_active(self.authorization.as_ref())
@@ -627,41 +672,29 @@ impl FrozenTool {
                 .execution_policy
                 .as_ref()
                 .map(super::execution_policy::ExecutionPolicyHandle::identity),
-            may_end_turn: self.may_end_turn,
-            may_update_extensions: self.may_update_extensions,
-            may_reveal_tools: self.may_reveal_tools,
-            may_request_interaction: self.may_request_interaction,
-            may_wait_tasks: self.may_wait_tasks,
-            may_cancel_tasks: self.may_cancel_tasks,
+            capabilities: self.capabilities,
+            exposure: self.exposure,
             solo: self.requires_solo_call(),
-            plan_barrier: self.plan_barrier,
-            nested: self.nested,
-            may_call_nested: self.may_call_nested,
+            requires_barrier: self.plan_barrier.is_some(),
         }
     }
 
     pub(crate) fn task_permissions(&self) -> TaskPermissions {
         TaskPermissions {
             authorization: self.authorization.clone(),
-            wait: self.may_wait_tasks,
-            cancel: self.may_cancel_tasks,
+            wait: self.plan_barrier.is_some(),
+            cancel: self.capabilities.cancel_tasks,
         }
     }
     pub(crate) fn requires_solo_call(&self) -> bool {
-        self.scheduling == ToolScheduling::ForegroundSolo
-            || self.may_end_turn
-            || self.may_update_extensions
-            || self.may_reveal_tools
-            || self.may_request_interaction
-            || (self.may_wait_tasks && !self.plan_barrier)
-            || self.may_cancel_tasks
+        self.scheduling == ToolScheduling::ForegroundSolo || self.capabilities.requires_solo()
     }
     pub(crate) fn requires_foreground_execution(&self) -> bool {
         self.scheduling != ToolScheduling::Direct || self.requires_solo_call()
     }
 
-    pub(crate) fn is_plan_wait(&self) -> bool {
-        self.plan_barrier
+    pub(crate) fn plan_barrier(&self) -> Option<&dyn PlanBarrierCodec> {
+        self.plan_barrier.as_deref()
     }
 
     pub(crate) fn requests_background(&self, input: &OpaquePayload) -> bool {
@@ -672,13 +705,13 @@ impl FrozenTool {
     }
 
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
-        if (output.control() == super::ToolControl::EndTurn && !self.may_end_turn)
+        if (output.control() == super::ToolControl::EndTurn && !self.capabilities.end_turn)
             || (matches!(output.control(), super::ToolControl::SkipRemaining(_))
-                && !self.plan_barrier)
-            || (!output.extension_mutations().is_empty() && !self.may_update_extensions)
-            || (!output.revealed_tools().is_empty() && !self.may_reveal_tools)
+                && self.plan_barrier.is_none())
+            || (!output.extension_mutations().is_empty() && !self.capabilities.update_extensions)
+            || (!output.revealed_tools().is_empty() && !self.capabilities.reveal_tools)
             || (output.control() == super::ToolControl::AwaitInteraction
-                && !self.may_request_interaction)
+                && !self.capabilities.request_interaction)
             || ((output.control() == super::ToolControl::AwaitInteraction)
                 != output.interaction().is_some())
         {
@@ -694,6 +727,7 @@ impl FrozenTool {
         mut context: CallContext,
         cold: Option<crate::thread::cold::StorageHandle>,
         cold_error: Option<Arc<crate::thread::cold::ColdStoreError>>,
+        barrier: Option<Result<PreparedBarrier, ToolError>>,
     ) -> Result<ToolOutput, ToolError> {
         crate::error_record::catch_boundary("tool execution", async {
             if context.cancellation.is_cancelled() {
@@ -727,6 +761,16 @@ impl FrozenTool {
                 return Err(ToolError::new(
                     crate::thread::ThreadError::ToolPermissionRevoked,
                 ));
+            }
+            if let Some(codec) = self.plan_barrier() {
+                let barrier =
+                    barrier.ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))??;
+                let access = context
+                    .tasks
+                    .as_ref()
+                    .ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))?;
+                let outcome = barrier.observe(access, context.cancellation).await?;
+                return codec.format_outcome(outcome);
             }
             self.executor.execute(input, context).await
         })
@@ -771,6 +815,8 @@ pub enum RegistryError {
     UnknownIdentity(String),
     #[error("duplicate tool identity in registration batch: {0}")]
     DuplicateIdentity(String),
+    #[error("tool does not permit nested exposure: {0}")]
+    NestedExposureDenied(String),
 }
 
 /// Validated replacement for a Thread's executable declarations.
@@ -785,6 +831,11 @@ impl PreparedTools {
                 return Err(crate::thread::ThreadError::ToolPermissionRevoked);
             }
             let id = registration.binding.declaration.tool_id.clone();
+            if registration.binding.exposure.nested_parallel().is_some()
+                && !registration.permits_nesting()
+            {
+                return Err(RegistryError::NestedExposureDenied(id).into());
+            }
             if tools
                 .insert(id.clone(), registration.binding.clone())
                 .is_some()
@@ -824,7 +875,7 @@ impl ToolManager {
         authorization: Option<&ToolAuthorization>,
     ) -> bool {
         self.tools.get(id).is_some_and(|tool| {
-            tool.may_cancel_tasks
+            tool.capabilities.cancel_tasks
                 && tool.authorization_active()
                 && authorization_active(authorization)
                 && tool.authorization.as_ref() == authorization
@@ -935,6 +986,7 @@ impl ToolManager {
     pub(crate) fn freeze(&self) -> ToolPlan {
         let mut plan = ToolPlan {
             excluded_tool_ids: Default::default(),
+            projected: Default::default(),
             tools: self
                 .tools
                 .iter()
@@ -943,15 +995,7 @@ impl ToolManager {
                 .map(|(id, tool)| (id.clone(), tool.clone()))
                 .collect(),
         };
-        let catalog = plan
-            .nested()
-            .map(|(_, tool)| tool.declaration.clone())
-            .collect::<Vec<_>>();
-        for tool in plan.tools.values_mut() {
-            if let Some(project) = tool.nested_catalog_projection {
-                tool.declaration.declaration = project(&catalog);
-            }
-        }
+        plan.refresh_catalog_projection();
         plan
     }
 }
@@ -959,22 +1003,62 @@ impl ToolManager {
 #[derive(Debug, Clone)]
 pub(crate) struct ToolPlan {
     tools: BTreeMap<String, FrozenTool>,
+    projected: Option<Arc<BTreeMap<String, ModelToolDeclaration>>>,
     excluded_tool_ids: std::collections::BTreeSet<String>,
 }
 impl ToolPlan {
-    pub(crate) fn exclude_tools(&mut self, ids: &[String]) {
+    pub(crate) fn exclude_tools<'a>(&mut self, ids: impl IntoIterator<Item = &'a String>) {
+        let before = self.tools.len();
         for id in ids {
             self.tools.remove(id);
             self.excluded_tool_ids.insert(id.clone());
         }
+        if self.tools.len() != before {
+            self.refresh_catalog_projection();
+        }
+    }
+
+    fn refresh_catalog_projection(&mut self) {
+        if !self
+            .tools
+            .values()
+            .any(|tool| tool.catalog_projection.is_some())
+        {
+            self.projected = None;
+            return;
+        }
+        // All projections see the same frozen author declarations, even if a projector also
+        // has nested exposure. Earlier projections cannot affect another projector's input.
+        let catalog = self
+            .nested()
+            .map(|(tool, _)| tool.declaration.clone())
+            .collect::<Vec<_>>();
+        self.projected = Some(Arc::new(
+            self.tools
+                .values()
+                .filter_map(|tool| {
+                    let project = tool.catalog_projection?;
+                    let mut declaration = tool.declaration.clone();
+                    declaration.definition = project(&catalog);
+                    Some((declaration.tool_id.clone(), declaration))
+                })
+                .collect(),
+        ));
+    }
+
+    pub(crate) fn declaration<'a>(&'a self, tool: &'a FrozenTool) -> &'a ModelToolDeclaration {
+        self.projected
+            .as_ref()
+            .and_then(|projected| projected.get(&tool.declaration.tool_id))
+            .unwrap_or(&tool.declaration)
+    }
+
+    fn top_level(&self) -> impl Iterator<Item = &FrozenTool> {
+        self.tools.values().filter(|tool| tool.exposure.top_level())
     }
 
     pub(crate) fn call_mode(&self) -> crate::model::ToolCallMode {
-        let mut direct = self
-            .tools
-            .values()
-            .filter(|tool| tool.nested.is_none())
-            .peekable();
+        let mut direct = self.top_level().peekable();
         if direct.peek().is_some() && direct.all(FrozenTool::requires_solo_call) {
             crate::model::ToolCallMode::Sequential
         } else {
@@ -983,10 +1067,9 @@ impl ToolPlan {
     }
 
     pub(crate) fn solo_tool_ids(&self) -> Arc<[String]> {
-        self.tools
-            .iter()
-            .filter(|(_, tool)| tool.nested.is_none() && tool.requires_solo_call())
-            .map(|(id, _)| id.clone())
+        self.top_level()
+            .filter(|tool| tool.requires_solo_call())
+            .map(|tool| tool.declaration.tool_id.clone())
             .collect::<Vec<_>>()
             .into()
     }
@@ -998,58 +1081,46 @@ impl ToolPlan {
     }
 
     pub(crate) fn retry_compatible(&self, current: &Self) -> bool {
-        self.tools.len()
-            == current
-                .tools
-                .keys()
-                .filter(|id| !self.excluded_tool_ids.contains(*id))
-                .count()
+        let mut filtered;
+        let current = if self.excluded_tool_ids.is_empty() {
+            current
+        } else {
+            filtered = current.clone();
+            filtered.exclude_tools(&self.excluded_tool_ids);
+            &filtered
+        };
+        self.tools.len() == current.tools.len()
             && self.tools.iter().all(|(id, previous)| {
                 current.tools.get(id).is_some_and(|next| {
-                    previous.declaration == next.declaration
-                        && previous.authorization_active()
-                        && next.authorization_active()
-                        && previous.authorization == next.authorization
-                        && super::execution_policy::same_policy(
-                            previous.execution_policy.as_ref(),
-                            next.execution_policy.as_ref(),
-                        )
-                        && previous.may_end_turn == next.may_end_turn
-                        && previous.may_update_extensions == next.may_update_extensions
-                        && previous.may_reveal_tools == next.may_reveal_tools
-                        && previous.may_request_interaction == next.may_request_interaction
-                        && previous.may_wait_tasks == next.may_wait_tasks
-                        && previous.plan_barrier == next.plan_barrier
+                    self.declaration(previous) == current.declaration(next)
+                        && previous.capabilities == next.capabilities
+                        && previous.exposure == next.exposure
+                        && previous.plan_barrier.is_some() == next.plan_barrier.is_some()
                         && previous.background_requested.is_some()
                             == next.background_requested.is_some()
-                        && previous.may_cancel_tasks == next.may_cancel_tasks
                         && previous.scheduling == next.scheduling
-                        && previous.nested == next.nested
-                        && previous.may_call_nested == next.may_call_nested
-                        && previous.top_level_only == next.top_level_only
+                        && previous.authority().matches_registration(Some(next))
                 })
             })
     }
 
     pub(crate) fn declarations(&self) -> Arc<[ModelToolDeclaration]> {
-        self.tools
-            .values()
-            .filter(|tool| tool.nested.is_none())
-            .map(|registration| registration.declaration.clone())
+        self.top_level()
+            .map(|tool| self.declaration(tool).clone())
             .collect::<Vec<_>>()
             .into()
     }
     pub(crate) fn get(&self, id: &str) -> Option<&FrozenTool> {
-        self.tools.get(id).filter(|tool| tool.nested.is_none())
+        self.tools.get(id).filter(|tool| tool.exposure.top_level())
     }
-    pub(crate) fn nested(&self) -> impl Iterator<Item = (&String, &FrozenTool)> {
+    pub(crate) fn nested(&self) -> impl Iterator<Item = (&FrozenTool, bool)> {
         self.tools
-            .iter()
-            .filter(|(_, tool)| tool.nested.is_some() && tool.permits_nesting())
+            .values()
+            .filter_map(|tool| tool.nested_parallel().map(|parallel| (tool, parallel)))
     }
     pub(crate) fn nested_get(&self, id: &str) -> Option<&FrozenTool> {
-        self.nested()
-            .find(|(key, _)| key.as_str() == id)
-            .map(|(_, tool)| tool)
+        self.tools
+            .get(id)
+            .filter(|tool| tool.nested_parallel().is_some())
     }
 }

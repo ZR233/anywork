@@ -105,10 +105,10 @@ impl ThreadModel {
         self.runtime
             .validate_context(&encoded.input)
             .map_err(|error| failure(ModelFailureKind::IncompatibleContext, error))?;
-        let mut declarations = codec::declarations(&request.tools)?;
-        for (tool, declaration) in &mut declarations {
+        let mut tool_bindings = BTreeMap::new();
+        for (tool, mut declaration) in codec::declarations(&request.tools)? {
             if request.solo_tool_ids.contains(&tool.tool_id) {
-                match declaration {
+                match &mut declaration {
                     ToolSpec::Function { description, .. }
                     | ToolSpec::Custom { description, .. } => {
                         description.push_str(" This tool must be the only tool call in its model response; never batch it with queries or other tools.");
@@ -116,8 +116,16 @@ impl ThreadModel {
                     ToolSpec::ProgrammaticToolCalling | ToolSpec::WebSearch { .. } => {}
                 }
             }
+            tool_bindings.insert(
+                declaration.name().to_owned(),
+                codec::ToolBinding::new(
+                    tool.tool_id.clone(),
+                    &declaration,
+                    tool.presentation_contract.clone(),
+                ),
+            );
+            encoded.tools.push(declaration);
         }
-        encoded.tools = declarations.iter().map(|(_, spec)| spec.clone()).collect();
         for tool in self.hosted_tools.iter() {
             let declaration = tool.declaration();
             if encoded
@@ -139,19 +147,6 @@ impl ThreadModel {
             .runtime
             .prepare_request(encoded)
             .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
-        let tool_bindings = declarations
-            .iter()
-            .map(|(tool, spec)| {
-                (
-                    spec.name().to_owned(),
-                    codec::ToolBinding::new(
-                        tool.tool_id.clone(),
-                        spec,
-                        tool.presentation_contract.clone(),
-                    ),
-                )
-            })
-            .collect();
         Ok(EncodedRequest {
             completion: encoded,
             tool_bindings,
@@ -381,18 +376,6 @@ impl CoreModelSession for ThreadModelSession {
             .await
             .map_err(|error| failure(ModelFailureKind::Unavailable, error))
     }
-}
-
-/// Encodes a stable tool declaration for the Thread adapter without exposing its schema to core.
-///
-/// # Errors
-/// Returns declaration encoding failure.
-pub fn thread_tool_declaration(spec: &ToolSpec) -> Result<OpaquePayload, ModelError> {
-    let mut value = serde_json::to_value(spec)
-        .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
-    value.sort_all_objects();
-    OpaquePayload::new("pl.model.tool-spec", 1, value.to_string())
-        .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))
 }
 
 #[derive(Debug, thiserror::Error)]

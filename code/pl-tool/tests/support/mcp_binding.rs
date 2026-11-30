@@ -3,7 +3,7 @@ use pl_agent_tool::{Tool, ToolHandle};
 use pl_core::{
     model::DynModelSession,
     thread::{ThreadHandle, ToolOutcome},
-    tool::opaque::ToolError,
+    tool::opaque::{ToolError, ToolExposure},
 };
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
@@ -178,7 +178,12 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             .with_nested_calls()
             .foreground();
         thread
-            .register_tools(vec![lua, prepared.attach(tool).nested(false)])
+            .register_tools(vec![
+                lua,
+                prepared
+                    .attach(tool)
+                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
+            ])
             .await?;
         thread.run_turn(binding_host::turn(mode)).await?;
         let effects = thread.effects().await?;
@@ -287,7 +292,9 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
     thread
         .register_tools(vec![
             lua,
-            declaration.attach(ToolHandle::new(tool)).nested(false),
+            declaration
+                .attach(ToolHandle::new(tool))
+                .with_exposure(ToolExposure::NestedOnly { parallel: false }),
         ])
         .await?;
     thread

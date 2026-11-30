@@ -1,5 +1,6 @@
 //! Contracts for the priority-window Thread loop and single ordered CoreEvent exit.
 use crate::support;
+use crate::tool_support::prepare_text;
 
 use std::sync::Arc;
 
@@ -18,7 +19,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, RuntimeTool, ToolError},
+        opaque::{CallContext, RuntimeTool, ToolError},
     },
 };
 use tokio::sync::Notify;
@@ -230,7 +231,7 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
     let mut subscription = thread.subscribe_events();
     thread
         .register_tools(vec![
-            Registration::prepare("progress_tool".into(), OpaquePayload::text("progress_tool"))
+            prepare_text("progress_tool", "progress_tool")
                 .unwrap()
                 .attach(RuntimeTool::new(ProgressTool {
                     started: tool_started.clone(),

@@ -12,7 +12,7 @@ use pl_core::thread::{
 use super::super::current_writer::CurrentSaveReceipt;
 use super::super::{
     coordinator::ThreadPersistenceCoordinator,
-    current_file::CurrentFile,
+    current_file::{CurrentFile, CurrentRead},
     current_writer::{CurrentSaveState, CurrentSource, CurrentWriter},
 };
 use super::StateStore;
@@ -27,8 +27,16 @@ impl StateStore {
     /// Reads only this session's complete current file, without opening or consulting history.
     /// Invalid schema/identity or missing/corrupt resources leave all originals untouched.
     pub(crate) async fn load_current(&self) -> Result<Option<ThreadCurrent>> {
+        self.read_current(CurrentRead::Strict).await
+    }
+
+    pub(crate) async fn load_current_read_only(&self) -> Result<Option<ThreadCurrent>> {
+        self.read_current(CurrentRead::ReadOnly).await
+    }
+
+    async fn read_current(&self, mode: CurrentRead) -> Result<Option<ThreadCurrent>> {
         let mut current = CurrentFile::new(self.directory.clone(), self.thread_id.clone())
-            .load()
+            .read(mode)
             .await?;
         if let Some(current) = current.as_mut() {
             crate::studio::producer_migration::permission_responses(

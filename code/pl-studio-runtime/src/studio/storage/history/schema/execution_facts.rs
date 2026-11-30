@@ -6,7 +6,9 @@ use crate::{ExecutionItem, ExecutionShape};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
-pub(super) struct ExecutionFacts;
+pub(super) struct ExecutionFacts {
+    pub(super) session_dir: PathBuf,
+}
 impl MigrationName for ExecutionFacts {
     fn name(&self) -> &str {
         EXECUTION_FACTS
@@ -18,7 +20,9 @@ impl MigrationTrait for ExecutionFacts {
         Some(true)
     }
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
-        upgrade(manager.get_connection()).await.map_err(conversion)
+        upgrade(manager.get_connection(), &self.session_dir)
+            .await
+            .map_err(conversion)
     }
 }
 
@@ -496,7 +500,7 @@ async fn preserve_invocation(
     Ok(())
 }
 
-async fn upgrade(db: &impl ConnectionTrait) -> Result<()> {
+async fn upgrade(db: &impl ConnectionTrait, session_dir: &Path) -> Result<()> {
     ensure!(
         version(db).await? == 23,
         "execution facts require schema 23"
@@ -519,7 +523,7 @@ async fn upgrade(db: &impl ConnectionTrait) -> Result<()> {
         .context("history identity missing")?;
     let thread: String = identity.try_get("", "thread_id")?;
     let cut = u64::try_from(identity.try_get::<i64>("", "applied_write_seq")?)?;
-    super::super::checkpoint::read(db, &thread).await?;
+    super::super::checkpoint::read(db, &thread, session_dir).await?;
 
     let legacy_high = db
         .query_one_raw(statement(

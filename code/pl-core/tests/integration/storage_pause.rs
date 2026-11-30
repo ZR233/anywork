@@ -1,5 +1,6 @@
 use crate::support;
 use crate::tool_support;
+use crate::tool_support::prepare_text;
 
 use std::{
     collections::BTreeSet,
@@ -28,7 +29,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, ToolError},
     },
 };
 use tokio::sync::{Barrier, Notify, mpsc, watch};
@@ -272,12 +273,12 @@ async fn sliced_tool_batch_services_control_and_reports_unstarted_capacity_failu
             ids.iter()
                 .enumerate()
                 .map(|(index, id)| {
-                    Registration::prepare(id.clone(), OpaquePayload::text(id.as_str()))
-                        .unwrap()
-                        .attach(pl_core::tool::opaque::RuntimeTool::new(BudgetTool(
+                    prepare_text(id, id.as_str()).unwrap().attach(
+                        pl_core::tool::opaque::RuntimeTool::new(BudgetTool(
                             started.clone(),
                             Duration::from_millis(200 - index as u64),
-                        )))
+                        )),
+                    )
                 })
                 .collect(),
         )
@@ -461,7 +462,7 @@ async fn receipt_capacity_recovery_uses_a_notification_without_another_model_req
         .register_tools(
             ["first", "second"]
                 .map(|id| {
-                    Registration::prepare(id.into(), OpaquePayload::text(id))
+                    prepare_text(id, id)
                         .unwrap()
                         .attach(pl_core::tool::opaque::RuntimeTool::new(BudgetTool(
                             started.clone(),
@@ -783,13 +784,13 @@ async fn concurrent_direct_tools_wait_for_results_and_preserve_them_during_stora
                 .into_iter()
                 .zip(releases.iter())
                 .map(|(id, release)| {
-                    Registration::prepare(id.into(), OpaquePayload::text(format!("Tool {id}")))
-                        .unwrap()
-                        .attach(pl_core::tool::opaque::RuntimeTool::new(HeldTool {
+                    prepare_text(id, format!("Tool {id}")).unwrap().attach(
+                        pl_core::tool::opaque::RuntimeTool::new(HeldTool {
                             started: started.clone(),
                             release: release.clone(),
                             executions: executions.clone(),
-                        }))
+                        }),
+                    )
                 })
                 .collect(),
         )
@@ -1597,7 +1598,7 @@ async fn archive_retry_keeps_polling_the_original_model_future() {
         .unwrap();
     thread
         .register_tools(vec![
-            Registration::prepare("archive".into(), OpaquePayload::text("archive"))
+            prepare_text("archive", "archive")
                 .unwrap()
                 .attach(pl_core::tool::opaque::RuntimeTool::new(FaultDuringModel {
                     active: active.clone(),
@@ -1686,15 +1687,11 @@ async fn blocked_archive_retry_keeps_control_reachable_and_serializes_overlappin
         stored: AtomicUsize::new(0),
     });
     thread
-        .register_tools(vec![
-            Registration::prepare("store".into(), OpaquePayload::text("Tool store"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(
-                    ObligationFaultTool {
-                        obligation: obligation.clone(),
-                    },
-                )),
-        ])
+        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(ObligationFaultTool {
+                obligation: obligation.clone(),
+            }),
+        )])
         .await
         .unwrap();
     let runner = {
@@ -1801,15 +1798,11 @@ async fn a_healthy_history_write_cannot_stand_in_for_a_failed_archive() {
         ThreadHandle::start("archive-obligation".into(), DynModelSession::new(model)).unwrap();
     let obligation = Arc::new(ScriptedObligation::new());
     thread
-        .register_tools(vec![
-            Registration::prepare("store".into(), OpaquePayload::text("Tool store"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(
-                    ObligationFaultTool {
-                        obligation: obligation.clone(),
-                    },
-                )),
-        ])
+        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(ObligationFaultTool {
+                obligation: obligation.clone(),
+            }),
+        )])
         .await
         .unwrap();
     thread
@@ -1978,13 +1971,11 @@ async fn a_retried_archive_attaches_its_reference_to_the_committed_result() {
     let thread = ThreadHandle::start("archive-repair".into(), DynModelSession::new(model)).unwrap();
     let stored = Arc::new(AtomicUsize::new(0));
     thread
-        .register_tools(vec![
-            Registration::prepare("store".into(), OpaquePayload::text("Tool store"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(RepairFaultTool {
-                    stored: stored.clone(),
-                })),
-        ])
+        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(RepairFaultTool {
+                stored: stored.clone(),
+            }),
+        )])
         .await
         .unwrap();
     thread
@@ -2131,15 +2122,13 @@ async fn a_retry_before_the_result_commits_still_supplements_it_once() {
     let (reported, mut reports) = mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     thread
-        .register_tools(vec![
-            Registration::prepare("store".into(), OpaquePayload::text("Tool store"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(EarlyRepairTool {
-                    stored: stored.clone(),
-                    reported,
-                    release: release.clone(),
-                })),
-        ])
+        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(EarlyRepairTool {
+                stored: stored.clone(),
+                reported,
+                release: release.clone(),
+            }),
+        )])
         .await
         .unwrap();
     thread
@@ -2378,27 +2367,23 @@ async fn parallel_failed_archives_keep_independent_obligations() {
     let (started, mut starts) = mpsc::unbounded_channel();
     thread
         .register_tools(vec![
-            Registration::prepare("store-a".into(), OpaquePayload::text("Tool A"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(
-                    ObligationReporterTool {
-                        obligation: a.clone(),
-                        // Report the same identity twice: the second report must be idempotent.
-                        reports: 2,
-                        started: started.clone(),
-                        barrier: barrier.clone(),
-                    },
-                )),
-            Registration::prepare("store-b".into(), OpaquePayload::text("Tool B"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(
-                    ObligationReporterTool {
-                        obligation: b.clone(),
-                        reports: 1,
-                        started: started.clone(),
-                        barrier: barrier.clone(),
-                    },
-                )),
+            prepare_text("store-a", "Tool A").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(ObligationReporterTool {
+                    obligation: a.clone(),
+                    // Report the same identity twice: the second report must be idempotent.
+                    reports: 2,
+                    started: started.clone(),
+                    barrier: barrier.clone(),
+                }),
+            ),
+            prepare_text("store-b", "Tool B").unwrap().attach(
+                pl_core::tool::opaque::RuntimeTool::new(ObligationReporterTool {
+                    obligation: b.clone(),
+                    reports: 1,
+                    started: started.clone(),
+                    barrier: barrier.clone(),
+                }),
+            ),
         ])
         .await
         .unwrap();
@@ -2540,17 +2525,13 @@ async fn a_running_calls_storage_fault_blocks_admission_before_it_returns() {
     let (reported, mut reports) = mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     thread
-        .register_tools(vec![
-            Registration::prepare("store".into(), OpaquePayload::text("Tool store"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(
-                    ImmediateFaultTool {
-                        started,
-                        reported,
-                        release: release.clone(),
-                    },
-                )),
-        ])
+        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(ImmediateFaultTool {
+                started,
+                reported,
+                release: release.clone(),
+            }),
+        )])
         .await
         .unwrap();
     thread
@@ -2710,16 +2691,14 @@ async fn refused_tool_preview_publishes_the_fault_before_the_tool_returns() {
     let release = Arc::new(Notify::new());
     let preview_rejected = Arc::new(Notify::new());
     thread
-        .register_tools(vec![
-            Registration::prepare("stream".into(), OpaquePayload::text("Tool stream"))
-                .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(ProgressingTool {
-                    started,
-                    accepted,
-                    release: release.clone(),
-                    preview_rejected: preview_rejected.clone(),
-                })),
-        ])
+        .register_tools(vec![prepare_text("stream", "Tool stream").unwrap().attach(
+            pl_core::tool::opaque::RuntimeTool::new(ProgressingTool {
+                started,
+                accepted,
+                release: release.clone(),
+                preview_rejected: preview_rejected.clone(),
+            }),
+        )])
         .await
         .unwrap();
     thread

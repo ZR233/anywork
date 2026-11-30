@@ -1,4 +1,5 @@
 //! Presentation evidence follows the frozen request, not a later tool-directory lookup.
+use crate::tool_support::prepare_text;
 use pl_core::{
     context::OpaquePayload,
     model::{
@@ -98,16 +99,13 @@ impl pl_agent_tool::Tool for RecordingTool {
 }
 
 fn registration(generation: &'static str, events: &Arc<Mutex<Vec<String>>>) -> Registration {
-    Registration::prepare(
-        "same-tool".into(),
-        OpaquePayload::text("unchanged declaration"),
-    )
-    .unwrap()
-    .attach(pl_core::tool::opaque::RuntimeTool::new(RecordingTool {
-        generation,
-        events: events.clone(),
-    }))
-    .foreground_coexisting()
+    prepare_text("same-tool", "unchanged declaration")
+        .unwrap()
+        .attach(pl_core::tool::opaque::RuntimeTool::new(RecordingTool {
+            generation,
+            events: events.clone(),
+        }))
+        .foreground_coexisting()
 }
 
 #[tokio::test]
@@ -158,20 +156,20 @@ async fn hot_refresh_preserves_frozen_marker_executor_and_saved_context() {
             requests[1].tools[0].presentation_contract,
             Some(ToolPresentationContract::generic())
         );
-        let mut legacy_declaration = serde_json::to_value(&requests[0].tools[0]).unwrap();
+        let mut saved_declaration = serde_json::to_value(&requests[0].tools[0]).unwrap();
         assert!(
-            legacy_declaration
+            saved_declaration
                 .as_object_mut()
                 .unwrap()
                 .remove("presentationContract")
                 .is_some()
         );
-        let legacy_declaration: pl_core::model::ModelToolDeclaration =
-            serde_json::from_value(legacy_declaration).unwrap();
-        assert_eq!(legacy_declaration.presentation_contract, None);
+        let saved_declaration: pl_core::model::ModelToolDeclaration =
+            serde_json::from_value(saved_declaration).unwrap();
+        assert_eq!(saved_declaration.presentation_contract, None);
         assert_eq!(
-            legacy_declaration.declaration,
-            requests[0].tools[0].declaration
+            saved_declaration.definition,
+            requests[0].tools[0].definition
         );
     }
     let before = thread.snapshot().context;

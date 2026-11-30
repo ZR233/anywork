@@ -6,9 +6,9 @@ mod usage;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use anyhow::Context;
 use pl_agent_tool::{ToolData, ToolResult};
 use pl_core::context::{ContextContent, ContextRecord, ContextSnapshot, OpaquePayload};
-use pl_core::model::ModelToolDeclaration;
 use pl_core::thread::extensions::ExtensionMutation;
 use pl_core::thread::inbox::InboxRecord;
 use pl_core::thread::input::InputRecord;
@@ -20,6 +20,7 @@ use pl_core::thread::{
 use pl_core::tool::{ToolControl, ToolOutput};
 use serde_json::Value;
 
+use super::saved_tools::{SavedToolDeclaration, upgrade_catalog};
 use super::tool_result_upgrade::{LEGACY_PAYLOAD_FIELD, MODEL_ATTACHMENT_FORMAT};
 
 /// Bodies larger than this leave the checkpoint file and are named by a blob reference instead.
@@ -67,6 +68,15 @@ impl CheckpointBodyReference {
     /// Returns the exact length the loader must observe.
     pub fn byte_len(&self) -> u64 {
         self.byte_len
+    }
+
+    pub(crate) fn path_in(
+        &self,
+        session: &std::path::Path,
+    ) -> Result<std::path::PathBuf, CheckpointBodyError> {
+        self.validate()?;
+        let hex = &self.digest["sha256:".len()..];
+        Ok(session.join("blobs/checkpoint").join(&hex[..2]).join(hex))
     }
 
     /// Validates the reference metadata without reading the blob.
@@ -271,6 +281,51 @@ pub struct CheckpointExternalBody {
     pub reference: CheckpointBodyReference,
 }
 
+/// A saved declaration can be decoded only after its producer's exact bytes are available.
+/// Leave unrelated manifest entries (including schema 1/2 attempt slots) to their own loaders.
+pub(crate) async fn restore_tool_bodies(
+    root: &mut Value,
+    session: &std::path::Path,
+) -> anyhow::Result<()> {
+    let Some(manifest) = root.get_mut("externalBodies") else {
+        return Ok(());
+    };
+    let entries = manifest
+        .as_array_mut()
+        .context("invalid checkpoint body manifest")?;
+    let mut declarations = Vec::new();
+    for entry in std::mem::take(entries) {
+        if entry.pointer("/slot/kind").and_then(Value::as_str) == Some("toolDeclaration") {
+            declarations.push(serde_json::from_value::<CheckpointExternalBody>(entry)?);
+        } else {
+            entries.push(entry);
+        }
+    }
+    for entry in declarations {
+        let CheckpointBodySlot::ToolDeclaration { tool_index } = entry.slot else {
+            return Err(CheckpointBodyError::SlotMismatch(slot_label(&entry.slot)).into());
+        };
+        let slot = root
+            .pointer_mut("/state/discoveredTools")
+            .and_then(|tools| tools.get_mut(tool_index))
+            .and_then(|tool| tool.get_mut("declaration"))
+            .ok_or_else(|| CheckpointBodyError::SlotMismatch(slot_label(&entry.slot)))?;
+        let placeholder: OpaquePayload = serde_json::from_value(slot.take())?;
+        let path = entry.reference.path_in(session)?;
+        let bytes = tokio::fs::read(&path)
+            .await
+            .with_context(|| format!("read saved tool body {}", path.display()))?;
+        entry.reference.verify(&bytes)?;
+        *slot = serde_json::to_value(restore_payload(
+            &entry.body,
+            &bytes,
+            &placeholder,
+            &entry.slot,
+        )?)?;
+    }
+    Ok(())
+}
+
 /// One body a publisher must make durable before it may write a checkpoint that names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtractedCheckpointBody {
@@ -308,6 +363,8 @@ pub enum CheckpointLegacyError {
     Encoding(#[from] serde_json::Error),
     #[error("invalid pre-ToolResult checkpoint: {0}")]
     ToolResult(#[source] anyhow::Error),
+    #[error("invalid saved checkpoint tool declaration: {0}")]
+    ToolDeclaration(#[source] anyhow::Error),
 }
 
 /// One body a schema-1/2 checkpoint externalized from a resident attempt.
@@ -406,7 +463,7 @@ pub struct LegacyRequestAttempt {
     #[serde(default)]
     pub retry_of: Option<String>,
     pub input: ContextSnapshot,
-    pub tools: Arc<[ModelToolDeclaration]>,
+    tools: Arc<[SavedToolDeclaration]>,
     pub outcome: AttemptOutcome,
     #[serde(default)]
     pub input_estimate: Option<pl_core::model::TokenEstimate>,
@@ -450,25 +507,20 @@ impl LegacyThreadCheckpoint {
     ///
     /// # Errors
     /// Rejects a non-legacy schema version and malformed JSON.
-    pub fn decode_json(envelope: &str) -> Result<Self, CheckpointLegacyError> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Header {
-            schema_version: u32,
+    pub fn decode_value(mut root: Value) -> Result<Self, CheckpointLegacyError> {
+        let schema: u32 = serde_json::from_value(root["schemaVersion"].clone())?;
+        if !ThreadCheckpoint::is_legacy_schema(schema) {
+            return Err(CheckpointLegacyError::UnsupportedVersion(schema));
         }
-        let header: Header = serde_json::from_str(envelope)?;
-        if !ThreadCheckpoint::is_legacy_schema(header.schema_version) {
-            return Err(CheckpointLegacyError::UnsupportedVersion(
-                header.schema_version,
-            ));
+        if let Some(tools) = root.pointer_mut("/state/discoveredTools") {
+            upgrade_catalog(tools).map_err(CheckpointLegacyError::ToolDeclaration)?;
         }
-        let mut root: serde_json::Value = serde_json::from_str(envelope)?;
-        if header.schema_version < 6 {
+        if schema < 6 {
             usage::upgrade(&mut root)?;
         }
         super::tool_result_upgrade::upgrade_state(&mut root)
             .map_err(CheckpointLegacyError::ToolResult)?;
-        if header.schema_version >= 3 {
+        if schema >= 3 {
             // Schemas 3 and 4 already use the lightweight resident attempt shape, so their only
             // conversion is the current envelope: a version-4 checkpoint simply has no continuation,
             // execution, purpose or durable requirement yet, and every missing field keeps its
@@ -705,28 +757,33 @@ impl ThreadCheckpoint {
     ///
     /// # Errors
     /// Rejects a non-legacy version, a non-empty current-context manifest, and malformed JSON.
-    pub fn decode_legacy(envelope: &str) -> Result<Self, CheckpointLegacyError> {
-        LegacyThreadCheckpoint::decode_json(envelope)?.into_current()
+    pub fn decode_legacy(envelope: Value) -> Result<Self, CheckpointLegacyError> {
+        LegacyThreadCheckpoint::decode_value(envelope)?.into_current()
     }
 
     /// Schema 24 stores the checkpoint head and separately hashed context records. Its old v6
     /// head may also reference legacy blobs, so keep the version until those slots are filled.
     pub(crate) fn decode_history_upgrade(
-        envelope: &str,
+        mut root: Value,
     ) -> Result<(Self, bool), CheckpointLegacyError> {
-        #[derive(serde::Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Header {
-            schema_version: u32,
-        }
-        let schema = serde_json::from_str::<Header>(envelope)?.schema_version;
+        let schema: u32 = serde_json::from_value(root["schemaVersion"].clone())?;
         match schema {
-            Self::SCHEMA_VERSION => Ok((serde_json::from_str(envelope)?, false)),
-            6 => Ok((
-                LegacyThreadCheckpoint::decode_json(envelope)?.checkpoint,
+            Self::SCHEMA_VERSION => {
+                // The TOML importer can already have written a fully prepared v7 head in SQLite.
+                if let Some(tools) = root.pointer_mut("/state/discoveredTools")
+                    && tools.as_array().is_some_and(|tools| {
+                        tools.iter().any(|tool| tool.get("declaration").is_some())
+                    })
+                {
+                    upgrade_catalog(tools).map_err(CheckpointLegacyError::ToolDeclaration)?;
+                }
+                Ok((serde_json::from_value(root)?, false))
+            }
+            6 => Ok((LegacyThreadCheckpoint::decode_value(root)?.checkpoint, true)),
+            _ => Ok((
+                LegacyThreadCheckpoint::decode_value(root)?.into_current()?,
                 true,
             )),
-            _ => Ok((Self::decode_legacy(envelope)?, true)),
         }
     }
 
@@ -799,14 +856,13 @@ impl ThreadCheckpoint {
     /// Replaces oversized bodies with versioned blob references and returns the exact bytes the
     /// publisher must make durable before it may write a checkpoint that names them.
     ///
-    /// Every payload-bearing body a saved state can carry is covered: current-context content and
+    /// Externalizes current-context content and
     /// tool-call arguments, pending inputs and inbox messages, pending or resolved interactions and
     /// the mutations they propose, live permission prompts and decisions, undelivered tool results,
-    /// runtime facts, application records, tool declarations and the current private context. A
+    /// runtime facts, application records and the current private context. Typed declarations stay inline. A
     /// resident attempt keeps only its identity, `input_revision`, status and usage, so it names no
     /// body at all: an attempt's frozen input, tool plan and produced step are the matching
-    /// historical effect batch's copy. No field keeps an unbounded body just because it is
-    /// nested.
+    /// historical effect batch's copy.
     ///
     /// This is a pure transformation: the receiver keeps its complete bodies, so the live owner and
     /// the next model request are unaffected. Only bodies above `threshold` leave the file; a small
@@ -890,22 +946,6 @@ impl ThreadCheckpoint {
             })
             .collect::<BTreeMap<_, _>>();
         externalized.state.permissions = permissions;
-
-        let discovered = externalized
-            .state
-            .discovered_tools
-            .iter()
-            .enumerate()
-            .map(|(tool_index, tool)| {
-                externalize_tool(
-                    tool,
-                    CheckpointBodySlot::ToolDeclaration { tool_index },
-                    threshold,
-                    &mut extracted,
-                )
-            })
-            .collect::<Vec<_>>();
-        externalized.state.discovered_tools = discovered.into();
 
         if let Some(payload) = externalized.state.private_context.take() {
             externalized.state.private_context = Some(externalize_payload(
@@ -1019,8 +1059,8 @@ impl ThreadCheckpoint {
             | CheckpointBodySlot::PermissionResponse { id } => {
                 self.restore_permission(id, entry, bytes)
             }
-            CheckpointBodySlot::ToolDeclaration { tool_index } => {
-                self.restore_discovered_tool(*tool_index, entry, bytes)
+            CheckpointBodySlot::ToolDeclaration { .. } => {
+                Err(CheckpointBodyError::SlotMismatch(slot_label(&entry.slot)))
             }
             CheckpointBodySlot::DeliveryPayload { call_id } => {
                 let body = DeliveryBody::LegacyPayload(payload_from_body(&entry.body, bytes)?);
@@ -1371,31 +1411,6 @@ impl ThreadCheckpoint {
         }
         Ok(())
     }
-
-    /// Refills the declaration of the discovered tool at `tool_index`.
-    fn restore_discovered_tool(
-        &mut self,
-        tool_index: usize,
-        entry: &CheckpointExternalBody,
-        bytes: &[u8],
-    ) -> Result<(), CheckpointBodyError> {
-        if !matches!(entry.slot, CheckpointBodySlot::ToolDeclaration { .. }) {
-            return Err(CheckpointBodyError::SlotMismatch(slot_label(&entry.slot)));
-        }
-        let mut tools = self
-            .state
-            .discovered_tools
-            .iter()
-            .cloned()
-            .collect::<Vec<_>>();
-        let tool = tools
-            .get_mut(tool_index)
-            .ok_or_else(|| CheckpointBodyError::SlotMismatch(slot_label(&entry.slot)))?;
-        let restored = restore_payload(&entry.body, bytes, &tool.declaration, &entry.slot)?;
-        tool.declaration = restored;
-        self.state.discovered_tools = tools.into();
-        Ok(())
-    }
 }
 
 /// Replaces the oversized bodies of one record list with references.
@@ -1614,20 +1629,6 @@ fn externalize_permission(
         ));
     }
     externalized
-}
-
-/// Replaces one tool declaration's oversized body with a reference.
-fn externalize_tool(
-    tool: &ModelToolDeclaration,
-    slot: CheckpointBodySlot,
-    threshold: usize,
-    extracted: &mut Vec<ExtractedCheckpointBody>,
-) -> ModelToolDeclaration {
-    ModelToolDeclaration {
-        tool_id: tool.tool_id.clone(),
-        declaration: externalize_payload(&tool.declaration, slot, threshold, extracted),
-        presentation_contract: tool.presentation_contract.clone(),
-    }
 }
 
 /// Rebuilds one pending delivery with its oversized bodies replaced by references.
@@ -2094,7 +2095,7 @@ mod tests {
             "slot": {"kind":"deliveryPayload", "callId":"old-call"},
             "body": {"kind":"opaque", "format":"old.opaque", "version":1}, "reference":reference,
         }]);
-        let mut legacy = LegacyThreadCheckpoint::decode_json(&serde_json::to_string(&old)?)?;
+        let mut legacy = LegacyThreadCheckpoint::decode_value(old)?;
         assert!(legacy.materialize_body(&reference, b"wrong bytes").is_err());
         legacy.materialize_body(&reference, bytes)?;
         let checkpoint = legacy.into_current()?;
@@ -2130,9 +2131,8 @@ mod tests {
         state.remove("execution");
         state.remove("executionSequence");
         state.remove("requiredDurableSequence");
-        let envelope = serde_json::to_string(&value).unwrap();
         assert!(ThreadCheckpoint::is_legacy_schema(4));
-        let decoded = ThreadCheckpoint::decode_legacy(&envelope).unwrap();
+        let decoded = ThreadCheckpoint::decode_legacy(value).unwrap();
         assert_eq!(decoded.schema_version, ThreadCheckpoint::SCHEMA_VERSION);
         assert!(decoded.state.continuation.is_none());
         assert!(decoded.state.execution.is_none());

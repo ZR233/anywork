@@ -8,6 +8,7 @@ pub use api_stats::{
     ApiTelemetrySink,
 };
 mod background;
+pub mod barrier;
 mod cancellation;
 pub mod cold;
 pub mod context_preparation;
@@ -30,7 +31,6 @@ mod loop_events;
 pub use loop_events::{LoopEventBatch, LoopEventSubscription};
 mod owner;
 pub mod permissions;
-pub mod plan_wait;
 mod runtime_bundle;
 pub use runtime_bundle::{
     RuntimeApplication, RuntimeBinding, RuntimeBindingReader, RuntimeBundle, RuntimeBundleBase,
