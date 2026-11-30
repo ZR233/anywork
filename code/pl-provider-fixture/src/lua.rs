@@ -63,6 +63,9 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
                 .as_str()
                 .expect("custom tool requires literal text")
                 .to_owned()
+        } else if input.is_string() && tool["parameters"]["properties"]["input"]["type"] == "string"
+        {
+            json!({"input":input}).to_string()
         } else {
             input.to_string()
         };
@@ -148,6 +151,18 @@ mod tests {
         );
         body["input"][1]["call_id"] = json!("other");
         assert_eq!(catalogue(&body), ["exec"]);
+    }
+
+    #[test]
+    fn function_projection_uses_its_declared_input_wrapper() {
+        let body = json!({"tools":[{"type":"function","name":"apply_patch","parameters":{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}}]});
+        let patch = "*** Begin Patch\n*** Add File: a.sh\n+echo `$HOME` $(pwd)\n*** End Patch";
+        let (name, input) = invocation(&body, "apply_patch", &json!(patch));
+        assert_eq!(name, "apply_patch");
+        assert_eq!(
+            serde_json::from_str::<Value>(&input).unwrap(),
+            json!({"input":patch})
+        );
     }
 
     #[test]

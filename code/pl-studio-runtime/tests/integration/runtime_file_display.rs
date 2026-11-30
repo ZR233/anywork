@@ -12,12 +12,21 @@ use serde_json::json;
 
 #[tokio::test]
 async fn native_custom_patch_preserves_shell_text_without_discovery() -> Result<()> {
+    patch_journey(true).await
+}
+
+#[tokio::test]
+async fn function_projected_patch_preserves_shell_text_without_discovery() -> Result<()> {
+    patch_journey(false).await
+}
+
+async fn patch_journey(custom: bool) -> Result<()> {
     const CONTENT: &str = "echo \"$HOME `pwd` $(date)\"\n";
     let patch = format!(
         "*** Begin Patch\n*** Add File: literal.sh\n+{}*** End Patch",
         CONTENT
     );
-    let env = support::Environment::new(
+    let mut env = support::Environment::new(
         vec![
             support::prompt_step(
                 "patch literal text",
@@ -36,21 +45,51 @@ async fn native_custom_patch_preserves_shell_text_without_discovery() -> Result<
     )
     .await?;
     let result = async {
+        if custom {
+            let store = pl_studio_runtime::config::ConfigStore::new(
+                pl_studio_runtime::config::ConfigPaths::from_config_dir(&env.home),
+            );
+            let mut config = store.load()?;
+            let mut model = pl_model::model::ModelDefinition::compatible(support::MODEL);
+            model
+                .extra
+                .binding
+                .set_transport(pl_model::model::ModelTransportProfile::responses_http());
+            model.extra.capabilities.instruction_snapshot_overrides = true;
+            model.extra.capabilities.tools.custom_tools = true;
+            model.extra.capabilities.tools.freeform_tools = true;
+            model.base.model_messages.instructions_template = "Lifecycle fixture model base".into();
+            let mut endpoint = pl_model::protocol::providers::openai::compatible_endpoint(
+                "root-fixture",
+                env.root_provider.base_url(),
+            );
+            endpoint.tool_wire_policy = pl_model::protocol::ToolWirePolicy::NativeCustomTools;
+            endpoint.apply_patch_tool_type = Some(pl_model::protocol::ApplyPatchToolType::Freeform);
+            config.models.accounts.insert(
+                pl_model::config::AccountId::new("root-fixture")?,
+                pl_model::config::AccountConfig::from_explicit_models(endpoint, vec![model]),
+            );
+            store.save(&config)?;
+            env.restart().await?;
+        }
         let thread = env
             .start(ThreadWorkspaceMode::Local, "patch literal text")
             .await?
             .thread
             .id;
-        support::completed_prompt(&env.runtime, &thread, "patch literal text").await?;
-        ensure!(std::fs::read_to_string(env.repo.join("literal.sh"))? == CONTENT);
+        support::completed(&env, &thread, "patch literal text").await?;
         let requests = env.root_provider.recorded();
         ensure!(
             requests[0].body["tools"]
                 .as_array()
                 .context("initial tools")?
                 .iter()
-                .any(|tool| tool["type"] == "custom" && tool["name"] == "apply_patch")
+                .any(
+                    |tool| tool["type"] == if custom { "custom" } else { "function" }
+                        && tool["name"] == "apply_patch"
+                )
         );
+        ensure!(std::fs::read_to_string(env.repo.join("literal.sh"))? == CONTENT);
         let calls = requests
             .iter()
             .flat_map(|request| request.body["input"].as_array().into_iter().flatten())
@@ -59,12 +98,26 @@ async fn native_custom_patch_preserves_shell_text_without_discovery() -> Result<
             !calls.iter().any(|item| item["name"] == "discover_tools"),
             "ordinary patch unexpectedly required discovery"
         );
-        ensure!(
-            calls.iter().any(|item| item["type"] == "custom_tool_call"
-                && item["call_id"] == "patch-call"
-                && item["input"] == patch),
-            "custom patch history did not preserve the original text"
-        );
+        let call = calls
+            .iter()
+            .find(|item| item["name"] == "apply_patch" && item["call_id"] == "patch-call")
+            .context("native patch call missing from model history")?;
+        if custom {
+            ensure!(
+                call["type"] == "custom_tool_call" && call["input"] == patch,
+                "custom patch history did not preserve the original text"
+            );
+        } else {
+            let arguments: serde_json::Value = serde_json::from_str(
+                call["arguments"]
+                    .as_str()
+                    .context("function patch arguments")?,
+            )?;
+            ensure!(
+                call["type"] == "function_call" && arguments["input"] == patch,
+                "function projection did not preserve the original patch text"
+            );
+        }
         Ok(())
     }
     .await;
