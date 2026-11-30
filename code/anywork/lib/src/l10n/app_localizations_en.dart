@@ -3487,8 +3487,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'The current model does not support pasted images.';
 
   @override
-  String get composerClipboardReadFailed =>
-      'Unable to read the clipboard image.';
+  String get composerClipboardReadFailed => 'Unable to read the clipboard.';
 
   @override
   String settingsModelOutputCapabilities(String capabilities) {
@@ -8565,6 +8564,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get rightSidebarTabPlan => 'Plan';
 
   @override
+  String get rightSidebarTabPlanHistory => 'Plan history';
+
+  @override
   String get rightSidebarTabTodo => 'Todo';
 
   @override
@@ -8572,6 +8574,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get rightSidebarCloseFile => 'Close file';
+
+  @override
+  String get rightSidebarClosePlanHistory => 'Close plan history';
 
   @override
   String fileReadingFailed(String error) {

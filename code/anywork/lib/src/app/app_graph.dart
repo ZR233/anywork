@@ -15,7 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart';
 
 import '../domain/timeline_file_download.dart';
-import '../platform/clipboard_image_reader.dart';
+import '../platform/clipboard_attachments.dart';
 import '../platform/error_log.dart';
 import '../presentation/view_models/timeline_session_owner.dart';
 import 'studio_startup_host.dart';

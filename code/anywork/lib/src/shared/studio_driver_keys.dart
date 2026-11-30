@@ -335,6 +335,9 @@ abstract final class StudioDriverKeys {
   static const rightSidebarFileClose = ValueKey<String>(
     StudioDriverKeyValues.rightSidebarFileClose,
   );
+  static const rightSidebarPlanHistoryClose = ValueKey<String>(
+    'right-sidebar-plan-history-close',
+  );
   static ValueKey<String> rightSidebarTab(String kind) =>
       ValueKey<String>(StudioDriverKeyValues.rightSidebarTab(kind));
   static ValueKey<String> timelinePlanReceipt(String id) =>

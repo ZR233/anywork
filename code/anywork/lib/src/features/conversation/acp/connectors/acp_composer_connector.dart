@@ -5,7 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
-import '../../../../platform/clipboard_image_reader.dart';
+import '../../../../platform/clipboard_attachments.dart';
 import '../../../../platform/desktop_drop_adapter.dart';
 import '../../../../platform/dropped_attachments.dart';
 import '../../../../platform/dropped_file.dart';
@@ -19,7 +19,7 @@ import '../views/acp_conversation_composer_view.dart';
 import 'acp_configuration_connector.dart';
 
 /// Thin Riverpod connector binding [AcpComposerViewModel], desktop file-drop,
-/// native file pickers, and clipboard image paste to [AcpConversationComposerView].
+/// native file pickers, and clipboard attachments to [AcpConversationComposerView].
 class AcpComposerConnector extends ConsumerStatefulWidget {
   const AcpComposerConnector({
     super.key,
@@ -90,34 +90,41 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
     String originThreadId,
     Future<void> Function() pasteText,
     bool supportsImages,
+    bool Function() isInputCurrent,
   ) async {
     final generation = _targetGeneration;
     bool isCurrent() =>
-        widget.threadId == originThreadId && _targetGeneration == generation;
-    final clipboard = ref.read(clipboardImageReaderProvider);
+        mounted &&
+        widget.threadId == originThreadId &&
+        _targetGeneration == generation &&
+        isInputCurrent();
+    if (!isCurrent()) return;
+    final l10n = context.l10n;
+    final clipboard = ref.read(clipboardAttachmentReaderProvider);
     final notifier = ref.read(
       acpComposerViewModelProvider(originThreadId).notifier,
     );
     try {
-      final image = await clipboard.readImage();
-      if (!mounted || !isCurrent()) return;
-      if (image != null) {
-        if (!supportsImages) {
-          notifier.reportFailure(
-            StateError(context.l10n.composerClipboardImageUnsupported),
-          );
-          return;
-        }
-        await notifier.pasteImage(image);
-        return;
+      final attachment = await clipboard.read();
+      if (!isCurrent()) return;
+      switch (attachment) {
+        case ClipboardAttachmentFiles(:final paths):
+          await notifier.addLocalAttachments(paths);
+        case ClipboardAttachmentImage(:final pngBytes):
+          if (!supportsImages) {
+            notifier.reportFailure(
+              StateError(l10n.composerClipboardImageUnsupported),
+            );
+            return;
+          }
+          await notifier.pasteImage(pngBytes);
+        case null:
+          await pasteText();
       }
-      await pasteText();
     } catch (_) {
       // Clipboard plugin failures fall back to a user-visible draft diagnostic.
-      if (!mounted || !isCurrent()) return;
-      notifier.reportFailure(
-        StateError(context.l10n.composerClipboardReadFailed),
-      );
+      if (!isCurrent()) return;
+      notifier.reportFailure(StateError(l10n.composerClipboardReadFailed));
     }
   }
 
@@ -204,8 +211,13 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
         onAddRemoteAttachment: notifier.addRemoteAttachment,
         onRemoveAttachment: (draftId) =>
             unawaited(notifier.removeAttachment(draftId)),
-        onPasteClipboard: (defaultPaste, supportsImages) =>
-            _handleClipboardPaste(threadId, defaultPaste, supportsImages),
+        onPasteClipboard: (defaultPaste, supportsImages, isCurrent) =>
+            _handleClipboardPaste(
+              threadId,
+              defaultPaste,
+              supportsImages,
+              isCurrent,
+            ),
       ),
     );
   }

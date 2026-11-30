@@ -35,6 +35,7 @@ final class ConversationSidebarPanelEntry {
     this.tooltip,
     this.badge,
     this.onDismiss,
+    this.dismissTooltip,
     this.defaultLayoutMode = ConversationSidebarLayoutMode.split,
     this.expandedDockBehavior = ConversationExpandedDockBehavior.coverAll,
     this.defaultWidthBuilder,
@@ -46,6 +47,7 @@ final class ConversationSidebarPanelEntry {
   final String? tooltip;
   final Widget? badge;
   final VoidCallback? onDismiss;
+  final String? dismissTooltip;
   final ConversationSidebarLayoutMode defaultLayoutMode;
   final ConversationExpandedDockBehavior expandedDockBehavior;
   final double Function(double containerWidth)? defaultWidthBuilder;
@@ -129,8 +131,11 @@ class ConversationRightSidebar extends StatelessWidget {
                         ],
                         if (active.onDismiss case final onDismiss?) ...[
                           const SizedBox(width: 4),
-                          _FileDismissButton(
-                            tooltip: l10n.rightSidebarCloseFile,
+                          _SidebarDismissButton(
+                            kind: active.kind,
+                            tooltip:
+                                active.dismissTooltip ??
+                                l10n.rightSidebarCloseFile,
                             onDismiss: onDismiss,
                           ),
                         ],
@@ -139,22 +144,10 @@ class ConversationRightSidebar extends StatelessWidget {
                   )
                 else ...[
                   Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          for (var i = 0; i < entries.length; i++) ...[
-                            if (i > 0) const SizedBox(width: 4),
-                            _SidebarTabChip(
-                              entry: entries[i],
-                              selected: entries[i].kind == active.kind,
-                              onTap: () => onSelectKind(entries[i].kind),
-                              dismissTooltip: l10n.rightSidebarCloseFile,
-                            ),
-                          ],
-                        ],
-                      ),
+                    child: _SidebarTabs(
+                      entries: entries,
+                      activeKind: active.kind,
+                      onSelectKind: onSelectKind,
                     ),
                   ),
                   if (active.badge case final badge?) ...[
@@ -233,8 +226,71 @@ class ConversationRightSidebar extends StatelessWidget {
   }
 }
 
+class _SidebarTabs extends StatefulWidget {
+  const _SidebarTabs({
+    required this.entries,
+    required this.activeKind,
+    required this.onSelectKind,
+  });
+
+  final List<ConversationSidebarPanelEntry> entries;
+  final ConversationSidebarPanelKind activeKind;
+  final ValueChanged<ConversationSidebarPanelKind> onSelectKind;
+
+  @override
+  State<_SidebarTabs> createState() => _SidebarTabsState();
+}
+
+class _SidebarTabsState extends State<_SidebarTabs> {
+  final _activeTabKey = GlobalKey();
+  ConversationSidebarPanelKind? _visibleKind;
+  int? _visibleIndex;
+  double? _tabStripWidth;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final index = widget.entries.indexWhere(
+        (entry) => entry.kind == widget.activeKind,
+      );
+      if (_visibleKind != widget.activeKind ||
+          _visibleIndex != index ||
+          _tabStripWidth != constraints.maxWidth) {
+        _visibleKind = widget.activeKind;
+        _visibleIndex = index;
+        _tabStripWidth = constraints.maxWidth;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          final tabContext = _activeTabKey.currentContext;
+          if (tabContext != null) {
+            Scrollable.ensureVisible(tabContext, alignment: 0.5);
+          }
+        });
+      }
+      return SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: 4,
+          children: [
+            for (final entry in widget.entries)
+              _SidebarTabChip(
+                key: entry.kind == widget.activeKind ? _activeTabKey : null,
+                entry: entry,
+                selected: entry.kind == widget.activeKind,
+                onTap: () => widget.onSelectKind(entry.kind),
+                dismissTooltip:
+                    entry.dismissTooltip ?? context.l10n.rightSidebarCloseFile,
+              ),
+          ],
+        ),
+      );
+    },
+  );
+}
+
 class _SidebarTabChip extends StatelessWidget {
   const _SidebarTabChip({
+    super.key,
     required this.entry,
     required this.selected,
     required this.onTap,
@@ -299,7 +355,8 @@ class _SidebarTabChip extends StatelessWidget {
                   ),
                   if (entry.onDismiss case final onDismiss?) ...[
                     const SizedBox(width: 3),
-                    _FileDismissButton(
+                    _SidebarDismissButton(
+                      kind: entry.kind,
                       tooltip: dismissTooltip,
                       onDismiss: onDismiss,
                       color: foreground,
@@ -315,13 +372,15 @@ class _SidebarTabChip extends StatelessWidget {
   }
 }
 
-class _FileDismissButton extends StatelessWidget {
-  const _FileDismissButton({
+class _SidebarDismissButton extends StatelessWidget {
+  const _SidebarDismissButton({
+    required this.kind,
     required this.tooltip,
     required this.onDismiss,
     this.color,
   });
 
+  final ConversationSidebarPanelKind kind;
   final String tooltip;
   final VoidCallback onDismiss;
   final Color? color;
@@ -331,11 +390,13 @@ class _FileDismissButton extends StatelessWidget {
     return Tooltip(
       message: tooltip,
       child: InkResponse(
-        key: StudioDriverKeys.rightSidebarFileClose,
+        key: kind == ConversationSidebarPanelKind.planHistory
+            ? StudioDriverKeys.rightSidebarPlanHistoryClose
+            : StudioDriverKeys.rightSidebarFileClose,
         radius: 12,
         onTap: onDismiss,
-        child: Padding(
-          padding: const EdgeInsets.all(2),
+        child: SizedBox.square(
+          dimension: 28,
           child: Icon(
             Icons.close,
             size: 14,

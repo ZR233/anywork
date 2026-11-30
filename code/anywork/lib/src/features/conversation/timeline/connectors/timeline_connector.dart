@@ -256,7 +256,9 @@ class _TimelineConnectorBodyState
     final plan = widget.planConfirmation;
     final timeline = TimelineFeedContent(
       identity: lease,
-      isActive: () => active() && lease.canRead,
+      generation: view.generation,
+      isActive: () =>
+          active() && lease.canRead && lease.generation == view.generation,
       readBodyWindow: lease.readBodyWindow,
       child: TimelineView(
         key: ObjectKey(lease),

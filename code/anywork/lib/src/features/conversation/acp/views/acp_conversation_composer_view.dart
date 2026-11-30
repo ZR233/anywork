@@ -43,6 +43,7 @@ class AcpConversationComposerView extends StatefulWidget {
   final Future<void> Function(
     Future<void> Function() pasteText,
     bool supportsImages,
+    bool Function() isCurrent,
   )?
   onPasteClipboard;
   final bool compact;
@@ -196,9 +197,7 @@ class _AcpConversationComposerViewState
           ? null
           : (pasteText, isCurrent) {
               unawaited(
-                pasteHandler(() async {
-                  if (isCurrent()) await pasteText();
-                }, state.supportsImagePaste),
+                pasteHandler(pasteText, state.supportsImagePaste, isCurrent),
               );
             },
       primaryAction: ComposerActionPresentation(

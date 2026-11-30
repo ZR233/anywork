@@ -3317,7 +3317,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerClipboardImageUnsupported => '当前模型不支持粘贴图片。';
 
   @override
-  String get composerClipboardReadFailed => '无法读取剪贴板图片。';
+  String get composerClipboardReadFailed => '无法读取剪贴板。';
 
   @override
   String settingsModelOutputCapabilities(String capabilities) {
@@ -8076,6 +8076,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get rightSidebarTabPlan => '计划';
 
   @override
+  String get rightSidebarTabPlanHistory => '历史计划';
+
+  @override
   String get rightSidebarTabTodo => '待办';
 
   @override
@@ -8083,6 +8086,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get rightSidebarCloseFile => '关闭文件';
+
+  @override
+  String get rightSidebarClosePlanHistory => '关闭历史计划';
 
   @override
   String fileReadingFailed(String error) {

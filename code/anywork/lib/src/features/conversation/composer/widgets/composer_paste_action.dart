@@ -12,7 +12,7 @@ class ComposerPasteAction extends Action<PasteTextIntent> {
   @override
   Object? invoke(PasteTextIntent intent) {
     // EditableText supplies the original overridable action only during invoke.
-    // Capture it before the asynchronous image read, rather than looking it up
+    // Capture it before the asynchronous clipboard read, rather than looking it up
     // later or duplicating platform shortcuts and text selection edits.
     final defaultPaste = callingAction!;
     paste(() async {

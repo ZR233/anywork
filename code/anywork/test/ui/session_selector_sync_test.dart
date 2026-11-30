@@ -9,9 +9,10 @@ import 'dart:convert';
 import '../support/test_statistics_feed.dart';
 
 import 'package:anywork/src/presentation/providers/client_provider.dart';
-import 'package:anywork/src/platform/clipboard_image_reader.dart';
+import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/platform/external_url_launcher.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -49,6 +50,15 @@ import 'package:anywork_client/studio_client.dart'
         ThreadMetadataFrame,
         ThreadObservationHandle;
 
+Future<void> _pasteShortcut(WidgetTester tester) async {
+  final modifier = defaultTargetPlatform == TargetPlatform.macOS
+      ? LogicalKeyboardKey.metaLeft
+      : LogicalKeyboardKey.controlLeft;
+  await tester.sendKeyDownEvent(modifier);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+  await tester.sendKeyUpEvent(modifier);
+}
+
 /// 用户可见症状的回归证据：主界面（起始页）的会话模式与思考强度选择器必须在不发生
 /// 任何页面跳转的情况下显示新值，菜单行的选中态也必须随同一事实移动。
 ///
@@ -82,7 +92,7 @@ void main() {
     container = ProviderContainer(
       overrides: [
         appGraphProvider.overrideWithValue(graph),
-        clipboardImageReaderProvider.overrideWithValue(clipboardReader),
+        clipboardAttachmentReaderProvider.overrideWithValue(clipboardReader),
         externalUrlLauncherProvider.overrideWithValue((url) async {
           openedLinks.add(url);
         }),
@@ -319,14 +329,7 @@ void main() {
     );
     await tester.enterText(input, 'first edited');
     await tester.pump();
-    Actions.invoke(
-      tester
-          .state<EditableTextState>(find.byType(EditableText))
-          .widget
-          .focusNode
-          .context!,
-      const PasteTextIntent(SelectionChangedCause.keyboard),
-    );
+    await _pasteShortcut(tester);
     await tester.pump();
     expect(reader.calls, 1);
     await tester.pumpWidget(composerFor(secondId));
@@ -376,17 +379,12 @@ void main() {
     final input = find.byKey(StudioDriverKeys.composerInput);
     await tester.enterText(input, 'keep text');
     await tester.pump();
-    Actions.invoke(
-      tester
-          .state<EditableTextState>(find.byType(EditableText))
-          .widget
-          .focusNode
-          .context!,
-      const PasteTextIntent(SelectionChangedCause.keyboard),
-    );
+    await _pasteShortcut(tester);
     reader.result.complete(
-      base64Decode(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=',
+      ClipboardAttachmentImage(
+        base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=',
+        ),
       ),
     );
     await pumpClientUntil(
@@ -418,6 +416,89 @@ void main() {
           .hasFocus,
       isTrue,
     );
+    await closeStartPageFixture(tester);
+  });
+
+  testWidgets('Native Ctrl+V 批量保留文件路径与名称，无附件时替换选中文本', (tester) async {
+    final workspaceId = container
+        .read(selectionStoreProvider)
+        .selectedProjectId!;
+    final drafts = graph.client.drafts.startDraft;
+    await tester.pumpWidget(
+      harness(Composer(target: ComposerTarget.start(workspaceId: workspaceId))),
+    );
+    await tester.pumpAndSettle();
+    final input = find.byKey(StudioDriverKeys.composerInput);
+    await tester.enterText(input, 'abcd');
+    tester.testTextInput.updateEditingValue(
+      const TextEditingValue(
+        text: 'abcd',
+        selection: TextSelection(baseOffset: 1, extentOffset: 3),
+      ),
+    );
+    await _pasteShortcut(tester);
+    const paths = ['/clipboard/项目说明.txt', '/clipboard/diagram.png'];
+    clipboardReader.result.complete(const ClipboardAttachmentFiles(paths));
+    await pumpClientUntil(
+      tester,
+      () =>
+          graph.client.drafts.attachments.state
+              .newThread(workspaceId)
+              .attachments
+              .length ==
+          2,
+      'clipboard files admitted together',
+    );
+    expect(transport.clipboardAdmissions.single, paths);
+    expect(
+      graph.client.drafts.attachments.state
+          .newThread(workspaceId)
+          .attachments
+          .map((item) => item.filename),
+      ['项目说明.txt', 'diagram.png'],
+    );
+    expect(drafts.state.forProject(workspaceId).text, 'abcd');
+    final controller = tester.widget<TextField>(input).controller!;
+    expect(
+      controller.selection,
+      const TextSelection(baseOffset: 1, extentOffset: 3),
+    );
+
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      SystemChannels.platform,
+      (call) async => switch (call.method) {
+        'Clipboard.getData' => {'text': 'pasted'},
+        'Clipboard.hasStrings' => {'value': true},
+        _ => null,
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        SystemChannels.platform,
+        null,
+      ),
+    );
+    clipboardReader.result = Completer<ClipboardAttachment?>();
+    await _pasteShortcut(tester);
+    clipboardReader.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(drafts.state.forProject(workspaceId).text, 'apastedd');
+    expect(controller.selection, const TextSelection.collapsed(offset: 7));
+    expect(transport.clipboardAdmissions, hasLength(1));
+
+    clipboardReader.result = Completer<ClipboardAttachment?>();
+    await _pasteShortcut(tester);
+    tester.widget<TextField>(input).focusNode!.unfocus();
+    await tester.pump();
+    await tester.showKeyboard(input);
+    clipboardReader.result.complete(null);
+    await tester.pumpAndSettle();
+    expect(
+      drafts.state.forProject(workspaceId).text,
+      'apastedd',
+      reason: '失焦后重新进入原输入框也不能恢复旧文本粘贴资格',
+    );
+    expect(controller.selection, const TextSelection.collapsed(offset: 7));
     await closeStartPageFixture(tester);
   });
 
@@ -1446,7 +1527,10 @@ void main() {
         clientId: 'workflow-route-test',
       );
       workflowContainer = ProviderContainer(
-        overrides: [appGraphProvider.overrideWithValue(graph)],
+        overrides: [
+          appGraphProvider.overrideWithValue(graph),
+          clipboardAttachmentReaderProvider.overrideWithValue(clipboardReader),
+        ],
       );
       await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
       graph.timeline.updateReadDemand(chatDemand);
@@ -1528,6 +1612,33 @@ void main() {
             .modelRoute
             ?.revision ??
         -1;
+
+    testWidgets('已有 Native 会话 Ctrl+V 批量添加到当前会话草稿', (tester) async {
+      await openScenario(tester);
+      await pumpDock(tester);
+      final input = find.byKey(StudioDriverKeys.composerInput);
+      await tester.enterText(input, 'existing draft');
+      await _pasteShortcut(tester);
+      clipboardReader.result.complete(
+        const ClipboardAttachmentFiles([
+          '/clipboard/first.txt',
+          '/clipboard/second.md',
+        ]),
+      );
+      final draft = graph.client.drafts.composer(threadId);
+      await pumpClientUntil(
+        tester,
+        () => draft.state.attachments.length == 2,
+        'existing Native clipboard files admitted',
+      );
+      expect(draft.state.attachments.map((item) => item.filename), [
+        'first.txt',
+        'second.md',
+      ]);
+      expect(draft.state.draft, 'existing draft');
+      expect(draft.state.failure, isNull);
+      await closeScenario(tester);
+    });
 
     testWidgets('运行中的根会话可保存模型与强度路由，随后仍可发送新消息', (tester) async {
       await openScenario(tester, status: ThreadStatusView.running);
@@ -1818,11 +1929,11 @@ void main() {
 
 // Test-only selectors retain assertions on the underlying immutable projection;
 // production pages mount Composer rather than composing these providers.
-class _DelayedClipboardReader implements ClipboardImageReader {
-  final result = Completer<Uint8List?>();
+class _DelayedClipboardReader implements ClipboardAttachmentReader {
+  var result = Completer<ClipboardAttachment?>();
   int calls = 0;
   @override
-  Future<Uint8List?> readImage() {
+  Future<ClipboardAttachment?> read() {
     calls++;
     return result.future;
   }
@@ -1830,6 +1941,20 @@ class _DelayedClipboardReader implements ClipboardImageReader {
 
 class _ComposerStartTransport extends TestDemoStudioTransport {
   _ComposerStartTransport() : super(lspActivityLoop: false);
+  final clipboardAdmissions = <List<String>>[];
+
+  @override
+  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
+    AttachmentAdmissionContext context,
+    List<AttachmentDraftSource> sources,
+  ) {
+    clipboardAdmissions.add([
+      for (final source in sources)
+        if (source is LocalFileAttachmentDraftSource) source.path,
+    ]);
+    return super.admitAttachmentDrafts(context, sources);
+  }
+
   bool failPreparation = false;
   final failedWorkspaceModes = <String?>[];
   final failedTexts = <String>[];

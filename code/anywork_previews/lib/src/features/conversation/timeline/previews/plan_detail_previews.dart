@@ -2,14 +2,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widget_previews.dart';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/app/theme/studio_semantic_colors.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_receipt_view.dart';
-import 'package:anywork/src/features/conversation/timeline/views/question_receipt_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/plan_summary_card.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_interaction_card.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 
@@ -38,9 +37,9 @@ const _document = '''
 const _feedback = '请先保留当前选中的会话，再补充空结果提示。';
 const _error = '提交失败，请重试。';
 
-Widget _markdown(String id) => TimelineMarkdown(
+Widget _markdown(String id, {String text = _document}) => TimelineMarkdown(
   id: 'preview:plan:$id',
-  text: _document,
+  text: text,
   onLink: (_) {},
   isSafeLink: (_) => false,
   imageBuilder: (_, _) => const SizedBox.shrink(),
@@ -172,96 +171,154 @@ class _Feedback extends StatelessWidget {
   );
 }
 
-class _History extends StatelessWidget {
+class _History extends StatefulWidget {
   const _History();
+
+  @override
+  State<_History> createState() => _HistoryState();
+}
+
+class _HistoryState extends State<_History> {
+  static const _kind = ConversationSidebarPanelKind.planHistory;
+  final _sidebar = ConversationSidebarState<Never>();
+  int? _selected;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final receipts = [
-      (
-        title: '优化项目搜索体验',
-        statusLabel: l10n.interactionPlanApproved,
-        icon: Icons.check_rounded,
-        tone: StudioTone.success,
-        feedback: '',
-        hasDoc: true,
-        expanded: false,
-      ),
-      (
-        title: '优化项目搜索体验',
-        statusLabel: l10n.planDetailRevisionRequested,
-        icon: Icons.edit_outlined,
-        tone: StudioTone.brand,
-        feedback: _feedback,
-        hasDoc: true,
-        expanded: true,
-      ),
-      (
-        title: l10n.interactionPlanDetailsTitle,
-        statusLabel: l10n.planReceiptStatusCancelled,
-        icon: Icons.close_rounded,
-        tone: StudioTone.neutral,
-        feedback: '',
-        hasDoc: false,
-        expanded: false,
-      ),
-      (
-        title: l10n.interactionPlanDetailsTitle,
-        statusLabel: l10n.planReceiptStatusAnswered,
-        icon: Icons.description_outlined,
-        tone: StudioTone.neutral,
-        feedback: '',
-        hasDoc: false,
-        expanded: false,
-      ),
-    ];
-    return SelectionArea(
-      child: SingleChildScrollView(
+    const receipts =
+        <
+          ({
+            String title,
+            PlanReceiptDecision decision,
+            String document,
+            String? feedback,
+          })
+        >[
+          (
+            title: '优化项目搜索体验',
+            decision: PlanReceiptDecision.approved,
+            document: _document,
+            feedback: null,
+          ),
+          (
+            title: '改进搜索结果排序',
+            decision: PlanReceiptDecision.revisionRequested,
+            document: '# 改进搜索结果排序\n\n## 实施范围\n\n按相关性排列项目和会话，并保留当前选中项。\n\n## 验证方式\n\n检查空结果、长标题和键盘操作。',
+            feedback: _feedback,
+          ),
+          (
+            title: '整理项目列表',
+            decision: PlanReceiptDecision.cancelled,
+            document: '# 整理项目列表\n\n## 实施范围\n\n按照最近使用时间排列项目。\n\n## 验证方式\n\n检查切换项目后的列表顺序。',
+            feedback: null,
+          ),
+          (
+            title: '完善会话筛选',
+            decision: PlanReceiptDecision.resolved,
+            document: '# 完善会话筛选\n\n## 实施范围\n\n为会话列表提供清晰的筛选条件。\n\n## 验证方式\n\n检查筛选、清空和无结果状态。',
+            feedback: null,
+          ),
+        ];
+    final selected = _selected;
+    final active = _sidebar.isOpen && selected != null
+        ? receipts[selected]
+        : null;
+    void collapse() => setState(_sidebar.collapse);
+    return ConversationWorkspaceShell(
+      readingArea: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             for (var index = 0; index < receipts.length; index++) ...[
               if (index > 0) const SizedBox(height: 12),
-              PlanReceiptView(
-                title: receipts[index].title,
-                statusLabel: receipts[index].statusLabel,
-                icon: receipts[index].icon,
-                tone: receipts[index].tone,
-                initiallyExpanded: receipts[index].expanded,
-                feedback: receipts[index].feedback.isEmpty
-                    ? null
-                    : Text(receipts[index].feedback),
-                children: receipts[index].hasDoc
-                    ? [_markdown('history:$index')]
-                    : const [],
+              Builder(
+                builder: (context) {
+                  final (label, icon, tone) = receipts[index].decision
+                      .presentation(context);
+                  return PlanReceiptView(
+                    title: receipts[index].title,
+                    statusLabel: label,
+                    icon: icon,
+                    tone: tone,
+                    isOpen: active != null && selected == index,
+                    onOpen: () => setState(() {
+                      if (_selected == index) {
+                        _sidebar.togglePanel(_kind);
+                      } else {
+                        _selected = index;
+                        _sidebar.openTemporaryPanel(_kind);
+                      }
+                    }),
+                  );
+                },
               ),
             ],
-            const SizedBox(height: 12),
-            TimelineQuestionReceiptView(
-              statusKind: 'resolved',
-              questionCount: 2,
-              initiallyExpanded: true,
-              entriesBuilder: (_) => const [
-                TimelineQuestionReceiptEntry(
-                  redacted: false,
-                  headers: [Text('搜索匹配策略')],
-                  bodies: [Text('是否同时匹配项目名与会话标题？')],
-                  options: [
-                    TimelineQuestionOptionEntry(
-                      label: Text('同时匹配'),
-                      description: Text('项目与会话一起检索'),
-                    ),
-                    TimelineQuestionOptionEntry(label: Text('仅匹配当前项目')),
-                  ],
-                  answers: [Text('同时匹配')],
-                ),
-                TimelineQuestionReceiptEntry(redacted: true),
-              ],
-            ),
           ],
         ),
       ),
+      footerDockBuilder: (_, _) => const SizedBox.shrink(),
+      statusBar: SizedBox(
+        height: 38,
+        child: Align(
+          alignment: AlignmentDirectional.centerEnd,
+          child: ConversationSidebarToggleButton(
+            available: selected != null,
+            expanded: _sidebar.isOpen,
+            onPressed: () => setState(
+              () => _sidebar.toggleSidebar(availableOrder: const [_kind]),
+            ),
+          ),
+        ),
+      ),
+      sidebarDefaultWidthBuilder: (width) => (width * .48).clamp(360.0, 620.0),
+      sidebarExpanded:
+          _sidebar.layoutModeFor(_kind) ==
+          ConversationSidebarLayoutMode.expanded,
+      onCollapseSidebar: collapse,
+      sidebarBuilder: active == null
+          ? null
+          : (context, presentation) {
+              final (label, icon, tone) = active.decision.presentation(context);
+              return ConversationRightSidebar(
+                entries: [
+                  ConversationSidebarPanelEntry(
+                    kind: _kind,
+                    icon: Icons.history,
+                    label: l10n.rightSidebarTabPlanHistory,
+                    badge: TimelineInteractionStatusPill(
+                      label: label,
+                      icon: icon,
+                      tone: tone,
+                    ),
+                    dismissTooltip: l10n.rightSidebarClosePlanHistory,
+                    onDismiss: () => setState(() {
+                      _sidebar.closeTemporaryPanel(_kind);
+                      _selected = null;
+                    }),
+                    builder: (_) => PlanDetailView(
+                      key: ValueKey(selected),
+                      identity: 'preview-history:$selected',
+                      feedback: switch (active.feedback) {
+                        final feedback? => Text(feedback),
+                        null => null,
+                      },
+                      body: _markdown(
+                        'history:$selected',
+                        text: active.document,
+                      ),
+                    ),
+                  ),
+                ],
+                activeKind: _kind,
+                presentation: presentation,
+                onSelectKind: (_) {},
+                onToggleLayoutMode: () =>
+                    setState(() => _sidebar.toggleLayoutMode(_kind)),
+                onCollapse: collapse,
+              );
+            },
     );
   }
 }
@@ -310,8 +367,15 @@ Widget planLargePreview() => _host('large', confirm: true, textScale: 1.5);
 @Preview(name: 'Plan / short', group: 'Plan workspace', size: Size(640, 480))
 Widget planShortPreview() => _host('short', confirm: true);
 
-@Preview(name: 'Plan / history', group: 'Plan workspace', size: Size(760, 720))
+@Preview(name: 'Plan / history', group: 'Plan workspace', size: Size(1280, 800))
 Widget planHistoryPreview() => _host('history', history: true);
+
+@Preview(
+  name: 'Plan / history narrow',
+  group: 'Plan workspace',
+  size: Size(640, 800),
+)
+Widget planHistoryNarrowPreview() => _host('history-narrow', history: true);
 
 @Preview(
   name: 'Plan / summary card',
