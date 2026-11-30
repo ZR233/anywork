@@ -4,7 +4,9 @@ use anyhow::Context as _;
 use pl_core::tool::opaque::RegistryError;
 
 use super::*;
+use crate::studio::bot_archive_test_host::BotArchiveTestHost;
 use crate::thread_assembler::ThreadAssemblyError;
+use crate::{BotSecretUpdate, SaveBotRequest};
 
 const BOT_TOOL_IDS: [&str; 4] = [
     "list_bots",
@@ -60,9 +62,6 @@ fn cancelled_or_superseded_catalog_refresh_does_not_settle_the_attempt() {
 
 #[tokio::test]
 async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
-    use crate::studio::bot_archive_test_host::BotArchiveTestHost;
-    use crate::{BotSecretUpdate, SaveBotRequest};
-
     let root = tempfile::tempdir()?;
     let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
     let runtime = &host.runtime;
@@ -79,20 +78,7 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
         for (revision, tools_enabled, phase) in [(0, true, "grant"), (1, false, "revoke")] {
             let base_revision = thread.snapshot().runtime_bundle.revision;
             let mut snapshots = thread.subscribe();
-            runtime
-                .save_bot(SaveBotRequest {
-                    operation_id: format!("bot-tools-{revision}"),
-                    bot_id: Some("refresh-fixture".into()),
-                    expected_config_revision: revision,
-                    name: "Refresh fixture".into(),
-                    workspace_id: project.id.clone(),
-                    app_id: "cli_refresh_fixture".into(),
-                    secret: BotSecretUpdate::Clear,
-                    enabled: false,
-                    tools_enabled,
-                    model_route: None,
-                })
-                .await?;
+            save_fixture_bot(runtime, &project.id, revision, tools_enabled).await?;
 
             let mut observed_revision = base_revision;
             // Reveal can publish snapshots. During revocation only observe the
@@ -151,6 +137,90 @@ async fn bot_tool_catalog_tracks_project_authorization() -> anyhow::Result<()> {
     let shutdown = runtime.shutdown_runtime().await;
     result?;
     shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_installs()
+-> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
+    let runtime = &host.runtime;
+    let result = async {
+        // Drive the worker with a fixed order while leaving normal thread operations live.
+        runtime.tool_refresh.stopping.cancel();
+        background_task::finish(&runtime.tool_refresh.task).await?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        let root = runtime.create_thread(&project.id, "Catalog").await?;
+        let thread = runtime.ensure_thread_owner(&root.id).await?;
+        let stopping = tokio_util::sync::CancellationToken::new();
+        let mut attempted = None;
+
+        for (save, tools_enabled) in [(None, false), (Some(0), true), (Some(1), false)] {
+            if let Some(revision) = save {
+                save_fixture_bot(runtime, &project.id, revision, tools_enabled).await?;
+            }
+            let mut sources = CatalogSources::default();
+            sources.observe_bots(&runtime.read_bots().await?);
+            let (_updates, latest) = tokio::sync::watch::channel(sources.clone());
+            let before = thread.snapshot().runtime_bundle.revision;
+            // The grant can be installed and visible before the original worker stores its
+            // settlement. Reproduce that cut by keeping the last remembered attempt as-is.
+            let mut intervening_attempt = None;
+            let cache = if tools_enabled {
+                &mut intervening_attempt
+            } else {
+                &mut attempted
+            };
+            tokio::time::timeout(
+                REFRESH_TIMEOUT,
+                runtime
+                    .refresh_thread_catalog(&sources, cache, &root.id, &thread, &stopping, &latest),
+            )
+            .await?;
+            anyhow::ensure!(
+                thread.snapshot().runtime_bundle.revision > before,
+                "catalog did not install after bundle {before} with tools_enabled={tools_enabled}",
+            );
+            if tools_enabled {
+                thread
+                    .reveal_tools(BOT_TOOL_IDS.map(str::to_owned).to_vec())
+                    .await?;
+            } else {
+                assert_bot_tools_unknown(&thread).await?;
+            }
+        }
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    result?;
+    shutdown?;
+    Ok(())
+}
+
+async fn save_fixture_bot(
+    runtime: &StudioRuntime,
+    workspace_id: &str,
+    revision: u64,
+    tools_enabled: bool,
+) -> anyhow::Result<()> {
+    runtime
+        .save_bot(SaveBotRequest {
+            operation_id: format!("bot-tools-{revision}"),
+            bot_id: Some("refresh-fixture".into()),
+            expected_config_revision: revision,
+            name: "Refresh fixture".into(),
+            workspace_id: workspace_id.into(),
+            app_id: "cli_refresh_fixture".into(),
+            secret: BotSecretUpdate::Clear,
+            enabled: false,
+            tools_enabled,
+            model_route: None,
+        })
+        .await?;
     Ok(())
 }
 
