@@ -527,27 +527,6 @@ fn obsolete_catalog_fact(
     })
 }
 
-#[cfg(test)]
-mod skill_fact_tests {
-    use super::*;
-    use pl_core::context::ContextContent;
-
-    #[test]
-    fn removes_only_the_active_legacy_skill_catalog_fact() {
-        let old_fact = pl_core::thread::RuntimeFact {
-            source_id: "studio.skills".into(),
-            content: vec![ContextContent::Text {
-                text: "old catalog rows".into(),
-            }],
-        };
-        let replacement = obsolete_catalog_fact(std::slice::from_ref(&old_fact)).unwrap();
-        assert_eq!(replacement.source_id, "studio.skills");
-        assert!(replacement.content.is_empty());
-        assert!(obsolete_catalog_fact(std::slice::from_ref(&replacement)).is_none());
-        assert!(obsolete_catalog_fact(&[]).is_none());
-    }
-}
-
 pub(super) async fn ensure_frozen_ssh_profile(
     manager: &pl_tool::remote::SshManager,
     previous: Option<&pl_tool::remote::SshServerProfile>,
@@ -579,4 +558,25 @@ fn ensure_same_target(
         return Err(ThreadAssemblyError::InvalidatedBinding("physical workspace target changed; reactivate this Thread before accessing the new target".into()));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod skill_fact_tests {
+    use super::*;
+    use pl_core::context::ContextContent;
+
+    #[test]
+    fn removes_only_the_active_legacy_skill_catalog_fact() {
+        let old_fact = pl_core::thread::RuntimeFact {
+            source_id: "studio.skills".into(),
+            content: vec![ContextContent::Text {
+                text: "old catalog rows".into(),
+            }],
+        };
+        let replacement = obsolete_catalog_fact(std::slice::from_ref(&old_fact)).unwrap();
+        assert_eq!(replacement.source_id, "studio.skills");
+        assert!(replacement.content.is_empty());
+        assert!(obsolete_catalog_fact(std::slice::from_ref(&replacement)).is_none());
+        assert!(obsolete_catalog_fact(&[]).is_none());
+    }
 }
