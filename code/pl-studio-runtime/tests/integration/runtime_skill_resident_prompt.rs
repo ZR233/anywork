@@ -25,9 +25,25 @@ fn write_skill(repo: &std::path::Path, name: &str, description: &str, body: &str
 }
 
 fn wire_instructions(request: &RecordedRequest) -> Result<&str> {
-    request.body["instructions"]
+    let messages = input_items(request)?
+        .iter()
+        .filter(|item| {
+            item["type"] == "message"
+                && matches!(item["role"].as_str(), Some("system" | "developer"))
+        })
+        .collect::<Vec<_>>();
+    ensure!(
+        messages.len() == 1,
+        "expected one concrete Responses system/developer instruction message, got {}",
+        messages.len()
+    );
+    let content = messages[0]["content"]
+        .as_array()
+        .context("Responses instruction content must be an array")?;
+    ensure!(content.len() == 1 && content[0]["type"] == "input_text");
+    content[0]["text"]
         .as_str()
-        .context("Responses wire instructions must be a real string")
+        .context("Responses wire instruction text must be a real string")
 }
 
 fn input_items(request: &RecordedRequest) -> Result<&[Value]> {
