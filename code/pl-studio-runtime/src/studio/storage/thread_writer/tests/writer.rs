@@ -746,16 +746,6 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
         status.changed().await?;
     }
     let generation = status.borrow().fault_generation;
-    assert!(
-        fixture
-            .store
-            .history(id)
-            .await?
-            .status()
-            .write_error
-            .is_some()
-    );
-
     let gate = channel.step_lock.lock().await;
     let fourth = ticket(id, 4);
     fixture.sink.admit(id, fourth.clone())?;

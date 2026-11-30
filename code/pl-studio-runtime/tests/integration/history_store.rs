@@ -139,7 +139,7 @@ async fn raw(path: &Path) -> Result<DatabaseConnection> {
 }
 
 #[tokio::test]
-async fn accepted_and_committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<()> {
+async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<()> {
     let temp = tempfile::tempdir()?;
     std::fs::write(temp.path().join("current.json"), b"not current JSON")?;
     let store = HistoryStore::open(
@@ -197,7 +197,6 @@ async fn accepted_and_committed_pages_share_fixed_cuts_and_immutable_body_ranges
         before
     );
     store.flush().await?;
-    assert_eq!(store.status().pending_events, 0);
     assert_eq!(
         reader.timeline_page(Some(cut), None, demand()).await?,
         before
@@ -444,45 +443,32 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
 }
 
 #[tokio::test]
-async fn failed_transaction_keeps_accepted_facts_and_corrupt_chunks_are_not_eof() -> Result<()> {
+async fn failed_transaction_rolls_back_and_corrupt_chunks_are_not_eof() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&path, "failure", HistoryLimits::default()).await?;
     let reader = store.reader();
     let db = raw(&path).await?;
-    db.execute_unprepared("CREATE TRIGGER reject_test_write BEFORE INSERT ON history_events BEGIN SELECT RAISE(ABORT,'injected database failure'); END;").await?;
+    db.execute_unprepared("CREATE TRIGGER reject_test_write BEFORE INSERT ON history_events WHEN NEW.event_id='retained' BEGIN SELECT RAISE(ABORT,'injected database failure'); END;").await?;
     let event = single(
         "retained",
         RuntimeEpoch::new(),
         store.database_id(),
         &b"original".repeat(3000),
     );
-    store.accept_batch(&[event]).await?;
-    let cut = reader.capture().await?;
-    assert!(store.flush().await.is_err());
-    assert_eq!(store.status().pending_events, 1);
-    assert!(store.status().write_error.is_some());
-    assert_eq!(
-        reader
-            .timeline_page(Some(cut.clone()), None, demand())
-            .await?
-            .entries
-            .len(),
-        1
+    let first = HistoryEvent::new(
+        "prefix",
+        HistoryEventKind::RunStarted,
+        HistoryTimelineRole::Hidden,
+        1,
     );
+    let batch = [first, event];
+    assert!(store.accept_batch(&batch).await.is_err());
+    assert_eq!(reader.head().await?, 0);
     db.execute_unprepared("DROP TRIGGER reject_test_write")
         .await?;
-    store.flush().await?;
-    assert_eq!(store.status().pending_events, 0);
-    assert!(store.status().write_error.is_none());
-    assert_eq!(
-        reader
-            .timeline_page(Some(cut), None, demand())
-            .await?
-            .entries
-            .len(),
-        1
-    );
+    assert_eq!(store.accept_batch(&batch).await?, [1, 2]);
+    assert_eq!(reader.head().await?, 2);
     let body = reader
         .list_bodies("retained".into(), None, demand())
         .await?

@@ -472,7 +472,7 @@ async fn connect_with_fk(
         } else {
             options
                 .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Full)
+                .synchronous(SqliteSynchronous::Normal)
         }
     })
     .await?;

@@ -356,8 +356,7 @@ impl LiveOwner {
         self.prepare_parent_report()?;
         self.prepare_terminal_delivery(services)?;
         self.prepare_handoff(services, snapshot)?;
-        // A bus-admitted effect must really be in RAM before the reliable writer is allowed to
-        // skip its ordinary event preparation. Failure keeps this owner's pending handoff intact.
+        // Finish the history transaction before confirming the corresponding Current handoff.
         if let Some(pending) = &self.retained.pending {
             let sequence = pending.prepared.sequence;
             if let Err(error) = self.bus.wait_admitted_commit(sequence).await {

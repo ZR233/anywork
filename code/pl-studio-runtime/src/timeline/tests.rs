@@ -300,8 +300,6 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let _ = feed.next_event().await.unwrap();
     let _ = feed.next_event().await.unwrap();
 
-    let paused_flush = store.pause_flush().await;
-
     // 1. The user input is presented once the transaction is committed.
     let user_ev = make_text_event(
         "input-1",
@@ -314,21 +312,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
         &db_id,
     )?;
     bus.admit_history(vec![user_ev]).await?;
-    assert_eq!(store.durable_head(), 0);
-    assert!(
-        tokio::time::timeout(Duration::from_millis(25), async {
-            while let Some(event) = feed.next_event().await {
-                if matches!(event, ConversationEvent::Timeline(_)) {
-                    break;
-                }
-            }
-        })
-        .await
-        .is_err(),
-        "the input must wait for its SQLite commit"
-    );
-    drop(paused_flush);
-    store.flush().await?;
+    assert_eq!(store.durable_head(), 1);
 
     let mut live_items = Vec::new();
     loop {
@@ -628,11 +612,10 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     )?;
     bus.admit_history(vec![b1, w1, b2]).await?;
     store.flush().await?;
-    let paused_flush = store.pause_flush().await;
     bus.admit_history(vec![w2, b3]).await?;
-    let mut memory_layer = super::timeline_layer::TimelineDataLayer::new();
+    let mut layer = super::timeline_layer::TimelineDataLayer::new();
     let reader = store.reader();
-    let expected = match memory_layer.load_initial_page(&reader, 64, false).await? {
+    let expected = match layer.load_initial_page(&reader, 64, false).await? {
         TimelinePatch::Reset { items, .. } => items,
         other => panic!("expected Reset, got {other:?}"),
     };
@@ -641,9 +624,9 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
         ["msg:1", "work:2", "msg:3", "work:4", "msg:5"]
     );
     let mut paged = Vec::new();
-    let mut memory_page = memory_layer.load_initial_page(&reader, 1, false).await?;
+    let mut page = layer.load_initial_page(&reader, 1, false).await?;
     loop {
-        let (mut items, cursor) = match memory_page {
+        let (mut items, cursor) = match page {
             TimelinePatch::Reset {
                 items,
                 older_cursor,
@@ -659,16 +642,15 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
         items.append(&mut paged);
         paged = items;
         match cursor {
-            Some(cursor) => memory_page = memory_layer.load_older(&reader, cursor, 1).await?,
+            Some(cursor) => page = layer.load_older(&reader, cursor, 1).await?,
             None => break,
         }
     }
     assert_eq!(
         paged, expected,
-        "paging across persisted/pending seam must match full page"
+        "paging across a work group boundary must match the full page"
     );
     reader.close().await;
-    drop(paused_flush);
     bus.close().await;
     store.close().await?;
 
@@ -1318,10 +1300,9 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
         let db_path = temp.path().join("history.sqlite");
         let store = HistoryStore::open(&db_path, "tail", HistoryLimits::default()).await?;
         let db_id = store.database_id().to_owned();
-        let paused_flush = store.pause_flush().await;
         if prior_boundary {
             store
-                .accept_in_memory(&[make_text_event(
+                .accept_batch(&[make_text_event(
                     "input",
                     HistoryEventKind::InputAccepted,
                     HistoryTimelineRole::Boundary,
@@ -1334,7 +1315,7 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
                 .await?;
         }
         let first_work = store
-            .accept_in_memory(&[
+            .accept_batch(&[
                 make_tool_event(
                     "w1",
                     "call-1",
@@ -1379,8 +1360,6 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
             }
             layers.push(layer);
         }
-        assert_eq!(store.durable_head(), 0);
-        drop(paused_flush);
         store.close().await?;
 
         let reopened = HistoryStore::open(&db_path, "tail", HistoryLimits::default()).await?;
@@ -1412,7 +1391,7 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
             &db_id,
         )?;
         let seqs = reopened
-            .accept_in_memory(&[work.clone(), boundary.clone()])
+            .accept_batch(&[work.clone(), boundary.clone()])
             .await?;
         work.seq = seqs[0];
         boundary.seq = seqs[1];
@@ -1962,7 +1941,6 @@ async fn meta_bus_admits_only_new_records_from_mixed_replays() -> Result<()> {
         store.clone(),
         pl_core::thread::current::RuntimeEpoch::new(),
     );
-    let reads = store.read_query_count();
     let mut replay = event("seen");
     replay.payload_json = r#"{"ignored":true}"#.into();
     assert_eq!(
@@ -1970,84 +1948,11 @@ async fn meta_bus_admits_only_new_records_from_mixed_replays() -> Result<()> {
             .await?,
         [2, 3]
     );
-    assert_eq!(store.read_query_count(), reads);
     store.flush().await?;
     let rows = store.reader().committed_events_after(1, 3, 2).await?;
     let ids: Vec<_> = rows.iter().map(|record| record.event_id.as_str()).collect();
     assert_eq!(ids, ["new-a", "new-b"]);
     bus.close().await;
-    store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_bus_capacity_failure_is_not_acknowledged_and_same_commit_can_retry() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = HistoryStore::open(
-        temp.path().join("history.sqlite"),
-        "admit-failure",
-        HistoryLimits {
-            pending_events: 1,
-            pending_bytes: 64 * 1024,
-        },
-    )
-    .await?;
-    let paused = store.pause_flush().await;
-    store
-        .accept_batch(&[HistoryEvent::new(
-            "fill",
-            HistoryEventKind::RunStarted,
-            HistoryTimelineRole::Hidden,
-            1,
-        )])
-        .await?;
-    let bus = MetaEventBus::open(
-        test_thread("admit-failure"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
-    let commit = std::sync::Arc::new(pl_core::thread::CoreCommitEvent {
-        thread_id: "admit-failure".into(),
-        sequence: 1,
-        export: std::sync::Arc::new(pl_core::thread::HistoryExport {
-            effect: std::sync::Arc::new(pl_core::thread::ThreadEffectBatch {
-                thread_id: "admit-failure".into(),
-                sequence: 1,
-                committed_at: 1_000,
-                ..Default::default()
-            }),
-            state: Default::default(),
-            output_claim: None,
-        }),
-    });
-    let reads = store.read_query_count();
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit.clone()))
-        .await;
-    let error = tokio::time::timeout(Duration::from_secs(2), bus.wait_admitted_commit(1))
-        .await?
-        .expect_err("capacity failure must not be acknowledged");
-    assert!(format!("{error:#}").contains("history pending capacity reached"));
-    assert_eq!(store.current_head(), 1);
-    assert!(
-        tokio::time::timeout(Duration::from_secs(2), bus.flush_through_commit(1))
-            .await?
-            .is_err()
-    );
-    drop(paused);
-    store.flush().await?;
-    let mut committed = store.subscribe_committed();
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
-        .await;
-    tokio::time::timeout(Duration::from_secs(2), committed.wait_for(|seq| *seq == 2)).await??;
-    bus.wait_admitted_commit(1).await?;
-    assert_eq!(store.read_query_count(), reads);
-    store.flush().await?;
-    let admitted = store.reader().committed_events_after(1, 2, 1).await?;
-    assert_eq!(admitted.len(), 1);
-    assert_eq!(admitted[0].seq, 2);
-    assert_eq!(admitted[0].kind, HistoryEventKind::RunStarted);
-    bus.close().await;
-    assert!(bus.wait_admitted_commit(2).await.is_err());
     store.close().await?;
     Ok(())
 }

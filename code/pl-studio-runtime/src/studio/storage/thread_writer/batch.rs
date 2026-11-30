@@ -228,7 +228,7 @@ async fn prepare_basic_events(
     let mut events = Vec::new();
     let run_candidate = run_event(run, recorded_at)?;
     let mut append_run = false;
-    if !history.event_exists_in_memory(&run_candidate.event_id) {
+    if !history.event_exists(&run_candidate.event_id).await? {
         append_run = true;
     } else {
         match history
@@ -384,7 +384,6 @@ async fn admit_effect(
     let prepared = &effect.prepared;
     let recorded_at = millis(prepared.committed_at)?;
     let run = prepared.run_id.to_string();
-    let admission = history.admission_guard().await;
     ensure_effect_state(inner, index)?;
     let events = match frozen_events(inner, index)? {
         Some(events) => events,
@@ -393,13 +392,7 @@ async fn admit_effect(
             freeze_events(inner, index, events)?
         }
     };
-    let mut accepted = history.accept_locked(&admission, &events).await;
-    if matches!(accepted, Err(crate::history::HistoryError::Capacity)) {
-        history.flush().await?;
-        accepted = history.accept_locked(&admission, &events).await;
-    }
-    accepted?;
-    drop(admission);
+    history.accept_batch(&events).await?;
 
     mark_effect_accepted(inner, index)
 }
@@ -442,53 +435,50 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
 
     let history = history_store(inner).await?;
     let database_id = history.database_id().to_owned();
-    for (index, effect) in effects.iter().enumerate() {
-        let accepted = accepted_effects(inner)?;
-        ensure!(
-            accepted <= effects.len(),
-            "history effect acceptance is ahead of the frozen prefix"
-        );
-        if index < accepted {
-            continue;
-        }
-        ensure_effect_state(inner, index)?;
-        if effect.prepared.bus_admitted {
-            if let Some(report) = &effect.prepared.parent_report {
-                let events = match frozen_events(inner, index)? {
-                    Some(events) => events,
-                    None => freeze_events(
-                        inner,
-                        index,
-                        vec![delivery_event(
-                            &inner.thread.id,
-                            "parent_report",
-                            &report.id,
-                            serde_json::to_string(report)?,
-                            effect.prepared.run_id,
-                            BatchWriteContext {
-                                recorded_at: millis(effect.prepared.committed_at)?,
-                                anchor: false,
-                                database_id: &database_id,
-                            },
-                        )?],
-                    )?,
-                };
-                let mut accepted = history.accept_batch(&events).await;
-                if matches!(accepted, Err(crate::history::HistoryError::Capacity)) {
-                    history.flush().await?;
-                    accepted = history.accept_batch(&events).await;
-                }
-                accepted?;
-            }
-            mark_effect_accepted(inner, index)?;
-        } else {
-            admit_effect(inner, &history, effect, index).await?;
-        }
-    }
-
     let database_started = Instant::now();
     lock_progress(inner).enter_stage(Some(HistoryStage::SqlCommit), database_started);
-    let committed = history.flush().await.map_err(anyhow::Error::new);
+    let committed: Result<()> = async {
+        for (index, effect) in effects.iter().enumerate() {
+            let accepted = accepted_effects(inner)?;
+            ensure!(
+                accepted <= effects.len(),
+                "history effect acceptance is ahead of the frozen prefix"
+            );
+            if index < accepted {
+                continue;
+            }
+            ensure_effect_state(inner, index)?;
+            if effect.prepared.bus_admitted {
+                if let Some(report) = &effect.prepared.parent_report {
+                    let events = match frozen_events(inner, index)? {
+                        Some(events) => events,
+                        None => freeze_events(
+                            inner,
+                            index,
+                            vec![delivery_event(
+                                &inner.thread.id,
+                                "parent_report",
+                                &report.id,
+                                serde_json::to_string(report)?,
+                                effect.prepared.run_id,
+                                BatchWriteContext {
+                                    recorded_at: millis(effect.prepared.committed_at)?,
+                                    anchor: false,
+                                    database_id: &database_id,
+                                },
+                            )?],
+                        )?,
+                    };
+                    history.accept_batch(&events).await?;
+                }
+                mark_effect_accepted(inner, index)?;
+            } else {
+                admit_effect(inner, &history, effect, index).await?;
+            }
+        }
+        Ok(())
+    }
+    .await;
     let database_elapsed_us = database_started.elapsed().as_micros() as u64;
     {
         let mut progress = lock_progress(inner);

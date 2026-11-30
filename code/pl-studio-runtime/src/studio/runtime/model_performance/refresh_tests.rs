@@ -134,7 +134,7 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
         .with_context(|| format!("waiting for the model retry: {:?}", provider.recorded()))?;
     let history_store = store.history(id).await?;
     let history = history_store.reader();
-    let (first_cut, first_position) = history.capture_committed_position().await?;
+    let (first_cut, first_position) = history.capture_position().await?;
     let partial = history.accounting(Some(first_cut)).await?.unwrap();
     assert_eq!(partial.inference_count, 1);
     assert!(partial.has_incomplete_usage);
@@ -157,7 +157,7 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
     owner.request_close();
     release_retry.cancel();
     tokio::time::timeout(Duration::from_secs(5), step).await???;
-    let (final_cut, final_position) = history.capture_committed_position().await?;
+    let (final_cut, final_position) = history.capture_position().await?;
     let complete = history.accounting(Some(final_cut)).await?.unwrap();
     assert!(final_position > first_position);
     assert_eq!(complete.updated_at, partial.updated_at);

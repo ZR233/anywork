@@ -2,7 +2,7 @@
 //!
 //! Consumes bounded domain batches and reliable history exports in a serial per-thread actor,
 //! translates `CoreCommitEvent` into `HistoryEvent` ONCE in pure RAM, admits into
-//! `HistoryStore::accept_new_in_memory`. Publishes the latest transient state via watches.
+//! `HistoryStore::accept_new`. Publishes the latest transient state via watches.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -312,7 +312,7 @@ impl MetaEventBus {
             )),
             "cumulative usage must be prepared and admitted through the durable commit translator"
         );
-        admit_history_inner(&self.inner, &events)
+        admit_history_inner(&self.inner, &events).await
     }
 
     /// Waits for successful in-memory acceptance. Earlier failed commits cannot be hidden by a
@@ -465,15 +465,16 @@ async fn handle_durable_commit(inner: &Arc<Inner>, commit: Arc<CoreCommitEvent>)
         &thread,
         &database_id,
         &commit.export,
-    )?;
-    admit_history_inner(inner, &events)?;
+    )
+    .await?;
+    admit_history_inner(inner, &events).await?;
     candidate.translated_commit_seqs.insert(commit_seq);
     *translator = candidate;
     Ok(())
 }
 
-fn admit_history_inner(inner: &Arc<Inner>, events: &[HistoryEvent]) -> Result<Vec<u64>> {
-    let records = inner.history.accept_new_in_memory(events)?;
+async fn admit_history_inner(inner: &Arc<Inner>, events: &[HistoryEvent]) -> Result<Vec<u64>> {
+    let records = inner.history.accept_new(events).await?;
     let mut seqs = Vec::with_capacity(records.len());
     for record in records {
         seqs.push(record.seq);
@@ -484,10 +485,8 @@ fn admit_history_inner(inner: &Arc<Inner>, events: &[HistoryEvent]) -> Result<Ve
     Ok(seqs)
 }
 
-/// Translates one `CoreCommitEvent::export` into Schema 27 `HistoryEvent` rows strictly in RAM.
-/// Guarantees `CompactionCompleted` uses `HistoryTimelineRole::Boundary` (`2`) and emits full
-/// turn/source/resource/accounting/cost/delivery business rows without SQLite read queries.
-fn translate_commit(
+/// Translates an ordered Core commit into timeline facts and business rows.
+async fn translate_commit(
     state: &mut TranslatorState,
     history: &HistoryStore,
     thread: &Thread,
@@ -504,7 +503,7 @@ fn translate_commit(
 
     if !state.run_started_emitted {
         let run_ev = run_event(&run_str, recorded_at)?;
-        if !history.event_exists_in_memory(&run_ev.event_id) {
+        if !history.event_exists(&run_ev.event_id).await? {
             events.push(run_ev);
         }
         state.run_started_emitted = true;
@@ -548,7 +547,7 @@ fn translate_commit(
                     accepted_input_draft(thread, record, at, effect.committed_at, database_id)?
                 {
                     if !state.completed_drafts.insert(draft.item_id.clone())
-                        || history.event_exists_in_memory(&draft.item_id)
+                        || history.event_exists(&draft.item_id).await?
                     {
                         continue;
                     }
@@ -586,7 +585,7 @@ fn translate_commit(
                         effect.sequence
                     );
                     if !state.completed_drafts.insert(event_id.clone())
-                        || history.event_exists_in_memory(&event_id)
+                        || history.event_exists(&event_id).await?
                     {
                         continue;
                     }
@@ -624,7 +623,7 @@ fn translate_commit(
                         effect.sequence
                     );
                     if !state.completed_drafts.insert(event_id.clone())
-                        || history.event_exists_in_memory(&event_id)
+                        || history.event_exists(&event_id).await?
                     {
                         continue;
                     }
@@ -659,7 +658,7 @@ fn translate_commit(
     for (index, preemption) in effect.step_preemptions.iter().enumerate() {
         let event_id = format!("step-preempted:{run_str}:{}:{index}", effect.sequence);
         if !state.completed_drafts.insert(event_id.clone())
-            || history.event_exists_in_memory(&event_id)
+            || history.event_exists(&event_id).await?
         {
             continue;
         }
@@ -705,7 +704,7 @@ fn translate_commit(
             accepted_inbox_draft(thread, record, at, effect.committed_at, database_id)?
         {
             if !state.completed_drafts.insert(draft.item_id.clone())
-                || history.event_exists_in_memory(&draft.item_id)
+                || history.event_exists(&draft.item_id).await?
             {
                 continue;
             }
@@ -850,7 +849,7 @@ fn translate_commit(
         };
         let identity = serde_json::to_string(&source_head.source)?;
         let row = format!("source:{identity}");
-        let anchor = local_anchors.insert(row.clone()) && !history.anchor_exists_in_memory(&row);
+        let anchor = local_anchors.insert(row.clone()) && !history.anchor_exists(&row).await?;
         let payload = pl_core::context::OpaquePayload::new(
             "pl.core.resume-operation",
             1,
@@ -873,7 +872,7 @@ fn translate_commit(
         prepared_turns(&projected.items, run, effect.sequence)?;
     for turn in &history_turns {
         let row = format!("turn:{}", turn.turn_id);
-        let anchor = local_anchors.insert(row.clone()) && !history.anchor_exists_in_memory(&row);
+        let anchor = local_anchors.insert(row.clone()) && !history.anchor_exists(&row).await?;
         let ev = turn_event(
             format!("turn:{}:{}:{}", run_str, turn.turn_id, effect.sequence),
             turn,
@@ -983,8 +982,7 @@ fn translate_commit(
         }
 
         // Terminal item -> freeze draft & emit canonical HistoryEvent once per item_id.
-        if !state.completed_drafts.insert(item.id.clone())
-            || history.event_exists_in_memory(&item.id)
+        if !state.completed_drafts.insert(item.id.clone()) || history.event_exists(&item.id).await?
         {
             continue;
         }

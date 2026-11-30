@@ -1,5 +1,4 @@
 use std::{
-    collections::BTreeSet,
     future::Future,
     sync::{Arc, Mutex},
 };
@@ -11,8 +10,7 @@ use tracing::Instrument;
 
 use super::{
     body::decode_business_head_from_record,
-    db::{self, Body, Record},
-    pending::Pending,
+    db::{self, Body},
     store::Inner,
     token::{Codec, Query, Token},
     *,
@@ -44,7 +42,6 @@ struct ReaderQuery {
 
 struct Snapshot {
     head: u64,
-    pending: Arc<Pending>,
     tx: DatabaseTransaction,
 }
 
@@ -123,17 +120,9 @@ impl HistoryReader {
         self.capture_position().await.map(|(cut, _)| cut)
     }
 
-    /// The opaque accepted cut and its event position; this is not a persistence ACK.
+    /// The opaque committed cut and its event position.
     pub async fn capture_position(&self) -> Result<(HistoryCut, u64)> {
         self.run(move |reader| async move {
-            if !reader.store.read_only {
-                let state = reader
-                    .store
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                return Ok((reader.inner.codec.cut(state.head)?, state.head));
-            }
             let snapshot = reader.snapshot().await?;
             let cut = reader.inner.codec.cut(snapshot.head)?;
             let head = snapshot.head;
@@ -145,16 +134,6 @@ impl HistoryReader {
 
     pub async fn head(&self) -> Result<u64> {
         self.capture_position().await.map(|(_, head)| head)
-    }
-
-    /// An append-only cut at the SQLite commit head, excluding pending admissions.
-    #[cfg(test)]
-    pub(crate) async fn capture_committed_position(&self) -> Result<(HistoryCut, u64)> {
-        self.run(|reader| async move {
-            let through = db::event_head(&reader.store.reader).await?;
-            Ok((reader.inner.codec.cut(through)?, through))
-        })
-        .await
     }
 
     pub async fn timeline_page(
@@ -210,8 +189,8 @@ impl HistoryReader {
                 let fetch_limit = batch_size + 1;
                 let upper_excl = upper_boundary_seq.unwrap_or_else(|| through.saturating_add(1));
                 let include_tail_end = upper_boundary_seq.is_none();
-                let direct_rows = merged_direct_entries(
-                    &snapshot,
+                let direct_rows = db::direct_timeline_entries_at_or_before(
+                    &snapshot.tx,
                     upper_seq,
                     upper_excl,
                     include_tail_end,
@@ -223,7 +202,7 @@ impl HistoryReader {
 
                 for (i, row) in direct_rows.into_iter().take(process_count).enumerate() {
                     examined += 1;
-                    let entry_seq = row.record.seq;
+                    let entry_seq = row.record.record.seq;
                     let has_more_below = i + 1 < process_count || !exhausted_all_direct;
                     let candidate_next = if has_more_below {
                         Some(reader.inner.codec.encode(Token::TimelinePage {
@@ -235,7 +214,7 @@ impl HistoryReader {
                         None
                     };
                     entries.push(HistoryTimelineEntry {
-                        event: row.record,
+                        event: row.record.record,
                         has_folded_after: row.has_folded_after,
                         tail_folded_ended_at: row.tail_folded_ended_at,
                     });
@@ -282,8 +261,7 @@ impl HistoryReader {
                     .or(upper_boundary_seq)
                     .unwrap_or_else(|| through.saturating_add(1));
                 if oldest_excl > 1 {
-                    snapshot.pending.has_work_in_range(0, oldest_excl)
-                        || db::has_work_in_range(&snapshot.tx, 0, oldest_excl).await?
+                    db::has_work_in_range(&snapshot.tx, 0, oldest_excl).await?
                 } else {
                     false
                 }
@@ -370,23 +348,19 @@ impl HistoryReader {
 
             let max_incl = before_seq.map_or(through, |b| b.saturating_sub(1).min(through));
             let fetch_limit = (demand.max_rows as usize) + 1;
-            let database =
+            let rows =
                 db::work_range_events(&snapshot.tx, cur_after, max_incl, fetch_limit).await?;
-            let pending = snapshot
-                .pending
-                .work_range_events(cur_after, max_incl, fetch_limit);
-            let merged = db::dedup_records_asc(database, pending, fetch_limit);
             snapshot.tx.commit().await?;
 
             let mut events = Vec::new();
             let mut last_seq = cur_after;
             let mut has_more = false;
-            for (idx, row) in merged.iter().enumerate() {
+            for (idx, row) in rows.iter().enumerate() {
                 if events.len() >= demand.max_rows as usize {
                     has_more = true;
                     break;
                 }
-                let might_have_more = idx + 1 < merged.len();
+                let might_have_more = idx + 1 < rows.len();
                 let candidate_next = if might_have_more {
                     Some(reader.inner.codec.encode(Token::WorkRangePage {
                         cut: cut.clone(),
@@ -480,24 +454,9 @@ impl ReaderQuery {
     }
 
     async fn snapshot(&self) -> Result<Snapshot> {
-        let (head, pending) = {
-            let state = self
-                .store
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (state.head, state.pending.clone())
-        };
-        self.store
-            .read_query_count
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tx = self.store.reader.begin().await?;
-        let head = if self.store.read_only {
-            db::event_head(&tx).await?
-        } else {
-            head
-        };
-        Ok(Snapshot { head, pending, tx })
+        let head = db::event_head(&tx).await?;
+        Ok(Snapshot { head, tx })
     }
 
     async fn business_rows(
@@ -513,22 +472,8 @@ impl ReaderQuery {
         let (cut, through, before) = self.page_cut(&query, cut, cursor, snapshot.head)?;
         let fetch_limit = (demand.max_rows as usize) + 1;
 
-        let db_anchors =
+        let anchors =
             db::business_anchors(&snapshot.tx, scope, through, before, fetch_limit).await?;
-        let mut seen_keys: BTreeSet<String> = db_anchors.iter().map(|(k, _)| k.clone()).collect();
-        let pending_anchors =
-            snapshot
-                .pending
-                .business_anchors(scope, through, before, fetch_limit, &mut seen_keys);
-
-        let mut anchors: Vec<(String, u64)> = db_anchors;
-        for accepted in pending_anchors {
-            if let Some(key) = &accepted.event.row_key {
-                anchors.push((key.clone(), accepted.event.seq));
-            }
-        }
-        anchors.sort_by_key(|a| std::cmp::Reverse(a.1));
-        anchors.truncate(fetch_limit);
 
         let mut entries = Vec::new();
         let mut last_anchor_seq: Option<u64> = None;
@@ -653,23 +598,19 @@ impl HistoryReader {
                 reader.page_cut(&token_query, cut, cursor, snapshot.head)?;
             let max_incl = before.map_or(through, |b| b.saturating_sub(1).min(through));
             let fetch_limit = (demand.max_rows as usize) + 1;
-            let database =
+            let rows =
                 db::events_filtered(&snapshot.tx, &query, 0, max_incl, false, fetch_limit).await?;
-            let pending = snapshot
-                .pending
-                .events_matching(&query, 0, max_incl, false, fetch_limit);
-            let merged = db::dedup_records_desc(database, pending, fetch_limit);
             snapshot.tx.commit().await?;
 
             let mut entries = Vec::new();
             let mut last_seq = None;
             let mut has_more = false;
-            for (idx, row) in merged.iter().enumerate() {
+            for (idx, row) in rows.iter().enumerate() {
                 if entries.len() >= demand.max_rows as usize {
                     has_more = true;
                     break;
                 }
-                let might_have_more = idx + 1 < merged.len();
+                let might_have_more = idx + 1 < rows.len();
                 let candidate_next = if might_have_more {
                     Some(reader.next(&cut, &token_query, row.record.seq)?)
                 } else {
@@ -761,7 +702,7 @@ impl HistoryReader {
                 (0, max_incl)
             };
             let fetch_limit = (demand.max_rows as usize) + 1;
-            let database = db::events_filtered(
+            let rows = db::events_filtered(
                 &snapshot.tx,
                 &query,
                 min_excl,
@@ -770,23 +711,11 @@ impl HistoryReader {
                 fetch_limit,
             )
             .await?;
-            let pending = snapshot.pending.events_matching(
-                &query,
-                min_excl,
-                max_incl,
-                ascending,
-                fetch_limit,
-            );
-            let merged = if ascending {
-                db::dedup_records_asc(database, pending, fetch_limit)
-            } else {
-                db::dedup_records_desc(database, pending, fetch_limit)
-            };
             snapshot.tx.commit().await?;
 
             let mut entries = Vec::new();
             let mut has_more = false;
-            for (idx, row) in merged.iter().enumerate() {
+            for (idx, row) in rows.iter().enumerate() {
                 if entries.len() >= demand.max_rows as usize {
                     has_more = true;
                     break;
@@ -802,12 +731,12 @@ impl HistoryReader {
                     has_more = true;
                     break;
                 }
-                if idx + 1 < merged.len() && entries.len() == demand.max_rows as usize {
+                if idx + 1 < rows.len() && entries.len() == demand.max_rows as usize {
                     has_more = true;
                     break;
                 }
             }
-            if !has_more && merged.len() > entries.len() {
+            if !has_more && rows.len() > entries.len() {
                 has_more = true;
             }
             Ok((ceiling, entries, has_more))
@@ -826,21 +755,9 @@ impl HistoryReader {
         self.run(move |reader| async move {
             demand.validate()?;
             let snapshot = reader.snapshot().await?;
-            let found = if let Some(accepted) = snapshot.pending.event(&event_id) {
-                if accepted.event.seq <= snapshot.head {
-                    Some(Record::from_event(&accepted.event))
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            let found = match found {
-                Some(rec) => rec,
-                None => db::event(&snapshot.tx, &event_id)
-                    .await?
-                    .ok_or_else(|| HistoryError::NotFound(event_id.clone()))?,
-            };
+            let found = db::event(&snapshot.tx, &event_id)
+                .await?
+                .ok_or_else(|| HistoryError::NotFound(event_id.clone()))?;
             snapshot.tx.commit().await?;
             if !demand.fits(&found.record)? {
                 return Err(HistoryError::InvalidDemand(
@@ -921,14 +838,7 @@ impl HistoryReader {
                 }
                 None => snapshot.head,
             };
-            let pending_rec = snapshot
-                .pending
-                .original_by_entity(&entity_id, through)
-                .map(|accepted| Record::from_event(&accepted.event));
-            let rec = match pending_rec {
-                Some(rec) => Some(rec),
-                None => db::original_by_entity(&snapshot.tx, &entity_id, through).await?,
-            };
+            let rec = db::original_by_entity(&snapshot.tx, &entity_id, through).await?;
             snapshot.tx.commit().await?;
             if let Some(rec) = rec {
                 if !demand.fits(&rec.record)? {
@@ -968,15 +878,9 @@ impl HistoryReader {
                 snapshot.tx.commit().await?;
                 return Ok(None);
             };
-            let anchor_seq = if let Some(&seq) = snapshot.pending.anchors.get(&row_key)
-                && seq <= through
-            {
-                seq
-            } else if let Some(anchor) = db::anchor(&snapshot.tx, &row_key).await? {
-                anchor.record.seq
-            } else {
-                head_rec.seq
-            };
+            let anchor_seq = db::anchor(&snapshot.tx, &row_key)
+                .await?
+                .map_or(head_rec.seq, |anchor| anchor.record.seq);
             snapshot.tx.commit().await?;
             let head = decode_business_head_from_record(&head_rec)?;
             Ok(Some(HistoryBusinessRowEntry {
@@ -1014,20 +918,10 @@ impl HistoryReader {
             let snapshot = reader.snapshot().await?;
             let db_id = reader.database_id();
             let fetch_limit = (demand.max_rows as usize) + 1;
-            let all_bodies = if let Some(accepted) = snapshot.pending.event(&event_id) {
-                accepted
-                    .body_headers
-                    .iter()
-                    .filter(|body| after.is_none_or(|a| body.ordinal > a))
-                    .take(fetch_limit)
-                    .cloned()
-                    .collect()
-            } else {
-                if db::event(&snapshot.tx, &event_id).await?.is_none() {
-                    return Err(HistoryError::NotFound(event_id));
-                }
-                db::bodies(&snapshot.tx, &event_id, after, fetch_limit).await?
-            };
+            if !db::event_exists(&snapshot.tx, &event_id).await? {
+                return Err(HistoryError::NotFound(event_id));
+            }
+            let all_bodies = db::bodies(&snapshot.tx, &event_id, after, fetch_limit).await?;
             snapshot.tx.commit().await?;
 
             let mut entries = Vec::new();
@@ -1102,37 +996,6 @@ impl HistoryReader {
         }
         self.run(move |reader| async move {
             let snapshot = reader.snapshot().await?;
-            if let Some((accepted, header, index)) = snapshot.pending.body(&reference.body_id) {
-                validate_body_ref(&reference, header)?;
-                if offset > header.length {
-                    return Err(HistoryError::InvalidDemand(
-                        "body read offset exceeds length".into(),
-                    ));
-                }
-                let raw = &accepted.event.bodies[index].bytes;
-                if Sha256::digest(raw).as_slice() != header.digest.as_slice() {
-                    return Err(HistoryError::Integrity(
-                        "pending body digest mismatch".into(),
-                    ));
-                }
-                let end = offset
-                    .saturating_add(length.min(BODY_CHUNK_BYTES as u32) as u64)
-                    .min(header.length) as usize;
-                let bytes = raw[offset as usize..end].to_vec();
-                tracing::debug!(
-                    target: "conversation_work",
-                    history_body_bytes_read = bytes.len() as u64,
-                    history_body_returned_bytes = bytes.len() as u64,
-                    "history pending body window read"
-                );
-                snapshot.tx.commit().await?;
-                return Ok(HistoryBodyWindow {
-                    offset,
-                    bytes,
-                    total_length: header.length,
-                    media_type: header.media_type.clone(),
-                });
-            }
             let body = db::body(&snapshot.tx, &reference.body_id)
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
@@ -1155,19 +1018,6 @@ impl HistoryReader {
         }
         self.run(move |reader| async move {
             let snapshot = reader.snapshot().await?;
-            if let Some((accepted, header, index)) = snapshot.pending.body(&reference.body_id) {
-                validate_body_ref(&reference, header)?;
-                let raw = &accepted.event.bodies[index].bytes;
-                if raw.len() as u64 != header.length
-                    || Sha256::digest(raw).as_slice() != header.digest.as_slice()
-                {
-                    return Err(HistoryError::Integrity(
-                        "pending body verification failed".into(),
-                    ));
-                }
-                snapshot.tx.commit().await?;
-                return Ok(());
-            }
             let body = db::body(&snapshot.tx, &reference.body_id)
                 .await?
                 .ok_or_else(|| HistoryError::NotFound(reference.body_id.clone()))?;
@@ -1212,7 +1062,7 @@ impl HistoryReader {
     pub async fn wait_changed(&self, after: HistoryCut) -> Result<HistoryCut> {
         self.run(move |reader| async move {
             let after = reader.inner.codec.through(&after)?;
-            let mut changed = reader.store.changed.subscribe();
+            let mut changed = reader.store.committed.subscribe();
             let mut poll = tokio::time::interval(std::time::Duration::from_millis(50));
             loop {
                 let snapshot = reader.snapshot().await?;
@@ -1229,15 +1079,6 @@ impl HistoryReader {
                     // explicit change request is outstanding; there is no extra store task.
                     poll.tick().await;
                 } else {
-                    if !reader
-                        .store
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .accepting
-                    {
-                        return Err(HistoryError::Closed);
-                    }
                     changed.changed().await.map_err(|_| HistoryError::Closed)?;
                 }
             }
@@ -1277,100 +1118,9 @@ async fn resolve_row_head(
     row_key: &str,
     through: u64,
 ) -> Result<Option<HistoryEventRecord>> {
-    let pending = snapshot.pending.head(row_key, through);
-    let database = db::head(&snapshot.tx, row_key, through).await?;
-    Ok(match (pending, database) {
-        (Some(p), Some(d)) => {
-            if p.event.seq >= d.record.seq {
-                Some(p.event.to_record())
-            } else {
-                Some(d.record)
-            }
-        }
-        (Some(p), None) => Some(p.event.to_record()),
-        (None, Some(d)) => Some(d.record),
-        (None, None) => None,
-    })
-}
-
-struct DirectEntryCandidate {
-    record: HistoryEventRecord,
-    has_folded_after: bool,
-    tail_folded_ended_at: Option<i64>,
-}
-
-async fn merged_direct_entries(
-    snapshot: &Snapshot,
-    upper_seq: u64,
-    upper_excl: u64,
-    include_tail_end: bool,
-    limit: usize,
-) -> Result<Vec<DirectEntryCandidate>> {
-    if upper_seq == 0 || limit == 0 {
-        return Ok(Vec::new());
-    }
-    let pending_bounds = snapshot.pending.boundaries_at_or_before(upper_seq, limit);
-    let db_rows = db::direct_timeline_entries_at_or_before(
-        &snapshot.tx,
-        upper_seq,
-        upper_excl,
-        include_tail_end,
-        limit,
-    )
-    .await?;
-    if pending_bounds.is_empty() && snapshot.pending.events.is_empty() {
-        return Ok(db_rows
-            .into_iter()
-            .map(|row| DirectEntryCandidate {
-                record: row.record.record,
-                has_folded_after: row.has_folded_after,
-                tail_folded_ended_at: row.tail_folded_ended_at,
-            })
-            .collect());
-    }
-
-    let mut merged: Vec<DirectEntryCandidate> = db_rows
-        .into_iter()
-        .map(|row| DirectEntryCandidate {
-            record: row.record.record,
-            has_folded_after: row.has_folded_after,
-            tail_folded_ended_at: row.tail_folded_ended_at,
-        })
-        .collect();
-    for entry in pending_bounds {
-        let rec = entry.event.to_record();
-        if !merged.iter().any(|existing| existing.record.seq == rec.seq) {
-            merged.push(DirectEntryCandidate {
-                record: rec,
-                has_folded_after: false,
-                tail_folded_ended_at: None,
-            });
-        }
-    }
-    merged.sort_by_key(|a| std::cmp::Reverse(a.record.seq));
-    merged.truncate(limit);
-
-    let mut newer_seq = upper_excl;
-    for (idx, item) in merged.iter_mut().enumerate() {
-        let pending_has_work = snapshot
-            .pending
-            .has_work_in_range(item.record.seq, newer_seq);
-        if pending_has_work {
-            item.has_folded_after = true;
-        }
-        if include_tail_end && idx == 0 {
-            if let Some(pending_tail) = snapshot
-                .pending
-                .latest_work_time_in_range(item.record.seq, newer_seq)
-            {
-                item.tail_folded_ended_at = Some(pending_tail);
-            }
-        } else {
-            item.tail_folded_ended_at = None;
-        }
-        newer_seq = item.record.seq;
-    }
-    Ok(merged)
+    Ok(db::head(&snapshot.tx, row_key, through)
+        .await?
+        .map(|row| row.record))
 }
 
 fn validate_body_ref(reference: &HistoryEventBodyRef, body: &Body) -> Result<()> {
@@ -1401,17 +1151,14 @@ mod source_tests {
         let store = HistoryStore::open(&path, "source", HistoryLimits::default()).await?;
         let reader = HistoryStore::open_reader(&path, "source", HistoryLimits::default()).await?;
         let cut = reader.capture().await?;
-        let paused_flush = store.pause_flush().await;
         let event = HistoryEvent::new(
             "new-owner-event",
             HistoryEventKind::RunStarted,
             HistoryTimelineRole::Hidden,
             1,
         );
-        store.accept_in_memory(&[event]).await?;
         assert_eq!(reader.head().await?, 0);
-        drop(paused_flush);
-        store.flush().await?;
+        store.accept_batch(&[event]).await?;
         assert_eq!(reader.head().await?, 1);
 
         let old_page = reader

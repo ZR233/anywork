@@ -1,4 +1,4 @@
-//! Independent append-only History store, reader, hybrid body codec, and legacy upgrade boundary.
+//! Independent append-only History store, reader, chunked body codec, and legacy upgrade boundary.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
@@ -8,7 +8,6 @@
 pub mod body;
 mod db;
 pub(crate) mod import;
-mod pending;
 mod reader;
 mod schema;
 mod store;
