@@ -367,7 +367,7 @@ async fn syntax_and_unknown_binding_diagnostics_do_not_admit_calls_or_dump_resul
             "invalid escape",
         ),
         ("tools.read([=[text])", "unfinished long string"),
-        ("tools.missing({})", "frozen SDK"),
+        ("tools.missing({})", "frozen bindings"),
         (
             "parallel(function() return tools.read(1) end, function() return tools.read(2) end)",
             "expected table",
@@ -397,7 +397,7 @@ async fn json_arguments_reach_tools_without_lua_string_interpolation() {
         "items": [null, true, 7, "雪"],
         "empty": [],
     });
-    let definition = pl_tool_lua::definition("tools.read(args)");
+    let definition = pl_tool_lua::definition();
     let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
         panic!("exec must publish a JSON input schema");
     };
@@ -575,23 +575,7 @@ async fn source_context_is_bounded_and_does_not_relabel_methods_strings_or_runti
 }
 
 #[tokio::test]
-async fn json_colon_in_table_and_definition_promote_args_pattern() {
-    let def = pl_tool_lua::definition("tools.workflow_transition(args)");
-    let pl_agent_tool::InputFormat::JsonSchema(schema) = def.input() else {
-        panic!("expected json schema");
-    };
-    assert!(def.description().contains("return tools.<name>(args)"));
-    assert!(
-        def.description()
-            .contains("tools.workflow_transition(args)")
-    );
-    assert!(
-        schema["properties"]["code"]["description"]
-            .as_str()
-            .unwrap()
-            .contains("return tools.<name>(args)")
-    );
-
+async fn json_colon_syntax_failure_suggests_passing_structured_args() {
     let host = Host::default();
     let result = execute(
         input("return tools.read({timeoutSeconds:60})"),
@@ -611,9 +595,7 @@ async fn mcp_call_raw_json_passthrough_args_json_and_error_contract() {
     use pl_agent_tool::Tool;
 
     let host = Host::default();
-    let exec_tool = ExecTool::new(pl_tool_lua::definition(
-        "mcp.call(\"mcp__srv__read\", json_text)",
-    ));
+    let exec_tool = ExecTool::new(pl_tool_lua::definition());
     let exact_raw_payload = "{\n  \"k with space\": \"雪\\\"line\\n\",\n  \"emptyArr\": [],\n  \"emptyObj\": {},\n  \"cursor\": null,\n  \"num\": 1e5\n}";
     let request_json = format!(
         r#"{{"code":"local raw = mcp.call('mcp__srv__read', args_json); assert(type(raw)=='string'); local d = json.decode(raw); assert(d.ok==true and #d.echo.emptyArr==0 and d.echo.cursor==json.null); return mcp.call('mcp__srv__write', raw)","args":{exact_raw_payload}}}"#

@@ -172,7 +172,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             }),
         )?;
         // This host deliberately exposes the endpoint immediately; no source-specific executor.
-        let lua = pl_tool::lua::LuaTool::new("");
+        let lua = pl_tool::lua::LuaTool::new();
         let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?
             .attach(ToolHandle::new(lua))
             .with_nested_calls()
@@ -272,7 +272,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, args_json); assert(res == nil); return 'text-only-nil'",
         descriptor.exposed_name
     );
-    let lua = pl_tool::lua::LuaTool::new("");
+    let lua = pl_tool::lua::LuaTool::new();
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?
         .attach(ToolHandle::new(lua))
         .with_nested_calls()
