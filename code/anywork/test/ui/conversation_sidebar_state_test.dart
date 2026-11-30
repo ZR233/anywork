@@ -125,6 +125,80 @@ void main() {
       },
     );
 
+    test('history restores the current Plan and keeps its own layout', () {
+      const current = ConversationSidebarPanelKind.plan;
+      const history = ConversationSidebarPanelKind.planHistory;
+      final state = ConversationSidebarState<String>()
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..openTemporaryPanel(history);
+
+      expect(state.activeKind, history);
+      expect(state.layoutModeFor(history), ConversationSidebarLayoutMode.split);
+      state
+        ..toggleLayoutMode(history)
+        ..togglePanel(history)
+        ..observePlan(identity: 'interaction:1', pending: true);
+      expect(state.isOpen, isFalse);
+      state.togglePanel(history);
+      expect(state.activeKind, history);
+      expect(state.isOpen, isTrue);
+      expect(
+        state.layoutModeFor(history),
+        ConversationSidebarLayoutMode.expanded,
+      );
+
+      state.closeTemporaryPanel(history, remainingAvailable: [current]);
+      expect(state.activeKind, current);
+      expect(state.isOpen, isTrue);
+      expect(
+        state.layoutModeFor(current),
+        ConversationSidebarLayoutMode.expanded,
+      );
+
+      state
+        ..openTemporaryPanel(history)
+        ..observePlan(identity: 'interaction:2', pending: true)
+        ..closeTemporaryPanel(history, remainingAvailable: [current]);
+      expect(state.activeKind, current);
+      expect(state.isOpen, isTrue);
+    });
+
+    const current = ConversationSidebarPanelKind.plan;
+    const history = ConversationSidebarPanelKind.planHistory;
+    const file = ConversationSidebarPanelKind.file;
+    for (final (background, foreground) in [(history, file), (file, history)]) {
+      test(
+        'closing background ${background.name} preserves the return target',
+        () {
+          final state = ConversationSidebarState<String>()
+            ..observePlan(identity: 'interaction:1', pending: true)
+            ..openTemporaryPanel(background)
+            ..openTemporaryPanel(foreground)
+            ..closeTemporaryPanel(
+              background,
+              remainingAvailable: [current, foreground],
+            );
+
+          expect(state.isPanelOpen(foreground), isTrue);
+          state.closeTemporaryPanel(foreground, remainingAvailable: [current]);
+          expect(state.isPanelOpen(current), isTrue);
+        },
+      );
+    }
+
+    test('reopening a background tab preserves an acyclic return chain', () {
+      final state = ConversationSidebarState<String>()
+        ..observePlan(identity: 'interaction:1', pending: true)
+        ..openTemporaryPanel(history)
+        ..openFile('notes.md')
+        ..openTemporaryPanel(history)
+        ..closeTemporaryPanel(history, remainingAvailable: [current, file]);
+
+      expect(state.isPanelOpen(file), isTrue);
+      state.closeFile(remainingAvailable: [current]);
+      expect(state.isPanelOpen(current), isTrue);
+    });
+
     test(
       'toggleSidebar remembers last panel or falls back to first available',
       () {

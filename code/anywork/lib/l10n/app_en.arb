@@ -1678,7 +1678,7 @@
   "composerAttachmentPickLocal": "Choose local files",
   "composerAttachmentRemoveTooltip": "Remove",
   "composerClipboardImageUnsupported": "The current model does not support pasted images.",
-  "composerClipboardReadFailed": "Unable to read the clipboard image.",
+  "composerClipboardReadFailed": "Unable to read the clipboard.",
   "settingsModelOutputCapabilities": "Outputs: {capabilities}",
   "@settingsModelOutputCapabilities": {
     "placeholders": {
@@ -4112,9 +4112,11 @@
   "rightSidebarResize": "Resize right sidebar; drag or double-tap to reset",
   "rightSidebarTabWorkflow": "Workflow",
   "rightSidebarTabPlan": "Plan",
+  "rightSidebarTabPlanHistory": "Plan history",
   "rightSidebarTabTodo": "Todo",
   "rightSidebarTabSteps": "Steps",
   "rightSidebarCloseFile": "Close file",
+  "rightSidebarClosePlanHistory": "Close plan history",
   "fileReadingFailed": "Failed to read file: {error}",
   "@fileReadingFailed": {
     "placeholders": {

@@ -14,7 +14,7 @@
     narrow: { name: '窄窗口', state: 'awaiting', confirm: true, width: 360, height: 760, note: '宽度来自父组件；标题、状态与动作组自然换行，输入和按钮共用右边界。' },
     large: { name: '窄窗大字', state: 'awaiting', confirm: true, width: 360, height: 900, scale: 1.5, note: '文字放大后完整显示必要提示，操作换行，不缩小字号或命中区。' },
     short: { name: '短窗口', state: 'awaiting', confirm: true, width: 640, height: 480, note: '阅读与反馈区各自可滚动；短窗仍能访问计划和两项决定。' },
-    history: { name: '历史回执', history: true, note: '计划决议与用户问答采用统一状态卡片，无版本号或重复二级描述；修改意见置顶于计划正文上方，敏感回答保持隐藏。' }
+    history: { name: '历史回执', history: true, note: '点击有正文的计划回执，在右侧阅读当时的计划和修改意见。用户问答在时间线内展开。' }
   };
   const states = {
     drafting: { label: '起草中', icon: 'revise' },
@@ -64,12 +64,12 @@
     }));
     if (scene.history) {
       const planItems = [
-        { title: '优化项目搜索体验', tone: 'approved', pillState: 'approved', glyph: 'check', statusLabel: '已批准', feedback: '', hasDoc: true, open: false },
-        { title: '优化项目搜索体验', tone: 'revision', pillState: 'revision', glyph: 'revise', statusLabel: '已请求修改', feedback, hasDoc: true, open: true },
-        { title: '实施计划', tone: 'neutral', pillState: 'neutral', glyph: 'close', statusLabel: '已取消', feedback: '', hasDoc: false, open: false },
-        { title: '实施计划', tone: 'neutral', pillState: 'neutral', glyph: 'document', statusLabel: '已回答', feedback: '', hasDoc: false, open: false }
+        { title: '优化项目搜索体验', tone: 'approved', pillState: 'approved', glyph: 'check', statusLabel: '已批准', feedback: '', hasDoc: true },
+        { title: '优化项目搜索体验', tone: 'revision', pillState: 'revision', glyph: 'revise', statusLabel: '已请求修改', feedback, hasDoc: true },
+        { title: '实施计划', tone: 'neutral', pillState: 'neutral', glyph: 'close', statusLabel: '已取消', feedback: '', hasDoc: false },
+        { title: '实施计划', tone: 'neutral', pillState: 'neutral', glyph: 'document', statusLabel: '已回答', feedback: '', hasDoc: false }
       ];
-      const planHtml = planItems.map((item) => {
+      const planHtml = planItems.map((item, index) => {
         const headerHtml = `
           <span class="pw-icard-icon" data-tone="${item.tone}">${icon(item.glyph)}</span>
           <span class="pw-icard-main">
@@ -80,13 +80,11 @@
           return `<div class="pw-icard"><div class="pw-icard-head" style="cursor: default;">${headerHtml}</div></div>`;
         }
         return `
-          <details class="pw-icard" ${item.open ? 'open' : ''}>
-            <summary class="pw-icard-head">${headerHtml}<span class="pw-icard-trailing"><svg class="pw-icon pw-icard-chevron" aria-hidden="true"><use href="#pw-down"></use></svg></span></summary>
-            <div class="pw-icard-body">
-              ${item.feedback ? `<div class="pw-icard-feedback">${icon('revise')}<span>${item.feedback}</span></div><div class="pw-icard-divider"></div>` : ''}
-              <article class="pw-document">${documentBody}</article>
-            </div>
-          </details>`;
+          <div class="pw-icard">
+            <button type="button" class="pw-icard-head" data-receipt="${index}" aria-controls="pw-history-sidebar" aria-expanded="false">
+              ${headerHtml}<span class="pw-icard-trailing">${icon('split')}</span>
+            </button>
+          </div>`;
       }).join('');
       const qaHtml = `
         <details class="pw-icard" open>
@@ -132,7 +130,39 @@
             </span>
           </div>
         </div>`;
-      stage.innerHTML = `<div class="pw-receipts">${planHtml}${qaHtml}</div>`;
+      stage.innerHTML = `
+        <div class="pw-history">
+          <div class="pw-receipts">${planHtml}${qaHtml}</div>
+          <aside id="pw-history-sidebar" class="pw-sheet" aria-label="历史计划" hidden></aside>
+        </div>`;
+      const sidebar = stage.querySelector('#pw-history-sidebar');
+      const triggers = stage.querySelectorAll('[data-receipt]');
+      for (const trigger of triggers) {
+        trigger.addEventListener('click', () => {
+          const alreadyOpen = trigger.getAttribute('aria-expanded') === 'true';
+          for (const card of triggers) card.setAttribute('aria-expanded', 'false');
+          sidebar.hidden = alreadyOpen;
+          if (alreadyOpen) return;
+          trigger.setAttribute('aria-expanded', 'true');
+          const item = planItems[Number(trigger.dataset.receipt)];
+          sidebar.innerHTML = `
+            <header class="pw-header">
+              <div class="pw-header-title">${icon('document')}<h2>历史计划</h2>
+                <span class="pw-badge" data-state="${item.pillState}">${icon(item.glyph)}${item.statusLabel}</span>
+              </div>
+              <button type="button" class="pw-icon-button" aria-label="收起右侧边栏">${icon('close')}</button>
+            </header>
+            <div class="pw-document-scroll">
+              ${item.feedback ? `<div class="pw-icard-feedback pw-history-feedback">${icon('revise')}<span>${item.feedback}</span></div>` : ''}
+              <article class="pw-document">${documentBody}</article>
+            </div>`;
+          sidebar.querySelector('button').addEventListener('click', () => {
+            trigger.setAttribute('aria-expanded', 'false');
+            sidebar.hidden = true;
+            trigger.focus();
+          });
+        });
+      }
       return;
     }
     const state = states[scene.state];

@@ -1,15 +1,18 @@
 import 'dart:convert';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/plan_history_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../support/chat_fixtures.dart';
@@ -21,31 +24,60 @@ void main() {
     ChatItemPresentation item, {
     double width = 600,
     Widget Function(Widget)? wrap,
-  }) => tester.pumpWidget(
-    MaterialApp(
-      theme: pureStudioTheme(),
-      locale: const Locale('zh'),
-      localizationsDelegates: [
-        AppLocalizations.delegate,
-        ...GlobalMaterialLocalizations.delegates,
-      ],
-      supportedLocales: AppLocalizations.supportedLocales,
-      home: Scaffold(
-        body: SingleChildScrollView(
-          child: SizedBox(
-            width: width,
-            child: (wrap ?? (child) => child)(
-              ChatItemView(
-                item: item,
-                bodyBuilder: (id, text) =>
-                    SelectionArea(child: Text(text, key: ValueKey(id))),
+  }) {
+    PlanHistoryRequest? selected;
+    return tester.pumpWidget(
+      ProviderScope(
+        key: ObjectKey(item),
+        child: MaterialApp(
+          theme: pureStudioTheme(),
+          locale: const Locale('zh'),
+          localizationsDelegates: [
+            AppLocalizations.delegate,
+            ...GlobalMaterialLocalizations.delegates,
+          ],
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) => Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: SingleChildScrollView(
+                      child: SizedBox(
+                        width: width,
+                        child: PlanHistoryScope(
+                          openItemId: selected?.itemId,
+                          onOpen: (request) =>
+                              setState(() => selected = request),
+                          child: (wrap ?? (child) => child)(
+                            ChatItemView(
+                              item: item,
+                              bodyBuilder: (id, text) => SelectionArea(
+                                child: Text(text, key: ValueKey(id)),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (selected case final request?)
+                    Expanded(
+                      child: PlanHistoryConnector(
+                        identity: request.itemId,
+                        request: request,
+                      ),
+                    ),
+                ],
               ),
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+
   ChatItemPresentation receipt({
     bool cancelled = false,
     bool reverseAnswers = false,
@@ -343,34 +375,32 @@ void main() {
               '# Delivery Blueprint\n\nKeep the current draft readable.',
             ),
             inlineBody('plan.feedback', '请补充回滚步骤'),
+            inlineBody('plan.privateDebug', 'PRIVATE PLAN DEBUG'),
           ],
         );
         await pumpReceipt(tester, item);
         expect(find.text('Delivery Blueprint'), findsOneWidget);
         expect(find.text(label), findsOneWidget);
         expect(find.text('v7'), findsNothing);
-        expect(
-          find.textContaining('Keep the current draft readable.'),
-          findsNothing,
-        );
+        expect(find.byType(PlanHistoryConnector), findsNothing);
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();
         expect(find.text('已批准'), findsNothing);
         expect(find.text('公开原始记录'), findsNothing);
+        final panel = find.byType(PlanHistoryConnector);
+        final body = find.descendant(
+          of: panel,
+          matching: find.byType(TimelineMarkdown),
+        );
         expect(
-          find.textContaining('Keep the current draft readable.'),
-          findsOneWidget,
+          tester.widget<TimelineMarkdown>(body).text,
+          contains('Keep the current draft readable.'),
         );
         expect(find.text('请补充回滚步骤'), findsOneWidget);
+        expect(find.text('PRIVATE PLAN DEBUG'), findsNothing);
         expect(
           tester.getRect(find.text('请补充回滚步骤')).bottom,
-          lessThanOrEqualTo(
-            tester
-                .getRect(
-                  find.textContaining('Keep the current draft readable.'),
-                )
-                .top,
-          ),
+          lessThanOrEqualTo(tester.getRect(body).top),
         );
         expect(find.text(agentSessionPlanReviseAnswer), findsNothing);
         expect(find.text(agentSessionPlanApproveAnswer), findsNothing);
@@ -426,7 +456,7 @@ void main() {
   );
 
   testWidgets(
-    'deferred plan receipt reads document only on expand and shows approved/cancelled cleanly',
+    'deferred plan receipt reads only on sidebar open and leaves an empty cancelled receipt inert',
     (tester) async {
       const doc = '# 异步计划标题\n\n延迟正文内容。';
       final bytes = utf8.encode(doc);
@@ -478,7 +508,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(reads, ['plan.document']);
-      expect(find.textContaining('延迟正文内容。'), findsOneWidget);
+      expect(
+        tester.widget<TimelineMarkdown>(find.byType(TimelineMarkdown)).text,
+        doc,
+      );
       expect(find.text('公开原始记录'), findsNothing);
 
       await pumpReceipt(

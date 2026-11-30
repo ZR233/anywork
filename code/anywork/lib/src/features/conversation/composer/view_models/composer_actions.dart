@@ -22,7 +22,7 @@ abstract interface class ComposerActions {
 }
 
 /// The official editor action and its UI lifetime must stay with the editor.
-/// The model may invoke it after determining that the clipboard has no image.
+/// The model may invoke it after determining that the clipboard has no attachment.
 final class ComposerTextPaste {
   const ComposerTextPaste({required this.invoke, required this.isCurrent});
 

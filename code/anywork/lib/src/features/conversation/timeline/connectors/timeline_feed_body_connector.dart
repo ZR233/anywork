@@ -8,16 +8,30 @@ import 'package:material_ui/material_ui.dart';
 import '../state/timeline_display_unit.dart';
 import '../widgets/timeline_content_range_view.dart';
 
+typedef TimelineFeedBodyReader = ({
+  Object identity,
+  int? generation,
+  bool Function() isActive,
+  Future<BodyWindow> Function(
+    BodyRef, {
+    required int offset,
+    required int maxBytes,
+  })
+  readBodyWindow,
+});
+
 class TimelineFeedContent extends InheritedWidget {
   const TimelineFeedContent({
     required this.identity,
     required this.isActive,
     required this.readBodyWindow,
     required super.child,
+    this.generation,
     super.key,
   });
 
   final Object identity;
+  final int? generation;
   final bool Function() isActive;
   final Future<BodyWindow> Function(
     BodyRef, {
@@ -26,12 +40,20 @@ class TimelineFeedContent extends InheritedWidget {
   })
   readBodyWindow;
 
+  TimelineFeedBodyReader get bodyReader => (
+    identity: identity,
+    generation: generation,
+    isActive: isActive,
+    readBodyWindow: readBodyWindow,
+  );
+
   static TimelineFeedContent? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<TimelineFeedContent>();
 
   @override
   bool updateShouldNotify(TimelineFeedContent oldWidget) =>
-      !identical(identity, oldWidget.identity);
+      !identical(identity, oldWidget.identity) ||
+      generation != oldWidget.generation;
 }
 
 class TimelineFeedBodyConnector extends StatefulWidget {
@@ -96,6 +118,7 @@ class _TimelineFeedBodyState extends State<TimelineFeedBodyConnector> {
       _reset();
     }
     if (!identical(_content?.identity, content?.identity) ||
+        _content?.generation != content?.generation ||
         !identical(_qualification, qualification)) {
       _reset();
     }

@@ -90,6 +90,7 @@ impl SessionRuntime {
                     config: &services.config,
                     thread,
                     snapshot: &snapshot,
+                    bot_tools_enabled: None,
                 },
                 cancellation,
                 desired,
