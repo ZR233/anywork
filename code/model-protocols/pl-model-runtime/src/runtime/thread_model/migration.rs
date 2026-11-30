@@ -8,10 +8,11 @@ use crate::runtime::PromptPrefixChangedReason;
 use crate::{
     completion::{
         CompletionResponse, MODEL_STREAM_CURRENT_FORMAT, MODEL_STREAM_CURRENT_VERSION,
-        ModelStreamCurrent,
+        ModelStreamCurrent, ToolCallerMode, ToolFormat, ToolSpec,
     },
     protocol::{ProtocolId, WireApi},
 };
+use pl_agent_tool::ToolDefinition;
 use pl_core::{
     context::ContextContent,
     model::{
@@ -29,6 +30,81 @@ const PRESENTATION_PREVIEW_FORMAT: &str = "pl.model.presentation-item";
 
 #[cfg(test)]
 mod prepared_request_tests;
+#[cfg(test)]
+mod saved_tool_definition_tests;
+
+/// Decodes a saved local tool declaration for explicit storage preparation or migration.
+///
+/// The boolean records the saved tool's eligibility for provider programmatic calling.
+///
+/// # Errors
+/// Rejects unsupported encodings, invalid declarations, unrepresentable caller lists and hosted
+/// tools.
+pub fn decode_saved_tool_definition(
+    payload: &OpaquePayload,
+) -> Result<(ToolDefinition, bool), ModelError> {
+    if payload.format() != "pl.model.tool-spec" || payload.version() != 1 {
+        return Err(invalid(
+            "unsupported saved tool declaration format or version",
+        ));
+    }
+
+    let (definition, allowed_callers, output_schema) = match parse(payload.content())? {
+        ToolSpec::Function {
+            name,
+            description,
+            input_schema,
+            allowed_callers,
+            output_schema,
+        } => (
+            ToolDefinition::json(name, description, input_schema),
+            allowed_callers,
+            output_schema,
+        ),
+        ToolSpec::Custom {
+            name,
+            description,
+            format,
+            allowed_callers,
+            output_schema,
+        } => {
+            let definition = match format {
+                ToolFormat::Text => ToolDefinition::text(name, description),
+                ToolFormat::Grammar { syntax, definition } => {
+                    ToolDefinition::grammar(name, description, syntax, definition)
+                }
+            };
+            (definition, allowed_callers, output_schema)
+        }
+        ToolSpec::ProgrammaticToolCalling | ToolSpec::WebSearch { .. } => {
+            return Err(invalid(
+                "hosted tool cannot be decoded as a saved local tool",
+            ));
+        }
+    };
+
+    let definition =
+        definition.map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?;
+    let definition = match output_schema {
+        Some(schema) => definition
+            .with_output_schema(schema)
+            .map_err(|error| failure(ModelFailureKind::UnsupportedContent, error))?,
+        None => definition,
+    };
+    // The old producer emitted only these lists. A programmatic-only tool cannot be
+    // represented by a policy that also enables direct calls.
+    let programmatic = match allowed_callers.as_slice() {
+        [] => false,
+        [ToolCallerMode::Direct, ToolCallerMode::Programmatic] => {
+            if definition.output_schema().is_none() {
+                return Err(invalid("saved programmatic tool requires an output schema"));
+            }
+            true
+        }
+        _ => return Err(invalid("unsupported saved tool caller list")),
+    };
+    Ok((definition, programmatic))
+}
 
 /// Validates current model payloads and upgrades historical v2 producer encodings.
 ///

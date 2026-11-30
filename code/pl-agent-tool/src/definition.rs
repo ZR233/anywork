@@ -4,11 +4,12 @@
 //! description, input contract, and an optional output schema. Construction
 //! validates declarations before any tool instance is transferred, but keeps
 //! accepted values byte-for-byte as authored. Declarations serialize for host
-//! consumers; there is intentionally no deserialization back into these types.
+//! consumers; deserialization accepts only declarations that pass the same
+//! validation as author constructors.
 
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 
 use crate::JsonValue;
 
@@ -32,6 +33,28 @@ pub enum InputFormat {
         /// The grammar definition itself.
         definition: String,
     },
+}
+
+impl<'de> Deserialize<'de> for InputFormat {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        enum Repr {
+            JsonSchema(JsonValue),
+            Text,
+            Grammar { syntax: String, definition: String },
+        }
+
+        let input = match Repr::deserialize(deserializer)? {
+            Repr::JsonSchema(schema) => Self::JsonSchema(schema),
+            Repr::Text => Self::Text,
+            Repr::Grammar { syntax, definition } => Self::Grammar { syntax, definition },
+        };
+        validate_input_format(&input).map_err(D::Error::custom)?;
+        Ok(input)
+    }
 }
 
 impl fmt::Debug for InputFormat {
@@ -86,11 +109,58 @@ pub struct ToolDefinition {
     output_schema: Option<JsonValue>,
 }
 
+impl<'de> Deserialize<'de> for ToolDefinition {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        struct Repr {
+            name: String,
+            description: String,
+            input: InputFormat,
+            output_schema: Option<JsonValue>,
+        }
+
+        let repr = Repr::deserialize(deserializer)?;
+        let definition = match repr.input {
+            InputFormat::JsonSchema(schema) => Self::json(repr.name, repr.description, schema),
+            InputFormat::Text => Self::text(repr.name, repr.description),
+            InputFormat::Grammar { syntax, definition } => {
+                Self::grammar(repr.name, repr.description, syntax, definition)
+            }
+        }
+        .map_err(D::Error::custom)?;
+
+        match repr.output_schema {
+            Some(schema) => definition
+                .with_output_schema(schema)
+                .map_err(D::Error::custom),
+            None => Ok(definition),
+        }
+    }
+}
+
 fn ensure_name(name: &str) -> Result<(), DefinitionError> {
     if name.trim().is_empty() {
         Err(DefinitionError::EmptyName)
     } else {
         Ok(())
+    }
+}
+
+fn validate_input_format(input: &InputFormat) -> Result<(), DefinitionError> {
+    match input {
+        InputFormat::JsonSchema(schema) if !schema.is_object() => {
+            Err(DefinitionError::InvalidInputSchema)
+        }
+        InputFormat::Grammar { syntax, .. } if syntax.trim().is_empty() => {
+            Err(DefinitionError::EmptyGrammarSyntax)
+        }
+        InputFormat::Grammar { definition, .. } if definition.trim().is_empty() => {
+            Err(DefinitionError::EmptyGrammar)
+        }
+        _ => Ok(()),
     }
 }
 
@@ -109,13 +179,12 @@ impl ToolDefinition {
     ) -> Result<Self, DefinitionError> {
         let name = name.into();
         ensure_name(&name)?;
-        if !schema.is_object() {
-            return Err(DefinitionError::InvalidInputSchema);
-        }
+        let input = InputFormat::JsonSchema(schema);
+        validate_input_format(&input)?;
         Ok(Self {
             name,
             description: description.into(),
-            input: InputFormat::JsonSchema(schema),
+            input,
             output_schema: None,
         })
     }
@@ -156,18 +225,15 @@ impl ToolDefinition {
     ) -> Result<Self, DefinitionError> {
         let name = name.into();
         ensure_name(&name)?;
-        let syntax = syntax.into();
-        if syntax.trim().is_empty() {
-            return Err(DefinitionError::EmptyGrammarSyntax);
-        }
-        let definition = definition.into();
-        if definition.trim().is_empty() {
-            return Err(DefinitionError::EmptyGrammar);
-        }
+        let input = InputFormat::Grammar {
+            syntax: syntax.into(),
+            definition: definition.into(),
+        };
+        validate_input_format(&input)?;
         Ok(Self {
             name,
             description: description.into(),
-            input: InputFormat::Grammar { syntax, definition },
+            input,
             output_schema: None,
         })
     }
