@@ -516,7 +516,7 @@ impl PreviewCache {
     pub(super) fn stage_history_tool_previews(
         &mut self,
         placement: &mut PlacementWindow,
-        thread: &crate::Thread,
+        thread: super::super::ProjectionSubject<'_>,
         state: &ThreadSnapshot,
         committed_at: i64,
     ) -> Result<(), ProjectionError> {
@@ -688,7 +688,7 @@ pub(super) fn fields_equal(
 }
 
 fn task_tool_item(
-    thread: &crate::Thread,
+    thread: super::super::ProjectionSubject<'_>,
     state: &ThreadSnapshot,
     task: &pl_core::thread::task::TaskRecord,
 ) -> Result<Option<crate::ExecutionItem>, ProjectionError> {
@@ -704,7 +704,7 @@ fn task_tool_item(
         state,
         invocation,
         crate::ItemStamp {
-            thread_id: std::borrow::Cow::Borrowed(thread.id.as_str()),
+            thread_id: std::borrow::Cow::Borrowed(thread.id),
             turn_id: std::borrow::Cow::Borrowed(task.turn_id.as_str()),
             ordinal: task.started_sequence.unwrap_or(0),
             created_at: 0,

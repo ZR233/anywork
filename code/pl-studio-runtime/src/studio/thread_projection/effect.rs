@@ -56,7 +56,7 @@ impl EffectProjection {
 }
 
 pub(crate) fn project_effect_items(
-    thread: &crate::Thread,
+    thread: super::ProjectionSubject<'_>,
     state: &ThreadSnapshot,
     effect: &ThreadEffectBatch,
     existing: &BTreeMap<String, ExecutionItem>,
@@ -75,7 +75,7 @@ pub(crate) fn project_effect_items(
     let user_inputs = effect
         .interactions
         .iter()
-        .filter_map(|record| super::user_input::project_user_input(&thread.id, record).transpose())
+        .filter_map(|record| super::user_input::project_user_input(thread.id, record).transpose())
         .collect::<Result<Vec<_>, _>>()?;
 
     for change in effect.inputs.iter() {
@@ -109,7 +109,7 @@ pub(crate) fn project_effect_items(
         };
         let (ordinal, created_at) = stamp(existing, reserved, id, effect.committed_at);
         if let Some(item) = super::inputs::project_input(
-            &thread.id,
+            thread.id,
             input,
             ordinal,
             created_at,
@@ -127,7 +127,7 @@ pub(crate) fn project_effect_items(
             .filter(|_| effect.consumed_messages.is_some())
             .map(|attempt| attempt.turn_id.as_str());
         for record in state.inbox.iter().filter(|record| {
-            super::matches_parent_message(thread, &record.message)
+            thread.matches_parent_message(&record.message)
                 && (effect
                     .inbox
                     .iter()
@@ -152,7 +152,7 @@ pub(crate) fn project_effect_items(
             items.push(ExecutionItem::new(
                 id,
                 crate::ItemStamp {
-                    thread_id: std::borrow::Cow::Owned(thread.id.clone()),
+                    thread_id: std::borrow::Cow::Owned(thread.id.to_owned()),
                     turn_id: std::borrow::Cow::Owned(turn_id),
                     ordinal,
                     revision: effect.sequence,
@@ -166,7 +166,7 @@ pub(crate) fn project_effect_items(
 
     for member in effect.model_members.iter() {
         let mut projected = super::responses::project_model_member(
-            &thread.id,
+            thread.id,
             member,
             effect.sequence,
             effect.committed_at,
@@ -194,7 +194,7 @@ pub(crate) fn project_effect_items(
         let mut projected = super::responses::project_attempt(
             state,
             super::responses::AttemptStamp {
-                thread_id: thread.id.as_str(),
+                thread_id: thread.id,
                 attempt: current,
                 ordinal,
                 created_at,
@@ -205,7 +205,7 @@ pub(crate) fn project_effect_items(
             soft_preempted,
         )?;
         super::responses::finalize_missing_presentation(
-            &thread.id,
+            thread.id,
             current,
             effect.sequence,
             effect.committed_at,
@@ -317,7 +317,7 @@ pub(crate) fn project_effect_items(
             (
                 saved.turn_id.as_str(),
                 super::tools::project_repaired_tool_call(
-                    &thread.id,
+                    thread.id,
                     saved,
                     &repaired,
                     effect.committed_at,
@@ -331,7 +331,7 @@ pub(crate) fn project_effect_items(
                     state,
                     call,
                     crate::ItemStamp {
-                        thread_id: std::borrow::Cow::Borrowed(thread.id.as_str()),
+                        thread_id: std::borrow::Cow::Borrowed(thread.id),
                         turn_id: std::borrow::Cow::Borrowed(turn_id),
                         ordinal,
                         created_at,
@@ -344,7 +344,7 @@ pub(crate) fn project_effect_items(
             (
                 saved.turn_id.as_str(),
                 super::tools::project_saved_tool_call(
-                    &thread.id,
+                    thread.id,
                     state,
                     saved,
                     effect.sequence,
@@ -363,7 +363,7 @@ pub(crate) fn project_effect_items(
             .iter()
             .find(|delivery| delivery.call_id == call_id)
             && let Some(mut completion) = super::completions::project_completion(
-                &thread.id,
+                thread.id,
                 turn_id,
                 delivery,
                 effect.sequence,
@@ -424,7 +424,7 @@ pub(crate) fn project_effect_items(
             items.push(ExecutionItem::new(
                 item_id,
                 crate::ItemStamp {
-                    thread_id: std::borrow::Cow::Owned(thread.id.clone()),
+                    thread_id: std::borrow::Cow::Owned(thread.id.to_owned()),
                     turn_id: std::borrow::Cow::Owned(String::new()),
                     ordinal,
                     revision: effect.sequence,
@@ -463,7 +463,7 @@ pub(crate) fn project_effect_items(
                 && record.state != pl_core::thread::TurnState::Running
         });
         let turn = super::turns::project_turn(
-            &thread.id,
+            thread.id,
             state,
             record,
             created_at,
@@ -473,7 +473,7 @@ pub(crate) fn project_effect_items(
         items.push(ExecutionItem::new(
             id,
             crate::ItemStamp {
-                thread_id: std::borrow::Cow::Owned(thread.id.clone()),
+                thread_id: std::borrow::Cow::Owned(thread.id.to_owned()),
                 turn_id: std::borrow::Cow::Owned(turn.id.clone()),
                 ordinal,
                 revision: turn.revision,
@@ -607,7 +607,7 @@ mod tests {
                 ..Default::default()
             };
             let projected = project_effect_items(
-                &thread,
+                (&thread).into(),
                 &state,
                 &effect,
                 &BTreeMap::new(),

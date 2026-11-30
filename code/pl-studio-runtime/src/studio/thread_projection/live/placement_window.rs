@@ -176,7 +176,7 @@ impl PlacementWindow {
     /// Resolve only facts still owned by this projection or its in-flight channel.
     pub(super) fn resolve(
         &self,
-        thread: &crate::Thread,
+        thread: super::super::ProjectionSubject<'_>,
         ids: impl IntoIterator<Item = String>,
     ) -> BTreeMap<String, ExecutionItem> {
         ids.into_iter()
@@ -188,12 +188,12 @@ impl PlacementWindow {
                     .or_else(|| {
                         self.facts
                             .get(&id)
-                            .map(|fact| fact.placeholder(&id, &thread.id))
+                            .map(|fact| fact.placeholder(&id, thread.id))
                     })
                     .or_else(|| {
                         self.order_index
                             .as_ref()
-                            .and_then(|index| index.pending_placement(&id, &thread.id))
+                            .and_then(|index| index.pending_placement(&id, thread.id))
                     });
                 item.map(|item| (id, item))
             })

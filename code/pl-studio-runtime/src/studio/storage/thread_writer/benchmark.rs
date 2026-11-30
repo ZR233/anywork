@@ -124,7 +124,7 @@ impl WriterFixture {
             .next_unprojected()
             .context("admitted benchmark effect is owed a live projection")?;
         let prepared = active.projection.prepare_committed(
-            &active.sink.0.thread,
+            (&active.sink.0.thread).into(),
             &write.effect,
             &write.state,
         )?;

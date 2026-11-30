@@ -579,7 +579,7 @@ async fn rejecting_one_prepared_event_exposes_no_prefix_of_its_effect() -> Resul
         .sink
         .admit(&fixture.sink.0.thread.id, write.clone())?;
     let prepared = fixture.projection.prepare_committed(
-        &fixture.sink.0.thread,
+        (&fixture.sink.0.thread).into(),
         &write.effect,
         &write.state,
     )?;
@@ -659,12 +659,12 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
     let mut fixture = Fixture::new("stable-payload").await?;
     let write = visible_input_ticket("stable-payload", 9, "stable-input")?;
     let first = fixture.projection.prepare_committed(
-        &fixture.sink.0.thread,
+        (&fixture.sink.0.thread).into(),
         &write.effect,
         &write.state,
     )?;
     let second = fixture.projection.prepare_committed(
-        &fixture.sink.0.thread,
+        (&fixture.sink.0.thread).into(),
         &write.effect,
         &write.state,
     )?;
@@ -1269,7 +1269,8 @@ async fn stopped_writer_joins_workers_and_history_reopens_with_a_new_owner() -> 
     let mut projection = live_projection(&reopened).await?;
     let next = ticket(id, 1);
     reopened.admit(id, next.clone())?;
-    let prepared = projection.prepare_committed(&reopened.0.thread, &next.effect, &next.state)?;
+    let prepared =
+        projection.prepare_committed((&reopened.0.thread).into(), &next.effect, &next.state)?;
     reopened.0.channel.prepare(prepared);
     reopened.0.channel.await_handoff_durable(id, 1).await?;
     let page = store

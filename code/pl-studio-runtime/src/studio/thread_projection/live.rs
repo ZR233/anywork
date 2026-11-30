@@ -174,11 +174,7 @@ impl LiveProjection {
         bytes
     }
 
-    pub(in crate::studio) fn restore_current(
-        &mut self,
-        _thread: &crate::Thread,
-        _state: &ThreadSnapshot,
-    ) -> Result<(), ProjectionError> {
+    pub(in crate::studio) fn restore_current(&mut self) -> Result<(), ProjectionError> {
         if self.provenance.restored {
             return Err(ProjectionError::History(
                 "current provenance was already restored".into(),
@@ -194,7 +190,7 @@ impl LiveProjection {
 
     pub(in crate::studio) fn prepare_committed(
         &mut self,
-        thread: &crate::Thread,
+        thread: super::ProjectionSubject<'_>,
         effect: &ThreadEffectBatch,
         state: &ThreadSnapshot,
     ) -> Result<Arc<PreparedEffect>, ProjectionError> {

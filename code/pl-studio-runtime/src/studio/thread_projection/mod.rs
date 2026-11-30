@@ -154,14 +154,30 @@ pub(in crate::studio) fn parent_message_shape(
     }
 }
 
-pub(in crate::studio) fn matches_parent_message(
-    thread: &crate::Thread,
-    message: &pl_core::thread::inbox::ThreadMessage,
-) -> bool {
-    thread
-        .parent_thread_id
-        .as_ref()
-        .is_some_and(|parent| message.source_id == format!("agent:{parent}"))
+/// Identity and trusted parent route needed to encode immutable History facts.
+#[derive(Clone, Copy)]
+pub(crate) struct ProjectionSubject<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) parent_thread_id: Option<&'a str>,
+}
+
+impl<'a> From<&'a crate::Thread> for ProjectionSubject<'a> {
+    fn from(thread: &'a crate::Thread) -> Self {
+        Self {
+            id: &thread.id,
+            parent_thread_id: thread.parent_thread_id.as_deref(),
+        }
+    }
+}
+
+impl ProjectionSubject<'_> {
+    pub(in crate::studio) fn matches_parent_message(
+        self,
+        message: &pl_core::thread::inbox::ThreadMessage,
+    ) -> bool {
+        self.parent_thread_id
+            .is_some_and(|parent| message.source_id == format!("agent:{parent}"))
+    }
 }
 
 pub(in crate::studio) fn raw_payload(

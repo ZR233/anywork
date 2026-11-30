@@ -207,7 +207,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
                     tokio::time::sleep(Duration::from_millis(5)).await;
                     continue;
                 }
-                match projection.prepare_committed(&thread, &write.effect, &write.state) {
+                match projection.prepare_committed((&thread).into(), &write.effect, &write.state) {
                     Ok(prepared) => {
                         if let Err(error) = channel.accept_prepared(Some(&write), prepared) {
                             failed.insert(sequence);
@@ -307,7 +307,8 @@ pub(crate) async fn save_terminal_report(
         RuntimeEpoch::new(),
         store.history(&thread.id).await?.database_id().to_owned(),
     )?;
-    let prepared = projection.prepare_committed(thread, &terminal.effect, &terminal.state)?;
+    let prepared =
+        projection.prepare_committed(thread.into(), &terminal.effect, &terminal.state)?;
     let mut handed = (*prepared).clone();
     handed.parent_report = Some(Arc::new(message));
     let handed = Arc::new(handed);
@@ -389,9 +390,11 @@ impl Fixture {
     }
 
     pub(super) fn project(&mut self, write: &Arc<HistoryExport>) -> Result<Arc<PreparedEffect>> {
-        let prepared =
-            self.projection
-                .prepare_committed(&self.sink.0.thread, &write.effect, &write.state)?;
+        let prepared = self.projection.prepare_committed(
+            (&self.sink.0.thread).into(),
+            &write.effect,
+            &write.state,
+        )?;
         ensure!(
             self.sink.0.channel.prepare(prepared.clone()),
             "handoff refused"

@@ -245,7 +245,7 @@ fn ordinary_user_answer_updates_the_calling_item_in_place() -> Result<()> {
     existing.insert(saved.id.clone(), saved.clone());
     let projection = |record| {
         crate::studio::thread_projection::project_effect_items(
-            &thread,
+            (&thread).into(),
             &pl_core::thread::ThreadSnapshot::default(),
             &question_effect(500, 9, vec![record]),
             &existing,
@@ -309,7 +309,7 @@ fn plan_confirmation_history_lands_on_the_submitting_call_in_place() -> Result<(
     existing.insert(saved.id.clone(), saved.clone());
     let projection = |record| {
         crate::studio::thread_projection::project_effect_items(
-            &thread,
+            (&thread).into(),
             &pl_core::thread::ThreadSnapshot::default(),
             &question_effect(500, 9, vec![record]),
             &existing,
@@ -385,7 +385,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
     let thread = crate::Thread::placeholder("qa-thread");
     let fixture = question_fixture();
     let projection = crate::studio::thread_projection::project_effect_items(
-        &thread,
+        (&thread).into(),
         &pl_core::thread::ThreadSnapshot::default(),
         &question_effect(500, 9, vec![answered_record("call-qa", &fixture)?]),
         &Default::default(),
@@ -408,7 +408,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
     let mut resident = std::collections::BTreeMap::new();
     resident.insert(placeholder.id.clone(), placeholder.clone());
     let without_body = crate::studio::thread_projection::project_effect_items(
-        &thread,
+        (&thread).into(),
         &pl_core::thread::ThreadSnapshot::default(),
         &question_effect(500, 9, vec![answered_record("call-qa", &fixture)?]),
         &resident,
@@ -426,7 +426,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
     let mut existing = std::collections::BTreeMap::new();
     existing.insert(saved.id.clone(), saved);
     let resolved = crate::studio::thread_projection::project_effect_items(
-        &thread,
+        (&thread).into(),
         &pl_core::thread::ThreadSnapshot::default(),
         &question_effect(500, 9, vec![answered_record("call-qa", &fixture)?]),
         &existing,
@@ -482,7 +482,7 @@ fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
         ..Default::default()
     };
     let projection = crate::studio::thread_projection::project_effect_items(
-        &thread,
+        (&thread).into(),
         &pl_core::thread::ThreadSnapshot::default(),
         &effect,
         &existing,

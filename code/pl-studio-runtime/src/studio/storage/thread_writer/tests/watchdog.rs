@@ -42,7 +42,8 @@ async fn unprepared_head_stalls_despite_later_admissions_and_notifications() -> 
         let write = lock_progress(&sink.0).effects[(sequence - 1) as usize]
             .write
             .clone();
-        let prepared = projection.prepare_committed(&sink.0.thread, &write.effect, &write.state)?;
+        let prepared =
+            projection.prepare_committed((&sink.0.thread).into(), &write.effect, &write.state)?;
         if sequence == 1 {
             deferred_head = Some(prepared);
             continue;
@@ -76,7 +77,8 @@ async fn unprepared_head_stalls_despite_later_admissions_and_notifications() -> 
     let explicit = channel.subscribe().borrow().clone();
     channel.detect_stall_at(Instant::now() + NO_PROGRESS_WINDOW * 2);
     assert_eq!(*channel.subscribe().borrow(), explicit);
-    let prepared = projection.prepare_committed(&sink.0.thread, &fifth.effect, &fifth.state)?;
+    let prepared =
+        projection.prepare_committed((&sink.0.thread).into(), &fifth.effect, &fifth.state)?;
     assert!(channel.prepare(prepared));
     drop(lease);
     store
