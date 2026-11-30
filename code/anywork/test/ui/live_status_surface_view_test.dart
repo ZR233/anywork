@@ -145,7 +145,7 @@ void main() {
       expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
       expect(find.text('思考 · 梳理依赖'), findsNothing);
       expect(find.text('梳理依赖', findRichText: true), findsOneWidget);
-      expect(find.text('正在运行 cargo test'), findsOneWidget);
+      expect(find.text('cargo test · 正在运行'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('live-work-header:thread-1')),
@@ -191,7 +191,7 @@ void main() {
           expanded: false,
         ),
       );
-      expect(find.text('正在运行 flutter analyze'), findsOneWidget);
+      expect(find.text('flutter analyze · 正在运行'), findsOneWidget);
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
     },
   );

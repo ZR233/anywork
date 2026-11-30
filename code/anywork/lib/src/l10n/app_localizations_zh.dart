@@ -2119,9 +2119,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineSessionNoteName => '会话笔记';
 
   @override
-  String get timelineToolCommandSucceeded => '已运行';
-
-  @override
   String get timelineToolCommandRunning => '正在运行';
 
   @override
@@ -2269,11 +2266,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineTurnCoalesced => '本轮已并入后续轮次';
-
-  @override
-  String timelineToolCompleted(String name) {
-    return '$name 已完成';
-  }
 
   @override
   String timelineToolFailed(String name) {

@@ -4035,12 +4035,6 @@ abstract class AppLocalizations {
   /// **'session note'**
   String get timelineSessionNoteName;
 
-  /// No description provided for @timelineToolCommandSucceeded.
-  ///
-  /// In en, this message translates to:
-  /// **'Ran'**
-  String get timelineToolCommandSucceeded;
-
   /// No description provided for @timelineToolCommandRunning.
   ///
   /// In en, this message translates to:
@@ -4334,12 +4328,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Turn merged into a later turn'**
   String get timelineTurnCoalesced;
-
-  /// No description provided for @timelineToolCompleted.
-  ///
-  /// In en, this message translates to:
-  /// **'{name} completed'**
-  String timelineToolCompleted(String name);
 
   /// No description provided for @timelineToolFailed.
   ///

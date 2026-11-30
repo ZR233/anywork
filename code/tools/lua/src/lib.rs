@@ -1,4 +1,7 @@
 //! Bounded Lua orchestration. Hosts retain all tool admission and side-effect ownership.
+mod forwarding;
+
+use forwarding::Forwarding;
 use futures::{StreamExt, stream::FuturesUnordered};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, StdLib, Value, VmState};
 use serde::{Deserialize, Serialize};
@@ -120,6 +123,9 @@ pub struct ExecOutput {
     pub output: String,
     pub model_output_bytes: usize,
     pub error: Option<String>,
+    /// Number of observed nested calls whose results cover the entire program output.
+    #[serde(skip)]
+    pub forwarded_nested_count: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -276,6 +282,7 @@ async fn run<H: ToolHost>(
     deadline: Instant,
 ) -> Result<ExecOutput, ExecError> {
     let logs = Arc::new(Mutex::new(Capture::default()));
+    let forwarding = Arc::new(Mutex::new(Forwarding::default()));
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8,
         Default::default(),
@@ -288,7 +295,7 @@ async fn run<H: ToolHost>(
         Ok(VmState::Yield)
     })
     .map_err(|e| ExecError::Worker(e.to_string()))?;
-    let result: mlua::Result<()> = async {
+    let result: mlua::Result<usize> = async {
         let globals = lua.globals();
         globals.set("args", lua.to_value(&args)?)?;
         globals.set("args_json", lua.create_string(&raw_args.whole)?)?;
@@ -309,6 +316,7 @@ async fn run<H: ToolHost>(
             let gate = gate.clone();
             let permits = permits.clone();
             let admission = admission.clone();
+            let forwarding = forwarding.clone();
             let name = binding.name.clone();
             let kind = binding.kind;
             let is_mcp = kind == BindingKind::McpJson;
@@ -318,6 +326,7 @@ async fn run<H: ToolHost>(
             let callback = lua.create_async_function(move |lua, value: Value| {
                 let host = host.clone(); let gate = gate.clone(); let name = name.clone();
                 let permits = permits.clone(); let admission = admission.clone();
+                let forwarding = forwarding.clone();
                 async move {
                     let arguments = match kind {
                         BindingKind::JsonValue => {
@@ -352,6 +361,7 @@ async fn run<H: ToolHost>(
                         }
                     };
                     let _permit = permits.acquire().await.map_err(mlua::Error::external)?;
+                    let index = forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).begin();
                     let result = if binding.parallel {
                         let _guard = gate.read().await;
                         if admission.load(Ordering::Acquire) != 0 { Err("parallel batch stopped after an unhandled error".into()) }
@@ -362,15 +372,20 @@ async fn run<H: ToolHost>(
                         else { host.call(name, arguments).await }
                     };
                     match result {
-                        Ok(Some(value)) => {
-                            if kind == BindingKind::McpJson {
-                                let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
-                                Ok((true, Value::String(lua.create_string(&raw)?)))
-                            } else {
-                                Ok((true, lua.to_value(&value)?))
+                        Ok(value) => {
+                            let (lua_value, original) = match value {
+                                Some(value) if kind == BindingKind::McpJson => {
+                                    let raw = serde_json::to_string(&value).map_err(mlua::Error::external)?;
+                                    (Value::String(lua.create_string(&raw)?), Some(serde_json::Value::String(raw)))
+                                }
+                                Some(value) => (lua.to_value(&value)?, Some(value)),
+                                None => (Value::Nil, None),
+                            };
+                            if let Some(index) = index {
+                                forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).complete(index, original);
                             }
+                            Ok((true, lua_value))
                         }
-                        Ok(None) => Ok((true, Value::Nil)),
                         Err(error) => {
                             let value = if kind == BindingKind::McpJson {
                                 let table = lua.create_table()?;
@@ -506,12 +521,21 @@ async fn run<H: ToolHost>(
             _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => return Err(mlua::Error::external("Lua execution timed out")),
             value = &mut evaluation => value?,
         };
-        if !value.is_nil() {
-            let value: serde_json::Value = lua.from_value(value)?;
+        let value: Option<serde_json::Value> = if value.is_nil() {
+            None
+        } else {
+            Some(lua.from_value(value)?)
+        };
+        let forwarded_nested_count = if logs.lock().unwrap_or_else(std::sync::PoisonError::into_inner).text.is_empty() {
+            forwarding.lock().unwrap_or_else(std::sync::PoisonError::into_inner).count(value.as_ref())
+        } else {
+            0
+        };
+        if let Some(value) = value {
             let text = match value { serde_json::Value::String(text) => text, value => serde_json::to_string(&value).map_err(mlua::Error::external)? };
             append(&logs, &text)?;
         }
-        Ok(())
+        Ok(forwarded_nested_count)
     }.await;
     Ok(ExecOutput {
         output: logs
@@ -520,6 +544,7 @@ async fn run<H: ToolHost>(
             .text
             .clone(),
         model_output_bytes: DEFAULT_MODEL_OUTPUT_BYTES,
+        forwarded_nested_count: result.as_ref().copied().unwrap_or_default(),
         error: result.err().map(|error| diagnostic(&code, error)),
     })
 }

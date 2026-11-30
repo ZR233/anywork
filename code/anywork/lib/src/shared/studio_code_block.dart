@@ -10,6 +10,7 @@ class StudioCodeBlock extends StatelessWidget {
     this.margin = EdgeInsets.zero,
     this.padding = const EdgeInsets.all(12),
     this.horizontalScroll = true,
+    this.showHorizontalScrollbar = false,
     this.backgroundColor,
     this.headerBackgroundColor,
     this.borderColor,
@@ -25,6 +26,7 @@ class StudioCodeBlock extends StatelessWidget {
   final EdgeInsetsGeometry margin;
   final EdgeInsetsGeometry padding;
   final bool horizontalScroll;
+  final bool showHorizontalScrollbar;
   final Color? backgroundColor;
   final Color? headerBackgroundColor;
   final Color? borderColor;
@@ -55,10 +57,12 @@ class StudioCodeBlock extends StatelessWidget {
           : Text(text, style: codeTextStyle),
     );
     if (horizontalScroll) {
-      codeBody = SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: codeBody,
-      );
+      codeBody = showHorizontalScrollbar
+          ? _VisibleCodeScroll(child: codeBody)
+          : SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: codeBody,
+            );
     }
     if (maxHeight != null) {
       codeBody = ConstrainedBox(
@@ -105,4 +109,38 @@ class StudioCodeBlock extends StatelessWidget {
             ),
     );
   }
+}
+
+class _VisibleCodeScroll extends StatefulWidget {
+  const _VisibleCodeScroll({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_VisibleCodeScroll> createState() => _VisibleCodeScrollState();
+}
+
+class _VisibleCodeScrollState extends State<_VisibleCodeScroll> {
+  final _scrollController = ScrollController();
+
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scrollbar(
+    controller: _scrollController,
+    thumbVisibility: true,
+    child: ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: SingleChildScrollView(
+        controller: _scrollController,
+        primary: false,
+        scrollDirection: Axis.horizontal,
+        child: widget.child,
+      ),
+    ),
+  );
 }

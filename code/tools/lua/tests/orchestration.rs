@@ -184,6 +184,65 @@ fn input(code: &str) -> ExecInput {
 }
 
 #[tokio::test]
+async fn forwarding_requires_full_nested_results_without_independent_output() {
+    for (code, expected_count, expected_error) in [
+        ("return tools.read(1)", 1, false),
+        ("tools.read(1)", 1, false),
+        ("return tools.read('absent')", 1, false),
+        ("tools.read('absent'); return json.null", 0, false),
+        ("return {tools.read(1)}", 0, false),
+        ("local r=tools.read(1); r.value=2; return r", 0, false),
+        ("local r=tools.read(1); print('note'); return r", 0, false),
+        ("tools.read(1); return tools.read(2)", 0, false),
+        (
+            "local a=tools.read(1); local b=tools.read(2); return {b,a}",
+            0,
+            false,
+        ),
+        ("pcall(tools.read,'fail'); return tools.read(1)", 0, false),
+        ("tools.read(1); error('failure')", 0, true),
+        ("return tools.read(string.rep('x',300000))", 0, false),
+        ("return mcp.call('mcp__srv__read', '{}')", 1, false),
+        (
+            "return json.decode(mcp.call('mcp__srv__read', '{}'))",
+            0,
+            false,
+        ),
+        ("return 7", 0, false),
+    ] {
+        let result = execute(input(code), Host::default(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(result.error.is_some(), expected_error, "{code}");
+        assert_eq!(result.forwarded_nested_count, expected_count, "{code}");
+    }
+}
+
+#[tokio::test]
+async fn parallel_forwarding_keeps_input_order_across_out_of_order_completions() {
+    let (host, calls) = Host::gated();
+    let run = execute(
+        input(
+            "return parallel({function() return tools.read(1) end,function() return tools.read('absent') end,function() return tools.read(3) end})",
+        ),
+        host,
+        CancellationToken::new(),
+    );
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(run, release_batches(calls, 3, 4))
+    })
+    .await
+    .expect("all parallel calls must settle");
+    let result = result.unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(result.forwarded_nested_count, 3);
+    let output: Value = serde_json::from_str(&result.output).unwrap();
+    assert_eq!(output[0]["value"], 1);
+    assert_eq!(output[1], Value::Null);
+    assert_eq!(output[2]["value"], 3);
+}
+
+#[tokio::test]
 async fn selects_results_preserves_json_and_handles_tool_failure() {
     let code = r#"
         local r = tools.read({empty=json.array({}), null=json.null, nested={true, "雪"}})
@@ -271,7 +330,9 @@ async fn cancellation_stops_a_catch_loop_and_fresh_calls_cannot_access_os_or_old
     })
     .await
     .unwrap();
-    assert!(result.unwrap().error.unwrap().contains("cancelled"));
+    let result = result.unwrap();
+    assert!(result.error.unwrap().contains("cancelled"));
+    assert_eq!(result.forwarded_nested_count, 0);
     execute(
         input("secret=42"),
         Host::default(),

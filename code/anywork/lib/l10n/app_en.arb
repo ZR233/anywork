@@ -1026,7 +1026,6 @@
     }
   },
   "timelineSessionNoteName": "session note",
-  "timelineToolCommandSucceeded": "Ran",
   "timelineToolCommandRunning": "Running",
   "timelineToolCommandFailed": "Command failed",
   "timelineToolStdinSucceeded": "Wrote input",
@@ -1083,14 +1082,6 @@
   "timelineTurnAgentClosed": "Agent closed; turn stopped",
   "timelineTurnRecoveryStopped": "Turn stopped during recovery",
   "timelineTurnCoalesced": "Turn merged into a later turn",
-  "timelineToolCompleted": "{name} completed",
-  "@timelineToolCompleted": {
-    "placeholders": {
-      "name": {
-        "type": "String"
-      }
-    }
-  },
   "timelineToolFailed": "{name} failed",
   "@timelineToolFailed": {
     "placeholders": {

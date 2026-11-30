@@ -239,7 +239,7 @@ fn user_input_bytes(user_input: &crate::ThreadToolUserInput) -> u64 {
         })
 }
 
-/// Result, attachment metadata and opaque artifacts of one terminal tool output.
+/// Result, attachment metadata, opaque artifacts and child identities of one terminal tool output.
 fn tool_output_bytes(output: &ThreadToolOutput) -> u64 {
     (output.result().len() as u64)
         .saturating_add(attachments_bytes(output.attachments()))
@@ -251,6 +251,11 @@ fn tool_output_bytes(output: &ThreadToolOutput) -> u64 {
                     total.saturating_add(json_bytes(artifact))
                 }),
         )
+        .saturating_add(output.forwarded_call_ids().iter().fold(0, |total, id| {
+            total
+                .saturating_add(id.len() as u64)
+                .saturating_add(RETAINED_ENTRY_OVERHEAD)
+        }))
 }
 
 /// Walk the initialized values once to compute visible placement payload sizes.

@@ -22,6 +22,39 @@ typedef TimelineToolDataWindowRead = void Function(
   BodyWindow window,
 );
 
+/// Uses the mounted controller, including artifacts admitted after expansion.
+/// Hiding the whole reader also retires an obsolete receipt window request.
+class TimelineToolOutputWindow extends StatelessWidget {
+  const TimelineToolOutputWindow({
+    required this.item,
+    required this.bodyKey,
+    required this.child,
+    super.key,
+  });
+
+  final TimelineToolPresentation item;
+  final String bodyKey;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (bodyKey != 'tool.result') return child;
+    final controller = TimelineToolItemScope.of(context);
+    final adapter = timelineToolItemRegistry.resolveForPresentation(item);
+    return adapter.showsOutputWindow(
+          TimelineToolItemContext(
+            buildContext: context,
+            l10n: context.l10n,
+            item: item,
+            controller: controller,
+            staticObservation: item.frozenObservation,
+          ),
+        )
+        ? child
+        : const SizedBox.shrink();
+  }
+}
+
 /// Resolves the canonical localized title for [item].
 String timelineToolTitle(
   BuildContext context,
@@ -377,6 +410,9 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
   }) {
     final active = summary.active && !_isStaticObservation;
     Widget buildActivityRow(String? meta) {
+      final rowMeta = !expanded && summary.essentialMeta != null
+          ? [summary.essentialMeta!, ?meta].join(' · ')
+          : meta;
       switch (effectiveIcon) {
         case TimelineToolIconWidget(:final builder, :final fallbackIcon):
           final iconState = TimelineToolRowIconState(
@@ -395,7 +431,8 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             isIssue: summary.isIssue,
             expanded: expanded,
             expandable: expandable,
-            meta: meta,
+            meta: rowMeta,
+            essentialMeta: expanded ? null : summary.essentialMeta,
           );
         case TimelineToolIconData(
           :final icon,
@@ -408,7 +445,6 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           final resolvedIcon = summary.isStopped && !preserveWhenStopped
               ? Icons.stop_circle_outlined
               : icon;
-          final rowIsIssue = summary.isIssue && !preserveWhenIssue;
           final inWorkGroup =
               widget.workGroupMember ||
               _group?.current?.body is WorkDisplayBlock;
@@ -424,10 +460,12 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             label: summary.label,
             active: active,
             indicatorStyle: active ? runningStyle : idleIndicatorStyle,
-            isIssue: rowIsIssue,
+            isIssue: summary.isIssue,
+            preserveIssueIcon: preserveWhenIssue,
             expanded: expanded,
             expandable: expandable,
-            meta: meta,
+            meta: rowMeta,
+            essentialMeta: expanded ? null : summary.essentialMeta,
           );
       }
     }

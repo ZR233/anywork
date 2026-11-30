@@ -2251,9 +2251,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineSessionNoteName => 'session note';
 
   @override
-  String get timelineToolCommandSucceeded => 'Ran';
-
-  @override
   String get timelineToolCommandRunning => 'Running';
 
   @override
@@ -2401,11 +2398,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineTurnCoalesced => 'Turn merged into a later turn';
-
-  @override
-  String timelineToolCompleted(String name) {
-    return '$name completed';
-  }
 
   @override
   String timelineToolFailed(String name) {

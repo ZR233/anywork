@@ -162,6 +162,7 @@ class WorkGroupMemberContext {
     this.onContentLayout,
     this.initiallyExpanded = false,
     this.onExpansionChanged,
+    this.additionalContentBuilder,
   });
 
   final BuildContext buildContext;
@@ -176,6 +177,7 @@ class WorkGroupMemberContext {
   onContentLayout;
   final bool initiallyExpanded;
   final ValueChanged<bool>? onExpansionChanged;
+  final WidgetBuilder? additionalContentBuilder;
 
   AppLocalizations get l10n => buildContext.l10n;
 }

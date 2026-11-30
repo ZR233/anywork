@@ -9,6 +9,7 @@ import 'work_group_member_registry.dart';
 class WorkGroupMemberView extends StatelessWidget {
   const WorkGroupMemberView({
     required this.member,
+    this.forwardedCalls = const [],
     this.isLive = false,
     this.now,
     this.bodyBuilder,
@@ -23,6 +24,7 @@ class WorkGroupMemberView extends StatelessWidget {
   });
 
   final WorkGroupMember member;
+  final List<WorkGroupToolCall> forwardedCalls;
   final bool isLive;
   final DateTime Function()? now;
   final Widget Function(String id, String text)? bodyBuilder;
@@ -52,6 +54,26 @@ class WorkGroupMemberView extends StatelessWidget {
         onContentLayout: onContentLayout,
         initiallyExpanded: initiallyExpanded,
         onExpansionChanged: onExpansionChanged,
+        additionalContentBuilder: forwardedCalls.isEmpty
+            ? null
+            : (_) => Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final parent in forwardedCalls)
+                    WorkGroupMemberView(
+                      key: ValueKey(parent.id),
+                      member: parent,
+                      initiallyExpanded: true,
+                      isLive: isLive,
+                      now: now,
+                      bodyBuilder: bodyBuilder,
+                      attachmentBuilder: attachmentBuilder,
+                      isDisplayActive: isDisplayActive,
+                      monotonicMicros: monotonicMicros,
+                      onContentLayout: onContentLayout,
+                    ),
+                ],
+              ),
       ),
     );
   }

@@ -207,6 +207,8 @@ pub(super) enum ToolState {
 pub(super) struct ToolOutputDescriptor {
     pub attachments: Vec<ThreadAttachment>,
     pub exit_code: Option<i32>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub forwarded_call_ids: Vec<String>,
 }
 
 #[derive(Serialize)]

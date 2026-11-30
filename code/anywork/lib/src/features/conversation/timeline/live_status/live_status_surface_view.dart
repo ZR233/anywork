@@ -19,7 +19,7 @@ import '../widgets/timeline_markdown.dart';
 import '../widgets/timeline_reasoning_view.dart';
 import '../widgets/timeline_work_group_shell.dart';
 import '../work_group/items/tool_member_item.dart';
-import '../work_group/work_group_member_view.dart';
+import '../work_group/work_group_members_view.dart';
 import 'live_status_state.dart';
 
 /// 实时状态栏唯一纯 UI 表面：直接消费扁平单状态 [LiveStatusState]。
@@ -189,22 +189,12 @@ class _WorkingCard extends StatelessWidget {
       disclosureKey: ValueKey('live-work-disclosure:${working.threadId}'),
       headerBuilder: (context, expanded) =>
           _buildHeader(context, expanded: expanded, expandable: true),
-      bodyBuilder: (context) => Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (var i = 0; i < working.items.length; i++) ...[
-            if (i > 0) const SizedBox(height: 2),
-            WorkGroupMemberView(
-              key: ValueKey(working.items[i].id),
-              member: working.items[i],
-              isLive: true,
-              now: now,
-              bodyBuilder: effectiveBodyBuilder,
-              attachmentBuilder: attachmentBuilder,
-            ),
-          ],
-        ],
+      bodyBuilder: (context) => WorkGroupMembersView(
+        members: working.items,
+        isLive: true,
+        now: now,
+        bodyBuilder: effectiveBodyBuilder,
+        attachmentBuilder: attachmentBuilder,
       ),
     );
   }

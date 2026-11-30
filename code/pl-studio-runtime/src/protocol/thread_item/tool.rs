@@ -578,6 +578,8 @@ pub struct ThreadToolOutput {
     output_artifacts: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    forwarded_call_ids: Vec<String>,
 }
 
 impl ThreadToolOutput {
@@ -592,6 +594,7 @@ impl ThreadToolOutput {
             attachments,
             output_artifacts,
             exit_code,
+            forwarded_call_ids: Vec::new(),
         }
     }
 
@@ -609,6 +612,16 @@ impl ThreadToolOutput {
 
     pub fn exit_code(&self) -> Option<i32> {
         self.exit_code
+    }
+
+    /// Owner-assigned calls whose results cover this tool's successful output.
+    pub fn forwarded_call_ids(&self) -> &[String] {
+        &self.forwarded_call_ids
+    }
+
+    pub(crate) fn with_forwarded_call_ids(mut self, call_ids: Vec<String>) -> Self {
+        self.forwarded_call_ids = call_ids;
+        self
     }
 }
 

@@ -41,6 +41,20 @@ pub fn saved_nested_call_ids(
         .transpose()
 }
 
+/// Recovers the original child identities only when Lua proved its output was redundant.
+pub fn saved_forwarded_call_ids(details: Option<&serde_json::Value>) -> Vec<String> {
+    if details.and_then(|details| details.get("forwardsNestedResults"))
+        == Some(&serde_json::Value::Bool(true))
+    {
+        saved_nested_call_ids(details)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(Debug)]
 pub struct LuaTool {
     definition: ToolDefinition,
@@ -69,8 +83,14 @@ struct Host {
     tasks: TaskAccess,
     bindings: BTreeMap<String, Binding>,
     cancellation: CancellationToken,
-    resources: Arc<Mutex<Vec<ContextContent>>>,
+    resources: Arc<Mutex<HostResources>>,
     max_child_output_bytes: Arc<AtomicUsize>,
+}
+
+#[derive(Default)]
+struct HostResources {
+    content: Vec<ContextContent>,
+    has_non_text: bool,
 }
 
 impl Host {
@@ -80,12 +100,13 @@ impl Host {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for part in output.content() {
+            saved.has_non_text |= !matches!(part, ContextContent::Text { .. });
             if matches!(
                 part,
                 ContextContent::Resource { .. } | ContextContent::Media { .. }
-            ) && !saved.contains(part)
+            ) && !saved.content.contains(part)
             {
-                saved.push(part.clone());
+                saved.content.push(part.clone());
             }
         }
     }
@@ -360,7 +381,7 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
     Some(out)
 }
 
-fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> String {
+fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> (String, bool) {
     let maximum = result.model_output_bytes;
     let mut text = if result.error.is_none() {
         compact_exec_command_text(&result.output).unwrap_or_else(|| result.output.clone())
@@ -371,10 +392,13 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> String {
         text.push_str(&format!("\nLua execution failed: {error}"));
     }
     if text.is_empty() {
-        return pl_output::bounded_text("Lua execution completed with no output.", maximum, 0).text;
+        return (
+            pl_output::bounded_text("Lua execution completed with no output.", maximum, 0).text,
+            false,
+        );
     }
     if text.len() <= maximum {
-        return text;
+        return (text, false);
     }
     let status = if result.error.is_some() {
         "Lua execution failed; "
@@ -393,7 +417,7 @@ fn selected_text(result: &pl_tool_lua::ExecOutput, task_id: &str) -> String {
     let preview = pl_output::OutputExcerpt::from_parts(text.into_bytes(), Vec::new(), 0)
         .project(maximum.saturating_sub(selected.len()));
     selected.push_str(&preview.content);
-    selected
+    (selected, true)
 }
 
 impl Tool for LuaTool {
@@ -434,7 +458,7 @@ impl Tool for LuaTool {
             .and_then(|value| value.get("maxOutputBytes").cloned())
             .is_some_and(|value| !value.is_null());
         let scope = context.cancellation.child_token();
-        let resources = Arc::new(Mutex::new(Vec::new()));
+        let resources = Arc::new(Mutex::new(HostResources::default()));
         let max_child_output_bytes = Arc::new(AtomicUsize::new(0));
         let result = pl_tool_lua::ExecTool::<Host>::new(self.definition.clone())
             .execute(
@@ -460,10 +484,25 @@ impl Tool for LuaTool {
                 result.model_output_bytes = child_budget;
             }
         }
-        let text = selected_text(&result, tasks.current_task_id());
-        let selected_resources: Vec<_> = resources
+        let (text, truncated) = selected_text(&result, tasks.current_task_id());
+        let nested_call_ids = tasks.nested_call_ids();
+        let resources = resources
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut details = serde_json::json!({
+            "nestedCallIds": nested_call_ids,
+            "modelOutputBytes": result.model_output_bytes,
+        });
+        if result.error.is_none()
+            && !resources.has_non_text
+            && !truncated
+            && result.forwarded_nested_count != 0
+            && result.forwarded_nested_count == nested_call_ids.len()
+        {
+            details["forwardsNestedResults"] = serde_json::Value::Bool(true);
+        }
+        let selected_resources: Vec<_> = resources
+            .content
             .iter()
             .filter(|part| match part {
                 ContextContent::Resource { reference } => {
@@ -480,10 +519,7 @@ impl Tool for LuaTool {
             serde_json::json!({"output": result.output, "error": result.error}),
             content,
         )
-        .with_details(serde_json::json!({
-            "nestedCallIds": tasks.nested_call_ids(),
-            "modelOutputBytes": result.model_output_bytes,
-        }));
+        .with_details(details);
         match result.error {
             Some(_) => Err(ToolError::new(std::io::Error::other(
                 "Lua execution failed; original diagnostic retained in task result",
@@ -593,8 +629,10 @@ mod tests {
                     output: "中间".repeat(8192),
                     model_output_bytes: maximum,
                     error,
+                    forwarded_nested_count: 0,
                 };
-                let text = super::selected_text(&result, "task:budget-test");
+                let (text, truncated) = super::selected_text(&result, "task:budget-test");
+                assert!(truncated);
                 assert!(!text.is_empty());
                 assert!(text.len() <= maximum);
                 assert_eq!(result.output.len(), 49152);
@@ -616,8 +654,10 @@ mod tests {
                 output: "中文🧭".repeat(4096),
                 model_output_bytes: maximum,
                 error,
+                forwarded_nested_count: 0,
             };
-            let text = super::selected_text(&result, &task_id);
+            let (text, truncated) = super::selected_text(&result, &task_id);
+            assert!(truncated);
             assert!(
                 text.contains(&format!("taskId=\"{task_id}\",resultCursor=0}})]\n")),
                 "incomplete recovery receipt: {text}"
@@ -642,8 +682,10 @@ mod tests {
             output: raw_ok,
             model_output_bytes: 32 * 1024,
             error: None,
+            forwarded_nested_count: 0,
         };
-        let rendered_ok = super::selected_text(&ok_result, "task:outer");
+        let (rendered_ok, truncated) = super::selected_text(&ok_result, "task:outer");
+        assert!(!truncated);
         assert_eq!(
             rendered_ok,
             "exitCode: 0 taskId: task:model-call:36:abc:nested:1\nline1\n\"quoted\"\nline3\n"
@@ -663,8 +705,10 @@ mod tests {
             output: raw_err,
             model_output_bytes: 32 * 1024,
             error: None,
+            forwarded_nested_count: 0,
         };
-        let rendered_err = super::selected_text(&err_result, "task:outer");
+        let (rendered_err, truncated) = super::selected_text(&err_result, "task:outer");
+        assert!(!truncated);
         assert!(rendered_err.contains("exitCode: 101 taskId: task:model-call:36:abc:nested:2"));
         assert!(rendered_err.contains("stdout:\nhead\n\nstderr:\nboom\n"));
         assert!(rendered_err.contains("stdout: truncated(omittedBytes=1234), file=.anywork/sessions/s1/temp/commands/k/stdout.log"));
@@ -674,10 +718,11 @@ mod tests {
             output: custom_json.clone(),
             model_output_bytes: 32 * 1024,
             error: None,
+            forwarded_nested_count: 0,
         };
         assert_eq!(
             super::selected_text(&custom_result, "task:outer"),
-            custom_json
+            (custom_json, false)
         );
     }
 
@@ -703,8 +748,10 @@ mod tests {
             output: arr,
             model_output_bytes: 32 * 1024,
             error: None,
+            forwarded_nested_count: 0,
         };
-        let rendered = super::selected_text(&result, "task:outer");
+        let (rendered, truncated) = super::selected_text(&result, "task:outer");
+        assert!(!truncated);
         assert_eq!(
             rendered,
             "=== [1] exitCode: 0 taskId: task:nested:1 ===\nalpha\n\"beta\"\n\n=== [2] null ===\n=== [3] exitCode: 2 taskId: task:nested:3 ===\nstderr:\nwarn\n"

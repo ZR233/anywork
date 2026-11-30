@@ -19,7 +19,7 @@ enum TimelineActivityIndicatorStyle {
 /// 文案起点分别对齐，展开后也不出现卡片、多行参数摘要或额外标题缩进
 /// （design/19 §19.9）。活动组成员在折叠态只渲染这一行；紧随成员的正文读取入口
 /// （每个被截断字段一行）与原文不可得说明同样使用这一行，不再另起说明句或按钮组。
-/// 类目语义由调用方给出的图标表达；失败只用错误图标与状态文案
+/// 类目语义由调用方给出的图标表达；失败只用图标的错误状态与状态文案
 /// 表达，不把整行染成错误色。文案保持为普通 [Text]：摘要会持续追加，不能每次
 /// 变化都触发以文本为 key 的进出场动画。
 class TimelineActivityRow extends StatelessWidget {
@@ -32,12 +32,14 @@ class TimelineActivityRow extends StatelessWidget {
     this.leading,
     this.iconColor,
     this.isIssue = false,
+    this.preserveIssueIcon = false,
     this.active = false,
     this.indicatorStyle = TimelineActivityIndicatorStyle.restingCat,
     this.expanded = false,
     this.expandable = true,
     this.semanticsLabel,
     this.meta,
+    this.essentialMeta,
     this.metaKey,
     this.emphasized = false,
     this.header = false,
@@ -94,9 +96,12 @@ class TimelineActivityRow extends StatelessWidget {
   final Color? labelColor;
   final Color? iconColor;
 
-  /// 该行代表真正失败、拒绝或预算限制：只替换图标，不改变文案颜色。
+  /// 该行代表真正失败、拒绝或预算限制：图标使用错误色，不改变文案颜色。
   /// 取消与中断是正常控制结果，保持中性图标与次级色。
   final bool isIssue;
+
+  /// Keeps the category icon for an issue while still applying its error tone.
+  final bool preserveIssueIcon;
 
   /// 该行对应的成员仍在进行中。
   final bool active;
@@ -109,6 +114,7 @@ class TimelineActivityRow extends StatelessWidget {
 
   final String? semanticsLabel;
   final String? meta;
+  final String? essentialMeta;
   final Key? metaKey;
   final bool emphasized;
 
@@ -167,7 +173,9 @@ class TimelineActivityRow extends StatelessWidget {
               child:
                   leading ??
                   TimelineActivityIndicator(
-                    icon: isIssue ? Icons.error_outline : icon,
+                    icon: isIssue && !preserveIssueIcon
+                        ? Icons.error_outline
+                        : icon,
                     active: active && !isIssue,
                     style: indicatorStyle,
                     catSize: header ? headerLogoSlotSize : iconColumnWidth,
@@ -256,7 +264,20 @@ class TimelineActivityRow extends StatelessWidget {
               child: Align(
                 alignment: AlignmentDirectional.centerStart,
                 heightFactor: 1,
-                child: title,
+                child: !showMeta && essentialMeta != null
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          title,
+                          Padding(
+                            padding: EdgeInsetsDirectional.only(
+                              start: showLeading ? leadingWidth + rowGap : 0,
+                            ),
+                            child: Text(essentialMeta!, style: metaStyle),
+                          ),
+                        ],
+                      )
+                    : title,
               ),
             ),
           );

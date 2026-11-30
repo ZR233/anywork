@@ -8,7 +8,7 @@ import '../state/timeline_display_diagnostics.dart';
 import '../state/timeline_display_unit.dart';
 import '../state/timeline_image_resources.dart';
 import '../widgets/timeline_content_range_view.dart';
-import '../work_group/work_group_member_view.dart';
+import '../work_group/work_group_members_view.dart';
 import 'timeline_media_connector.dart';
 
 /// The expanded row lends its producer-defined range to the original feed.
@@ -107,22 +107,15 @@ class _MembersState extends State<CompletionRunConnector>
         );
       }
       return TimelineBodyReadIntent(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (final member in snapshot.data ?? const <WorkGroupMember>[])
-              _member(member),
-          ],
-        ),
+        child: _members(snapshot.data ?? const <WorkGroupMember>[]),
       );
     },
   );
 
-  Widget _member(WorkGroupMember member) {
+  Widget _members(List<WorkGroupMember> members) {
     final read = widget.readAttachment;
-    return WorkGroupMemberView(
-      key: ValueKey(member.id),
-      member: member,
+    return WorkGroupMembersView(
+      members: members,
       isLive: false,
       bodyBuilder: widget.bodyBuilder,
       isDisplayActive: () => isCurrent,
