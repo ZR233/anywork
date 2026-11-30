@@ -467,7 +467,7 @@ async fn lua_child_background_request_is_rejected_without_starting_a_process() {
         prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
     )
     .with_exposure(ToolExposure::Dual { parallel: true });
-    let lua = pl_tool::lua::LuaTool::new("");
+    let lua = pl_tool::lua::LuaTool::new();
     let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
