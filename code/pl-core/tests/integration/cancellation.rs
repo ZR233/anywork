@@ -9,7 +9,7 @@ use pl_core::model::{
 use pl_core::thread::{ThreadError, ThreadHandle, ToolOutcome, TurnState};
 use pl_core::tool::{
     ToolOutput,
-    opaque::{CallContext, Registration, ToolError},
+    opaque::{CallContext, Registration, ToolError, ToolExposure},
 };
 use tokio::sync::oneshot;
 
@@ -292,7 +292,7 @@ mod nested_cancel {
                         started: Mutex::new(Some(started)),
                     }))
                     .with_extension_updates()
-                    .nested(false),
+                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
             ])
             .await
             .unwrap();

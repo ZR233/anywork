@@ -87,7 +87,7 @@ pub struct TaskAccess {
     pub(super) nested_invocations: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
-/// One frozen program-only binding. The payload is the original host declaration.
+/// One frozen binding visible to nested invocations, with its host declaration.
 #[derive(Debug, Clone)]
 pub struct NestedToolDeclaration {
     pub declaration: ModelToolDeclaration,
@@ -108,9 +108,9 @@ impl TaskAccess {
             .as_ref()
             .map(|plan| {
                 plan.nested()
-                    .map(|(_, tool)| NestedToolDeclaration {
-                        declaration: tool.declaration().clone(),
-                        parallel: tool.nested_policy().expect("filtered policy").parallel,
+                    .map(|(tool, parallel)| NestedToolDeclaration {
+                        declaration: plan.declaration(tool).clone(),
+                        parallel,
                     })
                     .collect::<Vec<_>>()
                     .into()

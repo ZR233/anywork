@@ -10,7 +10,7 @@ use pl_core::{
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, ToolError},
+        opaque::{CallContext, ToolError, ToolExposure},
     },
 };
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
@@ -227,7 +227,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             .with_execution_policy(pl_core::tool::execution_policy::ExecutionPolicyHandle::new(
                 Policy { denied },
             ))
-            .nested(true);
+            .with_exposure(ToolExposure::NestedOnly { parallel: true });
         let tool = pl_tool::lua::LuaTool::new("tools.child({n=integer}) returns {selected,hidden}");
         let exec = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
@@ -341,7 +341,8 @@ fn lua_registration() -> pl_core::tool::opaque::Registration {
     prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(tool))
-        .with_nested_catalog(pl_tool::lua::project_catalog)
+        .with_nested_calls()
+        .with_catalog_projection(pl_tool::lua::project_catalog)
         .foreground()
 }
 
@@ -369,7 +370,7 @@ async fn real_thread_admits_more_than_256_children_under_ordinary_owner_governan
             fail: false,
         }))
         .with_extension_updates()
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
     assert!(child.permits_nesting());
     thread
         .register_tools(vec![lua_registration(), child])
@@ -426,7 +427,7 @@ async fn frozen_sdk_tracks_discovery_without_exposing_nested_schemas_twice() {
             calls: calls.clone(),
             fail: false,
         }))
-        .nested(true)
+        .with_exposure(ToolExposure::NestedOnly { parallel: true })
         .deferred();
     let definition =
         ToolDefinition::json("reveal", "Reveal child", json!({"type":"object"})).unwrap();
@@ -522,7 +523,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
             release: Default::default(),
             exited: Default::default(),
         }))
-        .nested(false);
+        .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let code = "local ok, err=pcall(tools.gate, {}); assert(not ok and err.message:find('cancelled',1,true)); assert(err.output.observed); return 'parent continued'";
     let thread = ThreadHandle::start(
         "lua-cancelled-media".into(),
@@ -626,7 +627,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
                 release: release.clone(),
                 exited: exited.clone(),
             }))
-            .nested(false);
+            .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let definition =
             ToolDefinition::json("child", "Revocable child", json!({"type":"object"})).unwrap();
         let authority = pl_core::tool::opaque::ToolAuthorization::unique();
@@ -638,7 +639,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
                 fail: false,
             }))
             .with_authorization(authority.clone())
-            .nested(true);
+            .with_exposure(ToolExposure::NestedOnly { parallel: true });
         thread
             .register_tools(vec![lua_registration(), gate, child])
             .await

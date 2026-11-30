@@ -1,5 +1,6 @@
 //! MCP tools and resource façades share the Thread's persistent media host.
 use super::{StudioThreadTools, ThreadAssemblyError, media::MediaHost};
+use pl_core::tool::opaque::ToolExposure;
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 use pl_tool::mcp::{McpTurnLease, thread::ThreadMcpTool};
 use std::sync::Arc;
@@ -25,10 +26,13 @@ impl StudioThreadTools {
             let prepared = prepare_registration(&descriptor.exposed_name, &definition, policy)?;
             let tool = ThreadMcpTool::new(lease.clone(), &descriptor.exposed_name, media.clone())
                 .map_err(|error| pl_core::thread::ThreadError::Tool(Arc::new(error)))?;
-            self.registrations.push(
-                tool.registration(prepared)
-                    .nested(matches!(policy, ToolCallPolicy::DirectAndProgrammatic)),
-            );
+            self.registrations
+                .push(
+                    tool.registration(prepared)
+                        .with_exposure(ToolExposure::NestedOnly {
+                            parallel: matches!(policy, ToolCallPolicy::DirectAndProgrammatic),
+                        }),
+                );
         }
         if lease.has_resources() {
             for kind in pl_tool::mcp::resources::McpResourceToolKind::all() {
@@ -44,8 +48,10 @@ impl StudioThreadTools {
                     media.clone(),
                     definition,
                 );
-                self.registrations
-                    .push(tool.registration(prepared).nested(true));
+                self.registrations.push(
+                    tool.registration(prepared)
+                        .with_exposure(ToolExposure::NestedOnly { parallel: true }),
+                );
             }
         }
         Ok(self)

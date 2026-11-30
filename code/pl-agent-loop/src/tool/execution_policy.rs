@@ -75,20 +75,6 @@ impl ExecutionPolicyHandle {
     ) -> Result<ExecutionGrant, ToolError> {
         self.0.authorize(input, context).await
     }
-    pub(crate) fn same_policy(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-pub(crate) fn same_policy(
-    left: Option<&ExecutionPolicyHandle>,
-    right: Option<&ExecutionPolicyHandle>,
-) -> bool {
-    match (left, right) {
-        (None, None) => true,
-        (Some(left), Some(right)) => left.same_policy(right),
-        (None, Some(_)) | (Some(_), None) => false,
-    }
 }
 
 #[derive(Debug, Clone)]

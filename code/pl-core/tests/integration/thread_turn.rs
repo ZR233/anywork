@@ -585,6 +585,232 @@ async fn an_accepted_result_survives_authority_revocation() {
     replaced_executor_result_is_committed(true).await;
 }
 
+#[tokio::test]
+async fn dual_exposure_shares_instance_policy_and_revocation_across_both_entry_points() {
+    use pl_agent_tool::{Tool, ToolDefinition};
+    use pl_core::{
+        model::{
+            ModelError, ModelRequest, ModelSession, ModelToolCall, PreparedModelCall, ToolCallMode,
+        },
+        thread::ToolOutcome,
+        tool::{
+            execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
+            opaque::{RegistryError, RuntimeTool, ToolAuthorization, ToolExposure},
+        },
+    };
+    use std::{
+        sync::{LazyLock, atomic::AtomicUsize},
+        time::Duration,
+    };
+    use tokio::sync::Notify;
+
+    struct Batch(bool);
+    impl ModelSession for Batch {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let calls = if std::mem::take(&mut self.0) {
+                assert_eq!(
+                    request
+                        .tools
+                        .iter()
+                        .map(|tool| tool.tool_id.as_str())
+                        .collect::<Vec<_>>(),
+                    ["control", "dispatch", "dual"]
+                );
+                assert_eq!(request.solo_tool_ids.as_ref(), ["control"]);
+                assert_eq!(request.tool_call_mode, ToolCallMode::Parallel);
+                [
+                    ("top-before", "dual"),
+                    ("dispatch", "dispatch"),
+                    ("top-after", "dual"),
+                ]
+                .into_iter()
+                .map(|(id, tool)| ModelToolCall {
+                    call_id: id.into(),
+                    tool_id: tool.into(),
+                    arguments: OpaquePayload::text("count"),
+                    presentation_contract: None,
+                    rejection: None,
+                })
+                .collect()
+            } else {
+                Vec::new()
+            };
+            Ok(PreparedModelCall::new(async move {
+                Ok(support::response(&request, calls))
+            }))
+        }
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct CountPolicy;
+    impl ExecutionPolicy for CountPolicy {
+        async fn authorize(
+            &self,
+            _: &OpaquePayload,
+            _: &CallContext,
+        ) -> Result<ExecutionGrant, ToolError> {
+            Ok(ExecutionGrant::default().with_capability("count"))
+        }
+    }
+
+    struct Counter(AtomicUsize);
+    impl Tool for Counter {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("dual", "Count calls on this instance").unwrap()
+            });
+            &DEFINITION
+        }
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            assert!(context.grant.contains("count"));
+            let count = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+            Ok(ToolOutput::json(serde_json::json!(count)))
+        }
+    }
+
+    struct Dispatch {
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    impl Tool for Dispatch {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
+                ToolDefinition::text("dispatch", "Dispatch through the frozen catalog").unwrap()
+            });
+            &DEFINITION
+        }
+        async fn execute(
+            &self,
+            input: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let access = context.tasks.as_ref().unwrap();
+            let catalog = access.nested_tools();
+            assert_eq!(catalog.len(), 1);
+            assert_eq!(catalog[0].declaration.tool_id, "dual");
+            assert!(catalog[0].parallel);
+            assert!(matches!(
+                access
+                    .call_nested(
+                        "control".into(),
+                        input.clone(),
+                        context.cancellation.clone()
+                    )
+                    .await,
+                Err(ThreadError::ToolPermissionRevoked)
+            ));
+            let child = access
+                .call_nested("dual".into(), input.clone(), context.cancellation.clone())
+                .await
+                .unwrap();
+            assert!(matches!(child.outcome(), ToolOutcome::Succeeded));
+            assert_eq!(child.output().unwrap().data(), Some(&serde_json::json!(2)));
+            self.entered.notify_one();
+            self.release.notified().await;
+            let child = access
+                .call_nested("dual".into(), input, context.cancellation)
+                .await
+                .unwrap();
+            assert!(
+                matches!(child.outcome(), ToolOutcome::Failed(error) if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))
+            );
+            Ok(ToolOutput::text("nested revocation observed".into()))
+        }
+    }
+
+    let thread =
+        ThreadHandle::start("dual-exposure".into(), DynModelSession::new(Batch(true))).unwrap();
+    let control = || tool("control", &Default::default()).with_turn_completion();
+    assert!(
+        matches!(thread.register_tools(vec![control().with_exposure(ToolExposure::Dual { parallel: true })]).await,
+        Err(ThreadError::Registry(RegistryError::NestedExposureDenied(id))) if id == "control")
+    );
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let authority = ToolAuthorization::unique();
+    thread
+        .register_tools(vec![
+            control(),
+            Registration::prepare("dual".into(), OpaquePayload::text("dual"))
+                .unwrap()
+                .attach(RuntimeTool::new(Counter(AtomicUsize::new(0))))
+                .with_execution_policy(ExecutionPolicyHandle::new(CountPolicy))
+                .with_authorization(authority.clone())
+                .with_exposure(ToolExposure::Dual { parallel: true }),
+            Registration::prepare("dispatch".into(), OpaquePayload::text("dispatch"))
+                .unwrap()
+                .attach(RuntimeTool::new(Dispatch {
+                    entered: entered.clone(),
+                    release: release.clone(),
+                }))
+                .with_nested_calls()
+                .foreground_coexisting(),
+        ])
+        .await
+        .unwrap();
+    let run = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(turn("dual")).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    authority.revoke();
+    release.notify_one();
+    tokio::time::timeout(Duration::from_secs(5), run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let effects = thread.effects().await.unwrap();
+    let deliveries = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .collect::<Vec<_>>();
+    let direct = deliveries
+        .iter()
+        .find(|delivery| delivery.call_id == "top-before")
+        .unwrap();
+    assert!(matches!(direct.outcome, ToolOutcome::Succeeded));
+    assert_eq!(direct.output.data(), Some(&serde_json::json!(1)));
+    let dispatch = deliveries
+        .iter()
+        .find(|delivery| delivery.call_id == "dispatch")
+        .unwrap();
+    assert_eq!(
+        dispatch.output.data(),
+        Some(&serde_json::json!("nested revocation observed"))
+    );
+    let revoked = deliveries
+        .iter()
+        .find(|delivery| delivery.call_id == "top-after")
+        .unwrap();
+    assert!(
+        matches!(&revoked.outcome, ToolOutcome::Failed(error) if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))
+    );
+    thread.close().await.unwrap();
+}
+
 async fn replaced_executor_result_is_committed(revoke: bool) {
     let authority = pl_core::tool::opaque::ToolAuthorization::unique();
     let (model, _) = ScriptedModel::new(&["leased"]);

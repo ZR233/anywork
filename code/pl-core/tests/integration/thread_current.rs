@@ -16,6 +16,7 @@ use pl_core::thread::{
     ModelExecutionPhase, ModelStepLimit, StepInput, ThreadHandle, ThreadSnapshot, ToolDelivery,
     ToolDeliveryTarget, ToolOutcome, TurnInput, input, task,
 };
+use pl_core::tool::opaque::ToolExposure;
 use tokio::sync::Notify;
 
 fn text(value: &str) -> ContextContent {
@@ -1223,7 +1224,7 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
             Registration::prepare("child".into(), OpaquePayload::text("child"))
                 .unwrap()
                 .attach(RuntimeTool::new(PreviewTool::Child))
-                .nested(false),
+                .with_exposure(ToolExposure::NestedOnly { parallel: false }),
         ])
         .await
         .unwrap();
