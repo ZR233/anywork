@@ -18,6 +18,7 @@ use agent_client_protocol::{ByteStreams, Client};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 #[cfg(test)]
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
+use tokio_util::sync::CancellationToken;
 
 use crate::auth::CleanupBudget;
 #[cfg(test)]
@@ -338,6 +339,20 @@ impl Session {
         Ok(lock(&self.state).snapshot())
     }
 
+    /// Qualifies host input against the active prompt and its original observation.
+    /// The token ends on interruption, completion, observation loss, or close.
+    pub fn active_prompt_input_lifetime(&self) -> Result<CancellationToken, Error> {
+        let state = lock(&self.state);
+        state.ready()?;
+        let active = state
+            .active
+            .as_ref()
+            .filter(|run| !run.cancelling && state.events.gap().is_none());
+        active
+            .map(|run| run.input_lifetime.child_token())
+            .ok_or(Error::Stale)
+    }
+
     /// 先注册再读取 snapshot.last_completed，随后等待 changed，避免丢失完成通知。
     /// 仅发布真实 prompt 终态的单调序号；驱动退出时关闭，不消费 Observer。
     pub fn completion_changes(&self) -> watch::Receiver<u64> {
@@ -465,6 +480,7 @@ pub(crate) fn lock(state: &Shared) -> MutexGuard<'_, State> {
 
 struct Active {
     id: RunId,
+    input_lifetime: CancellationToken,
     summary: String,
     truncated: bool,
     cancelling: bool,
@@ -602,6 +618,7 @@ impl State {
         self.closing = true;
         self.reason.get_or_insert(ExitReason::Closed);
         self.settle_open(Err(Error::Closed));
+        self.cancel_prompt_input();
         self.cancel_permissions();
         if let Some((_, reply)) = self.replacement.take() {
             let _ = reply.send(Err(Error::Closed));
@@ -614,6 +631,7 @@ impl State {
         self.closing = true;
         self.ready = false;
         self.settle_open(Err(Error::Closed));
+        self.cancel_prompt_input();
         self.cancel_permissions();
         if let Some(reply) = self.config_reply.take() {
             deliver(&reply, Err(Error::Closed));
@@ -627,6 +645,12 @@ impl State {
         self.completion_changes.take();
         self.title_changes.take();
         self.events.close();
+    }
+
+    fn cancel_prompt_input(&self) {
+        if let Some(active) = &self.active {
+            active.input_lifetime.cancel();
+        }
     }
 
     fn settle_open(&self, result: Result<SessionId, Error>) {
@@ -1190,7 +1214,9 @@ impl Driver {
                 }
                 () = &mut observation_lost, if !observation_ended => {
                     observation_ended = true;
-                    lock(&state).cancel_permissions();
+                    let mut owner = lock(&state);
+                    owner.cancel_prompt_input();
+                    owner.cancel_permissions();
                 }
                 () = shared.cancelled(), if !lock(&state).closing => {
                     begin_close(&connection, &mut lock(&state));
@@ -1473,6 +1499,7 @@ fn start_prompt(
     };
     owner.active = Some(Active {
         id,
+        input_lifetime: CancellationToken::new(),
         summary: String::new(),
         truncated: false,
         cancelling: false,
@@ -1491,6 +1518,7 @@ fn start_prompt(
             let mut owner = lock(&state);
             if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
                 let active = owner.active.take().expect("matched run");
+                active.input_lifetime.cancel();
                 owner.cancel_permissions();
                 let text_performance = result
                     .as_ref()
@@ -1569,6 +1597,7 @@ fn cancel_owned_run(
         .ok_or(Error::Stale)?;
     if !active.cancelling {
         active.cancelling = true;
+        active.input_lifetime.cancel();
         owner.cancel_permissions();
         connection.send_notification(CancelNotification::new(session_id))?;
     }
@@ -4142,6 +4171,7 @@ mod tests {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let run = harness.session.submit(input("long")).await.unwrap();
+        let host_input = harness.session.active_prompt_input_lifetime().unwrap();
         harness.wait(|state| !state.prompts.is_empty()).await;
         harness
             .updates((0..65).map(|_| update("business", text("x"))).collect())
@@ -4157,6 +4187,13 @@ mod tests {
             Event::Gap(Gap::WindowExceeded)
         ));
         assert!(harness.observer.recv().await.is_none());
+        tokio::time::timeout(std::time::Duration::from_secs(3), host_input.cancelled())
+            .await
+            .expect("observation gap retires pending host input");
+        assert!(matches!(
+            harness.session.active_prompt_input_lifetime(),
+            Err(Error::Stale)
+        ));
         assert_eq!(
             harness.session.snapshot().await.unwrap().active_run,
             Some(run)
@@ -4891,6 +4928,7 @@ mod tests {
                 instance: 1,
                 sequence: 1,
             },
+            input_lifetime: CancellationToken::new(),
             summary: String::new(),
             truncated: false,
             cancelling: false,

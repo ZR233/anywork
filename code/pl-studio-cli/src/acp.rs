@@ -460,6 +460,12 @@ async fn check_event(
     match event {
         AcpSessionEvent::Failed { error } => Err(Failure::business(error)),
         AcpSessionEvent::Gap { gap } => Err(Failure::runtime(format!("ACP 观察缺口: {gap:?}"))),
+        AcpSessionEvent::WorkflowStateUpdated { state } if state.pending_interaction.is_some() => {
+            Err(Failure {
+                code: 3,
+                message: "ACP 需要用户答复，非交互执行已结束".into(),
+            })
+        }
         AcpSessionEvent::Permission { id, .. } => {
             let rejected = runtime
                 .answer_acp_permission(target.clone(), id, None)
