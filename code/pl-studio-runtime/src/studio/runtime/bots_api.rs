@@ -13,6 +13,10 @@ fn bot_err(error: crate::bots::FeishuError) -> anyhow::Error {
 }
 
 impl StudioRuntime {
+    pub(crate) fn connector_calls(&self) -> crate::studio::storage::calls::CallsStore {
+        self.store.calls().clone()
+    }
+
     pub(crate) fn current_bot_owner(&self, thread_id: &str) -> Result<Option<String>> {
         let Some(member) = self
             .agent_facility

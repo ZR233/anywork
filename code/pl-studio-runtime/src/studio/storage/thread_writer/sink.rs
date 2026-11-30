@@ -269,6 +269,30 @@ impl ThreadStorageSink {
         Self::start(history, channel, Some((desktop, registration)), None).await
     }
 
+    pub(crate) async fn attach_isolated(
+        history: HistoryStore,
+        thread: &pl_core::thread::ThreadHandle,
+        budget: Arc<AtomicU64>,
+        files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,
+    ) -> Result<Arc<HistoryChannel>> {
+        let channel = Arc::new(HistoryChannel::new(budget));
+        let sink = Self::start(
+            history,
+            channel.clone(),
+            None,
+            Some((thread.runtime_epoch(), Some(files))),
+        )
+        .await?;
+        if let Err(error) = thread
+            .attach_history(pl_core::thread::history_sink::HistorySinkHandle::new(sink))
+            .await
+        {
+            channel.stop_and_join_for_deletion().await?;
+            return Err(error.into());
+        }
+        Ok(channel)
+    }
+
     pub(super) async fn start(
         history: HistoryStore,
         channel: Arc<HistoryChannel>,
@@ -276,14 +300,20 @@ impl ThreadStorageSink {
             DesktopHistory,
             super::super::coordinator::HistoryWriterRegistration,
         )>,
-        standalone_epoch: Option<pl_core::thread::current::RuntimeEpoch>,
+        standalone: Option<(
+            pl_core::thread::current::RuntimeEpoch,
+            Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
+        )>,
     ) -> Result<Self> {
         ensure!(
-            desktop.is_some() != standalone_epoch.is_some(),
+            desktop.is_some() != standalone.is_some(),
             "history must have exactly one projection owner"
         );
-        let standalone = standalone_epoch
-            .map(|epoch| super::projection::bind(&history, &channel, epoch))
+        let standalone = standalone
+            .map(|(epoch, files)| {
+                super::projection::bind(&history, &channel, epoch)
+                    .map(|projection| (projection, files))
+            })
             .transpose()?;
         let (desktop, registration) = desktop.unzip();
         let mut workers = channel.workers.lock().await;
@@ -434,11 +464,12 @@ impl ThreadStorageSink {
                 }
             }
         }));
-        if let Some(projection) = standalone {
+        if let Some((projection, files)) = standalone {
             workers.push(tokio::spawn(super::projection::run(
                 inner.thread_id.clone(),
                 channel.clone(),
                 projection,
+                files,
             )));
         }
         drop(workers);

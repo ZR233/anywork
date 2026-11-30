@@ -42,6 +42,7 @@ use super::calls::observation::Metric as BenchMetric;
 mod channel;
 mod order_index;
 mod projection;
+pub(crate) use projection::FileDisplayFact;
 mod sink;
 
 use channel::*;

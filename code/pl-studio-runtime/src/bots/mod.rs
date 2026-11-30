@@ -12,6 +12,7 @@ mod files;
 mod host;
 mod inbound;
 mod inbound_dispatch;
+mod isolated;
 mod media;
 mod occupancy;
 mod operation;

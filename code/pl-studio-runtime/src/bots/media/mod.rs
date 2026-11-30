@@ -15,6 +15,35 @@ impl BotRuntime {
         attachments: &[InboundAttachment],
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<Vec<String>, FeishuError> {
+        let sources = self
+            .download_inbound_files(bot_id, thread_id, message_id, attachments, cancel)
+            .await?
+            .into_iter()
+            .map(|path| crate::StudioAttachmentDraftSource::LocalFile {
+                path: path.to_string_lossy().into_owned(),
+            })
+            .collect::<Vec<_>>();
+        if sources.is_empty() {
+            return Ok(Vec::new());
+        }
+        let drafts = runtime
+            .prepare_bot_attachment_drafts(thread_id, sources, cancel)
+            .await
+            .map_err(|error| media_error(error.to_string()))?;
+        Ok(drafts
+            .drafts
+            .into_iter()
+            .map(|draft| draft.draft_id)
+            .collect())
+    }
+    pub(super) async fn download_inbound_files(
+        &self,
+        bot_id: &str,
+        thread_id: &str,
+        message_id: &str,
+        attachments: &[InboundAttachment],
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<Vec<std::path::PathBuf>, FeishuError> {
         if attachments.is_empty() {
             return Ok(Vec::new());
         }
@@ -77,19 +106,9 @@ impl BotRuntime {
                     )
                     .await?;
             }
-            sources.push(crate::StudioAttachmentDraftSource::LocalFile {
-                path: path.to_string_lossy().into_owned(),
-            });
+            sources.push(path);
         }
-        let drafts = runtime
-            .prepare_bot_attachment_drafts(thread_id, sources, cancel)
-            .await
-            .map_err(|error| media_error(error.to_string()))?;
-        Ok(drafts
-            .drafts
-            .into_iter()
-            .map(|draft| draft.draft_id)
-            .collect())
+        Ok(sources)
     }
 }
 

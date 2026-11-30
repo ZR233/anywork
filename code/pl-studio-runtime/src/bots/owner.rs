@@ -58,6 +58,7 @@ pub(crate) struct BotRuntimeInner {
     pub(super) registration: BotRegistrationOwner,
     pub(super) host: std::sync::Mutex<Option<std::sync::Weak<StudioRuntime>>>,
     pub(super) reply_work: BotReplyOwner,
+    pub(super) lanes: crate::connectors::session::ConversationLanes,
     pub(super) occupancy: OccupancyTasks,
     pub(super) sealed: AtomicU64,
 }
@@ -176,6 +177,7 @@ impl BotRuntime {
                 registration: BotRegistrationOwner::default(),
                 host: std::sync::Mutex::new(None),
                 reply_work: BotReplyOwner::default(),
+                lanes: Default::default(),
                 occupancy: OccupancyTasks::new(),
                 sealed: AtomicU64::new(0),
             }),
@@ -575,7 +577,7 @@ impl InboundHost for RuntimeInboundHost {
 
     async fn admit(&self, bot_id: &str, decision: InboundDecision) -> Result<(), FeishuError> {
         self.runtime
-            .admit_decision(bot_id, self.expected, decision)
+            .admit_connector_message(bot_id, self.expected, decision)
             .await
     }
 }
@@ -637,6 +639,7 @@ impl BotRuntime {
             join_inbound_recovery(&mut slot).await?;
         }
         self.drain_replies().await?;
+        self.inner.lanes.close().await;
         self.close_operations().await?;
         self.close_connection_watches().await?;
         let records = self.inner.bots.lock().await;

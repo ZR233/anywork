@@ -21,7 +21,17 @@ pub(super) fn bind(
     Ok(projection)
 }
 
-pub(super) async fn run(id: String, channel: Arc<HistoryChannel>, mut projection: LiveProjection) {
+pub(crate) struct FileDisplayFact {
+    pub(crate) call_id: String,
+    pub(crate) receipt: pl_tool::file_display::FileDisplayReceipt,
+}
+
+pub(super) async fn run(
+    id: String,
+    channel: Arc<HistoryChannel>,
+    mut projection: LiveProjection,
+    files: Option<tokio::sync::mpsc::UnboundedSender<FileDisplayFact>>,
+) {
     let mut changes = channel.subscribe();
     let subject = ProjectionSubject {
         id: &id,
@@ -51,6 +61,26 @@ pub(super) async fn run(id: String, channel: Arc<HistoryChannel>, mut projection
                 // The channel retains the failed admission, so closing cannot report a durable
                 // prefix which skipped it.
                 break;
+            }
+            if let Some(files) = &files {
+                for delivery in write.effect.deliveries.iter() {
+                    if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
+                        && matches!(delivery.outcome, pl_core::thread::ToolOutcome::Succeeded)
+                    {
+                        match pl_tool::file_display::saved_file_display_receipt(
+                            delivery.output.details(),
+                        ) {
+                            Ok(Some(receipt)) => {
+                                let _ = files.send(FileDisplayFact {
+                                    call_id: delivery.call_id.clone(),
+                                    receipt,
+                                });
+                            }
+                            Ok(None) => {}
+                            Err(error) => tracing::warn!(%error, "invalid committed file display"),
+                        }
+                    }
+                }
             }
             tokio::task::yield_now().await;
             continue;

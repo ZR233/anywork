@@ -31,7 +31,7 @@ const BOT_STATE_SCHEMA_VERSION: i64 = 7;
 pub struct BotStateStore {
     path: PathBuf,
     writer: tokio::sync::OnceCell<DatabaseConnection>,
-    runtime_state: RuntimeStateFile,
+    pub(super) runtime_state: RuntimeStateFile,
 }
 
 #[derive(Debug, Clone)]

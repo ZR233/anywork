@@ -2,3 +2,4 @@
 
 pub(crate) mod inbound;
 pub(crate) mod protocol;
+pub(crate) mod reply_stream;
