@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/app/theme/studio_semantic_colors.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_component_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/conversation_live_status_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/plan_detail_previews.dart';
@@ -346,18 +347,18 @@ void main() {
         final receipts = tester
             .widgetList<PlanReceiptView>(find.byType(PlanReceiptView))
             .toList();
-        expect(receipts.first.initiallyExpanded, isTrue);
-        expect(receipts.skip(1).every((r) => !r.initiallyExpanded), isTrue);
-        final summary = tester.element(find.text('计划已批准'));
-        final theme = Theme.of(summary);
-        final tileTheme = ListTileTheme.of(summary);
-        expect(theme.brightness, Brightness.light);
-        expect(tileTheme.tileColor, theme.listTileTheme.tileColor);
-        expect(tileTheme.textColor, theme.listTileTheme.textColor);
+        expect(receipts[1].initiallyExpanded, isTrue);
+        expect(receipts[0].initiallyExpanded, isFalse);
+        expect(receipts[2].initiallyExpanded, isFalse);
+        expect(receipts[3].initiallyExpanded, isFalse);
+        expect(find.text('已批准'), findsOneWidget);
+        expect(find.text('已请求修改'), findsOneWidget);
+        expect(find.text('已批准此计划并开始执行'), findsNothing);
+        expect(find.text('v1'), findsNothing);
+        expect(find.text('v2'), findsNothing);
         expect(
-          tileTheme.iconColor,
-          theme.expansionTileTheme.iconColor ?? theme.colorScheme.primary,
-          reason: '展开回执使用生产 ExpansionTile 的活动图标色',
+          Theme.of(tester.element(find.text('已批准'))).brightness,
+          Brightness.light,
         );
       } else {
         expect(find.byType(PlanDetailView), findsOneWidget);
@@ -475,8 +476,10 @@ void main() {
                   ),
                 ),
                 PlanReceiptView(
-                  label: '计划已批准',
-                  icon: Icons.check,
+                  title: '优化项目搜索体验',
+                  statusLabel: '已批准',
+                  icon: Icons.check_rounded,
+                  tone: StudioTone.success,
                   initiallyExpanded: true,
                   children: [markdown('plan-receipt-body')],
                 ),

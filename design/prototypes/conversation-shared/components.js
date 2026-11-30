@@ -562,11 +562,129 @@
     if (item.kind === 'compression') {
       return node(`<div class="cv-compression-receipt" data-history-kind="compression">${icon('check')}<span>已完成压缩</span>${item.time ? `<time>${escape(item.time)}</time>` : ''}</div>`);
     }
+    if (item.kind === 'planSummary') {
+      const card = node(`
+        <div class="cv-icard" data-history-kind="planSummary" data-emphasized="${item.expanded ? 'true' : 'false'}">
+          <button type="button" class="cv-icard-head" aria-expanded="${item.expanded ? 'true' : 'false'}">
+            <span class="cv-icard-icon" data-tone="awaiting">${icon('file-text')}</span>
+            <span class="cv-icard-main">
+              <span class="cv-icard-title">${escape(item.title || '实施计划')}</span>
+              <span class="cv-icard-pill" data-tone="warning">${icon('clock')}<span>等待确认</span></span>
+            </span>
+            <span class="cv-icard-trailing">
+              <span class="cv-icard-action">${item.expanded ? '收起计划' : '查看完整计划'}</span>
+              <span class="cv-icard-chevron">${icon('chevron-down')}</span>
+            </span>
+          </button>
+        </div>
+      `);
+      const head = card.querySelector('.cv-icard-head');
+      const actionLabel = card.querySelector('.cv-icard-action');
+      head.addEventListener('click', () => {
+        const next = head.getAttribute('aria-expanded') !== 'true';
+        head.setAttribute('aria-expanded', String(next));
+        card.setAttribute('data-emphasized', String(next));
+        actionLabel.textContent = next ? '收起计划' : '查看完整计划';
+      });
+      return card;
+    }
     if (item.kind === 'receipt') {
-      const element = node(`<details class="cv-receipt" data-history-kind="receipt"><summary>${icon(item.title.includes('取消') || item.title.includes('跳过') ? 'minus' : 'check-check')}<span><b>${escape(item.title)}</b><small>${escape(item.subtitle)}</small></span><span class="cv-chevron">${icon('chevron-right')}</span></summary><div class="cv-receipt-body"></div></details>`);
-      const body = element.querySelector('.cv-receipt-body');
-      new MarkdownView(body, actions).update(item.content);
-      body.append(button('复制回执', 'copy', () => actions.copy(item.title + '\n' + item.subtitle + '\n' + item.content), 'cv-quiet'));
+      const tone = item.tone || (item.status === 'cancelled' || item.status === 'skipped'
+        ? 'neutral'
+        : item.status === 'revision'
+          ? 'brand'
+          : item.status === 'awaiting'
+            ? 'warning'
+            : 'success');
+      const iconName = item.icon || (item.receiptKind === 'plan'
+        ? (tone === 'success' ? 'check' : tone === 'brand' ? 'pencil' : tone === 'neutral' && item.status === 'cancelled' ? 'x' : 'file-text')
+        : 'message-circle-question');
+      const pillIcon = item.pillIcon || (tone === 'success' ? 'check' : tone === 'brand' ? 'pencil' : tone === 'warning' ? 'clock' : item.status === 'cancelled' || item.status === 'skipped' ? 'x' : 'file-text');
+      const hasBody = Boolean(item.feedback || item.document || (item.questions && item.questions.length) || item.content);
+      if (!hasBody) {
+        return node(`
+          <div class="cv-icard" data-history-kind="receipt">
+            <div class="cv-icard-head" style="cursor: default;">
+              <span class="cv-icard-icon" data-tone="${escape(tone)}">${icon(iconName)}</span>
+              <span class="cv-icard-main">
+                <span class="cv-icard-title">${escape(item.title)}</span>
+                <span class="cv-icard-pill" data-tone="${escape(tone)}">${icon(pillIcon)}<span>${escape(item.statusLabel)}</span></span>
+                ${item.meta ? `<span class="cv-icard-meta">${escape(item.meta)}</span>` : ''}
+              </span>
+            </div>
+          </div>
+        `);
+      }
+      const element = node(`
+        <details class="cv-icard" data-history-kind="receipt"${item.expanded ? ' open' : ''}>
+          <summary class="cv-icard-head">
+            <span class="cv-icard-icon" data-tone="${escape(tone)}">${icon(iconName)}</span>
+            <span class="cv-icard-main">
+              <span class="cv-icard-title">${escape(item.title)}</span>
+              <span class="cv-icard-pill" data-tone="${escape(tone)}">${icon(pillIcon)}<span>${escape(item.statusLabel)}</span></span>
+              ${item.meta ? `<span class="cv-icard-meta">${escape(item.meta)}</span>` : ''}
+            </span>
+            <span class="cv-icard-trailing">
+              <span class="cv-icard-chevron">${icon('chevron-down')}</span>
+            </span>
+          </summary>
+          <div class="cv-icard-body"></div>
+        </details>
+      `);
+      const body = element.querySelector('.cv-icard-body');
+      if (item.receiptKind === 'plan') {
+        if (item.feedback) {
+          body.append(node(`<div class="cv-icard-feedback">${icon('pencil')}<span>${escape(item.feedback)}</span></div>`));
+          if (item.document) body.append(node('<div class="cv-icard-divider"></div>'));
+        }
+        if (item.document) {
+          const doc = node('<div></div>');
+          new MarkdownView(doc, actions).update(item.document);
+          body.append(doc);
+        }
+      } else if (Array.isArray(item.questions) && item.questions.length) {
+        const list = node('<div class="cv-icard-qa-list"></div>');
+        item.questions.forEach((question, index) => {
+          const row = node(`
+            <div class="cv-icard-qa-item">
+              <span class="cv-icard-qa-index">${index + 1}</span>
+              <div class="cv-icard-qa-content"></div>
+            </div>
+          `);
+          const contentCol = row.querySelector('.cv-icard-qa-content');
+          if (question.secret) {
+            contentCol.append(node(`<div class="cv-icard-qa-secret">${icon('lock')}<span>敏感回答已隐藏</span></div>`));
+          } else {
+            if (question.header) {
+              contentCol.append(node(`<div class="cv-icard-qa-header">${escape(question.header)}</div>`));
+            }
+            if (question.body) {
+              contentCol.append(node(`<div class="cv-icard-qa-body">${escape(question.body)}</div>`));
+            }
+            if (Array.isArray(question.options) && question.options.length) {
+              const opts = node('<div class="cv-icard-qa-options"></div>');
+              question.options.forEach(opt => {
+                const label = typeof opt === 'string' ? opt : opt.label;
+                const desc = typeof opt === 'string' ? '' : opt.description;
+                opts.append(node(`<span class="cv-icard-qa-option"><span>${escape(label)}</span>${desc ? `<small>${escape(desc)}</small>` : ''}</span>`));
+              });
+              contentCol.append(opts);
+            }
+            const answers = Array.isArray(question.answers) ? question.answers.filter(Boolean) : [];
+            if (answers.length) {
+              answers.forEach(ans => {
+                contentCol.append(node(`<div class="cv-icard-qa-answer">${icon('check')}<span>${escape(ans)}</span></div>`));
+              });
+            } else if (item.status !== 'cancelled' && item.status !== 'skipped') {
+              contentCol.append(node('<div class="cv-icard-qa-empty">未提供回答</div>'));
+            }
+          }
+          list.append(row);
+        });
+        body.append(list);
+      } else if (item.content) {
+        new MarkdownView(body, actions).update(item.content);
+      }
       return element;
     }
     const element = node(`<article class="cv-message cv-message-${item.kind === 'user' ? 'user' : 'assistant'}" data-history-kind="${escape(item.kind)}">

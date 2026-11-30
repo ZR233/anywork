@@ -921,6 +921,8 @@
   "planReceiptRevisionRequested": "已请求修改计划",
   "planReceiptCancelled": "计划确认已取消",
   "planReceiptAnswered": "计划确认已回答",
+  "planReceiptStatusCancelled": "已取消",
+  "planReceiptStatusAnswered": "已回答",
   "planReceiptYourReply": "你的回复",
   "planReceiptYourFeedback": "修改意见",
   "planReceiptApproveReply": "批准实施该计划",
@@ -1572,6 +1574,10 @@
   "timelineUserInputAnswered": "用户已回答",
   "timelineUserInputAwaiting": "等待你的回答",
   "timelineUserInputCancelled": "问答已取消",
+  "timelineUserInputTitle": "用户问答",
+  "timelineUserInputStatusAnswered": "已回答",
+  "timelineUserInputStatusAwaiting": "等待回答",
+  "timelineUserInputStatusCancelled": "已取消",
   "timelineUserInputQuestionCount": "{count} 个问题",
   "@timelineUserInputQuestionCount": {
     "placeholders": {

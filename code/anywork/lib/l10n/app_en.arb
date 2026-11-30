@@ -1260,6 +1260,8 @@
   "planReceiptRevisionRequested": "Plan changes requested",
   "planReceiptCancelled": "Plan confirmation cancelled",
   "planReceiptAnswered": "Plan confirmation answered",
+  "planReceiptStatusCancelled": "Cancelled",
+  "planReceiptStatusAnswered": "Answered",
   "planReceiptYourReply": "Your reply",
   "planReceiptYourFeedback": "Requested changes",
   "planReceiptApproveReply": "Approved this plan for execution",
@@ -2029,6 +2031,10 @@
   "timelineUserInputAnswered": "You answered",
   "timelineUserInputAwaiting": "Awaiting your answer",
   "timelineUserInputCancelled": "Questions cancelled",
+  "timelineUserInputTitle": "Questions",
+  "timelineUserInputStatusAnswered": "Answered",
+  "timelineUserInputStatusAwaiting": "Awaiting answer",
+  "timelineUserInputStatusCancelled": "Cancelled",
   "timelineUserInputQuestionCount": "{count, plural, =1{1 question} other{{count} questions}}",
   "@timelineUserInputQuestionCount": {
     "placeholders": {

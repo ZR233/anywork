@@ -4731,6 +4731,18 @@ abstract class AppLocalizations {
   /// **'Plan confirmation answered'**
   String get planReceiptAnswered;
 
+  /// No description provided for @planReceiptStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get planReceiptStatusCancelled;
+
+  /// No description provided for @planReceiptStatusAnswered.
+  ///
+  /// In en, this message translates to:
+  /// **'Answered'**
+  String get planReceiptStatusAnswered;
+
   /// No description provided for @planReceiptYourReply.
   ///
   /// In en, this message translates to:
@@ -7736,6 +7748,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Questions cancelled'**
   String get timelineUserInputCancelled;
+
+  /// No description provided for @timelineUserInputTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Questions'**
+  String get timelineUserInputTitle;
+
+  /// No description provided for @timelineUserInputStatusAnswered.
+  ///
+  /// In en, this message translates to:
+  /// **'Answered'**
+  String get timelineUserInputStatusAnswered;
+
+  /// No description provided for @timelineUserInputStatusAwaiting.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting answer'**
+  String get timelineUserInputStatusAwaiting;
+
+  /// No description provided for @timelineUserInputStatusCancelled.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancelled'**
+  String get timelineUserInputStatusCancelled;
 
   /// No description provided for @timelineUserInputQuestionCount.
   ///

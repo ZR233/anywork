@@ -2,11 +2,13 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/widget_previews.dart';
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/app/theme/studio_semantic_colors.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/l10n/studio_l10n.dart';
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_receipt_view.dart';
+import 'package:anywork/src/features/conversation/timeline/views/question_receipt_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/plan_summary_card.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
@@ -177,49 +179,88 @@ class _History extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final receipts = [
-      (l10n.planReceiptApproved, Icons.check, '你的回复', '已批准此计划并开始执行'),
       (
-        l10n.planReceiptRevisionRequested,
-        Icons.edit_outlined,
-        '你的修改意见',
-        _feedback,
+        title: '优化项目搜索体验',
+        statusLabel: l10n.interactionPlanApproved,
+        icon: Icons.check_rounded,
+        tone: StudioTone.success,
+        feedback: '',
+        hasDoc: true,
+        expanded: false,
       ),
-      (l10n.planReceiptCancelled, Icons.close, '', ''),
-      (l10n.planReceiptAnswered, Icons.description_outlined, '', ''),
+      (
+        title: '优化项目搜索体验',
+        statusLabel: l10n.planDetailRevisionRequested,
+        icon: Icons.edit_outlined,
+        tone: StudioTone.brand,
+        feedback: _feedback,
+        hasDoc: true,
+        expanded: true,
+      ),
+      (
+        title: l10n.interactionPlanDetailsTitle,
+        statusLabel: l10n.planReceiptStatusCancelled,
+        icon: Icons.close_rounded,
+        tone: StudioTone.neutral,
+        feedback: '',
+        hasDoc: false,
+        expanded: false,
+      ),
+      (
+        title: l10n.interactionPlanDetailsTitle,
+        statusLabel: l10n.planReceiptStatusAnswered,
+        icon: Icons.description_outlined,
+        tone: StudioTone.neutral,
+        feedback: '',
+        hasDoc: false,
+        expanded: false,
+      ),
     ];
-    return SingleChildScrollView(
-      child: Material(
-        color: Theme.of(context).colorScheme.surfaceContainerLowest,
+    return SelectionArea(
+      child: SingleChildScrollView(
         child: Column(
-          children: [
-            for (var index = 0; index < receipts.length; index++)
-              PlanReceiptView(
-                label: receipts[index].$1,
-                icon: receipts[index].$2,
-                documentVersion: index + 1,
-                initiallyExpanded: index == 0,
-                children: [
-                  SelectionArea(child: _markdown('history:$index')),
-                  if (receipts[index].$4.isNotEmpty) ...[
-                    const SizedBox(height: 20),
-                    SelectionArea(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Text(
-                            receipts[index].$3,
-                            style: Theme.of(context).textTheme.labelSmall,
-                          ),
-                          const SizedBox(height: 6),
-                          Text(receipts[index].$4),
-                        ],
-                      ),
-                    ),
-                  ],
-                ],
-              ),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var index = 0; index < receipts.length; index++) ...[
+            if (index > 0) const SizedBox(height: 12),
+            PlanReceiptView(
+              title: receipts[index].title,
+              statusLabel: receipts[index].statusLabel,
+              icon: receipts[index].icon,
+              tone: receipts[index].tone,
+              initiallyExpanded: receipts[index].expanded,
+              feedback: receipts[index].feedback.isEmpty
+                  ? null
+                  : Text(receipts[index].feedback),
+              children: receipts[index].hasDoc
+                  ? [_markdown('history:$index')]
+                  : const [],
+            ),
           ],
-        ),
+          const SizedBox(height: 12),
+          TimelineQuestionReceiptView(
+            statusKind: 'resolved',
+            questionCount: 2,
+            initiallyExpanded: true,
+            entriesBuilder: (_) => const [
+              TimelineQuestionReceiptEntry(
+                redacted: false,
+                headers: [Text('搜索匹配策略')],
+                bodies: [Text('是否同时匹配项目名与会话标题？')],
+                options: [
+                  TimelineQuestionOptionEntry(
+                    label: Text('同时匹配'),
+                    description: Text('项目与会话一起检索'),
+                  ),
+                  TimelineQuestionOptionEntry(label: Text('仅匹配当前项目')),
+                ],
+                answers: [Text('同时匹配')],
+              ),
+              TimelineQuestionReceiptEntry(redacted: true),
+            ],
+          ),
+        ],
+      ),
       ),
     );
   }

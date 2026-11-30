@@ -169,7 +169,8 @@ void main() {
       expect(find.text('Option A'), findsNWidgets(2));
       expect(find.text('Option B'), findsOneWidget);
       expect(find.text('free second'), findsOneWidget);
-      expect(find.text('敏感内容已隐藏'), findsOneWidget);
+      expect(find.text('敏感回答已隐藏'), findsOneWidget);
+      expect(find.text('公开原始记录'), findsNothing);
       expect(
         reads,
         unorderedEquals([
@@ -197,24 +198,20 @@ void main() {
           StudioDriverKeys.timelineUserInput('qa'),
         );
         expect(receiptHeader, findsOneWidget);
+        expect(find.text('用户问答'), findsOneWidget);
+        expect(find.text('已回答'), findsOneWidget);
+        expect(find.text('2 个问题'), findsOneWidget);
         expect(find.text('公开问题'), findsNothing);
+        expect(find.text('敏感回答已隐藏'), findsNothing);
         await tester.tap(receiptHeader);
         await tester.pumpAndSettle();
         expect(find.text('公开问题'), findsOneWidget);
         expect(find.text('free second'), findsOneWidget);
-        expect(find.text('敏感内容已隐藏'), findsOneWidget);
+        expect(find.text('敏感回答已隐藏'), findsOneWidget);
         expect(find.text('PRIVATE HEADER'), findsNothing);
         expect(find.text('PRIVATE QUESTION'), findsNothing);
         expect(find.text('secret-token-must-not-render'), findsNothing);
-        // A public raw disclosure must not turn into a side channel for secret
-        // manifests or the unfiltered envelope, including an unknown tool marker.
-        await tester.tap(find.text('公开原始记录').first);
-        await tester.pumpAndSettle();
-        expect(
-          find.textContaining('secret-token-must-not-render'),
-          findsNothing,
-        );
-        expect(find.textContaining('PRIVATE HEADER'), findsNothing);
+        expect(find.text('公开原始记录'), findsNothing);
         expect(find.byType(TextField), findsNothing);
         expect(find.byType(Checkbox), findsNothing);
         expect(tester.takeException(), isNull);
@@ -233,7 +230,14 @@ void main() {
       expect(
         find.descendant(
           of: find.byKey(StudioDriverKeys.timelineUserInput('qa')),
-          matching: find.textContaining('问答已取消'),
+          matching: find.text('已取消'),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(StudioDriverKeys.timelineUserInput('qa')),
+          matching: find.text('2 个问题'),
         ),
         findsOneWidget,
       );
@@ -312,18 +316,18 @@ void main() {
         expect(find.text('Plan approval question'), findsOneWidget);
         expect(find.text('An ordinary prompt'), findsOneWidget);
         expect(find.text('可选项'), findsNothing);
-        expect(find.text('计划已批准'), findsNothing);
-        expect(find.text('已请求修改计划'), findsNothing);
+        expect(find.text('已批准'), findsNothing);
+        expect(find.text('已请求修改'), findsNothing);
       },
     );
   }
 
   for (final (decision, label) in [
-    ('revisionRequested', '已请求修改计划'),
-    ('resolved', '计划确认已回答'),
+    ('revisionRequested', '已请求修改'),
+    ('resolved', '已回答'),
   ]) {
     testWidgets(
-      'frozen $decision displays its own document and feedback without machine markers',
+      'frozen $decision displays extracted H1 title, status pill, and feedback above plan doc without version',
       (tester) async {
         final item = chatPresentation(
           'plan',
@@ -342,19 +346,32 @@ void main() {
           ],
         );
         await pumpReceipt(tester, item);
-        expect(find.textContaining(label), findsOneWidget);
+        expect(find.text('Delivery Blueprint'), findsOneWidget);
+        expect(find.text(label), findsOneWidget);
+        expect(find.text('v7'), findsNothing);
         expect(
           find.textContaining('Keep the current draft readable.'),
           findsNothing,
         );
-        await tester.tap(find.textContaining(label));
+        await tester.tap(find.text(label));
         await tester.pumpAndSettle();
-        expect(find.text('计划已批准'), findsNothing);
+        expect(find.text('已批准'), findsNothing);
+        expect(find.text('公开原始记录'), findsNothing);
         expect(
           find.textContaining('Keep the current draft readable.'),
           findsOneWidget,
         );
         expect(find.text('请补充回滚步骤'), findsOneWidget);
+        expect(
+          tester.getRect(find.text('请补充回滚步骤')).bottom,
+          lessThanOrEqualTo(
+            tester
+                .getRect(
+                  find.textContaining('Keep the current draft readable.'),
+                )
+                .top,
+          ),
+        );
         expect(find.text(agentSessionPlanReviseAnswer), findsNothing);
         expect(find.text(agentSessionPlanApproveAnswer), findsNothing);
       },
@@ -386,7 +403,8 @@ void main() {
           bodies: [inlineBody('plan.feedback', feedback)],
         ),
       );
-      await tester.tap(find.text('已请求修改计划'));
+      expect(find.text('实施计划'), findsOneWidget);
+      await tester.tap(find.text('已请求修改'));
       await tester.pumpAndSettle();
       final rich = find.descendant(
         of: find.text(feedback),
@@ -403,6 +421,77 @@ void main() {
       await tester.pump();
       expect(rich, findsOneWidget);
       expect(copied, feedback);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'deferred plan receipt reads document only on expand and shows approved/cancelled cleanly',
+    (tester) async {
+      const doc = '# 异步计划标题\n\n延迟正文内容。';
+      final bytes = utf8.encode(doc);
+      final reads = <String>[];
+      final identity = Object();
+      final deferredItem = chatItemPresentationOf(
+        timelineFeedMessage(
+          TimelinePlanResolution(
+            id: 'plan-deferred',
+            seq: 2,
+            decision: 'approved',
+            documentRef: BodyRef(
+              databaseId: 'db',
+              ownerEventId: 'plan-event',
+              bodyKey: 'plan.document',
+              bodyId: 'body-plan-doc',
+              role: 'body',
+              byteLength: bytes.length,
+            ),
+          ),
+        ),
+      )!;
+      await pumpReceipt(
+        tester,
+        deferredItem,
+        wrap: (child) => TimelineFeedContent(
+          identity: identity,
+          isActive: () => true,
+          readBodyWindow:
+              (reference, {required offset, required maxBytes}) async {
+                reads.add(reference.bodyKey);
+                return BodyWindow(
+                  offset: 0,
+                  text: doc,
+                  totalBytes: bytes.length,
+                  eof: true,
+                );
+              },
+          child: child,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, isEmpty);
+      expect(find.text('实施计划'), findsOneWidget);
+      expect(find.text('已批准'), findsOneWidget);
+      expect(find.text('批准实施该计划'), findsNothing);
+      await tester.tap(
+        find.byKey(StudioDriverKeys.timelinePlanReceipt('plan-deferred')),
+      );
+      await tester.pumpAndSettle();
+      expect(reads, ['plan.document']);
+      expect(find.textContaining('延迟正文内容。'), findsOneWidget);
+      expect(find.text('公开原始记录'), findsNothing);
+
+      await pumpReceipt(
+        tester,
+        chatPresentation(
+          'plan-cancelled',
+          type: 'plan',
+          data: const {'decision': 'cancelled'},
+        ),
+      );
+      expect(find.text('实施计划'), findsOneWidget);
+      expect(find.text('已取消'), findsOneWidget);
+      expect(find.byIcon(Icons.expand_more), findsNothing);
       expect(tester.takeException(), isNull);
     },
   );
