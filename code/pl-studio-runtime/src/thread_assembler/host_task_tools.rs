@@ -1,7 +1,7 @@
 //! Shared task catalog; each consumer supplies its real task owner, never fake Native records.
 use super::ThreadAssemblyError;
 use pl_agent_tool::ToolDefinition;
-use pl_core::tool::opaque::Registration;
+use pl_core::tool::opaque::{Registration, ToolExposure};
 use pl_tool::{
     binding::{PreparedNativeTool, ToolCallPolicy, prepare_native_tool, prepare_registration},
     task_control::{ListTasksTool, TaskControlKind, TaskStatusView},
@@ -45,9 +45,14 @@ impl HostTaskSink for NativeTaskTools<'_> {
             adapter.definition(),
             ToolCallPolicy::DirectOnly,
         )?;
-        self.0.push(prepared.attach(pl_agent_tool::ToolHandle::new(
-            adapter.attach(ListTasksTool),
-        )));
+        self.0.push(
+            prepared
+                .attach(pl_agent_tool::ToolHandle::new(
+                    adapter.attach(ListTasksTool),
+                ))
+                .with_exposure(ToolExposure::NestedOnly { parallel: false })
+                .deferred(),
+        );
         Ok(())
     }
     fn control(
@@ -57,7 +62,13 @@ impl HostTaskSink for NativeTaskTools<'_> {
     ) -> Result<(), Self::Error> {
         let prepared =
             prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        self.0.push(kind.registration(definition, prepared));
+        let registration = kind.registration(definition, prepared);
+        self.0.push(match kind {
+            TaskControlKind::Query => {
+                registration.with_exposure(ToolExposure::Dual { parallel: false })
+            }
+            TaskControlKind::Wait | TaskControlKind::Cancel => registration,
+        });
         Ok(())
     }
 }

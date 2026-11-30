@@ -156,6 +156,26 @@ impl BotRuntime {
             .collect()
     }
 
+    /// Catalog eligibility reads the same published configuration as Bot calls.
+    /// It requires no conversation, connection, or storage projection.
+    pub(crate) async fn has_authorized_bot(&self, workspace_id: &str) -> bool {
+        let bots = self
+            .inner
+            .bots
+            .lock()
+            .await
+            .values()
+            .filter_map(|record| record.published.clone())
+            .collect::<Vec<_>>();
+        for bot in bots {
+            let config = bot.config.lock().await;
+            if config.workspace_id == workspace_id && config.tools_enabled {
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) async fn prepare_auto_reply_token(
         &self,
         managed: &ManagedBot,

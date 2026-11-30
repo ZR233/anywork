@@ -52,6 +52,11 @@ impl AgentHost {
             .collect()
     }
 
+    pub(crate) fn spawn_enabled(&self) -> Result<bool, ControlError> {
+        Ok(self.identity.parent_agent_id.is_none()
+            && self.owner()?.0.state().child_factory.is_some())
+    }
+
     pub(crate) fn validate_instance(&self) -> Result<(), ControlError> {
         let owner = self.owner()?;
         let state = owner.0.state();
@@ -1384,6 +1389,44 @@ impl AgentControlHost for AgentHost {
 }
 
 impl SessionRuntime {
+    /// Existing targets survive a Profile or dispatch change and may be cold.
+    pub(crate) fn child_tool_targets(&self, root: &str) -> (bool, bool) {
+        let (mut any, mut native, services) = {
+            let state = self.0.state();
+            let mut any = false;
+            let mut native = false;
+            if let Some(root_agent) = state
+                .members
+                .entries
+                .get(root)
+                .map(|entry| &entry.identity.agent_id)
+            {
+                for entry in state.members.entries.values() {
+                    if entry.identity.parent_agent_id.as_ref() == Some(root_agent) {
+                        any = true;
+                        native |= matches!(entry.runtime, crate::session::AgentRuntime::Native(_));
+                    }
+                }
+            }
+            (any, native, state.agent_services.clone())
+        };
+        if let Some(services) = services {
+            match services.events.members_for_root(root) {
+                Ok(members) => {
+                    for member in members
+                        .iter()
+                        .filter(|member| member.parent_thread_id.as_deref() == Some(root))
+                    {
+                        any = true;
+                        native |= member.is_native();
+                    }
+                }
+                Err(error) => tracing::warn!(%error, root, "read saved collaboration targets"),
+            }
+        }
+        (any, native)
+    }
+
     fn worktree(
         &self,
         caller: &crate::AgentThreadIdentity,
@@ -1482,16 +1525,16 @@ impl SessionRuntime {
         selection: crate::DelegationSettings,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
         let host = Arc::new(self.native_agent_host(caller, resources, profiles, selection)?);
-        let allow_spawn = self.0.state().child_factory.is_some();
+        let (has_children, has_native_child) = self.child_tool_targets(caller.thread_id.as_str());
         let mut sink = super::host_agent_tools::NativeAgentTools(Vec::new());
-        super::host_agent_tools::register(host.clone(), allow_spawn, false, &mut sink).map_err(
+        super::host_agent_tools::register(host.clone(), has_children, false, &mut sink).map_err(
             |source| ThreadAssemblyError::Resource {
                 operation: "prepare shared Agent tools",
                 source: source.into_boxed_dyn_error(),
             },
         )?;
         let mut tools = sink.0;
-        tools.extend(self.agent_query_tools(host)?);
+        tools.extend(self.agent_query_tools(host, has_native_child)?);
         Ok(tools)
     }
 }

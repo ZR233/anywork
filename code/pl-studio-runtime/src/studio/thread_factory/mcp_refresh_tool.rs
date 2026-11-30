@@ -81,8 +81,11 @@ pub(super) fn registration(
     let tool = prepare_json_tool::<RefreshMcpTool>(std::convert::identity, std::convert::identity)?;
     let prepared =
         prepare_registration("refresh_mcp", tool.definition(), ToolCallPolicy::DirectOnly)?;
-    Ok(prepared.attach(ToolHandle::new(tool.attach(RefreshMcpTool {
-        factory,
-        owner: Arc::downgrade(owner),
-    }))))
+    Ok(prepared
+        .attach(ToolHandle::new(tool.attach(RefreshMcpTool {
+            factory,
+            owner: Arc::downgrade(owner),
+        })))
+        .with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false })
+        .deferred())
 }

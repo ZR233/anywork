@@ -341,9 +341,13 @@ impl HostMcp {
         workflow_plan: Option<Arc<super::acp_business::AcpWorkflowPlanOwner>>,
     ) -> Result<schema::McpServer> {
         let tools = Arc::get_mut(&mut self.tools).context("Host MCP tools already published")?;
+        let (has_children, _) = self
+            .host
+            .owner()?
+            .child_tool_targets(self.host.identity.thread_id.as_str());
         crate::thread_assembler::host_agent_tools::register(
             self.host.clone(),
-            is_root,
+            has_children,
             true,
             &mut AgentMcpTools(tools),
         )?;
@@ -1769,6 +1773,15 @@ mod tests {
                 let mut config = h.config.clone();
                 config.runtime.tool_capabilities.exec = false;
                 let mut peer = h.start(&config, h.binding.clone()).await?;
+                let listed = peer.request("tools/list", json!({})).await?;
+                let names = listed["result"]["tools"].as_array().context("workspace catalog")?
+                    .iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>();
+                for name in ["anywork_apply_patch", "anywork_stat_path", "anywork_git_status"] {
+                    assert!(names.contains(&name), "{name}");
+                }
+                for name in ["anywork_exec", "anywork_exec_command", "anywork_write_stdin"] {
+                    assert!(!names.contains(&name), "{name}");
+                }
                 let mut png = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
                     10,
