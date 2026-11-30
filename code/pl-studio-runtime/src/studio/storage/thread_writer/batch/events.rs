@@ -1,10 +1,13 @@
 //! Canonical History event bodies for the facts owned by one prepared effect.
 
 use anyhow::Result;
+use std::collections::BTreeSet;
+
+use crate::studio::thread_projection::live::PreparedEffect;
 
 use crate::history::{
-    HistoryBodyRole, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryTimelineRole,
-    HistoryTurnHead, PendingBody,
+    HistoryBodyRole, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
+    HistoryTimelineRole, HistoryTurnHead, PendingBody,
     body::{BusinessEnvelope, BusinessFactEnvelope},
     pack_bodies,
 };
@@ -206,4 +209,133 @@ pub(crate) fn delivery_event(
     })?;
     event.is_anchor = anchor;
     Ok(event)
+}
+
+/// Encodes one committed effect without consulting the desktop catalog or live feed.
+pub(in crate::studio) async fn prepare_effect_events(
+    history: &HistoryStore,
+    prepared: &PreparedEffect,
+    effect: &pl_core::thread::ThreadEffectBatch,
+    recorded_at: i64,
+    run: &str,
+    local_anchors: &mut BTreeSet<String>,
+) -> Result<Vec<HistoryEvent>> {
+    let database_id = history.database_id();
+    let mut events = Vec::new();
+    // Resolve every anchor predicate before allocating body IDs. Cancellation can then occur only
+    // before this stage's immutable producer bytes exist; once they exist they are retained below.
+    let mut turn_anchors = Vec::with_capacity(prepared.history_turns.len());
+    for turn in prepared.history_turns.iter() {
+        let row = format!("turn:{}", turn.turn_id);
+        let anchor = !local_anchors.contains(&row) && !history.anchor_exists(&row).await?;
+        turn_anchors.push(anchor);
+        if anchor {
+            local_anchors.insert(row);
+        }
+    }
+    let mut source_anchors = Vec::with_capacity(prepared.history_sources.len());
+    for source in prepared.history_sources.iter() {
+        let identity = serde_json::to_string(&source.source)?;
+        let row = format!("source:{identity}");
+        let anchor = !local_anchors.contains(&row) && !history.anchor_exists(&row).await?;
+        source_anchors.push(anchor);
+        if anchor {
+            local_anchors.insert(row);
+        }
+    }
+
+    if let Some(report) = &prepared.parent_report {
+        events.push(delivery_event(
+            history.thread_id(),
+            "parent_report",
+            &report.id,
+            serde_json::to_string(report)?,
+            prepared.run_id,
+            BatchWriteContext {
+                recorded_at,
+                anchor: false,
+                database_id,
+            },
+        )?);
+    }
+    for fact in prepared.review_delivery.iter() {
+        events.push(delivery_event(
+            history.thread_id(),
+            "review_delivery",
+            &fact.message.id,
+            serde_json::to_string(fact)?,
+            prepared.run_id,
+            BatchWriteContext {
+                recorded_at,
+                anchor: false,
+                database_id,
+            },
+        )?);
+    }
+    for fact in prepared.retained_resources.iter() {
+        events.push(crate::studio::history_resources::observed_event(
+            &fact.reference,
+            run,
+            &fact.call_id,
+            fact.turn_id.as_deref(),
+            prepared.sequence,
+            recorded_at,
+            database_id,
+        )?);
+    }
+    for (turn, anchor) in prepared.history_turns.iter().zip(turn_anchors) {
+        let event = turn_event(
+            format!("turn:{}:{}:{}", run, turn.turn_id, prepared.sequence),
+            turn,
+            prepared.history_turn_details.get(&turn.turn_id),
+            recorded_at,
+            anchor,
+            database_id,
+        )?;
+        events.push(event);
+    }
+    for (index, (source, anchor)) in prepared
+        .history_sources
+        .iter()
+        .zip(source_anchors)
+        .enumerate()
+    {
+        let (continuation_payload, entity_override, run_override, turn_override) =
+            if let crate::HistorySource::Operation { operation_id } = &source.source
+                && let Some(operation) = effect
+                    .continuations
+                    .iter()
+                    .find(|operation| &operation.request.operation_id == operation_id)
+            {
+                let payload = pl_core::context::OpaquePayload::new(
+                    "pl.core.resume-operation",
+                    1,
+                    serde_json::to_string(operation)?,
+                )?;
+                (
+                    Some(serde_json::to_vec(&payload)?),
+                    Some(operation_id.as_str()),
+                    Some(operation.acceptance_epoch.to_string()),
+                    Some(operation.turn_id.clone()),
+                )
+            } else {
+                (None, None, None, None)
+            };
+        let event = source_event(
+            format!("source:{run}:{}:{index}", prepared.sequence),
+            source,
+            continuation_payload,
+            entity_override,
+            run_override,
+            turn_override,
+            BatchWriteContext {
+                recorded_at,
+                anchor,
+                database_id,
+            },
+        )?;
+        events.push(event);
+    }
+    events.extend(prepared.history_events.iter().cloned());
+    Ok(events)
 }

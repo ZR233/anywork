@@ -49,7 +49,7 @@ pub(crate) fn preparer(
     route: &ResolvedModelRoute,
     model: ThreadModel,
     mode: OpenAiCompactionMode,
-    modes: crate::mode::ThreadModeManager,
+    modes: Option<crate::mode::ThreadModeManager>,
     models: &pl_model::config::AgentModelConfig,
 ) -> ContextPreparer {
     let instruction_binding = instruction_binding(route, &model);
@@ -78,7 +78,7 @@ pub(crate) fn preparer(
 #[derive(Debug)]
 struct StudioCompaction {
     model: ThreadModel,
-    modes: crate::mode::ThreadModeManager,
+    modes: Option<crate::mode::ThreadModeManager>,
     reasoning_effort: Option<String>,
     context_window: Option<u64>,
     options: ThreadCompactionOptions,
@@ -121,7 +121,7 @@ impl StudioCompaction {
             mode,
             mutations: mode_mutations,
             new_turn,
-        } = freeze_mode_for_turn(&mut request, &self.modes)?;
+        } = freeze_mode_for_turn(&mut request, self.modes.as_ref())?;
         if mode.as_ref().is_some_and(|mode| mode.workflow().is_some()) && !self.supports_workflow {
             return Err(receipt_error(std::io::Error::other(
                 "workflow Mode requires a model supporting function calling",

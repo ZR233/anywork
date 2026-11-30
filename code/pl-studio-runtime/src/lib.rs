@@ -16,6 +16,7 @@ mod tool_json;
 
 mod account_usage;
 pub mod agent;
+mod agent_host;
 pub(crate) mod approval;
 mod bots;
 pub(crate) mod channel_output;

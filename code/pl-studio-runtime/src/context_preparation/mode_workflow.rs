@@ -15,18 +15,19 @@ pub(super) struct ModePreparation {
 
 pub(super) fn freeze_mode_for_turn(
     request: &mut ContextPreparationRequest,
-    modes: &crate::mode::ThreadModeManager,
+    modes: Option<&crate::mode::ThreadModeManager>,
 ) -> Result<ModePreparation, pl_core::model::ModelError> {
-    if request
-        .extensions
-        .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION)
-    {
+    let Some(modes) = modes.filter(|_| {
+        !request
+            .extensions
+            .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION)
+    }) else {
         return Ok(ModePreparation {
             mode: None,
             mutations: Vec::new(),
             new_turn: false,
         });
-    }
+    };
     let record = request
         .extensions
         .get(crate::mode::MODE_EXTENSION)

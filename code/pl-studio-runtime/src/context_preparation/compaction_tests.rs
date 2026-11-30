@@ -29,15 +29,20 @@ fn turn(id: &str, text: &str) -> TurnInput {
 
 #[tokio::test]
 async fn shorter_repair_above_automatic_threshold_sends_only_one_compaction() -> Result<()> {
-    run_context_repair(false).await
+    run_context_repair(false, true).await
 }
 
 #[tokio::test]
 async fn completed_compaction_with_changed_skill_input_is_not_sent_again() -> Result<()> {
-    run_context_repair(true).await
+    run_context_repair(true, true).await
 }
 
-async fn run_context_repair(change_skill: bool) -> Result<()> {
+#[tokio::test]
+async fn standalone_turn_compacts_without_a_mode_snapshot() -> Result<()> {
+    run_context_repair(false, false).await
+}
+
+async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     use axum::{
         Json, Router,
         http::{StatusCode, header::CONTENT_TYPE},
@@ -143,18 +148,20 @@ async fn run_context_repair(change_skill: bool) -> Result<()> {
         ModelFactory::new(model.clone()).open_session().await?,
     )?;
     let modes = crate::mode::ThreadModeManager::default();
-    let mode = crate::studio::thread::register_builtins(&modes)?
-        .mode(&crate::mode::ThreadModeId::auto())
-        .context("Auto mode")?;
-    thread
-        .mutate_extensions(vec![ExtensionMutation::Put {
-            id: crate::mode::MODE_EXTENSION.into(),
-            expected_revision: None,
-            payload: crate::mode::encode_mode_snapshot(&crate::mode::SavedThreadMode::capture(
-                &mode, None,
-            ))?,
-        }])
-        .await?;
+    if with_mode {
+        let mode = crate::studio::thread::register_builtins(&modes)?
+            .mode(&crate::mode::ThreadModeId::auto())
+            .context("Auto mode")?;
+        thread
+            .mutate_extensions(vec![ExtensionMutation::Put {
+                id: crate::mode::MODE_EXTENSION.into(),
+                expected_revision: None,
+                payload: crate::mode::encode_mode_snapshot(
+                    &crate::mode::SavedThreadMode::capture(&mode, None),
+                )?,
+            }])
+            .await?;
+    }
     let skill =
         |description| pl_core::context::OpaquePayload::new(SKILL_VIEW_FORMAT, 1, description);
     if change_skill {
@@ -198,7 +205,7 @@ async fn run_context_repair(change_skill: bool) -> Result<()> {
             &route,
             model,
             OpenAiCompactionMode::Local,
-            modes,
+            with_mode.then_some(modes),
             &config.models,
         )))
         .await?;

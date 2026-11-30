@@ -297,10 +297,10 @@ impl StudioThreadFactory {
                 drop(hosted);
                 Ok(None)
             }
-            NativeModelAvailability::Bind => crate::studio::model_binding::configured_model(
+            NativeModelAvailability::Bind => crate::agent_host::configured_model(
                 route,
                 config,
-                self.services.thread_modes.clone(),
+                Some(self.services.thread_modes.clone()),
                 hosted,
             )
             .map(Some)
