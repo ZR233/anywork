@@ -527,7 +527,6 @@ async fn spawn_child(
 
 #[tokio::test]
 async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled() -> Result<()> {
-    use futures::StreamExt;
     use pl_core::{thread::ThreadError, tool::opaque::RegistryError};
 
     with_mixed_root(true, |fixture, owner, caller, host| {

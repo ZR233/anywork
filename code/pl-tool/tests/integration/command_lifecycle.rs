@@ -45,17 +45,40 @@ impl ModelSession for Script {
         tokio::task::yield_now().await;
         // Background completion is also an inbox wake. Reissue the same selected-task
         // wait after such a wake, using a new call identity and the original task IDs.
-        let retry = request.context.records.iter().rev().find(|record| matches!(&record.source, pl_core::context::ContextSource::ToolResult { tool_id, .. } if tool_id == "wait")).and_then(|record| {
-            let pl_core::context::ContextSource::ToolResult { call_id, tool_id } = &record.source else { return None; };
-            if tool_id != "wait" { return None; }
+        let latest_wait = request.context.records.iter().rev().find(|record| {
+            matches!(
+                &record.source,
+                pl_core::context::ContextSource::ToolResult { tool_id, .. } if tool_id == "wait"
+            )
+        });
+        let retry = latest_wait.and_then(|record| {
+            let pl_core::context::ContextSource::ToolResult { call_id, .. } = &record.source else {
+                return None;
+            };
             let result = record.content.iter().find_map(|content| match content {
-                pl_core::context::ContextContent::Text { text } => serde_json::from_str::<Value>(text).ok(),
+                pl_core::context::ContextContent::Text { text } => {
+                    serde_json::from_str::<Value>(text).ok()
+                }
                 _ => None,
             })?;
-            if !result["tasks"].as_array()?.iter().any(|task| task["status"] == "running") { return None; }
-            assert_eq!(result["timedOut"], false, "selected command tasks must settle before the wait deadline");
-            eprintln!("wait wake: {result}");
-            let mut call = request.context.records.iter().flat_map(|record| record.tool_calls.iter()).find(|call| &call.call_id == call_id)?.clone();
+            let still_running = result["tasks"]
+                .as_array()?
+                .iter()
+                .any(|task| task["status"] == "running");
+            if !still_running {
+                return None;
+            }
+            assert_eq!(
+                result["timedOut"], false,
+                "selected command tasks must settle before the wait deadline"
+            );
+            let mut call = request
+                .context
+                .records
+                .iter()
+                .flat_map(|record| record.tool_calls.iter())
+                .find(|call| &call.call_id == call_id)?
+                .clone();
             call.call_id = format!("retry-{}", request.attempt_id);
             Some(call)
         });
