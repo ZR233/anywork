@@ -19,7 +19,6 @@ pub(crate) struct ToolBinding {
     pub incarnation: std::sync::Arc<()>,
     pub authorization: pl_core::tool::opaque::ToolAuthorization,
     pub catalog: Option<std::sync::Arc<pl_tool::skill::FrozenSkillCatalog>>,
-    pub initial_skill_prompt: String,
     pub policy_key: String,
     pub policies:
         std::collections::BTreeMap<String, pl_core::tool::execution_policy::ExecutionPolicyHandle>,
@@ -164,12 +163,7 @@ impl StudioThreadFactory {
         {
             facts.push(fact);
         }
-        let prompt = binding
-            .catalog
-            .as_ref()
-            .map(|catalog| pl_tool::skill::build_skills_prompt_from_catalog(catalog.snapshot()))
-            .unwrap_or_default();
-        if let Some(fact) = catalog_fact(prompt, &binding.initial_skill_prompt, snapshot) {
+        if let Some(fact) = obsolete_catalog_fact(&snapshot.runtime_facts) {
             facts.push(fact);
         }
         facts
@@ -521,29 +515,37 @@ impl StudioThreadFactory {
     }
 }
 
-fn catalog_fact(
-    prompt: String,
-    initial: &str,
-    snapshot: &ThreadSnapshot,
+fn obsolete_catalog_fact(
+    runtime_facts: &[pl_core::thread::RuntimeFact],
 ) -> Option<pl_core::thread::RuntimeFact> {
-    let previous = snapshot
-        .runtime_facts
+    let previous = runtime_facts
         .iter()
-        .find(|fact| fact.source_id == "studio.skills");
-    if previous.is_none() && prompt == initial {
-        return None;
-    }
-    let fact = pl_core::thread::RuntimeFact {
+        .find(|fact| fact.source_id == "studio.skills")?;
+    (!previous.content.is_empty()).then(|| pl_core::thread::RuntimeFact {
         source_id: "studio.skills".into(),
-        content: if prompt.is_empty() {
-            Vec::new()
-        } else {
-            vec![pl_core::context::ContextContent::Text {
-                text: prompt.into(),
-            }]
-        },
-    };
-    (previous != Some(&fact)).then_some(fact)
+        content: Vec::new(),
+    })
+}
+
+#[cfg(test)]
+mod skill_fact_tests {
+    use super::*;
+    use pl_core::context::ContextContent;
+
+    #[test]
+    fn removes_only_the_active_legacy_skill_catalog_fact() {
+        let old_fact = pl_core::thread::RuntimeFact {
+            source_id: "studio.skills".into(),
+            content: vec![ContextContent::Text {
+                text: "old catalog rows".into(),
+            }],
+        };
+        let replacement = obsolete_catalog_fact(std::slice::from_ref(&old_fact)).unwrap();
+        assert_eq!(replacement.source_id, "studio.skills");
+        assert!(replacement.content.is_empty());
+        assert!(obsolete_catalog_fact(std::slice::from_ref(&replacement)).is_none());
+        assert!(obsolete_catalog_fact(&[]).is_none());
+    }
 }
 
 pub(super) async fn ensure_frozen_ssh_profile(

@@ -206,13 +206,11 @@ async fn workspace_instructions(
     )
     .await?;
     append_documents(&mut text, documents);
-    if let Some((catalog, _)) = &binding.skills {
+    if binding.skills.is_some() {
         text.push_str("\nHost skills use anywork_skills_list and anywork_skill_view, including support files. \
             Use anywork_skill_manage only when present. Unprefixed skill tool names in the index or \
             documents refer to these host tools, not the external agent's own skill catalog.\n");
-        text.push_str(&pl_tool::skill::build_skills_prompt_from_catalog(
-            catalog.snapshot(),
-        ));
+        text.push_str(pl_tool::skill::SKILLS_USAGE_INSTRUCTION);
     }
     Ok(text)
 }

@@ -88,27 +88,11 @@ impl InstructionAssembler {
                 &config.developer,
             );
         }
-        if let Some(skills) = request.skills.filter(|skills| skills.enabled) {
-            let prompt = request
-                .skill_catalog
-                .map(pl_tool::skill::build_skills_prompt_from_catalog)
-                .map(Some)
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    pl_tool::skill::build_skills_prompt(request.workspace_root, skills, None)
-                });
-            match prompt {
-                Ok(Some(skills)) => {
-                    snapshot.push_developer(
-                        InstructionSource::new(InstructionSourceKind::Skills, "skills"),
-                        &skills,
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "failed to load skills prompt");
-                }
-            }
+        if request.skills.is_some_and(|skills| skills.enabled) {
+            snapshot.push_developer(
+                InstructionSource::new(InstructionSourceKind::Skills, "skills"),
+                pl_tool::skill::SKILLS_USAGE_INSTRUCTION,
+            );
         }
 
         if let Some(config) = config_instructions {
@@ -264,6 +248,10 @@ mod tests {
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
     use pl_model::model::ModelDefinition;
     use pl_tool::environment::{ExecutionEnvironment, ExecutionOs, ShellDialect};
+    use pl_tool::skill::{
+        SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
+        SkillSourceKind, SkillsConfig,
+    };
 
     #[test]
     fn assembler_trims_unavailable_skills_delegation_and_marks_non_interactive_cli() {
@@ -306,5 +294,74 @@ mod tests {
                 "unexpected tool example {tutorial}"
             );
         }
+    }
+
+    #[test]
+    fn resident_skill_instruction_is_independent_of_catalog_contents() {
+        let model = ModelDefinition::compatible("gpt-6-luna");
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let assemble = |catalog: &SkillCatalog| {
+            InstructionAssembler::assemble(InstructionAssemblyRequest {
+                instructions: None,
+                skills: Some(&SkillsConfig::default()),
+                skill_catalog: Some(catalog),
+                agent: &agent,
+                mode: None,
+                model: &model,
+                workspace_root: dir.path(),
+                current_dir: dir.path(),
+                workspace_documents: None,
+                delegation_preference: None,
+                execution_environment: None,
+                non_interactive: false,
+                delegation_available: true,
+            })
+            .unwrap()
+        };
+        let empty = SkillCatalog {
+            project_dir: dir.path().join(".agents/skills"),
+            skills: Vec::new(),
+            warnings: Vec::new(),
+            complete: true,
+        };
+        let with_unrelated_skill = SkillCatalog {
+            skills: vec![SkillMetadata {
+                name: "unrelated-added-skill".into(),
+                description: "a description that must remain per-task only".into(),
+                category: None,
+                platforms: Vec::new(),
+                source: SkillSourceKind::Project,
+                path: dir.path().join("unrelated-added-skill/SKILL.md"),
+                provider_id: SkillProviderId::new("fixture").unwrap(),
+                invocation: SkillInvocationPolicy::default(),
+                resource_base: SkillResourceBase::Directory {
+                    path: dir.path().join("unrelated-added-skill"),
+                },
+            }],
+            ..empty.clone()
+        };
+
+        let first = assemble(&empty);
+        let second = assemble(&with_unrelated_skill);
+        assert_eq!(first.trusted_text(), second.trusted_text());
+        let skill_block = first
+            .developer
+            .iter()
+            .find(|block| block.source.kind == InstructionSourceKind::Skills)
+            .unwrap();
+        assert_eq!(
+            skill_block.content,
+            pl_tool::skill::SKILLS_USAGE_INSTRUCTION
+        );
+        assert!(!first.trusted_text().contains("unrelated-added-skill"));
+        assert!(
+            pl_tool::skill::build_skill_suggestions_from_catalog(
+                &with_unrelated_skill,
+                "unrelated-added-skill",
+                &[],
+            )
+            .is_some()
+        );
     }
 }
