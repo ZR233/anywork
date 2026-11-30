@@ -737,19 +737,18 @@ void main() {
     expect(find.byType(WorkGroupMemberView), findsNWidgets(12));
     expect(find.textContaining('思考 ·'), findsNothing);
     expect(
-      find.text('正在运行 cargo flutter test --no-pub test/ui'),
+      find.text('cargo flutter test --no-pub test/ui · 正在运行'),
       findsOneWidget,
     );
     expect(
-      find.text('已运行 cargo test -p pl-studio-runtime timeline::'),
+      find.text('cargo test -p pl-studio-runtime timeline:: · 已完成'),
       findsOneWidget,
     );
-    expect(find.text('运行失败 cargo flutter analyze'), findsOneWidget);
-    expect(find.byIcon(Icons.terminal), findsNWidgets(2));
-    expect(find.byIcon(Icons.error_outline), findsOneWidget);
+    expect(find.text('cargo flutter analyze · 运行失败'), findsOneWidget);
+    expect(find.byIcon(Icons.terminal), findsNWidgets(3));
     expect(find.textContaining('退出码 101'), findsOneWidget);
     expect(
-      find.text('后台运行 cargo xtask preview-gui --headless'),
+      find.text('cargo xtask preview-gui --headless · 后台运行'),
       findsOneWidget,
     );
     expect(find.byType(StudioCompactChip), findsOneWidget);

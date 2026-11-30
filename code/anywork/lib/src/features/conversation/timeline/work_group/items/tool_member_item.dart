@@ -181,10 +181,14 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
         item.attachments.isNotEmpty && context.attachmentBuilder != null;
 
     WidgetBuilder? additionalBuilder;
-    if (hasLiveTail || hasAttachments) {
+    if (hasLiveTail ||
+        hasAttachments ||
+        context.additionalContentBuilder != null) {
       additionalBuilder = (_) => Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (context.additionalContentBuilder case final builder?)
+            Builder(builder: builder),
           if (hasLiveTail)
             StudioCodeBlock(
               text: member.resultPreview!,

@@ -1040,7 +1040,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
 
 #[tokio::test]
 async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed() {
-    for signal in [None, Some(15)] {
+    for (signal, forward) in [(None, false), (None, true), (Some(15), false)] {
         let root = tempfile::tempdir().unwrap();
         let backend = pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap();
         let definition = pl_tool::exec::exec_definition();
@@ -1077,11 +1077,14 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
         } else {
             "assert(ok and r.exitCode==7 and r.signal==nil)"
         };
-        let code = format!(
-            "local ok,r=pcall(function() return tools.exec_command({{command={}}}) end); {}; assert(r.stderr==string.rep('诊断'..string.char(10),4096)..'expected failing test'..string.char(10)..'FINAL_DIAGNOSTIC'); return {{exitCode=r.exitCode,signal=r.signal,stderr=r.stderr}}",
-            serde_json::to_string(&command_text).unwrap(),
-            checks,
-        );
+        let command_arg = serde_json::to_string(&command_text).unwrap();
+        let code = if forward {
+            format!("return tools.exec_command({{command={command_arg}}})")
+        } else {
+            format!(
+                "local ok,r=pcall(function() return tools.exec_command({{command={command_arg}}}) end); {checks}; assert(r.stderr==string.rep('诊断'..string.char(10),4096)..'expected failing test'..string.char(10)..'FINAL_DIAGNOSTIC'); return {{exitCode=r.exitCode,signal=r.signal,stderr=r.stderr}}",
+            )
+        };
         let model = host::Calls {
             calls: [("exec".into(), serde_json::json!({"code": code}).to_string())].into(),
             requests: requests.clone(),
@@ -1146,6 +1149,13 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             .flat_map(|effect| effect.deliveries.iter())
             .find(|d| d.call_id == parent.call_id)
             .unwrap();
+        let details = parent_delivery.output.details().unwrap();
+        assert_eq!(
+            details.get("forwardsNestedResults"),
+            forward.then_some(&serde_json::Value::Bool(true)),
+            "signal {signal:?}, forwards the original result {forward}"
+        );
+        assert_eq!(details["nestedCallIds"], serde_json::json!([child.call_id]));
         let selected: serde_json::Value = parent_delivery.output.data().unwrap().clone();
         let selected: serde_json::Value =
             serde_json::from_str(selected["output"].as_str().unwrap()).unwrap();
@@ -1156,7 +1166,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
         let model_context =
             serde_json::to_string(&requests.lock().unwrap().last().unwrap().context).unwrap();
         assert!(model_context.contains("expected failing test"));
-        assert!(!model_context.contains("UNSELECTED_STDOUT"));
+        assert_eq!(model_context.contains("UNSELECTED_STDOUT"), forward);
         assert_eq!(
             std::fs::read_to_string(root.path().join("invocation-count")).unwrap(),
             "once\n"

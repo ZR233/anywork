@@ -157,7 +157,8 @@ fn supplement_output(
         output.attachments().to_vec(),
         artifacts,
         output.exit_code(),
-    ))
+    )
+    .with_forwarded_call_ids(output.forwarded_call_ids().to_vec()))
 }
 
 fn project_invocation(
@@ -360,6 +361,9 @@ fn terminal(delivery: &ToolDelivery, at: i64) -> Result<ThreadToolState, Project
     );
     Ok(match &delivery.outcome {
         ToolOutcome::Succeeded => {
+            let output = output.with_forwarded_call_ids(pl_tool::lua::saved_forwarded_call_ids(
+                delivery.output.details(),
+            ));
             ThreadToolState::Succeeded(crate::SucceededThreadTool::new(at, output))
         }
         ToolOutcome::Failed(error) => ThreadToolState::Failed(crate::FailedThreadTool::new(
@@ -525,6 +529,89 @@ mod tool_data_tests {
         };
         assert!(done.output().output_artifacts().is_empty());
         assert_eq!(done.output().result(), text_content(&content));
+    }
+
+    #[test]
+    fn forwarded_child_ids_follow_success_through_the_work_group_output_descriptor()
+    -> anyhow::Result<()> {
+        use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
+        use crate::studio::runtime::chat_item::{
+            atom, build_event_from_draft, completion_draft, static_state,
+        };
+        use crate::timeline::{WorkGroupMember, fold_work_group_members};
+
+        let ids = ["nested-call-a", "nested-call-b"];
+        let proven = json!({"nestedCallIds": ids, "forwardsNestedResults": true});
+        for (details, outcome, expected) in [
+            (proven.clone(), ToolOutcome::Succeeded, Some(json!(ids))),
+            (json!({"nestedCallIds": ids}), ToolOutcome::Succeeded, None),
+            (proven, ToolOutcome::Cancelled, None),
+        ] {
+            let mut delivery = delivery(ToolData::Absent, vec![text("saved result")]);
+            delivery.tool_id = "exec".into();
+            delivery.output = delivery.output.with_details(details);
+            delivery.outcome = outcome;
+            let state = terminal(&delivery, 2)?;
+            let item = ExecutionItem::new(
+                "parent-tool".into(),
+                crate::ItemStamp {
+                    thread_id: "thread".into(),
+                    turn_id: "turn".into(),
+                    ordinal: 1,
+                    revision: 1,
+                    created_at: 1,
+                    updated_at: 2,
+                },
+                ExecutionShape::Tool(ThreadToolItem::new(
+                    ThreadToolInvocation::new(
+                        delivery.call_id.clone(),
+                        delivery.tool_id,
+                        "{}".into(),
+                    ),
+                    state,
+                )),
+            );
+            let repaired = project_repaired_tool_call("thread", &item, &[], 3)?;
+            for state in [
+                item.state().clone(),
+                static_state(item.state()),
+                repaired[0].state().clone(),
+            ] {
+                let ExecutionShape::Tool(tool) = state else {
+                    panic!("expected a projected tool call");
+                };
+                let output = serde_json::to_value(tool.terminal_output().unwrap())?;
+                assert_eq!(output.get("forwardedCallIds"), expected.as_ref());
+            }
+
+            let draft = completion_draft(&item, 1, "database", None)?;
+            let mut event = HistoryEvent::new(
+                "finished-parent",
+                HistoryEventKind::ToolCompleted,
+                HistoryTimelineRole::Work,
+                2000,
+            );
+            build_event_from_draft(&mut event, &atom(&item), &draft, "database", Vec::new())?;
+            let members = fold_work_group_members(vec![event.to_record()]);
+            let [WorkGroupMember::ToolCall { payload_json, .. }] = members.as_slice() else {
+                panic!("expected a terminal work group tool member");
+            };
+            let payload: serde_json::Value = serde_json::from_str(payload_json)?;
+            assert_eq!(
+                payload.pointer("/data/state/output/forwardedCallIds"),
+                expected.as_ref()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stored_tool_output_before_forwarding_keeps_the_field_absent() -> anyhow::Result<()> {
+        let persisted = json!({"result": "previously saved", "exitCode": 7});
+        let output: ThreadToolOutput = serde_json::from_value(persisted.clone())?;
+        assert!(output.forwarded_call_ids().is_empty());
+        assert_eq!(serde_json::to_value(output)?, persisted);
+        Ok(())
     }
 
     #[test]

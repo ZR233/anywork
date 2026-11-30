@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/completion_run_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_bar.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
@@ -18,10 +19,175 @@ import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
 import '../support/test_app_lifecycle.dart';
 import '../support/test_statistics_feed.dart';
+import '../support/work_group_forwarding_fixtures.dart';
 
 const _threadId = 'thread-main';
 
 void main() {
+  testWidgets('live and loaded historical groups share forwarding disclosure', (
+    tester,
+  ) async {
+    final parent = forwardingExec(
+      seq: 2,
+      forwardedCallIds: ['second', 'first'],
+    );
+    final first = forwardingTool(callId: 'first', seq: 3);
+    final second = forwardingTool(
+      callId: 'second',
+      seq: 4,
+      name: 'Second operation',
+    );
+    final members = <WorkGroupMember>[parent, first, second];
+    final transport = RecordingDemoTransport()
+      ..onFeedOpened = (feed) {
+        feed.mapReset = (reset) => TimelineReset(
+          items: [
+            feedUser('msg:1', 1, 'Inspect the project', inputId: 'input-1'),
+            const TimelineWorkGroup(
+              id: 'work:2',
+              firstSeq: 2,
+              lastSeq: 4,
+              afterBoundarySeq: 1,
+              beforeBoundarySeq: 5,
+              memberCount: 3,
+              summary: '',
+              status: WorkGroupStatus.completed,
+            ),
+            feedAssistant('msg:5', 5, 'Inspection finished', turnId: 'turn-1'),
+          ],
+          hasMoreOlder: false,
+          revision: reset.revision,
+        );
+        feed.onLoadMembers = (_, _) async => members;
+      };
+    final graph = testAppGraph(
+      transport: transport,
+      statisticsFeed: const TestStatisticsFeedPort(),
+      clientId: 'forwarding-live-history',
+    );
+    await tester.binding.setSurfaceSize(const Size(1000, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    addTearDown(() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      final report = await pumpClientFuture(
+        tester,
+        graph.close(budget: testCloseBudget()),
+        'close forwarding fixture',
+      );
+      expect(report.complete, isTrue);
+    });
+    await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appGraphProvider.overrideWithValue(graph)],
+        child: MaterialApp(
+          theme: pureStudioTheme(),
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const Scaffold(
+            body: Column(
+              children: [
+                Expanded(child: TimelineConnector(threadId: _threadId)),
+                LiveStatusBar(threadId: _threadId),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    graph.setConversationPageVisible(true);
+    await pumpClientFuture(
+      tester,
+      graph.client.directoryCommands.selectThread(_threadId),
+      'select forwarding thread',
+    );
+    await pumpClientFuture(
+      tester,
+      timelineReady(graph.timeline, _threadId),
+      'forwarding reset',
+    );
+    final lease = graph.timeline.lease(_threadId)!;
+    final originalMessages = lease.controller.messages.toList();
+    final feed = transport.feedFor(_threadId);
+    expect(feed.memberRequests, isEmpty);
+    feed.emit(
+      ConversationLiveStatus(
+        snapshot: LiveStatusSnapshot(
+          revision: 10,
+          phase: LiveStatusWorking(items: members),
+          attentions: const [],
+          suppressedByInteraction: false,
+        ),
+      ),
+    );
+    final liveDisclosure = find.byKey(
+      const ValueKey('live-work-disclosure:thread-main'),
+    );
+    await pumpClientUntil(
+      tester,
+      () => liveDisclosure.evaluate().isNotEmpty,
+      'live group visible',
+    );
+    await tester.tap(liveDisclosure);
+    await pumpClientUntil(
+      tester,
+      () => find.text('Inspect project · Completed').evaluate().isNotEmpty,
+      'projected live members',
+    );
+    expect(find.text('Second operation · Completed'), findsOneWidget);
+    expect(find.text('exec · Completed'), findsNothing);
+    expect(feed.memberRequests, isEmpty);
+
+    await tester.tap(
+      find.byKey(const ValueKey('completion-run-header:work:2')),
+    );
+    await pumpClientUntil(
+      tester,
+      () => find.text('Inspect project · Completed').evaluate().length == 2,
+      'projected historical members',
+    );
+    // Members mount at the start of the disclosure animation while still
+    // clipped. Finish that animation before scrolling or hit-testing them.
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Second operation · Completed'), findsNWidgets(2));
+    expect(find.text('exec · Completed'), findsNothing);
+    expect(feed.memberRequests, [(afterSeq: 1, beforeSeq: 5)]);
+
+    for (final scope in [
+      find.byType(CompletionRunConnector),
+      find.byType(LiveStatusBar),
+    ]) {
+      final target = find.descendant(
+        of: scope,
+        matching: find.text('Inspect project · Completed'),
+      );
+      expect(target, findsOneWidget);
+      await tester.ensureVisible(target);
+      // Scrolling invalidates layout; hit-test only after the next frame.
+      await tester.pump();
+      expect(target.hitTestable(), findsOneWidget);
+      await tester.tap(target.hitTestable());
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.descendant(of: scope, matching: find.text('exec · Completed')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: scope,
+          matching: find.text('Original child result'),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.text('exec · Completed'), findsNWidgets(2));
+    expect(find.text('Original child result'), findsNWidgets(2));
+    expect(lease.controller.messages, originalMessages);
+    expect(members, [parent, first, second]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'live work and streaming text leave sealed timeline rows intact',
     (tester) async {

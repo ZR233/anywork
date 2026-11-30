@@ -62,7 +62,7 @@ String toolStatusTitle(AppLocalizations l10n, String status, String name) {
     'waiting' => l10n.timelineToolWaiting(label),
     'cancelling' => l10n.timelineToolCancelling(label),
     'interrupted' => l10n.timelineToolInterrupted(label),
-    'succeeded' || 'completed' => l10n.timelineToolCompleted(label),
+    'succeeded' || 'completed' => '$label · ${l10n.timelineToolStateCompleted}',
     'failed' => l10n.timelineToolFailed(label),
     'denied' => l10n.timelineToolDenied(label),
     'cancelled' => l10n.timelineToolCancelled(label),

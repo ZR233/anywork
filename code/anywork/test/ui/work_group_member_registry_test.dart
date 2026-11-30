@@ -401,7 +401,7 @@ void main() {
       );
 
       expect(find.byType(TimelineToolItemView), findsOneWidget);
-      expect(find.text('正在运行 cargo test'), findsOneWidget);
+      expect(find.text('cargo test · 正在运行'), findsOneWidget);
       expect(find.text('用时 2 秒'), findsOneWidget);
       expect(find.textContaining('[stderr]'), findsNothing);
 

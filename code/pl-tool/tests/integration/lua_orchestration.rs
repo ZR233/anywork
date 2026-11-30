@@ -176,11 +176,12 @@ impl HistorySink for RecordingSink {
 
 #[tokio::test]
 async fn real_thread_retains_nested_originals_without_putting_them_into_model_history() {
-    for (fail, denied, select_reference) in [
-        (false, false, false),
-        (false, false, true),
-        (true, false, false),
-        (false, true, false),
+    for (fail, denied, select_reference, full_return) in [
+        (false, false, false, false),
+        (false, false, true, false),
+        (false, false, true, true),
+        (true, false, false, false),
+        (false, true, false, false),
     ] {
         let expected_calls = if denied { 0 } else { 3 };
         let sink = RecordingSink::default();
@@ -188,6 +189,8 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
         let requests = Arc::new(Mutex::new(Vec::new()));
         let code = if fail || denied {
             "local function child() local ok,err=pcall(function() return tools.child(args) end); assert(not ok); if err.output then assert(err.output.reference=='PLAIN_IMAGE') end end; parallel({child,child,child}); return 'handled'".to_owned()
+        } else if full_return {
+            "local function child() return tools.child(args) end; return parallel({child,child,child})".to_owned()
         } else {
             let selection = if select_reference {
                 "reference"
@@ -261,6 +264,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             .iter()
             .find(|delivery| delivery.tool_id == "exec")
             .unwrap();
+        assert!(pl_tool::lua::saved_forwarded_call_ids(parent.output.details()).is_empty());
         assert!(
             matches!(&child.target,ToolDeliveryTarget::Nested{parent_call_id} if parent_call_id==&parent.call_id)
         );
@@ -294,7 +298,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-        assert!(!serialized.contains("PRIVATE_INTERMEDIATE"));
+        assert_eq!(serialized.contains("PRIVATE_INTERMEDIATE"), full_return);
         assert_eq!(serialized.contains("LUA_IMAGE"), !fail && !denied);
         assert_eq!(parent.output.content().iter().any(|part| matches!(part, ContextContent::Resource { reference } if reference.id() == "PLAIN_IMAGE")), select_reference);
         assert_eq!(

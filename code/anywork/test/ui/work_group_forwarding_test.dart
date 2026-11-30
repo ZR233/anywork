@@ -1,0 +1,369 @@
+import 'dart:convert';
+
+import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/work_group_members_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/work_group_presentation.dart';
+import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork_client/models.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../support/work_group_forwarding_fixtures.dart';
+
+Widget _host(Widget child, {String language = 'en'}) => MaterialApp(
+  locale: Locale(language),
+  theme: pureStudioTheme(),
+  localizationsDelegates: [
+    AppLocalizations.delegate,
+    ...GlobalMaterialLocalizations.delegates,
+  ],
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: Scaffold(body: SingleChildScrollView(child: child)),
+);
+
+void main() {
+  test(
+    'single and multiple forwarding keeps display order and original identity',
+    () {
+      final parent = forwardingExec(forwardedCallIds: ['later', 'first']);
+      final first = forwardingTool(callId: 'first', seq: 2);
+      final later = forwardingTool(
+        callId: 'later',
+        seq: 3,
+        name: 'Second operation',
+      );
+      final members = <WorkGroupMember>[parent, first, later];
+      final rows = workGroupPresentation(members);
+      expect(rows.map((row) => row.member), [first, later]);
+      expect(rows.first.member, same(first));
+      expect(rows.first.forwardedCalls.single, same(parent));
+      expect(rows.last.forwardedCalls, isEmpty);
+      expect(members, [parent, first, later]);
+      final single = workGroupPresentation([
+        first,
+        forwardingExec(forwardedCallIds: ['first']),
+      ]);
+      expect(single.single.member, same(first));
+      expect(single.single.forwardedCalls.single.callId, 'parent');
+    },
+  );
+
+  test(
+    'missing, independent, cross-group and non-contractual calls stay visible',
+    () {
+      final target = forwardingTool(callId: 'child', seq: 2);
+      for (final ids in <Object?>[
+        null,
+        <String>[],
+        ['outside'],
+        ['child', 'outside'],
+        ['child', 'child'],
+        [''],
+        [1],
+        'child',
+      ]) {
+        final parent = forwardingExec(forwardedCallIds: ids);
+        final rows = workGroupPresentation([parent, target]);
+        expect(rows.map((row) => row.member), [parent, target], reason: '$ids');
+        expect(rows.every((row) => row.forwardedCalls.isEmpty), isTrue);
+      }
+      final independent = forwardingExec(
+        result: 'An independently authored result',
+      );
+      expect(workGroupPresentation([independent, target]).length, 2);
+      final shell = forwardingTool(
+        callId: 'shell',
+        seq: 1,
+        name: 'exec_command',
+        contract: 'builtin.exec@2',
+        forwardedCallIds: ['child'],
+        arguments: '{"command":"cargo test"}',
+      );
+      expect(workGroupPresentation([shell, target]).length, 2);
+      final chain = forwardingExec(
+        callId: 'nested',
+        seq: 2,
+        forwardedCallIds: ['child'],
+      );
+      final outer = forwardingExec(forwardedCallIds: ['nested']);
+      expect(
+        workGroupPresentation([outer, chain, target]).map((row) => row.member),
+        [outer, chain, target],
+      );
+      final duplicate = forwardingTool(callId: 'child', seq: 3);
+      final linked = forwardingExec(forwardedCallIds: ['child']);
+      expect(workGroupPresentation([linked, target, duplicate]).length, 3);
+      final uncontracted = WorkGroupToolCall(
+        id: 'uncontracted',
+        seq: 1,
+        callId: 'parent',
+        toolName: 'exec',
+        status: 'succeeded',
+        summary: 'exec',
+        bodies: const [],
+        payloadJson: jsonEncode({
+          'data': {
+            'state': {
+              'output': {
+                'forwardedCallIds': ['child'],
+              },
+            },
+          },
+        }),
+      );
+      expect(
+        workGroupPresentation([uncontracted, target]).single.member,
+        same(target),
+      );
+    },
+  );
+
+  test(
+    'all targets must be terminal and presentable; failures keep their own row',
+    () {
+      final first = forwardingTool(callId: 'first', seq: 2);
+      final parent = forwardingExec(forwardedCallIds: ['first', 'second']);
+      for (final status in [
+        'running',
+        'queued',
+        'backgroundStarted',
+        'backgrounded',
+      ]) {
+        final active = forwardingTool(callId: 'second', seq: 3, status: status);
+        expect(
+          workGroupPresentation([parent, first, active]).length,
+          3,
+          reason: status,
+        );
+      }
+      final second = forwardingTool(callId: 'second', seq: 3);
+      for (final status in ['failed', 'cancelled', 'interrupted', 'running']) {
+        final failedParent = forwardingExec(
+          forwardedCallIds: ['first', 'second'],
+          status: status,
+        );
+        expect(
+          workGroupPresentation([failedParent, first, second]).length,
+          3,
+          reason: status,
+        );
+      }
+      final failedChild = forwardingTool(
+        callId: 'second',
+        seq: 3,
+        status: 'failed',
+      );
+      final rows = workGroupPresentation([parent, first, failedChild]);
+      expect(rows.map((row) => row.member), [first, failedChild]);
+      expect(rows.first.forwardedCalls, hasLength(1));
+      final malformed = WorkGroupToolCall(
+        id: 'malformed',
+        callId: 'second',
+        seq: 3,
+        toolName: 'Inspect project',
+        status: 'succeeded',
+        summary: '',
+        bodies: const [],
+        payloadJson: jsonEncode({
+          'contract': 'anywork.chat/1',
+          'type': 'tool',
+          'data': {
+            'invocation': {},
+            'state': {'kind': 'succeeded'},
+          },
+        }),
+      );
+      expect(workGroupPresentation([parent, first, malformed]).length, 3);
+    },
+  );
+
+  for (final isLive in [false, true]) {
+    testWidgets(
+      'forwarding details are reachable once and read lazily (live=$isLive)',
+      (tester) async {
+        const result = 'Original parent result loaded on demand';
+        final reference = BodyRef(
+          databaseId: 'history-db',
+          ownerEventId: 'parent',
+          bodyKey: 'tool.result',
+          bodyId: 'parent-result',
+          role: 'output',
+          byteLength: utf8.encode(result).length,
+        );
+        final parent = forwardingExec(
+          forwardedCallIds: ['second', 'first'],
+          result: null,
+          bodies: [reference],
+        );
+        final first = forwardingTool(callId: 'first', seq: 2);
+        final second = forwardingTool(
+          callId: 'second',
+          seq: 3,
+          name: 'Second operation',
+        );
+        final members = <WorkGroupMember>[parent, first, second];
+        final reads = <BodyRef>[];
+        await tester.pumpWidget(
+          _host(
+            TimelineFeedContent(
+              identity: members,
+              isActive: () => true,
+              readBodyWindow:
+                  (ref, {required offset, required maxBytes}) async {
+                    reads.add(ref);
+                    return BodyWindow(
+                      offset: 0,
+                      text: result,
+                      totalBytes: utf8.encode(result).length,
+                      eof: true,
+                    );
+                  },
+              child: WorkGroupMembersView(members: members, isLive: isLive),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(WorkGroupMemberView), findsNWidgets(2));
+        expect(find.text('Inspect project · Completed'), findsOneWidget);
+        expect(find.text('Second operation · Completed'), findsOneWidget);
+        expect(find.text('exec · Completed'), findsNothing);
+        expect(reads, isEmpty);
+
+        await tester.tap(find.text('Second operation · Completed'));
+        await tester.pumpAndSettle();
+        expect(find.text('exec · Completed'), findsNothing);
+        await tester.tap(find.text('Inspect project · Completed'));
+        await tester.pumpAndSettle();
+        expect(find.text('Original child result'), findsNWidgets(2));
+        expect(find.text('exec · Completed'), findsOneWidget);
+        expect(reads, isEmpty);
+        await tester.ensureVisible(find.text('exec · Completed'));
+        await tester.tap(find.text('exec · Completed'));
+        await tester.pumpAndSettle();
+        expect(reads, [reference]);
+        expect(find.text(result), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  testWidgets(
+    'media keeps its inline attachment when forwarding details are added',
+    (tester) async {
+      final parent = forwardingExec(forwardedCallIds: ['media']);
+      final media = forwardingTool(
+        callId: 'media',
+        seq: 2,
+        name: 'show_files',
+        contract: 'builtin.show_files@1',
+      );
+      await tester.pumpWidget(
+        _host(
+          WorkGroupMembersView(
+            members: [parent, media],
+            attachmentBuilder: (_) => const Text('Original media attachment'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Original media attachment'), findsOneWidget);
+      expect(find.text('exec · Completed'), findsNothing);
+      await tester.tap(find.text('Show files · Completed'));
+      await tester.pumpAndSettle();
+      expect(find.text('Original media attachment'), findsOneWidget);
+      expect(find.text('exec · Completed'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('live completion preserves the target disclosure and identity', (
+    tester,
+  ) async {
+    final parent = forwardingExec(forwardedCallIds: ['child']);
+    Widget display(String status) => _host(
+      WorkGroupMembersView(
+        isLive: true,
+        members: [
+          parent,
+          forwardingTool(callId: 'child', seq: 2, status: status),
+        ],
+      ),
+    );
+    await tester.pumpWidget(display('running'));
+    await tester.pump();
+    expect(find.text('exec · Completed'), findsOneWidget);
+    final target = find.byKey(const ValueKey('tool:child'));
+    final originalElement = tester.element(target);
+    final targetRow = find
+        .descendant(of: target, matching: find.byType(TimelineActivityRow))
+        .first;
+    await tester.tap(targetRow);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpWidget(display('succeeded'));
+    await tester.pumpAndSettle();
+    expect(tester.element(target), same(originalElement));
+    final completedRow = find
+        .descendant(of: target, matching: find.byType(TimelineActivityRow))
+        .first;
+    expect(tester.widget<TimelineActivityRow>(completedRow).expanded, isTrue);
+    expect(
+      find.descendant(of: target, matching: find.text('exec · Completed')),
+      findsOneWidget,
+    );
+    expect(find.text('Inspect project · Completed'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final (language, completed, failed) in [
+    ('zh', '已完成', '运行失败'),
+    ('en', 'Completed', 'Command failed'),
+  ]) {
+    testWidgets(
+      'shell summary keeps target, elapsed and nonzero failure ($language)',
+      (tester) async {
+        for (final (status, exitCode, expected) in [
+          ('succeeded', 0, completed),
+          ('succeeded', 7, failed),
+          ('failed', 7, failed),
+        ]) {
+          final shell = forwardingTool(
+            callId: 'shell',
+            seq: 1,
+            name: 'exec_command',
+            contract: 'builtin.exec@2',
+            status: status,
+            arguments: '{"command":"cargo test"}',
+            exitCode: exitCode,
+          );
+          await tester.pumpWidget(
+            _host(WorkGroupMemberView(member: shell), language: language),
+          );
+          await tester.pumpAndSettle();
+          final row = tester.widget<TimelineActivityRow>(
+            find.byType(TimelineActivityRow),
+          );
+          expect(row.label, 'cargo test · $expected');
+          expect(row.meta, contains(language == 'zh' ? '用时 2 秒' : 'Took 2s'));
+          expect(row.isIssue, exitCode != 0);
+          expect(row.icon, Icons.terminal);
+          expect(find.byIcon(Icons.terminal), findsOneWidget);
+          if (exitCode != 0) {
+            final icon = tester.widget<Icon>(find.byIcon(Icons.terminal));
+            expect(
+              icon.color,
+              Theme.of(tester.element(find.byIcon(Icons.terminal)))
+                  .colorScheme
+                  .error,
+            );
+          }
+          if (exitCode != 0) expect(row.meta, contains('7'));
+          expect(find.byType(TimelineToolItemView), findsOneWidget);
+        }
+      },
+    );
+  }
+}

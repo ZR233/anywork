@@ -408,7 +408,6 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           final resolvedIcon = summary.isStopped && !preserveWhenStopped
               ? Icons.stop_circle_outlined
               : icon;
-          final rowIsIssue = summary.isIssue && !preserveWhenIssue;
           final inWorkGroup =
               widget.workGroupMember ||
               _group?.current?.body is WorkDisplayBlock;
@@ -424,7 +423,8 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             label: summary.label,
             active: active,
             indicatorStyle: active ? runningStyle : idleIndicatorStyle,
-            isIssue: rowIsIssue,
+            isIssue: summary.isIssue,
+            preserveIssueIcon: preserveWhenIssue,
             expanded: expanded,
             expandable: expandable,
             meta: meta,

@@ -42,6 +42,7 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
   TimelineToolIcon buildIcon(TimelineToolItemContext context) =>
       const TimelineToolIcon.data(
         Icons.terminal,
+        preserveWhenIssue: true,
         activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
       );
 
@@ -51,10 +52,21 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
         item.statusString,
         running: l10n.timelineToolCommandRunning,
         failed: l10n.timelineToolCommandFailed,
-        succeeded: l10n.timelineToolCommandSucceeded,
+        succeeded: l10n.timelineToolStateCompleted,
         backgroundStarted: l10n.timelineToolStateBackgroundStarted,
         backgrounded: l10n.timelineToolStateBackgrounded,
       );
+
+  @override
+  String rowLabel(
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+    String? target, {
+    ToolAcceptanceProjection? acceptance,
+  }) {
+    final state = verb(l10n, item) ?? statusTitle(l10n, item);
+    return target == null || target.isEmpty ? state : '$target · $state';
+  }
 
   @override
   String? rowTarget(AppLocalizations l10n, TimelineToolPresentation item) {
@@ -83,12 +95,21 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     if (!showExitCode) return base;
     final exitLabel = context.l10n.timelineToolExitCode(exitCode);
     final meta = base.meta == null ? exitLabel : '$exitLabel · ${base.meta}';
+    final target = rowTarget(context.l10n, item);
+    final label =
+        exitCode != 0 &&
+            const {'succeeded', 'completed'}.contains(item.statusString)
+        ? [
+            if (target != null && target.isNotEmpty) target,
+            context.l10n.timelineToolCommandFailed,
+          ].join(' · ')
+        : base.label;
     return TimelineToolRowSummary(
       icon: base.icon,
-      label: base.label,
+      label: label,
       meta: meta,
       active: base.active,
-      isIssue: base.isIssue,
+      isIssue: base.isIssue || exitCode != 0,
       isStopped: base.isStopped,
       cardKey: base.cardKey,
       disclosureKey: base.disclosureKey,

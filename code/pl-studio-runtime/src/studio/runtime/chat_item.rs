@@ -704,6 +704,7 @@ fn cleared_output(output: &crate::ThreadToolOutput) -> crate::ThreadToolOutput {
         Vec::new(),
         output.exit_code(),
     )
+    .with_forwarded_call_ids(output.forwarded_call_ids().to_vec())
 }
 
 fn clear_streamed_output(state: &ThreadToolState) -> ThreadToolState {

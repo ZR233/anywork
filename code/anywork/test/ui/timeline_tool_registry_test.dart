@@ -1178,13 +1178,13 @@ void main() {
           'builtin.plan_current@1',
           'succeeded',
           const Locale('zh'),
-          '查询当前计划 已完成',
+          '查询当前计划 · 已完成',
         ),
         (
           'builtin.plan_current@1',
           'succeeded',
           const Locale('en'),
-          'Read current plan completed',
+          'Read current plan · Completed',
         ),
         (
           'builtin.workflow_current@1',
@@ -2092,7 +2092,7 @@ void main() {
       final row = _row(tester);
       if (spec.kind == 'edit') {
         expect(row.meta, '${spec.zh} · 失败');
-        expect(row.isIssue, isFalse);
+        expect(row.isIssue, isTrue);
       } else {
         expect(row.meta, spec.zh);
       }
@@ -2321,7 +2321,7 @@ void main() {
         expect(row.icon, Icons.terminal);
         expect(row.active, isFalse);
         expect(row.isIssue, isFalse);
-        expect(row.label, '$expectedVerb cargo watch');
+        expect(row.label, 'cargo watch · $expectedVerb');
         expect(row.label, isNot(contains('已运行')));
         expect(row.label, isNot(contains('已完成')));
       }
@@ -2350,7 +2350,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(_row(tester).label, '运行失败 cargo test -p pl-core');
+      expect(_row(tester).label, 'cargo test -p pl-core · 运行失败');
       expect(_row(tester).label, isNot(contains('boom')));
       expect(_row(tester).isIssue, isTrue);
       expect(_row(tester).meta, '退出码 2 · 用时 1 秒');
