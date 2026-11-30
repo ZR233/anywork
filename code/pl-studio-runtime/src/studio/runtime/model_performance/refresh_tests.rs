@@ -145,7 +145,7 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
     .expect("a committed receipt must reach product costs while the retry is held");
     let partial = store.calls().thread_usage(id).await?;
     assert_eq!(partial.totals.inference_count, 1);
-    assert!(partial.pricing.incomplete);
+    assert_eq!(partial.diagnostics.incomplete_calls, 1);
     assert!(cost.has_incomplete_usage);
     assert!(!cost.has_unpriced_usage);
     assert_eq!(cost.estimated_costs[0].currency, "USD");
