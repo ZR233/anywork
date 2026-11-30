@@ -58,6 +58,10 @@ Linux 工作区、工程工具与远端辅助进程的不同目标分别维护�
 
 Windows 本机编译第三方 C 依赖（如 `zstd-sys`）若遇到 MSVC `D8050` 错误（`cannot execute 'c1xx.dll': failed to get command line into debug records`），属于本机 MSVC 临时目录权限、路径长度或杀毒软件拦截等环境问题，而非代码缺陷。排查时可开启 `CC_ENABLE_DEBUG_OUTPUT` 获取完整编译器输出并修复 `%TMP%`/`%TEMP%` 环境；仅在本机环境短期无法修复时，才可在不入库的 `.cargo/config.local.toml` 中配置 `[profile.dev.package.zstd-sys] debug = 0` 作为个人本地临时绕过。
 
+### Windows 渲染器选择
+
+Windows runner 在启动 Flutter 引擎前枚举 DXGI 适配器。检测到 NVIDIA GeForce GT 730（PCI 设备 ID 为 `0x0F02`、`0x0FC9` 或 `0x1287`）时，为整个进程选择 Skia，以规避 [4K 大视口下的 Impeller 性能退化](https://github.com/flutter/flutter/issues/197444)。混合显卡环境也检查非主适配器，覆盖 Windows 或 ANGLE 可能选中该卡的情况。探测失败或没有本地硬件适配器时沿用 Skia。其他机器采用 Flutter 的默认渲染器。独占显存容量无法可靠代表显存带宽，也无法反映集成显卡可用的共享内存，因此不作为切换条件。
+
 ### 项目级 Linux 构建环境
 
 Linux 工程环境属于项目，不依赖 GitHub Actions 的变量、凭据或仓库身份；本地开发与 CI 共享同一 Docker 定义和正式工程入口。环境固定 Ubuntu 22.04 `amd64` 基础镜像及非 Rust 工具下载身份。Rust 版本、profile、组件与 targets 仅由根 `rust-toolchain.toml` 定义，由 rustup 原生读取安装，不维护镜像专属版本副本。运行时核对工具链输入，禁止以自动安装另一工具链掩盖镜像与源码不匹配。
