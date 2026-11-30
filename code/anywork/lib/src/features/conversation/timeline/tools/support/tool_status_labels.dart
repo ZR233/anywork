@@ -104,13 +104,14 @@ Color toolDiagnosticColor(
 /// never repeating raw target or internal task identities.
 List<String> toolDiagnostics(
   BuildContext context,
-  TimelineToolPresentation item,
-) {
+  TimelineToolPresentation item, {
+  bool includeAttachments = true,
+}) {
   return [
         if (item.exitCode != null)
           context.l10n.timelineToolExitCode(item.exitCode!),
         if (item.timedOut) context.l10n.timelineToolTimedOut,
-        _attachmentDetail(context, item),
+        if (includeAttachments) _attachmentDetail(context, item),
       ]
       .whereType<String>()
       .where((value) => value.trim().isNotEmpty)

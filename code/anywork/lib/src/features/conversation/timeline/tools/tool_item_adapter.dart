@@ -537,8 +537,24 @@ class TimelineToolItemScope
   const TimelineToolItemScope({
     required TimelineToolItemController controller,
     required super.child,
+    this.compactImageResult = false,
     super.key,
   }) : super(notifier: controller);
+
+  final bool compactImageResult;
+
+  static bool usesCompactImageResult(BuildContext context, {String? itemId}) {
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<TimelineToolItemScope>();
+    return scope != null &&
+        scope.compactImageResult &&
+        (itemId == null || scope.notifier!.item.id == itemId);
+  }
+
+  @override
+  bool updateShouldNotify(TimelineToolItemScope oldWidget) =>
+      compactImageResult != oldWidget.compactImageResult ||
+      super.updateShouldNotify(oldWidget);
 
   static TimelineToolItemController of(BuildContext context) {
     final scope = context
@@ -565,8 +581,8 @@ class TimelineToolExpandedSlots {
   /// `null` on inline-only paths.
   final List<Widget>? declaredContents;
 
-  /// Uniform [TimelineToolDetailPanel] wrapped in
-  /// `TimelineBodyReadQualification`, or `null` when empty.
+  /// Default disclosure body wrapped in `TimelineBodyReadQualification`, or
+  /// `null` when empty.
   final Widget? standardPanel;
 }
 
@@ -616,6 +632,9 @@ abstract class TimelineToolItemAdapter {
 
   /// Whether attachments are backed by `tool.output-artifacts` media records.
   bool get usesFileArtifactsMedia => false;
+
+  /// Whether a successful tool expands directly to its image thumbnails.
+  bool get usesCompactImageResult => false;
 
   /// Whether completed items show `elapsed` metadata (reserved for `exec`).
   bool get showsElapsedDuration => false;

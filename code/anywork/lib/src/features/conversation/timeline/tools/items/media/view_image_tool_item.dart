@@ -1,3 +1,4 @@
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
@@ -24,6 +25,25 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolBodyPolicy get bodyPolicy =>
       const TimelineToolBodyPolicy(omitSuccessOutput: true);
+
+  @override
+  bool get usesCompactImageResult => true;
+
+  @override
+  Widget? buildInlineBody(
+    TimelineToolItemContext context, {
+    ToolAcceptanceProjection? acceptance,
+  }) {
+    if (context.item.outcome != TimelineToolOutcome.succeeded) {
+      return super.buildInlineBody(context, acceptance: acceptance);
+    }
+    final hasImages = context.item.attachments.any(
+      (attachment) => attachment.modality == AttachmentModalityView.image,
+    );
+    return hasImages && context.additionalContentBuilder != null
+        ? null
+        : Text(context.l10n.timelineImageCardEmpty);
+  }
 
   @override
   List<String> get targetFields => const ['path'];

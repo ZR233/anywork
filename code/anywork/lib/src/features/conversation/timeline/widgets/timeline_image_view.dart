@@ -3,7 +3,10 @@ import 'dart:typed_data';
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../tools/support/tool_detail_values.dart';
+import '../tools/tool_item_adapter.dart';
 
 /// Pure media presentation for immutable, already-admitted image bytes.
 class TimelineImageView extends StatefulWidget {
@@ -41,6 +44,12 @@ class TimelineImageView extends StatefulWidget {
 }
 
 class _TimelineImageViewState extends State<TimelineImageView> {
+  static const _compactSize = Size(92, 84);
+  static final _compactLoading = SizedBox.fromSize(
+    size: _compactSize,
+    child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+  );
+
   MemoryImage? _imageProvider;
 
   @override
@@ -82,12 +91,19 @@ class _TimelineImageViewState extends State<TimelineImageView> {
     final provider = _imageProvider;
     final width = widget.width;
     final height = widget.height;
+    final compact = TimelineToolItemScope.usesCompactImageResult(
+      context,
+      itemId: widget.itemId,
+    );
     if (provider == null || width == null || height == null) {
-      return const SizedBox.square(
-        dimension: 120,
-        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      );
+      return compact
+          ? _compactLoading
+          : const SizedBox.square(
+              dimension: 120,
+              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+            );
     }
+    if (compact) return _compactThumbnail(context, provider);
     // Thumbnail states own the bounded image cell. Errors above are text, not
     // thumbnails, and must grow within the attachment Wrap's available width.
     return SizedBox.square(
@@ -103,19 +119,57 @@ class _TimelineImageViewState extends State<TimelineImageView> {
             fit: BoxFit.contain,
             width: width.toDouble(),
             height: height.toDouble(),
-            errorBuilder: (context, error, stack) => Tooltip(
-              message: error.toString(),
-              child: TextButton.icon(
-                onPressed: widget.active ? widget.onRetry : null,
-                icon: const Icon(Icons.broken_image_outlined),
-                label: const Text('图片解码失败，重试'),
-              ),
-            ),
+            errorBuilder: _decodeFailure,
           ),
         ),
       ),
     );
   }
+
+  Widget _compactThumbnail(BuildContext context, MemoryImage provider) {
+    final colors = Theme.of(context).colorScheme;
+    return Image(
+      key: ValueKey(widget.imageIdentity),
+      image: ResizeImage.resizeIfNeeded(720, null, provider),
+      fit: BoxFit.cover,
+      semanticLabel:
+          toolPathBasename(widget.attachment.filename) ??
+          context.l10n.timelineToolNameViewImage,
+      errorBuilder: _decodeFailure,
+      frameBuilder: (context, child, _, _) => SizedBox.fromSize(
+        size: _compactSize,
+        child: Material(
+          color: colors.surfaceContainerLow,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(11),
+            side: BorderSide(color: colors.outlineVariant),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            key: StudioDriverKeys.viewImageThumbnail(widget._displayId),
+            mouseCursor: widget.active ? SystemMouseCursors.zoomIn : null,
+            onTap: widget.active
+                ? () => _showOriginal(context, provider)
+                : null,
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _decodeFailure(
+    BuildContext context,
+    Object error,
+    StackTrace? stack,
+  ) => Tooltip(
+    message: error.toString(),
+    child: TextButton.icon(
+      onPressed: widget.active ? widget.onRetry : null,
+      icon: const Icon(Icons.broken_image_outlined),
+      label: const Text('图片解码失败，重试'),
+    ),
+  );
 
   Future<void> _showOriginal(BuildContext context, MemoryImage provider) =>
       showTimelineImagePreview(

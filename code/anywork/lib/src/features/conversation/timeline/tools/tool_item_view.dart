@@ -250,8 +250,12 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
 
   @override
   Widget build(BuildContext context) {
+    final compactImageResult =
+        _adapter.usesCompactImageResult &&
+        widget.item.outcome == TimelineToolOutcome.succeeded;
     return TimelineToolItemScope(
       controller: _controller,
+      compactImageResult: compactImageResult,
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, _) {
@@ -289,7 +293,11 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
             acceptance,
           );
 
-          final diagnostics = toolDiagnostics(context, item);
+          final diagnostics = toolDiagnostics(
+            context,
+            item,
+            includeAttachments: !compactImageResult,
+          );
           final outputUnavailable =
               item.error?.trim().isNotEmpty == true &&
               item.error!.trim() == item.output.trim() &&
@@ -346,7 +354,16 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
               ? null
               : TimelineBodyReadQualification(
                   value: epoch,
-                  child: TimelineToolDetailPanel(children: panelChildren),
+                  child: compactImageResult
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: 8,
+                            children: panelChildren,
+                          ),
+                        )
+                      : TimelineToolDetailPanel(children: panelChildren),
                 );
 
           final expandedChildren = _adapter.buildExpandedChildren(
