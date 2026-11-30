@@ -3644,29 +3644,52 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 
 #[tokio::test]
 async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay() {
-    let arguments =
-        r#"{"kind":task,"mode":all,"refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#;
-    let repaired = r#"{"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#;
+    assert_zhipu_responses_tool_argument_repair(
+        "glm-5.4",
+        "wait",
+        r#"{"kind":task,"mode":all,"refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#,
+        r#"{"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
+    assert_zhipu_responses_tool_argument_repair(
+        "glm-5.3-flash",
+        "discover_tools",
+        r#"{"ids":"[\"show_files\"]"}"#,
+        r#"{"ids":["show_files"]}"#,
+    )
+    .await;
+}
+
+async fn assert_zhipu_responses_tool_argument_repair(
+    model_id: &str,
+    tool: &str,
+    arguments: &str,
+    repaired: &str,
+) {
     let item = json!({
         "id":"item-w", "call_id":"call-w", "type":"function_call",
-        "name":"wait", "arguments":arguments
+        "name":tool, "arguments":arguments
     });
     let events = vec![
-        json!({"type":"response.created","response":{"id":"wait-1","model":"glm-5.4"}}),
+        json!({"type":"response.created","response":{"id":"tool-repair-1","model":model_id}}),
         json!({"type":"response.output_item.added","output_index":0,"item":{
-            "id":"item-w","call_id":"call-w","type":"function_call","name":"wait","arguments":""
+            "id":"item-w","call_id":"call-w","type":"function_call","name":tool,"arguments":""
         }}),
         json!({"type":"response.function_call_arguments.delta","item_id":"item-w","output_index":0,"delta":arguments}),
-        json!({"type":"response.function_call_arguments.done","item_id":"item-w","output_index":0,"name":"wait","arguments":arguments}),
+        json!({"type":"response.function_call_arguments.done","item_id":"item-w","output_index":0,"name":tool,"arguments":arguments}),
         json!({"type":"response.output_item.done","output_index":0,"item":item}),
         json!({"type":"response.completed","response":{
-            "id":"wait-1","model":"glm-5.4","output":[item],
+            "id":"tool-repair-1","model":model_id,"output":[item],
             "usage":{"input_tokens":8,"output_tokens":4}
         }}),
     ];
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
-        "wait for both tasks",
+        "use the selected tool",
         0,
         Reply::Sse(events),
     )])
@@ -3678,16 +3701,20 @@ async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay()
     let runtime = pl_model::runtime::new_with_account_id(
         "fixture",
         endpoint,
-        model("glm-5.4", ModelTransportProfile::responses_http()),
+        model(model_id, ModelTransportProfile::responses_http()),
     )
     .unwrap();
     let reply = runtime
         .complete(
             CompletionRequest::builder()
-                .messages(vec![user("wait for both tasks")])
+                .messages(vec![user("use the selected tool")])
                 .tools(vec![pl_model::completion::tool_definition_to_spec(
-                    &pl_agent_tool::ToolDefinition::json("wait", "Wait", json!({"type":"object"}))
-                        .unwrap(),
+                    &pl_agent_tool::ToolDefinition::json(
+                        tool,
+                        "Selected tool",
+                        json!({"type":"object"}),
+                    )
+                    .unwrap(),
                     pl_model::completion::ToolCallPolicy::DirectOnly,
                 )])
                 .build(),
@@ -3697,6 +3724,7 @@ async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay()
         .unwrap();
     assert_eq!(reply.tool_calls.len(), 1);
     assert_eq!(reply.tool_calls[0].call_id, "call-w");
+    assert_eq!(reply.tool_calls[0].name, tool);
     assert_eq!(
         reply.tool_calls[0].history_record().arguments,
         json!(repaired)

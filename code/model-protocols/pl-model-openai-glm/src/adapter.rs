@@ -8,7 +8,7 @@ pub const CATALOG: DiscoveryPolicy = DiscoveryPolicy::COMPATIBLE;
 
 static CODEC: pl_model_openai_wire::OpenAiWireCodec =
     pl_model_openai_wire::OpenAiWireCodec::with_responses_argument_normalizer(
-        crate::arguments::normalize_wait,
+        crate::arguments::normalize,
     );
 
 pub static ADAPTER: Adapter = Adapter {
