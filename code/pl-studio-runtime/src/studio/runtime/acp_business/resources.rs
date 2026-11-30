@@ -247,6 +247,7 @@ impl AcpResources {
         caller: crate::AgentId,
         is_root: bool,
         frontend: Option<crate::host_mcp_assets::HostMcpAsset>,
+        mut instructions: String,
     ) -> Result<OpenSetup> {
         let mut current = self.host_mcp.lock().await;
         ensure!(
@@ -274,10 +275,11 @@ impl AcpResources {
             .set(calls)
             .map_err(|_| anyhow::anyhow!("ACP Host MCP metrics already bound"))?;
         self.mcp_injected.store(true, Ordering::Release);
+        service.append_delegation_instructions(&mut instructions);
         Ok(OpenSetup {
             mcp_servers: vec![definition],
             allow_once_for_tool: Some(service.permission_filter()),
-            instructions: None,
+            instructions: Some(instructions),
         })
     }
 

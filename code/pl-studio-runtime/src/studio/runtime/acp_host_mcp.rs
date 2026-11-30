@@ -70,18 +70,6 @@ pub(crate) async fn prepare_open(
                         .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))?,
                 )
             };
-            let mode_instructions = if is_root {
-                resources
-                    .workflow_plan
-                    .get()
-                    .and_then(|wp| wp.compiled_mode_instructions())
-            } else {
-                None
-            };
-            let mut setup = resources
-                .prepare_host_mcp(host, caller, is_root, frontend)
-                .await
-                .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))?;
             instructions.push_str(
                 "\nUse the `anywork_*` tools for host-managed agent delegation, member queries, \
                  report waiting, interruption and closing. Agent IDs and profile IDs come from \
@@ -96,11 +84,10 @@ pub(crate) async fn prepare_open(
                  These host MCP tools do not grant recursive child-agent spawning or override \
                  configured filesystem restrictions.\n",
             );
-            if let Some(mode_instructions) = mode_instructions {
-                instructions.push_str(&mode_instructions);
-            }
-            setup.instructions = Some(instructions);
-            Ok(setup)
+            resources
+                .prepare_host_mcp(host, caller, is_root, frontend, instructions)
+                .await
+                .map_err(|error| pl_acp::session::Error::Preparation(error.to_string()))
         })
     }))
 }
@@ -435,6 +422,34 @@ impl HostMcp {
         })
     }
 
+    pub(super) fn append_delegation_instructions(&self, instructions: &mut String) {
+        if !self.tools.contains_key("anywork_spawn_agent") {
+            return;
+        }
+        instructions.push_str(
+            "\nBefore dispatch, call `anywork_list_agent_profiles` for the enabled Profile IDs \
+             and their backends. Use the exact ID as `profileId` in `anywork_spawn_agent`. \
+             Provide a short `taskSummary` (1–80 characters) and the complete `message`. \
+             For an ACP Profile, set options through `acpConfig` only when needed. \
+             A fixed Native Profile uses its configured route without `modelSelection`.\n",
+        );
+        if self.tools.contains_key("anywork_list_delegation_models") {
+            instructions.push_str(
+                "For automatic Native dispatch, list eligible routes with \
+                 `anywork_list_delegation_models`, then compare suitable routes with \
+                 `anywork_get_delegation_models` before spawning. Use the selected route's \
+                 exact `accountId`, `modelId` and a supported `effort` in `modelSelection`. \
+                 For these host operations, use the `anywork_` tool names, including when \
+                 the delegation skill shows their unprefixed Native names.\n",
+            );
+            if let Some(preference) =
+                crate::studio::delegation::preference_prompt(self.host.delegation())
+            {
+                instructions.push_str(preference);
+            }
+        }
+    }
+
     pub(super) fn protocol_closed(&self) -> bool {
         self.protocol_closed
     }
@@ -720,7 +735,15 @@ impl crate::thread_assembler::host_agent_tools::AgentToolSink for AgentMcpTools<
         definition: &ToolDefinition,
         _: crate::thread_assembler::host_agent_tools::AgentToolOptions,
     ) -> Result<Self::Prepared> {
-        prepare_binding(self.0, definition, pl_studio_mcp::JsonInput::Object, true)
+        let compact = (definition.name() == "spawn_agent")
+            .then(|| compact_spawn_declaration(definition))
+            .transpose()?;
+        prepare_binding(
+            self.0,
+            compact.as_ref().unwrap_or(definition),
+            pl_studio_mcp::JsonInput::Object,
+            true,
+        )
     }
     fn attach<T>(&mut self, projection: Self::Prepared, tool: T)
     where
@@ -733,6 +756,69 @@ impl crate::thread_assembler::host_agent_tools::AgentToolSink for AgentMcpTools<
     {
         attach_direct(self.0, projection, tool);
     }
+}
+
+fn compact_input_schema(definition: &ToolDefinition) -> Result<schemars::Schema> {
+    use schemars::transform::{RecursiveTransform, Transform};
+
+    let pl_agent_tool::InputFormat::JsonSchema(schema) = definition.input() else {
+        anyhow::bail!("{} requires a JSON input schema", definition.name());
+    };
+    let mut schema = schemars::Schema::try_from(schema.clone())?;
+    RecursiveTransform(|subschema: &mut schemars::Schema| {
+        for key in ["title", "description", "default", "format"] {
+            subschema.remove(key);
+        }
+    })
+    .transform(&mut schema);
+    Ok(schema)
+}
+
+fn compact_spawn_declaration(definition: &ToolDefinition) -> Result<ToolDefinition> {
+    let mut schema = compact_input_schema(definition)?.to_value();
+    let properties = schema["properties"]
+        .as_object()
+        .context("spawn root properties")?
+        .clone();
+    let required = schema["required"]
+        .as_array()
+        .context("spawn root required fields")?
+        .clone();
+    for branch in schema["oneOf"].as_array_mut().context("spawn branches")? {
+        let branch = branch.as_object_mut().context("spawn branch object")?;
+        // Root constraints already apply to every branch. Keep branch-specific
+        // restrictions, including false schemas for inapplicable fields.
+        branch
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .context("spawn branch properties")?
+            .retain(|name, field| properties.get(name) != Some(field));
+        let fields = branch
+            .get_mut("required")
+            .and_then(Value::as_array_mut)
+            .context("spawn branch required fields")?;
+        fields.retain(|field| !required.contains(field));
+        if fields.is_empty() {
+            branch.remove("required");
+        }
+    }
+    Ok(ToolDefinition::json(
+        definition.name(),
+        "Start a child using an enabled Profile and the applicable model route.",
+        schema,
+    )?)
+}
+
+fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Result<ToolDefinition> {
+    let output = definition
+        .output_schema()
+        .context("workflow transition output schema")?;
+    Ok(ToolDefinition::json(
+        definition.name(),
+        "Complete the current stage and follow an allowed next edge. Use the current run, revision and state from anywork_workflow_current. Call alone.",
+        compact_input_schema(definition)?.to_value(),
+    )?
+    .with_output_schema(output.clone())?)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -980,8 +1066,18 @@ fn attach_workflow_and_plan_tools(
 
     if is_root {
         for (kind, definition) in crate::workflow_tool::workflow_tool_definitions()? {
-            let projection =
-                prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
+            let compact = matches!(
+                kind,
+                crate::workflow_tool::WorkflowOperationKind::Transition
+            )
+            .then(|| compact_workflow_transition_declaration(&definition))
+            .transpose()?;
+            let projection = prepare_binding(
+                tools,
+                compact.as_ref().unwrap_or(&definition),
+                pl_studio_mcp::JsonInput::Object,
+                true,
+            )?;
             attach_direct(
                 tools,
                 projection,
@@ -2925,6 +3021,32 @@ mod tests {
             let mut client = HttpMcp::from_definition(definition)?;
             client.initialize().await?;
 
+            let listed = client.request("tools/list", json!({})).await?;
+            let spawn = listed["result"]["tools"]
+                .as_array()
+                .context("Host MCP catalog")?
+                .iter()
+                .find(|tool| tool["name"] == "anywork_spawn_agent")
+                .context("spawn tool in Host MCP catalog")?;
+            let schema = &spawn["inputSchema"];
+            assert_eq!(schema["additionalProperties"], false);
+            assert!(
+                schema["required"]
+                    .as_array()
+                    .context("common required fields")?
+                    .contains(&json!("taskSummary"))
+            );
+            let child = schema["oneOf"]
+                .as_array()
+                .context("Profile-specific input branches")?
+                .iter()
+                .find(|branch| branch["properties"]["profileId"]["const"] == "acp-child")
+                .context("ACP child Profile branch")?;
+            assert!(schema["properties"].get("acpConfig").is_some());
+            assert!(child["properties"].get("acpConfig").is_none());
+            assert!(child["properties"].get("message").is_none());
+            assert!(child["properties"].get("taskSummary").is_none());
+
             let spawned = client
                 .request(
                     "tools/call",
@@ -3244,12 +3366,6 @@ mod tests {
             .get()
             .cloned()
             .context("workflow_plan owner")?;
-        let compiled_prompt = wp
-            .compiled_mode_instructions()
-            .context("compiled mode prompt")?;
-        ensure!(compiled_prompt.contains("anywork_workflow_transition"));
-        ensure!(compiled_prompt.contains("anywork_plan_transition"));
-
         let identity = fixture
             .runtime
             .agent_facility

@@ -31,8 +31,6 @@ struct PersistedAcpWorkflow {
     mode_id: ThreadModeId,
     saved_mode: SavedThreadMode,
     state: WorkflowSessionState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    injected_prompt_hash: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -128,7 +126,6 @@ impl AcpWorkflowPlanOwner {
                     mode_id: saved_mode.definition.id.clone(),
                     saved_mode,
                     state: WorkflowSessionState::default(),
-                    injected_prompt_hash: None,
                 })
             }
         } else {
@@ -236,27 +233,6 @@ impl AcpWorkflowPlanOwner {
         }
     }
 
-    pub(crate) fn compiled_mode_instructions(&self) -> Option<String> {
-        let guard = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let wf = guard.workflow.as_ref()?;
-        let mode_prompt = wf.saved_mode.definition.prompt.trim();
-        let mut out = format!(
-            "\n# Thread Mode: {} (`{}`)\n",
-            wf.saved_mode.definition.display_name, wf.mode_id
-        );
-        if !mode_prompt.is_empty() {
-            out.push_str(mode_prompt);
-            out.push('\n');
-        }
-        out.push_str(
-            "\nUse the ACP `anywork_` prefix for Mode tool names, including `anywork_workflow_transition` and `anywork_plan_transition`.\n",
-        );
-        Some(out)
-    }
-
     /// Reconciles workflow state before sending a prompt on an ACP root agent and builds
     /// an assistant-only `[Studio Host State]` context block without rewriting user text.
     pub(crate) async fn reconcile_run_for_turn(&self) -> Result<Option<String>> {
@@ -288,14 +264,10 @@ impl AcpWorkflowPlanOwner {
             .map_err(|err| anyhow::anyhow!("reconcile ACP workflow failed: {err}"))?
             .unwrap_or_default();
             let state_changed = next_state != before;
-            let prompt_hash =
-                pl_core::context::content_hash(current.saved_mode.definition.prompt.as_bytes());
-            let mode_prompt_changed = current.injected_prompt_hash.as_ref() != Some(&prompt_hash);
             let mut next = current;
             next.state = next_state;
-            next.injected_prompt_hash = Some(prompt_hash);
-            let block = studio_host_state_block(&next, &plan_snapshot, mode_prompt_changed);
-            if !state_changed && !mode_prompt_changed {
+            let block = studio_host_state_block(&next, &plan_snapshot);
+            if !state_changed {
                 return Ok(PreparedRecord::Ready(Some(block)));
             }
             write_workflow(&guard.plan, next, &modes, state_changed, Some(block))
@@ -322,7 +294,6 @@ impl AcpWorkflowPlanOwner {
                 mode_id: descriptor_id,
                 saved_mode,
                 state: next_state,
-                injected_prompt_hash: None,
             };
             let snapshot = AcpWorkflowPlanOwner::snapshot_locked(
                 &AcpWorkflowStateInner {
@@ -693,22 +664,8 @@ fn write_plan<T>(
     })))
 }
 
-fn studio_host_state_block(
-    workflow: &PersistedAcpWorkflow,
-    plan: &PlanSnapshot,
-    include_mode_prompt: bool,
-) -> String {
-    let mode_prompt_section =
-        if include_mode_prompt && !workflow.saved_mode.definition.prompt.trim().is_empty() {
-            Some(format!(
-                "Mode `{}` (`{}`) instructions:\n{}",
-                workflow.saved_mode.definition.display_name,
-                workflow.mode_id,
-                workflow.saved_mode.definition.prompt.trim()
-            ))
-        } else {
-            None
-        };
+fn studio_host_state_block(workflow: &PersistedAcpWorkflow, plan: &PlanSnapshot) -> String {
+    let mode = &workflow.saved_mode.definition;
     let machine_json = workflow.state.current_run.as_ref().map(|run| {
         let graph = workflow.saved_mode.definition.workflow.as_ref();
         let current_state =
@@ -743,10 +700,13 @@ fn studio_host_state_block(
         "hasDocument": plan.document.is_some(),
     });
     format!(
-        "[Studio Host State]\n{}{}\nPlan: {}\nIn review, use `anywork_plan_current` to read the full Plan.\n",
-        mode_prompt_section
-            .as_ref()
-            .map_or(String::new(), |section| format!("{section}\n\n")),
+        "[Studio Host State]\nMode `{}` (`{}`) instructions:\n{}\n\
+         Use the current Mode and workflow snapshot below. Use the `anywork_` prefix \
+         for Mode tools, including `anywork_workflow_transition` and `anywork_plan_transition`.\n\
+         {}\nPlan: {}\nUse `anywork_plan_current` to read the full Plan.\n",
+        mode.display_name,
+        workflow.mode_id,
+        mode.prompt.trim(),
         machine_json.as_ref().map_or_else(
             || "Workflow: none".to_string(),
             |value| format!("Workflow: {value}")
@@ -769,6 +729,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use anyhow::Context;
     use pl_tool_plan::{PlanHost, PlanState, PlanTransitionArgs};
     use tokio::time::timeout;
 
@@ -862,8 +823,12 @@ mod tests {
         updates.borrow_and_update();
         let before = std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?;
 
-        let again = owner.reconcile_run_for_turn().await?;
-        assert!(again.is_some());
+        let again = owner
+            .reconcile_run_for_turn()
+            .await?
+            .context("root host state")?;
+        assert!(again.contains(crate::studio::thread::PROMPT));
+        assert!(again.contains("anywork_workflow_transition"));
         assert!(!updates.has_changed().expect("workflow watch"));
         assert_eq!(std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?, before);
 
