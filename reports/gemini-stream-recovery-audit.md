@@ -9,6 +9,7 @@
 | [request.rs](../code/model-protocols/pl-model-gemini/src/request.rs) | 模型 URL、`contents` 的角色与顺序、`systemInstruction`、`inlineData`、`generationConfig` | 实验发送 `thinkingLevel: medium` 与 `includeThoughts: true`。现役附件能力为本地文件内联。单次流式生成的上限按当前能力校验。 |
 | [request.rs](../code/model-protocols/pl-model-gemini/src/request.rs)、[codec.rs](../code/model-protocols/pl-model-gemini/src/codec.rs)、[replay.rs](../code/model-protocols/pl-model-wire/src/completion/replay.rs) | `functionDeclarations`、`parametersJsonSchema`、`VALIDATED`、调用 ID、结果顺序和 `thoughtSignature` | 每批结果紧随调用，发送上游 ID（若有）。保留原响应 Parts 及签名，现役客户端只接收完整工具参数。 |
 | [sse.rs](../code/model-protocols/pl-model-gemini/src/sse.rs)、[decode.rs](../code/model-protocols/pl-model-runtime/src/stream/decode.rs) | SSE 分帧、正文与思考区分、单候选、完成原因、流尾签名和用量 | 修复默认 `FINISH_REASON_UNSPECIFIED` 被当作永久协议错误的问题。HTTP 读体错误保留原失败及请求 ID，缺少完成帧的正常 EOF 也进入有界恢复。 |
+| [sse.rs](../code/model-protocols/pl-model-gemini/src/sse.rs) | `includeThoughts` 与响应 Part 的 `thought: true` | 文本进入思考摘要通道并在分段结束后进入会话历史。原始 Parts 继续用于工具签名回放。 |
 | [error.rs](../code/model-protocols/pl-model-gemini/src/error.rs) | Google RPC 错误及等待提示、`promptFeedback.blockReason`、`Candidate.finishReason` 和 `finishMessage` | `ESCALATION`、`MISSING_THOUGHT_SIGNATURE`、`PUP_LIMITED_DISABLED` 分别归为内容拦截、无效请求、授权失败。保留并脱敏供应商结束说明。 |
 | [usage.rs](../code/model-protocols/pl-model-gemini/src/usage.rs)、[recovery.rs](../code/model-protocols/pl-model-runtime/src/runtime/invocation/recovery.rs) | 输入、输出、思考、缓存及总量；失败与成功尝试的结算 | 思考计入输出，缓存命中属于输入。已收到的失败用量按原代次保存，重试只发送原始请求。 |
 

@@ -3,9 +3,10 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::{
     completion::{
-        AssistantReplay, AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest,
-        ContentPart, Message, MessageContent, MessageRole, ReasoningConfig, SystemPrompt,
-        ToolCallKind, ToolResultReceipt, ToolResultRecord, ToolSpec,
+        AssistantReplay, AttachmentInput, AttachmentModality, AttachmentSource,
+        CompletionPresentationPartKind, CompletionRequest, ContentPart, Message, MessageContent,
+        MessageRole, ReasoningConfig, SystemPrompt, ToolCallKind, ToolResultReceipt,
+        ToolResultRecord, ToolSpec,
     },
     config::{
         AccountConfig, AccountId, AccountModelCatalogConfig, AgentModelConfig, ModelCatalogId,
@@ -393,6 +394,15 @@ async fn runtime_replays_single_gemini_tool_with_empty_id_over_mock_http() {
         panic!("expected Gemini replay");
     };
     assert_eq!(parts[1], original_call);
+    let summaries: Vec<_> = resp1
+        .presentation_items
+        .iter()
+        .flat_map(|item| &item.parts)
+        .filter(|part| part.kind == CompletionPresentationPartKind::SummaryText)
+        .map(|part| part.text.as_str())
+        .collect();
+    assert_eq!(summaries, ["Checking tool"]);
+    assert!(resp1.reasoning_content.is_none());
     assert_eq!(resp1.accounting.usage.output_tokens, Some(10));
     assert_eq!(resp1.accounting.usage.reasoning_tokens, Some(6));
     assert_eq!(resp1.accounting.usage.cache_read_tokens, Some(0));

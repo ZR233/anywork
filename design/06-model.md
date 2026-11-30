@@ -47,6 +47,8 @@ Gemini 的 `FINISH_REASON_UNSPECIFIED` 与缺省的 `finishReason` 一样表示�
 
 `ESCALATION` 表示请求被升级过滤规则拦截，`MISSING_THOUGHT_SIGNATURE` 表示工具历史缺少请求所需的签名，`PUP_LIMITED_DISABLED` 表示账号受供应商政策限制。这三种结束原因分别归为内容拦截、无效请求与授权失败。失败保留原始结束原因和经过脱敏的 `finishMessage`。
 
+开启 `includeThoughts` 后，Gemini 返回的 `thought: true` 文本以思考摘要呈现。连续摘要分片归入同一展示项，切换到回答或工具调用时结束该项。原始 Parts 仍用于请求回放，思考词元由供应商的 `thoughtsTokenCount` 计算。见 [Gemini 思考摘要](https://aistudio.google.com/docs/thinking?generate-content=true#summaries)。
+
 当前 Gemini 适配仅接收完整工具参数。普通 SSE 分块与 Vertex 可选的 `streamFunctionCallArguments` 是不同能力；未实现参数增量组装时，开启该模式的请求及带实际 `partialArgs`／参数续片控制的响应必须明确拒绝，不得将缺少完整参数的首片解释为可执行的空参数调用。完整 `args` 对象可携带空 `partialArgs` 或 `willContinue: false` 这些中性值；缺少完整对象时不能以中性控制值冒充完整调用。公开请求构造与历史回放同样遵循调用批次、身份唯一性和完整参数约束。规则依据对应 API 的 [GenerateContent 函数调用](https://aistudio.google.com/docs/function-calling?generate-content=true)、[thought signatures](https://aistudio.google.com/docs/thought-signatures?generate-content=true) 与 [Vertex 函数调用](https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/tools/function-calling)；Interactions API 的结果映射和 SDK 的自动执行策略不改变本契约。
 
 Gemini 的自动工具选择映射为官方 `VALIDATED` 模式：模型仍可选择自然语言或工具调用，服务端同时约束参数结构；强制调用与禁止调用分别映射为 `ANY`、`NONE`。使用完整 `parametersJsonSchema`，不将 JSON Schema 原样发送到旧 `parameters` 的受限 Schema 接口。仅由封闭对象分支组成且没有根参数表的顶层 `oneOf`／`anyOf`，在出站副本的根 `properties` 中用空 schema 声明各参数名，并补齐共同必填项；实际类型、说明、分支必填项、额外字段限制和引用仍留在原分支，避免重复发送和改变引用作用域。不删除联合校验、不将不同操作的字段全部设为必填，也不改写作者声明。无法保持语义的无根字段联合明确报错。契约见 [FunctionDeclaration](https://googleapis.github.io/js-genai/release_docs/interfaces/types.FunctionDeclaration.html) 与 [函数调用模式](https://aistudio.google.com/docs/function-calling?generate-content=true#function_calling_modes)。
