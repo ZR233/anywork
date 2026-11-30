@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
     ChatScope, ThreadWorkspaceMode,
-    history::{HistoryDemand, HistoryEventsQuery, read_event_body_bytes},
+    history::{HistoryDemand, HistoryEventsQuery, HistoryTimelineRole, read_event_body_bytes},
     resource_store::RESOURCE_ID_PREFIX,
 };
 use pl_tool::file_display::saved_file_display_receipt;
@@ -160,6 +160,7 @@ async fn public_artifact(
                 continue;
             }
             ensure!(event.turn_id.as_deref() == Some(turn));
+            ensure!(event.timeline_role == HistoryTimelineRole::Boundary);
             ensure!(value["data"]["invocation"]["presentationContract"] == "builtin.show_files@1");
             let bytes = read_event_body_bytes(&reader, &event, "tool.output-artifacts", None)
                 .await?
@@ -254,7 +255,19 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             support::prompt_step(
                 "again",
                 3,
-                show_files_reply(
+                support::tool_reply(
+                    "discover_tools",
+                    "archive-select",
+                    json!({"ids":["show_files"]}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "archive-select",
+                "show_files",
+                4,
+                support::tool_reply(
+                    "show_files",
                     "archive-call",
                     json!({
                         "files":[
@@ -265,7 +278,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                     }),
                 ),
             ),
-            support::prompt_step("again", 4, support::text_reply("done", "archive-done")),
+            support::prompt_step("again", 5, support::text_reply("done", "archive-done")),
         ],
         Vec::new(),
     )
@@ -280,6 +293,10 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
         let live_artifact = public_artifact(&env.runtime, &thread, &turn.id).await?;
         ensure!(live_artifact.1["caption"] == "selected files");
         ensure!(live_artifact.1["files"][0]["resource"]["id"] == id);
+        ensure!(
+            live_artifact.1["files"][1]["filename"] == "missing.txt"
+                && live_artifact.1["files"][1]["status"] == "failed"
+        );
         let requests = env.root_provider.recorded();
         let catalog = requests[0].body["tools"].as_array().context("catalog")?;
         ensure!(!catalog.iter().any(|tool| {
@@ -294,8 +311,12 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 .as_array()
                 .context("selected tool descriptions")?
                 .iter()
-                .any(|tool| { tool["id"] == "show_files" && tool["lua"]["call"].is_string() }),
-            "show_files selection did not deliver its real Lua binding"
+                .any(|tool| {
+                    tool["id"] == "show_files"
+                        && tool["topLevel"] == true
+                        && tool["lua"]["call"].is_string()
+                }),
+            "show_files selection must offer both direct and Lua calls"
         );
         ensure!(!catalog.iter().any(|tool| {
             tool["name"]
@@ -351,12 +372,39 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             )
             .await?;
         let archive_turn = support::completed_prompt(&env.runtime, &thread, "again").await?;
-        let (archive_artifact, _) =
+        let requests = env.root_provider.recorded();
+        let direct_request = requests
+            .iter()
+            .find(|request| {
+                request.accepted
+                    && request.body["input"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|item| {
+                            item["type"] == "function_call_output"
+                                && item["call_id"] == "archive-select"
+                        })
+            })
+            .context("actual request after archive selection")?;
+        let direct_catalog = direct_request.body["tools"]
+            .as_array()
+            .context("catalog after selecting show_files")?;
+        ensure!(
+            direct_catalog
+                .iter()
+                .any(|tool| tool["name"] == "show_files"),
+            "selected show_files was missing from the actual model request"
+        );
+        let (archive_artifact, archive_data) =
             public_artifact(&env.runtime, &thread, &archive_turn.id).await?;
         let receipt =
             saved_file_display_receipt(Some(&archive_artifact))?.context("archive file receipt")?;
         ensure!(receipt.caption.is_none());
         ensure!(receipt.files.len() == 3);
+        ensure!(archive_data["files"][0]["resource"]["id"] == id);
+        ensure!(archive_data["files"][1]["status"] == "failed");
+        ensure!(archive_data["files"][2]["status"] == "failed");
         ensure!(
             env.runtime
                 .read_thread_attachment(thread.clone(), id.clone())

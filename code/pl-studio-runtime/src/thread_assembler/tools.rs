@@ -484,7 +484,7 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
             )))
             .with_presentation_contract(ToolPresentationContract::new("builtin.view_image@1"))
             .with_authorization(workspace.authorization())
-            .with_exposure(ToolExposure::NestedOnly { parallel: false })
+            .with_exposure(ToolExposure::Dual { parallel: false })
             .deferred(),
     );
     tools.push(
@@ -497,7 +497,7 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
             ))
             .with_authorization(workspace.authorization())
             .foreground_coexisting()
-            .with_exposure(ToolExposure::NestedOnly { parallel: false })
+            .with_exposure(ToolExposure::Dual { parallel: false })
             .deferred(),
     );
     Ok(tools)
@@ -710,6 +710,8 @@ mod tests {
                         "exec",
                         "finish_turn",
                         "get_tool_task",
+                        "show_files",
+                        "view_image",
                         "wait"
                     ]
                 ),
@@ -794,6 +796,7 @@ mod tests {
             "move_path",
             "write_file",
         ];
+        let media_ids = ["show_files", "view_image"];
         for (attempt, workspace_files) in [("first", true), ("discovered", true), ("review", false)]
         {
             if attempt != "discovered" {
@@ -836,6 +839,7 @@ mod tests {
                     .reveal_tools(
                         file_ids
                             .into_iter()
+                            .chain(media_ids)
                             .chain(["finish_turn"])
                             .map(str::to_owned)
                             .collect(),
@@ -843,7 +847,7 @@ mod tests {
                     .await?;
             }
             if attempt == "review" {
-                for id in file_ids.into_iter().chain(["apply_patch"]) {
+                for id in file_ids.into_iter().chain(media_ids).chain(["apply_patch"]) {
                     assert!(matches!(
                         thread.reveal_tools(vec![id.into()]).await,
                         Err(pl_core::thread::ThreadError::Registry(
