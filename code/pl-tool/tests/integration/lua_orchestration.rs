@@ -1,7 +1,7 @@
 use crate::binding_host as host;
 use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_core::{
-    context::{ContextContent, OpaquePayload},
+    context::{ContextContent, ContextSource, OpaquePayload},
     model::{DynModelSession, ModelFactory, ModelSession},
     thread::{
         HistoryExport, ThreadEffectBatch, ThreadHandle, ToolDeliveryTarget, UsageSummary,
@@ -23,10 +23,14 @@ use pl_provider_fixture::{
 };
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 use serde_json::{Value, json};
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
+use tokio::sync::Barrier;
 
 struct Child {
     definition: ToolDefinition,
@@ -355,6 +359,177 @@ fn lua_registration() -> pl_core::tool::opaque::Registration {
         .attach(ToolHandle::new(tool))
         .with_nested_calls()
         .foreground()
+}
+
+struct CatalogQuery {
+    definition: ToolDefinition,
+    expected_input: Value,
+    result: Value,
+    search_barrier: Option<Arc<Barrier>>,
+}
+
+impl Tool for CatalogQuery {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(&self, input: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+        assert_eq!(
+            serde_json::from_str::<Value>(input.content()).unwrap(),
+            self.expected_input,
+            "arguments to {}",
+            self.definition.name()
+        );
+        if let Some(barrier) = &self.search_barrier {
+            tokio::time::timeout(Duration::from_secs(5), barrier.wait())
+                .await
+                .map_err(|_| {
+                    ToolError::new(std::io::Error::other("catalog searches did not overlap"))
+                })?;
+        }
+        Ok(ToolOutput::from_data(
+            self.result.clone(),
+            vec![ContextContent::Text {
+                text: self.result.to_string().into(),
+            }],
+        ))
+    }
+}
+
+#[tokio::test]
+async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
+    let code = r#"
+        local batches = parallel({
+            function() return tools.search_east(args.east) end,
+            function() return tools.search_west(args.west) end
+        })
+        local best_by_id = {}
+        for _, batch in ipairs(batches) do
+            for _, candidate in ipairs(batch.items) do
+                local previous = best_by_id[candidate.id]
+                if candidate.available and (not previous or candidate.score > previous.score) then
+                    best_by_id[candidate.id] = candidate
+                end
+            end
+        end
+        local ranked = {}
+        for _, candidate in pairs(best_by_id) do
+            ranked[#ranked + 1] = candidate
+        end
+        table.sort(ranked, function(a, b) return a.score > b.score end)
+        local ids = {}
+        for i, candidate in ipairs(ranked) do
+            ids[i] = candidate.id
+        end
+        local details = tools.catalog_details({ids=ids})
+        return {ids=ids, revision=details.revision}
+    "#;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let thread = ThreadHandle::start(
+        "lua-catalog".into(),
+        DynModelSession::new(host::Calls {
+            calls: [(
+                "exec".into(),
+                json!({"code":code,"args":{"east":{"category":"books"},"west":{"inStock":true}}})
+                    .to_string(),
+            )]
+            .into(),
+            requests: requests.clone(),
+        }),
+    )
+    .unwrap();
+    let barrier = Arc::new(Barrier::new(2));
+    let query = |name, expected_input, result, search_barrier: Option<Arc<Barrier>>| {
+        let definition =
+            ToolDefinition::json(name, "Catalog query", json!({"type":"object"})).unwrap();
+        let parallel = search_barrier.is_some();
+        prepare_registration(name, &definition, ToolCallPolicy::DirectOnly)
+            .unwrap()
+            .attach(ToolHandle::new(CatalogQuery {
+                definition,
+                expected_input,
+                result,
+                search_barrier,
+            }))
+            .with_exposure(ToolExposure::NestedOnly { parallel })
+    };
+    let selected_ids = json!(["shared-item", "west-item", "east-item"]);
+    thread
+        .register_tools(vec![
+            lua_registration(),
+            query(
+                "search_east",
+                json!({"category":"books"}),
+                json!({"items":[
+                    {"id":"east-item","score":20,"available":true},
+                    {"id":"shared-item","score":10,"available":true},
+                    {"id":"archived-item","score":100,"available":false}
+                ],"raw":"EAST_INTERMEDIATE"}),
+                Some(barrier.clone()),
+            ),
+            query(
+                "search_west",
+                json!({"inStock":true}),
+                json!({"items":[
+                    {"id":"shared-item","score":90,"available":true},
+                    {"id":"west-item","score":45,"available":true}
+                ],"raw":"WEST_INTERMEDIATE"}),
+                Some(barrier),
+            ),
+            query(
+                "catalog_details",
+                json!({"ids":selected_ids}),
+                json!({"revision":"catalog-v2","raw":"DETAIL_INTERMEDIATE"}),
+                None,
+            ),
+        ])
+        .await
+        .unwrap();
+    let turn = tokio::time::timeout(
+        Duration::from_secs(10),
+        thread.run_turn(host::turn("catalog")),
+    )
+    .await;
+    thread.close().await.unwrap();
+    turn.expect("catalog orchestration must settle").unwrap();
+
+    let requests = requests.lock().unwrap();
+    let [_, continuation] = requests.as_slice() else {
+        panic!("expected one exec followed by a model continuation");
+    };
+    let results: Vec<_> = continuation
+        .context
+        .records
+        .iter()
+        .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
+        .collect();
+    let [result] = results.as_slice() else {
+        panic!("only the exec result should reach the model: {results:?}");
+    };
+    assert!(
+        matches!(&result.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "exec")
+    );
+    let [ContextContent::Text { text }] = result.content.as_slice() else {
+        panic!("expected selected JSON text: {:?}", result.content);
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap_or_else(|error| panic!("{error}: {text}")),
+        json!({"ids":selected_ids,"revision":"catalog-v2"})
+    );
+    assert_eq!(
+        result.tool_data.as_value(),
+        Some(&json!({"output":text.as_ref(),"error":null}))
+    );
+    assert!(
+        !serde_json::to_string(&continuation.context)
+            .unwrap()
+            .contains("_INTERMEDIATE")
+    );
 }
 
 #[tokio::test]
