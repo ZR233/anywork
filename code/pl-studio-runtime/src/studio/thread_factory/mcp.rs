@@ -1924,15 +1924,34 @@ mod refresh_tests {
             registration: Registration,
             raw: &str,
         ) -> anyhow::Result<String> {
+            use pl_agent_tool::{Tool, ToolHandle};
+            use pl_core::tool::opaque::ToolExposure;
+            use pl_tool::binding::{ToolCallPolicy, prepare_registration};
+
+            let mut call = pl_provider_fixture::RealtimeToolCall {
+                item_id: "probe",
+                call_id: "probe",
+                name: tool_id,
+                arguments: raw.to_owned(),
+            };
+            let mut registrations = Vec::new();
+            if matches!(registration.exposure(), ToolExposure::NestedOnly { .. }) {
+                let lua = pl_tool::lua::LuaTool::new();
+                let exec =
+                    prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?;
+                registrations.push(exec.attach(ToolHandle::new(lua)).with_nested_calls());
+                call = call.program(tool_id);
+            }
+            registrations.push(registration);
             let thread = ThreadHandle::start(
                 id.into(),
                 DynModelSession::new(binding_host::Calls {
-                    calls: [(tool_id.into(), raw.into())].into(),
+                    calls: [(call.name.into(), call.arguments)].into(),
                     requests: Default::default(),
                 }),
             )?;
             let result = async {
-                thread.register_tools(vec![registration]).await?;
+                thread.register_tools(registrations).await?;
                 thread.reveal_tools(vec![tool_id.into()]).await?;
                 thread
                     .run_turn(binding_host::turn("reconnect-proof"))
