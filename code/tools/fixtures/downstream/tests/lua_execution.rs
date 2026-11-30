@@ -28,7 +28,7 @@ impl lua::ToolHost for Host {
 
 #[tokio::test]
 async fn independently_consumes_the_lua_author_through_the_shared_handle() {
-    let tool = lua::ExecTool::<Host>::new(lua::definition("tools.echo(args)"));
+    let tool = lua::ExecTool::<Host>::new(lua::definition());
     let handle = pl_agent_tool::ToolHandle::new(tool);
     let result = handle.execute(
         serde_json::json!({"code":"local value=tools.echo({selected=17,hidden='private'}); return value.selected"}).to_string(),
