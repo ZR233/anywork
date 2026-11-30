@@ -157,18 +157,6 @@ impl MutationQueue {
         self.bytes -= entry.bytes;
         Some(entry)
     }
-
-    #[cfg(any(test, feature = "benchmarks"))]
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&QueuedCallMutation) -> bool) {
-        let bytes = &mut self.bytes;
-        self.entries.retain(|entry| {
-            let retained = keep(entry);
-            if !retained {
-                *bytes -= entry.bytes;
-            }
-            retained
-        });
-    }
 }
 
 pub(super) struct QueuedCallMutation {
