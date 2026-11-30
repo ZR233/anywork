@@ -6,9 +6,11 @@ import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_image_resources.dart';
+import 'package:anywork/src/features/conversation/timeline/tools/support/tool_detail_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_attachments_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_image_view.dart';
+import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/models.dart';
@@ -22,6 +24,62 @@ import '../support/pump_client_future.dart';
 final _png = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aL1sAAAAASUVORK5CYII=',
 );
+
+const _viewImageContract = 'builtin.view_image@1';
+
+WorkGroupToolCall _readImageMember({
+  List<String> imageIds = const [],
+  bool failed = false,
+}) {
+  final status = failed ? 'failed' : 'succeeded';
+  final item = chatPresentation(
+    'read-member',
+    type: 'tool',
+    data: {
+      'invocation': {
+        'toolCallId': 'read-call',
+        'name': 'view_image',
+        'presentationContract': _viewImageContract,
+      },
+      'state': {
+        'kind': status,
+        if (failed)
+          'failure': {
+            'kind': 'timedOut',
+            'message': 'Source file could not be opened',
+          }
+        else
+          'output': {
+            'attachments': [
+              for (final id in imageIds)
+                {
+                  'id': id,
+                  'modality': 'image',
+                  'mediaType': 'image/png',
+                  'byteSize': _png.length,
+                  'filename': '$id.png',
+                  'width': 320,
+                  'height': 180,
+                },
+            ],
+          },
+      },
+    },
+    bodies: [inlineBody('tool.arguments', '{"path":"/workspace/chart.png"}')],
+  );
+  return WorkGroupToolCall(
+    id: item.id,
+    seq: 1,
+    callId: 'read-call',
+    toolName: 'view_image',
+    presentationContract: _viewImageContract,
+    status: status,
+    summary: 'Read chart.png',
+    payloadJson: item.raw!,
+    bodies: const [],
+  );
+}
+
 ChatItemPresentation imageItem(
   String id, {
   String? marker = 'generic@1',
@@ -65,6 +123,145 @@ Widget imageApp(Widget child) => MaterialApp(
 );
 
 void main() {
+  for (final isLive in [true, false]) {
+    testWidgets(
+      '${isLive ? 'live' : 'historical'} read-image member lazily reveals compact previews and local retry',
+      (tester) async {
+        final resources = TimelineImageResources(threadId: 'thread');
+        addTearDown(resources.release);
+        final reads = <String>[];
+        var failing = true;
+        final member = _readImageMember(imageIds: ['front', 'side', 'back']);
+        await tester.pumpWidget(
+          imageApp(
+            Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 300,
+                child: WorkGroupMemberView(
+                  member: member,
+                  isLive: isLive,
+                  attachmentBuilder: (item) => TimelineAttachmentsConnector(
+                    item: item,
+                    resources: resources,
+                    readAttachment: (id) async {
+                      reads.add(id);
+                      if (id == 'side' && failing) {
+                        throw StateError('Archived image could not be read');
+                      }
+                      return _png;
+                    },
+                    isActive: () => true,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final row = find.text('已读取 3 张图片');
+        expect(row, findsOneWidget);
+        expect(find.textContaining('chart.png'), findsNothing);
+        expect(reads, isEmpty);
+        await tester.tap(row);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        Finder thumbnail(String id) => find.byKey(
+          StudioDriverKeys.viewImageThumbnail(
+            StudioDriverKeys.toolImageEntryId(member.id, id),
+          ),
+        );
+        final retry = find.textContaining('Archived image could not be read');
+        await pumpClientUntil(
+          tester,
+          () =>
+              thumbnail('front').evaluate().isNotEmpty &&
+              retry.evaluate().isNotEmpty,
+          'read-image thumbnail and authorized read failure',
+        );
+        expect(find.byType(TimelineToolDetailPanel), findsNothing);
+        expect(find.textContaining('/workspace/chart.png'), findsNothing);
+        for (final name in ['front.png', 'side.png', 'back.png']) {
+          expect(find.textContaining(name), findsNothing);
+        }
+        expect(find.textContaining('320×180'), findsNothing);
+        expect(find.textContaining('image/png'), findsNothing);
+        expect(find.textContaining('${_png.length} B'), findsNothing);
+        expect(row, findsOneWidget);
+        expect(reads, ['front', 'side', 'back']);
+
+        failing = false;
+        final retryButton = find.byKey(
+          StudioDriverKeys.timelineImageRetry(
+            StudioDriverKeys.toolImageEntryId(member.id, 'side'),
+          ),
+        );
+        expect(retryButton.hitTestable(), findsOneWidget);
+        await tester.tap(retryButton);
+        await pumpClientUntil(
+          tester,
+          () => thumbnail('side').evaluate().isNotEmpty,
+          'retried compact thumbnail',
+        );
+        expect(retry, findsNothing);
+        expect(reads, ['front', 'side', 'back', 'side']);
+        for (final id in ['front', 'side', 'back']) {
+          expect(tester.getSize(thumbnail(id)), const Size(92, 84));
+        }
+        final front = tester.getRect(thumbnail('front'));
+        final side = tester.getRect(thumbnail('side'));
+        final back = tester.getRect(thumbnail('back'));
+        expect(side.top, front.top);
+        expect(back.left, front.left);
+        expect(back.top, greaterThan(front.bottom));
+
+        await tester.tap(thumbnail('front'));
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(
+            StudioDriverKeys.viewImageDialog(
+              StudioDriverKeys.toolImageEntryId(member.id, 'front'),
+            ),
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('front.png'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  testWidgets(
+    'read-image rows distinguish missing attachments and tool failure',
+    (tester) async {
+      await tester.pumpWidget(
+        imageApp(
+          WorkGroupMemberView(
+            member: _readImageMember(),
+            initiallyExpanded: true,
+          ),
+        ),
+      );
+      expect(find.textContaining('已读取图片 chart.png'), findsOneWidget);
+      expect(find.text('这张图片无法显示'), findsOneWidget);
+      expect(find.byType(TimelineImageConnector), findsNothing);
+
+      await tester.pumpWidget(
+        imageApp(
+          WorkGroupMemberView(
+            member: _readImageMember(failed: true),
+            initiallyExpanded: true,
+          ),
+        ),
+      );
+      expect(find.textContaining('读取图片失败 chart.png'), findsOneWidget);
+      expect(find.text('Source file could not be opened'), findsOneWidget);
+      expect(find.text('已超时'), findsOneWidget);
+      expect(find.text('这张图片无法显示'), findsNothing);
+    },
+  );
+
   testWidgets(
     'two producer image messages keep distinct rows while sharing one authorized byte read',
     (tester) async {
@@ -190,6 +387,8 @@ void main() {
           'unknown-tool attachment',
         );
         expect(find.textContaining('show_image'), findsOneWidget);
+        expect(find.text('terrace.png'), findsOneWidget);
+        expect(find.byType(TimelineToolDetailPanel), findsOneWidget);
         expect(reads, 1);
         expect(find.text('not a guessed card'), findsNothing);
         await tester.pumpWidget(const SizedBox.shrink());

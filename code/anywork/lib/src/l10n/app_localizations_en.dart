@@ -2198,8 +2198,8 @@ class AppLocalizationsEn extends AppLocalizations {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Viewed $count images',
-      one: 'Viewed 1 image',
+      other: 'Read $count images',
+      one: 'Read 1 image',
     );
     return '$_temp0';
   }

@@ -1,3 +1,4 @@
+import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../../../l10n/app_localizations.dart';
@@ -26,6 +27,25 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
       const TimelineToolBodyPolicy(omitSuccessOutput: true);
 
   @override
+  bool get usesCompactImageResult => true;
+
+  @override
+  Widget? buildInlineBody(
+    TimelineToolItemContext context, {
+    ToolAcceptanceProjection? acceptance,
+  }) {
+    if (context.item.outcome != TimelineToolOutcome.succeeded) {
+      return super.buildInlineBody(context, acceptance: acceptance);
+    }
+    final hasImages = context.item.attachments.any(
+      (attachment) => attachment.modality == AttachmentModalityView.image,
+    );
+    return hasImages && context.additionalContentBuilder != null
+        ? null
+        : Text(context.l10n.timelineImageCardEmpty);
+  }
+
+  @override
   List<String> get targetFields => const ['path'];
 
   @override
@@ -42,6 +62,24 @@ class ViewImageToolItem extends StructuredTimelineToolAdapter {
   @override
   Key buildCardKey(TimelineToolItemContext context) =>
       StudioDriverKeys.viewImageTool(context.item.toolCallId);
+
+  @override
+  String rowLabel(
+    AppLocalizations l10n,
+    TimelineToolPresentation item,
+    String? target, {
+    ToolAcceptanceProjection? acceptance,
+  }) {
+    if (item.outcome == TimelineToolOutcome.succeeded) {
+      final imageCount = item.attachments
+          .where(
+            (attachment) => attachment.modality == AttachmentModalityView.image,
+          )
+          .length;
+      if (imageCount > 1) return l10n.timelineImagesViewed(imageCount);
+    }
+    return super.rowLabel(l10n, item, target, acceptance: acceptance);
+  }
 
   @override
   String? verb(AppLocalizations l10n, TimelineToolPresentation item) =>

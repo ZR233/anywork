@@ -36,7 +36,7 @@ const _expectedReadableText = <String, String>{
   'builtin.send_message@1': '已确认失败状态与错误正文均可见。',
   'builtin.wait@1': '已成功',
   'builtin.sleep@1': '1.2 秒',
-  'builtin.view_image@1': '/workspace/sample-project/assets/chart.png',
+  'builtin.view_image@1': 'chart.png',
   'builtin.show_files@1': '搜索结果摘要附件',
   'builtin.lsp_query@1': 'code/pl-lsp/src/runtime/registry.rs',
   'builtin.lsp_capabilities@1': 'Dart 分析服务',
@@ -416,11 +416,18 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(Image), findsOneWidget, reason: contract);
-      expect(
-        find.textContaining('synthetic-landscape-320x180.png'),
-        findsWidgets,
-        reason: contract,
-      );
+      final filename = find.textContaining('synthetic-landscape-320x180.png');
+      if (contract == 'builtin.view_image@1') {
+        expect(find.textContaining('chart.png'), findsOneWidget);
+        expect(
+          find.textContaining('/workspace/sample-project/assets/'),
+          findsNothing,
+        );
+        expect(filename, findsNothing);
+        expect(find.textContaining('工具返回的合成图片附件'), findsNothing);
+      } else {
+        expect(filename, findsWidgets);
+      }
       expect(tester.takeException(), isNull, reason: contract);
     }
   });

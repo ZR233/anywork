@@ -2075,7 +2075,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String timelineImagesViewed(int count) {
-    return '已查看 $count 张图像';
+    return '已读取 $count 张图片';
   }
 
   @override

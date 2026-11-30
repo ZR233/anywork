@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../../../../l10n/studio_l10n.dart';
 import '../connectors/timeline_deferred_file_connector.dart';
 import '../state/timeline_file_presentation.dart';
+import '../tools/tool_item_adapter.dart';
 
 /// One file grid for production and previews. IO and receipt decoding stay in
 /// the connector; images retain the original image view and byte owner.
@@ -39,31 +40,43 @@ class TimelineAttachmentsView extends StatelessWidget {
   final Map<String, String> errors;
 
   @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      if (caption case final caption?) ...[
-        Text(
-          caption,
-          style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
-        ),
-        const SizedBox(height: 8),
-      ],
-      Wrap(
-        spacing: 12,
-        runSpacing: 12,
-        children: [
-          for (final (index, file)
-              in (files ?? attachments.map(TimelineFileEntry.archived)).indexed)
-            _cell(index, file),
+  Widget build(BuildContext context) {
+    final compact =
+        files == null && TimelineToolItemScope.usesCompactImageResult(context);
+    final spacing = compact ? 10.0 : 12.0;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (caption case final caption? when !compact) ...[
+          Text(
+            caption,
+            style: TextStyle(color: Theme.of(context).colorScheme.onSurface),
+          ),
+          const SizedBox(height: 8),
         ],
-      ),
-    ],
-  );
+        Wrap(
+          spacing: spacing,
+          runSpacing: spacing,
+          children: [
+            for (final (index, file)
+                in (files ?? attachments.map(TimelineFileEntry.archived))
+                    .indexed)
+              _cell(index, file, compact: compact),
+          ],
+        ),
+      ],
+    );
+  }
 
-  Widget _cell(int index, TimelineFileEntry file) {
+  Widget _cell(int index, TimelineFileEntry file, {required bool compact}) {
     final attachment = file.attachment;
     final archivedImage = attachment?.modality == AttachmentModalityView.image;
+    if (compact && archivedImage) {
+      return KeyedSubtree(
+        key: ValueKey((attachment!.id, index)),
+        child: imageBuilder(attachment),
+      );
+    }
     Widget cell([TimelineDeferredFileState? download]) => _FileCell(
       file: file,
       image: archivedImage
