@@ -10,7 +10,7 @@ use pl_core::model::{
 use pl_core::thread::{ThreadError, ThreadHandle, ToolOutcome, TurnState};
 use pl_core::tool::{
     ToolOutput,
-    opaque::{CallContext, ToolError, ToolExposure},
+    opaque::{CallContext, ToolError},
 };
 use tokio::sync::oneshot;
 
@@ -169,7 +169,7 @@ mod nested_cancel {
     use pl_core::thread::{
         ToolCompletion, ToolDeliveryTarget, extensions::ExtensionMutation, task,
     };
-    use pl_core::tool::opaque::RuntimeTool;
+    use pl_core::tool::opaque::{RuntimeTool, ToolExposure};
     use std::{io, process::Stdio, sync::Arc, time::Duration};
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
