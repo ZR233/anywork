@@ -1408,7 +1408,7 @@ pub(super) async fn seed_version_for_test(
     .await?;
     options.sqlx_logging(false);
     let db = Database::connect(options).await?;
-    if (8..=10).contains(&schema_version) {
+    if (8..=11).contains(&schema_version) {
         // Build the published schema through its real migrations, including bookkeeping.
         // This keeps current auxiliary payloads out of the historical v7 conversion.
         Migrator {

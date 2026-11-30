@@ -875,7 +875,17 @@ fn truncated_billing_drops_the_original_bound_throughput_fact() -> Result<()> {
 #[tokio::test]
 async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let path = temp.path().join("calls.sqlite");
+    schema::seed_version_for_test(
+        &path,
+        11,
+        "INSERT INTO call_usage_summary(root_thread_id,thread_id,purpose,cost_currency,amount,
+             has_incomplete_usage,revision) VALUES('root','thread','','USD',1.25,1,1);
+         INSERT INTO performance_samples(thread_id,call_id,completed_at)
+             VALUES('thread','previous-call',1);",
+    )
+    .await?;
+    let store = CallsStore::prepare(&path).await?;
     let record: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
         "inferenceId": "call",
         "accounting": {
@@ -909,7 +919,15 @@ async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() 
     assert_eq!(row.try_get::<String>("", "root")?, "root");
     let costs = store.session_cost_rollups().await?;
     assert_eq!(costs.len(), 1);
-    assert_eq!(costs[0].estimated_costs[0].amount, 0.25);
+    assert_eq!(costs[0].estimated_costs[0].amount, 1.50);
+    assert!(costs[0].has_incomplete_usage);
+    assert!(
+        store
+            .recent_performance_samples(10)
+            .await?
+            .iter()
+            .any(|sample| sample.call_id == "previous-call")
+    );
     store.close().await?;
     Ok(())
 }
