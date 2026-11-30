@@ -4176,6 +4176,7 @@ dependencies = [
  "pl-model-openai-wire",
  "pl-model-runtime",
  "pl-model-wire",
+ "serde",
  "serde_json",
  "tokio",
 ]
