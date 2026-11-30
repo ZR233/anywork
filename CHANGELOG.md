@@ -13,6 +13,25 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.61.0](https://github.com/ZR233/anywork/compare/v6.60.0...v6.61.0) (2026-11-30)
+
+
+### Features
+
+* **studio:** 支持在会话输入框粘贴文件和图片 ([#644](https://github.com/ZR233/anywork/issues/644)) ([08f0617](https://github.com/ZR233/anywork/commit/08f0617bd54f8861ea570a2108b33a06a484f0d9))
+
+
+### Bug Fixes
+
+* **studio:** 修复 ACP 工作流与子代理工具接入 ([#648](https://github.com/ZR233/anywork/issues/648)) ([a06422d](https://github.com/ZR233/anywork/commit/a06422d039e44f81dcea278ab210db29b345f67a))
+* **studio:** 在右侧边栏阅读历史计划 ([#647](https://github.com/ZR233/anywork/issues/647)) ([1c7eef6](https://github.com/ZR233/anywork/commit/1c7eef62237d5ba0f18491fba4df2d907102546a))
+* **tools:** 明确 Code Mode 并行编排与结果筛选契约 ([#645](https://github.com/ZR233/anywork/issues/645)) ([384704b](https://github.com/ZR233/anywork/commit/384704b0da7597225f332f9557d90c335e07a626))
+
+
+### Refactoring
+
+* **studio:** 解耦会话历史、调用统计与实时状态 ([#643](https://github.com/ZR233/anywork/issues/643)) ([ebce763](https://github.com/ZR233/anywork/commit/ebce763668b26572056450f22fbdd3e93f78108b))
+
 ## [6.60.0](https://github.com/ZR233/anywork/compare/v6.59.0...v6.60.0) (2026-11-30)
 
 
