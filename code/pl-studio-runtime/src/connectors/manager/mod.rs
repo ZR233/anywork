@@ -29,6 +29,7 @@ pub(crate) use config::load_config;
 pub(crate) use config::validate_bot_id;
 pub(crate) use host::StudioBotSessionHost;
 pub(crate) use owner::ConnectorManager;
+pub(super) use send::SendRate;
 
 /// Borrow the handle while waiting so cancellation of the waiter leaves it in the owner's slot.
 async fn join_owned_task(

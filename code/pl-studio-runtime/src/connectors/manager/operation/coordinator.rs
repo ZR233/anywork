@@ -1075,7 +1075,7 @@ impl BotOperationOwner {
                 config.feishu().app_id.clone(),
                 String::new(),
             )),
-            send_rate: crate::connectors::manager::send::SendRate::new(),
+            send_rate: Arc::new(crate::connectors::manager::SendRate::new()),
             file_delivery: Mutex::new(()),
             admission: Mutex::new(()),
             admission_closed: AtomicBool::new(false),

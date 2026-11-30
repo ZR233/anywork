@@ -1,6 +1,6 @@
 //! CardKit streaming response. Each request owns its own sequence and operation identity.
 use anyhow::{Context, Result};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -9,13 +9,14 @@ use super::protocol::{
     http::FeishuHttp,
     im::FeishuIm,
 };
-use crate::connectors::session::reply::ReplyStream;
+use crate::connectors::{manager::SendRate, session::reply::ReplyStream};
 
 pub(crate) struct FeishuReplyStream {
     token: String,
     chat: String,
     cardkit: FeishuCardKit,
     im: FeishuIm,
+    send_rate: Arc<SendRate>,
     card: Option<String>,
     sequence: i32,
     shown: String,
@@ -24,12 +25,18 @@ pub(crate) struct FeishuReplyStream {
 }
 
 impl FeishuReplyStream {
-    pub(crate) fn new(http: FeishuHttp, token: String, chat: String) -> Self {
+    pub(crate) fn new(
+        http: FeishuHttp,
+        token: String,
+        chat: String,
+        send_rate: Arc<SendRate>,
+    ) -> Self {
         Self {
             token,
             chat,
             cardkit: FeishuCardKit::new(http.clone()),
             im: FeishuIm::new(http),
+            send_rate,
             card: None,
             sequence: 0,
             shown: String::new(),
@@ -69,6 +76,7 @@ impl FeishuReplyStream {
             let card = self.cardkit.create(&self.token, text).await?;
             // An uncertain IM send must not create a replacement card.
             self.card = Some(card.clone());
+            self.send_rate.acquire().await.start();
             self.im
                 .send_card(&self.token, &self.chat, &card, &Uuid::new_v4().to_string())
                 .await?;

@@ -33,6 +33,7 @@ impl PlatformConversation for FeishuConversation<'_> {
             self.manager.inner.http.clone(),
             token,
             self.chat.into(),
+            bot.send_rate.clone(),
         ))
     }
 
