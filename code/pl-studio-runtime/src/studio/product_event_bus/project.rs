@@ -124,7 +124,7 @@ impl ProductEventBus {
             .project_snapshot
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let before = self.public_projects(&projects);
+        let before = projects.clone();
         for project in upserted {
             if let Some(existing) = projects.iter_mut().find(|entry| entry.id == project.id) {
                 *existing = project.clone();
@@ -141,15 +141,16 @@ impl ProductEventBus {
                 .cmp(&left.updated_at)
                 .then_with(|| right.id.cmp(&left.id))
         });
-        let public = self.public_projects(&projects);
-        if public == before {
+        if *projects == before {
             return Ok(None);
         }
         self.bump(&self.revisions.project);
         let state = StudioProjectDirectoryState {
             state: self.resource(
                 &self.revisions.project,
-                StudioProjectDirectoryData { projects: public },
+                StudioProjectDirectoryData {
+                    projects: self.public_projects(&projects),
+                },
             ),
         };
         Ok(Some(self.emit(
