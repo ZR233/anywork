@@ -106,6 +106,7 @@ impl<B: CommandBackend, A: CommandOutputArchive> ThreadExecTool<B, A> {
             .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
                 "builtin.exec@2",
             ))
+            .with_background_request(super::requests_background)
     }
 }
 
@@ -323,6 +324,21 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
         input: OpaquePayload,
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
+        let validated = super::parse_and_validate_exec_input(input.content())
+            .map_err(super::ExecInputError::into_tool_error)?;
+        if validated.into_input().background
+            && context
+                .tasks
+                .as_ref()
+                .is_some_and(|tasks| tasks.is_nested())
+        {
+            return Err(super::ExecInputError(pl_tool_command::process::input::ExecInputError {
+                code: "exec.nested_background",
+                field: Some("background".into()),
+                detail: "Lua child commands wait for completion; set background on the outer exec program instead.".into(),
+                source: None,
+            }).into_tool_error());
+        }
         let task_id = safe_identity(&context.call_id);
         let (observer, previews) = super::progress::ExecOutputObserver::channel();
         let tool = pl_tool_command::exec::ExecTool::new(self.definition.clone());
@@ -548,9 +564,13 @@ struct ThreadInputPort<B: CommandBackend> {
     receipt: Option<String>,
 }
 impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
-    type Target = String;
+    type Target = crate::invocation::CommandTask;
     type Error = ToolError;
-    fn resolve(&self, receipt: &str, terminal_eof: bool) -> Result<InputTarget<String>, ToolError> {
+    fn resolve(
+        &self,
+        receipt: &str,
+        terminal_eof: bool,
+    ) -> Result<InputTarget<Self::Target>, ToolError> {
         let access = self
             .tasks
             .as_ref()
@@ -576,21 +596,40 @@ impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
                 &target,
             ));
         }
-        Ok(InputTarget::Live(safe_identity(&target.call_id)))
+        Ok(InputTarget::Live(target))
     }
     async fn write(
         &self,
-        request: InputRequest<String>,
+        request: InputRequest<Self::Target>,
     ) -> Result<CommandOutputSnapshot, ToolError> {
+        let process_id = safe_identity(&request.target.call_id);
+        let tasks = self
+            .tasks
+            .as_ref()
+            .ok_or_else(|| ToolError::new(ExecFailure::InvalidInput))?;
+        // Receipt admission precedes backend startup. Observe the original task and the
+        // original manager together; failure or cancellation ends readiness without replay.
+        let entry = tokio::select! {
+            biased;
+            _ = request.cancellation.cancelled() => return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled)),
+            stopped = tasks.wait_until_unavailable(&request.target.task_id) => {
+                return Err(super::output::stdin_unavailable(self.receipt.clone(), &stopped?));
+            }
+            entry = self.processes.wait_for_entry(&process_id) => entry,
+        };
+        tasks.validate_execution().await?;
         self.processes
-            .write_stdin(crate::command::CommandWriteRequest {
-                process_id: request.target,
-                chars: request.chars,
-                close_stdin: request.close_stdin,
-                cancellation: request.cancellation,
-                yield_time: Duration::ZERO,
-                max_output_chars: request.max_output_bytes,
-            })
+            .write_stdin_entry(
+                entry,
+                crate::command::CommandWriteRequest {
+                    process_id,
+                    chars: request.chars,
+                    close_stdin: request.close_stdin,
+                    cancellation: request.cancellation,
+                    yield_time: Duration::ZERO,
+                    max_output_chars: request.max_output_bytes,
+                },
+            )
             .await
             .map_err(ToolError::new)
     }

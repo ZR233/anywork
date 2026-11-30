@@ -552,7 +552,9 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         }
         registration = match metadata.scheduling {
             HostScheduling::Default => registration,
-            HostScheduling::Background => registration.with_background_request(|_| true),
+            HostScheduling::BackgroundIf(requested) => {
+                registration.with_background_request(requested)
+            }
             HostScheduling::Foreground => registration.foreground(),
             HostScheduling::ForegroundCoexisting => registration.foreground_coexisting(),
         };

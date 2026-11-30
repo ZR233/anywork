@@ -43,7 +43,7 @@ pub(crate) enum HostJsonInput {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum HostScheduling {
     Default,
-    Background,
+    BackgroundIf(fn(&OpaquePayload) -> bool),
     Foreground,
     ForegroundCoexisting,
 }
@@ -124,12 +124,13 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         let stdin_definition = pl_tool::thread_catalog::ThreadBuiltin::WriteStdin.declaration();
         let mut metadata = HostToolMetadata::plain();
         metadata.presentation = Some("builtin.exec@2");
-        metadata.exposure = ToolExposure::Dual { parallel: false };
+        metadata.exposure = ToolExposure::Dual { parallel: true };
+        metadata.scheduling = HostScheduling::BackgroundIf(pl_tool::exec::requests_background);
         let exec = sink.prepare(&exec_definition, metadata)?;
         let mut metadata = HostToolMetadata::plain();
         metadata.presentation = Some("builtin.write_stdin@1");
         metadata.exposure = ToolExposure::Dual { parallel: false };
-        metadata.scheduling = HostScheduling::Background;
+        metadata.scheduling = HostScheduling::BackgroundIf(|_| true);
         let stdin = sink.prepare(&stdin_definition, metadata)?;
         let processes = match existing {
             Some(existing) if existing.backend().is_same_binding(&backend) => existing,

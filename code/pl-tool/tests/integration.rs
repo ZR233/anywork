@@ -4,6 +4,9 @@ mod binding_host;
 #[path = "integration/command_capture_limit.rs"]
 mod command_capture_limit;
 #[cfg(target_os = "linux")]
+#[path = "integration/command_lifecycle.rs"]
+mod command_lifecycle;
+#[cfg(target_os = "linux")]
 #[path = "integration/executor_binding.rs"]
 mod executor_binding;
 #[path = "integration/file_display.rs"]

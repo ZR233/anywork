@@ -241,7 +241,11 @@ impl TaskAccess {
         response.await.map_err(|_| ModelMemberError::Closed)?
     }
 
-    pub(crate) async fn validate_execution(&self) -> Result<(), ThreadError> {
+    /// Revalidates this caller's frozen execution authority with its original owner.
+    ///
+    /// # Errors
+    /// Rejects expired or revoked invocations and a closed owner.
+    pub async fn validate_execution(&self) -> Result<(), ThreadError> {
         self.validate_execution_with_discovery(None)
             .await
             .map(|_| ())
@@ -403,6 +407,30 @@ impl TaskAccess {
             })
             .cloned()
             .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })
+    }
+
+    /// Observes an owned task until it stops accepting work. This is a read capability;
+    /// it neither controls the target nor consumes events or results.
+    pub async fn observe_task_stop(&self, id: &str) -> Result<(), ThreadError> {
+        let mut snapshots = self.snapshots.clone();
+        loop {
+            {
+                let snapshot = snapshots.borrow_and_update();
+                self.ensure_running(&snapshot)?;
+                let target = snapshot
+                    .tasks
+                    .get(id)
+                    .or_else(|| snapshot.terminal_tasks.iter().find(|task| task.id == id))
+                    .ok_or_else(|| ThreadError::TaskNotFound { task_id: id.into() })?;
+                if target.status != task::TaskStatus::Running || target.cancel_requested {
+                    return Ok(());
+                }
+            }
+            tokio::select! {
+                _ = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+                changed = snapshots.changed() => changed.map_err(|_| ThreadError::Closed)?,
+            }
+        }
     }
 
     /// Reads a terminal result; `None` means execution has not committed a terminal state.
