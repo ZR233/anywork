@@ -8,7 +8,11 @@ use pl_core::{
 };
 use pl_model::completion::AttachmentModality;
 
-pub(super) async fn archived_file(
+/// Resolves an archived file from the calling Thread's frozen context and its committed tool facts.
+///
+/// # Errors
+/// Rejects foreign or absent identities, invalid stored metadata and unavailable tool facts.
+pub async fn archived_file(
     context: &CallContext,
     id: &str,
 ) -> Result<FileDisplayResult, ToolError> {

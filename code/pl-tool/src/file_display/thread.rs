@@ -69,7 +69,7 @@ impl<B: WorkspaceFileBackend + 'static> domain::FileSource for AuthorizedFiles<B
     }
 
     async fn archived_file(&self, id: &str) -> Result<domain::File<ResourceReference>, ToolError> {
-        match super::archive::archived_file(&self.context, id).await? {
+        match super::archived_file(&self.context, id).await? {
             FileDisplayResult::Ready {
                 resource,
                 filename,

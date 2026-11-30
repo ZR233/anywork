@@ -589,18 +589,31 @@ impl StudioRuntime {
         }
         let target = self.read_thread(&args.session_id).await?;
         ensure!(!target.archived, "target session is archived");
-        // Each source vouches only for the attachment IDs in its own archive.
+        // New arrivals carry their platform filename. Older selections resolve through the
+        // same frozen-context capability and committed archive facts as show_files.
         let mut attachments = Vec::new();
         for id in &args.attachment_ids {
-            let (filename, reference) = connector
-                .attachments
-                .get(id)
-                .context("attachment does not belong to this connector input")?;
+            let (filename, reference) = if let Some(current) = connector.attachments.get(id) {
+                current.clone()
+            } else {
+                let pl_tool::file_display::FileDisplayResult::Ready {
+                    filename, resource, ..
+                } = pl_tool::file_display::archived_file(context, id).await?
+                else {
+                    anyhow::bail!("attachment is not a retained file of this connector session");
+                };
+                (filename, resource)
+            };
             let bytes = connector
                 .resources
-                .read(reference.clone(), context.cancellation.clone())
+                .read(reference, context.cancellation.clone())
                 .await?;
-            attachments.push((id.clone(), filename.clone(), bytes.to_vec()));
+            let filename = if filename == "file" && std::str::from_utf8(&bytes).is_ok() {
+                "attachment.txt".to_owned()
+            } else {
+                filename
+            };
+            attachments.push((id.clone(), filename, bytes.to_vec()));
         }
         let mut sources = Vec::new();
         let uploads = self
