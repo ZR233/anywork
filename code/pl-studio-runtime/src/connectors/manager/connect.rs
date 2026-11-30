@@ -1,22 +1,16 @@
-use super::config::BotConfigFile;
-use super::inbound::InboundHost;
+use super::config::{BotConfigFile, BotPlatformConfig};
 use super::owner::{ConnectorManager, ManagedBot, RuntimeInboundHost};
 use crate::BotConnectionState;
-use crate::connectors::platforms::feishu::inbound::{InboundPolicy, classify_event};
+use crate::connectors::platforms::feishu::connection::FeishuConnector;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
-use crate::connectors::platforms::feishu::protocol::ws::{FeishuWsSession, WsEndpointDiscovery};
-use crate::connectors::types::InboundDecision;
-use crate::studio::unix_seconds;
+use crate::connectors::port::{InboundHost, PlatformConnector};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 use tokio::sync::{Mutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 pub struct BotConnectionOwner {
-    bot_id: String,
     operations: Mutex<()>,
     cancel: Mutex<CancellationToken>,
     task: Mutex<Option<JoinHandle<()>>>,
@@ -25,9 +19,8 @@ pub struct BotConnectionOwner {
 }
 
 impl BotConnectionOwner {
-    pub fn new(bot_id: String) -> Self {
+    pub fn new() -> Self {
         Self {
-            bot_id,
             operations: Mutex::new(()),
             cancel: Mutex::new(CancellationToken::new()),
             task: Mutex::new(None),
@@ -61,10 +54,8 @@ impl BotConnectionOwner {
 
     pub async fn start(
         &self,
-        http: FeishuHttp,
-        config: BotConfigFile,
-        secret: String,
-        host: Arc<RuntimeInboundHost>,
+        connector: impl PlatformConnector,
+        host: impl InboundHost,
     ) -> Result<(), FeishuError> {
         let _operation = self.operations.lock().await;
         if self.sealed.load(Ordering::SeqCst) {
@@ -89,15 +80,7 @@ impl BotConnectionOwner {
         let _ = self.state.send(BotConnectionState::Connecting);
         {
             let mut slot = self.task.lock().await;
-            let task = tokio::spawn(run_connection(ConnectionArgs {
-                bot_id: self.bot_id.clone(),
-                http,
-                config,
-                secret,
-                host,
-                cancel,
-                published: self.state.clone(),
-            }));
+            let task = tokio::spawn(connector.run_connection(host, self.state.clone(), cancel));
             *slot = Some(task);
         }
         Ok(())
@@ -123,221 +106,6 @@ impl BotConnectionOwner {
     }
 }
 
-struct ConnectionArgs {
-    bot_id: String,
-    http: FeishuHttp,
-    config: BotConfigFile,
-    secret: String,
-    host: Arc<RuntimeInboundHost>,
-    cancel: CancellationToken,
-    published: watch::Sender<BotConnectionState>,
-}
-
-async fn run_connection(args: ConnectionArgs) {
-    let ConnectionArgs {
-        bot_id,
-        http,
-        config,
-        secret,
-        host,
-        cancel,
-        published,
-    } = args;
-    let discovery = WsEndpointDiscovery::new(http.clone());
-    let mut attempt = 0u32;
-    loop {
-        if cancel.is_cancelled() || !host.is_current() {
-            return;
-        }
-        let _ = published.send(if attempt == 0 {
-            BotConnectionState::Connecting
-        } else {
-            BotConnectionState::Reconnecting {
-                next_attempt_at: Some(unix_seconds()),
-                attempt,
-            }
-        });
-        match connect_once(&ConnectionOnce {
-            bot_id: &bot_id,
-            discovery: &discovery,
-            config: &config,
-            secret: &secret,
-            host: host.as_ref(),
-            cancel: &cancel,
-            published: &published,
-        })
-        .await
-        {
-            Ok(None) => {
-                if cancel.is_cancelled() || !host.is_current() {
-                    return;
-                }
-                attempt = attempt.saturating_add(1);
-                let wait = reconnect_wait(attempt, None);
-                let _ = published.send(BotConnectionState::Reconnecting {
-                    next_attempt_at: Some(unix_seconds().saturating_add(wait.as_secs() as i64)),
-                    attempt,
-                });
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(wait) => {}
-                }
-            }
-            Ok(Some(config)) => {
-                if cancel.is_cancelled() || !host.is_current() {
-                    return;
-                }
-                attempt = attempt.saturating_add(1);
-                if config.reconnect_count >= 0 && attempt as i32 > config.reconnect_count {
-                    let _ = published.send(BotConnectionState::Failed {
-                        code: "reconnectLimit".to_string(),
-                        message: "bot reconnect limit reached".to_string(),
-                        retryable: true,
-                        platform_code: None,
-                    });
-                    return;
-                }
-                let wait = reconnect_wait(attempt, Some(&config));
-                let _ = published.send(BotConnectionState::Reconnecting {
-                    next_attempt_at: Some(unix_seconds().saturating_add(wait.as_secs() as i64)),
-                    attempt,
-                });
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(wait) => {}
-                }
-            }
-            Err(error) if error.retryable() && !cancel.is_cancelled() => {
-                if !host.is_current() {
-                    return;
-                }
-                tracing::warn!(bot_id = %bot_id, "bot connection retrying");
-                attempt = attempt.saturating_add(1);
-                let wait = Duration::from_secs(u64::from(attempt.min(30)));
-                let _ = published.send(BotConnectionState::Reconnecting {
-                    next_attempt_at: Some(unix_seconds().saturating_add(wait.as_secs() as i64)),
-                    attempt,
-                });
-                tokio::select! {
-                    _ = cancel.cancelled() => return,
-                    _ = tokio::time::sleep(wait) => {}
-                }
-            }
-            Err(error) => {
-                if !host.is_current() {
-                    return;
-                }
-                let diagnostic = error.diagnostic();
-                let _ = published.send(BotConnectionState::Failed {
-                    code: diagnostic.code,
-                    message: diagnostic.message,
-                    retryable: diagnostic.retryable,
-                    platform_code: diagnostic.platform_code,
-                });
-                return;
-            }
-        }
-    }
-}
-
-struct ConnectionOnce<'a> {
-    bot_id: &'a str,
-    discovery: &'a WsEndpointDiscovery,
-    config: &'a BotConfigFile,
-    secret: &'a str,
-    host: &'a RuntimeInboundHost,
-    cancel: &'a CancellationToken,
-    published: &'a watch::Sender<BotConnectionState>,
-}
-
-async fn connect_once(
-    args: &ConnectionOnce<'_>,
-) -> Result<Option<crate::connectors::platforms::feishu::protocol::ws::ConnectConfig>, FeishuError>
-{
-    let ConnectionOnce {
-        bot_id,
-        discovery,
-        config,
-        secret,
-        host,
-        cancel,
-        published,
-    } = args;
-    let bot_open_id = host.runtime.prefetch_bot_open_id(host, config).await?;
-    if cancel.is_cancelled() || !host.is_current() {
-        return Ok(None);
-    }
-    let discovered = discovery.discover(&config.feishu().app_id, secret).await?;
-    if cancel.is_cancelled() || !host.is_current() {
-        return Ok(None);
-    }
-    let mut session = FeishuWsSession::connect(discovered, cancel).await?;
-    if !host.is_current() {
-        session.close().await;
-        return Ok(None);
-    }
-    let _ = published.send(BotConnectionState::Connected);
-    let mut ping = tokio::time::interval(session.config.ping_interval);
-    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    let mut ping_interval = session.config.ping_interval;
-    loop {
-        if !host.is_current() {
-            session.close().await;
-            return Ok(None);
-        }
-        tokio::select! {
-            _ = cancel.cancelled() => {
-                session.close().await;
-                return Ok(None);
-            }
-            _ = ping.tick() => {
-                session.send_ping().await?;
-            }
-            inbound = session.next_event(cancel) => {
-                match inbound? {
-                    None => {
-                        let config = session.config.clone();
-                        session.close().await;
-                        return Ok(Some(config));
-                    }
-                    Some(event) => {
-                        let decision = classify_event(&event.payload, InboundPolicy {
-                            trusted_users: &config.feishu().trusted_open_ids,
-                            trusted_chats: &config.feishu().trusted_chat_ids,
-                            bot_open_id: Some(bot_open_id.as_str()),
-                        });
-                        let ack_ok = match decision {
-                            InboundDecision::Ignore => true,
-                            other => host.admit(bot_id, other).await.is_ok(),
-                        };
-                        session.send_ack(&event.frame, ack_ok).await?;
-                    }
-                }
-            }
-        }
-        if ping_interval != session.config.ping_interval {
-            ping = tokio::time::interval(session.config.ping_interval);
-            ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ping_interval = session.config.ping_interval;
-        }
-    }
-}
-
-fn reconnect_wait(
-    attempt: u32,
-    config: Option<&crate::connectors::platforms::feishu::protocol::ws::ConnectConfig>,
-) -> Duration {
-    let base = config
-        .map(|item| item.reconnect_interval)
-        .unwrap_or(Duration::from_secs(u64::from(attempt.min(30))));
-    let nonce = config
-        .map(|item| item.reconnect_nonce)
-        .unwrap_or(Duration::from_secs(1));
-    base.saturating_add(Duration::from_millis(
-        ((attempt as u64).saturating_mul(37)) % nonce.as_millis().max(1) as u64,
-    ))
-}
-
 impl ConnectorManager {
     pub(crate) async fn start_connection(
         &self,
@@ -349,15 +117,7 @@ impl ConnectorManager {
             let _admission = managed.admission.lock().await;
             self.reject_closed_admission(managed)?;
             let current = managed.config.lock().await.clone();
-            if current.config_revision != config.config_revision
-                || current.feishu().app_id != config.feishu().app_id
-                || current.workspace_id != config.workspace_id
-                || current.enabled != config.enabled
-                || current.tools_enabled != config.tools_enabled
-                || current.feishu().trusted_open_ids != config.feishu().trusted_open_ids
-                || current.feishu().trusted_chat_ids != config.feishu().trusted_chat_ids
-                || current.name != config.name
-            {
+            if current != config {
                 return Err(FeishuError::new(
                     FeishuErrorKind::Conflict,
                     "connection start was superseded by a newer bot config",
@@ -375,11 +135,11 @@ impl ConnectorManager {
             }
             managed.generation.fetch_add(1, Ordering::AcqRel) + 1
         };
-        let host = Arc::new(RuntimeInboundHost {
+        let host = RuntimeInboundHost {
             runtime: self.clone(),
             current: managed.generation.clone(),
             expected,
-        });
+        };
         if !host.is_current() {
             return Err(FeishuError::new(
                 FeishuErrorKind::Conflict,
@@ -388,49 +148,24 @@ impl ConnectorManager {
                 None,
             ));
         }
-        managed
-            .connection
-            .start(self.inner.http.clone(), config, secret, host)
-            .await?;
-        Ok(())
-    }
-
-    pub(crate) async fn prefetch_bot_open_id(
-        &self,
-        host: &RuntimeInboundHost,
-        config: &BotConfigFile,
-    ) -> Result<String, FeishuError> {
-        if !host.is_current() {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Unavailable,
-                "bot identity prefetch was superseded",
-                true,
-                None,
-            ));
+        let bot_id = config.id;
+        match config.platform {
+            BotPlatformConfig::FeishuChina(config) => {
+                managed
+                    .connection
+                    .start(
+                        FeishuConnector {
+                            bot_id,
+                            http: self.inner.http.clone(),
+                            config,
+                            secret,
+                            token: managed.token.clone(),
+                        },
+                        host,
+                    )
+                    .await
+            }
         }
-        let managed = self.managed(&config.id).await?;
-        if let Some((cached_generation, existing)) = managed.bot_open_id.lock().await.clone()
-            && cached_generation == host.expected
-        {
-            return Ok(existing);
-        }
-        let token = self.token(&managed, config).await?;
-        let open_id = crate::connectors::platforms::feishu::protocol::im::FeishuIm::new(
-            self.inner.http.clone(),
-        )
-        .bot_open_id(&token)
-        .await?;
-        if !host.is_current() {
-            return Err(FeishuError::new(
-                FeishuErrorKind::Unavailable,
-                "bot identity prefetch was superseded",
-                true,
-                None,
-            ));
-        }
-        let mut cache = managed.bot_open_id.lock().await;
-        *cache = Some((host.expected, open_id.clone()));
-        Ok(open_id)
     }
 
     pub(crate) async fn token(

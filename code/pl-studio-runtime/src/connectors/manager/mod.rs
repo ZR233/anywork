@@ -8,6 +8,7 @@ mod connect;
 mod credentials;
 pub(super) mod files;
 mod host;
+#[cfg(test)]
 mod inbound;
 mod isolated;
 mod media;

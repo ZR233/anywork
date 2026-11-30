@@ -220,10 +220,6 @@ impl ComposedAgentSession {
                     })
                     .map(|record| text_content(&record.content))
                     .unwrap_or_default();
-                ensure!(
-                    !text.trim().is_empty(),
-                    "connector turn produced no final text"
-                );
                 return Ok(Some(text));
             }
         }

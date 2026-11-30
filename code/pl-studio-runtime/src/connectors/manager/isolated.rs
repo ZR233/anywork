@@ -400,7 +400,7 @@ impl ConnectorManager {
             .resident
             .as_mut()
             .context("connector session was not installed")?;
-        runner::execute(
+        if let Err(error) = runner::execute(
             resident,
             platform,
             &resources,
@@ -414,6 +414,12 @@ impl ConnectorManager {
             cancel,
         )
         .await
+        {
+            // The reply stream owns platform delivery after the turn starts. An ambiguous
+            // card send must never be followed by a separate replacement message.
+            tracing::warn!(%bot_id, %error, "connector native turn or reply failed");
+        }
+        Ok(())
     }
 }
 

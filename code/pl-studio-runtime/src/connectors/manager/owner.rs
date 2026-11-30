@@ -5,7 +5,6 @@
 
 use super::config::{BotConfigFile, validate_bot_id};
 use super::connect::BotConnectionOwner;
-use super::inbound::InboundHost;
 use super::occupancy::OccupancyTasks;
 use super::operation::BotDiagnosticSet;
 use super::registration::ActiveRegistration;
@@ -16,6 +15,7 @@ use crate::connectors::platforms::feishu::protocol::endpoint::EndpointPolicy;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
 use crate::connectors::platforms::feishu::protocol::token::TokenLease;
+use crate::connectors::port::InboundHost;
 use crate::connectors::types::InboundDecision;
 use crate::protocol::{
     BotsCommandReply, CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
@@ -102,11 +102,10 @@ pub(crate) struct ManagedBot {
     pub(crate) credential_operation: Mutex<BotCredentialOperation>,
     pub(super) diagnostic: Mutex<BotDiagnosticSet>,
     pub(crate) generation: Arc<AtomicU64>,
-    pub(crate) token: TokenLease,
+    pub(crate) token: Arc<TokenLease>,
     pub(crate) send_rate: super::send::SendRate,
     /// One file-delivery owner through ledger read, both HTTP stages and durable drain.
     pub(crate) file_delivery: Mutex<()>,
-    pub(crate) bot_open_id: Mutex<Option<(u64, String)>>,
     pub(crate) admission: tokio::sync::Mutex<()>,
     pub(crate) admission_closed: AtomicBool,
     pub(crate) submitting: AtomicBool,
@@ -488,10 +487,11 @@ impl InboundHost for RuntimeInboundHost {
         self.current.load(Ordering::Acquire) == self.expected
     }
 
-    async fn admit(&self, bot_id: &str, decision: InboundDecision) -> Result<(), FeishuError> {
+    async fn admit(&self, bot_id: &str, decision: InboundDecision) -> bool {
         self.runtime
             .admit_connector_message(bot_id, self.expected, decision)
             .await
+            .is_ok()
     }
 }
 

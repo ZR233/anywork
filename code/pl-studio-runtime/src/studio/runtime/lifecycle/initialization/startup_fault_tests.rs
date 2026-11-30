@@ -256,7 +256,12 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
 
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
-    let work = temp.path().join("project");
+    let bot_id = "bot-retired-fixture";
+    let work = home
+        .join("data")
+        .join("bots")
+        .join(bot_id)
+        .join("workspace");
     tokio::fs::create_dir_all(&work).await?;
     let host = BotArchiveTestHost::new(&home).await?;
     let project = host.runtime.open_project(&work).await?;
@@ -269,14 +274,13 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
         .store
         .registered_session_paths(&old.id)?
         .current_file();
-    let bot_id = "bot-retired-fixture";
     host.runtime
         .save_bot(crate::SaveBotRequest {
             operation_id: "seed-retired-bot".into(),
             bot_id: Some(bot_id.into()),
             expected_config_revision: 0,
             name: "Retired connector".into(),
-            workspace_id: project.id,
+            workspace_id: project.id.clone(),
             app_id: "cli_retired_fixture".into(),
             secret: crate::BotSecretUpdate::Clear,
             enabled: false,
@@ -307,6 +311,20 @@ async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
     let legacy_bytes = tokio::fs::read(&legacy).await?;
 
     let restored = StudioRuntime::initialize(options(&home)).await?;
+    let directory = restored
+        .agent_facility
+        .product_events
+        .read_project_directory()
+        .await?;
+    assert!(
+        directory
+            .state
+            .value()
+            .unwrap()
+            .projects
+            .iter()
+            .all(|entry| entry.id != project.id)
+    );
     assert!(restored.thread_snapshot(&old.id).await.is_ok());
     let error = restored.ensure_thread_owner(&old.id).await.unwrap_err();
     assert!(format!("{error:#}").contains("仅供读取历史"));

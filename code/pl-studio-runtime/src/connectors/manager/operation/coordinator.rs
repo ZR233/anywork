@@ -188,19 +188,17 @@ impl BotOperationOwner {
         self.runtime.reject_unsettled_obligation(&bot_id).await?;
         if let Some(previous) = &previous
             && let Some(managed) = &published
+            && previous.feishu().app_id != app_id
+            && (managed.store.has_app_identity().await?
+                || !previous.feishu().trusted_open_ids.is_empty()
+                || !previous.feishu().trusted_chat_ids.is_empty())
         {
-            if previous.feishu().app_id != app_id
-                && (managed.store.has_app_identity().await?
-                    || !previous.feishu().trusted_open_ids.is_empty()
-                    || !previous.feishu().trusted_chat_ids.is_empty())
-            {
-                return Err(FeishuError::new(
-                    FeishuErrorKind::Rejected,
-                    "appId cannot change after platform conversations or durable records exist",
-                    false,
-                    None,
-                ));
-            }
+            return Err(FeishuError::new(
+                FeishuErrorKind::Rejected,
+                "appId cannot change after platform conversations or durable records exist",
+                false,
+                None,
+            ));
         }
         let mut candidate = match &previous {
             Some(previous) => previous.clone(),
@@ -726,6 +724,9 @@ impl BotOperationOwner {
                 .await;
         }
         self.write_commit_facts(&managed, commit, previous).await;
+        if stopped && !commit.config.enabled {
+            self.runtime.inner.lanes.close_connector(&self.bot_id).await;
+        }
         self.clear_pending_if_published(&commit.operation, commit.diagnostic.clone())
             .await;
         if commit.decision == CredentialDecision::Applied
@@ -1002,7 +1003,6 @@ impl BotOperationOwner {
         }
         if invalidate {
             managed.generation.fetch_add(1, Ordering::AcqRel);
-            *managed.bot_open_id.lock().await = None;
             managed
                 .token
                 .replace(
@@ -1039,7 +1039,6 @@ impl BotOperationOwner {
             managed.admission_closed.store(true, Ordering::Release);
             managed.submitting.store(true, Ordering::Release);
             managed.generation.fetch_add(1, Ordering::AcqRel);
-            *managed.bot_open_id.lock().await = None;
         }
         match managed.connection.stop().await {
             Ok(()) => ConnectionQuiesce::Stopped,
@@ -1066,17 +1065,16 @@ impl BotOperationOwner {
         let managed = Arc::new(ManagedBot {
             config: Mutex::new(config.clone()),
             store: BotStateStore::new(dir.join("send.sqlite")),
-            connection: BotConnectionOwner::new(self.bot_id.clone()),
+            connection: BotConnectionOwner::new(),
             credential: Mutex::new(BotCredentialAvailability::Missing),
             credential_operation: Mutex::new(BotCredentialOperation::Idle),
             diagnostic: Mutex::new(BotDiagnosticSet::default()),
             generation: Arc::new(AtomicU64::new(0)),
-            token: TokenLease::new(
+            token: Arc::new(TokenLease::new(
                 self.runtime.inner.http.clone(),
                 config.feishu().app_id.clone(),
                 String::new(),
-            ),
-            bot_open_id: Mutex::new(None),
+            )),
             send_rate: crate::connectors::manager::send::SendRate::new(),
             file_delivery: Mutex::new(()),
             admission: Mutex::new(()),

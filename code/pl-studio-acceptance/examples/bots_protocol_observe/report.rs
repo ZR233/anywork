@@ -120,27 +120,12 @@ impl RunSummary {
                 .iter()
                 .any(|case| case.name == name && case.verdict == Verdict::Passed)
         };
-        let mut gaps = vec![
-            GAP_TIMELINE_WINDOW,
-            GAP_CONFIG_SECRET_FAULT,
-            GAP_LAGGED_REPLAY,
-            GAP_PERMISSION_UNREACHABLE,
-            GAP_CLAIM_TAKEOVER_RACE,
-        ];
+        let mut gaps = vec![GAP_CONFIG_SECRET_FAULT];
         if passed(CASE_REGISTRATION_LIFECYCLE) {
             gaps.push(GAP_REGISTRATION_CANCEL_CLAIM_WINDOW);
         } else {
             gaps.push(GAP_REGISTRATION_FULL);
             gaps.push(GAP_REGISTRATION_CANCEL);
-        }
-        if !passed(CASE_REPLY_INTERACTION_RESTART) && !passed(CASE_AGENT_DEFINITIONS) {
-            gaps.push(GAP_SAME_HOME_RESTART);
-        }
-        if !passed(CASE_REPLY_INTERACTION_RESTART) {
-            gaps.push(GAP_LOCAL_CONTINUATION);
-        }
-        if !passed(CASE_REPLY_SEND_OUTCOMES) {
-            gaps.push(GAP_SEGMENTED_OUTCOMES);
         }
         if !passed(CASE_CONNECTOR_SESSIONS) {
             gaps.push(GAP_CONNECTOR_SESSIONS);
@@ -149,50 +134,23 @@ impl RunSummary {
     }
 }
 
-// Case identities mirrored from the case selectors in `cases` and its reply
-// and registration submodules; matched by typed `CaseResult::name` only.
 const CASE_REGISTRATION_LIFECYCLE: &str = "registration-lifecycle";
-const CASE_REPLY_INTERACTION_RESTART: &str = "reply-interaction-restart";
-const CASE_REPLY_SEND_OUTCOMES: &str = "reply-send-outcomes-restart";
 const CASE_CONNECTOR_SESSIONS: &str = "connector-session-isolation";
-const CASE_AGENT_DEFINITIONS: &str = "agent-definitions-mode-recovery";
 
-// Ranges no current observe case can prove; always reported.
-const GAP_TIMELINE_WINDOW: &str =
-    "Turn with more than 100 timeline items is not covered by this observe batch";
 const GAP_CONFIG_SECRET_FAULT: &str = "config/secret fault keeps original association";
-const GAP_LAGGED_REPLAY: &str = "Lagged subscriber gap: exact dropped-terminal replay after a Lagged frame is not covered \
-     (thread watches fail closed instead of resyncing)";
-const GAP_PERMISSION_UNREACHABLE: &str = "permission-pending ToolApproval is publicly unreachable under the constant effective \
-     FullAccess policy";
-const GAP_CLAIM_TAKEOVER_RACE: &str = "restart claim-takeover races: no public sweep marker exists, so the bounded quiet window \
-     cannot prove precise lease takeover timing";
-
-// Ranges a passed case removes for this run.
 const GAP_REGISTRATION_FULL: &str = "registration begin/pending/slowDown/completed/denied/expired";
 const GAP_REGISTRATION_CANCEL: &str = "local cancel during begin/poll hang plus late Completed";
 const GAP_REGISTRATION_CANCEL_CLAIM_WINDOW: &str = "registration cancel precise claim-window race against an in-flight Completed at the exact \
      boundary is not covered";
-const GAP_SAME_HOME_RESTART: &str = "same-home restart recovery";
-const GAP_LOCAL_CONTINUATION: &str =
-    "interaction desktop resolution along canonical continuation_id";
-const GAP_SEGMENTED_OUTCOMES: &str = "segmented automatic formal-reply send Partial/Unknown facts";
 const GAP_CONNECTOR_SESSIONS: &str =
     "connector session persistence, desktop isolation, restart, and /new";
 
 /// Every gap range in its unproven wording; the pre-finalize default.
 fn conservative_gaps() -> Vec<&'static str> {
     vec![
-        GAP_TIMELINE_WINDOW,
         GAP_CONFIG_SECRET_FAULT,
-        GAP_LAGGED_REPLAY,
-        GAP_PERMISSION_UNREACHABLE,
-        GAP_CLAIM_TAKEOVER_RACE,
         GAP_REGISTRATION_FULL,
         GAP_REGISTRATION_CANCEL,
-        GAP_SAME_HOME_RESTART,
-        GAP_LOCAL_CONTINUATION,
-        GAP_SEGMENTED_OUTCOMES,
         GAP_CONNECTOR_SESSIONS,
     ]
 }

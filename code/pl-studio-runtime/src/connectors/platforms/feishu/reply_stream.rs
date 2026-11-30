@@ -116,6 +116,13 @@ impl ReplyStream for FeishuReplyStream {
     }
 
     async fn finish(&mut self, text: &str) -> Result<()> {
+        if text.trim().is_empty() {
+            if self.card.is_some() {
+                self.content("本轮未生成最终答复。").await?;
+                self.stop("回复中断").await?;
+            }
+            return Ok(());
+        }
         validate_card(text, true, "正在回复")?;
         validate_card(text, false, "已完成")?;
         self.content(text).await?;

@@ -2,13 +2,33 @@
 
 use anyhow::Result;
 
-use crate::studio::store::directory::ProjectRemoval;
+use crate::studio::{paths::StudioPaths, store::directory::ProjectRemoval};
 use crate::{
     StudioProductEventEnvelope, StudioProductEventKind, StudioProjectDirectoryData,
     StudioProjectDirectoryState,
 };
 
 use super::ProductEventBus;
+
+/// Old releases registered the connector's managed workspace as an ordinary project.
+/// Keep its stored project and history readable by identity, outside the ProjectDirectory.
+pub(super) fn is_public_project(paths: &StudioPaths, project: &crate::WorkspaceRecord) -> bool {
+    if project.kind != crate::WorkspaceKind::Project || project.ssh_alias.is_some() {
+        return true;
+    }
+    let Ok(suffix) = dunce::simplified(std::path::Path::new(&project.path))
+        .strip_prefix(dunce::simplified(&paths.bots_dir()))
+    else {
+        return true;
+    };
+    let mut parts = suffix.iter();
+    !matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(bot), Some(workspace), None)
+            if workspace == "workspace" && bot.to_str().is_some_and(|id|
+                crate::connectors::manager::validate_bot_id(id).is_ok())
+    )
+}
 
 impl ProductEventBus {
     /// 启动命令显式建立目录初始 revision 与 Project 小集合；普通 read 不改变 revision。
@@ -24,7 +44,9 @@ impl ProductEventBus {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for project in durable_projects {
-            if !projects.iter().any(|current| current.id == project.id) {
+            if is_public_project(self.store.paths(), &project)
+                && !projects.iter().any(|current| current.id == project.id)
+            {
                 projects.push(project);
             }
         }
@@ -98,6 +120,9 @@ impl ProductEventBus {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let before = projects.clone();
         for project in upserted {
+            if !is_public_project(self.store.paths(), project) {
+                continue;
+            }
             if let Some(existing) = projects.iter_mut().find(|entry| entry.id == project.id) {
                 *existing = project.clone();
             } else {

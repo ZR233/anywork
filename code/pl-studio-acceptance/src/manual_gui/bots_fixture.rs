@@ -130,11 +130,9 @@ Markdown sample semantics:
   event identity (`resend-direct`) exists only for the plain acknowledgement
   sample, not for this Markdown sample. No environment action approves a user,
   edits trust, or re-delivers an old input with a new identity.
-- The pacing exists only to open a screenshot window for the **local native**
-  generating state; the completed state is the same fixed text. Neither
-  screenshot proves a Feishu client rendering or the CardKit wire. Markdown and
-  streaming-card protocol evidence comes from the separate
-  `bots_protocol_observe --case markdown-streaming-cards` run.
+- The pacing lets the Feishu peer observe an in-flight card before its final
+  content. The GUI manages connector settings and pairing. CardKit evidence
+  comes from `bots_protocol_observe --case connector-session-isolation`.
 
 Paging sample semantics:
 

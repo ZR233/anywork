@@ -1,5 +1,8 @@
 use crate::config::BotCredentialRef;
-use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::{
+    FeishuBotConfig,
+    protocol::error::{FeishuError, FeishuErrorKind},
+};
 use crate::studio::unix_seconds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -38,13 +41,6 @@ pub struct BotConfigFile {
 )]
 pub enum BotPlatformConfig {
     FeishuChina(FeishuBotConfig),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FeishuBotConfig {
-    pub app_id: String,
-    pub trusted_open_ids: BTreeSet<String>,
-    pub trusted_chat_ids: BTreeSet<String>,
 }
 
 fn map_schema_error(error: impl Into<anyhow::Error>) -> FeishuError {

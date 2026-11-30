@@ -56,6 +56,7 @@ impl LaneSession {
 struct LaneAdmission {
     sender: mpsc::Sender<Work>,
     retire: CancellationToken,
+    settled: CancellationToken,
     last_idle: Option<tokio::time::Instant>,
 }
 
@@ -120,21 +121,27 @@ impl ConversationLanes {
             }
             let (sender, receiver) = mpsc::channel(LANE_QUEUE);
             let retire = self.stop.child_token();
+            let settled = CancellationToken::new();
             state.lanes.insert(
                 key.clone(),
                 LaneAdmission {
                     sender,
                     retire: retire.clone(),
+                    settled: settled.clone(),
                     last_idle: None,
                 },
             );
-            self.tasks.spawn(run_lane(
+            let work = run_lane(
                 key.clone(),
                 self.admission.clone(),
                 receiver,
                 retire,
                 self.close_error.clone(),
-            ));
+            );
+            self.tasks.spawn(async move {
+                let _settled = settled.drop_guard();
+                work.await;
+            });
         }
         let lane = state.lanes.get_mut(&key).expect("admitted connector lane");
         ensure!(
@@ -153,6 +160,28 @@ impl ConversationLanes {
             state.recent.remove(&expired);
         }
         Ok(())
+    }
+
+    /// The caller has already sealed this connector's ingress and joined its connection.
+    pub(crate) async fn close_connector(&self, connector: &str) {
+        let settled = {
+            let state = self
+                .admission
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state
+                .lanes
+                .iter()
+                .filter(|((bot, _), _)| bot == connector)
+                .map(|(_, lane)| {
+                    lane.retire.cancel();
+                    lane.settled.clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        for lane in settled {
+            lane.cancelled().await;
+        }
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
@@ -215,10 +244,10 @@ async fn run_lane(
         }
     }
     if let Err(error) = session.retire().await {
-        if let Some(resident) = session.resident.take() {
-            if let Err(cleanup) = resident.agent.stop_failed_history().await {
-                tracing::error!(%cleanup, "failed to join connector history after storage failure");
-            }
+        if let Some(resident) = session.resident.take()
+            && let Err(cleanup) = resident.agent.stop_failed_history().await
+        {
+            tracing::error!(%cleanup, "failed to join connector history after storage failure");
         }
         if let Some(mcp) = session.mcp.take()
             && let Err(cleanup) = mcp.shutdown().await

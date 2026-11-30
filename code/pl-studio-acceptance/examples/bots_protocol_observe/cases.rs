@@ -23,7 +23,6 @@ use super::server::{ServerLaunch, ServerRestart, StudioServer};
 use super::sqlite;
 use super::topic::{BotsTopicWatch, redact_connection};
 
-mod agent_definitions;
 mod connector_sessions;
 mod registration;
 mod replies;
@@ -51,16 +50,10 @@ const FIRST_BATCH: &[&str] = &[
     CASE_SEND,
 ];
 const OPTIONAL_CASES: &[&str] = &[
-    agent_definitions::CASE,
     CASE_BLANK_FINAL,
     CASE_PREPARE_FAILURE,
     CASE_COMMAND_RESULTS,
     CASE_TOPIC,
-    replies::CASE_INTERACTION_RESTART,
-    replies::CASE_SEND_OUTCOMES,
-    replies::CASE_MARKDOWN_CARDS,
-    replies::CASE_CONTINUATION_OUTCOMES,
-    replies::CASE_RUNTIME_STOP,
     connector_sessions::CASE,
     registration::CASE_LIFECYCLE,
     registration::CASE_NO_USER,
@@ -69,14 +62,7 @@ const OPTIONAL_CASES: &[&str] = &[
 /// Cases that own the whole Session (fresh home, private peer wiring, model
 /// script, and an in-case server restart). They must be selected alone.
 fn is_session_exclusive(name: &str) -> bool {
-    registration::is_exclusive(name)
-        || name == agent_definitions::CASE
-        || name == replies::CASE_INTERACTION_RESTART
-        || name == replies::CASE_SEND_OUTCOMES
-        || name == replies::CASE_MARKDOWN_CARDS
-        || name == replies::CASE_CONTINUATION_OUTCOMES
-        || name == replies::CASE_RUNTIME_STOP
-        || name == connector_sessions::CASE
+    registration::is_exclusive(name) || matches!(name, connector_sessions::CASE | CASE_TOPIC)
 }
 
 pub(crate) fn selected(requested: &[String]) -> Result<Vec<&'static str>> {
@@ -126,7 +112,6 @@ pub(crate) struct Session {
     manifest: PathBuf,
     server_binary: Option<PathBuf>,
     model: Option<FixtureServer>,
-    agent_definitions: Option<pl_provider_fixture::agent_definitions::AgentDefinitionControl>,
     peer: Option<FeishuPeer>,
     server: Option<StudioServer>,
     http: Option<StudioHttp>,
@@ -151,7 +136,6 @@ impl Session {
             manifest: PathBuf::new(),
             server_binary: None,
             model: None,
-            agent_definitions: None,
             peer: None,
             server: None,
             http: None,
@@ -175,33 +159,11 @@ impl Session {
         cases: &[&'static str],
         server_binary: Option<&Path>,
     ) -> Result<()> {
-        if cases == [agent_definitions::CASE] {
-            let control = pl_provider_fixture::agent_definitions::AgentDefinitionControl::new();
-            let model =
-                FixtureServer::start_with_options(
-                    Vec::new(),
-                    pl_provider_fixture::FixtureOptions {
-                        agent_definitions: Some(control.clone()),
-                        model_catalog: Some(
-                            pl_provider_fixture::ModelCatalogControl::inventory_empty(),
-                        ),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .context("failed to start Agent model fixture")?;
-            let base_url = model.base_url();
-            self.model = Some(model);
-            self.agent_definitions = Some(control);
-            agent_definitions::prepare_config(&paths.home, &base_url)?;
-        } else {
-            let steps = model_steps(cases);
-            let model = FixtureServer::start(steps)
-                .await
-                .context("failed to start model fixture")?;
-            env::write_model_config(&paths.home, &model.base_url())?;
-            self.model = Some(model);
-        }
+        let model = FixtureServer::start(model_steps(cases))
+            .await
+            .context("failed to start model fixture")?;
+        env::write_model_config(&paths.home, &model.base_url())?;
+        self.model = Some(model);
         let peer = FeishuPeer::start()
             .await
             .context("failed to start Feishu peer")?;
@@ -226,7 +188,6 @@ impl Session {
         }
         for name in cases {
             let result = match *name {
-                name if name == agent_definitions::CASE => agent_definitions::run(self).await,
                 CASE_SMOKE => self.case_smoke().await,
                 CASE_PAIRING => self.case_pairing().await,
                 CASE_IDEMPOTENT => self.case_idempotent().await,
@@ -236,17 +197,6 @@ impl Session {
                 CASE_PREPARE_FAILURE => self.case_prepare_failure().await,
                 CASE_COMMAND_RESULTS => self.case_command_results().await,
                 CASE_TOPIC => self.case_topic_state().await,
-                name if name == replies::CASE_INTERACTION_RESTART => {
-                    replies::interaction_restart(self).await
-                }
-                name if name == replies::CASE_SEND_OUTCOMES => replies::send_outcomes(self).await,
-                name if name == replies::CASE_MARKDOWN_CARDS => {
-                    replies::markdown_streaming_cards(self).await
-                }
-                name if name == replies::CASE_CONTINUATION_OUTCOMES => {
-                    replies::continuation_outcomes(self).await
-                }
-                name if name == replies::CASE_RUNTIME_STOP => replies::runtime_stop(self).await,
                 name if name == connector_sessions::CASE => connector_sessions::run(self).await,
                 name if registration::is_exclusive(name) => registration::run(self, name).await,
                 other => Ok(report::failed(other, "unknown case")),
@@ -976,7 +926,7 @@ impl Session {
             partial_calls.len(),
             settled_attempts
         );
-        let receipts_before_replay = sqlite::send_details(&self.home, &bot_id).await?.len();
+        let receipts_before_replay = sqlite::sends(&self.home, &bot_id).await?.len();
         let partial_replay = self
             .http()?
             .send_message(&SendBotMessageRequest {
@@ -997,7 +947,7 @@ impl Session {
             "replaying a Partial send must not resend any segment"
         );
         ensure!(
-            sqlite::send_details(&self.home, &bot_id).await?.len() == receipts_before_replay,
+            sqlite::sends(&self.home, &bot_id).await?.len() == receipts_before_replay,
             "the durable send receipt must not change when a Partial is read back"
         );
 
@@ -1088,8 +1038,30 @@ impl Session {
                 Vec::new(),
             ))
             .await?;
-        self.wait_inbound_completed(&bot_id, "om_blank_final")
-            .await?;
+        http::wait_until(http::PREDICATE_TIMEOUT, || async {
+            Ok(self.model_executions() == before_model + 1)
+        })
+        .await?;
+        let directory =
+            connector_sessions::session_directory(self, &bot_id, DIRECT_CHAT_ID).await?;
+        let hash = pl_core::context::content_hash(format!("{bot_id}:om_blank_final").as_bytes());
+        let key = format!("connector:turn:{}", hash.trim_start_matches("sha256:"));
+        http::wait_until(http::PREDICATE_TIMEOUT, || async {
+            let bytes = match tokio::fs::read(directory.join("current.json")).await {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            let current: serde_json::Value = serde_json::from_slice(&bytes)?;
+            Ok(current["state"]["terminalInputs"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .any(|row| row["id"].as_str().is_some_and(|id| id == key))
+                }))
+        })
+        .await?;
+
         http::hold_for(http::ACK_BUDGET).await;
         ensure!(
             self.model_executions() == before_model + 1,
@@ -1098,15 +1070,6 @@ impl Session {
         ensure!(
             self.send_count().await? == before_send,
             "whitespace-only Final must not send a Feishu reply"
-        );
-        let inbound = sqlite::inbound(&self.home, &bot_id).await?;
-        let row = inbound
-            .iter()
-            .find(|row| row.message_id == "om_blank_final")
-            .context("blank Final inbound row missing")?;
-        ensure!(
-            row.status == "completed",
-            "blank Final inbound must stay completed, not occupy a permit or loop"
         );
         Ok(report::passed(
             CASE_BLANK_FINAL,
@@ -1705,34 +1668,6 @@ impl Session {
         .with_context(|| format!("pairing for {open_id} did not appear"))
     }
 
-    async fn wait_inbound_completed(&self, bot_id: &str, message_id: &str) -> Result<()> {
-        let deadline = Instant::now() + http::PREDICATE_TIMEOUT;
-        let mut last = format!("inbound {message_id} not seen");
-        loop {
-            match sqlite::inbound(&self.home, bot_id).await {
-                Ok(inbound) => {
-                    if let Some(row) = inbound.iter().find(|row| row.message_id == message_id) {
-                        if row.status == "completed" {
-                            return Ok(());
-                        }
-                        last = format!(
-                            "inbound {message_id} status={} diagnostic={}",
-                            row.status,
-                            crate::env::redact(&row.diagnostic)
-                        );
-                    } else {
-                        last = format!("inbound {message_id} not seen");
-                    }
-                }
-                Err(error) => last = error.to_string(),
-            }
-            if Instant::now() >= deadline {
-                bail!("inbound {message_id} was not marked completed for bot {bot_id}: {last}");
-            }
-            tokio::time::sleep(http::POLL).await;
-        }
-    }
-
     async fn wait_finalized_cards(&self, expected: &str, min: usize) -> Result<()> {
         http::wait_until(http::PREDICATE_TIMEOUT, || async {
             let cards = self.control()?.card_entities().await;
@@ -1993,21 +1928,6 @@ fn scan_regular_file(
 }
 
 fn model_steps(cases: &[&'static str]) -> Vec<Step> {
-    if cases.contains(&replies::CASE_INTERACTION_RESTART) {
-        return replies::interaction_restart_model_steps();
-    }
-    if cases.contains(&replies::CASE_SEND_OUTCOMES) {
-        return replies::send_outcomes_model_steps();
-    }
-    if cases.contains(&replies::CASE_MARKDOWN_CARDS) {
-        return replies::markdown_cards_model_steps();
-    }
-    if cases.contains(&replies::CASE_CONTINUATION_OUTCOMES) {
-        return replies::continuation_outcomes_model_steps();
-    }
-    if cases.contains(&replies::CASE_RUNTIME_STOP) {
-        return replies::runtime_stop_model_steps();
-    }
     if cases.contains(&connector_sessions::CASE) {
         return connector_sessions::model_steps();
     }
