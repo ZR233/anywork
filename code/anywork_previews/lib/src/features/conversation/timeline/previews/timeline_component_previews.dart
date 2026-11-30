@@ -20,6 +20,7 @@ import 'package:anywork/src/features/conversation/timeline/state/timeline_ui_con
 import 'package:anywork/src/features/conversation/timeline/state/timeline_view_state.dart';
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/plan_summary_card.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_activity_bar.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_current_views.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
@@ -72,9 +73,11 @@ Widget _timelinePreviewHost(
 Widget _chatItem(
   ChatItemPresentation item, {
   String? resourceErrorAttachmentId,
+  bool initiallyExpanded = false,
 }) => ChatItemView(
   key: ValueKey(item.id),
   item: item,
+  initiallyExpanded: initiallyExpanded,
   bodyBuilder: _previewMarkdown,
   attachmentBuilder: (item) => _previewAttachments(
     item.id,
@@ -257,9 +260,9 @@ Widget timelineHistoryTypesPreview() => _timelinePreviewHost(
 );
 
 @Preview(
-  name: '历史 / 问答与 Plan 回执（点击展开）',
+  name: '历史 / 交互状态卡片（折叠总览）',
   group: 'Timeline · 历史组件',
-  size: Size(760, 420),
+  size: Size(760, 480),
 )
 Widget timelineReceiptsPreview() => _timelinePreviewHost(
   SingleChildScrollView(
@@ -267,11 +270,72 @@ Widget timelineReceiptsPreview() => _timelinePreviewHost(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _chatItem(TimelinePreviewFixtures.questionReceipt),
+        PlanSummaryCard(title: '优化项目搜索体验', expanded: false, onToggle: () {}),
+        const SizedBox(height: 12),
         _chatItem(TimelinePreviewFixtures.planReceipt),
+        const SizedBox(height: 12),
+        _chatItem(TimelinePreviewFixtures.planApprovedReceipt),
+        const SizedBox(height: 12),
+        _chatItem(TimelinePreviewFixtures.planCancelledReceipt),
+        const SizedBox(height: 12),
+        _chatItem(TimelinePreviewFixtures.questionReceipt),
+        const SizedBox(height: 12),
+        _chatItem(TimelinePreviewFixtures.questionCancelledReceipt),
       ],
     ),
   ),
+);
+
+@Preview(
+  name: '历史 / 交互状态卡片（展开关键工况）',
+  group: 'Timeline · 历史组件',
+  size: Size(760, 760),
+)
+Widget timelineReceiptsExpandedPreview() => _timelinePreviewHost(
+  SingleChildScrollView(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _chatItem(TimelinePreviewFixtures.planReceipt, initiallyExpanded: true),
+        const SizedBox(height: 12),
+        _chatItem(
+          TimelinePreviewFixtures.questionReceipt,
+          initiallyExpanded: true,
+        ),
+      ],
+    ),
+  ),
+);
+
+@Preview(
+  name: '历史 / 交互状态卡片 · 窄窗 150%',
+  group: 'Timeline · 历史组件',
+  size: Size(360, 760),
+)
+Widget timelineReceiptsNarrowPreview() => _timelinePreviewHost(
+  SingleChildScrollView(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        PlanSummaryCard(
+          title: '优化项目搜索体验与窄窗文字放大自适应排版',
+          expanded: false,
+          onToggle: () {},
+        ),
+        const SizedBox(height: 12),
+        _chatItem(TimelinePreviewFixtures.planReceipt, initiallyExpanded: true),
+        const SizedBox(height: 12),
+        _chatItem(
+          TimelinePreviewFixtures.questionReceipt,
+          initiallyExpanded: true,
+        ),
+      ],
+    ),
+  ),
+  maxWidth: 360,
+  textScale: 1.5,
 );
 
 @Preview(

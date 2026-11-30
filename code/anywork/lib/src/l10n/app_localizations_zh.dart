@@ -2491,6 +2491,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get planReceiptAnswered => '计划确认已回答';
 
   @override
+  String get planReceiptStatusCancelled => '已取消';
+
+  @override
+  String get planReceiptStatusAnswered => '已回答';
+
+  @override
   String get planReceiptYourReply => '你的回复';
 
   @override
@@ -4082,6 +4088,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get timelineUserInputCancelled => '问答已取消';
+
+  @override
+  String get timelineUserInputTitle => '用户问答';
+
+  @override
+  String get timelineUserInputStatusAnswered => '已回答';
+
+  @override
+  String get timelineUserInputStatusAwaiting => '等待回答';
+
+  @override
+  String get timelineUserInputStatusCancelled => '已取消';
 
   @override
   String timelineUserInputQuestionCount(int count) {

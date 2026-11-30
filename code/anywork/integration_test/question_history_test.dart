@@ -390,7 +390,7 @@ void main() {
     expect(scoped(find.text('交付说明')), findsNothing);
     expect(scoped(find.textContaining(_notesAnswer)), findsNothing);
     expect(scoped(find.textContaining(_secretAnswer)), findsNothing);
-    expect(scoped(find.text('敏感内容已隐藏')), findsNothing);
+    expect(scoped(find.text('敏感回答已隐藏')), findsNothing);
     await Scrollable.ensureVisible(tester.element(receiptRoot), alignment: 0.5);
     // ExpansionTile's official default is 200ms; only settle this terminal receipt.
     await tester.pump(const Duration(milliseconds: 300));
@@ -416,7 +416,7 @@ void main() {
     expect(scoped(find.text('交付说明')), findsOneWidget);
     expect(scoped(find.textContaining(_notesAnswer)), findsWidgets);
     expect(scoped(find.textContaining(_secretAnswer)), findsNothing);
-    expect(scoped(find.text('敏感内容已隐藏')), findsOneWidget);
+    expect(scoped(find.text('敏感回答已隐藏')), findsOneWidget);
     Finder answerText(String value) => scoped(
       find.byWidgetPredicate(
         (widget) =>
@@ -434,7 +434,7 @@ void main() {
     for (final witness in [
       (answerText(_styleAnswer), 'question-receipt-expanded-style.png'),
       (answerText(_notesAnswer), 'question-receipt-expanded-notes.png'),
-      (scoped(find.text('敏感内容已隐藏')), 'question-receipt-expanded.png'),
+      (scoped(find.text('敏感回答已隐藏')), 'question-receipt-expanded.png'),
     ]) {
       expect(witness.$1, findsOneWidget);
       if (captureRequested) {

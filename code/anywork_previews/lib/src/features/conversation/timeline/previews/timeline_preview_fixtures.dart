@@ -523,11 +523,66 @@ abstract final class TimelinePreviewFixtures {
     const {
       'interactionId': 'preview-plan-interaction',
       'decision': 'revisionRequested',
-      'documentVersion': 7,
     },
     bodies: [
-      body('plan.document', '# 实施计划\n\n1. 拆分纯呈现与资源 Connector。\n2. 复用生产组件预览。'),
-      body('plan.feedback', '补充敏感字段遮蔽证明。'),
+      body(
+        'plan.document',
+        '# 优化项目搜索体验\n\n1. 搜索时同时匹配项目名与会话标题。\n2. 保留最近使用的项目与当前选中会话。\n3. 覆盖空结果、长名称和窄窗口。',
+      ),
+      body('plan.feedback', '请先保留当前选中的会话，再补充空结果提示。'),
+    ],
+  );
+
+  static final planApprovedReceipt = item(
+    'preview-plan-approved',
+    'plan',
+    const {
+      'interactionId': 'preview-plan-approved-interaction',
+      'decision': 'approved',
+    },
+    bodies: [
+      body(
+        'plan.document',
+        '# 优化项目搜索体验\n\n1. 拆分纯呈现与资源 Connector。\n2. 统一状态卡片与语义胶囊。',
+      ),
+    ],
+  );
+
+  static final planCancelledReceipt = item(
+    'preview-plan-cancelled',
+    'plan',
+    const {
+      'interactionId': 'preview-plan-cancelled-interaction',
+      'decision': 'cancelled',
+    },
+  );
+
+  static final questionCancelledReceipt = item(
+    'preview-question-cancelled',
+    'tool',
+    const {
+      'invocation': {
+        'toolCallId': 'preview-question-cancelled-call',
+        'name': 'request_user_input',
+        'presentationContract': 'generic@1',
+      },
+      'state': {
+        'kind': 'succeeded',
+        'completedAt': 1735689605,
+        'output': {'attachments': []},
+      },
+      'userInput': {
+        'interactionId': 'preview-interaction-cancelled',
+        'questions': [
+          {'id': 'env', 'isSecret': false, 'optionCount': 0},
+        ],
+        'state': {'kind': 'cancelled', 'answers': []},
+      },
+    },
+    bodies: [
+      body('tool.arguments', '{}'),
+      body('tool.user-input.question.0.header', '部署环境确认'),
+      body('tool.user-input.question.0.body', '是否同步发布到测试环境？'),
     ],
   );
 

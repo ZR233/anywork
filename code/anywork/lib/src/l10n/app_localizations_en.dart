@@ -2628,6 +2628,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get planReceiptAnswered => 'Plan confirmation answered';
 
   @override
+  String get planReceiptStatusCancelled => 'Cancelled';
+
+  @override
+  String get planReceiptStatusAnswered => 'Answered';
+
+  @override
   String get planReceiptYourReply => 'Your reply';
 
   @override
@@ -4291,6 +4297,18 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get timelineUserInputCancelled => 'Questions cancelled';
+
+  @override
+  String get timelineUserInputTitle => 'Questions';
+
+  @override
+  String get timelineUserInputStatusAnswered => 'Answered';
+
+  @override
+  String get timelineUserInputStatusAwaiting => 'Awaiting answer';
+
+  @override
+  String get timelineUserInputStatusCancelled => 'Cancelled';
 
   @override
   String timelineUserInputQuestionCount(int count) {

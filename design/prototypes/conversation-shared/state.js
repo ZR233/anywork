@@ -398,16 +398,101 @@
         if (spec.outcome === 'failed') this.fail({ silentEmit: true });
         else this.stop({ immediate: true, silentEmit: true });
       } else if (spec.id === 'receipts') {
-        this.snapshot({
-          id: this.id('receipt'),
-          kind: 'receipt',
-          type: 'questions',
-          title: '用户已回答',
-          subtitle: '2 个问题',
-          content: '### 连接池写锁争用超时后的默认重试策略？\n指数退避 + 随机抖动（12ms–80ms）\n\n### 本轮回归测试需要补充覆盖哪些场景？\nCancellationToken 取消信号触发回滚、多线程高并发写锁争用\n\n敏感回答已隐藏'
-        });
+        [
+          {
+            id: this.id('plan-summary'),
+            kind: 'planSummary',
+            title: '重构 SQLite 连接池超时重试与取消收敛',
+            expanded: false
+          },
+          {
+            id: this.id('plan-revision'),
+            kind: 'receipt',
+            receiptKind: 'plan',
+            status: 'revision',
+            tone: 'brand',
+            title: '优化项目搜索体验',
+            statusLabel: '已请求修改',
+            feedback: '请先保留当前选中的会话，再补充空结果提示。',
+            document: '# 优化项目搜索体验\n\n1. 搜索时同时匹配项目名与会话标题。\n2. 保留最近使用的项目与当前选中会话。\n3. 覆盖空结果、长名称和窄窗口。',
+            expanded: true
+          },
+          {
+            id: this.id('plan-approved'),
+            kind: 'receipt',
+            receiptKind: 'plan',
+            status: 'approved',
+            tone: 'success',
+            title: '优化项目搜索体验',
+            statusLabel: '已批准',
+            document: '# 优化项目搜索体验\n\n## 实施范围\n\n- 搜索时同时匹配项目名与会话标题。\n- 保留最近使用的项目与当前选中会话。\n- 覆盖空结果、长名称和窄窗口。',
+            expanded: false
+          },
+          {
+            id: this.id('plan-cancelled'),
+            kind: 'receipt',
+            receiptKind: 'plan',
+            status: 'cancelled',
+            tone: 'neutral',
+            title: '实施计划',
+            statusLabel: '已取消',
+            expanded: false
+          },
+          {
+            id: this.id('receipt'),
+            kind: 'receipt',
+            receiptKind: 'questions',
+            status: 'resolved',
+            tone: 'success',
+            title: '用户问答',
+            statusLabel: '已回答',
+            meta: '3 个问题',
+            expanded: true,
+            questions: [
+              {
+                header: '重试退避策略',
+                body: '连接池写锁争用超时后的默认重试策略？',
+                options: [
+                  { label: '指数退避 + 随机抖动', description: '12ms–80ms，避免并发尖刺' },
+                  { label: '固定间隔重试', description: '每 25ms 重试一次' }
+                ],
+                answers: ['指数退避 + 随机抖动']
+              },
+              {
+                header: '回归测试范围',
+                body: '本轮回归测试需要补充覆盖哪些场景？',
+                options: [
+                  { label: '取消信号回滚' },
+                  { label: '高并发写锁争用' }
+                ],
+                answers: ['取消信号回滚', '高并发写锁争用']
+              },
+              {
+                secret: true
+              }
+            ]
+          },
+          {
+            id: this.id('receipt-cancelled'),
+            kind: 'receipt',
+            receiptKind: 'questions',
+            status: 'cancelled',
+            tone: 'neutral',
+            title: '用户问答',
+            statusLabel: '已取消',
+            meta: '1 个问题',
+            expanded: false,
+            questions: [
+              {
+                header: '部署环境确认',
+                body: '是否同步发布到测试环境？',
+                answers: []
+              }
+            ]
+          }
+        ].forEach(item => this.snapshot(item));
         this.state.agents.forEach(a => { a.status = 'completed'; });
-        this.note('问答已完成 · 时间线保留只读回执，敏感回答已隐藏');
+        this.note('交互状态卡片 · 统一计划确认与用户问答的视觉容器、语义胶囊、意见置顶与敏感隐藏');
       } else if (spec.id === 'idle' || spec.id === 'empty' || spec.id === 'sidebar-archived') {
         this.state.agents.forEach(a => { a.status = 'completed'; });
         if (!this.state.change) {
@@ -1561,8 +1646,12 @@
         this.snapshot({
           id: pending.id,
           kind: 'receipt',
-          title: status === 'failed' ? '交互未完成' : '交互已取消',
-          subtitle: pending.title,
+          receiptKind: 'questions',
+          status: 'cancelled',
+          tone: 'neutral',
+          title: '用户问答',
+          statusLabel: status === 'failed' ? '未完成' : '已取消',
+          meta: `${pending.questions.length} 个问题`,
           content: status === 'failed' ? message : '本轮已停止，没有提交决定。'
         });
       }
@@ -1848,19 +1937,31 @@
     resolve(decision) {
       const pending = this.state.pending;
       if (!pending) return;
-      const receipt = { id: pending.id, kind: 'receipt', type: pending.kind, subtitle: pending.title, title: '', content: '' };
+      const receipt = {
+        id: pending.id,
+        kind: 'receipt',
+        receiptKind: 'questions',
+        title: '用户问答',
+        meta: `${pending.questions.length} 个问题`,
+        expanded: false,
+        questions: pending.questions.map((question, index) => ({
+          header: question.title,
+          body: question.description,
+          secret: Boolean(question.secret),
+          options: question.options || [],
+          answers: decision === 'answer'
+            ? [...pending.answers[index], pending.others[index]].filter(Boolean)
+            : []
+        }))
+      };
       if (decision === 'answer') {
-        receipt.title = '用户已回答';
-        receipt.subtitle = pending.questions.length + ' 个问题';
-        receipt.content = pending.questions.map((question, index) => {
-          const answer = question.secret ? '敏感回答已隐藏'
-            : [...pending.answers[index], pending.others[index]].filter(Boolean).join('、') || '未填写';
-          return '### ' + question.title + '\n' + answer;
-        }).join('\n\n');
-        if (pending.secret) receipt.content += '\n\n敏感回答已隐藏';
+        receipt.status = 'resolved';
+        receipt.tone = 'success';
+        receipt.statusLabel = '已回答';
       } else {
-        receipt.title = '已跳过提问';
-        receipt.content = '用户选择跳过，未提交回答。';
+        receipt.status = 'cancelled';
+        receipt.tone = 'neutral';
+        receipt.statusLabel = '已取消';
       }
       this.haltTimers();
       this.snapshot(receipt);

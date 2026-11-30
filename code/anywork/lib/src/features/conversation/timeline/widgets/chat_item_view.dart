@@ -18,6 +18,7 @@ import '../state/timeline_outcome_presentation.dart';
 import '../tools/tool_item_registry.dart';
 import '../tools/tool_item_view.dart';
 import '../views/plan_receipt_view.dart';
+import '../views/question_receipt_view.dart';
 import 'timeline_content_range_view.dart';
 import 'content_layout_witness.dart';
 import 'timeline_activity_row.dart';
@@ -555,30 +556,53 @@ class _ChatItemViewState extends State<ChatItemView> {
   }
 
   Widget _plan(BuildContext context) {
+    final l10n = context.l10n;
     final decision = chatString(item.data['decision'], 'plan.decision');
-    final label = switch (decision) {
-      'approved' => context.l10n.planReceiptApproved,
-      'revisionRequested' => context.l10n.planReceiptRevisionRequested,
-      'cancelled' => context.l10n.planReceiptCancelled,
-      'resolved' => context.l10n.planReceiptAnswered,
-      _ => '${context.l10n.statusPlanEntry} · $decision',
+    final (statusLabel, icon, tone) = switch (decision) {
+      'approved' => (
+        l10n.interactionPlanApproved,
+        Icons.check_rounded,
+        StudioTone.success,
+      ),
+      'revisionRequested' => (
+        l10n.planDetailRevisionRequested,
+        Icons.edit_outlined,
+        StudioTone.brand,
+      ),
+      'cancelled' => (
+        l10n.planReceiptStatusCancelled,
+        Icons.close_rounded,
+        StudioTone.neutral,
+      ),
+      'resolved' => (
+        l10n.planReceiptStatusAnswered,
+        Icons.description_outlined,
+        StudioTone.neutral,
+      ),
+      _ => (decision, Icons.description_outlined, StudioTone.neutral),
     };
-    final icon = switch (decision) {
-      'approved' => Icons.check,
-      'revisionRequested' => Icons.edit_outlined,
-      'cancelled' => Icons.close,
-      _ => Icons.description_outlined,
-    };
-    final version = item.data['documentVersion'];
+    final feedbackBody = item.body('plan.feedback');
+    final docBodies = [
+      for (final body in item.bodies)
+        if (body.key != 'plan.feedback') body,
+    ];
+    final primaryDoc = item.body('plan.document');
+    final inlineDoc = primaryDoc != null && primaryDoc.hasInline
+        ? primaryDoc.text
+        : null;
+    final title =
+        extractPlanDocumentTitle(inlineDoc) ?? l10n.interactionPlanDetailsTitle;
     return PlanReceiptView(
       key: StudioDriverKeys.timelinePlanReceipt(item.id),
-      label: label,
+      title: title,
+      statusLabel: statusLabel,
       icon: icon,
-      documentVersion: version is int ? version : null,
-      children: [
-        for (final body in item.bodies) _body(body, disclosed: true),
-        _rawRecord(),
-      ],
+      tone: tone,
+      initiallyExpanded: widget.initiallyExpanded,
+      feedback: feedbackBody == null
+          ? null
+          : _body(feedbackBody, disclosed: true),
+      children: [for (final body in docBodies) _body(body, disclosed: true)],
     );
   }
 
@@ -589,117 +613,123 @@ class _ChatItemViewState extends State<ChatItemView> {
     final answers = state['answers'] is List
         ? state['answers'] as List
         : const [];
-    final title = switch (state['kind']) {
-      'pending' => '等待用户回答',
-      'cancelled' => context.l10n.timelineUserInputCancelled,
-      _ => context.l10n.timelineUserInputAnswered,
-    };
-    return KeyedSubtree(
-      key: StudioDriverKeys.timelineUserInput(item.id),
-      child: _disclosure(
-        Icons.question_answer_outlined,
-        '$title · ${questions.length} 个问题',
-        [
-          for (var index = 0; index < questions.length; index++)
-            _question(
-              context,
-              chatObject(questions[index], 'question'),
-              index,
-              answers,
-            ),
-          _rawRecord(),
-        ],
-      ),
-    );
-  }
+    final statusKind = state['kind'] is String
+        ? state['kind'] as String
+        : 'resolved';
 
-  Widget _question(
-    BuildContext context,
-    Map<String, Object?> question,
-    int index,
-    List answers,
-  ) {
-    final id = chatString(question['id'], 'question.id');
-    final answer = answers
-        .where(
-          (value) => value is Map<String, Object?> && value['questionId'] == id,
-        )
-        .firstOrNull;
-    final redacted =
-        question['isSecret'] == true ||
-        (answer is Map<String, Object?> && answer['redacted'] == true);
-    if (redacted) {
-      return const Align(
-        alignment: AlignmentDirectional.centerStart,
-        child: Text('敏感内容已隐藏'),
-      );
+    final validated =
+        <
+          ({
+            int index,
+            bool redacted,
+            int optionCount,
+            int answerCount,
+            bool hasAnswer,
+          })
+        >[];
+    for (var index = 0; index < questions.length; index++) {
+      final question = chatObject(questions[index], 'question');
+      final id = chatString(question['id'], 'question.id');
+      final answer = answers
+          .where(
+            (value) =>
+                value is Map<String, Object?> && value['questionId'] == id,
+          )
+          .firstOrNull;
+      final redacted =
+          question['isSecret'] == true ||
+          (answer is Map<String, Object?> && answer['redacted'] == true);
+      if (redacted) {
+        validated.add((
+          index: index,
+          redacted: true,
+          optionCount: 0,
+          answerCount: 0,
+          hasAnswer: false,
+        ));
+        continue;
+      }
+      // The producer uses null for an absent option list, distinct from an
+      // explicitly empty list. Neither has option bodies to display.
+      final optionCount = question['optionCount'] == null
+          ? 0
+          : chatInteger(question['optionCount'], 'question.optionCount');
+      final answerCount = answer == null
+          ? 0
+          : chatInteger(answer['answerCount'], 'answer.answerCount');
+      if (optionCount < 0 || answerCount < 0) {
+        throw const FormatException('问题选项和回答数量不能为负数');
+      }
+      // Every declared option/answer has a body entry, including empty text.
+      // Reject impossible counts before constructing widgets from metadata.
+      if (optionCount > item.bodies.length ||
+          answerCount > item.bodies.length) {
+        throw const FormatException('问题选项和回答数量超出正文清单');
+      }
+      validated.add((
+        index: index,
+        redacted: false,
+        optionCount: optionCount,
+        answerCount: answerCount,
+        hasAnswer: answer != null,
+      ));
     }
-    // The producer uses null for an absent option list, distinct from an
-    // explicitly empty list. Neither has option bodies to display.
-    final optionCount = question['optionCount'] == null
-        ? 0
-        : chatInteger(question['optionCount'], 'question.optionCount');
-    final answerCount = answer == null
-        ? 0
-        : chatInteger(answer['answerCount'], 'answer.answerCount');
-    if (optionCount < 0 || answerCount < 0) {
-      throw const FormatException('问题选项和回答数量不能为负数');
-    }
-    // Every declared option/answer has a body entry, including empty text.
-    // Reject impossible counts before constructing widgets from metadata.
-    if (optionCount > item.bodies.length || answerCount > item.bodies.length) {
-      throw const FormatException('问题选项和回答数量超出正文清单');
-    }
-    final questionKey = 'tool.user-input.question.$index';
+
     Iterable<ChatBodyPresentation> field(String key) =>
         item.bodies.where((body) => body.key == key);
-    final labelStyle = context.text.labelSmall?.copyWith(
-      color: context.colors.onSurfaceVariant,
-    );
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('问题 ${index + 1}', style: context.text.titleSmall),
-          for (final key in ['$questionKey.header', '$questionKey.body'])
-            for (final body in field(key)) _body(body, disclosed: true),
-          if (optionCount > 0) ...[
-            const SizedBox(height: 6),
-            Text('可选项', style: labelStyle),
-            for (var option = 0; option < optionCount; option++)
-              Padding(
-                padding: const EdgeInsetsDirectional.only(start: 12, top: 4),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('${option + 1}. ', style: labelStyle),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final key in [
-                            '$questionKey.option.$option.label',
-                            '$questionKey.option.$option.description',
-                          ])
-                            for (final body in field(key))
-                              _body(body, disclosed: true),
-                        ],
-                      ),
+
+    return TimelineQuestionReceiptView(
+      key: StudioDriverKeys.timelineUserInput(item.id),
+      statusKind: statusKind,
+      questionCount: validated.length,
+      initiallyExpanded: widget.initiallyExpanded,
+      entriesBuilder: (_) => [
+        for (final entry in validated)
+          if (entry.redacted)
+            const TimelineQuestionReceiptEntry(redacted: true)
+          else
+            TimelineQuestionReceiptEntry(
+              redacted: false,
+              headers: [
+                for (final body in field(
+                  'tool.user-input.question.${entry.index}.header',
+                ))
+                  _body(body, disclosed: true),
+              ],
+              bodies: [
+                for (final body in field(
+                  'tool.user-input.question.${entry.index}.body',
+                ))
+                  _body(body, disclosed: true),
+              ],
+              options: [
+                for (var option = 0; option < entry.optionCount; option++)
+                  for (final labelBody in field(
+                    'tool.user-input.question.${entry.index}.option.$option.label',
+                  ))
+                    TimelineQuestionOptionEntry(
+                      label: _body(labelBody, disclosed: true),
+                      description:
+                          field('tool.user-input.question.${entry.index}.option.$option.description')
+                              .where((body) => body.byteLength > 0)
+                              .map((body) => _body(body, disclosed: true))
+                              .firstOrNull,
                     ),
-                  ],
-                ),
-              ),
-          ],
-          if (answer != null) ...[
-            const SizedBox(height: 6),
-            Text('实际回答', style: labelStyle),
-            for (var value = 0; value < answerCount; value++)
-              for (final body in field('tool.user-input.answer.$index.$value'))
-                _body(body, disclosed: true),
-          ],
-        ],
-      ),
+              ],
+              answers: [
+                if (entry.hasAnswer)
+                  for (var value = 0; value < entry.answerCount; value++)
+                    for (final body in field(
+                      'tool.user-input.answer.${entry.index}.$value',
+                    ))
+                      _body(body, disclosed: true),
+              ],
+              showNoAnswer:
+                  entry.hasAnswer &&
+                  entry.answerCount == 0 &&
+                  statusKind != 'cancelled',
+            ),
+      ],
     );
   }
 

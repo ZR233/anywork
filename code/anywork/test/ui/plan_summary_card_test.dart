@@ -64,14 +64,14 @@ void main() {
             )
             .first,
       );
-      expect(badgeRect.left, titleRect.left);
+      expect(badgeRect.left, greaterThan(titleRect.right));
       expect(
         tester.getRect(find.text('查看完整计划')).left,
         greaterThan(badgeRect.right),
       );
       expect(
         tester.getRect(find.byIcon(Icons.expand_more)).right,
-        tester.getRect(find.byType(Card)).right - 12,
+        closeTo(tester.getRect(find.byType(Card)).right - 14, 1.5),
       );
 
       // The title, document icon and action all belong to the same hit target.

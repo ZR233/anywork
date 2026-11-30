@@ -14,7 +14,7 @@
     narrow: { name: '窄窗口', state: 'awaiting', confirm: true, width: 360, height: 760, note: '宽度来自父组件；标题、状态与动作组自然换行，输入和按钮共用右边界。' },
     large: { name: '窄窗大字', state: 'awaiting', confirm: true, width: 360, height: 900, scale: 1.5, note: '文字放大后完整显示必要提示，操作换行，不缩小字号或命中区。' },
     short: { name: '短窗口', state: 'awaiting', confirm: true, width: 640, height: 480, note: '阅读与反馈区各自可滚动；短窗仍能访问计划和两项决定。' },
-    history: { name: '历史回执', history: true, note: '冻结原版本、决定与反馈；只读展开，不提供批准或编辑入口。' }
+    history: { name: '历史回执', history: true, note: '计划决议与用户问答采用统一状态卡片，无版本号或重复二级描述；修改意见置顶于计划正文上方，敏感回答保持隐藏。' }
   };
   const states = {
     drafting: { label: '起草中', icon: 'revise' },
@@ -63,16 +63,76 @@
       render(id);
     }));
     if (scene.history) {
-      stage.innerHTML = `<div class="pw-receipts">${[
-        ['计划已批准', 'check', '你的回复', '已批准此计划并开始执行', true],
-        ['已请求修改计划', 'revise', '你的修改意见', feedback, false],
-        ['计划确认已取消', 'close', '', '', false],
-        ['计划确认已回答', 'document', '', '', false]
-      ].map(([label, glyph, replyLabel, reply, open], index) => `
-        <details class="pw-receipt" ${open ? 'open' : ''}>
-          <summary>${icon(glyph)}<span>${label}</span><small>v${index + 1}</small>${icon('down')}</summary>
-          <article class="pw-document">${documentBody}${reply ? `<div class="pw-reply"><strong>${replyLabel}</strong>${reply}</div>` : ''}</article>
-        </details>`).join('')}</div>`;
+      const planItems = [
+        { title: '优化项目搜索体验', tone: 'approved', pillState: 'approved', glyph: 'check', statusLabel: '已批准', feedback: '', hasDoc: true, open: false },
+        { title: '优化项目搜索体验', tone: 'revision', pillState: 'revision', glyph: 'revise', statusLabel: '已请求修改', feedback, hasDoc: true, open: true },
+        { title: '实施计划', tone: 'neutral', pillState: 'neutral', glyph: 'close', statusLabel: '已取消', feedback: '', hasDoc: false, open: false },
+        { title: '实施计划', tone: 'neutral', pillState: 'neutral', glyph: 'document', statusLabel: '已回答', feedback: '', hasDoc: false, open: false }
+      ];
+      const planHtml = planItems.map((item) => {
+        const headerHtml = `
+          <span class="pw-icard-icon" data-tone="${item.tone}">${icon(item.glyph)}</span>
+          <span class="pw-icard-main">
+            <span class="pw-icard-title">${item.title}</span>
+            <span class="pw-badge" data-state="${item.pillState}">${icon(item.glyph)}${item.statusLabel}</span>
+          </span>`;
+        if (!item.hasDoc && !item.feedback) {
+          return `<div class="pw-icard"><div class="pw-icard-head" style="cursor: default;">${headerHtml}</div></div>`;
+        }
+        return `
+          <details class="pw-icard" ${item.open ? 'open' : ''}>
+            <summary class="pw-icard-head">${headerHtml}<span class="pw-icard-trailing"><svg class="pw-icon pw-icard-chevron" aria-hidden="true"><use href="#pw-down"></use></svg></span></summary>
+            <div class="pw-icard-body">
+              ${item.feedback ? `<div class="pw-icard-feedback">${icon('revise')}<span>${item.feedback}</span></div><div class="pw-icard-divider"></div>` : ''}
+              <article class="pw-document">${documentBody}</article>
+            </div>
+          </details>`;
+      }).join('');
+      const qaHtml = `
+        <details class="pw-icard" open>
+          <summary class="pw-icard-head">
+            <span class="pw-icard-icon" data-tone="approved">${icon('qa')}</span>
+            <span class="pw-icard-main">
+              <span class="pw-icard-title">用户问答</span>
+              <span class="pw-badge" data-state="approved">${icon('check')}已回答</span>
+              <span class="pw-icard-meta">2 个问题</span>
+            </span>
+            <span class="pw-icard-trailing"><svg class="pw-icon pw-icard-chevron" aria-hidden="true"><use href="#pw-down"></use></svg></span>
+          </summary>
+          <div class="pw-icard-body">
+            <div class="pw-icard-qa-list">
+              <div class="pw-icard-qa-item">
+                <span class="pw-icard-qa-index">1</span>
+                <div class="pw-icard-qa-content">
+                  <div class="pw-icard-qa-header">搜索匹配策略</div>
+                  <div class="pw-icard-qa-body">是否同时匹配项目名与会话标题？</div>
+                  <div class="pw-icard-qa-options">
+                    <span class="pw-icard-qa-option"><span>同时匹配</span><small>项目与会话一起检索</small></span>
+                    <span class="pw-icard-qa-option"><span>仅匹配当前项目</span></span>
+                  </div>
+                  <div class="pw-icard-qa-answer">${icon('check')}<span>同时匹配</span></div>
+                </div>
+              </div>
+              <div class="pw-icard-qa-item">
+                <span class="pw-icard-qa-index">2</span>
+                <div class="pw-icard-qa-content">
+                  <div class="pw-icard-qa-secret">${icon('lock')}<span>敏感回答已隐藏</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+        <div class="pw-icard">
+          <div class="pw-icard-head" style="cursor: default;">
+            <span class="pw-icard-icon" data-tone="neutral">${icon('qa')}</span>
+            <span class="pw-icard-main">
+              <span class="pw-icard-title">用户问答</span>
+              <span class="pw-badge" data-state="neutral">${icon('close')}已取消</span>
+              <span class="pw-icard-meta">1 个问题</span>
+            </span>
+          </div>
+        </div>`;
+      stage.innerHTML = `<div class="pw-receipts">${planHtml}${qaHtml}</div>`;
       return;
     }
     const state = states[scene.state];
@@ -116,17 +176,24 @@
         <div class="pw-conversation-scroll">
           <p class="pw-user-message">让搜索更顺手，也保留我正在阅读的位置。</p>
           <p class="pw-assistant-message">计划已整理好，包含搜索入口、选中反馈和窄窗口体验。请先阅读，再批准或提出修改意见。</p>
-          <button class="pw-plan-card" type="button" aria-expanded="true" aria-controls="workspace-plan">
-            <span class="pw-plan-emblem">${icon('document')}</span>
-            <span class="pw-plan-content"><strong>优化项目搜索体验</strong>
-              <span class="pw-plan-meta"><span class="pw-badge" data-state="awaiting">${icon('clock')}等待确认</span>
-              <span class="pw-plan-action">收起计划 ${icon('down')}</span></span>
-            </span>
-          </button>
+          <div class="pw-icard" data-emphasized="true">
+            <button class="pw-icard-head" type="button" aria-expanded="true" aria-controls="workspace-plan">
+              <span class="pw-icard-icon" data-tone="awaiting">${icon('document')}</span>
+              <span class="pw-icard-main">
+                <span class="pw-icard-title">优化项目搜索体验</span>
+                <span class="pw-badge" data-state="awaiting">${icon('clock')}等待确认</span>
+              </span>
+              <span class="pw-icard-trailing">
+                <span class="pw-icard-action">收起计划</span>
+                <svg class="pw-icon pw-icard-chevron" aria-hidden="true"><use href="#pw-down"></use></svg>
+              </span>
+            </button>
+          </div>
         </div>`;
       stage.prepend(conversation);
       stage.querySelector('.pw-confirm').classList.add('pw-workspace-feedback');
-      const card = conversation.querySelector('.pw-plan-card');
+      const card = conversation.querySelector('.pw-icard');
+      const cardBtn = card.querySelector('.pw-icard-head');
       const mode = sheet.querySelector('[data-mode]');
       const updateMode = (full) => {
         stage.classList.toggle('pw-workspace-full', full);
@@ -139,11 +206,12 @@
       const setExpanded = (expanded) => {
         if (!expanded) updateMode(false);
         sheet.hidden = !expanded;
-        card.setAttribute('aria-expanded', String(expanded));
-        card.querySelector('.pw-plan-action').innerHTML = `${expanded ? '收起计划' : '查看计划'} ${icon('down')}`;
+        cardBtn.setAttribute('aria-expanded', String(expanded));
+        card.setAttribute('data-emphasized', String(expanded));
+        card.querySelector('.pw-icard-action').textContent = expanded ? '收起计划' : '查看完整计划';
         stage.classList.toggle('pw-reading-closed', !expanded);
       };
-      card.addEventListener('click', () => setExpanded(sheet.hidden));
+      cardBtn.addEventListener('click', () => setExpanded(sheet.hidden));
       sheet.querySelector('[data-close]').addEventListener('click', () => setExpanded(false));
     }
     stage.querySelector('[data-mode]').addEventListener('click', () => {
