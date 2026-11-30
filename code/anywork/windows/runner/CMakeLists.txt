@@ -10,6 +10,7 @@ add_executable(${BINARY_NAME} WIN32
   "flutter_window.cpp"
   "local_file_dialogs.cpp"
   "main.cpp"
+  "renderer_selection.cpp"
   "desktop_instance.cpp"
   "utils.cpp"
   "win32_window.cpp"
@@ -42,7 +43,7 @@ target_compile_definitions(${BINARY_NAME} PRIVATE "NOMINMAX")
 target_link_libraries(${BINARY_NAME} PRIVATE flutter flutter_wrapper_app)
 target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shell32.lib" "shlwapi.lib"
   "windowscodecs.lib" "ole32.lib")
-target_link_libraries(${BINARY_NAME} PRIVATE "dbghelp.lib")
+target_link_libraries(${BINARY_NAME} PRIVATE "dbghelp.lib" "dxgi.lib")
 target_include_directories(${BINARY_NAME} PRIVATE "${CMAKE_SOURCE_DIR}")
 target_include_directories(${BINARY_NAME} PRIVATE
   "${CMAKE_SOURCE_DIR}/../runner_common")

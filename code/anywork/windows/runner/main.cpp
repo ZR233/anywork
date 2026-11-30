@@ -11,6 +11,7 @@
 
 #include "flutter_window.h"
 #include "desktop_instance.h"
+#include "renderer_selection.h"
 #include "studio_host_lifecycle.h"
 #include "utils.h"
 
@@ -120,9 +121,9 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
   flutter::DartProject project(L"data");
-  // Avoid the Impeller GLES large-window regression on Windows:
-  // https://github.com/flutter/flutter/issues/192092
-  project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
+  if (anywork::ShouldUseSkia()) {
+    project.set_impeller_switch(flutter::ImpellerSwitch::Disabled);
+  }
 
   std::vector<std::string> command_line_arguments =
       GetCommandLineArguments();
