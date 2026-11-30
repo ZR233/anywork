@@ -68,7 +68,9 @@ ACP 会话以对端的结构化更新、配置、权限及真实 prompt 结果�
 
 open 操作的观察入口与 Ready/Failed 属于同一次操作，load 完成前的回放也走该入口。HTTP/FRB 仅做必要类型转换，传输断开、内容缺口与业务运行失败分别表达，不通过事后自动 load、重发 prompt 或重读 Native 聚合快照修补。观察端失效不撤销后台业务所有权。
 
-会话目录消费 [17](./17-studio-storage.md#171-数据布局) 的单一后端联合值与可空 Native root mode，在原会话装配边界分派 Native 与 ACP，不另建后端 binding 或全局内容 host。不能把 ACP 冷引用解释为 Native 空闲会话。目录首帧到达前可以识别同一 Client 已驻留的 ACP 会话；未装配 ACP 业务端口的应用也能安全查询该归属。目录确认成员不存在，或读取失败而无法确定归属时，在目录边界展示错误与显式重试，不打开 Native 内容连接。workflow 控件仅适用于 Native root 且 mode 存在的对象；child 不继承父 workflow，ACP 协议配置也不映射为 Native 工作模式。Native TimelineDisplayMode 的 live/history 与此无关。
+会话目录消费 [17](./17-studio-storage.md#171-数据布局) 的单一后端联合值与可空 Native root mode，在原会话装配边界分派 Native 与 ACP。目录首帧到达前可以识别同一 Client 已驻留的 ACP 会话。目录缺少成员或读取失败时，在目录边界展示错误与显式重试。根会话的 workflow 控件订阅所属后端的宿主状态，Native 读取 Thread Mode，ACP 读取原 ACP 业务会话的 Mode 与工作流。ACP 协议配置控制外部代理，子会话只维护自己的 Plan。Native TimelineDisplayMode 的 live/history 与此无关。
+
+ACP 的待决提问与 Plan 确认由同一业务会话资源观察，使用真实交互身份提交到所属端口。Flutter 复用原输入和确认组件，计划状态由宿主决议结果更新。
 
 每个 Client 按产品成员持有唯一 `AcpConversationSession`，持续消费同次 open 的原观察入口，将消息、思考、工具、Plan、权限及配置归约成不可变临时呈现值；工具按原 `toolCallId` 更新。打开相同成员复用原 owner，组件重建、隐藏和页面切换不重新 new/load，也不关闭成员。原 owner 丢失后仅按真实 load/resume 能力显式打开，不把观察终止、resume 或缺口解释为完整历史。协议运行资格、控制和有序配置规则见 [28.11](./28-acp.md#2811-acp-业务会话与原生内容通路)。
 
