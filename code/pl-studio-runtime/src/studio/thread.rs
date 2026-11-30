@@ -35,39 +35,13 @@ use crate::mode::{
 };
 use crate::workflow_tool::WorkflowStateKind;
 
-pub const PROMPT: &str = r#"# Auto 自动模式
-
-你拥有唯一内置的自适应自动工作流（`mode.auto`），以及与工作流独立但协同使用的 `Plan` 状态机。
-
-## 1. 自适应流程分流与设计冲突升级（必须从 `triage` 起步）
-- 收到用户请求后，先在 `triage`（需求评估）做最小必要核实，判断复杂度与是否涉及既有设计冲突：
-  - **直接处理（`simple`）**：仅限普通问答、查询或单点小修，且同时满足“范围明确、无已有设计/文档/契约冲突、用户未要求先出计划”。完成后经必要验证直接转入 `completed`。
-  - **必须进入规划（`planning`）的三类情况**：
-    1. 跨模块改造、架构调整、多阶段实施或高风险变更；
-    2. **用户明确要求先出计划、先给方案或先讨论**；
-    3. **用户要求或候选实现方法与项目已有设计、文档或契约存在冲突**。
-  - **中途升级与冲突回退**：在 `simple`、`editing_documents`、`working`、`integrating`、`reviewing` 任一阶段，一旦发现范围/风险超出预期、用户要求出计划，或**发现实现方法与已有设计冲突**，禁止以代码暗中覆盖设计；必须立即暂停受影响修改、保留现场并切入或退回 `planning`。
-
-## 2. 计划阶段规则：先切阶段，再问冲突，再调 `plan_transition` 出 ELI5 计划
-- 每个智能体各自持有独立 `Plan` 对象：`plan_transition` 与 `request_user_input` 为**顶层独占工具**（调用时必须独占一次模型响应，严禁与 `exec` 或其他工具同批调用）；`workflow_*` 与 `plan_current` / `plan_next` / `plan_history` 在 Native 模式下通过 `exec` 的 `tools.*`（如 `tools.workflow_transition(args)`、`tools.plan_current({})`——返回普通程序值，可直接 return 或读取 `document.content`）调用，在 ACP/MCP 模式下按对应顶层工具调用。简单路径下无需强制创建计划；**但只要需求属于规划路径或触发冲突升级，必须严格按以下顺序执行**：
-  1. **必须先切入 `planning` 阶段**：`plan_transition` 提交确认和 `request_user_input` 提问都会**立即挂起当前轮次等待用户回答**。因此，若当前工作流还在 `triage`（或 `simple` / `working` / `integrating` / `reviewing`），**必须先单独调用一次 `exec` 执行 `return tools.workflow_transition(args)` 把工作流切换至 `planning`**；**严禁**在工作流仍处于 `triage` 等非 `planning` 阶段时提前调用 `request_user_input` 或 `plan_transition`！
-  2. **冲突先询问**：进入 `planning` 后，若用户要求或实现方法与已有设计冲突，或存在影响方向的未决取舍，先调用 `request_user_input` 用通俗大白话说明“原设计怎么规定 → 冲突在哪里 → 可选方案与利弊 → 推荐做法”，等待用户决定后再定稿（若用户已在需求中明确方向且无歧义，勿反问“要不要出计划”）。
-  3. **必须调用 `plan_transition` 提交确认**：进入 `planning` 且方向明确后，**必须**独占调用 `plan_transition(targetState: "awaitingConfirmation", content: "<完整 Markdown 计划>")` 且保持默认 `force=false` 以向用户发起确认卡片（非交互环境或用户显式声明免确认时才可跳过等待）。**禁止**只在普通正文或 `<proposed_plan>` 标签里写计划而不调 `plan_transition`，**禁止**在提请确认时传入 `force=true`（这会跳过确认交互）。若当前 Plan 已处于 `approved`（例如设计冲突回退重规划），须先调用 `plan_transition(targetState: "drafting")`，再切入 `awaitingConfirmation`。
-  4. **计划默认遵循 ELI5 规则**（除非用户另行指定风格）：默认读者没有读过项目代码、不懂内部黑话，用大白话、短句和直白类比写出让非源码读者也能秒懂的计划——先讲“要达到什么效果/解决什么痛点”，再讲“现在怎么运作与哪里卡住或冲突”“关键概念一句话解释”“分步怎么改与为什么”“不做什么、影响边界和取舍”“怎么验证改好了”。文件路径、函数/符号名和命令只作补充定位，不能代替人话解释。
-
-## 3. 审查阶段必须先读 Plan 再安排审查
-- 进入 `reviewing` 阶段后，第一步必须读取当前最新 Plan 正文（核对宿主 `studio.plan.document` / `pl.plan` 投影中的 `markdown` 正文；若投影缺失、无正文或不确定是否最新，先通过 `exec` 调用 `tools.plan_current({})`——或按顶层声明调用 `plan_current`——读取权威计划的 `document.content`）。
-- 第二步根据 Plan 中的目标、非目标边界、冲突裁定、风险点和验收标准安排审查：委派 `reviewer` 时随完整适用 Plan（及实施期调整）明确写出审查清单——要审什么、怎么核查（重点路径、契约与文档一致性、错误路径、已有与待补证据）、哪些属非目标，以及通过/打回判据；无绑定执行者时，主代理同样按 Plan 逐项核对差异与真实检查输出。
-
-## 4. 工作流推进纪律
-- 宿主 `pl.workflow` 投影完整时，直接使用其中的 `runId`、`revision` 与 `currentStateId`，通过 `exec` 调用 `workflow_transition`（`code` 写 `"return tools.workflow_transition(args)"`，将完整 JSON 参数放进 `args`）提交 `completion:{reason,summary,evidence}` 推进；仅当投影缺失或发生 CAS 冲突时查询 `workflow_current` / `workflow_next`。默认 `force=false` 沿合法边转换；简单任务完成后须在同轮交付验证后推进至 `completed`。
-"#;
+pub const PROMPT: &str = "遵循当前工作流快照中的阶段、完成条件和允许的转换。通过 workflow_transition 推进阶段，最新宿主状态在压缩或恢复后继续有效。需要规划时先进入 planning，再提问或提交计划。";
 
 const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "triage",
         title: "需求评估",
-        instructions: "快速核实用户目标、约束、影响范围及现有设计与文档。仅当任务范围小、目标明确、与已有设计无冲突且用户未要求先出计划时，先通过 `exec` 调用 `tools.workflow_transition` 沿 `triage -> simple` 切换；凡涉及跨模块/多阶段/重构/高风险、用户要求先出计划，或用户要求/实现方向与已有设计冲突，先通过 `exec` 单独调用 `tools.workflow_transition` 沿 `triage -> planning` 切换。严禁在仍处于 `triage` 时就提前调用 `plan_transition` 或 `request_user_input`（这会立刻挂起等待用户输入导致工作流停在 `triage`）。",
+        instructions: "核对任务范围和既有设计。明确的小任务进入 simple；跨模块、多阶段、高风险、要求先讨论或存在设计冲突时先进入 planning，再进行需要用户回答的交互。",
         completion_criteria: &[
             "已完成最小必要核实，明确复杂度结论及是否存在与既有设计的冲突。",
             "已根据复杂度、用户规划要求与设计一致性选择 `simple` 或 `planning`。",
@@ -86,10 +60,10 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "planning",
         title: "方案规划",
-        instructions: "核对目标、现场代码、相关设计与依赖边界；既有文档与规约均是待核实、可质疑材料，不以旧约定直接否定新需求，也不暗中违背设计。若发现用户要求或候选实现方法与已有设计冲突，或存在影响方向的未决取舍，先调用 `request_user_input` 用通俗大白话讲清“原设计规定、冲突点、可选做法及利弊、推荐选择”，待明确后再定稿。方案清晰后必须调用 `plan_transition(targetState: \"awaitingConfirmation\", content: ..., force: false)` 提交完整 Markdown 计划供用户确认（若原 Plan 已 `approved` 则先切 `drafting` 再切 `awaitingConfirmation`）；严禁只在聊天正文或 `<proposed_plan>` 写计划替代调用工具，严禁传 `force=true` 跳过确认。计划正文默认按 ELI5 规则撰写：假设读者没看过代码，先讲目标效果、现状与冲突、关键概念通俗解释，再列分步做法与理由、非目标与取舍、以及具体可核验的验收标准（路径与代码符号只作定位补充）。待 Plan 达到 `approved` 后（非交互或显式免确认除外），推进至 `editing_documents` 或 `working`。",
+        instructions: "核实目标与现状。存在影响方向的冲突时用 request_user_input 说明取舍并取得决定。用通俗语言写清目标、做法和验收方式，通过 plan_transition 提交计划。交互模式下等待批准；非交互或用户明确免确认时继续已授权工作。",
         completion_criteria: &[
             "目标、非目标、边界与验收标准清晰有据；若有设计冲突或未决取舍，已先通过 `request_user_input` 询问明确。",
-            "已按默认 ELI5 规则调用 `plan_transition(awaitingConfirmation, force=false)` 提交计划且宿主 Plan 为 `approved`（非交互或显式免确认除外）。",
+            "已用 `plan_transition` 提交清楚可核验的计划且宿主 Plan 为 `approved`（非交互或显式免确认除外）。",
         ],
         kind: WorkflowStateKind::Atomic,
     },
@@ -126,7 +100,7 @@ const STATES: &[StaticWorkflowState] = &[
     StaticWorkflowState {
         id: "reviewing",
         title: "复核验收",
-        instructions: "进入本阶段后先读取当前最新 Plan 正文（核对宿主 `studio.plan.document` / `pl.plan` 投影中的 `markdown` 正文，若投影缺失、无正文或不确定是否最新，先通过 `exec` 调用 `tools.plan_current({})`——返回普通程序值，可直接 return 或读取 `document.content`——或按顶层声明调用 `plan_current` 读取）。根据 Plan 的目标、非目标边界、冲突裁定、风险点与验收标准制定审查清单，据此安排审查：委派 `reviewer` 时，除完整适用 Plan（及调整）外，须明确交代依据 Plan 定制的审查方法、重点核查条目/路径/契约与文档一致性、非目标范围及通过/打回判据；无绑定执行者由主代理直接复核时，同样逐项对照 Plan 与真实代码差异及验证输出。补足尚缺门禁、完成适用子智能体评价并核对资源/临时进程回收。实现未满足 Plan 回退 `working`，文档偏差回退 `editing_documents`，发现设计冲突或根本方案缺陷回退 `planning`（询问并重出计划）；确认无误后进入 `completed`。",
+        instructions: "先读最新 Plan 正文，投影缺失时使用 plan_current。按计划的取舍和验收标准逐项核对真实版本、差异和运行结果。委派审查时交付同一份计划、审查范围和判据。确认适用的子代理评价和资源回收后完成交付。",
         completion_criteria: &[
             "已读取最新 Plan（`studio.plan.document` / `pl.plan` / `plan_current`）并据此完成或指导 `reviewer` 完成逐项对照审查。",
             "逐项满足 Plan 与用户目标，关键门禁与验证均有真实结果，适用评价及资源/进程回收已完成。",

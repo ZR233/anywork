@@ -207,9 +207,8 @@ Dart roots separately in each Thread. Closing or reconnecting one Thread must no
 change another's roots or debugging session. Independent HTTP client sessions do
 not isolate global state that an external server itself chooses to share.
 
-`discover_tools` remains a read-only search of the calling Thread's frozen tool
-directory, not a reload operation. After refresh, discover the actual updated
-tools and schemas before invoking them; do not claim usability solely from a
+`discover_tools` searches the calling Thread's frozen directory. After refresh,
+select the updated tool IDs to obtain their current call forms and schemas; do not claim usability solely from a
 saved file or a runtime generation.
 
 The Settings catalog describes desired configuration, not connection health.

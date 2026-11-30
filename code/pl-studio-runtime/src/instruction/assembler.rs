@@ -2,7 +2,7 @@ use crate::Result;
 use pl_model::model::ModelDefinition;
 
 use crate::config::InstructionsConfig;
-use pl_tool::environment::{ExecutionEnvironment, ExecutionTransport, ShellDialect};
+use pl_tool::environment::{ExecutionEnvironment, ExecutionTransport};
 use pl_tool::workspace::WorkspaceInstructions;
 use pl_tool::workspace::load_workspace_instruction_documents;
 
@@ -12,10 +12,6 @@ use super::{
 };
 
 const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
-const PLATFORM_COMMON_INSTRUCTIONS: &str = include_str!("../prompts/platform/common.md");
-const PLATFORM_UNIX_INSTRUCTIONS: &str = include_str!("../prompts/platform/unix.md");
-const PLATFORM_WINDOWS_INSTRUCTIONS: &str = include_str!("../prompts/platform/windows.md");
-
 pub struct InstructionAssembler;
 
 impl InstructionAssembler {
@@ -46,12 +42,15 @@ impl InstructionAssembler {
             .skill_catalog
             .and_then(|catalog| catalog.find("subagent-workflow"))
             .is_some();
-        let agent_instructions = trim_agent_skill_guidance(
-            agent.instructions(),
-            has_project_comm,
-            has_subagent_workflow,
-            request.delegation_available,
-        );
+        let agent_instructions = match agent.identity().origin {
+            crate::agent::definition::AgentDefinitionOrigin::Builtin => trim_agent_skill_guidance(
+                agent.instructions(),
+                has_project_comm,
+                has_subagent_workflow,
+                request.delegation_available,
+            ),
+            _ => agent.instructions().to_owned(),
+        };
         snapshot.push_developer(
             InstructionSource::new(InstructionSourceKind::AgentDefinition, agent.label()),
             &agent_instructions,
@@ -173,46 +172,20 @@ fn platform_instructions(environment: &ExecutionEnvironment, non_interactive: bo
         ExecutionTransport::Ssh => "SSH remote helper",
     };
     let cwd_rule = match environment.transport {
-        ExecutionTransport::Local => {
-            "For `exec_command.cwd`, use `.` for the workspace root or a relative path such as `src`. Absolute local paths are accepted only when the current Permission Mode and workspace policy allow them."
-        }
-        ExecutionTransport::Ssh => {
-            "For `exec_command.cwd`, use only a workspace-relative path: `.` for the workspace root or a path such as `src`. Never pass the remote canonical workspace root or any other absolute path."
-        }
+        ExecutionTransport::Local => "Absolute paths require local workspace permission.",
+        ExecutionTransport::Ssh => "Command cwd must be workspace-relative.",
     };
-    let os_specific = if environment.os.is_windows() {
-        PLATFORM_WINDOWS_INSTRUCTIONS
-    } else {
-        PLATFORM_UNIX_INSTRUCTIONS
-    };
-    let shell_rules = match environment.shell {
-        ShellDialect::Bash => "Use Bash/POSIX command syntax; commands are started as `bash -c`.",
-        ShellDialect::Sh => {
-            "Use portable POSIX `sh` syntax only; Bash-only extensions are unavailable. Commands are started as `sh -c`."
-        }
-        ShellDialect::Pwsh => {
-            "Use PowerShell 7+ syntax; commands are started as `pwsh -NoProfile -Command`."
-        }
-        ShellDialect::PowerShell => {
-            "Use Windows PowerShell syntax; commands are started as `powershell -NoProfile -Command`."
-        }
-        ShellDialect::Cmd => "Use Windows cmd.exe syntax; commands are started as `cmd /C`.",
-    };
-    let cli_rule = if non_interactive {
-        "\n- Session interactivity: non-interactive CLI (`anywk exec`); no user is attached to approve routine plans or answer routine questions. For clear, authorized tasks, execute directly without calling `plan_transition(awaitingConfirmation)` or `request_user_input`; only request user input if genuinely blocked by missing critical requirements or an irreconcilable design conflict."
+    let interaction = if non_interactive {
+        "\nSession interactivity: non-interactive CLI (`anywk exec`). Execute clear, authorized tasks directly. Request input only for a blocking decision."
     } else {
         ""
     };
     format!(
-        "{}\n\n{}\n\n## Runtime execution environment\n- Tool orchestration: `exec.code` is Lua 5.4; `exec.args` is a JSON object exposed as global `args` (default {{}}); pass an object, not JSON-encoded text. For a shell command use code `return tools.exec_command(args)` with args `{{\"command\":\"your command\"}}`. For a patch use code `return tools.apply_patch(args.patch)` with the patch string in the args.patch field. JSON-escape data once; do not interpolate it into Lua source. Lua table fields use `=`, not JSON `:`. A returned command record includes exitCode and both streams; print selected fields for larger results. Combine dependent calls in one program; unprinted intermediate results remain in durable tool history.\n- Execution target: {target}\n- Target OS: {}\n- Shell dialect: {}\n- Shell executable: `{}`\n- {shell_rules}\n- {cwd_rule}\n- Follow this runtime shell exactly. Do not infer syntax from the controller OS, your model defaults, or `$SHELL`.{cli_rule}",
-        PLATFORM_COMMON_INSTRUCTIONS.trim(),
-        os_specific.trim(),
+        "Execution target: {target}\nTarget OS: {}\nShell dialect: {}\nShell executable: `{}`\nRelative tool paths resolve from the execution workspace root. {cwd_rule}{interaction}",
         environment.os.as_str(),
         environment.shell.as_str(),
         environment.shell_path_display(),
     )
-    .trim()
-    .to_string()
 }
 
 fn trim_agent_skill_guidance(
@@ -321,5 +294,17 @@ mod tests {
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
+        assert!(text.contains("/bin/bash"));
+        assert!(text.contains("Command cwd must be workspace-relative"));
+        for tutorial in [
+            "tools.exec_command(",
+            "tools.apply_patch(",
+            "*** Begin Patch",
+        ] {
+            assert!(
+                !text.contains(tutorial),
+                "unexpected tool example {tutorial}"
+            );
+        }
     }
 }

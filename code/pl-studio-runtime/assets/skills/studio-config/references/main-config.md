@@ -435,4 +435,4 @@ while business tool paths refer to the real SSH workspace. Command receipts,
 stdin, task wait/results and cancellation must use the original returned identity;
 an accepted cancellation is not proof of remote process exit.
 
-`runtime.tool_capabilities.exec` controls the `exec_command` / `write_stdin` command bindings. Native tools are called through Lua `exec`, which accepts `code`; shell commands use `tools.exec_command({command=...})` inside that program. Disabling command bindings still permits orchestration of other enabled tools. There is no legacy execution-mode switch.
+`runtime.tool_capabilities.exec` controls the `exec_command` / `write_stdin` command bindings. Call `exec_command` directly for a shell command, or use the same command binding inside Lua `exec` for orchestration. Disabling command bindings still permits orchestration of other enabled tools. There is no legacy execution-mode switch.
