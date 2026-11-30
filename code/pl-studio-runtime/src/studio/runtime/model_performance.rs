@@ -2,10 +2,10 @@
 //!
 //! 会话 history.sqlite 的原子提交拥有累计用量与费用；calls.sqlite 只保存带 revision 的
 //! 绝对统计投影和最多 3000 条性能摘要。调用正文位于有保留期限的 JSONL，日志淘汰不改变
-//! 会话统计。内存仅保留固定上限的最近身份窗口，执行恢复不依赖调用日志。
+//! 会话统计。SQLite 主键校验账本身份，执行恢复不依赖调用日志。
 //!
-//! 投影经 typed product topic 对外发布，进程内只保留固定上限的缓存：单调 revision、更新时间
-//! 与最近 inference 身份窗口（256 条，且不持久化）。执行恢复（`load_cache`）只读取产品对象
+//! 投影经 typed product topic 对外发布，进程内缓存修订号与更新时间。
+//! 执行恢复（`load_cache`）只读取产品对象
 //! 缓存，完全不读取调用库。
 //!
 //! 展示投影只由明确的前进点建立：startup 初始化、每秒合并的计费材料/状态变化、
@@ -15,7 +15,6 @@
 //! 不推进 revision、不扫描补建作用域、不发事件。
 
 mod cache;
-mod recent;
 #[cfg(test)]
 mod refresh_tests;
 
@@ -28,7 +27,6 @@ use pl_studio_statistics::{
     StatisticsFeed, StatisticsPublisher, StudioModelPerformanceEffortSummary,
     StudioModelPerformanceSample, StudioModelPerformanceSnapshot, StudioModelPerformanceSummary,
 };
-use sha2::{Digest, Sha256};
 
 use crate::studio::storage::calls::{
     CallRetention, CallStatus, CallsMaterialVersions, PerformanceSampleRow, PerformanceSummaryRow,
@@ -447,69 +445,29 @@ impl ModelPerformanceOwner {
                 "model performance inference is missing Thread identity".to_string(),
             ));
         }
-        let fingerprint =
-            billing_fingerprint(root_thread_id, thread_id, billing, status, retention)?;
-        match self
-            .cache
-            .fingerprint_matches(thread_id, &billing.inference_id, &fingerprint)
+        if let Err(error) =
+            self.store
+                .calls()
+                .admit_billing(root_thread_id, thread_id, billing, status, retention)
         {
-            Some(true) => return Ok(()),
-            None => {}
-            Some(false) => {
-                // 同一推理身份携带不同内容，是调用方重复投递被拒，而不是已受理事实的持久化失败：
-                // 这次请求从未进入调用库队列，所以只明确拒绝本次请求，绝不把它升级为写者终态。
-                // 终端 `Blocked` 只留给调用库真实不可恢复的持久化冲突，避免一次应用级拒绝让整个
-                // Studio 的写者健康永久失效。已受理事实与写者健康都不因这次拒绝改变。
-                return Err(PureError::MemoryError(format!(
-                    "Thread {thread_id} inference {} conflicts with the model performance owner",
-                    billing.inference_id
-                )));
-            }
+            tracing::warn!(%error, inference_id = billing.inference_id, "billing statistics dropped");
         }
-        // 调用库是唯一 writer：计费观察同步受理进调用库有界队列，durability 由这里固定的
-        // ticket 在刷新快照 / Thread 关闭 / Studio shutdown 时等待，绝不在受理时提前确认。
-        let ticket = self
-            .store
-            .calls()
-            .admit_billing(
-                root_thread_id,
-                thread_id,
-                billing,
-                status,
-                retention,
-            )
-            .map_err(|error| {
-                tracing::warn!(%error, inference_id = billing.inference_id, "billing statistics dropped");
-                error
-            })
-            .ok();
-        self.cache.record(ticket.map(|_| {
-            (
-                root_thread_id,
-                thread_id,
-                billing.inference_id.as_str(),
-                fingerprint,
-            )
-        }));
+        self.cache.advance();
         self.emit_snapshot_after_flush();
         Ok(())
     }
 
-    /// 归档/删除会话后丢弃该 root 的进程内身份窗口并发布一次领域更新。
-    pub(crate) async fn remove_session(&self, root_thread_id: &str) -> Result<(), PureError> {
-        self.settle_session_removal(root_thread_id, false).await
+    /// 归档或删除会话后发布领域更新。
+    pub(crate) async fn remove_session(&self, _root_thread_id: &str) -> Result<(), PureError> {
+        self.settle_session_removal(false).await
     }
 
-    pub(crate) async fn delete_session(&self, root_thread_id: &str) -> Result<(), PureError> {
-        self.settle_session_removal(root_thread_id, true).await
+    pub(crate) async fn delete_session(&self, _root_thread_id: &str) -> Result<(), PureError> {
+        self.settle_session_removal(true).await
     }
 
-    async fn settle_session_removal(
-        &self,
-        root_thread_id: &str,
-        require_persistence: bool,
-    ) -> Result<(), PureError> {
-        self.cache.remove(root_thread_id);
+    async fn settle_session_removal(&self, require_persistence: bool) -> Result<(), PureError> {
+        self.cache.advance();
         if let Err(error) = self.cache.persist(&self.store).await {
             if require_persistence {
                 return Err(error);
@@ -937,17 +895,6 @@ fn throughput(completion_tokens: u64, response_millis: u64) -> f64 {
     completion_tokens as f64 * 1_000.0 / response_millis as f64
 }
 
-fn billing_fingerprint(
-    root: &str,
-    thread: &str,
-    billing: &InferenceBillingRecord,
-    status: CallStatus,
-    retention: CallRetention,
-) -> Result<String, PureError> {
-    let bytes = serde_json::to_vec(&(root, thread, billing, status.as_str(), retention.as_str()))?;
-    Ok(hex::encode(Sha256::digest(bytes)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,23 +992,13 @@ mod tests {
                 "timing": crate::InferenceTiming { response_millis: *millis, ..Default::default() },
                 "recordedAt": unix_seconds(),
             }))?;
-            let ticket = store.admit_billing(
+            store.admit_billing(
                 "root",
                 "thread",
                 &billing,
                 CallStatus::Committed,
                 CallRetention::Turn,
             )?;
-            assert_eq!(
-                store.admit_billing(
-                    "root",
-                    "thread",
-                    &billing,
-                    CallStatus::Committed,
-                    CallRetention::Turn
-                )?,
-                ticket
-            );
         }
         store.record_acp_performance(AcpPerformanceObservation {
             thread_id: "thread".into(),

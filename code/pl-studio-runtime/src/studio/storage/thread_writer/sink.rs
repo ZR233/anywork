@@ -250,7 +250,7 @@ impl ThreadStorageSink {
         );
         // Complete any one-shot format upgrade before reserving a new writer
         // incarnation. Maintenance must never retire this initializer's channel.
-        let history = store.history(&thread.id).await?;
+        store.history(&thread.id).await?;
         let owner = NEXT_WRITER_INCARNATION.fetch_add(1, Ordering::Relaxed);
         let registration = store.thread_persistence().claim(&thread.id, owner)?;
         let channel = registration.channel.clone();
@@ -282,7 +282,6 @@ impl ThreadStorageSink {
             let progress = lock_progress(&inner);
             report(&inner, &progress);
         }
-        publish_accounting(&inner, &history).await;
         drop(writer_lease);
         let observer = Arc::downgrade(&inner);
         let observer_stop = channel.stopping.clone();
@@ -330,33 +329,11 @@ impl ThreadStorageSink {
                 if inner.channel.stopping.is_cancelled() && lock_progress(&inner).deleting {
                     return;
                 }
-                retry_accounting(&inner);
-                // The task keeps the persistence owner alive while it owes facts, even when the
-                // last Thread or GUI handle is dropped. The same owner finishes its bounded
-                // Summary handoff without making diagnostic failure a reliable-save failure.
                 if inner.channel.stopping.is_cancelled() || Arc::strong_count(&inner) == 1 {
-                    let reliable_clean = {
-                        let progress = lock_progress(&inner);
-                        let clean = progress.effects.is_empty() && progress.error.is_none();
-                        if clean {
-                            // Another incarnation may have completed the shared queue. Publish
-                            // this owner's final obligations even if its observer was cancelled.
-                            report(&inner, &progress);
-                        }
-                        clean
-                    };
-                    if reliable_clean {
-                        let due = lock_progress(&inner)
-                            .pending_accounting
-                            .as_ref()
-                            .map(|pending| pending.retry_at);
-                        let Some(due) = due else {
-                            return;
-                        };
-                        // Do not select the already-cancelled stop token while handing off:
-                        // that would busy-loop instead of honoring the bounded retry deadline.
-                        tokio::time::sleep_until(due).await;
-                        continue;
+                    let progress = lock_progress(&inner);
+                    if progress.effects.is_empty() && progress.error.is_none() {
+                        report(&inner, &progress);
+                        return;
                     }
                 }
                 let paused = {
@@ -376,7 +353,6 @@ impl ThreadStorageSink {
                     }
                     tokio::select! {
                         () = inner.changed.notified() => {},
-                        () = accounting_retry_due(&inner) => {},
                         () = inner.channel.stopping.cancelled() => {},
                     }
                     continue;
@@ -391,7 +367,6 @@ impl ThreadStorageSink {
                         // The existing watchdog owns oldest-undurable stage detection.
                         tokio::select! {
                             () = inner.changed.notified() => {}
-                            () = accounting_retry_due(&inner) => {}
                             () = inner.channel.stopping.cancelled() => {}
                         }
                     }
@@ -399,7 +374,6 @@ impl ThreadStorageSink {
                         tokio::select! {
                             () = tokio::time::sleep_until(deadline) => {}
                             () = inner.changed.notified() => {}
-                            () = accounting_retry_due(&inner) => {}
                             () = inner.channel.stopping.cancelled() => {}
                         }
                     }
@@ -424,7 +398,6 @@ impl ThreadStorageSink {
                             tokio::select! {
                                 () = tokio::time::sleep(Duration::from_secs(1)) => {},
                                 () = inner.store.thread_persistence().retry_notified() => {},
-                                () = accounting_retry_due(&inner) => {},
                                 () = inner.channel.stopping.cancelled() => {},
                             }
                         }
@@ -485,16 +458,8 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
             batch::Selection::Ready(selected) => selected,
         }
     };
-    let history = batch::persist(inner, &selected).await?;
+    batch::persist(inner, &selected).await?;
     acknowledge_batch(inner, &selected)?;
-    if selected
-        .iter()
-        .any(|effect| !effect.prepared.accounting.facts.is_empty())
-    {
-        // Model settlement waiters can now proceed. The same writer lease orders this
-        // best-effort projection with subsequent commits and the final writer join.
-        publish_accounting(inner, &history).await;
-    }
     Ok(Step::Progressed)
 }
 
@@ -534,147 +499,6 @@ fn acknowledge_batch(inner: &Inner, selected: &[batch::Effect]) -> Result<()> {
     inner.channel.release_process_bytes(released_bytes);
     inner.changed.notify_one();
     Ok(())
-}
-
-/// Cold seeds and live settlements share the durable History position and projection.
-async fn publish_accounting(inner: &Inner, history: &HistoryStore) {
-    let result = async {
-        let reader = history.reader();
-        let (cut, revision) = reader.capture_committed_position().await?;
-        if revision == 0 {
-            return Ok(());
-        }
-        let accounting = reader.accounting(Some(cut.clone())).await?;
-        let mut purposes =
-            std::collections::BTreeMap::<Option<String>, Vec<crate::RuntimeCostAmount>>::new();
-        let mut cursor = None;
-        loop {
-            let page = reader
-                .costs_page(
-                    Some(cut.clone()),
-                    cursor,
-                    crate::history::HistoryDemand {
-                        max_rows: 512,
-                        max_bytes: 1024 * 1024,
-                    },
-                )
-                .await?;
-            for entry in page.entries {
-                let crate::history::HistoryBusinessRowHead::Cost(cost) = entry.head else {
-                    anyhow::bail!("History cost row has the wrong head variant");
-                };
-                purposes
-                    .entry(cost.purpose)
-                    .or_default()
-                    .push(crate::RuntimeCostAmount {
-                        currency: cost.currency,
-                        amount: cost.cost_total,
-                    });
-            }
-            let Some(next) = page.next else {
-                break;
-            };
-            cursor = Some(next);
-        }
-        if accounting.is_none() && purposes.is_empty() {
-            return Ok(());
-        }
-        submit_accounting(
-            inner,
-            crate::studio::storage::calls::SessionUsageProjection {
-                root_thread_id: inner.thread.root_thread_id.clone(),
-                thread_id: inner.thread.id.clone(),
-                revision,
-                has_unpriced_usage: accounting
-                    .as_ref()
-                    .is_some_and(|head| head.has_unpriced_usage),
-                // Imported History can retain costs without an accounting checkpoint.
-                has_incomplete_usage: accounting.is_none_or(|head| head.has_incomplete_usage),
-                purpose_costs: purposes
-                    .into_iter()
-                    .map(|(purpose, estimated_costs)| {
-                        crate::studio::storage::calls::PurposeUsageProjection {
-                            purpose,
-                            estimated_costs,
-                        }
-                    })
-                    .collect(),
-            },
-        );
-        Ok::<_, anyhow::Error>(())
-    }
-    .await;
-    if let Err(error) = result {
-        inner.store.calls().mark_statistics_gap();
-        tracing::warn!(%error, "读取独立累计统计投影失败");
-    }
-}
-
-/// Retain only the latest committed absolute projection; retries never re-read the checkpoint.
-pub(super) fn submit_accounting(
-    inner: &Inner,
-    projection: crate::studio::storage::calls::SessionUsageProjection,
-) {
-    {
-        let mut progress = lock_progress(inner);
-        if progress
-            .pending_accounting
-            .as_ref()
-            .is_some_and(|pending| pending.projection.revision > projection.revision)
-        {
-            return;
-        }
-        progress.pending_accounting = Some(PendingAccounting {
-            projection,
-            attempts: 0,
-            retry_at: Instant::now(),
-        });
-    }
-    retry_accounting(inner);
-    inner.changed.notify_one();
-}
-
-fn retry_accounting(inner: &Inner) {
-    // Admission is synchronous and nonblocking. Keep the shared owner state locked through it so
-    // overlapping writer incarnations cannot consume the same retry or overwrite a newer Summary.
-    let mut progress = lock_progress(inner);
-    let Some(pending) = progress.pending_accounting.as_mut() else {
-        return;
-    };
-    if pending.retry_at > Instant::now() {
-        return;
-    }
-    pending.attempts += 1;
-    pending.retry_at = Instant::now() + Duration::from_millis(100 << (pending.attempts - 1));
-    let result = inner
-        .store
-        .calls()
-        .replace_session_usage(pending.projection.clone());
-    match result {
-        Ok(()) => {
-            progress.pending_accounting = None;
-        }
-        Err(error) => {
-            tracing::warn!(%error, "累计统计投影未受理，可靠会话累计值已保存");
-            if pending.attempts >= 5 {
-                // A bounded, explicit best-effort gap, repaired from authority at reopen.
-                inner.store.calls().mark_statistics_gap();
-                progress.pending_accounting = None;
-            }
-        }
-    }
-}
-
-async fn accounting_retry_due(inner: &Inner) {
-    let due = lock_progress(inner)
-        .pending_accounting
-        .as_ref()
-        .map(|pending| pending.retry_at);
-    if let Some(due) = due {
-        tokio::time::sleep_until(due).await;
-    } else {
-        std::future::pending::<()>().await;
-    }
 }
 
 #[derive(Clone, Copy)]

@@ -148,6 +148,7 @@ impl HistoryReader {
     }
 
     /// An append-only cut at the SQLite commit head, excluding pending admissions.
+    #[cfg(test)]
     pub(crate) async fn capture_committed_position(&self) -> Result<(HistoryCut, u64)> {
         self.run(|reader| async move {
             let through = db::event_head(&reader.store.reader).await?;

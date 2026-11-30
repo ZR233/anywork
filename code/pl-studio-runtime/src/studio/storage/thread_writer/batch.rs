@@ -506,8 +506,10 @@ async fn admit_effect(
             for fact in prepared.accounting.facts.iter() {
                 let outcome = match fact.status {
                     crate::studio::storage::calls::CallStatus::Committed => UsageOutcome::Succeeded,
+                    #[cfg(test)]
                     crate::studio::storage::calls::CallStatus::Rejected => UsageOutcome::Rejected,
                     crate::studio::storage::calls::CallStatus::Cancelled => UsageOutcome::Cancelled,
+                    #[cfg(test)]
                     crate::studio::storage::calls::CallStatus::Interrupted => {
                         UsageOutcome::Interrupted
                     }
@@ -697,8 +699,7 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     inner
         .conversation
         .confirm_committed(&CommittedBatch { database_id })?;
-    for (effect, candidate) in effects.iter().zip(candidates) {
-        inner.store.calls().record_effect(&effect.write.effect);
+    for candidate in candidates {
         let mut progress = lock_progress(inner);
         if candidate.applied_sequence >= progress.usage.applied_sequence {
             inner

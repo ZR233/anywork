@@ -3,8 +3,10 @@ use super::*;
 /// 受理一次调用写入的轻量工作单元。
 pub(super) enum CallMutation {
     /// 从 effect 提取的实际 attempt/delivery 记录，不携带全 effect 水位。
+    #[cfg(test)]
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
+    #[cfg(any(test, feature = "benchmarks"))]
     Summary(PreparedSummary),
     AcpPerformance(Box<performance::PerformanceSample>),
 }
@@ -13,6 +15,7 @@ impl CallMutation {
     /// 估算条目保留字节，用于队列与批次的压力预算；只序列化轻量记录。
     pub(super) fn estimated_bytes(&self) -> usize {
         match self {
+            #[cfg(test)]
             Self::Records(records) => {
                 128 + records
                     .iter()
@@ -20,23 +23,27 @@ impl CallMutation {
                     .sum::<usize>()
             }
             Self::Billing(record) => record.retained_bytes(),
+            #[cfg(any(test, feature = "benchmarks"))]
             Self::Summary(projection) => projection.bytes,
             Self::AcpPerformance(sample) => sample.retained_bytes(),
         }
     }
 }
 
+#[cfg(any(test, feature = "benchmarks"))]
 pub(super) struct PreparedSummary {
     pub(super) projection: SessionUsageProjection,
     pub(super) hash: String,
     pub(super) bytes: usize,
 }
+#[cfg(any(test, feature = "benchmarks"))]
 impl std::ops::Deref for PreparedSummary {
     type Target = SessionUsageProjection;
     fn deref(&self) -> &Self::Target {
         &self.projection
     }
 }
+#[cfg(any(test, feature = "benchmarks"))]
 impl PreparedSummary {
     pub(super) fn new(projection: SessionUsageProjection) -> Result<Self> {
         let encoded = serde_json::to_vec(&projection)?;
@@ -50,6 +57,7 @@ impl PreparedSummary {
 
 /// The final (possibly truncated) fact and its bytes are selected before the queue lock.
 /// SQL identity checks, JSONL and samples all consume this same fact.
+#[derive(Clone)]
 pub(super) struct PreparedRecord {
     pub(super) record: CallLogRecord,
     pub(super) line: String,
@@ -123,7 +131,6 @@ impl PreparedRecord {
 pub(super) struct MutationQueue {
     pub(super) entries: VecDeque<QueuedCallMutation>,
     pub(super) bytes: usize,
-    pub(super) billing: BTreeMap<(String, String, String), BTreeMap<u64, String>>,
 }
 impl std::ops::Deref for MutationQueue {
     type Target = VecDeque<QueuedCallMutation>;
@@ -133,68 +140,28 @@ impl std::ops::Deref for MutationQueue {
 }
 impl MutationQueue {
     pub(super) fn push_back(&mut self, entry: QueuedCallMutation) {
-        self.index_billing(&entry);
         self.bytes += entry.bytes;
         self.entries.push_back(entry);
     }
     fn push_front(&mut self, entry: QueuedCallMutation) {
-        self.index_billing(&entry);
         self.bytes += entry.bytes;
         self.entries.push_front(entry);
     }
     fn pop_front(&mut self) -> Option<QueuedCallMutation> {
         let entry = self.entries.pop_front()?;
         self.bytes -= entry.bytes;
-        if let CallMutation::Billing(record) = &entry.mutation {
-            let key = (
-                record.thread_id.clone(),
-                record.call_id.clone(),
-                record.kind.clone(),
-            );
-            if let Some(tickets) = self.billing.get_mut(&key) {
-                tickets.remove(&entry.ticket);
-                if tickets.is_empty() {
-                    self.billing.remove(&key);
-                }
-            }
-        }
         Some(entry)
     }
-    fn index_billing(&mut self, entry: &QueuedCallMutation) {
-        if let CallMutation::Billing(record) = &entry.mutation {
-            self.billing
-                .entry((
-                    record.thread_id.clone(),
-                    record.call_id.clone(),
-                    record.kind.clone(),
-                ))
-                .or_default()
-                .insert(entry.ticket, record.hash.clone());
-        }
-    }
+
+    #[cfg(any(test, feature = "benchmarks"))]
     pub(super) fn retain(&mut self, mut keep: impl FnMut(&QueuedCallMutation) -> bool) {
         let bytes = &mut self.bytes;
-        let billing = &mut self.billing;
         self.entries.retain(|entry| {
-            if keep(entry) {
-                true
-            } else {
+            let retained = keep(entry);
+            if !retained {
                 *bytes -= entry.bytes;
-                if let CallMutation::Billing(record) = &entry.mutation {
-                    let key = (
-                        record.thread_id.clone(),
-                        record.call_id.clone(),
-                        record.kind.clone(),
-                    );
-                    if let Some(tickets) = billing.get_mut(&key) {
-                        tickets.remove(&entry.ticket);
-                        if tickets.is_empty() {
-                            billing.remove(&key);
-                        }
-                    }
-                }
-                false
             }
+            retained
         });
     }
 }

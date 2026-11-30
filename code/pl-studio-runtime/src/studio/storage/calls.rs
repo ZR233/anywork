@@ -5,13 +5,12 @@
 //! 分钟与每次轮转都会清理过期/超量段；清理失败记录为可重试降级并在下一次追加前阻塞增长，因此日志
 //! 不会无限膨胀。段尾半条记录（进程在写入中途退出）在打开时回退到最后一个换行。
 //!
-//! `calls.sqlite` 只保留有界数据：随段回收的日志索引（`call_log_index`）、按 root/thread/purpose
-//! 的累计费用摘要（`call_usage_summary`，由可靠 writer 通过
-//! [`CallsStore::replace_session_usage`] 以 revision 绝对投影幂等供给，不依赖将被删除的正文），
-//! 以及有界的性能样本（`performance_samples`，最多 [`PERFORMANCE_SAMPLE_LIMIT`] 条）。
+//! `calls.sqlite` 通过调用账本（`api_call_ledger`）的唯一主键，与累计费用摘要
+//! （`call_usage_summary`）和有界性能样本（`performance_samples`）一起提交。
+//! 滚动日志索引（`call_log_index`）由独立诊断任务维护。
 //!
-//! 单库只有一个逻辑 writer：轻量调用事件进入同一条有界队列，后台批量落盘（JSONL 追加 + SQLite
-//! 索引/统计）。队列满或写入失败只记录统计缺口，不阻塞 Thread 的权威历史提交。
+//! 统计写入器在提交后尽力交付诊断正文，诊断文件错误独立记录。统计队列满或写入失败
+//! 记录统计缺口。
 //!
 //! 打开时会校验 `calls_meta.schema_version`：schema <= 4 的旧库先保全累计摘要、再把保留期正文转换
 //! 进日志，全部成功后才前移版本并删除旧结构；schema 5 修复遗留样本外键。性能样本只由当前统计口径
@@ -28,13 +27,15 @@ use std::time::Duration;
 
 use crate::{InferenceBillingRecord, RuntimeCostAmount};
 use anyhow::{Context, Result, bail, ensure};
+#[cfg(test)]
 use pl_core::model::ModelUsage;
 use pl_core::thread::journal::AttemptUpdate;
+#[cfg(test)]
 use pl_core::thread::{AttemptOutcome, ThreadEffectBatch};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
-    QueryResult, Statement, TransactionTrait, Value,
+    QueryResult, SqliteTransactionMode, Statement, TransactionOptions, TransactionTrait, Value,
 };
 use tokio::sync::{Notify, watch};
 use tracing::Instrument;
@@ -56,7 +57,7 @@ pub(crate) use summary::{PurposeUsageProjection, SessionUsageProjection};
 use event::CallLogRecord;
 use log::{CallLog, LOG_CLEANUP_INTERVAL};
 
-pub(crate) const CALLS_SCHEMA_VERSION: i64 = 11;
+pub(crate) const CALLS_SCHEMA_VERSION: i64 = 12;
 /// `calls` 目录下日志段所在子目录名。
 const CALL_LOG_DIR_NAME: &str = "logs";
 /// 一天对应的秒数；日志轮转/保留期以 UTC 自然日为准。
@@ -81,9 +82,11 @@ const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 pub(crate) enum CallStatus {
     Running,
     Committed,
+    #[cfg(test)]
     Rejected,
     Cancelled,
     Failed,
+    #[cfg(test)]
     Interrupted,
 }
 
@@ -92,13 +95,16 @@ impl CallStatus {
         match self {
             Self::Running => "running",
             Self::Committed => "committed",
+            #[cfg(test)]
             Self::Rejected => "rejected",
             Self::Cancelled => "cancelled",
             Self::Failed => "failed",
+            #[cfg(test)]
             Self::Interrupted => "interrupted",
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn is_terminal(self) -> bool {
         !matches!(self, Self::Running)
     }
@@ -256,12 +262,6 @@ pub(crate) struct CallsStore {
     task: Arc<tokio::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CallsOpenPolicy {
-    Degraded,
-    Strict,
-}
-
 impl CallsStore {
     pub(crate) fn metrics(&self) -> super::coordinator::CallsQueueMetrics {
         let queue = queue_pressure(&self.writer);
@@ -291,16 +291,12 @@ impl CallsStore {
     }
 
     pub(crate) async fn open(path: &Path) -> Result<Self> {
-        let store = Self::prepare_with_policy(path, CallsOpenPolicy::Degraded).await?;
+        let store = Self::prepare(path).await?;
         store.start().await;
         Ok(store)
     }
 
     pub(crate) async fn prepare(path: &Path) -> Result<Self> {
-        Self::prepare_with_policy(path, CallsOpenPolicy::Strict).await
-    }
-
-    async fn prepare_with_policy(path: &Path, policy: CallsOpenPolicy) -> Result<Self> {
         schema::inspect_existing(path).await?;
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -315,7 +311,7 @@ impl CallsStore {
             |options| {
                 options
                     .journal_mode(SqliteJournalMode::Wal)
-                    .synchronous(SqliteSynchronous::Full)
+                    .synchronous(SqliteSynchronous::Normal)
                     .busy_timeout(Duration::from_secs(5))
                     .foreign_keys(true)
             },
@@ -335,35 +331,12 @@ impl CallsStore {
             }
             return Err(error);
         }
-        let log = match policy {
-            CallsOpenPolicy::Degraded => CallLog::open(root_dir.join(CALL_LOG_DIR_NAME)).await,
-            CallsOpenPolicy::Strict => CallLog::prepare(root_dir.join(CALL_LOG_DIR_NAME)).await,
-        };
-        let mut log = match log {
-            Ok(log) => log,
-            Err(error) => {
-                if let Err(cleanup) = db.close().await {
-                    return Err(crate::studio::startup::cleanup_error(cleanup).context(error));
-                }
-                return Err(error);
-            }
-        };
-        let mut startup_error = None;
+        let mut log = CallLog::open(root_dir.join(CALL_LOG_DIR_NAME)).await?;
         if let Err(error) = log.rebuild_index(&db).await {
-            if policy == CallsOpenPolicy::Strict {
-                let error = crate::studio::startup::input_error(error);
-                db.close()
-                    .await
-                    .context("failed to close calls database after index failure")?;
-                return Err(error);
-            }
-            startup_error = Some(error.to_string());
             tracing::warn!(%error, "调用日志索引重建失败，诊断降级");
         }
-        // 启动清理尽力而为：失败记录降级，周期任务会重试。
         if let Err(error) = maintenance(&db, &mut log).await {
-            startup_error = Some(error.to_string());
-            tracing::warn!(error = %error, "调用库启动清理失败，稍后重试");
+            tracing::warn!(%error, "调用日志启动清理失败，稍后重试");
         }
         let (processed_ticket, _) = watch::channel(0u64);
         let writer = Arc::new(CallsWriter {
@@ -376,17 +349,12 @@ impl CallsStore {
             retry_notify: Notify::new(),
             admitted_ticket: AtomicU64::new(0),
             processed_ticket,
-            materials: watch::channel(CallsMaterialProgress {
-                statistics_gap: false,
-                last_error: startup_error.clone(),
-                ..Default::default()
-            })
-            .0,
+            materials: watch::channel(CallsMaterialProgress::default()).0,
             in_flight_bytes: AtomicU64::new(0),
             stopping: AtomicBool::new(false),
             deleted_threads: Mutex::new(BTreeSet::new()),
             statistics_gap: AtomicBool::new(false),
-            last_error: Mutex::new(startup_error),
+            last_error: Mutex::new(None),
         });
         Ok(Self {
             writer,
@@ -424,8 +392,14 @@ impl CallsStore {
         self.stop_best_effort();
         let completion = self.join_stopped_writer().await;
         self.writer.log.lock().await.close();
+        let checkpoint = self
+            .writer
+            .db
+            .execute_unprepared("PRAGMA wal_checkpoint(PASSIVE)")
+            .await;
         let database = self.writer.db.close_by_ref().await;
         completion?;
+        checkpoint?;
         database?;
         Ok(())
     }
@@ -474,6 +448,7 @@ impl CallsStore {
                 for id in &thread_ids {
                     for table in [
                         "call_log_index",
+                        "api_call_ledger",
                         "call_usage_summary",
                         "performance_samples",
                         "legacy_call_fences",
@@ -500,6 +475,7 @@ impl CallsStore {
     ///
     /// 主代理从 Thread 折叠出的权威累计值（含 purpose 拆分）调用本接口；更小的 revision 被忽略，
     /// 因此重复投递同一投影是幂等的，且摘要不依赖将被删除的日志正文。
+    #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) fn replace_session_usage(&self, projection: SessionUsageProjection) -> Result<()> {
         ensure!(
             !self.writer.stopping.load(Ordering::Acquire),
@@ -587,7 +563,8 @@ impl CallsStore {
     ///
     /// 这里只从 effect 提取轻量调用记录，绝不 clone/encode 整个 [`ThreadEffectBatch`]，
     /// 也不把 context / tools 带进队列。
-    pub(crate) fn record_effect(&self, effect: &ThreadEffectBatch) {
+    #[cfg(test)]
+    fn record_effect(&self, effect: &ThreadEffectBatch) {
         let sequence = i64::try_from(effect.sequence).unwrap_or(i64::MAX);
         let mut records: Vec<_> = effect
             .attempt
@@ -637,7 +614,7 @@ impl CallsStore {
                 .observation
                 .increment(observation::Metric::LogRecordEncode);
         }
-        self.enqueue_diagnostic(CallMutation::Records(records));
+        self.enqueue_best_effort(CallMutation::Records(records));
     }
 
     pub(crate) fn record_acp_performance(&self, sample: AcpPerformanceObservation) {
@@ -661,10 +638,10 @@ impl CallsStore {
             decode_millis: None,
             response_millis: opt_i64(sample.performance.response_millis),
         };
-        self.enqueue_diagnostic(CallMutation::AcpPerformance(Box::new(sample)));
+        self.enqueue_best_effort(CallMutation::AcpPerformance(Box::new(sample)));
     }
 
-    fn enqueue_diagnostic(&self, mutation: CallMutation) {
+    fn enqueue_best_effort(&self, mutation: CallMutation) {
         let bytes = mutation.estimated_bytes();
         let admitted = {
             let mut queue = self
@@ -738,20 +715,10 @@ impl CallsStore {
                 .queue
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            if let CallMutation::Billing(record) = &mutation
-                && let Some(tickets) = queue.billing.get(&(
-                    record.thread_id.clone(),
-                    record.call_id.clone(),
-                    record.kind.clone(),
-                ))
-                && let Some((ticket, hash)) = tickets.first_key_value()
-            {
-                ensure!(
-                    *hash == record.hash,
-                    "model call {} conflicts with queued call record",
-                    record.call_id
-                );
-                return Ok(*ticket);
+            if self.writer.stopping.load(Ordering::Acquire) {
+                drop(queue);
+                record_statistics_gap(&self.writer, "call writer is stopping".to_owned());
+                bail!("call writer is stopping");
             }
             if queue.len() >= MAX_QUEUE_MUTATIONS
                 || queue_bytes(&queue).saturating_add(bytes) > MAX_QUEUE_BYTES
@@ -779,7 +746,14 @@ impl CallsStore {
 
     /// Stop accepting statistics without waiting for the optional projection to drain.
     pub(crate) fn stop_best_effort(&self) {
-        self.writer.stopping.store(true, Ordering::Release);
+        {
+            let _admission = self
+                .writer
+                .queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.writer.stopping.store(true, Ordering::Release);
+        }
         self.writer.work_notify.notify_one();
         self.writer.retry_notify.notify_one();
     }
@@ -939,6 +913,7 @@ fn performance_summary_row(row: &QueryResult) -> Result<PerformanceSummaryRow> {
     })
 }
 
+#[cfg(test)]
 fn attempt_status(outcome: &AttemptOutcome) -> CallStatus {
     match outcome {
         AttemptOutcome::Running => CallStatus::Running,
@@ -950,6 +925,7 @@ fn attempt_status(outcome: &AttemptOutcome) -> CallStatus {
     }
 }
 
+#[cfg(test)]
 fn outcome_usage(outcome: &AttemptOutcome) -> Option<&ModelUsage> {
     match outcome {
         AttemptOutcome::Running | AttemptOutcome::Interrupted => None,

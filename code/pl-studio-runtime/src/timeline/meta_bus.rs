@@ -900,8 +900,10 @@ fn translate_commit(
         for fact in accounting.facts.iter() {
             let outcome = match fact.status {
                 crate::studio::storage::calls::CallStatus::Committed => UsageOutcome::Succeeded,
+                #[cfg(test)]
                 crate::studio::storage::calls::CallStatus::Rejected => UsageOutcome::Rejected,
                 crate::studio::storage::calls::CallStatus::Cancelled => UsageOutcome::Cancelled,
+                #[cfg(test)]
                 crate::studio::storage::calls::CallStatus::Interrupted => UsageOutcome::Interrupted,
                 crate::studio::storage::calls::CallStatus::Failed => UsageOutcome::Failed,
                 crate::studio::storage::calls::CallStatus::Running => {

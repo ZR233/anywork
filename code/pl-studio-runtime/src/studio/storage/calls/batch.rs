@@ -1,5 +1,4 @@
 use super::*;
-use log::{FileSync, SegmentSync};
 
 /// 不可重试的批量失败；保留消息用于错误上报与诊断。
 #[derive(Debug)]
@@ -12,135 +11,81 @@ pub(super) struct BatchFailure {
 pub(super) struct MaterialChanges {
     performance: bool,
     costs: bool,
-    status: bool,
+    new_billing: bool,
 }
 
-pub(super) async fn apply_batch(
-    shared: &CallsWriter,
-    pending: &VecDeque<QueuedCallMutation>,
-) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
-    apply_batch_with_sync(shared, pending, FileSync).await
+pub(super) struct AppliedBatch {
+    pub(super) completed: usize,
+    pub(super) failures: Vec<String>,
+    pub(super) deferred: Option<BatchFailure>,
+    pub(super) diagnostics: Vec<PreparedRecord>,
 }
 
-pub(super) async fn apply_batch_with_sync(
+pub(super) async fn apply_material_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
-    sync: impl SegmentSync,
-) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
-    #[cfg(feature = "benchmarks")]
-    let lock_started = std::time::Instant::now();
-    let mut log = shared.log.lock().await;
-    #[cfg(feature = "benchmarks")]
-    shared
-        .observation
-        .write_lock_acquired(lock_started.elapsed());
-    // Locator recovery is a prerequisite only for diagnostics, never for absolute costs.
-    // Recovery commits independently before this batch; its pending segment responsibility
-    // stays with the log on failure, while rejected diagnostics report the original error.
-    let locator_error = if pending.iter().any(|entry| {
-        matches!(
-            &entry.mutation,
-            CallMutation::Records(_) | CallMutation::Billing(_)
-        )
-    }) {
-        log.repair_pending_index(&shared.db)
-            .await
-            .err()
-            .map(|error| error.to_string())
-    } else {
-        None
+) -> Result<AppliedBatch> {
+    let tx = shared
+        .db
+        .begin_with_options(TransactionOptions {
+            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
+            ..Default::default()
+        })
+        .await?;
+    let mut batch = AppliedBatch {
+        completed: 0,
+        failures: Vec::new(),
+        deferred: None,
+        diagnostics: Vec::new(),
     };
-    let tx = shared.db.begin().await?;
-    let mut completed = 0;
-    let mut failures = Vec::new();
-    let mut deferred = None;
     let mut changes = MaterialChanges::default();
-    let mut summaries = BTreeMap::<&str, (usize, usize)>::new();
-    let mut summary_identities = BTreeMap::<(&str, u64), &str>::new();
-    let mut summary_conflicts = BTreeSet::new();
-    for (index, entry) in pending.iter().enumerate() {
-        if let CallMutation::Summary(summary) = &entry.mutation {
-            if let Some(hash) =
-                summary_identities.get(&(summary.thread_id.as_str(), summary.revision))
-                && *hash != summary.hash
-            {
-                summary_conflicts.insert(index);
-                continue;
+    for entry in pending {
+        let thread_id = match &entry.mutation {
+            #[cfg(test)]
+            CallMutation::Records(records) => {
+                records.first().map(|record| record.thread_id.as_str())
             }
-            summary_identities.insert((&summary.thread_id, summary.revision), &summary.hash);
-            let previous = summaries.get(summary.thread_id.as_str()).copied();
-            if previous.is_none_or(|(_, previous)| {
-                let CallMutation::Summary(old) = &pending[previous].mutation else {
-                    unreachable!()
-                };
-                summary.revision > old.revision
-            }) {
-                summaries.insert(
-                    &summary.thread_id,
-                    (previous.map_or(index, |(first, _)| first), index),
-                );
-            }
-        }
-    }
-    for (index, entry) in pending.iter().enumerate() {
-        let result = match &entry.mutation {
-            CallMutation::Summary(summary) => {
-                if summary_conflicts.contains(&index) {
-                    Err(classify_failure(anyhow::anyhow!(
-                        "conflicting call summary revision"
-                    )))
-                } else {
-                    let (first, newest) = summaries[summary.thread_id.as_str()];
-                    if first == index {
-                        apply_live_mutation(shared, &mut log, &tx, &pending[newest].mutation).await
-                    } else {
-                        Ok(MaterialChanges::default())
-                    }
-                }
-            }
-            CallMutation::AcpPerformance(_) => {
-                apply_live_mutation(shared, &mut log, &tx, &entry.mutation).await
-            }
-            CallMutation::Records(_) | CallMutation::Billing(_) => {
-                if let Some(error) = &locator_error {
-                    // Do not defer the batch suffix behind failed diagnostic recovery: it may
-                    // contain reliable Summary projections. The next diagnostic batch retries
-                    // the still-pending repair before consulting identities or appending bodies.
-                    failures.push(error.clone());
-                    completed += 1;
-                    continue;
-                }
-                apply_live_mutation(shared, &mut log, &tx, &entry.mutation).await
-            }
+            CallMutation::Billing(record) => Some(record.thread_id.as_str()),
+            #[cfg(any(test, feature = "benchmarks"))]
+            CallMutation::Summary(summary) => Some(summary.thread_id.as_str()),
+            CallMutation::AcpPerformance(sample) => Some(sample.thread_id.as_str()),
         };
-        match result {
+        if thread_id.is_some_and(|id| deleted(shared, id)) {
+            batch.completed += 1;
+            continue;
+        }
+        #[cfg(test)]
+        if let CallMutation::Records(records) = &entry.mutation {
+            batch.diagnostics.extend(records.iter().cloned());
+            batch.completed += 1;
+            continue;
+        }
+        match apply_mutation(
+            &tx,
+            &entry.mutation,
+            #[cfg(feature = "benchmarks")]
+            &shared.observation,
+        )
+        .await
+        {
             Ok(change) => {
                 changes.performance |= change.performance;
                 changes.costs |= change.costs;
-                changes.status |= change.status;
+                if change.new_billing
+                    && let CallMutation::Billing(record) = &entry.mutation
+                {
+                    batch.diagnostics.push((**record).clone());
+                }
             }
             Err(failure) if failure.retryable => {
-                deferred = Some(failure);
+                batch.deferred = Some(failure);
                 break;
             }
-            Err(failure) => {
-                failures.push(failure.message);
-            }
+            Err(failure) => batch.failures.push(failure.message),
         }
-        completed += 1;
+        batch.completed += 1;
     }
-    // Includes complete orphan lines left by failed savepoints. No SQL success or receipt
-    // can escape before every segment touched by this batch crosses its file barrier.
-    if let Err(error) = log.sync_pending_with(sync).await {
-        // Drop only queues the SQLx rollback. Join it before releasing the log lock
-        // so the next batch cannot race the failed batch's still-held write lock.
-        tx.rollback()
-            .await
-            .with_context(|| format!("{error}; call batch rollback failed"))?;
-        return Err(error);
-    }
-    // Keep the final SQLite maintenance and commit adjacent, rather than parking its worker
-    // behind log I/O after the last SQL statement. The file barrier still precedes all SQL success.
+
     if changes.performance {
         #[cfg(feature = "benchmarks")]
         shared
@@ -160,68 +105,41 @@ pub(super) async fn apply_batch_with_sync(
         if changes.costs {
             progress.versions.costs += 1;
         }
-        if changes.status {
-            progress.versions.status += 1;
-        }
-        changes.performance || changes.costs || changes.status
+        changes.performance || changes.costs
     });
-    Ok((completed, failures, deferred))
+    Ok(batch)
 }
 
-async fn apply_live_mutation(
-    shared: &CallsWriter,
-    log: &mut CallLog,
-    db: &DatabaseTransaction,
-    mutation: &CallMutation,
-) -> Result<MaterialChanges, BatchFailure> {
-    let id = match mutation {
-        CallMutation::Records(records) => records.first().map(|record| record.thread_id.as_str()),
-        CallMutation::Billing(record) => Some(record.thread_id.as_str()),
-        CallMutation::Summary(summary) => Some(summary.thread_id.as_str()),
-        CallMutation::AcpPerformance(sample) => Some(sample.thread_id.as_str()),
-    };
-    if id.is_some_and(|id| {
-        shared
-            .deleted_threads
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(id)
-    }) {
-        return Ok(MaterialChanges::default());
-    }
-    apply_mutation(log, db, mutation).await
+pub(super) fn deleted(shared: &CallsWriter, thread_id: &str) -> bool {
+    shared
+        .deleted_threads
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(thread_id)
 }
 
 async fn apply_mutation(
-    log: &mut CallLog,
     db: &DatabaseTransaction,
     mutation: &CallMutation,
+    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
 ) -> Result<MaterialChanges, BatchFailure> {
     let tx = db
         .begin()
         .await
         .map_err(|error| classify_failure(error.into()))?;
     let result = match mutation {
-        CallMutation::Records(records) => {
-            let mut result = Ok(());
-            for record in records {
-                if let Err(error) = apply_attempt(&tx, log, record).await {
-                    result = Err(error);
-                    break;
-                }
-            }
-            result.map(|()| MaterialChanges {
-                status: true,
-                ..Default::default()
-            })
+        #[cfg(test)]
+        CallMutation::Records(_) => {
+            unreachable!("diagnostic-only mutations do not write materials")
         }
         CallMutation::Billing(record) => {
-            apply_billing(log, &tx, record)
-                .await
-                .map(|performance| MaterialChanges {
-                    performance,
-                    ..Default::default()
-                })
+            apply_billing(
+                &tx,
+                record,
+                #[cfg(feature = "benchmarks")]
+                observation,
+            )
+            .await
         }
         CallMutation::AcpPerformance(sample) => {
             performance::record(&tx, sample)
@@ -231,12 +149,13 @@ async fn apply_mutation(
                     ..Default::default()
                 })
         }
+        #[cfg(any(test, feature = "benchmarks"))]
         CallMutation::Summary(projection) => summary::replace(
             &tx,
             projection,
             &projection.hash,
             #[cfg(feature = "benchmarks")]
-            Some(&log.observation),
+            Some(observation),
         )
         .await
         .map(|costs| MaterialChanges {
@@ -270,7 +189,8 @@ pub(super) fn classify_failure(error: anyhow::Error) -> BatchFailure {
     }
 }
 
-/// attempt 记录按 revision 单调：更旧的修订不覆盖已索引的更新。
+/// 旧格式测试夹具复用历史日志写入。
+#[cfg(test)]
 pub(super) async fn apply_attempt(
     db: &DatabaseTransaction,
     log: &mut CallLog,
@@ -298,48 +218,61 @@ pub(super) async fn apply_attempt(
 
 /// 幂等写入一次计费/性能事实；同一身份不同正文明确失败。
 pub(super) async fn apply_billing(
-    log: &mut CallLog,
     db: &DatabaseTransaction,
     record: &PreparedRecord,
-) -> Result<bool> {
+    #[cfg(feature = "benchmarks")] observation: &observation::Observation,
+) -> Result<MaterialChanges> {
     #[cfg(feature = "benchmarks")]
-    log.observation
-        .increment(observation::Metric::BillingIdentitySql);
-    let existing = db
-        .query_one_raw(statement(
-            "SELECT content_hash FROM call_log_index WHERE thread_id=? AND call_id=? AND kind=?",
+    observation.increment(observation::Metric::BillingIdentitySql);
+    let root = record
+        .root_thread_id
+        .as_deref()
+        .context("billing record is missing its root thread")?;
+    let inserted = db
+        .execute_raw(statement(
+            "INSERT INTO api_call_ledger(
+                inference_id,root_thread_id,thread_id,recorded_at,content_hash,billing_json)
+             VALUES(?,?,?,?,?,?) ON CONFLICT(inference_id) DO NOTHING",
             vec![
-                record.thread_id.clone().into(),
                 record.call_id.clone().into(),
-                record.kind.clone().into(),
+                root.into(),
+                record.thread_id.clone().into(),
+                record.recorded_at.into(),
+                record.hash.clone().into(),
+                record.line.clone().into(),
             ],
         ))
         .await?;
-    if let Some(row) = existing {
-        let stored: Option<String> = row.try_get("", "content_hash")?;
-        match stored {
-            Some(stored) if stored == record.hash => return Ok(false),
-            Some(_) => {
-                bail!(
-                    "model call {} conflicts with the durable call record",
-                    record.call_id
-                );
-            }
-            None => {}
-        }
+    if inserted.rows_affected() == 0 {
+        let existing = db
+            .query_one_raw(statement(
+                "SELECT content_hash FROM api_call_ledger WHERE inference_id=?",
+                vec![record.call_id.clone().into()],
+            ))
+            .await?
+            .context("conflicting inference is missing from the ledger")?;
+        ensure!(
+            existing.try_get::<String>("", "content_hash")? == record.hash,
+            "model call {} conflicts with the durable call record",
+            record.call_id
+        );
+        return Ok(MaterialChanges::default());
     }
-    let now = crate::studio::unix_seconds();
-    append_record(db, log, record, now).await?;
+    summary::add_billing(db, root, record).await?;
+    let mut changes = MaterialChanges {
+        new_billing: true,
+        costs: true,
+        ..Default::default()
+    };
     if record.status == CallStatus::Committed.as_str()
         && let Some(sample) = performance::sample_from_prepared(record)
     {
         #[cfg(feature = "benchmarks")]
-        log.observation
-            .increment(observation::Metric::PerformanceWriteSql);
+        observation.increment(observation::Metric::PerformanceWriteSql);
         performance::record(db, &sample).await?;
-        return Ok(true);
+        changes.performance = true;
     }
-    Ok(false)
+    Ok(changes)
 }
 
 /// 追加一条记录到 JSONL 日志并在 SQLite 索引中登记位置；顺带回收被清理段的索引行。

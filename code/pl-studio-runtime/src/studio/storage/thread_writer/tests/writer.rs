@@ -706,56 +706,6 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
 }
 
 #[tokio::test]
-async fn stopped_statistics_consumer_does_not_block_writer_shutdown() -> Result<()> {
-    let fixture = Fixture::new("statistics-gap").await?;
-    let calls_before = fixture.store.calls().metrics();
-    let materials_before = fixture.store.calls().subscribe_materials().borrow().clone();
-    fixture.store.calls().stop_best_effort();
-    submit_accounting(
-        &fixture.sink.0,
-        super::super::calls::SessionUsageProjection {
-            root_thread_id: "statistics-gap".into(),
-            thread_id: "statistics-gap".into(),
-            revision: 1,
-            has_unpriced_usage: false,
-            has_incomplete_usage: false,
-            purpose_costs: Vec::new(),
-        },
-    );
-    assert!(lock_progress(&fixture.sink.0).pending_accounting.is_some());
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        fixture.sink.0.channel.stop_and_join(),
-    )
-    .await??;
-    assert!(lock_progress(&fixture.sink.0).pending_accounting.is_none());
-    assert!(fixture.store.calls().statistics_gap());
-    assert_eq!(fixture.sink.0.channel.subscribe().borrow().fault, None);
-    let mut expected_metrics = calls_before;
-    expected_metrics.statistics_gap = true;
-    assert_eq!(fixture.store.calls().metrics(), expected_metrics);
-    let mut expected_materials = materials_before;
-    expected_materials.statistics_gap = true;
-    expected_materials.versions.status += 1;
-    assert_eq!(
-        *fixture.store.calls().subscribe_materials().borrow(),
-        expected_materials
-    );
-    fixture
-        .store
-        .thread_persistence()
-        .report_calls(fixture.store.calls());
-    assert!(
-        fixture
-            .store
-            .thread_persistence()
-            .queue_snapshot()
-            .statistics_gap
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() -> Result<()> {
     let id = "batch-atomic-retry";
     let mut fixture = Fixture::new(id).await?;

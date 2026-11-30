@@ -165,8 +165,10 @@ impl PreparedAccounting {
                 purpose: fact.record.purpose.clone(),
                 outcome: match fact.status {
                     CallStatus::Committed => UsageOutcome::Succeeded,
+                    #[cfg(test)]
                     CallStatus::Rejected => UsageOutcome::Rejected,
                     CallStatus::Cancelled => UsageOutcome::Cancelled,
+                    #[cfg(test)]
                     CallStatus::Interrupted => UsageOutcome::Interrupted,
                     CallStatus::Failed => UsageOutcome::Failed,
                     CallStatus::Running => unreachable!("prepared billing is terminal"),

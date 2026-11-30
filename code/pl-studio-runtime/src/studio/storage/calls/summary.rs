@@ -31,6 +31,7 @@ pub(crate) struct PurposeUsageProjection {
 const UNPRICED_CURRENCY: &str = "";
 
 /// 用 revision 绝对投影替换某个 root/thread 的累计摘要。
+#[cfg(any(test, feature = "benchmarks"))]
 pub(super) async fn replace(
     db: &impl ConnectionTrait,
     projection: &SessionUsageProjection,
@@ -137,6 +138,7 @@ pub(super) async fn replace(
     Ok(true)
 }
 
+#[cfg(any(test, feature = "benchmarks"))]
 async fn insert_row(
     db: &impl ConnectionTrait,
     projection: &SessionUsageProjection,
@@ -201,6 +203,47 @@ pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()>
         vec![UNPRICED_CURRENCY.into()],
     ))
     .await?;
+    Ok(())
+}
+
+/// Applies the monetary contribution of a newly inserted ledger row in the same transaction.
+pub(super) async fn add_billing(
+    db: &DatabaseTransaction,
+    root: &str,
+    record: &CallLogRecord,
+) -> Result<()> {
+    let (currency, amount) = match &record.cost {
+        Some(cost) => {
+            ensure!(
+                !cost.currency.is_empty() && cost.amount.is_finite() && cost.amount >= 0.0,
+                "invalid cost for inference {}",
+                record.call_id
+            );
+            (cost.currency.as_str(), cost.amount)
+        }
+        None => (UNPRICED_CURRENCY, 0.0),
+    };
+    let incomplete = record.usage_status != Some(pl_core::usage::UsageStatus::Reported)
+        || record.usage_is_terminal == Some(false);
+    db.execute_raw(statement(
+        "INSERT INTO call_usage_summary(
+            root_thread_id,thread_id,purpose,cost_currency,amount,has_unpriced_usage,
+            has_incomplete_usage,revision,legacy_import_eligible)
+         VALUES(?,?,?,?,?,?,?,0,0)
+         ON CONFLICT(root_thread_id,thread_id,purpose,cost_currency) DO UPDATE SET
+            amount=call_usage_summary.amount+excluded.amount,
+            has_unpriced_usage=MAX(call_usage_summary.has_unpriced_usage,excluded.has_unpriced_usage),
+            has_incomplete_usage=MAX(call_usage_summary.has_incomplete_usage,excluded.has_incomplete_usage)",
+        vec![
+            root.into(),
+            record.thread_id.clone().into(),
+            record.purpose.as_deref().unwrap_or_default().into(),
+            currency.into(),
+            amount.into(),
+            (record.has_unpriced_usage as i32).into(),
+            (incomplete as i32).into(),
+        ],
+    )).await?;
     Ok(())
 }
 

@@ -97,7 +97,6 @@ pub(super) struct Progress {
     pub(super) queue_metadata_bytes: u64,
     /// Counts original effect timestamps so the maximum age needs no queue scan.
     pub(super) pending_saved_at: BTreeMap<i64, u64>,
-    pub(super) pending_accounting: Option<PendingAccounting>,
     /// Retained bytes of the prepared batches the queue still holds.
     ///
     /// A prepared batch is the immutable product content the projection owner published, and the
@@ -223,13 +222,6 @@ impl Progress {
             .queue_metadata_bytes
             .saturating_sub(PENDING_AGE_METADATA_BYTES);
     }
-}
-
-#[derive(Debug)]
-pub(super) struct PendingAccounting {
-    pub(super) projection: crate::studio::storage::calls::SessionUsageProjection,
-    pub(super) attempts: u8,
-    pub(super) retry_at: Instant,
 }
 
 #[derive(Debug)]
@@ -1207,7 +1199,6 @@ impl HistoryChannel {
                     std::mem::take(&mut progress.effects),
                     progress.in_flight.take(),
                     progress.projection_pending.take(),
-                    progress.pending_accounting.take(),
                 );
                 progress.effect_bytes = 0;
                 progress.queue_metadata_bytes = 0;

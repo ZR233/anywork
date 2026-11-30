@@ -54,6 +54,7 @@ impl PerformanceSample {
 }
 
 /// 从轻量日志记录构造性能样本；旧统计口径的记录只保留为原始调用日志。
+#[cfg(test)]
 pub(super) fn sample_from_record(record: &CallLogRecord) -> Option<PerformanceSample> {
     sample_with_validity(record, record.throughput_sample().is_some())
 }
