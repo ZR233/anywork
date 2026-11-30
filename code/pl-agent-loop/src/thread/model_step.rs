@@ -637,6 +637,11 @@ impl Owner {
                                     nested_plan: executor
                                         .may_call_nested()
                                         .then(|| Arc::new(plan.clone())),
+                                    discovery_plan: if executor.may_discover_tools() {
+                                        plan.discovery()
+                                    } else {
+                                        None
+                                    },
                                 },
                             );
                         }

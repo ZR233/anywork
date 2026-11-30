@@ -291,6 +291,10 @@ impl Owner {
             let Some(executor) = tools.get(&call.tool_id) else {
                 return Ok(None);
             };
+            // Discovery is solo. A saved wait batch cannot restore the original discovery scope.
+            if executor.may_discover_tools() {
+                return Ok(None);
+            }
             if index == 0 && executor.plan_barrier().is_none() {
                 return Ok(None);
             }
@@ -302,6 +306,7 @@ impl Owner {
                 executor: executor.clone(),
                 parent_call_id: None,
                 nested_plan: executor.may_call_nested().then(|| Arc::new(tools.clone())),
+                discovery_plan: None,
                 restored_wait: (index == 0).then(|| wait.clone()),
                 rebound_after_restart: index == 0,
             });

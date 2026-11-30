@@ -189,7 +189,8 @@ pub(in crate::thread) enum LoopEvent {
     ValidateExecution {
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
-        reply: oneshot::Sender<Result<(), ThreadError>>,
+        discovery: Option<crate::tool::opaque::DiscoveryPlan>,
+        reply: oneshot::Sender<Result<Arc<[crate::tool::opaque::ToolCatalogEntry]>, ThreadError>>,
     },
     ToolCancelTask {
         caller: String,
@@ -316,9 +317,9 @@ impl LoopEvent {
             | Self::ToolProgress { reply, .. }
             | Self::ToolOutputStorageFault { reply, .. }
             | Self::RecordTaskObservation { reply, .. }
-            | Self::ValidateExecution { reply, .. }
             | Self::RetryHistoryAdmission(reply)
             | Self::ResumeStorage { reply, .. } => closed(reply),
+            Self::ValidateExecution { reply, .. } => closed(reply),
             Self::RequestPermission { reply, .. } => closed(reply),
             Self::ToolCancelTask { reply, .. } => closed(reply),
             Self::Message(_, _, reply) | Self::MessageWithExtensions { reply, .. } => closed(reply),

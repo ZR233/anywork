@@ -242,12 +242,22 @@ impl TaskAccess {
     }
 
     pub(crate) async fn validate_execution(&self) -> Result<(), ThreadError> {
+        self.validate_execution_with_discovery(None)
+            .await
+            .map(|_| ())
+    }
+
+    pub(crate) async fn validate_execution_with_discovery(
+        &self,
+        discovery: Option<crate::tool::opaque::DiscoveryPlan>,
+    ) -> Result<Arc<[crate::tool::opaque::ToolCatalogEntry]>, ThreadError> {
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
         commands
             .send(handle::LoopEvent::ValidateExecution {
                 caller: self.caller.clone(),
                 executor: self.executor.clone(),
+                discovery,
                 reply,
             })
             .await
