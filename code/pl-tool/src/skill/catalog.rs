@@ -122,54 +122,12 @@ pub fn resolve_local_readonly_skill_sources(
     Ok(sources)
 }
 
-/// Builds the Skills prompt using an optional, explicitly supplied system source.
+/// Static instruction for using the host-owned Skills tools.
 ///
-/// # Errors
-///
-/// Returns an error when catalog discovery fails.
-pub fn build_skills_prompt(
-    workspace_root: &Path,
-    config: &SkillsConfig,
-    system_dir: Option<&Path>,
-) -> Result<Option<String>> {
-    if !config.enabled {
-        return Ok(None);
-    }
-    let catalog = SkillCatalog::discover(workspace_root, config, system_dir)?;
-    Ok(Some(build_skills_prompt_from_catalog(&catalog)))
-}
-
-pub fn build_skills_prompt_from_catalog(catalog: &SkillCatalog) -> String {
-    let mut model_skills = catalog
-        .skills
-        .iter()
-        .filter(|skill| skill.invocation.model_invocable)
-        .collect::<Vec<_>>();
-    model_skills.sort_by(|left, right| {
-        left.name
-            .to_ascii_lowercase()
-            .cmp(&right.name.to_ascii_lowercase())
-            .then_with(|| left.name.cmp(&right.name))
-    });
-    if model_skills.is_empty() {
-        return "# Skills\n当前项目未发现可用 skills。完成可复用流程后，可用 `skill_manage` 写入项目 `.agents/skills/` 目录。".to_string();
-    }
-
-    let mut prompt = String::from(
-        "# Skills\n可用 skills 索引如下。任务明显匹配某个 skill 时，必须先调用 `skill_view(name)` 读取完整内容，再继续执行。\n\n",
-    );
-    for skill in model_skills {
-        prompt.push_str(&format!(
-            "- `{}`: {}\n",
-            pl_skill_core::sanitize_single_line(&skill.name),
-            model_description(&skill.description)
-        ));
-    }
-    prompt.push_str(
-        "\nSystem/User/External skills 是只读来源。完成复杂任务、修复非平凡问题或发现可复用项目流程后，优先用 `skill_manage` 修补已有项目 skill；没有合适 skill 时创建新的项目 skill。不要记录一次性任务、瞬时环境失败或纯用户私密偏好。",
-    );
-    prompt
-}
+/// The catalog is discovered on demand and must not be copied into resident model
+/// instructions. Candidate summaries are supplied per task and full content is loaded
+/// only through `skill_view`.
+pub const SKILLS_USAGE_INSTRUCTION: &str = "# Skills\n按当前任务需要调用 `skills_list` 查找候选；使用某项技能前，必须先用精确名称调用 `skill_view` 读取正文。目录会按需查询，不能假定常驻提示中包含技能清单。";
 
 pub fn build_skill_suggestions_from_catalog(
     catalog: &SkillCatalog,

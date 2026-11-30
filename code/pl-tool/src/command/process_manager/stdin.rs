@@ -23,6 +23,15 @@ impl<B: CommandBackend> CommandProcessManager<B> {
                 ),
             ));
         };
+        self.write_stdin_entry(entry, request).await
+    }
+
+    /// Readiness transfers a lease, so terminal-map eviction cannot erase this input's receipt.
+    pub(crate) async fn write_stdin_entry(
+        &self,
+        entry: Arc<CommandProcessEntry>,
+        request: CommandWriteRequest,
+    ) -> Result<CommandOutputSnapshot, PureError> {
         use crate::command::StdinCloseState;
         let mut receipt = CommandInputReceipt {
             accepted_bytes: 0,

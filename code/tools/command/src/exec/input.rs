@@ -13,6 +13,10 @@ pub struct ExecInput {
     /// This enables pipe input, not a PTY terminal.
     #[serde(default)]
     pub interactive: bool,
+    /// Return the original task receipt immediately at the top level. Lua child calls must
+    /// omit this or use false; run the outer Lua program in the background instead.
+    #[serde(default)]
+    pub background: bool,
     /// Working directory, defaulting to the workspace root. Use `.` or a workspace-relative path
     /// such as `src`. SSH execution rejects absolute paths; local absolute paths remain subject to
     /// the active permission and workspace policy.

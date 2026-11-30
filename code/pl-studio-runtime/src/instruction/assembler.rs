@@ -2,7 +2,7 @@ use crate::Result;
 use pl_model::model::ModelDefinition;
 
 use crate::config::InstructionsConfig;
-use pl_tool::environment::{ExecutionEnvironment, ExecutionTransport, ShellDialect};
+use pl_tool::environment::{ExecutionEnvironment, ExecutionTransport};
 use pl_tool::workspace::WorkspaceInstructions;
 use pl_tool::workspace::load_workspace_instruction_documents;
 
@@ -12,10 +12,6 @@ use super::{
 };
 
 const DEFAULT_BASE_INSTRUCTIONS: &str = include_str!("../prompts/system.md");
-const PLATFORM_COMMON_INSTRUCTIONS: &str = include_str!("../prompts/platform/common.md");
-const PLATFORM_UNIX_INSTRUCTIONS: &str = include_str!("../prompts/platform/unix.md");
-const PLATFORM_WINDOWS_INSTRUCTIONS: &str = include_str!("../prompts/platform/windows.md");
-
 pub struct InstructionAssembler;
 
 impl InstructionAssembler {
@@ -46,12 +42,15 @@ impl InstructionAssembler {
             .skill_catalog
             .and_then(|catalog| catalog.find("subagent-workflow"))
             .is_some();
-        let agent_instructions = trim_agent_skill_guidance(
-            agent.instructions(),
-            has_project_comm,
-            has_subagent_workflow,
-            request.delegation_available,
-        );
+        let agent_instructions = match agent.identity().origin {
+            crate::agent::definition::AgentDefinitionOrigin::Builtin => trim_agent_skill_guidance(
+                agent.instructions(),
+                has_project_comm,
+                has_subagent_workflow,
+                request.delegation_available,
+            ),
+            _ => agent.instructions().to_owned(),
+        };
         snapshot.push_developer(
             InstructionSource::new(InstructionSourceKind::AgentDefinition, agent.label()),
             &agent_instructions,
@@ -89,27 +88,11 @@ impl InstructionAssembler {
                 &config.developer,
             );
         }
-        if let Some(skills) = request.skills.filter(|skills| skills.enabled) {
-            let prompt = request
-                .skill_catalog
-                .map(pl_tool::skill::build_skills_prompt_from_catalog)
-                .map(Some)
-                .map(Ok)
-                .unwrap_or_else(|| {
-                    pl_tool::skill::build_skills_prompt(request.workspace_root, skills, None)
-                });
-            match prompt {
-                Ok(Some(skills)) => {
-                    snapshot.push_developer(
-                        InstructionSource::new(InstructionSourceKind::Skills, "skills"),
-                        &skills,
-                    );
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    tracing::warn!(%error, "failed to load skills prompt");
-                }
-            }
+        if request.skills.is_some_and(|skills| skills.enabled) {
+            snapshot.push_developer(
+                InstructionSource::new(InstructionSourceKind::Skills, "skills"),
+                pl_tool::skill::SKILLS_USAGE_INSTRUCTION,
+            );
         }
 
         if let Some(config) = config_instructions {
@@ -173,46 +156,20 @@ fn platform_instructions(environment: &ExecutionEnvironment, non_interactive: bo
         ExecutionTransport::Ssh => "SSH remote helper",
     };
     let cwd_rule = match environment.transport {
-        ExecutionTransport::Local => {
-            "For `exec_command.cwd`, use `.` for the workspace root or a relative path such as `src`. Absolute local paths are accepted only when the current Permission Mode and workspace policy allow them."
-        }
-        ExecutionTransport::Ssh => {
-            "For `exec_command.cwd`, use only a workspace-relative path: `.` for the workspace root or a path such as `src`. Never pass the remote canonical workspace root or any other absolute path."
-        }
+        ExecutionTransport::Local => "Absolute paths require local workspace permission.",
+        ExecutionTransport::Ssh => "Command cwd must be workspace-relative.",
     };
-    let os_specific = if environment.os.is_windows() {
-        PLATFORM_WINDOWS_INSTRUCTIONS
-    } else {
-        PLATFORM_UNIX_INSTRUCTIONS
-    };
-    let shell_rules = match environment.shell {
-        ShellDialect::Bash => "Use Bash/POSIX command syntax; commands are started as `bash -c`.",
-        ShellDialect::Sh => {
-            "Use portable POSIX `sh` syntax only; Bash-only extensions are unavailable. Commands are started as `sh -c`."
-        }
-        ShellDialect::Pwsh => {
-            "Use PowerShell 7+ syntax; commands are started as `pwsh -NoProfile -Command`."
-        }
-        ShellDialect::PowerShell => {
-            "Use Windows PowerShell syntax; commands are started as `powershell -NoProfile -Command`."
-        }
-        ShellDialect::Cmd => "Use Windows cmd.exe syntax; commands are started as `cmd /C`.",
-    };
-    let cli_rule = if non_interactive {
-        "\n- Session interactivity: non-interactive CLI (`anywk exec`); no user is attached to approve routine plans or answer routine questions. For clear, authorized tasks, execute directly without calling `plan_transition(awaitingConfirmation)` or `request_user_input`; only request user input if genuinely blocked by missing critical requirements or an irreconcilable design conflict."
+    let interaction = if non_interactive {
+        "\nSession interactivity: non-interactive CLI (`anywk exec`). Execute clear, authorized tasks directly. Request input only for a blocking decision."
     } else {
         ""
     };
     format!(
-        "{}\n\n{}\n\n## Runtime execution environment\n- Tool orchestration: `exec.code` is Lua 5.4; `exec.args` is a JSON object exposed as global `args` (default {{}}); pass an object, not JSON-encoded text. For a shell command use code `return tools.exec_command(args)` with args `{{\"command\":\"your command\"}}`. For a patch use code `return tools.apply_patch(args.patch)` with the patch string in the args.patch field. JSON-escape data once; do not interpolate it into Lua source. Lua table fields use `=`, not JSON `:`. A returned command record includes exitCode and both streams; print selected fields for larger results. Combine dependent calls in one program; unprinted intermediate results remain in durable tool history.\n- Execution target: {target}\n- Target OS: {}\n- Shell dialect: {}\n- Shell executable: `{}`\n- {shell_rules}\n- {cwd_rule}\n- Follow this runtime shell exactly. Do not infer syntax from the controller OS, your model defaults, or `$SHELL`.{cli_rule}",
-        PLATFORM_COMMON_INSTRUCTIONS.trim(),
-        os_specific.trim(),
+        "Execution target: {target}\nTarget OS: {}\nShell dialect: {}\nShell executable: `{}`\nRelative tool paths resolve from the execution workspace root. {cwd_rule}{interaction}",
         environment.os.as_str(),
         environment.shell.as_str(),
         environment.shell_path_display(),
     )
-    .trim()
-    .to_string()
 }
 
 fn trim_agent_skill_guidance(
@@ -291,6 +248,10 @@ mod tests {
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
     use pl_model::model::ModelDefinition;
     use pl_tool::environment::{ExecutionEnvironment, ExecutionOs, ShellDialect};
+    use pl_tool::skill::{
+        SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
+        SkillSourceKind, SkillsConfig,
+    };
 
     #[test]
     fn assembler_trims_unavailable_skills_delegation_and_marks_non_interactive_cli() {
@@ -321,5 +282,86 @@ mod tests {
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
+        assert!(text.contains("/bin/bash"));
+        assert!(text.contains("Command cwd must be workspace-relative"));
+        for tutorial in [
+            "tools.exec_command(",
+            "tools.apply_patch(",
+            "*** Begin Patch",
+        ] {
+            assert!(
+                !text.contains(tutorial),
+                "unexpected tool example {tutorial}"
+            );
+        }
+    }
+
+    #[test]
+    fn resident_skill_instruction_is_independent_of_catalog_contents() {
+        let model = ModelDefinition::compatible("gpt-6-luna");
+        let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let assemble = |catalog: &SkillCatalog| {
+            InstructionAssembler::assemble(InstructionAssemblyRequest {
+                instructions: None,
+                skills: Some(&SkillsConfig::default()),
+                skill_catalog: Some(catalog),
+                agent: &agent,
+                mode: None,
+                model: &model,
+                workspace_root: dir.path(),
+                current_dir: dir.path(),
+                workspace_documents: None,
+                delegation_preference: None,
+                execution_environment: None,
+                non_interactive: false,
+                delegation_available: true,
+            })
+            .unwrap()
+        };
+        let empty = SkillCatalog {
+            project_dir: dir.path().join(".agents/skills"),
+            skills: Vec::new(),
+            warnings: Vec::new(),
+            complete: true,
+        };
+        let with_unrelated_skill = SkillCatalog {
+            skills: vec![SkillMetadata {
+                name: "unrelated-added-skill".into(),
+                description: "a description that must remain per-task only".into(),
+                category: None,
+                platforms: Vec::new(),
+                source: SkillSourceKind::Project,
+                path: dir.path().join("unrelated-added-skill/SKILL.md"),
+                provider_id: SkillProviderId::new("fixture").unwrap(),
+                invocation: SkillInvocationPolicy::default(),
+                resource_base: SkillResourceBase::Directory {
+                    path: dir.path().join("unrelated-added-skill"),
+                },
+            }],
+            ..empty.clone()
+        };
+
+        let first = assemble(&empty);
+        let second = assemble(&with_unrelated_skill);
+        assert_eq!(first.trusted_text(), second.trusted_text());
+        let skill_block = first
+            .developer
+            .iter()
+            .find(|block| block.source.kind == InstructionSourceKind::Skills)
+            .unwrap();
+        assert_eq!(
+            skill_block.content,
+            pl_tool::skill::SKILLS_USAGE_INSTRUCTION
+        );
+        assert!(!first.trusted_text().contains("unrelated-added-skill"));
+        assert!(
+            pl_tool::skill::build_skill_suggestions_from_catalog(
+                &with_unrelated_skill,
+                "unrelated-added-skill",
+                &[],
+            )
+            .is_some()
+        );
     }
 }

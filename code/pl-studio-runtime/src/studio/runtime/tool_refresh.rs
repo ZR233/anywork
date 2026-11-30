@@ -11,6 +11,14 @@ use std::collections::BTreeMap;
 #[derive(Clone, Default)]
 struct CatalogSources(BTreeMap<String, String>);
 impl CatalogSources {
+    fn observe_bots(&mut self, snapshot: &crate::BotsStateSnapshot) {
+        self.0.retain(|key, _| !key.starts_with("bot-tools:"));
+        for bot in snapshot.bots.iter().filter(|bot| bot.tools_enabled) {
+            self.0
+                .insert(format!("bot-tools:{}", bot.workspace_id), String::new());
+        }
+    }
+
     fn for_project(
         &self,
         project: Option<&crate::studio::WorkspaceRecord>,
@@ -45,6 +53,8 @@ impl CatalogSources {
                         skill_key.as_ref() == Some(name)
                     } else if name.starts_with("project:") {
                         project_key.as_ref() == Some(name)
+                    } else if let Some(workspace_id) = name.strip_prefix("bot-tools:") {
+                        !child && project.is_some_and(|project| project.id == workspace_id)
                     } else {
                         true
                     }
@@ -199,6 +209,7 @@ impl StudioRuntime {
         let runtime = self.clone();
         *slot = Some(BackgroundTask::new(tokio::spawn(async move {
             let mut sources = CatalogSources::default();
+            sources.observe_bots(&runtime.bots.snapshot().await);
             let mut workers: BTreeMap<
                 String,
                 (ThreadHandle, tokio::sync::watch::Sender<CatalogSources>),
@@ -247,7 +258,13 @@ impl StudioRuntime {
                         .snapshot()
                         .extensions
                         .contains_key(crate::studio::model_route::AGENT_PROFILE_EXTENSION);
-                    let selected = sources.for_project(project.as_ref(), &id, child);
+                    let mut selected = sources.for_project(project.as_ref(), &id, child);
+                    if !child && let Some(session) = runtime.session_of(&id) {
+                        let (any, native) = session.child_tool_targets(&id);
+                        selected
+                            .0
+                            .insert("child-targets".into(), format!("{any}:{native}"));
+                    }
                     if let Some((_, updates)) = workers.get(&id) {
                         updates.send_if_modified(|previous| {
                             if previous.0 == selected.0 {
@@ -313,9 +330,15 @@ impl StudioRuntime {
                     changed = profiles.changed() => if changed.is_err() { break; },
                     changed = ssh_ready.changed() => if changed.is_err() { break; },
                     event = events.recv_catalog_change() => match event {
+                        Ok(Some(StudioProductEventKind::BotsStateChanged(_))) => {
+                            sources.observe_bots(&runtime.bots.snapshot().await);
+                        },
                         Ok(Some(kind)) => sources.observe(kind),
                         Ok(None) => {},
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => { sources.0.insert("lag".into(), runtime.agent_facility.product_events.current_sequence().to_string()); },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            sources.observe_bots(&runtime.bots.snapshot().await);
+                            sources.0.insert("lag".into(), runtime.agent_facility.product_events.current_sequence().to_string());
+                        },
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     },
                 }

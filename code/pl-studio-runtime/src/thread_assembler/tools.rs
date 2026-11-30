@@ -12,8 +12,6 @@ use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration
 use pl_tool::{exec::CommandAccess, thread_catalog::ThreadBuiltin};
 use std::sync::Arc;
 
-const SLEEP_TOOL_ID: &str = "sleep";
-
 /// Explicit physical command binding chosen from the current product configuration.
 #[derive(Debug)]
 pub struct StudioCommandBinding {
@@ -175,7 +173,7 @@ impl StudioThreadTools {
         let definition = ThreadBuiltin::FinishTurn.declaration();
         let prepared =
             prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        registrations.push(pl_tool::finish_turn::registration(prepared, definition));
+        registrations.push(pl_tool::finish_turn::registration(prepared, definition).deferred());
         let todo = prepare_native_tool::<pl_tool::todo::TodoUpdateTool>()?.with_output_schema(
             pl_tool::todo::todo_update_tool_definition()
                 .output_schema()
@@ -190,9 +188,11 @@ impl StudioThreadTools {
         registrations.push(
             prepared
                 .attach(ToolHandle::new(todo.attach(pl_tool::todo::TodoUpdateTool)))
-                .with_extension_updates(),
+                .with_extension_updates()
+                .deferred(),
         );
-        let discover = prepare_native_tool::<pl_tool::discovery::DiscoverTools>()?;
+        // Every standard catalog has discoverable operations, even without optional capabilities.
+        let discover = pl_tool::discovery::DiscoverTools::prepare()?;
         let prepared = prepare_registration(
             "discover_tools",
             discover.definition(),
@@ -216,9 +216,16 @@ impl StudioThreadTools {
             let definition = ThreadBuiltin::Note(*kind).declaration();
             let prepared =
                 prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-            registrations.push(pl_tool::session_note::registration(
-                *kind, prepared, definition,
-            ));
+            let registration = pl_tool::session_note::registration(*kind, prepared, definition);
+            use pl_tool::session_note::SessionNoteToolKind;
+            registrations.push(match kind {
+                SessionNoteToolKind::Read | SessionNoteToolKind::Search => registration
+                    .with_exposure(ToolExposure::NestedOnly { parallel: false })
+                    .deferred(),
+                SessionNoteToolKind::Write | SessionNoteToolKind::ApplyPatch => {
+                    registration.deferred()
+                }
+            });
         }
         Ok(Self {
             command_processes: commands,
@@ -293,7 +300,9 @@ impl StudioThreadTools {
                         media,
                     ),
                 )))
-                .with_background_request(|_| true),
+                .with_background_request(|_| true)
+                .with_exposure(ToolExposure::NestedOnly { parallel: false })
+                .deferred(),
         );
         Ok(self)
     }
@@ -354,7 +363,12 @@ impl StudioThreadTools {
                 workspace_id.clone(),
                 definition,
             );
-            self.registrations.push(tool.registration(declaration));
+            let registration = tool.registration(declaration);
+            let registration = match kind {
+                pl_tool::bots::BotToolKind::SendMessage => registration,
+                _ => registration.with_exposure(ToolExposure::NestedOnly { parallel: false }),
+            };
+            self.registrations.push(registration.deferred());
         }
         Ok(self)
     }
@@ -400,49 +414,34 @@ impl StudioThreadTools {
 fn sleep_registration() -> Result<Registration, ThreadAssemblyError> {
     let sleep = prepare_native_tool::<pl_tool::session::SleepTool>()?
         .with_output_schema(pl_agent_tool::typed::output_schema_for::<String>())?;
-    Ok(prepare_registration(
-        SLEEP_TOOL_ID,
-        sleep.definition(),
-        ToolCallPolicy::DirectOnly,
-    )?
-    .attach(ToolHandle::new(sleep.attach(pl_tool::session::SleepTool)))
-    .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
-    .with_background_request(pl_tool::session::SleepTool::requests_background))
+    Ok(
+        prepare_registration("sleep", sleep.definition(), ToolCallPolicy::DirectOnly)?
+            .attach(ToolHandle::new(sleep.attach(pl_tool::session::SleepTool)))
+            .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
+            .with_background_request(pl_tool::session::SleepTool::requests_background)
+            .deferred(),
+    )
 }
 
-/// Assembles the script catalog with explicit Dual bindings and routes ordinary tools to Lua.
-/// Sleep remains a top-level background task alongside the framework controls.
-fn lua_registrations(registrations: Vec<Registration>) -> Vec<Registration> {
-    let mut result = registrations
-        .into_iter()
-        .map(|registration| {
-            if registration.exposure() == ToolExposure::TopLevelOnly
-                && registration.tool_id() != SLEEP_TOOL_ID
-                && registration.permits_nesting()
-            {
-                registration.with_exposure(ToolExposure::NestedOnly { parallel: false })
-            } else {
-                registration
-            }
-        })
-        .collect::<Vec<_>>();
-    if !result.iter().any(|registration| {
-        registration.exposure() != ToolExposure::TopLevelOnly && registration.permits_nesting()
-    }) {
-        return result;
+/// Adds the Lua entry point when at least one family selected a nested binding.
+fn lua_registrations(mut registrations: Vec<Registration>) -> Vec<Registration> {
+    if !registrations
+        .iter()
+        .any(|registration| registration.exposure() != ToolExposure::TopLevelOnly)
+    {
+        return registrations;
     }
-    let tool = pl_tool::lua::LuaTool::new("");
+    let tool = pl_tool::lua::LuaTool::new();
     use pl_agent_tool::Tool;
     let prepared = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .expect("static Lua registration");
-    result.push(
+    registrations.push(
         prepared
             .attach(ToolHandle::new(tool))
             .with_nested_calls()
-            .with_catalog_projection(pl_tool::lua::project_catalog)
             .with_background_request(pl_tool::lua::LuaTool::requests_background),
     );
-    result
+    registrations
 }
 
 fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
@@ -484,7 +483,9 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
                 pl_tool::image::ThreadViewImageTool::new(backend.clone(), media.clone()),
             )))
             .with_presentation_contract(ToolPresentationContract::new("builtin.view_image@1"))
-            .with_authorization(workspace.authorization()),
+            .with_authorization(workspace.authorization())
+            .with_exposure(ToolExposure::NestedOnly { parallel: false })
+            .deferred(),
     );
     tools.push(
         show_registration
@@ -495,7 +496,9 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
                 pl_tool::file_display::FILE_DISPLAY_PRESENTATION,
             ))
             .with_authorization(workspace.authorization())
-            .foreground_coexisting(),
+            .foreground_coexisting()
+            .with_exposure(ToolExposure::NestedOnly { parallel: false })
+            .deferred(),
     );
     Ok(tools)
 }
@@ -549,20 +552,19 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         }
         registration = match metadata.scheduling {
             HostScheduling::Default => registration,
-            HostScheduling::Background => registration.with_background_request(|_| true),
+            HostScheduling::BackgroundIf(requested) => {
+                registration.with_background_request(requested)
+            }
             HostScheduling::Foreground => registration.foreground(),
             HostScheduling::ForegroundCoexisting => registration.foreground_coexisting(),
         };
         if metadata.deferred {
             registration = registration.deferred();
         }
-        if let Some(parallel) = metadata.nested {
-            registration = registration.with_exposure(ToolExposure::NestedOnly { parallel });
-        }
         if metadata.native_skill_view_effect {
             registration = registration.with_extension_updates();
         }
-        self.0.push(registration);
+        self.0.push(registration.with_exposure(metadata.exposure));
     }
 }
 
@@ -581,40 +583,39 @@ mod tests {
     };
     use tokio_util::sync::CancellationToken;
 
-    struct ObserveCatalog;
+    struct ObserveCatalog {
+        after_discovery: bool,
+    }
     impl ModelSession for ObserveCatalog {
         async fn prepare(
             &mut self,
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
-            assert_eq!(
-                request
-                    .tools
-                    .iter()
-                    .map(|tool| tool.tool_id.as_str())
-                    .collect::<Vec<_>>(),
-                ["exec", "get_tool_task", SLEEP_TOOL_ID]
-            );
-            let script = request.tools[0].definition.description();
-            assert!(script.contains("list_tool_tasks"));
-            assert!(script.contains("get_tool_task"));
-            assert!(!script.contains("sleep"));
+            let names = request
+                .tools
+                .iter()
+                .map(|tool| tool.tool_id.as_str())
+                .collect::<Vec<_>>();
+            let tool_calls = if self.after_discovery {
+                assert_eq!(names, ["exec", "get_tool_task", "sleep"]);
+                vec![ModelToolCall {
+                    call_id: "timer".into(),
+                    tool_id: "sleep".into(),
+                    arguments: OpaquePayload::new("application/json", 1, r#"{"durationMs":60000}"#)
+                        .unwrap(),
+                    presentation_contract: None,
+                    rejection: None,
+                }]
+            } else {
+                assert_eq!(names, ["exec", "get_tool_task"]);
+                self.after_discovery = true;
+                Vec::new()
+            };
             Ok(PreparedModelCall::new(async move {
                 Ok(ModelStepOutput {
                     attempt_id: request.attempt_id,
                     base_context_revision: request.context.revision,
-                    tool_calls: vec![ModelToolCall {
-                        call_id: "timer".into(),
-                        tool_id: SLEEP_TOOL_ID.into(),
-                        arguments: OpaquePayload::new(
-                            "application/json",
-                            1,
-                            r#"{"durationMs":60000}"#,
-                        )
-                        .unwrap(),
-                        presentation_contract: None,
-                        rejection: None,
-                    }],
+                    tool_calls,
                     content: vec![],
                     turn_action: Default::default(),
                     private_context: None,
@@ -628,36 +629,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn studio_catalog_keeps_sleep_direct_and_preserves_explicit_dual_bindings()
-    -> anyhow::Result<()> {
-        use pl_tool::task_control::{TaskControlKind, query_definition};
-
-        let query = query_definition();
-        let prepared = prepare_registration(query.name(), &query, ToolCallPolicy::DirectOnly)?;
-        let mut registrations = vec![
-            sleep_registration()?,
-            TaskControlKind::Query
-                .registration(query, prepared)
-                .with_exposure(ToolExposure::Dual { parallel: true }),
-        ];
-        super::super::host_task_tools::list(&mut super::super::host_task_tools::NativeTaskTools(
-            &mut registrations,
-        ))?;
+    async fn studio_catalog_reveals_sleep_as_a_cancellable_top_level_task() -> anyhow::Result<()> {
+        let mut registrations = vec![sleep_registration()?];
+        super::super::host_task_tools::controls(
+            &mut super::super::host_task_tools::NativeTaskTools(&mut registrations),
+        )?;
+        // Keep this probe focused on discovery, direct query, and the timer.
+        registrations.retain(|tool| matches!(tool.tool_id(), "get_tool_task" | "sleep"));
         let thread = ThreadHandle::start(
             "studio-sleep-exposure".into(),
-            DynModelSession::new(ObserveCatalog),
+            DynModelSession::new(ObserveCatalog {
+                after_discovery: false,
+            }),
         )?;
         thread
             .register_tools(lua_registrations(registrations))
             .await?;
-        thread
-            .step(StepInput {
-                turn_id: "turn".into(),
-                attempt_id: "attempt".into(),
-                content: vec![],
-                cancellation: CancellationToken::new(),
-            })
-            .await?;
+        for attempt in ["first", "discovered"] {
+            if attempt == "discovered" {
+                thread.reveal_tools(vec!["sleep".into()]).await?;
+            }
+            thread
+                .step(StepInput {
+                    turn_id: "turn".into(),
+                    attempt_id: attempt.into(),
+                    content: vec![],
+                    cancellation: CancellationToken::new(),
+                })
+                .await?;
+        }
         let ToolDispatch::Running(timer) = thread
             .execute_tool("timer".into(), CancellationToken::new())
             .await?
@@ -675,6 +675,201 @@ mod tests {
         )
         .await??;
         assert!(matches!(delivery.outcome, ToolOutcome::Cancelled));
+        thread.close().await?;
+        Ok(())
+    }
+
+    struct FileCatalogProbe;
+    impl ModelSession for FileCatalogProbe {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let attempt = request.attempt_id.as_str();
+            let names = request
+                .tools
+                .iter()
+                .map(|tool| tool.tool_id.as_str())
+                .collect::<Vec<_>>();
+            let file_tools = [
+                "apply_patch",
+                "cancel_tool_task",
+                "discover_tools",
+                "exec",
+                "get_tool_task",
+                "wait",
+            ];
+            match attempt {
+                "first" => assert_eq!(names, file_tools),
+                "discovered" => assert_eq!(
+                    names,
+                    [
+                        "apply_patch",
+                        "cancel_tool_task",
+                        "discover_tools",
+                        "exec",
+                        "finish_turn",
+                        "get_tool_task",
+                        "wait"
+                    ]
+                ),
+                "review" => assert_eq!(
+                    names,
+                    [
+                        "cancel_tool_task",
+                        "discover_tools",
+                        "exec",
+                        "finish_turn",
+                        "get_tool_task",
+                        "wait"
+                    ]
+                ),
+                _ => panic!("unexpected attempt {attempt}"),
+            }
+            if let Some(finish) = request
+                .tools
+                .iter()
+                .find(|tool| tool.tool_id == "finish_turn")
+            {
+                let pl_agent_tool::InputFormat::JsonSchema(schema) = finish.definition.input()
+                else {
+                    panic!("finish_turn must have a JSON schema");
+                };
+                assert_eq!(
+                    schema["properties"].get("review").is_some(),
+                    attempt == "review"
+                );
+            }
+            let tool_calls = (attempt == "discovered").then(|| ModelToolCall {
+                call_id: "stat".into(),
+                tool_id: "exec".into(),
+                arguments: OpaquePayload::new(
+                    "application/json",
+                    1,
+                    r#"{"code":"return tools.stat_path(args).exists","args":{"path":"fixture.txt"}}"#,
+                ).unwrap(),
+                presentation_contract: None,
+                rejection: None,
+            });
+            Ok(PreparedModelCall::new(async move {
+                Ok(ModelStepOutput {
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    tool_calls: tool_calls.into_iter().collect(),
+                    content: vec![],
+                    turn_action: Default::default(),
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn studio_catalog_exposes_file_only_and_review_tools_at_their_own_boundaries()
+    -> anyhow::Result<()> {
+        use pl_tool::workspace::{
+            AgentWorkspace, ToolCapabilityConfig, ToolWorkspace, WorkspaceMutability,
+        };
+
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("fixture.txt"), b"Studio")?;
+        let execution = pl_tool::command::WorkspaceExecutionBinding::new(
+            pl_remote_helper::Executor::local()?,
+            root.path().to_str().unwrap(),
+        )?;
+        let thread = ThreadHandle::start(
+            "studio-file-catalog".into(),
+            DynModelSession::new(FileCatalogProbe),
+        )?;
+        let file_ids = [
+            "stat_path",
+            "create_directory",
+            "delete_path",
+            "copy_path",
+            "move_path",
+            "write_file",
+        ];
+        for (attempt, workspace_files) in [("first", true), ("discovered", true), ("review", false)]
+        {
+            if attempt != "discovered" {
+                let mut tools = StudioThreadTools::with_command_processes(
+                    StudioWorkspaceTools {
+                        binding: StudioCommandBinding {
+                            commands: execution.commands(
+                                pl_tool::environment::ExecutionEnvironment::detect_local(),
+                            ),
+                            workspace: ToolWorkspace::new(AgentWorkspace::confined(
+                                root.path(),
+                                WorkspaceMutability::ReadWrite,
+                            )),
+                            access: CommandAccess::WorkspaceOnly,
+                        },
+                        store: FileResourceStore::new(root.path().join("resources")),
+                        host_scratch: root.path().join("scratch"),
+                        capabilities: ToolCapabilityConfig {
+                            exec: false,
+                            workspace_files,
+                            skills: false,
+                            mcp: false,
+                            lsp: false,
+                            ask_user: false,
+                            git: false,
+                        },
+                    },
+                    None,
+                )
+                .await?;
+                if attempt == "review" {
+                    tools.configure_review_finish(pl_tool::finish_turn::ReviewAuthority {
+                        feedback_prefix: "review fixture".into(),
+                    })?;
+                }
+                thread.register_tools(tools.into_registrations()).await?;
+            }
+            if attempt == "discovered" {
+                thread
+                    .reveal_tools(
+                        file_ids
+                            .into_iter()
+                            .chain(["finish_turn"])
+                            .map(str::to_owned)
+                            .collect(),
+                    )
+                    .await?;
+            }
+            if attempt == "review" {
+                for id in file_ids.into_iter().chain(["apply_patch"]) {
+                    assert!(matches!(
+                        thread.reveal_tools(vec![id.into()]).await,
+                        Err(pl_core::thread::ThreadError::Registry(
+                            pl_core::tool::opaque::RegistryError::UnknownIdentity(_)
+                        ))
+                    ));
+                }
+            }
+            thread
+                .step(StepInput {
+                    turn_id: attempt.into(),
+                    attempt_id: attempt.into(),
+                    content: vec![],
+                    cancellation: CancellationToken::new(),
+                })
+                .await?;
+            if attempt == "discovered" {
+                let ToolDispatch::Completed(output) = thread
+                    .execute_tool("stat".into(), CancellationToken::new())
+                    .await?
+                else {
+                    panic!("Lua stat must complete in the foreground");
+                };
+                assert_eq!(output.data().unwrap()["output"], "true");
+            }
+        }
         thread.close().await?;
         Ok(())
     }

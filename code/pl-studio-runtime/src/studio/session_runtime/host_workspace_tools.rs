@@ -8,7 +8,7 @@ use pl_core::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
-        opaque::{ToolAuthorization, ToolError},
+        opaque::{ToolAuthorization, ToolError, ToolExposure},
     },
 };
 use pl_tool::{
@@ -43,7 +43,7 @@ pub(crate) enum HostJsonInput {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum HostScheduling {
     Default,
-    Background,
+    BackgroundIf(fn(&OpaquePayload) -> bool),
     Foreground,
     ForegroundCoexisting,
 }
@@ -57,7 +57,7 @@ pub(crate) struct HostToolMetadata {
     pub authorization: Option<ToolAuthorization>,
     pub scheduling: HostScheduling,
     pub deferred: bool,
-    pub nested: Option<bool>,
+    pub exposure: ToolExposure,
     /// Only the Native owner may commit the corresponding extension mutation.
     pub native_skill_view_effect: bool,
 }
@@ -77,7 +77,7 @@ impl HostToolMetadata {
             authorization: None,
             scheduling: HostScheduling::Default,
             deferred: false,
-            nested: None,
+            exposure: ToolExposure::TopLevelOnly,
             native_skill_view_effect: false,
         }
     }
@@ -124,10 +124,13 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         let stdin_definition = pl_tool::thread_catalog::ThreadBuiltin::WriteStdin.declaration();
         let mut metadata = HostToolMetadata::plain();
         metadata.presentation = Some("builtin.exec@2");
+        metadata.exposure = ToolExposure::Dual { parallel: true };
+        metadata.scheduling = HostScheduling::BackgroundIf(pl_tool::exec::requests_background);
         let exec = sink.prepare(&exec_definition, metadata)?;
         let mut metadata = HostToolMetadata::plain();
         metadata.presentation = Some("builtin.write_stdin@1");
-        metadata.scheduling = HostScheduling::Background;
+        metadata.exposure = ToolExposure::Dual { parallel: false };
+        metadata.scheduling = HostScheduling::BackgroundIf(|_| true);
         let stdin = sink.prepare(&stdin_definition, metadata)?;
         let processes = match existing {
             Some(existing) if existing.backend().is_same_binding(&backend) => existing,
@@ -160,10 +163,16 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         existing
     };
     if capabilities.workspace_files {
-        for &kind in pl_tool::workspace_file::WorkspaceMutationKind::all() {
+        let writable = workspace.ensure_workspace_writable().is_ok();
+        for &kind in pl_tool::workspace_file::WorkspaceMutationKind::all()
+            .iter()
+            .filter(|_| writable)
+        {
             use pl_tool::workspace_file::WorkspaceMutationKind as Kind;
             let definition = kind.definition();
             let mut metadata = HostToolMetadata::workspace(workspace.authorization());
+            metadata.exposure = ToolExposure::NestedOnly { parallel: false };
+            metadata.deferred = true;
             metadata.presentation = Some(match kind {
                 Kind::CreateDirectory => "builtin.create_directory@1",
                 Kind::Delete => "builtin.delete_path@1",
@@ -181,10 +190,14 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
                 ),
             );
         }
-        for &kind in pl_tool::workspace_file::WorkspaceFileToolKind::all() {
+        for &kind in pl_tool::workspace_file::WorkspaceFileToolKind::all()
+            .iter()
+            .filter(|_| writable)
+        {
             let definition = kind.definition();
             let mut metadata = HostToolMetadata::workspace(workspace.authorization());
             metadata.presentation = Some("builtin.apply_patch@1");
+            metadata.exposure = ToolExposure::Dual { parallel: false };
             metadata.scheduling = HostScheduling::ForegroundCoexisting;
             let prepared = sink.prepare(&definition, metadata)?;
             sink.attach(
@@ -210,6 +223,8 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         )?;
         let mut metadata = HostToolMetadata::workspace(workspace.authorization());
         metadata.presentation = Some("builtin.stat_path@1");
+        metadata.exposure = ToolExposure::NestedOnly { parallel: false };
+        metadata.deferred = true;
         let prepared = sink.prepare(adapter.definition(), metadata)?;
         sink.attach(
             prepared,
@@ -217,28 +232,32 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
                 files.clone(),
             )),
         );
-        let adapter = prepare_native_tool::<
-            pl_tool::workspace_file::ThreadWriteFileTool<
-                pl_tool::workspace_file::ExecutorWorkspaceFileBackend,
-            >,
-        >()?
-        .with_output_schema(
-            pl_tool::workspace_file::thread_write_file_tool_definition()
-                .output_schema()
-                .cloned()
-                .expect("write author declares its result"),
-        )?;
-        let mut metadata = HostToolMetadata::workspace(workspace.authorization());
-        metadata.presentation = Some("builtin.write_file@1");
-        metadata.scheduling = HostScheduling::ForegroundCoexisting;
-        let prepared = sink.prepare(adapter.definition(), metadata)?;
-        sink.attach(
-            prepared,
-            adapter.attach(pl_tool::workspace_file::ThreadWriteFileTool::new(
-                files.clone(),
-                workspace,
-            )),
-        );
+        if writable {
+            let adapter = prepare_native_tool::<
+                pl_tool::workspace_file::ThreadWriteFileTool<
+                    pl_tool::workspace_file::ExecutorWorkspaceFileBackend,
+                >,
+            >()?
+            .with_output_schema(
+                pl_tool::workspace_file::thread_write_file_tool_definition()
+                    .output_schema()
+                    .cloned()
+                    .expect("write author declares its result"),
+            )?;
+            let mut metadata = HostToolMetadata::workspace(workspace.authorization());
+            metadata.presentation = Some("builtin.write_file@1");
+            metadata.exposure = ToolExposure::NestedOnly { parallel: false };
+            metadata.deferred = true;
+            metadata.scheduling = HostScheduling::ForegroundCoexisting;
+            let prepared = sink.prepare(adapter.definition(), metadata)?;
+            sink.attach(
+                prepared,
+                adapter.attach(pl_tool::workspace_file::ThreadWriteFileTool::new(
+                    files.clone(),
+                    workspace,
+                )),
+            );
+        }
     }
     Ok(WorkspaceResources {
         commands: processes,
@@ -268,7 +287,8 @@ where
         } else {
             ToolCallPolicy::DirectOnly
         };
-        metadata.nested = Some(read);
+        metadata.exposure = ToolExposure::NestedOnly { parallel: read };
+        metadata.deferred = true;
         let definition = kind.definition();
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
@@ -300,7 +320,12 @@ pub(crate) fn skills<S: HostWorkspaceSink>(
         let definition = kind.declaration();
         let mut metadata = HostToolMetadata::workspace(sources.authorization());
         metadata.domain = HostToolDomain::Skill;
-        metadata.native_skill_view_effect = matches!(kind, pl_tool::skill::ThreadSkillKind::View);
+        match kind {
+            pl_tool::skill::ThreadSkillKind::List => {
+                metadata.exposure = ToolExposure::Dual { parallel: false };
+            }
+            pl_tool::skill::ThreadSkillKind::View => metadata.native_skill_view_effect = true,
+        }
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
             prepared,
@@ -318,7 +343,7 @@ pub(crate) fn local_skill_management<S: HostWorkspaceSink>(
     catalog: Arc<pl_tool::skill::FrozenSkillCatalog>,
     workspace: pl_tool::workspace::ToolWorkspace,
 ) -> Result<(), S::Error> {
-    if !enabled || !local {
+    if !enabled || !local || workspace.ensure_workspace_writable().is_err() {
         return Ok(());
     }
     let adapter = prepare_native_tool::<pl_tool::skill::ThreadSkillManageTool>()?
@@ -332,6 +357,7 @@ pub(crate) fn local_skill_management<S: HostWorkspaceSink>(
     metadata.domain = HostToolDomain::Skill;
     metadata.json_input = HostJsonInput::Value;
     metadata.scheduling = HostScheduling::Foreground;
+    metadata.deferred = true;
     let prepared = sink.prepare(adapter.definition(), metadata)?;
     sink.attach(
         prepared,
@@ -376,7 +402,7 @@ pub(crate) async fn lsp<S: HostWorkspaceSink>(
         let definition = kind.declaration();
         let mut metadata = HostToolMetadata::workspace(paths.workspace().authorization());
         metadata.policy = ToolCallPolicy::DirectAndProgrammatic;
-        metadata.nested = Some(true);
+        metadata.exposure = ToolExposure::NestedOnly { parallel: true };
         metadata.deferred = true;
         metadata.presentation = Some(match kind {
             pl_tool::lsp::LspToolKind::Status => "builtin.lsp_status@1",

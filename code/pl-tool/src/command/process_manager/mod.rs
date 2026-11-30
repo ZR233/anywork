@@ -57,6 +57,7 @@ where
     backend: Arc<B>,
     lifetime: Arc<ManagerLifetime>,
     tasks: TaskTracker,
+    admitted: Arc<Notify>,
 }
 
 impl<B> Clone for CommandProcessManager<B>
@@ -69,6 +70,7 @@ where
             backend: self.backend.clone(),
             lifetime: self.lifetime.clone(),
             tasks: self.tasks.clone(),
+            admitted: self.admitted.clone(),
         }
     }
 }
@@ -97,7 +99,7 @@ impl Drop for StartReservation {
     }
 }
 
-struct CommandProcessEntry {
+pub(crate) struct CommandProcessEntry {
     process_id: String,
     output_target: CommandOutputTarget,
     stdin: Mutex<CommandInput>,
@@ -234,6 +236,7 @@ where
             backend,
             lifetime: Arc::new(ManagerLifetime::default()),
             tasks: TaskTracker::new(),
+            admitted: Arc::new(Notify::new()),
         }
     }
 
@@ -383,50 +386,74 @@ where
                 "Task cancelled before admission",
             ));
         }
-        let working_directory = self
-            .backend
-            .resolve_cwd(request.cwd.as_deref(), request.allow_workspace_escape)
-            .await
-            .map_err(|error| tool_error("exec_command", error))?;
-        let output_target = self
-            .backend
-            .output_target(
-                &request.session_id,
-                &request.tool_id,
-                &request.call_id,
-                &request.command,
-            )
-            .await
-            .map_err(|error| tool_error("exec_command", error))?;
-        let mut reservation = self.reserve_start(task_id)?;
-        let process_id = reservation.id.clone();
-        let capture_limit_bytes = self
-            .backend
-            .capture_limit_bytes()
-            .unwrap_or(MAX_CAPTURE_BYTES);
-        if request
-            .cancellation_token
-            .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
-            || self.lifetime.0.is_cancelled()
-            || admitted_at.elapsed() >= request.timeout
-        {
-            return Err(tool_error(
-                "exec_command",
-                "Task cancelled or expired before capture preparation",
-            ));
-        }
-        self.backend
-            .prepare_output(
-                &output_target,
-                &request.command,
-                &working_directory,
+        // Only preparation is safe to abandon: business Start still belongs to the backend
+        // and must settle through the same control rather than being dropped and replayed.
+        let preparation = async {
+            let working_directory = self
+                .backend
+                .resolve_cwd(request.cwd.as_deref(), request.allow_workspace_escape)
+                .await
+                .map_err(|error| tool_error("exec_command", error))?;
+            let output_target = self
+                .backend
+                .output_target(
+                    &request.session_id,
+                    &request.tool_id,
+                    &request.call_id,
+                    &request.command,
+                )
+                .await
+                .map_err(|error| tool_error("exec_command", error))?;
+            let reservation = self.reserve_start(task_id)?;
+            let capture_limit_bytes = self
+                .backend
+                .capture_limit_bytes()
+                .unwrap_or(MAX_CAPTURE_BYTES);
+            if request
+                .cancellation_token
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+                || self.lifetime.0.is_cancelled()
+                || admitted_at.elapsed() >= request.timeout
+            {
+                return Err(tool_error(
+                    "exec_command",
+                    "Task cancelled or expired before capture preparation",
+                ));
+            }
+            self.backend
+                .prepare_output(
+                    &output_target,
+                    &request.command,
+                    &working_directory,
+                    capture_limit_bytes,
+                )
+                .await
+                .map_err(|error| tool_error("exec_command", error))?;
+            // 模型可见字节上限同样在启动时定一次；backend 没声明就是 `None`（既有语义）。
+            let model_output_bytes_cap = self.backend.model_output_bytes_cap();
+            Ok::<_, PureError>((
+                working_directory,
+                output_target,
+                reservation,
                 capture_limit_bytes,
-            )
-            .await
-            .map_err(|error| tool_error("exec_command", error))?;
-        // 模型可见字节上限同样在启动时定一次；backend 没声明就是 `None`（既有语义）。
-        let model_output_bytes_cap = self.backend.model_output_bytes_cap();
+                model_output_bytes_cap,
+            ))
+        };
+        let (
+            working_directory,
+            output_target,
+            mut reservation,
+            capture_limit_bytes,
+            model_output_bytes_cap,
+        ) = tokio::select! {
+            biased;
+            _ = start_control.stopped() => {
+                return Err(tool_error("exec_command", start_control.check().expect_err("stopped startup has a cancellation or expired deadline")));
+            }
+            result = preparation => result?,
+        };
+        let process_id = reservation.id.clone();
 
         start_control
             .check()
@@ -484,6 +511,7 @@ where
             reservation.active = false;
             if state.lifecycle == ProcessManagerLifecycle::Open {
                 state.entries.insert(process_id.clone(), entry.clone());
+                self.admitted.notify_waiters();
                 spawn_lifecycle_task(
                     &self.tasks,
                     entry.clone(),
@@ -569,6 +597,20 @@ where
             .entries
             .get(process_id)
             .cloned()
+    }
+
+    /// Waits only for registration. The caller must also observe the owning task's
+    /// terminal/cancelled state, since startup can fail before registration.
+    pub(crate) async fn wait_for_entry(&self, process_id: &str) -> Arc<CommandProcessEntry> {
+        loop {
+            let notified = self.admitted.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if let Some(entry) = self.entry(process_id).await {
+                return entry;
+            }
+            notified.await;
+        }
     }
 
     /// Reads current root and output observations without consuming the operation.

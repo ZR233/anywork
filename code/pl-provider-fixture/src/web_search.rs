@@ -243,20 +243,7 @@ fn last_user_text(body: &Value) -> Option<String> {
 }
 
 fn declared_tool_names(body: &Value) -> Vec<String> {
-    body.get("tools")
-        .and_then(Value::as_array)
-        .map(|tools| {
-            tools
-                .iter()
-                .filter_map(|tool| {
-                    tool.get("name")
-                        .and_then(Value::as_str)
-                        .or_else(|| tool.pointer("/function/name").and_then(Value::as_str))
-                        .map(str::to_owned)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    crate::lua::catalogue(body)
 }
 
 struct PlannedToolCall {
@@ -528,6 +515,134 @@ pub(super) async fn responses(
             .count()
     };
     let expected = |model_id: &str, name: &str| call_id_for(model_id, generation(name));
+
+    let search_tools = ["web_search", "deepseek_web_search", "deepseek_web_fetch"];
+    let mut required = match marker_of(&prompt) {
+        Marker::OpenAi => vec!["web_search"],
+        Marker::DeepSeek => vec!["deepseek_web_search", "deepseek_web_fetch"],
+        Marker::ExpectSearchTools | Marker::ChildSearch => search_tools.to_vec(),
+        Marker::SpawnChild => vec!["spawn_agent"],
+        _ => Vec::new(),
+    };
+    // A search returns candidates only. Select the real MCP identity from its
+    // committed result before deciding that the MCP binding is callable.
+    let mut candidate_ids = Vec::new();
+    if matches!(marker_of(&prompt), Marker::Mcp | Marker::ChildSearch) {
+        for item in &items[start..] {
+            if item["type"] == "function_call"
+                && item["name"] == "discover_tools"
+                && item["arguments"]
+                    .as_str()
+                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
+                    .is_some_and(|input| input["query"] == MCP_DISCOVER_QUERY)
+                && let Some(output) = item["call_id"]
+                    .as_str()
+                    .and_then(|id| observed_tool_output(&body, id))
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            {
+                for id in output["candidates"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|candidate| candidate["id"].as_str())
+                    .filter(|id| id.starts_with("mcp__"))
+                {
+                    candidate_ids.push(id.to_owned());
+                }
+            }
+        }
+        required.extend(candidate_ids.iter().map(String::as_str));
+    }
+    let scope = format!(
+        "web-{:?}-g{}",
+        marker_of(&prompt),
+        generation("discover_tools")
+    );
+    match crate::tool_directory::select_missing(&body, &required, &scope) {
+        Ok(Some(Reply::Sse(events))) => {
+            record(
+                &state,
+                "POST",
+                "/v1/responses",
+                body,
+                true,
+                Some("search_tools_selected"),
+            );
+            return sse_reply(events, false, state.stopping.clone());
+        }
+        Ok(None) => {}
+        Ok(Some(_)) => unreachable!("selection uses SSE"),
+        Err(error) => {
+            record(
+                &state,
+                "POST",
+                "/v1/responses",
+                body,
+                false,
+                Some("search_tools_unavailable"),
+            );
+            return sse_reply(
+                responses_text(
+                    &error.to_string(),
+                    "search-selection-failed",
+                    "fixture-model",
+                ),
+                false,
+                state.stopping.clone(),
+            );
+        }
+    }
+    if marker_of(&prompt) == Marker::ExpectNoSearchTools {
+        for name in search_tools {
+            let id = format!("web-absent-{name}-g{}", generation("discover_tools"));
+            if let Some(output) = observed_tool_output(&body, &id) {
+                let absent = serde_json::from_str::<Value>(&output)
+                    .ok()
+                    .is_some_and(|result| {
+                        result["candidates"] == json!([]) && result["truncated"] == false
+                    });
+                if !absent {
+                    record(
+                        &state,
+                        "POST",
+                        "/v1/responses",
+                        body,
+                        false,
+                        Some("search_still_discoverable"),
+                    );
+                    return sse_reply(
+                        responses_text(
+                            "disabled search remained discoverable",
+                            "search-negative-failed",
+                            "fixture-model",
+                        ),
+                        false,
+                        state.stopping.clone(),
+                    );
+                }
+            } else {
+                let events = responses_tool_calls(
+                    &id,
+                    "fixture-model",
+                    &[RealtimeToolCall {
+                        item_id: &id,
+                        call_id: &id,
+                        name: "discover_tools",
+                        arguments: json!({"query":name}).to_string(),
+                    }],
+                );
+                record(
+                    &state,
+                    "POST",
+                    "/v1/responses",
+                    body,
+                    true,
+                    Some("search_absence_query"),
+                );
+                return sse_reply(events, false, state.stopping.clone());
+            }
+        }
+    }
 
     let mut accepted = true;
     let mut note: Option<&'static str> = None;

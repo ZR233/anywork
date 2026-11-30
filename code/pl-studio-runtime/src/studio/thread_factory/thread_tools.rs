@@ -87,7 +87,6 @@ impl StudioThreadFactory {
             )),
             incarnation: std::sync::Arc::new(()),
             authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
-            initial_skill_prompt: String::new(),
             catalog: None,
             policy_key: approval_policy_key(assembly.config, assembly.route),
             policies: Default::default(),
@@ -135,11 +134,6 @@ impl StudioThreadFactory {
                 .map(|_| crate::studio::ids::new_id("lsp-binding")),
             remote: tools.remote.clone(),
             catalog: tools.catalog.clone(),
-            initial_skill_prompt: tools
-                .catalog
-                .as_ref()
-                .map(|catalog| pl_tool::skill::build_skills_prompt_from_catalog(catalog.snapshot()))
-                .unwrap_or_default(),
             policies: tools.tools.approval_policies.clone(),
             commands: tools
                 .tools
@@ -496,7 +490,9 @@ impl StudioThreadFactory {
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", elapsed_ms = lsp_started.elapsed().as_millis() as u64, "completed");
         }
         if thread_id == root_thread_id {
-            tools = tools.with_bot_tools(self.services.bots.clone(), project.id.clone())?;
+            if self.services.bots.has_authorized_bot(&project.id).await {
+                tools = tools.with_bot_tools(self.services.bots.clone(), project.id.clone())?;
+            }
             if bot.is_some() {
                 tools = tools.with_tools(crate::studio::runtime::session_tools::registrations(
                     self.services.bots.clone(),
@@ -512,7 +508,11 @@ impl StudioThreadFactory {
             } if *policy_key == approval_policy_key(config, route) => policies.clone(),
             CatalogPreparation::Initial | CatalogPreparation::Refresh { .. } => Default::default(),
         };
-        let mut tools = tools.with_tools(search.tools);
+        let mut tools = tools.with_tools(search.tools.into_iter().map(|registration| {
+            registration
+                .with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false })
+                .deferred()
+        }));
         if let (Some(backend), Some(media)) = (image_generation.backend, image_generation_media) {
             tools = tools.with_image_generation(backend, media)?;
         }

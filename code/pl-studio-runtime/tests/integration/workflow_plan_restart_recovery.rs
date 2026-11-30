@@ -113,19 +113,16 @@ async fn responses_handler(
                 &[RealtimeToolCall {
                     item_id: "item-wf-1",
                     call_id: "call-wf-1",
-                    name: "exec",
+                    name: "workflow_transition",
                     arguments: json!({
-                        "code": "return tools.workflow_transition(args)",
-                        "args": {
-                            "expectedRunId": run_id,
-                            "expectedRevision": rev,
-                            "expectedStateId": current_state,
-                            "targetStateId": "planning",
-                            "completion": {
-                                "reason": "complex task needs planning",
-                                "summary": "Assessed complexity and moved to planning",
-                                "evidence": ["initial triage"]
-                            }
+                        "expectedRunId": run_id,
+                        "expectedRevision": rev,
+                        "expectedStateId": current_state,
+                        "targetStateId": "planning",
+                        "completion": {
+                            "reason": "complex task needs planning",
+                            "summary": "Assessed complexity and moved to planning",
+                            "evidence": ["initial triage"]
                         }
                     })
                     .to_string(),
@@ -152,26 +149,23 @@ async fn responses_handler(
         ),
         // Turn 1, request 2: finish turn 1 before runtime shutdown
         2 => responses_text("turn 1 done at planning", "resp-2", support::MODEL),
-        // Turn 2 (AFTER RESTART!), request 3: verify workflow was still in `planning` (not reset to `triage`) and force-jump or transition planning -> working -> completed
+        // Turn 2, request 3: advance the restored workflow from planning to working.
         3 => responses_tool_calls(
             "resp-3",
             support::MODEL,
             &[RealtimeToolCall {
                 item_id: "item-wf-2",
                 call_id: "call-wf-2",
-                name: "exec",
+                name: "workflow_transition",
                 arguments: json!({
-                    "code": "return tools.workflow_transition(args)",
-                    "args": {
-                        "expectedRunId": run_id,
-                        "expectedRevision": rev,
-                        "expectedStateId": current_state,
-                        "targetStateId": "working",
-                        "completion": {
-                            "reason": "plan ready after restart",
-                            "summary": "Resumed planning into working after restart",
-                            "evidence": ["restored snapshot"]
-                        }
+                    "expectedRunId": run_id,
+                    "expectedRevision": rev,
+                    "expectedStateId": current_state,
+                    "targetStateId": "working",
+                    "completion": {
+                        "reason": "plan ready after restart",
+                        "summary": "Resumed planning into working after restart",
+                        "evidence": ["restored snapshot"]
                     }
                 })
                 .to_string(),
@@ -283,6 +277,17 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
     .await?;
     let thread_id = created.thread.id.clone();
     support::terminal(&runtime, &thread_id, Some("turn-1")).await?;
+    let before_shutdown = runtime
+        .thread_session_meta(&thread_id)
+        .await?
+        .runtime
+        .and_then(|state| state.workflow)
+        .and_then(|workflow| workflow.current_run)
+        .context("active workflow before shutdown")?;
+    assert_eq!(
+        before_shutdown.current_state_id, "planning",
+        "initial transition before shutdown"
+    );
 
     // Shutdown cleanly and restart StudioRuntime from disk.
     runtime.shutdown_runtime().await?;

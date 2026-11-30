@@ -69,7 +69,7 @@ async fn automatic_file_dispatch_uses_selected_binding_without_any_feishu_config
             support::prompt_step(
                 "binding-explicit",
                 0,
-                support::program_reply(
+                support::tool_reply(
                     "show_files",
                     "selected-display-call",
                     serde_json::json!({

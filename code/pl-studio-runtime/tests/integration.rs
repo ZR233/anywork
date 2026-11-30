@@ -16,6 +16,10 @@ mod runtime_lsp_configuration;
 mod runtime_mcp_refresh;
 #[path = "integration/runtime_model_handoff.rs"]
 mod runtime_model_handoff;
+#[path = "integration/runtime_session_note.rs"]
+mod runtime_session_note;
+#[path = "integration/runtime_skill_resident_prompt.rs"]
+mod runtime_skill_resident_prompt;
 #[path = "integration/runtime_worktree_identity.rs"]
 mod runtime_worktree_identity;
 #[expect(dead_code, reason = "shared isolated runtime fixtures")]

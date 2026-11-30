@@ -8,7 +8,7 @@ use pl_studio_runtime::{
     timeline::SessionMetaSnapshot,
 };
 use serde_json::Value;
-use support::{Environment, held_reply, program_reply, prompt_step, reached};
+use support::{Environment, held_reply, prompt_step, reached, tool_reply};
 
 const PROMPT: &str = "read a skill, then hold the next model response";
 const CALL: &str = "live-skill-load-call";
@@ -115,7 +115,7 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
             prompt_step(
                 PROMPT,
                 0,
-                program_reply("skill_view", CALL, serde_json::json!({"name": SKILL})),
+                tool_reply("skill_view", CALL, serde_json::json!({"name": SKILL})),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -131,10 +131,10 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
     let result = async {
         let skill = env.repo.join(".agents/skills").join(SKILL);
         std::fs::create_dir_all(&skill)?;
-        std::fs::write(
-            skill.join("SKILL.md"),
-            format!("---\nname: {SKILL}\ndescription: Isolated activation fixture\n---\n\n{SKILL_CONTENT}\n"),
-        )?;
+        let document = format!(
+            "---\nname: {SKILL}\ndescription: Isolated activation fixture\n---\n\n{SKILL_CONTENT}\n"
+        );
+        std::fs::write(skill.join("SKILL.md"), &document)?;
         let started = env.start(ThreadWorkspaceMode::Local, PROMPT).await?;
         let thread_id = &started.thread.id;
         reached(&stage).await?;
@@ -154,14 +154,10 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
             .context("original execution")?
             .id()
             .to_owned();
-        let viewed: Value = serde_json::from_str(&support::tool_output(&env.root_provider, CALL)?)?;
-        let expected_output = format!(
-            "Skill: {}\nResource: {}\n\n{}",
-            viewed["skill"]["name"]
-                .as_str()
-                .context("viewed skill name")?,
-            viewed["filePath"].as_str().context("viewed skill file")?,
-            viewed["content"].as_str().context("viewed skill content")?
+        let expected_output = format!("Skill: {SKILL}\nResource: SKILL.md\n\n{document}");
+        ensure!(
+            support::tool_output(&env.root_provider, CALL)? == expected_output,
+            "model did not receive the complete native skill preview"
         );
         let (event_id, payload, output) = public_tool(&env.runtime, thread_id, &turn_id).await?;
         ensure!(payload["data"]["state"]["kind"] == "succeeded");

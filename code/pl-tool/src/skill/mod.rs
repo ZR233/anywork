@@ -15,9 +15,7 @@ use pl_protocol::{PureError, Result};
 use serde::{Deserialize, Serialize};
 
 pub use catalog::build_skill_suggestions_from_catalog;
-pub use catalog::{
-    build_skills_prompt, build_skills_prompt_from_catalog, resolve_local_readonly_skill_sources,
-};
+pub use catalog::{SKILLS_USAGE_INSTRUCTION, resolve_local_readonly_skill_sources};
 pub use provider::{
     ExecutorSkillProvider, FileSystemSkillProvider, FrozenSkillCatalog, SkillCandidate,
     SkillDefinition, SkillDirectorySource, SkillDiscoveryReport, SkillDiscoverySourceSummary,

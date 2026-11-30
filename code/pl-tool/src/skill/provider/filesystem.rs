@@ -360,7 +360,9 @@ fn content_revision(content: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::skill::{SkillRegistry, SkillSearchOptions, SkillsConfig};
+    use crate::skill::{
+        SkillDirectorySource, SkillLoadInvocation, SkillRegistry, SkillSearchOptions, SkillsConfig,
+    };
     use anyhow::Result;
     use std::{path::Path, sync::Arc};
 
@@ -543,6 +545,46 @@ mod tests {
         std::fs::remove_dir_all(&extra)?;
         assert!(frozen.discover(CancellationToken::new()).await.is_err());
         assert!(SkillSearchOptions::resolve(false, [extra], root.path()).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn selected_skill_body_loads_without_resident_catalog_prompt() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("skills");
+        skill(&source, "selected", "selected body only").unwrap();
+        skill(&source, "unrelated", "unrelated body").unwrap();
+        let registry = SkillRegistry::new();
+        let _registration =
+            registry.register(Arc::new(FileSystemSkillProvider::from_directories(
+                "fixture-provider",
+                vec![SkillDirectorySource::new(
+                    &source,
+                    SkillSourceKind::External,
+                )],
+            )?))?;
+        let catalog = registry
+            .discover(SkillProviderRequest {
+                workspace_root: root.path().into(),
+                config: SkillsConfig {
+                    system: crate::skill::SystemSkillsConfig { enabled: false },
+                    ..Default::default()
+                },
+                system_dir: None,
+                cancellation: CancellationToken::new(),
+            })
+            .await?;
+
+        let loaded = catalog
+            .load(
+                "selected",
+                SkillLoadInvocation::Model,
+                CancellationToken::new(),
+            )
+            .await?;
+        assert!(loaded.content.contains("selected body only"));
+        assert!(!loaded.content.contains("unrelated body"));
+        assert_eq!(loaded.summary.name, "selected");
         Ok(())
     }
 }

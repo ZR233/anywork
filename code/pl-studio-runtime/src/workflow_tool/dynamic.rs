@@ -18,7 +18,7 @@ use pl_core::{
     model::ToolPresentationContract,
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, Registration, ToolError, ToolExposure},
     },
 };
 use pl_model::completion::ToolCallPolicy;
@@ -282,13 +282,14 @@ pub(crate) fn workflow_registrations(
             }))
             .with_presentation_contract(ToolPresentationContract::new(contract));
         Ok(match kind {
-            WorkflowOperationKind::Transition | WorkflowOperationKind::Restart => {
-                registration.with_extension_updates()
-            }
+            WorkflowOperationKind::Transition => registration.with_extension_updates(),
+            WorkflowOperationKind::Restart => registration.with_extension_updates().deferred(),
             WorkflowOperationKind::Current
             | WorkflowOperationKind::Next
             | WorkflowOperationKind::Graph
-            | WorkflowOperationKind::History => registration,
+            | WorkflowOperationKind::History => registration
+                .with_exposure(ToolExposure::NestedOnly { parallel: false })
+                .deferred(),
         })
     })
     .collect()

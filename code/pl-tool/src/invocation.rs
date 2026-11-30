@@ -27,8 +27,18 @@ pub struct CommandTask {
 
 /// Receipt resolution and optional owner observation hooks, not a command scheduler.
 pub trait CommandTaskAccess: std::fmt::Debug + Send + Sync {
+    fn is_nested(&self) -> bool {
+        false
+    }
     fn current_receipt(&self) -> Option<String>;
     fn get(&self, receipt: &str) -> Result<CommandTask, ToolError>;
+    /// Rechecks the input caller after asynchronous startup readiness.
+    fn validate_execution(&self) -> BoxFuture<'_, Result<(), ToolError>>;
+    /// Observe termination or a cancellation request without granting task control.
+    fn wait_until_unavailable<'a>(
+        &'a self,
+        receipt: &'a str,
+    ) -> BoxFuture<'a, Result<CommandTask, ToolError>>;
     fn report_output(
         &self,
         update: pl_core::model::ToolProgressUpdate,
@@ -54,6 +64,28 @@ impl From<pl_core::tool::opaque::CallContext> for WorkspaceInvocation {
 }
 
 impl CommandTaskAccess for pl_core::thread::TaskAccess {
+    fn validate_execution(&self) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async move {
+            pl_core::thread::TaskAccess::validate_execution(self)
+                .await
+                .map_err(ToolError::new)
+        })
+    }
+    fn is_nested(&self) -> bool {
+        self.get(self.current_task_id())
+            .is_ok_and(|task| task.parent_call_id.is_some())
+    }
+    fn wait_until_unavailable<'a>(
+        &'a self,
+        receipt: &'a str,
+    ) -> BoxFuture<'a, Result<CommandTask, ToolError>> {
+        Box::pin(async move {
+            self.observe_task_stop(receipt)
+                .await
+                .map_err(ToolError::new)?;
+            CommandTaskAccess::get(self, receipt)
+        })
+    }
     fn current_receipt(&self) -> Option<String> {
         self.list()
             .into_iter()

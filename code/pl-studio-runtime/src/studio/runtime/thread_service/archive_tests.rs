@@ -335,9 +335,15 @@ async fn archive_temp_failure_survives_restart_and_cold_reads_do_not_recreate_te
     let session = runtime.store.registered_session_paths(&thread.id)?;
     tokio::fs::create_dir_all(session.temp_dir()).await?;
     tokio::fs::write(session.temp_dir().join("transfer"), b"disposable").await?;
-    // A non-directory at the dedicated temp address is a deterministic I/O failure even under root.
-    tokio::fs::remove_dir_all(workspace.join(files.temp())).await?;
-    tokio::fs::write(workspace.join(files.temp()), b"wrong kind").await?;
+    // Catalog refresh also prepares temp directories. Hold its gate only while
+    // replacing the directory with the file that makes archive cleanup fail.
+    {
+        let (gate, _) = runtime.thread_factory.tool_operation(&thread.id)?;
+        let _guard = gate.lock().await;
+        let path = workspace.join(files.temp());
+        tokio::fs::remove_dir_all(&path).await?;
+        tokio::fs::write(&path, b"wrong kind").await?;
+    }
     assert!(
         runtime
             .archive_thread("retry-temp-first".into(), thread.id.clone())

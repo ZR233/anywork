@@ -3,7 +3,7 @@ use serde_json::json;
 
 pub fn exec_definition() -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json("exec_command",
-        "Run a shell command. Process results return taskId, exitCode, stdout and stderr. Shell pipelines and later commands determine the final exit status. Check stdoutWasTruncated/stderrWasTruncated and read the corresponding stdoutFile/stderrFile from the workspace root (cwd omitted or '.'). Failures before capture preserve processStarted and diagnostic. Other execution failures preserve observed output, signal, diagnostic and captureStatus where available; completed effects are not replayed.",
+        "Run a shell command. Top-level background returns the original taskId; immediately use that same ID for stdin, EOF, wait, cancellation and result retrieval. Startup may still be pending. Independent commands may run concurrently; Lua children wait for completion and reject background=true. Process results return taskId, exitCode, stdout and stderr. Shell pipelines and later commands determine the final exit status. Check stdoutWasTruncated/stderrWasTruncated and read the corresponding stdoutFile/stderrFile from the workspace root (cwd omitted or '.'). Failures before capture preserve processStarted and diagnostic. Other execution failures preserve observed output, signal, diagnostic and captureStatus where available; completed effects are not replayed.",
         pl_agent_tool::typed::input_schema_for::<ExecInput>())
         .expect("static tool definition")
         .with_output_schema(json!({"oneOf":[{"type":"object","properties":{

@@ -160,7 +160,7 @@ fn native_tool(name: &str, call: &str, arguments: serde_json::Value) -> Reply {
             name,
             arguments: arguments.to_string(),
         }
-        .program(name)],
+        .native(name)],
     ))
 }
 
@@ -797,13 +797,20 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             Protocol::ResponsesHttp,
             CHILD_INPUT,
             0,
+            native_tool("skills_list", "child-list", serde_json::json!({"query": SKILL})),
+        ),
+        Step::tool_output(
+            Protocol::ResponsesHttp,
+            "child-list",
+            SKILL,
+            1,
             native_tool("skill_view", "child-view", serde_json::json!({"name": SKILL})),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
             "child-view",
             MARKER,
-            1,
+            2,
             child_stage.gated(
                 vec![serde_json::json!({"type":"response.created","response":{"id":"child-done","model":MODEL}})],
                 pl_provider_fixture::responses_text("child finished", "child-done", MODEL)
@@ -820,17 +827,20 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             Protocol::ResponsesHttp,
             PROMPT,
             0,
-            native_tool(
-                "skill_view",
-                "root-view",
-                serde_json::json!({"name": SKILL}),
-            ),
+            native_tool("skills_list", "root-list", serde_json::json!({"query": SKILL})),
+        ),
+        Step::tool_output(
+            Protocol::ResponsesHttp,
+            "root-list",
+            SKILL,
+            1,
+            native_tool("skill_view", "root-view", serde_json::json!({"name": SKILL})),
         ),
         Step::tool_output(
             Protocol::ResponsesHttp,
             "root-view",
             MARKER,
-            1,
+            2,
             Reply::Sse(pl_provider_fixture::responses_tool_calls(
                 "spawn",
                 MODEL,
@@ -851,7 +861,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
             Protocol::ResponsesHttp,
             "spawn",
             "agentId",
-            2,
+            3,
             root_stage.gated(
                 vec![serde_json::json!({"type":"response.created","response":{"id":"root-done","model":MODEL}})],
                 pl_provider_fixture::responses_text(&huge_answer, "root-done", MODEL)
@@ -861,7 +871,7 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
         Step::agent_report(
             Protocol::ResponsesHttp,
             "child finished",
-            3,
+            4,
             Reply::Sse(pl_provider_fixture::responses_text(
                 "noted",
                 "root-after-child",
@@ -970,19 +980,24 @@ async fn export_dir_captures_root_child_skills_and_large_content_blobs() -> Resu
 
     // The same real root/child journey proves the explicit collection policy without
     // a second fixture whose shutdown races the child's terminal report.
-    for (provider, call) in [(&root, "root-view"), (&child, "child-view")] {
-        assert!(provider.recorded().iter().any(|request| {
-            pl_provider_fixture::observed_tool_output(&request.body, call)
-                .is_some_and(|text| text.contains(MARKER))
-        }));
+    for (provider, list_call, view_call) in [
+        (&root, "root-list", "root-view"),
+        (&child, "child-list", "child-view"),
+    ] {
+        let requests = provider.recorded();
         assert!(
-            provider
-                .recorded()
-                .first()
-                .unwrap()
-                .body
-                .to_string()
-                .contains(SKILL)
+            requests.iter().any(|request| {
+                pl_provider_fixture::observed_tool_output(&request.body, list_call)
+                    .is_some_and(|text| text.contains(SKILL))
+            }),
+            "{list_call} must return the explicit collection's skill"
+        );
+        assert!(
+            requests.iter().any(|request| {
+                pl_provider_fixture::observed_tool_output(&request.body, view_call)
+                    .is_some_and(|text| text.contains(MARKER))
+            }),
+            "{view_call} must return the explicit skill body"
         );
     }
     assert!(

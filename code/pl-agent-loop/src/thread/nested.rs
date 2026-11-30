@@ -74,6 +74,7 @@ impl Owner {
                 executor,
                 parent_call_id: Some(parent.call_id),
                 nested_plan: None,
+                discovery_plan: None,
             },
         );
         match self.begin_tool_execution(id.clone(), cancellation, false) {

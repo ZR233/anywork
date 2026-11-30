@@ -347,7 +347,8 @@ pub(super) async fn responses(
             body.get("instructions").is_none(),
             "Responses request must not re-open the reserved top-level `instructions` channel"
         );
-        let request = parsed?;
+        let mut request = parsed?;
+        request.directory = body.clone();
         if let Some(expected) = request.expected_completion()? {
             ensure!(request.model == expected.model_id && path == format!("/v1/delegation-{}/responses", expected.endpoint_alias), "actual child completion endpoint/model differs from selected frozen route");
             ensure!(request.reasoning.as_ref().and_then(|reasoning| reasoning.effort.as_ref()) == expected.effort.as_ref(), "actual child completion effort differs from the frozen route");

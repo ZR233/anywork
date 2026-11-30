@@ -265,7 +265,7 @@ fn sleep_args(duration_ms: u64) -> Value {
 }
 
 fn exec_args(command: &str) -> Value {
-    crate::lua::background_arguments("exec_command", &json!({ "command": command }))
+    json!({ "command": command, "background": true })
 }
 
 fn wait_args(call_ids: &[&str], timeout_ms: u64) -> Value {
@@ -406,6 +406,52 @@ pub(super) async fn responses(
     }
 
     let prompt = scenario_prompt(&body);
+    let required: &[&str] = match marker_of(&prompt) {
+        Marker::SleepFirst | Marker::ToolFirst => {
+            &["sleep", "exec_command", "wait", "cancel_tool_task"]
+        }
+        Marker::Child => &["sleep", "spawn_agent", "wait", "cancel_tool_task"],
+        Marker::ChildWork | Marker::AlreadyReady | Marker::Timeout | Marker::Cancel => {
+            &["sleep", "wait"]
+        }
+        Marker::CancelPrepare => &["sleep"],
+        Marker::CancelQuery => &["get_tool_task", "cancel_tool_task"],
+        Marker::ChildConfirm | Marker::None => &[],
+    };
+    match crate::tool_directory::select_missing(
+        &body,
+        required,
+        &format!("wait-{:?}", marker_of(&prompt)),
+    ) {
+        Ok(Some(Reply::Sse(events))) => {
+            record(
+                &state,
+                "POST",
+                "/v1/responses",
+                body,
+                true,
+                Some("wait_tools_selected"),
+            );
+            return sse_reply(events, false, state.stopping.clone());
+        }
+        Ok(None) => {}
+        Ok(Some(_)) => unreachable!("selection uses SSE"),
+        Err(error) => {
+            record(
+                &state,
+                "POST",
+                "/v1/responses",
+                body,
+                false,
+                Some("wait_tools_unavailable"),
+            );
+            return sse_reply(
+                responses_text(&error.to_string(), "wait-selection-failed", "fixture-model"),
+                false,
+                state.stopping.clone(),
+            );
+        }
+    }
     let tools = declared_tool_names(&body);
     let items: &[Value] = body
         .get("input")
@@ -430,7 +476,7 @@ pub(super) async fn responses(
     match marker_of(&prompt) {
         Marker::SleepFirst => {
             let sleep_id = expected("sleep-first-sleep", "sleep");
-            let exec_id = expected("sleep-first-exec", "exec");
+            let exec_id = expected("sleep-first-exec", "exec_command");
             let wait_id = expected("sleep-first-wait", "wait");
             let wait_exec_id = expected("sleep-first-wait-exec", "wait");
             if outputs.iter().any(|id| id == &wait_exec_id) {
@@ -463,7 +509,7 @@ pub(super) async fn responses(
                     accepted = false;
                     note = Some("wait_tool_not_declared");
                 }
-            } else if declared(&tools, "sleep") && declared(&tools, "exec") {
+            } else if declared(&tools, "sleep") && declared(&tools, "exec_command") {
                 tool_calls.push(planned(
                     "sleep",
                     sleep_args(SLEEP_FIRST_SLEEP_MS),
@@ -471,10 +517,10 @@ pub(super) async fn responses(
                     generation("sleep"),
                 ));
                 tool_calls.push(planned(
-                    "exec",
+                    "exec_command",
                     exec_args(&paced_exec("wait-sleep-first", SLEEP_FIRST_EXEC_LINES)),
                     "sleep-first-exec",
-                    generation("exec"),
+                    generation("exec_command"),
                 ));
                 note = Some("sleep_first_started");
             } else {
@@ -483,7 +529,7 @@ pub(super) async fn responses(
             }
         }
         Marker::ToolFirst => {
-            let exec_id = expected("tool-first-exec", "exec");
+            let exec_id = expected("tool-first-exec", "exec_command");
             let sleep_id = expected("tool-first-sleep", "sleep");
             let wait_id = expected("tool-first-wait", "wait");
             let cancel_id = expected("tool-first-cancel", "cancel_tool_task");
@@ -517,12 +563,12 @@ pub(super) async fn responses(
                     accepted = false;
                     note = Some("wait_tool_not_declared");
                 }
-            } else if declared(&tools, "sleep") && declared(&tools, "exec") {
+            } else if declared(&tools, "sleep") && declared(&tools, "exec_command") {
                 tool_calls.push(planned(
-                    "exec",
+                    "exec_command",
                     exec_args(&paced_exec("wait-tool-first", TOOL_FIRST_EXEC_LINES)),
                     "tool-first-exec",
-                    generation("exec"),
+                    generation("exec_command"),
                 ));
                 tool_calls.push(planned(
                     "sleep",

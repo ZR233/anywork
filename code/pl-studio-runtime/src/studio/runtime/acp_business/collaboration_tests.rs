@@ -526,6 +526,79 @@ async fn spawn_child(
 }
 
 #[tokio::test]
+async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled() -> Result<()> {
+    use pl_core::{thread::ThreadError, tool::opaque::RegistryError};
+
+    with_mixed_root(true, |fixture, owner, caller, host| {
+        Box::pin(async move {
+            let runtime = &fixture.runtime;
+            let thread = owner.observed_thread(caller.thread_id.as_str()).context("Native root")?;
+            let controls = ["list_agents", "send_message", "interrupt_agent", "close_agent"];
+            let dispatch = ["spawn_agent", "list_agent_profiles"];
+            thread.reveal_tools(dispatch.map(str::to_owned).to_vec()).await?;
+            thread.reveal_tools(vec!["read_agent_session".into()]).await?;
+            for name in controls.into_iter().chain(["evaluate_agent"]) {
+                assert!(matches!(thread.reveal_tools(vec![name.into()]).await,
+                    Err(ThreadError::Registry(RegistryError::UnknownIdentity(actual))) if actual == name));
+            }
+
+            let mut snapshots = thread.subscribe();
+            let (_, _, _) = spawn_child(fixture, &owner, &caller, &host, false).await?;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    match thread.reveal_tools(controls.map(str::to_owned).to_vec()).await {
+                        Ok(()) => break,
+                        Err(ThreadError::Registry(RegistryError::UnknownIdentity(_))) => {},
+                        Err(error) => return Err(error.into()),
+                    }
+                    anyhow::ensure!(snapshots.next().await.is_some(), "Thread closed before member tools appeared");
+                }
+                Ok::<_, anyhow::Error>(())
+            }).await??;
+
+            let current = runtime.config_runtime.read()?;
+            runtime.config_runtime.update(current.revision, |config| {
+                let mut config = config.clone();
+                config.disabled_system_agents = crate::config::system_profile_ids()?;
+                Ok(config)
+            })?;
+            let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
+            let profile = profiles.catalog.profiles.iter().find(|profile| profile.definition.definition_id == "acp-child").context("test child Profile")?;
+            runtime.save_user_agent_profile(
+                "disable-child-dispatch".into(),
+                Some(&profile.definition.revision),
+                "acp-child",
+                &crate::config::UserAgentProfile {
+                    enabled: false,
+                    display_name: profile.definition.display_name.clone(),
+                    description: profile.definition.description.clone(),
+                    when_to_use: profile.definition.when_to_use.clone(),
+                    binding: profile.binding.clone(),
+                    workspace_mode: profile.workspace_mode,
+                },
+            )?;
+            tokio::time::timeout(Duration::from_secs(10), async {
+                for name in dispatch {
+                    loop {
+                        match thread.reveal_tools(vec![name.into()]).await {
+                            Err(ThreadError::Registry(RegistryError::UnknownIdentity(actual))) if actual == name => break,
+                            Ok(()) => {},
+                            Err(error) => return Err(error.into()),
+                        }
+                        anyhow::ensure!(snapshots.next().await.is_some(), "Thread closed before dispatch tools were revoked");
+                    }
+                }
+                Ok::<_, anyhow::Error>(())
+            }).await??;
+            thread.reveal_tools(controls.into_iter().chain(["read_agent_session"]).map(str::to_owned).collect()).await?;
+            assert!(matches!(thread.reveal_tools(vec!["evaluate_agent".into()]).await,
+                Err(ThreadError::Registry(RegistryError::UnknownIdentity(_)))));
+            Ok(())
+        })
+    }).await
+}
+
+#[tokio::test]
 async fn native_and_acp_roots_control_and_observe_new_acp_children() -> Result<()> {
     for native in [true, false] {
         with_mixed_root(native, |fixture, owner, caller, host| {

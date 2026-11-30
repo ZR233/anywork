@@ -14,6 +14,8 @@ pub(crate) struct Request {
     pub(super) tools: Vec<Function>,
     pub tool_choice: Option<Value>,
     pub(super) reasoning: Option<Reasoning>,
+    #[serde(skip)]
+    pub(super) directory: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -44,7 +46,6 @@ pub(super) struct ContinuationTag {
 pub(super) struct Function {
     pub name: Option<String>,
     pub function: Option<Box<Function>>,
-    pub description: Option<String>,
 }
 
 impl Function {
@@ -181,13 +182,9 @@ impl Request {
     }
     pub fn declared(&self, name: &str) -> bool {
         self.direct(name)
-            || self.tools.iter().any(|tool| {
-                tool.name() == Some("exec")
-                    && tool.description.as_ref().is_some_and(|description| {
-                        description.contains(&format!("tools[{name:?}]("))
-                            || description.contains(&format!("mcp.call({name:?},"))
-                    })
-            })
+            || crate::lua::catalogue(&self.directory)
+                .iter()
+                .any(|id| id == name)
     }
 
     fn direct(&self, name: &str) -> bool {
@@ -259,10 +256,6 @@ impl Request {
             .context("tool output missing text")?
             .joined_complete()?;
         if let Some(task_id) = parse_task_ack(&text)? {
-            ensure!(
-                task_id == format!("task:{id}"),
-                "tool ACK task identity does not match its call"
-            );
             return Ok(Some((
                 call_index,
                 ToolCallOutput::Pending {

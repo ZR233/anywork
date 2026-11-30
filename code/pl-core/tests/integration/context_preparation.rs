@@ -884,14 +884,23 @@ impl pl_core::model::ModelSession for VisibilityModel {
         &mut self,
         request: pl_core::model::ModelRequest,
     ) -> Result<pl_core::model::PreparedModelCall, pl_core::model::ModelError> {
-        self.seen.lock().unwrap().push(request.clone());
-        let calls = if self.emit_hidden {
+        let first = {
+            let mut seen = self.seen.lock().unwrap();
+            seen.push(request.clone());
+            seen.len() == 1
+        };
+        let calls = if self.emit_hidden || first {
             vec![pl_core::model::ModelToolCall {
                 presentation_contract: None,
                 rejection: None,
-                call_id: "hallucinated".into(),
-                tool_id: "hidden".into(),
-                arguments: pl_core::context::OpaquePayload::text("must be rejected"),
+                call_id: request.attempt_id.clone(),
+                tool_id: if self.emit_hidden {
+                    "hidden"
+                } else {
+                    "visible"
+                }
+                .into(),
+                arguments: pl_core::context::OpaquePayload::text("read frozen nested IDs"),
             }]
         } else {
             vec![]
@@ -907,7 +916,39 @@ impl pl_core::model::ModelSession for VisibilityModel {
 
 #[tokio::test]
 async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admission() {
-    use pl_core::tool::opaque::ToolExposure;
+    use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
+    use pl_core::context::OpaquePayload;
+    use pl_core::tool::{
+        ToolOutput,
+        opaque::{CallContext, Registration, ToolError, ToolExposure},
+    };
+
+    struct VisibleTool(ToolDefinition);
+    impl Tool for VisibleTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &ToolDefinition {
+            &self.0
+        }
+
+        async fn execute(
+            &self,
+            _: OpaquePayload,
+            context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            let ids = context
+                .tasks
+                .unwrap()
+                .nested_tools()
+                .into_iter()
+                .map(|tool| tool.declaration.tool_id)
+                .collect::<Vec<_>>();
+            Ok(ToolOutput::json(serde_json::json!(ids)))
+        }
+    }
 
     for emit_hidden in [false, true] {
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -920,19 +961,17 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
             }),
         )
         .unwrap();
+        let visible = VisibleTool(ToolDefinition::text("visible", "Tool visible").unwrap());
         thread
             .register_tools(vec![
                 tool_support::tool("hidden", &calls)
                     .with_exposure(ToolExposure::Dual { parallel: true }),
                 tool_support::tool("nested", &calls)
                     .with_exposure(ToolExposure::NestedOnly { parallel: false }),
-                tool_support::tool("visible", &calls).with_catalog_projection(|nested| {
-                    let ids = nested
-                        .iter()
-                        .map(|tool| tool.tool_id.as_str())
-                        .collect::<Vec<_>>();
-                    pl_agent_tool::ToolDefinition::text("visible", ids.join(",")).unwrap()
-                }),
+                Registration::prepare("visible".into(), visible.definition().clone(), false)
+                    .unwrap()
+                    .attach(ToolHandle::new(visible))
+                    .with_nested_calls(),
             ])
             .await
             .unwrap();
@@ -943,6 +982,16 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
         let result = thread.run_turn(turn("restricted")).await;
         if !emit_hidden {
             result.unwrap();
+            let effects = thread.effects().await.unwrap();
+            let visibility = effects
+                .iter()
+                .flat_map(|effect| effect.deliveries.iter())
+                .find(|delivery| delivery.tool_id == "visible")
+                .unwrap();
+            assert_eq!(
+                visibility.output.data(),
+                Some(&serde_json::json!(["nested"]))
+            );
         }
         {
             let seen = seen.lock().unwrap();
@@ -955,7 +1004,7 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
                     panic!("unexpected top-level catalog: {:?}", request.tools);
                 };
                 assert_eq!(visible.tool_id, "visible");
-                assert_eq!(visible.definition.description(), "nested");
+                assert_eq!(visible.definition.description(), "Tool visible");
             }
         }
         assert!(
