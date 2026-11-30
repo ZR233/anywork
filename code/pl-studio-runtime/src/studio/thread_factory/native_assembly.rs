@@ -129,12 +129,11 @@ impl StudioThreadFactory {
     pub(super) async fn reserve_native_workspace(
         &self,
         thread_id: &str,
-        root_thread_id: &str,
         project: &crate::studio::WorkspaceRecord,
         owner: &crate::thread_assembler::WorkspacePreparationOwner,
     ) -> Result<crate::studio::WorkspaceUsageLease, ThreadAssemblyError> {
         let usage = self
-            .reserve_thread_workspace_use(thread_id, root_thread_id, project)
+            .reserve_workspace_use(thread_id, project)
             .await
             .map_err(Self::workspace_usage_error)?;
         owner.retain(&usage);
@@ -143,21 +142,12 @@ impl StudioThreadFactory {
 
     /// Blocking project-root resolution used by root activation and cold child restore.
     ///
-    /// New-child preparation keeps its own join-error mapping and only blocks when the
-    /// root is not already a bot or review assignment.
     pub(super) async fn resolve_canonical_project_root(
         project: crate::studio::WorkspaceRecord,
-        bot_root: Option<std::path::PathBuf>,
         context: &'static str,
     ) -> Result<std::path::PathBuf, ThreadAssemblyError> {
         tokio::task::spawn_blocking(move || {
-            let project_root = match bot_root {
-                Some(root) => root,
-                None => {
-                    crate::studio::worktree::workspace_preparation::resolved_project_root(&project)?
-                }
-            };
-            Ok::<_, anyhow::Error>(project_root)
+            crate::studio::worktree::workspace_preparation::resolved_project_root(&project)
         })
         .await?
         .map_err(|error| workspace_error(context, error))

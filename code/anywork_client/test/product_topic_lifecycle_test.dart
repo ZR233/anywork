@@ -1179,7 +1179,6 @@ void main() {
                   connection: const BotConnectionDisabled(),
                   credential: BotCredentialAvailability.missing,
                   pairing: const [],
-                  canChangeProject: true,
                   canChangeAppId: true,
                   createdAt: 1718000000,
                   updatedAt: 1718000000,

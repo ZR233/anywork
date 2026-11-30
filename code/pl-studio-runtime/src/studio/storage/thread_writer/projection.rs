@@ -54,6 +54,28 @@ pub(super) async fn run(
                         prepared_bytes: prepared.retained_bytes(),
                     }),
                 })?;
+                if let Some(files) = &files {
+                    for delivery in write.effect.deliveries.iter() {
+                        if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
+                            && matches!(delivery.outcome, pl_core::thread::ToolOutcome::Succeeded)
+                        {
+                            match pl_tool::file_display::saved_file_display_receipt(
+                                delivery.output.details(),
+                            ) {
+                                Ok(Some(receipt)) => {
+                                    let _ = files.send(FileDisplayFact {
+                                        call_id: delivery.call_id.clone(),
+                                        receipt,
+                                    });
+                                }
+                                Ok(None) => {}
+                                Err(error) => {
+                                    tracing::warn!(%error, "invalid committed file display")
+                                }
+                            }
+                        }
+                    }
+                }
                 channel.accept_prepared(Some(&write), prepared)
             })();
             if let Err(error) = result {
@@ -61,26 +83,6 @@ pub(super) async fn run(
                 // The channel retains the failed admission, so closing cannot report a durable
                 // prefix which skipped it.
                 break;
-            }
-            if let Some(files) = &files {
-                for delivery in write.effect.deliveries.iter() {
-                    if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
-                        && matches!(delivery.outcome, pl_core::thread::ToolOutcome::Succeeded)
-                    {
-                        match pl_tool::file_display::saved_file_display_receipt(
-                            delivery.output.details(),
-                        ) {
-                            Ok(Some(receipt)) => {
-                                let _ = files.send(FileDisplayFact {
-                                    call_id: delivery.call_id.clone(),
-                                    receipt,
-                                });
-                            }
-                            Ok(None) => {}
-                            Err(error) => tracing::warn!(%error, "invalid committed file display"),
-                        }
-                    }
-                }
             }
             tokio::task::yield_now().await;
             continue;

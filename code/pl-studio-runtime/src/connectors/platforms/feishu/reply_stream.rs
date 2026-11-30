@@ -1,5 +1,7 @@
 //! CardKit streaming response. Each request owns its own sequence and operation identity.
 use anyhow::{Context, Result};
+use std::time::Duration;
+use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::protocol::{
@@ -18,6 +20,7 @@ pub(crate) struct FeishuReplyStream {
     sequence: i32,
     shown: String,
     card_sent: bool,
+    update_after: Instant,
 }
 
 impl FeishuReplyStream {
@@ -31,10 +34,13 @@ impl FeishuReplyStream {
             sequence: 0,
             shown: String::new(),
             card_sent: false,
+            update_after: Instant::now(),
         }
     }
 
-    fn next(&mut self) -> Result<i32> {
+    async fn next_update(&mut self) -> Result<i32> {
+        tokio::time::sleep_until(self.update_after).await;
+        self.update_after = Instant::now() + Duration::from_millis(200);
         self.sequence = self
             .sequence
             .checked_add(1)
@@ -48,7 +54,7 @@ impl FeishuReplyStream {
         }
         if let Some(card) = self.card.clone() {
             anyhow::ensure!(self.card_sent, "card delivery was not confirmed");
-            let sequence = self.next()?;
+            let sequence = self.next_update().await?;
             self.cardkit
                 .content(
                     &self.token,
@@ -59,6 +65,7 @@ impl FeishuReplyStream {
                 )
                 .await?;
         } else {
+            self.update_after = Instant::now() + Duration::from_millis(200);
             let card = self.cardkit.create(&self.token, text).await?;
             // An uncertain IM send must not create a replacement card.
             self.card = Some(card.clone());
@@ -75,7 +82,7 @@ impl FeishuReplyStream {
         let Some(card) = self.card.clone() else {
             return Ok(());
         };
-        let sequence = self.next()?;
+        let sequence = self.next_update().await?;
         self.cardkit
             .settings(
                 &self.token,

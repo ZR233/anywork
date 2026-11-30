@@ -16,7 +16,12 @@ pub(crate) async fn run(session: &mut Session) -> Result<CaseResult> {
 
     session.restart_studio_server().await?;
     session.wait_connected(&bot_id).await?;
+    send(session, "om_connector_first", FIRST).await?;
     execute(session, "om_connector_second", SECOND).await?;
+    ensure!(
+        session.model_executions() == 2,
+        "cold duplicate started another model request"
+    );
     ensure!(
         original == session_directory(session, &bot_id, DIRECT_CHAT_ID).await?,
         "restart changed the session identity"

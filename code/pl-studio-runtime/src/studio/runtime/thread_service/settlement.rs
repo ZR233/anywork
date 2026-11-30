@@ -3,13 +3,12 @@
 //! Archive and permanent deletion do not share a phase machine, recovery flags,
 //! close policy, or command receipt. Archive keeps `ArchivePhase`; deletion keeps
 //! `DeletePhase` and its independent physical-removal receipts. Both pin the
-//! admitted tree, quiesce bot replies, cancel title tasks, and join preparations
+//! admitted tree, cancel title tasks and join preparations
 //! inside the same close budget. Callers invoke those stages in their own order
-//! and keep this value until publication so the pins and bot guard stay owned.
+//! and keep this value until publication so the pins stay owned.
 
 use anyhow::{Context, Result, bail};
 
-use crate::bots::BotArchiveGuard;
 use crate::session::SessionRuntime;
 use crate::thread_assembler::ArchiveScopeSeal;
 
@@ -18,10 +17,9 @@ use super::super::residency::ThreadResidencyPins;
 use super::super::thread_title::ThreadTitleCancellationCause;
 use crate::studio::store::thread_archive::{ArchivePhase, ThreadArchiveOperation};
 
-/// Pins and bot quiescence for one sealed tree. Drop releases both, so the owner
+/// Pins for one sealed tree. The owner
 /// must retain it through directory publication.
 pub(super) struct TreeSettlementPipeline {
-    bots: Option<BotArchiveGuard>,
     _pins: ThreadResidencyPins,
     ids: Vec<String>,
 }
@@ -34,11 +32,7 @@ impl TreeSettlementPipeline {
         ids.sort();
         ids.dedup();
         let pins = runtime.residency.pin_many(ids.iter().cloned());
-        Self {
-            bots: None,
-            _pins: pins,
-            ids,
-        }
+        Self { _pins: pins, ids }
     }
 
     pub(super) fn ids(&self) -> &[String] {
@@ -49,11 +43,6 @@ impl TreeSettlementPipeline {
         self.ids.extend(extra);
         self.ids.sort();
         self.ids.dedup();
-    }
-
-    pub(super) async fn quiesce(&mut self, runtime: &StudioRuntime) -> Result<()> {
-        self.bots = Some(runtime.bots.quiesce_archive_threads(&self.ids).await?);
-        Ok(())
     }
 
     pub(super) async fn cancel_titles(

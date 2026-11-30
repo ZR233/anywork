@@ -18,7 +18,6 @@ mod account_usage;
 pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
-mod bots;
 pub(crate) mod channel_output;
 pub mod config;
 mod config_editor;

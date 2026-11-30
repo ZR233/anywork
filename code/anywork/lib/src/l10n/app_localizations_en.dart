@@ -1159,10 +1159,6 @@ class AppLocalizationsEn extends AppLocalizations {
       'App ID cannot change after platform conversations or durable records exist.';
 
   @override
-  String get settingsBotsProjectLocked =>
-      'Project cannot change after Thread mapping or admitted input exists.';
-
-  @override
   String get settingsBotsEnabled => 'Enable connection';
 
   @override

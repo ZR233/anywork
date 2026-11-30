@@ -129,7 +129,11 @@ pub(crate) fn close_factory(store: &StudioStore) -> Result<CloseFactoryFixture> 
         ),
     ))?;
     let source = crate::worker_assets::RemoteHelperSource::External;
-    let bots = crate::bots::BotRuntime::new(store.paths().clone(), config.clone(), events.clone())?;
+    let bots = crate::connectors::manager::ConnectorManager::new(
+        store.paths().clone(),
+        config.clone(),
+        events.clone(),
+    )?;
     let worktrees =
         crate::studio::worktree::worktree_lease::WorktreeLeaseOwner::new(writer.clone());
     let factory = StudioThreadFactory::new(StudioThreadServices {

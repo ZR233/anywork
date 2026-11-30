@@ -499,7 +499,6 @@
   "settingsBotsRegFailed": "Failed",
   "settingsBotsQrFailed": "Could not encode the verification QR code. Use the local open or copy action for the current trusted link.",
   "settingsBotsAppIdLocked": "App ID cannot change after platform conversations or durable records exist.",
-  "settingsBotsProjectLocked": "Project cannot change after Thread mapping or admitted input exists.",
   "settingsBotsEnabled": "Enable connection",
   "settingsBotsRetryConnection": "Retry connection",
   "settingsBotsTools": "Allow project tools",

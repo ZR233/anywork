@@ -93,12 +93,10 @@ class _BotEditorState extends State<_BotEditor> {
                     child: Text(_workspaceId, overflow: TextOverflow.ellipsis),
                   ),
               ],
-              onChanged: _busy || !widget.bot.canChangeProject
+              onChanged: _busy
                   ? null
                   : (id) => setState(() => _workspaceId = id ?? ''),
             ),
-            if (!widget.bot.canChangeProject)
-              Text(context.l10n.settingsBotsProjectLocked),
             const SizedBox(height: 12),
             TextField(
               controller: _appId,

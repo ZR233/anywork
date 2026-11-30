@@ -1,10 +1,15 @@
 //! Frozen bot ownership of native sessions.
 
-use anyhow::{Result, bail};
-use pl_core::{context::OpaquePayload, thread::ThreadSnapshot};
+use anyhow::Result;
+#[cfg(test)]
+use anyhow::bail;
+#[cfg(test)]
+use pl_core::context::OpaquePayload;
+use pl_core::thread::ThreadSnapshot;
 
 pub(crate) const BOT_OWNER_EXTENSION: &str = "studio.bot-owner";
 
+#[cfg(test)]
 pub(crate) fn encode_bot_owner(bot_id: &str) -> Result<OpaquePayload> {
     Ok(OpaquePayload::new(
         "pl.studio.bot-owner",
@@ -32,17 +37,18 @@ pub(crate) fn bot_owner(state: &ThreadSnapshot) -> Result<Option<String>> {
 /// 两个来源都按当前格式版本解码，并用 bot 模块的 canonical 校验器验证 bot ID；两者同时
 /// 存在时必须指向同一个 bot。读取失败、ID 非法或冲突都返回错误，绝不以“扩展存在”或
 /// “没有绑定”推断渠道。
+#[cfg(test)]
 pub(crate) fn verified_bot_owner(
     live: Option<&str>,
     saved: Option<&ThreadSnapshot>,
 ) -> Result<Option<String>> {
     let frozen = saved.map(bot_owner).transpose()?.flatten();
     if let Some(bot_id) = &frozen {
-        crate::bots::validate_bot_id(bot_id)
+        crate::connectors::manager::validate_bot_id(bot_id)
             .map_err(|error| anyhow::anyhow!("invalid saved bot ownership `{bot_id}`: {error}"))?;
     }
     if let Some(bot_id) = live {
-        crate::bots::validate_bot_id(bot_id)
+        crate::connectors::manager::validate_bot_id(bot_id)
             .map_err(|error| anyhow::anyhow!("invalid active bot binding `{bot_id}`: {error}"))?;
     }
     match (live, frozen) {

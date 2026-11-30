@@ -301,10 +301,11 @@ impl StudioThreadTools {
 
     pub fn with_bot_tools(
         mut self,
-        runtime: crate::bots::BotRuntime,
+        runtime: crate::connectors::manager::ConnectorManager,
         workspace_id: String,
     ) -> Result<Self, ThreadAssemblyError> {
-        let host = std::sync::Arc::new(crate::bots::StudioBotSessionHost { runtime });
+        let host =
+            std::sync::Arc::new(crate::connectors::manager::StudioBotSessionHost { runtime });
         for kind in [
             pl_tool::bots::BotToolKind::ListBots,
             pl_tool::bots::BotToolKind::ListConversations,

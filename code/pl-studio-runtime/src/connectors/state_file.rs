@@ -3,7 +3,12 @@
 use anyhow::{Context, Result, ensure};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, io::ErrorKind, path::PathBuf, sync::Arc};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    io::ErrorKind,
+    path::PathBuf,
+    sync::Arc,
+};
 use tokio::sync::Mutex;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,6 +35,8 @@ pub(crate) struct RuntimeState {
     pub(crate) pairing_requests: BTreeMap<String, PairingRow>,
     pub(crate) observed_directs: BTreeMap<String, ObservedDirect>,
     pub(crate) active_sessions: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(crate) recent_resets: VecDeque<String>,
 }
 
 #[derive(Serialize, Deserialize)]

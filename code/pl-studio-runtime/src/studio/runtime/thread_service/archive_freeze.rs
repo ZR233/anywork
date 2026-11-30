@@ -542,15 +542,7 @@ impl StudioRuntime {
                         .get(&thread.session.workspace_id)
                         .context("archive workspace is not registered")?
                         .project();
-                    if let Some(bot) = self.bots.config_for_thread(&thread.root_thread_id).await? {
-                        WorkspaceIdentity::canonical(
-                            WorkspaceEndpoint::Local,
-                            self.bots
-                                .workspace_root(&bot)
-                                .to_string_lossy()
-                                .into_owned(),
-                        )?
-                    } else if project.ssh_alias.is_some() {
+                    if project.ssh_alias.is_some() {
                         self.thread_factory
                             .resolve_workspace_identity(
                                 &project,

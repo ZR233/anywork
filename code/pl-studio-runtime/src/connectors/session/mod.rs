@@ -1,7 +1,9 @@
 //! Serialized admission of platform messages by connector and conversation.
+pub(crate) mod files;
 pub(crate) mod reply;
+pub(crate) mod runner;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex, atomic::AtomicU64},
@@ -39,22 +41,28 @@ pub(crate) struct LaneSession {
 
 impl LaneSession {
     pub(crate) async fn retire(&mut self) -> Result<()> {
-        let agent = match self.resident.take() {
-            Some(resident) => resident.agent.close().await,
-            None => Ok(()),
-        };
-        let mcp = match self.mcp.take() {
-            Some(runtime) => runtime.shutdown().await.map_err(anyhow::Error::from),
-            None => Ok(()),
-        };
-        agent.and(mcp)
+        if let Some(resident) = &self.resident {
+            resident.agent.close().await?;
+            self.resident = None;
+        }
+        if let Some(runtime) = &self.mcp {
+            runtime.shutdown().await?;
+            self.mcp = None;
+        }
+        Ok(())
     }
+}
+
+struct LaneAdmission {
+    sender: mpsc::Sender<Work>,
+    retire: CancellationToken,
+    last_idle: Option<tokio::time::Instant>,
 }
 
 #[derive(Default)]
 struct Admission {
-    lanes: HashMap<Conversation, mpsc::Sender<Work>>,
-    recent: HashSet<Message>,
+    lanes: HashMap<Conversation, LaneAdmission>,
+    recent: HashMap<Message, String>,
     order: VecDeque<Message>,
 }
 
@@ -68,7 +76,14 @@ pub(crate) struct ConversationLanes {
 }
 
 impl ConversationLanes {
-    pub(crate) fn admit<F>(&self, bot: &str, chat: &str, message: String, work: F) -> Result<()>
+    pub(crate) fn admit<F>(
+        &self,
+        bot: &str,
+        chat: &str,
+        message: String,
+        hash: String,
+        work: F,
+    ) -> Result<()>
     where
         F: for<'a> FnOnce(&'a mut LaneSession, CancellationToken) -> WorkFuture<'a>
             + Send
@@ -84,28 +99,53 @@ impl ConversationLanes {
             !self.stop.is_cancelled(),
             "connector conversations are closing"
         );
-        if state.recent.contains(&identity) {
+        if let Some(previous) = state.recent.get(&identity) {
+            ensure!(previous == &hash, "duplicate message has different content");
             return Ok(());
         }
         if !state.lanes.contains_key(&key) {
-            ensure!(
-                state.lanes.len() < ACTIVE_LANES,
-                "connector conversation capacity exhausted"
-            );
+            if state.lanes.len() == ACTIVE_LANES {
+                if let Some(idle) = state
+                    .lanes
+                    .values()
+                    .filter(|lane| !lane.retire.is_cancelled())
+                    .filter_map(|lane| lane.last_idle.map(|time| (time, lane)))
+                    .min_by_key(|(time, _)| *time)
+                {
+                    idle.1.retire.cancel();
+                }
+                anyhow::bail!(
+                    "connector conversation capacity exhausted; retry after an idle session closes"
+                );
+            }
             let (sender, receiver) = mpsc::channel(LANE_QUEUE);
-            state.lanes.insert(key.clone(), sender);
+            let retire = self.stop.child_token();
+            state.lanes.insert(
+                key.clone(),
+                LaneAdmission {
+                    sender,
+                    retire: retire.clone(),
+                    last_idle: None,
+                },
+            );
             self.tasks.spawn(run_lane(
                 key.clone(),
                 self.admission.clone(),
                 receiver,
-                self.stop.clone(),
+                retire,
                 self.close_error.clone(),
             ));
         }
-        state.lanes[&key]
+        let lane = state.lanes.get_mut(&key).expect("admitted connector lane");
+        ensure!(
+            !lane.retire.is_cancelled(),
+            "connector conversation is retiring"
+        );
+        lane.sender
             .try_send(Box::new(work))
             .map_err(|_| anyhow::anyhow!("connector conversation queue is full"))?;
-        state.recent.insert(identity.clone());
+        lane.last_idle = None;
+        state.recent.insert(identity.clone(), hash);
         state.order.push_back(identity);
         if state.order.len() > RECENT_MESSAGES
             && let Some(expired) = state.order.pop_front()
@@ -140,30 +180,36 @@ async fn run_lane(
     key: Conversation,
     admission: Arc<Mutex<Admission>>,
     mut receiver: mpsc::Receiver<Work>,
-    stop: CancellationToken,
+    retire: CancellationToken,
     close_error: Arc<Mutex<Option<anyhow::Error>>>,
 ) {
     let mut session = LaneSession::default();
     loop {
         let next = tokio::select! {
             biased;
-            () = stop.cancelled() => break,
+            () = retire.cancelled() => break,
             next = tokio::time::timeout(IDLE_WINDOW, receiver.recv()) => next,
         };
         match next {
-            Ok(Some(work)) => work(&mut session, stop.child_token()).await,
-            Ok(None) => break,
-            Err(_) => {
-                if let Err(error) = session.retire().await {
-                    tracing::warn!(%error, "could not retire idle connector session");
-                    continue;
-                }
+            Ok(Some(work)) => {
+                work(&mut session, retire.child_token()).await;
                 let mut state = admission
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if receiver.is_empty()
+                    && let Some(lane) = state.lanes.get_mut(&key)
+                {
+                    lane.last_idle = Some(tokio::time::Instant::now());
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                let _state = admission
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if receiver.is_empty() {
-                    state.lanes.remove(&key);
-                    return;
+                    retire.cancel();
+                    break;
                 }
             }
         }
@@ -173,6 +219,11 @@ async fn run_lane(
             if let Err(cleanup) = resident.agent.stop_failed_history().await {
                 tracing::error!(%cleanup, "failed to join connector history after storage failure");
             }
+        }
+        if let Some(mcp) = session.mcp.take()
+            && let Err(cleanup) = mcp.shutdown().await
+        {
+            tracing::error!(%cleanup, "failed to close connector MCP after storage failure");
         }
         let mut first = close_error
             .lock()
@@ -197,7 +248,7 @@ mod tests {
         let (events, mut seen) = mpsc::unbounded_channel();
         let (release, blocked) = tokio::sync::oneshot::channel();
         let mark = events.clone();
-        lanes.admit("bot", "one", "a".into(), move |_, _| {
+        lanes.admit("bot", "one", "a".into(), "a".into(), move |_, _| {
             Box::pin(async move {
                 let _ = mark.send("a-start");
                 let _ = blocked.await;
@@ -210,7 +261,7 @@ mod tests {
             ("two", "a", "other"),
         ] {
             let mark = events.clone();
-            lanes.admit("bot", chat, id.into(), move |_, _| {
+            lanes.admit("bot", chat, id.into(), id.into(), move |_, _| {
                 Box::pin(async move {
                     let _ = mark.send(name);
                 })
@@ -232,7 +283,9 @@ mod tests {
         assert!(seen.try_recv().is_err());
         assert!(
             lanes
-                .admit("bot", "one", "c".into(), |_, _| Box::pin(async {}))
+                .admit("bot", "one", "c".into(), "c".into(), |_, _| Box::pin(
+                    async {}
+                ))
                 .is_err()
         );
         Ok(())

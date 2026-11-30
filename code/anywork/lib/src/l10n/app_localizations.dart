@@ -2129,12 +2129,6 @@ abstract class AppLocalizations {
   /// **'App ID cannot change after platform conversations or durable records exist.'**
   String get settingsBotsAppIdLocked;
 
-  /// No description provided for @settingsBotsProjectLocked.
-  ///
-  /// In en, this message translates to:
-  /// **'Project cannot change after Thread mapping or admitted input exists.'**
-  String get settingsBotsProjectLocked;
-
   /// No description provided for @settingsBotsEnabled.
   ///
   /// In en, this message translates to:

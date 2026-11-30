@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 use super::StudioRuntime;
-use crate::bots::BotRuntime;
+use crate::connectors::manager::ConnectorManager;
 use crate::thread_assembler::ThreadAssemblyError;
 
 #[derive(Clone, Copy)]
@@ -60,9 +60,9 @@ impl Operation {
 
 struct SessionTool {
     definition: ToolDefinition,
-    bots: BotRuntime,
+    bots: ConnectorManager,
     source_thread_id: String,
-    connector: Option<Arc<ConnectorToolSource>>,
+    connector: Arc<ConnectorToolSource>,
     operation: Operation,
     reads: content::ReadOwners,
 }
@@ -82,25 +82,11 @@ pub(crate) struct ConnectorToolSource {
 }
 
 pub(crate) fn connector_registrations(
-    bots: BotRuntime,
+    bots: ConnectorManager,
     thread_id: &str,
     source: ConnectorToolSource,
 ) -> Result<Vec<Registration>, ThreadAssemblyError> {
-    build_registrations(bots, thread_id, Some(Arc::new(source)))
-}
-
-pub(crate) fn registrations(
-    bots: BotRuntime,
-    thread_id: &str,
-) -> Result<Vec<Registration>, ThreadAssemblyError> {
-    build_registrations(bots, thread_id, None)
-}
-
-fn build_registrations(
-    bots: BotRuntime,
-    thread_id: &str,
-    connector: Option<Arc<ConnectorToolSource>>,
-) -> Result<Vec<Registration>, ThreadAssemblyError> {
+    let connector = Arc::new(source);
     [
         Operation::List,
         Operation::Get,
@@ -178,14 +164,7 @@ impl SessionTool {
             !context.cancellation.is_cancelled(),
             "session tool cancelled"
         );
-        let bot = if let Some(connector) = &self.connector {
-            self.bots.connector_config(&connector.bot_id).await?
-        } else {
-            self.bots
-                .config_for_thread(&self.source_thread_id)
-                .await?
-                .context("session tool is no longer bound to a bot")?
-        };
+        let bot = self.bots.connector_config(&self.connector.bot_id).await?;
         ensure!(bot.enabled, "bot is disabled");
         let runtime = self
             .bots
@@ -236,7 +215,7 @@ impl SessionTool {
                     .send_from_bot(
                         &bot.id,
                         &self.source_thread_id,
-                        self.connector.as_deref(),
+                        &self.connector,
                         &context,
                         args,
                     )
@@ -570,7 +549,7 @@ impl StudioRuntime {
         &self,
         bot_id: &str,
         source: &str,
-        connector: Option<&ConnectorToolSource>,
+        connector: &ConnectorToolSource,
         context: &CallContext,
         args: SendInput,
     ) -> Result<ToolOutput> {
@@ -592,43 +571,37 @@ impl StudioRuntime {
             accepted: true,
             duplicate,
         };
-        if matches!(
-            self.bot_input_fact(&args.session_id, &input_id)?,
-            crate::bots::BotInputRead::Ready { .. }
-        ) {
-            return output(&receipt(true));
+        if let Some(handle) = self
+            .session_of(&args.session_id)
+            .and_then(|session| session.thread(&args.session_id))
+        {
+            let state = handle.snapshot();
+            if state
+                .inputs
+                .iter()
+                .any(|record| record.input.id == input_id)
+                || state
+                    .terminal_inputs
+                    .iter()
+                    .any(|receipt| receipt.id == input_id)
+            {
+                return output(&receipt(true));
+            }
         }
         let target = self.read_thread(&args.session_id).await?;
         ensure!(!target.archived, "target session is archived");
         // Each source vouches only for the attachment IDs in its own archive.
         let mut attachments = Vec::new();
-        if let Some(connector) = connector {
-            for id in &args.attachment_ids {
-                let (filename, reference) = connector
-                    .attachments
-                    .get(id)
-                    .context("attachment does not belong to this connector input")?;
-                let bytes = connector
-                    .resources
-                    .read(reference.clone(), context.cancellation.clone())
-                    .await?;
-                attachments.push((id.clone(), filename.clone(), bytes.to_vec()));
-            }
-        } else {
-            let records = self
-                .store
-                .load_attachments(source, &args.attachment_ids)
+        for id in &args.attachment_ids {
+            let (filename, reference) = connector
+                .attachments
+                .get(id)
+                .context("attachment does not belong to this connector input")?;
+            let bytes = connector
+                .resources
+                .read(reference.clone(), context.cancellation.clone())
                 .await?;
-            for record in records {
-                let bytes = self
-                    .read_thread_attachment(source.into(), record.id.clone())
-                    .await?;
-                attachments.push((
-                    record.id,
-                    record.filename.unwrap_or_else(|| "attachment".into()),
-                    bytes,
-                ));
-            }
+            attachments.push((id.clone(), filename.clone(), bytes.to_vec()));
         }
         let mut sources = Vec::new();
         let uploads = self
@@ -637,8 +610,7 @@ impl StudioRuntime {
             .paths
             .bot_dir(bot_id)
             .join("workspace")
-            .join(pl_tool::workspace::SessionFiles::new(source).root())
-            .join("uploads");
+            .join(pl_tool::workspace::SessionFiles::new(source).uploads());
         for (id, filename, bytes) in attachments {
             ensure!(
                 !context.cancellation.is_cancelled(),
@@ -679,15 +651,18 @@ impl StudioRuntime {
                 "session message cancelled before submission"
             ))
         } else {
-            self.submit_prompt(super::super::StudioSubmitPromptRequest {
-                thread_id: args.session_id.clone(),
-                input: crate::StudioPromptInput {
-                    input_id: input_id.clone(),
-                    text: format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text),
-                    attachment_draft_ids: draft_ids.clone(),
+            self.submit_prompt_cancellable(
+                super::super::StudioSubmitPromptRequest {
+                    thread_id: args.session_id.clone(),
+                    input: crate::StudioPromptInput {
+                        input_id: input_id.clone(),
+                        text: format!("[机器人代发 · {bot_id} · 来源会话 {source}]\n{}", args.text),
+                        attachment_draft_ids: draft_ids.clone(),
+                    },
+                    options: Default::default(),
                 },
-                options: Default::default(),
-            })
+                &context.cancellation,
+            )
             .await
         };
         for id in draft_ids {

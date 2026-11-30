@@ -175,42 +175,8 @@ impl StudioThreadFactory {
             workspace,
             store,
         } = assembly;
-        let bot = match &preparation {
-            CatalogPreparation::Initial => {
-                self.services
-                    .bots
-                    .saved_config_for_thread(root_thread_id)
-                    .await
-            }
-            CatalogPreparation::Refresh { .. } => {
-                self.services.bots.config_for_thread(root_thread_id).await
-            }
-        }
-        .map_err(|error| resource_error("resolve tool bot owner", error))?;
-        let mut search = pl_tool::search::plan_web_searches(
-            &config.models,
-            route,
-            &config.web_search,
-            &pl_tool::search::WebSearchDeepSeekOptions {
-                enabled: config.deepseek_web_search.enabled,
-                fetch_enabled: config.deepseek_web_search.fetch_enabled,
-            },
-        )?
-        .build_thread(&config.web_search)
-        .map_err(|error| resource_error("bind web search", error))?;
-        search
-            .hosted
-            .extend(crate::programmatic::hosted_tool(route));
-        // Image generation is an account service capability: absence of the declaration, an
-        // online image model or a resolvable credential leaves the tool unregistered.
-        let image_generation = config
-            .models
-            .image_generation_backend()
-            .map_err(|error| resource_error("bind image generation", error))?;
-        let image_generation_media = image_generation
-            .backend
-            .is_some()
-            .then(|| Arc::new(crate::thread_assembler::media::MediaHost(store.clone())));
+        let search = crate::agent_host::tools::web_search(config, route)
+            .map_err(|error| resource_error("bind web search", error))?;
         let (workspace, lsp) = match workspace.lsp_runtime() {
             Some(lsp) => (workspace, lsp),
             None => {
@@ -293,20 +259,8 @@ impl StudioThreadFactory {
             .map(|host| host.execution_environment.clone())
             .unwrap_or_else(pl_tool::environment::ExecutionEnvironment::detect_local);
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_shell", elapsed_ms = shell_started.elapsed().as_millis() as u64, "completed");
-        let child_environment = if bot.is_some() {
-            let path =
-                root.join(pl_tool::workspace::SessionFiles::new(thread_id).python_environment());
-            std::collections::BTreeMap::from([(
-                "UV_PROJECT_ENVIRONMENT".into(),
-                path.to_string_lossy().into_owned(),
-            )])
-        } else {
-            Default::default()
-        };
         let binding = StudioCommandBinding {
-            commands: execution
-                .commands(environment.clone())
-                .with_child_environment(child_environment),
+            commands: execution.commands(environment.clone()),
             workspace: workspace.clone(),
             access: match config.runtime.permission_mode {
                 crate::approval::PermissionMode::FullAccess
@@ -336,7 +290,7 @@ impl StudioThreadFactory {
         let mut tools = StudioThreadTools::with_command_processes(
             StudioWorkspaceTools {
                 binding,
-                store,
+                store: store.clone(),
                 host_scratch: self
                     .services
                     .store
@@ -501,12 +455,6 @@ impl StudioThreadFactory {
             if bot_tools_enabled {
                 tools = tools.with_bot_tools(self.services.bots.clone(), project.id.clone())?;
             }
-            if bot.is_some() {
-                tools = tools.with_tools(crate::studio::runtime::session_tools::registrations(
-                    self.services.bots.clone(),
-                    thread_id,
-                )?);
-            }
         }
         let policies = match &preparation {
             CatalogPreparation::Refresh {
@@ -516,14 +464,12 @@ impl StudioThreadFactory {
             } if *policy_key == approval_policy_key(config, route) => policies.clone(),
             CatalogPreparation::Initial | CatalogPreparation::Refresh { .. } => Default::default(),
         };
-        let mut tools = tools.with_tools(search.tools.into_iter().map(|registration| {
-            registration
-                .with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false })
-                .deferred()
-        }));
-        if let (Some(backend), Some(media)) = (image_generation.backend, image_generation_media) {
-            tools = tools.with_image_generation(backend, media)?;
-        }
+        let tools = crate::agent_host::tools::image_generation(
+            tools.with_tools(search.tools),
+            config,
+            &store,
+        )
+        .map_err(|error| resource_error("bind image generation", error))?;
         Ok(PreparedThreadTools {
             binding_guard: None,
             catalog: skill_catalog,

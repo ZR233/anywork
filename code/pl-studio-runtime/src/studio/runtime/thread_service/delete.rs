@@ -126,12 +126,11 @@ impl StudioRuntime {
             operation
         };
         let ids = operation.thread_ids.clone();
-        let mut pipeline = super::settlement::TreeSettlementPipeline::pin(self, ids.clone());
+        let pipeline = super::settlement::TreeSettlementPipeline::pin(self, ids.clone());
         if let Some((session, scope)) = &runtime_scope {
             session.prepare_deletion(pipeline.ids());
             scope.cancel_preparations();
         }
-        pipeline.quiesce(self).await?;
         if operation.phase == DeletePhase::Sealed {
             let (session, scope) = runtime_scope
                 .as_ref()
@@ -299,14 +298,6 @@ impl StudioRuntime {
                     "删除调用记录",
                     self.store.calls().delete_threads(&ids),
                 )
-                .await,
-            );
-            failures.record(
-                "删除机器人关联",
-                deletion_step(&root_id, "删除机器人关联", async {
-                    self.bots.delete_threads(&ids).await?;
-                    Ok(())
-                })
                 .await,
             );
             failures.record("删除会话设置", self.delete_thread_settings(&ids));

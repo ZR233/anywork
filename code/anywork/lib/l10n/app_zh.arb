@@ -404,7 +404,6 @@
   "settingsBotsRegFailed": "失败",
   "settingsBotsQrFailed": "无法生成验证二维码。请使用当前可信链接的本地打开或复制入口。",
   "settingsBotsAppIdLocked": "已有平台会话或持久记录后，不能原地更改 App ID。",
-  "settingsBotsProjectLocked": "已有 Thread 映射或受理输入后，不能原地更换关联项目。",
   "settingsBotsEnabled": "启用连接",
   "settingsBotsRetryConnection": "重试连接",
   "settingsBotsTools": "允许项目工具",

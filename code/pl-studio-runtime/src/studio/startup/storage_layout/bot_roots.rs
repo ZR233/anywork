@@ -52,7 +52,7 @@ pub(super) async fn plan(
             if !config_path.try_exists()? {
                 continue;
             } // unregistered entries are preserved, not claimed
-            let config = crate::bots::load_config(&config_path)?;
+            let config = crate::connectors::manager::load_config(&config_path)?;
             ensure!(
                 directory.file_name().to_str() == Some(config.id.as_str()),
                 "bot directory/config identity conflict"
@@ -288,7 +288,7 @@ async fn read_frozen_owner(
         "unsupported saved bot owner"
     );
     let id: String = serde_json::from_str(extension.payload.content())?;
-    crate::bots::validate_bot_id(&id)?;
+    crate::connectors::manager::validate_bot_id(&id)?;
     Ok(Some(id))
 }
 
@@ -378,7 +378,7 @@ pub(super) async fn migrate_workspace_completions(
 
 impl BotRootMove {
     fn validate(&self, paths: &StudioPaths) -> Result<()> {
-        crate::bots::validate_bot_id(&self.bot_id)?;
+        crate::connectors::manager::validate_bot_id(&self.bot_id)?;
         ensure!(
             same_path(
                 Path::new(&self.new_root),

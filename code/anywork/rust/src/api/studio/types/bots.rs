@@ -212,7 +212,6 @@ pub struct BridgeBotSnapshot {
     pub credential_operation: BridgeBotCredentialOperation,
     pub pairing: Vec<BridgeBotPairingRequest>,
     pub diagnostic: Option<BridgeBotDiagnostic>,
-    pub can_change_project: bool,
     pub can_change_app_id: bool,
     pub created_at: i64,
     pub updated_at: i64,

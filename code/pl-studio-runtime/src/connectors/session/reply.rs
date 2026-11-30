@@ -4,17 +4,17 @@ use pl_core::thread::{AttemptOutcome, CoreEvent, CoreLiveEvent, LoopEventSubscri
 use std::{collections::BTreeMap, future::Future, time::Duration};
 
 pub(crate) trait ReplyStream {
-    async fn update_preview(&mut self, text: &str) -> Result<()>;
-    async fn reset_preview(&mut self) -> Result<()>;
-    async fn finish(&mut self, text: &str) -> Result<()>;
-    async fn fail(&mut self) -> Result<()>;
+    fn update_preview(&mut self, text: &str) -> impl Future<Output = Result<()>> + Send;
+    fn reset_preview(&mut self) -> impl Future<Output = Result<()>> + Send;
+    fn finish(&mut self, text: &str) -> impl Future<Output = Result<()>> + Send;
+    fn fail(&mut self) -> impl Future<Output = Result<()>> + Send;
 }
 
-pub(crate) async fn observe_turn(
-    turn: impl Future<Output = Result<String>>,
+pub(crate) async fn observe_turn<T>(
+    turn: impl Future<Output = Result<T>>,
     mut events: LoopEventSubscription,
     stream: &mut impl ReplyStream,
-) -> Result<String> {
+) -> Result<T> {
     tokio::pin!(turn);
     let mut segments = BTreeMap::<String, String>::new();
     let mut attempt = String::new();

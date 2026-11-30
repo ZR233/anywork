@@ -54,7 +54,6 @@ BotSnapshot _botSnapshotFromFrb(frb_bots_types.BridgeBotSnapshot value) {
     diagnostic: value.diagnostic == null
         ? null
         : _botDiagnosticFromFrb(value.diagnostic!),
-    canChangeProject: value.canChangeProject,
     canChangeAppId: value.canChangeAppId,
     createdAt: value.createdAt.toInt(),
     updatedAt: value.updatedAt.toInt(),

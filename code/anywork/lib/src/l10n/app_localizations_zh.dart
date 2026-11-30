@@ -1091,9 +1091,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsAppIdLocked => '已有平台会话或持久记录后，不能原地更改 App ID。';
 
   @override
-  String get settingsBotsProjectLocked => '已有 Thread 映射或受理输入后，不能原地更换关联项目。';
-
-  @override
   String get settingsBotsEnabled => '启用连接';
 
   @override

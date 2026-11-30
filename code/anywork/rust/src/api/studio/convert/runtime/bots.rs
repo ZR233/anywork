@@ -58,7 +58,6 @@ fn bridge_bot_snapshot(value: BotSnapshot) -> BridgeBotSnapshot {
         credential_operation: bridge_credential_operation(value.credential_operation),
         pairing: value.pairing.into_iter().map(bridge_pairing).collect(),
         diagnostic: value.diagnostic.map(bridge_diagnostic),
-        can_change_project: value.can_change_project,
         can_change_app_id: value.can_change_app_id,
         created_at: value.created_at,
         updated_at: value.updated_at,

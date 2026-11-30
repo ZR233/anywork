@@ -453,18 +453,13 @@ impl Session {
                 Vec::new(),
             ))
             .await?;
-        self.wait_inbound_completed(&bot_id, "om_pairing_execute")
-            .await?;
-        self.wait_send_text("hello after approve").await?;
+        self.wait_finalized_cards("hello after approve", 1).await?;
         self.assert_hidden_markers_absent().await?;
-        let bindings = sqlite::bindings(&self.home, &bot_id).await?;
+        let directory =
+            connector_sessions::session_directory(self, &bot_id, DIRECT_CHAT_ID).await?;
         ensure!(
-            bindings
-                .iter()
-                .filter(|row| row.chat_id == DIRECT_CHAT_ID)
-                .count()
-                == 1,
-            "expected exactly one Thread binding for the DM"
+            directory.join("history.sqlite").is_file(),
+            "paired conversation history is missing"
         );
         ensure!(
             !self.bot(&bot_id).await?.tools_enabled,
@@ -472,7 +467,7 @@ impl Session {
         );
         Ok(report::passed(
             CASE_PAIRING,
-            "unknown DM paired with zero model; new message created one Thread, one model request, one formal reply",
+            "unknown DM paired with zero model; new message created one isolated session and one finalized card",
         ))
     }
 
@@ -491,8 +486,8 @@ impl Session {
             Vec::new(),
         );
         self.control()?.send_event(first.clone()).await?;
-        self.wait_inbound_completed(&bot_id, "om_dup_same").await?;
-        self.wait_send_text("same content once").await?;
+        self.wait_finalized_cards("same content once", 1).await?;
+        let original = connector_sessions::session_directory(self, &bot_id, DIRECT_CHAT_ID).await?;
         self.control()?.send_duplicate_event(first.clone()).await?;
         http::hold_for(http::ACK_BUDGET).await;
         ensure!(
@@ -525,32 +520,9 @@ impl Session {
                 Vec::new(),
             ))
             .await?;
-        let thread_id = sqlite::thread_bindings(&self.home, &bot_id)
-            .await?
-            .into_iter()
-            .find(|row| row.chat_id == DIRECT_CHAT_ID)
-            .map(|row| row.thread_id)
-            .context("the fixture DM must be bound to a Thread")?;
-        let deadline = Instant::now() + http::PREDICATE_TIMEOUT;
-        let concurrent_a_turn = loop {
-            if let Some(turn) = running_turn_id(self.http()?, &thread_id).await? {
-                break turn;
-            }
-            if Instant::now() >= deadline {
-                bail!("the first concurrent Turn never started running");
-            }
-            http::hold_for(http::POLL).await;
-        };
-        // The first concurrent Turn must really be running (its held model reply
-        // was served) before the second inbound is pushed.
         tokio::time::timeout(http::PREDICATE_TIMEOUT, concurrent_stage().wait_reached())
             .await
             .context("the first concurrent reply never reached its held stage")?;
-        let running_a = running_turn_id(self.http()?, &thread_id).await?;
-        ensure!(
-            running_a.as_deref() == Some(concurrent_a_turn.as_str()),
-            "the first concurrent Turn must still be the active one, got {running_a:?} (expected {concurrent_a_turn})"
-        );
         self.control()?
             .send_event(text_event(
                 "om_concurrent_b",
@@ -562,51 +534,14 @@ impl Session {
                 Vec::new(),
             ))
             .await?;
-        // The second input is persisted in bots.db inbound_work while the first Turn is still
-        // running, waiting behind the bot's per-thread serialization gate without interrupting Turn A.
-        let a_input_id = format!("bot:{bot_id}:{DIRECT_CHAT_ID}:om_concurrent_a");
-        let b_status = {
-            let deadline = Instant::now() + http::PREDICATE_TIMEOUT;
-            loop {
-                let inputs = sqlite::thread_inputs(&self.home, &thread_id).await?;
-                let a_ok = inputs.iter().any(|row| {
-                    row.id == a_input_id
-                        && row.thread_id == thread_id
-                        && matches!(
-                            &row.state,
-                            sqlite::ThreadInputState::Consumed { turn_id } if turn_id == &concurrent_a_turn
-                        )
-                });
-                let inbound_rows = sqlite::inbound(&self.home, &bot_id).await?;
-                let b_waiting = inbound_rows
-                    .iter()
-                    .find(|row| {
-                        row.message_id == "om_concurrent_b"
-                            && matches!(row.status.as_str(), "pending" | "claimed")
-                    })
-                    .map(|row| row.status.clone());
-                if a_ok && let Some(status) = b_waiting {
-                    break status;
-                }
-                if Instant::now() >= deadline {
-                    bail!(
-                        "the second inbound never queued behind the first Turn on Thread {thread_id}: inputs={inputs:?}, inbound={inbound_rows:?}"
-                    );
-                }
-                http::hold_for(http::POLL).await;
-            }
-        };
-        let running_before_release = running_turn_id(self.http()?, &thread_id).await?;
-        ensure!(
-            running_before_release.as_deref() == Some(concurrent_a_turn.as_str()),
-            "the first Turn must still be running while the second inbound waits, got {running_before_release:?} (expected {concurrent_a_turn})"
-        );
+        http::hold_for(http::ACK_BUDGET).await;
+        let started_before_release = self.model_executions();
         concurrent_stage().release();
-        self.wait_inbound_completed(&bot_id, "om_concurrent_a")
-            .await?;
-        self.wait_inbound_completed(&bot_id, "om_concurrent_b")
-            .await?;
-        self.wait_send_text_count(CONCURRENT_BODY, before_concurrent_bodies + 2)
+        ensure!(
+            started_before_release == before_concurrent_model + 1,
+            "the second model request ran while the first was still held"
+        );
+        self.wait_finalized_cards(CONCURRENT_BODY, before_concurrent_bodies + 2)
             .await?;
         ensure!(
             self.model_executions() == before_concurrent_model + 2,
@@ -624,33 +559,18 @@ impl Session {
             self.send_count().await? == before_send + 3,
             "duplicate plus two concurrent identities must add exactly three Feishu sends"
         );
-        let bindings = sqlite::bindings(&self.home, &bot_id).await?;
-        let dm = bindings
-            .iter()
-            .filter(|row| row.chat_id == DIRECT_CHAT_ID)
-            .count();
-        ensure!(
-            dm == 1,
-            "concurrent distinct identities on an already-bound DM must keep a single Thread"
-        );
         self.control()?
             .close_socket(1001, "observe reconnect")
             .await?;
         self.wait_connected(&bot_id).await?;
-        let after = sqlite::bindings(&self.home, &bot_id).await?;
         ensure!(
-            after
-                .iter()
-                .filter(|row| row.chat_id == DIRECT_CHAT_ID)
-                .count()
-                == 1,
-            "reconnect must not create extra bindings"
+            original
+                == connector_sessions::session_directory(self, &bot_id, DIRECT_CHAT_ID).await?,
+            "reconnect must preserve the isolated conversation identity"
         );
         Ok(report::passed(
             CASE_IDEMPOTENT,
-            format!(
-                "duplicate identity is idempotent, conflicting content is rejected, and two same-body identities each execute once: the second inbound waited in bots.db ({b_status}) while the first Turn {concurrent_a_turn} was still running, reconnect keeps the existing DM binding"
-            ),
+            "duplicate/conflicting identities did not run; a held stream blocked only its own next input; reconnect kept the same session",
         ))
     }
 
@@ -685,8 +605,7 @@ impl Session {
                 vec![trusted_user_mention(BOT_OPEN_ID)],
             ))
             .await?;
-        self.wait_inbound_completed(&bot_id, "om_group_real_mention")
-            .await?;
+        self.wait_finalized_cards("group hello", 1).await?;
         for event in [
             text_event(
                 "om_group_all",
@@ -1814,6 +1733,19 @@ impl Session {
         }
     }
 
+    async fn wait_finalized_cards(&self, expected: &str, min: usize) -> Result<()> {
+        http::wait_until(http::PREDICATE_TIMEOUT, || async {
+            let cards = self.control()?.card_entities().await;
+            Ok(cards
+                .iter()
+                .filter(|card| card.content == expected && card.streaming_closed)
+                .count()
+                >= min)
+        })
+        .await
+        .with_context(|| format!("missing finalized cards for {expected}"))
+    }
+
     async fn wait_send_text(&self, expected: &str) -> Result<()> {
         self.wait_send_text_count(expected, 1).await
     }
@@ -2129,26 +2061,6 @@ fn model_steps(cases: &[&'static str]) -> Vec<Step> {
         index += 1;
     }
     steps
-}
-
-/// Identity of the active Turn, only while it is really running.
-async fn running_turn_id(
-    http: &crate::http::StudioHttp,
-    thread_id: &str,
-) -> Result<Option<String>> {
-    let feed = crate::support::open_feed(http, thread_id).await?;
-    let observed = feed.session_meta().await.map(|meta| {
-        meta.active_turn.as_ref().and_then(|turn| {
-            matches!(turn.state, pl_studio_runtime::TurnState::Running(_)).then(|| turn.id.clone())
-        })
-    });
-    match (observed, feed.close().await) {
-        (Ok(id), Ok(())) => Ok(id),
-        (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
-        (Err(error), Err(close_error)) => {
-            Err(error.context(format!("Feed close also failed: {close_error:#}")))
-        }
-    }
 }
 
 /// Synthetic long Markdown: Chinese text, quotes, backslashes and paragraphs.

@@ -60,7 +60,6 @@ frb_bots.BridgeBotSnapshot _frbBot() {
         createdAt: 1718000030,
       ),
     ],
-    canChangeProject: true,
     canChangeAppId: false,
     createdAt: 1718000000,
     updatedAt: 1718000050,
@@ -225,7 +224,6 @@ void main() {
       );
       expect(bot.pairing.single.requestId, 'pair-1');
       expect(bot.pairing.single.displayName, '配对用户');
-      expect(bot.canChangeProject, isTrue);
       expect(bot.canChangeAppId, isFalse);
       expect(bot.createdAt, 1718000000);
       expect(bot.updatedAt, 1718000050);
@@ -390,7 +388,6 @@ void main() {
       expect(committingBot['trustedUserCount'], 1);
       expect(committingBot['trustedGroupCount'], 2);
       expect(committingBot['pairingCount'], 1);
-      expect(committingBot['canChangeProject'], isTrue);
       expect(committingBot['canChangeAppId'], isFalse);
       final committingPending =
           (committingBots['pending'] as List).single as Map<String, dynamic>;

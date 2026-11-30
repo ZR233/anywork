@@ -256,17 +256,19 @@ pub(crate) async fn inbound(home: &Path, bot_id: &str) -> Result<Vec<InboundRow>
 }
 
 pub(crate) async fn observed_directs(home: &Path, bot_id: &str) -> Result<Vec<String>> {
-    query_rows(
-        &bot_state_db(home, bot_id),
-        "SELECT chat_id FROM observed_directs",
-        |row| Ok(row.try_get::<String, _>(0)?),
-    )
-    .await
+    let path = bot_state_db(home, bot_id).with_file_name("runtime-state.json");
+    let snapshot: serde_json::Value = serde_json::from_slice(&tokio::fs::read(path).await?)?;
+    Ok(snapshot["state"]["observed_directs"]
+        .as_object()
+        .context("connector direct observations missing")?
+        .keys()
+        .cloned()
+        .collect())
 }
 
 pub(crate) async fn sends(home: &Path, bot_id: &str) -> Result<Vec<SendRow>> {
     query_rows(
-        &bot_state_db(home, bot_id),
+        &bot_state_db(home, bot_id).with_file_name("send.sqlite"),
         "SELECT operation_id, status FROM send_operations",
         |row| {
             Ok(SendRow {
@@ -280,7 +282,7 @@ pub(crate) async fn sends(home: &Path, bot_id: &str) -> Result<Vec<SendRow>> {
 
 pub(crate) async fn send_details(home: &Path, bot_id: &str) -> Result<Vec<SendDetailRow>> {
     query_rows(
-        &bot_state_db(home, bot_id),
+        &bot_state_db(home, bot_id).with_file_name("send.sqlite"),
         "SELECT operation_id, status, platform_message_ids, COALESCE(segment_facts, '') \
          FROM send_operations",
         |row| {

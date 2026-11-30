@@ -507,7 +507,6 @@ class BridgeBotSnapshot {
   final BridgeBotCredentialOperation credentialOperation;
   final List<BridgeBotPairingRequest> pairing;
   final BridgeBotDiagnostic? diagnostic;
-  final bool canChangeProject;
   final bool canChangeAppId;
   final PlatformInt64 createdAt;
   final PlatformInt64 updatedAt;
@@ -531,7 +530,6 @@ class BridgeBotSnapshot {
     required this.credentialOperation,
     required this.pairing,
     this.diagnostic,
-    required this.canChangeProject,
     required this.canChangeAppId,
     required this.createdAt,
     required this.updatedAt,
@@ -557,7 +555,6 @@ class BridgeBotSnapshot {
       credentialOperation.hashCode ^
       pairing.hashCode ^
       diagnostic.hashCode ^
-      canChangeProject.hashCode ^
       canChangeAppId.hashCode ^
       createdAt.hashCode ^
       updatedAt.hashCode;
@@ -585,7 +582,6 @@ class BridgeBotSnapshot {
           credentialOperation == other.credentialOperation &&
           pairing == other.pairing &&
           diagnostic == other.diagnostic &&
-          canChangeProject == other.canChangeProject &&
           canChangeAppId == other.canChangeAppId &&
           createdAt == other.createdAt &&
           updatedAt == other.updatedAt;

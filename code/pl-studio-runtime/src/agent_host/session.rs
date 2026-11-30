@@ -133,7 +133,7 @@ impl ComposedAgentSession {
         content: Vec<ContextContent>,
         max_model_steps: ModelStepLimit,
         cancellation: CancellationToken,
-    ) -> Result<String> {
+    ) -> Result<Option<String>> {
         ensure!(!cancellation.is_cancelled(), "connector input cancelled");
         let text = text_content(&content);
         let payload = OpaquePayload::new(
@@ -146,7 +146,18 @@ impl ComposedAgentSession {
         // reconciles saved execution before taking the first input after a cold restore.
         let mut views = self.thread.subscribe();
         let mut events = self.thread.subscribe_events();
-        self.thread
+        let already_admitted = events
+            .view
+            .inputs
+            .iter()
+            .any(|record| record.input.id == input_id)
+            || events
+                .view
+                .terminal_inputs
+                .iter()
+                .any(|receipt| receipt.id == input_id);
+        let admission = self
+            .thread
             .submit_input(
                 ThreadInput {
                     id: input_id.clone(),
@@ -157,6 +168,9 @@ impl ComposedAgentSession {
                 Some(InputDriverOptions { max_model_steps }),
             )
             .await?;
+        if already_admitted || admission.state != InputState::Pending {
+            return Ok(None);
+        }
         loop {
             let batch = tokio::select! {
                 biased;
@@ -210,7 +224,7 @@ impl ComposedAgentSession {
                     !text.trim().is_empty(),
                     "connector turn produced no final text"
                 );
-                return Ok(text);
+                return Ok(Some(text));
             }
         }
     }

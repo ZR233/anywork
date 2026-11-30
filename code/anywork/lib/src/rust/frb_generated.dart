@@ -14437,8 +14437,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeBotSnapshot dco_decode_bridge_bot_snapshot(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 22)
-      throw Exception('unexpected arr length: expect 22 but see ${arr.length}');
+    if (arr.length != 21)
+      throw Exception('unexpected arr length: expect 21 but see ${arr.length}');
     return BridgeBotSnapshot(
       lastActivityAt: dco_decode_opt_box_autoadd_i_64(arr[0]),
       id: dco_decode_String(arr[1]),
@@ -14458,10 +14458,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       credentialOperation: dco_decode_bridge_bot_credential_operation(arr[15]),
       pairing: dco_decode_list_bridge_bot_pairing_request(arr[16]),
       diagnostic: dco_decode_opt_box_autoadd_bridge_bot_diagnostic(arr[17]),
-      canChangeProject: dco_decode_bool(arr[18]),
-      canChangeAppId: dco_decode_bool(arr[19]),
-      createdAt: dco_decode_i_64(arr[20]),
-      updatedAt: dco_decode_i_64(arr[21]),
+      canChangeAppId: dco_decode_bool(arr[18]),
+      createdAt: dco_decode_i_64(arr[19]),
+      updatedAt: dco_decode_i_64(arr[20]),
     );
   }
 
@@ -30602,7 +30601,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_diagnostic = sse_decode_opt_box_autoadd_bridge_bot_diagnostic(
       deserializer,
     );
-    var var_canChangeProject = sse_decode_bool(deserializer);
     var var_canChangeAppId = sse_decode_bool(deserializer);
     var var_createdAt = sse_decode_i_64(deserializer);
     var var_updatedAt = sse_decode_i_64(deserializer);
@@ -30625,7 +30623,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       credentialOperation: var_credentialOperation,
       pairing: var_pairing,
       diagnostic: var_diagnostic,
-      canChangeProject: var_canChangeProject,
       canChangeAppId: var_canChangeAppId,
       createdAt: var_createdAt,
       updatedAt: var_updatedAt,
@@ -49052,7 +49049,6 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.diagnostic,
       serializer,
     );
-    sse_encode_bool(self.canChangeProject, serializer);
     sse_encode_bool(self.canChangeAppId, serializer);
     sse_encode_i_64(self.createdAt, serializer);
     sse_encode_i_64(self.updatedAt, serializer);

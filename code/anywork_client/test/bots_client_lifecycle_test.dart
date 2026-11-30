@@ -54,7 +54,6 @@ final class _BotsTransport implements StudioTransport {
               ? BotCredentialAvailability.stored
               : BotCredentialAvailability.missing,
           pairing: const [],
-          canChangeProject: true,
           canChangeAppId: true,
           createdAt: 0,
           updatedAt: 1,
@@ -136,7 +135,6 @@ final class _BotsTransport implements StudioTransport {
               : const BotConnectionDisabled(),
           credential: bot.credential,
           pairing: bot.pairing,
-          canChangeProject: bot.canChangeProject,
           canChangeAppId: bot.canChangeAppId,
           createdAt: bot.createdAt,
           updatedAt: bot.updatedAt + 1,

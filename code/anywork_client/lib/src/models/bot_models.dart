@@ -508,7 +508,6 @@ class BotSnapshot {
     this.credentialOperation = const BotCredentialOperationIdle(),
     required this.pairing,
     this.diagnostic,
-    required this.canChangeProject,
     required this.canChangeAppId,
     required this.createdAt,
     required this.updatedAt,
@@ -532,7 +531,6 @@ class BotSnapshot {
   final BotCredentialOperation credentialOperation;
   final List<BotPairingRequest> pairing;
   final BotDiagnostic? diagnostic;
-  final bool canChangeProject;
   final bool canChangeAppId;
   final int createdAt;
   final int updatedAt;
@@ -559,7 +557,6 @@ class BotSnapshot {
           credentialOperation == other.credentialOperation &&
           listEquals(pairing, other.pairing) &&
           diagnostic == other.diagnostic &&
-          canChangeProject == other.canChangeProject &&
           canChangeAppId == other.canChangeAppId &&
           createdAt == other.createdAt &&
           updatedAt == other.updatedAt;
@@ -581,7 +578,6 @@ class BotSnapshot {
     credentialOperation,
     Object.hashAll(pairing),
     diagnostic,
-    canChangeProject,
     canChangeAppId,
     createdAt,
     updatedAt,

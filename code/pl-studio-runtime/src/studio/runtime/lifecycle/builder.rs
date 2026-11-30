@@ -48,7 +48,7 @@ impl StudioRuntime {
         // ThreadRepository 共用同一 write-behind 队列。
         let writer = ThreadWriteBehindWriter::new(store.clone());
         let product_events = ProductEventBus::new(store.clone(), writer.clone());
-        let bots = crate::bots::BotRuntime::new(
+        let bots = crate::connectors::manager::ConnectorManager::new(
             store.paths().clone(),
             config_runtime.clone(),
             product_events.clone(),

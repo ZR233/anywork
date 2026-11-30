@@ -13491,7 +13491,6 @@ impl SseDecode for crate::api::studio::types::bots::BridgeBotSnapshot {
             <Option<crate::api::studio::types::bots::BridgeBotDiagnostic>>::sse_decode(
                 deserializer,
             );
-        let mut var_canChangeProject = <bool>::sse_decode(deserializer);
         let mut var_canChangeAppId = <bool>::sse_decode(deserializer);
         let mut var_createdAt = <i64>::sse_decode(deserializer);
         let mut var_updatedAt = <i64>::sse_decode(deserializer);
@@ -13514,7 +13513,6 @@ impl SseDecode for crate::api::studio::types::bots::BridgeBotSnapshot {
             credential_operation: var_credentialOperation,
             pairing: var_pairing,
             diagnostic: var_diagnostic,
-            can_change_project: var_canChangeProject,
             can_change_app_id: var_canChangeAppId,
             created_at: var_createdAt,
             updated_at: var_updatedAt,
@@ -33145,7 +33143,6 @@ impl flutter_rust_bridge::IntoDart for crate::api::studio::types::bots::BridgeBo
             self.credential_operation.into_into_dart().into_dart(),
             self.pairing.into_into_dart().into_dart(),
             self.diagnostic.into_into_dart().into_dart(),
-            self.can_change_project.into_into_dart().into_dart(),
             self.can_change_app_id.into_into_dart().into_dart(),
             self.created_at.into_into_dart().into_dart(),
             self.updated_at.into_into_dart().into_dart(),
@@ -49130,7 +49127,6 @@ impl SseEncode for crate::api::studio::types::bots::BridgeBotSnapshot {
             self.diagnostic,
             serializer,
         );
-        <bool>::sse_encode(self.can_change_project, serializer);
         <bool>::sse_encode(self.can_change_app_id, serializer);
         <i64>::sse_encode(self.created_at, serializer);
         <i64>::sse_encode(self.updated_at, serializer);

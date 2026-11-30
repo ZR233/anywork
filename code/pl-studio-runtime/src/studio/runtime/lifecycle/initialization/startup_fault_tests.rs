@@ -249,183 +249,70 @@ async fn canonical_project_without_sqlite_mirror_accepts_and_restores_new_thread
 }
 
 #[tokio::test]
-async fn recovery_scope_and_execution_dependencies_survive_bot_materialization_and_scan_races()
--> Result<()> {
-    use crate::config::{ConfigPaths, ConfigStore, StudioConfig};
-    use crate::{StudioRecoveryImpact as Impact, StudioRecoveryIssueScope as Scope};
-    use pl_model::config::{AccountConfig, AccountId, ModelRouteConfig};
-    use pl_model::model::ModelDefinition;
+async fn upgrade_preserves_legacy_bot_session_as_read_only() -> Result<()> {
+    use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
+    use crate::studio::runtime::bot_archive_test_host::BotArchiveTestHost;
+    use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
+
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
-    let original = temp.path().join("original-project");
-    tokio::fs::create_dir_all(&original).await?;
-    let endpoint = pl_provider_fixture::FixtureServer::start(Vec::new()).await?;
-    let account = AccountId::new("recovery-fixture")?;
-    let route = ModelRouteConfig {
-        account_id: account.clone(),
-        model_id: "recovery-model".into(),
-        effort: None,
-    };
-    let mut config = StudioConfig::default_config()?;
-    config.models.accounts.clear();
-    config.models.accounts.insert(
-        account,
-        AccountConfig::from_explicit_models(
-            pl_model::protocol::providers::openai::compatible_endpoint(
-                "Recovery fixture",
-                endpoint.base_url(),
-            ),
-            vec![ModelDefinition::compatible(&route.model_id)],
-        ),
-    );
-    for selected in config
-        .models
-        .routes
-        .values_mut()
-        .chain(config.mode_model_routes.values_mut())
-    {
-        *selected = route.clone();
-    }
-    config.runtime.tool_capabilities = pl_tool::workspace::ToolCapabilityConfig {
-        exec: false,
-        workspace_files: false,
-        skills: false,
-        mcp: false,
-        lsp: false,
-        ask_user: false,
-        git: false,
-    };
-    config.skills.enabled = false;
-    ConfigStore::new(ConfigPaths::from_config_dir(&home)).save(&config)?;
-    let runtime = StudioRuntime::initialize(options(&home)).await?;
-    crate::studio::runtime::background_task::finish(&runtime.recovery_task)
-        .await
-        .map_err(anyhow::Error::new)?;
-    let project = runtime.open_project(&original).await?;
-    let ordinary = runtime.create_thread(&project.id, "ordinary owner").await?;
-    let bot_root_id = "bot-recovery-root";
-    runtime
-        .bots
-        .install_workspace_migration_fixture("botR1234", bot_root_id, &project.id)
+    let work = temp.path().join("project");
+    tokio::fs::create_dir_all(&work).await?;
+    let host = BotArchiveTestHost::new(&home).await?;
+    let project = host.runtime.open_project(&work).await?;
+    let old = host
+        .runtime
+        .create_thread(&project.id, "historical session")
         .await?;
-    let bot_root = runtime
-        .create_thread_with_id(bot_root_id, &project.id, "bot owner")
-        .await?;
-    flush_current_writes(&runtime).await?;
-    let managed = runtime
+    let current = host
+        .runtime
         .store
-        .workspace_identity(bot_root_id)
-        .await?
-        .unwrap()
-        .root;
-    assert_ne!(managed, bot_root.workspace_path);
-    let marker = Path::new(&managed)
-        .join(pl_tool::workspace::SessionFiles::new(bot_root_id).root())
-        .join(".migration-complete");
-    let completion = tokio::fs::read(&marker).await?;
-    tokio::fs::rename(&original, temp.path().join("original-offline")).await?;
-    let before = runtime.store.catalog().sessions().len();
-    // No scan has described this failure yet: actual new-root preparation must still reject it
-    // before directory publication. An already materialized owner uses RAM until audit
-    // reports the failed resource; command admission does not repeat physical/DB preflight.
-    assert!(
-        runtime
-            .create_thread(&project.id, "must not publish")
-            .await
-            .is_err()
-    );
-    assert_eq!(runtime.store.catalog().sessions().len(), before);
-    let current_path = runtime
-        .store
-        .registered_session_paths(&ordinary.id)?
+        .registered_session_paths(&old.id)?
         .current_file();
-    let resident = runtime
-        .require_session(&ordinary.id)?
-        .thread(&ordinary.id)
-        .unwrap();
-    runtime
-        .store
-        .conversation_store(&ordinary.id)
-        .await?
-        .flush_current(resident.runtime_epoch())
+    let bot_id = "bot-retired-fixture";
+    host.runtime
+        .save_bot(crate::SaveBotRequest {
+            operation_id: "seed-retired-bot".into(),
+            bot_id: Some(bot_id.into()),
+            expected_config_revision: 0,
+            name: "Retired connector".into(),
+            workspace_id: project.id,
+            app_id: "cli_retired_fixture".into(),
+            secret: crate::BotSecretUpdate::Clear,
+            enabled: false,
+            tools_enabled: false,
+            model_route: None,
+        })
         .await?;
-    let saved_bytes = tokio::fs::read(&current_path).await?;
-    tokio::fs::write(&current_path, b"invalid current while owner is resident").await?;
-    let admitted = runtime.ensure_thread_owner(&ordinary.id).await;
-    tokio::fs::write(&current_path, saved_bytes).await?;
-    assert!(admitted?.same_instance(&resident));
-    runtime.retry_recovery().await?;
-    crate::studio::runtime::background_task::finish(&runtime.recovery_task)
-        .await
-        .map_err(anyhow::Error::new)?;
-    let issues = runtime.recovery_issues();
-    assert!(runtime.ensure_thread_owner(&ordinary.id).await.is_err());
-    assert!(issues.iter().any(|issue| issue.scope == Scope::Project
-        && issue.workspace_id.as_deref() == Some(&project.id)
-        && issue.impact == Impact::ExecutionBlocked));
-    assert!(issues.iter().any(|issue| issue.scope == Scope::Thread
-        && issue.thread_id.as_deref() == Some(&ordinary.id)
-        && issue.impact == Impact::ExecutionBlocked));
-    assert!(!issues.iter().any(|issue| issue.scope == Scope::Thread
-        && issue.thread_id.as_deref() == Some(bot_root_id)
-        && issue.impact != Impact::Advisory));
-    assert!(
-        runtime.ensure_thread_owner(bot_root_id).await.is_ok(),
-        "completed healthy M does not inherit Project O failure"
-    );
-    assert!(
-        runtime
-            .create_thread_with_id(bot_root_id, &project.id, "same binding")
-            .await
-            .is_ok(),
-        "existing identity is a Thread target, not new Project preparation"
-    );
-    assert!(
-        runtime
-            .create_thread(&project.id, "project gate remains blocked")
-            .await
-            .is_err()
-    );
-    assert_eq!(runtime.store.catalog().sessions().len(), before);
-    assert!(
-        runtime.thread_snapshot(&ordinary.id).await.is_ok(),
-        "execution blockage preserves safe readonly history"
-    );
+    host.runtime.shutdown_runtime().await?;
+    let original = tokio::fs::read(&current).await?;
+    let legacy = home
+        .join("data")
+        .join("bots")
+        .join(bot_id)
+        .join("state.sqlite");
+    let db = Database::connect(
+        sqlite_file_options(&legacy, SqliteFileMode::Create, |options| options).await?,
+    )
+    .await?;
+    db.execute_unprepared("CREATE TABLE thread_bindings(thread_id TEXT NOT NULL)")
+        .await?;
+    db.execute_raw(Statement::from_sql_and_values(
+        DatabaseBackend::Sqlite,
+        "INSERT INTO thread_bindings VALUES(?)",
+        [old.id.clone().into()],
+    ))
+    .await?;
+    db.close().await?;
+    let legacy_bytes = tokio::fs::read(&legacy).await?;
 
-    // Identity M is persisted before the copy completion ACK: losing that completion must make
-    // the original source a real dependency again, rather than silently treating M as complete.
-    tokio::fs::remove_file(&marker).await?;
-    runtime.retry_recovery().await?;
-    crate::studio::runtime::background_task::finish(&runtime.recovery_task)
-        .await
-        .map_err(anyhow::Error::new)?;
-    assert!(runtime.ensure_thread_owner(bot_root_id).await.is_err());
-    assert!(
-        runtime
-            .recovery_issues()
-            .iter()
-            .any(|issue| issue.thread_id.as_deref() == Some(bot_root_id)
-                && issue.impact == Impact::ExecutionBlocked)
-    );
-    tokio::fs::write(&marker, completion).await?;
-    runtime.retry_recovery().await?;
-    crate::studio::runtime::background_task::finish(&runtime.recovery_task)
-        .await
-        .map_err(anyhow::Error::new)?;
-    runtime.ensure_thread_owner(bot_root_id).await?;
-    tokio::fs::rename(&managed, temp.path().join("managed-offline")).await?;
-    runtime.ensure_thread_owner(bot_root_id).await?;
-    runtime.retry_recovery().await?;
-    crate::studio::runtime::background_task::finish(&runtime.recovery_task)
-        .await
-        .map_err(anyhow::Error::new)?;
-    assert!(runtime.ensure_thread_owner(bot_root_id).await.is_err());
-    assert!(runtime.thread_snapshot(bot_root_id).await.is_ok());
-    runtime.shutdown_runtime().await?;
-    assert!(
-        endpoint.finish().await?.is_empty(),
-        "storage-only startup must not send inference"
-    );
+    let restored = StudioRuntime::initialize(options(&home)).await?;
+    assert!(restored.thread_snapshot(&old.id).await.is_ok());
+    let error = restored.ensure_thread_owner(&old.id).await.unwrap_err();
+    assert!(format!("{error:#}").contains("仅供读取历史"));
+    restored.shutdown_runtime().await?;
+    assert_eq!(tokio::fs::read(&current).await?, original);
+    assert_eq!(tokio::fs::read(&legacy).await?, legacy_bytes);
     Ok(())
 }
 

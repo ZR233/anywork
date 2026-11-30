@@ -30,7 +30,6 @@ mod background_task;
 mod task_registry;
 
 mod bots_api;
-mod bots_recovery;
 pub(crate) mod chat_item;
 mod chatgpt_auth;
 mod command_receipts;
@@ -224,7 +223,7 @@ pub struct StudioRuntime {
     thread_factory: crate::studio::thread_factory::StudioThreadFactory,
     instance_lock: super::runtime_lock::RuntimeLockOwner,
     store: StudioStore,
-    bots: crate::bots::BotRuntime,
+    bots: crate::connectors::manager::ConnectorManager,
     config_runtime: ConfigRuntime,
     external_runtimes: StudioExternalRuntimes,
     agent_facility: StudioAgentFacility,
@@ -461,14 +460,6 @@ pub(crate) mod bot_archive_test_host {
 
     impl BotArchiveTestHost {
         pub(crate) async fn new(home: &Path) -> Result<Self> {
-            Self::new_with_optional_file_input(home, false).await
-        }
-
-        pub(crate) async fn new_with_file_input(home: &Path) -> Result<Self> {
-            Self::new_with_optional_file_input(home, true).await
-        }
-
-        async fn new_with_optional_file_input(home: &Path, file_input: bool) -> Result<Self> {
             let endpoint = std::net::TcpListener::bind("127.0.0.1:0")?;
             let account_id = AccountId::new("bot-archive-fixture")?;
             let route = ModelRouteConfig {
@@ -478,32 +469,6 @@ pub(crate) mod bot_archive_test_host {
             };
             let mut config = StudioConfig::default_config()?;
             config.models.accounts.clear();
-            let mut model = ModelDefinition::compatible(&route.model_id);
-            if file_input {
-                use pl_model::model::{
-                    MediaRepresentation, MediaWireFormat, ModelInputCapability, ModelInputSource,
-                    ModelMediaInputProfile, ModelModality,
-                };
-                model
-                    .extra
-                    .capabilities
-                    .input
-                    .push(ModelInputCapability::media(
-                        ModelModality::File,
-                        vec![ModelInputSource::Local],
-                    ));
-                model
-                    .extra
-                    .binding
-                    .request
-                    .media
-                    .push(ModelMediaInputProfile {
-                        modality: ModelModality::File,
-                        wire: MediaWireFormat::ChatFileUrl,
-                        first_send: vec![MediaRepresentation::DataUrl],
-                        replay: vec![MediaRepresentation::DataUrl],
-                    });
-            }
             config.models.accounts.insert(
                 account_id,
                 AccountConfig::from_explicit_models(
@@ -511,7 +476,7 @@ pub(crate) mod bot_archive_test_host {
                         "Bot archive fixture",
                         format!("http://{}", endpoint.local_addr()?),
                     ),
-                    vec![model],
+                    vec![ModelDefinition::compatible(&route.model_id)],
                 ),
             );
             for selected in config
@@ -539,28 +504,8 @@ pub(crate) mod bot_archive_test_host {
             })
         }
 
-        pub(crate) fn bots(&self) -> crate::bots::BotRuntime {
+        pub(crate) fn bots(&self) -> crate::connectors::manager::ConnectorManager {
             self.runtime.bots.clone()
-        }
-
-        pub(crate) fn lifecycle_lock(&self) -> &tokio::sync::Mutex<()> {
-            &self.runtime.lifecycle_lock
-        }
-
-        pub(crate) fn resources_dir(
-            &self,
-            workspace_id: &str,
-            thread_id: &str,
-        ) -> Result<std::path::PathBuf> {
-            Ok(self
-                .runtime
-                .store
-                .session_paths(workspace_id, thread_id)?
-                .resources_dir())
-        }
-
-        pub(crate) fn drafts_dir(&self) -> std::path::PathBuf {
-            self.runtime.store.attachment_drafts_dir()
         }
     }
 }
