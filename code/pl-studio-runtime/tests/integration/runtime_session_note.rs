@@ -7,27 +7,53 @@ use serde_json::json;
 async fn deferred_session_note_rejects_stale_writer_and_survives_restart() -> Result<()> {
     let mut env = support::Environment::new(
         vec![
-            support::prompt_step("write-note", 0, support::tool_reply(
-                "discover_tools", "select-writer", json!({"ids":["write_session_note"]}),
-            )),
-            support::prompt_step("write-note", 1, support::program_reply(
-                "write_session_note", "write-once", json!({"expectedRevision":0,"content":"kept"}),
-            )),
-            support::prompt_step("write-note", 2, support::tool_reply("exec", "stale-writer", json!({
-                "code":"local ok, err = pcall(tools.write_session_note, args); assert(not ok); return err.message",
-                "args":{"expectedRevision":0,"content":"lost update"}
-            }))),
+            support::prompt_step(
+                "write-note",
+                0,
+                support::tool_reply(
+                    "discover_tools",
+                    "select-writer",
+                    json!({"ids":["write_session_note"]}),
+                ),
+            ),
+            support::prompt_step(
+                "write-note",
+                1,
+                support::tool_reply(
+                    "write_session_note",
+                    "write-once",
+                    json!({"expectedRevision":0,"content":"kept"}),
+                ),
+            ),
+            support::prompt_step(
+                "write-note",
+                2,
+                support::tool_reply(
+                    "write_session_note",
+                    "stale-writer",
+                    json!({"expectedRevision":0,"content":"lost update"}),
+                ),
+            ),
             support::prompt_step("write-note", 3, support::text_reply("done", "written")),
-            support::prompt_step("read-note", 4, support::tool_reply(
-                "discover_tools", "select-reader", json!({"ids":["read_session_note"]}),
-            )),
-            support::prompt_step("read-note", 5, support::program_reply(
-                "read_session_note", "read-again", json!({}),
-            )),
+            support::prompt_step(
+                "read-note",
+                4,
+                support::tool_reply(
+                    "discover_tools",
+                    "select-reader",
+                    json!({"ids":["read_session_note"]}),
+                ),
+            ),
+            support::prompt_step(
+                "read-note",
+                5,
+                support::tool_reply("read_session_note", "read-again", json!({})),
+            ),
             support::prompt_step("read-note", 6, support::text_reply("done", "restored")),
         ],
         Vec::new(),
-    ).await?;
+    )
+    .await?;
     let result = async {
         let thread = env
             .start(ThreadWorkspaceMode::Local, "write-note")
