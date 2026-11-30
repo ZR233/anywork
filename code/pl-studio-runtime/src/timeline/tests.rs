@@ -19,13 +19,21 @@ use super::models::{
 fn make_text_event(
     id: &str,
     kind: HistoryEventKind,
-    role: HistoryTimelineRole,
-    entity_kind: HistoryEntityKind,
     channel: Option<ThreadTextChannel>,
     text: &str,
     turn_id: &str,
     database_id: &str,
 ) -> Result<HistoryEvent> {
+    let (role, entity_kind) = match kind {
+        HistoryEventKind::InputAccepted => {
+            (HistoryTimelineRole::Boundary, HistoryEntityKind::Input)
+        }
+        HistoryEventKind::TextCompleted => (HistoryTimelineRole::Boundary, HistoryEntityKind::Text),
+        HistoryEventKind::ReasoningCompleted => {
+            (HistoryTimelineRole::Work, HistoryEntityKind::Reasoning)
+        }
+        _ => unreachable!("unsupported text fixture event"),
+    };
     let mut event = HistoryEvent::new(id, kind, role, 1_000_000);
     event.occurred_at = Some(1_000_000);
     event.run_id = Some("run-1".into());
@@ -295,8 +303,6 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let user_ev = make_text_event(
         "input-1",
         HistoryEventKind::InputAccepted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Input,
         Some(ThreadTextChannel::User),
         "run ls",
         "turn-1",
@@ -325,8 +331,6 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let work1 = make_text_event(
         "reason-1",
         HistoryEventKind::ReasoningCompleted,
-        HistoryTimelineRole::Work,
-        HistoryEntityKind::Reasoning,
         None,
         "checking workspace",
         "turn-1",
@@ -382,8 +386,6 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let ans = make_text_event(
         "text-1",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "Done!",
         "turn-1",
@@ -550,8 +552,6 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     let b1 = make_text_event(
         "b1",
         HistoryEventKind::InputAccepted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Input,
         Some(ThreadTextChannel::User),
         "first",
         "turn-1",
@@ -570,8 +570,6 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     let b2 = make_text_event(
         "b2",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "second",
         "turn-1",
@@ -590,8 +588,6 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     let b3 = make_text_event(
         "b3",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "third",
         "turn-2",
@@ -817,8 +813,6 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     bus.admit_history(vec![make_text_event(
         "ans-t1",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "turn 1 done",
         "turn-1",
@@ -871,8 +865,6 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let ans1 = make_text_event(
         "ans-t2",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "turn 2 done",
         "turn-2",
@@ -960,8 +952,6 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     bus.admit_history(vec![make_text_event(
         "ans-t3",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "turn 3 done",
         "turn-3",
@@ -1009,8 +999,6 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let prior_input = make_text_event(
         "input-old",
         HistoryEventKind::InputAccepted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Input,
         Some(ThreadTextChannel::User),
         "hello",
         "turn-old",
@@ -1019,8 +1007,6 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let prior_reply = make_text_event(
         "reply-old",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "old reply",
         "turn-old",
@@ -1062,8 +1048,6 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let early_user = make_text_event(
         "input-new",
         HistoryEventKind::InputAccepted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Input,
         Some(ThreadTextChannel::User),
         "live follow-up",
         "turn-new",
@@ -1124,8 +1108,6 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let reply = make_text_event(
         "reply-new",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         &long_reply,
         "turn-new",
@@ -1234,8 +1216,6 @@ async fn leading_work_before_first_boundary_is_materialized_with_no_more_older()
     let boundary = make_text_event(
         "ev-text-1",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "done",
         "turn-1",
@@ -1278,8 +1258,6 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
                 .accept_batch(&[make_text_event(
                     "input",
                     HistoryEventKind::InputAccepted,
-                    HistoryTimelineRole::Boundary,
-                    HistoryEntityKind::Input,
                     Some(ThreadTextChannel::User),
                     "begin",
                     "turn-1",
@@ -1356,8 +1334,6 @@ async fn idle_and_restarted_tail_waits_for_boundary_with_or_without_prior_bounda
         let mut boundary = make_text_event(
             "text",
             HistoryEventKind::TextCompleted,
-            HistoryTimelineRole::Boundary,
-            HistoryEntityKind::Text,
             Some(ThreadTextChannel::Final),
             "done",
             "turn-2",
@@ -1436,8 +1412,6 @@ async fn live_work_ignores_hidden_events_until_boundary() -> Result<()> {
     let mut boundary = make_text_event(
         "ev-b2",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "all set",
         "turn-1",
@@ -1654,8 +1628,6 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
     let mut boundary = make_text_event(
         "ev-b1",
         HistoryEventKind::TextCompleted,
-        HistoryTimelineRole::Boundary,
-        HistoryEntityKind::Text,
         Some(ThreadTextChannel::Final),
         "done text",
         "turn-1",
@@ -1910,8 +1882,6 @@ fn live_status_reasoning_completed_matches_fifo_and_refreshes_preview() -> Resul
     let mut done_1 = make_text_event(
         "ev-r1",
         HistoryEventKind::ReasoningCompleted,
-        HistoryTimelineRole::Work,
-        HistoryEntityKind::Reasoning,
         None,
         "First full reasoning",
         "turn-1",
@@ -1943,8 +1913,6 @@ fn live_status_reasoning_completed_matches_fifo_and_refreshes_preview() -> Resul
     let mut done_2 = make_text_event(
         "ev-r2",
         HistoryEventKind::ReasoningCompleted,
-        HistoryTimelineRole::Work,
-        HistoryEntityKind::Reasoning,
         None,
         "Second completed summary",
         "turn-1",
