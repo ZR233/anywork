@@ -164,7 +164,7 @@ impl Control {
                         name: "view_image",
                         arguments: json!({"path":"concept-image-a.png"}).to_string(),
                     }
-                    .program("view_image")],
+                    .native("view_image")],
                 )),
                 optional: false,
             },
@@ -290,7 +290,7 @@ impl Control {
                         None,
                     ),
                 }
-                .program("exec_command")],
+                .native("exec_command")],
             );
             Step::prompt(
                 Protocol::ResponsesHttp,
@@ -329,7 +329,7 @@ impl Control {
                                 None,
                             ),
                         }
-                        .program("exec_command"),
+                        .native("exec_command"),
                         RealtimeToolCall {
                             item_id: "concept-command-b-item",
                             call_id: "concept-command-b",
@@ -343,7 +343,7 @@ impl Control {
                                 None,
                             ),
                         }
-                        .program("exec_command"),
+                        .native("exec_command"),
                     ],
                 )),
             )
@@ -393,7 +393,7 @@ impl Control {
                 call_id: ["concept-image-a", "concept-image-b", "concept-image-c", "concept-image-failed"][index],
                 name: "view_image",
                 arguments: json!({"path": (["concept-image-a.png", "concept-image-b.png", "concept-image-c.png", "."][index])}).to_string(),
-            }.program("view_image")).collect::<Vec<_>>();
+            }.native("view_image")).collect::<Vec<_>>();
             let mut events = vec![json!({"type":"response.created","response":{"id":"concept-images","model":"fixture-model"}})];
             // A bounded ordinary-atom history for real paging/fill observations.
             // It specifies no backend page size, presentation range, page-count
@@ -1045,10 +1045,7 @@ mod tests {
         assert_eq!(calls[1]["call_id"], "concept-image-b");
         assert_eq!(calls[2]["call_id"], "concept-image-c");
         assert_eq!(calls[3]["call_id"], "concept-image-failed");
-        assert_eq!(
-            calls[3]["arguments"],
-            crate::lua::arguments("view_image", &json!({"path":"."})).to_string()
-        );
+        assert_eq!(calls[3]["arguments"], json!({"path":"."}).to_string());
         let report = fixture.shutdown().await.unwrap();
         assert_eq!(report.consumed_steps, 1);
         assert_eq!(report.requests.len(), rejection_count + 1);
@@ -1690,11 +1687,8 @@ mod tests {
                 assert_eq!(call["name"], TOOL_EXEC_NAME);
                 assert_eq!(
                     call["arguments"],
-                    crate::lua::background_arguments(
-                        "exec_command",
-                        &json!({"command":realtime_parallel_command(tag, lines)})
-                    )
-                    .to_string()
+                    json!({"command":realtime_parallel_command(tag, lines),"background":true})
+                        .to_string()
                 );
             }
         }
@@ -1791,11 +1785,8 @@ mod tests {
         assert_eq!(calls[0]["name"], TOOL_EXEC_NAME);
         assert_eq!(
             calls[0]["arguments"],
-            crate::lua::background_arguments(
-                "exec_command",
-                &json!({"command":realtime_host_cwd_command(),"cwd":host_cwd})
-            )
-            .to_string()
+            json!({"command":realtime_host_cwd_command(),"cwd":host_cwd,"background":true})
+                .to_string()
         );
         assert_eq!(observed[7]["type"], "response.completed");
     }

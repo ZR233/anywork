@@ -21,7 +21,7 @@ pub async fn serve(cancel: bool) -> Result<()> {
         })
         .to_string(),
     }
-    .program("exec_command");
+    .native("exec_command");
     let steps = vec![
         Step::prompt(
             Protocol::ResponsesHttp,

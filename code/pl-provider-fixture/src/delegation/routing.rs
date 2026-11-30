@@ -37,10 +37,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str) -> Progress<Decision> {
                 .contains("DELEGATION_EVALUATION_ONLY"),
         "full inventory/evaluation comments leaked into root system instructions",
     )?;
-    require(
-        flow.request.declared("evaluate_agent"),
-        "both root modes must expose foreground final evaluation",
-    )?;
+    flow.select("evaluation-tool", &["evaluate_agent"])?;
     let routes = if preference == "fixed" {
         require(
             !flow.request.declared("list_delegation_models")

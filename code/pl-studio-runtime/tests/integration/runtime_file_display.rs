@@ -1,6 +1,7 @@
 use crate::support;
 
 use anyhow::{Context, Result, ensure};
+use pl_provider_fixture::{Protocol, Step};
 use pl_studio_runtime::{
     ChatScope, ThreadWorkspaceMode,
     history::{HistoryDemand, HistoryEventsQuery, read_event_body_bytes},
@@ -8,6 +9,67 @@ use pl_studio_runtime::{
 };
 use pl_tool::file_display::saved_file_display_receipt;
 use serde_json::json;
+
+#[tokio::test]
+async fn native_custom_patch_preserves_shell_text_without_discovery() -> Result<()> {
+    const CONTENT: &str = "echo \"$HOME `pwd` $(date)\"\n";
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: literal.sh\n+{}*** End Patch",
+        CONTENT
+    );
+    let env = support::Environment::new(
+        vec![
+            support::prompt_step(
+                "patch literal text",
+                0,
+                support::tool_reply("apply_patch", "patch-call", json!(patch)),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "patch-call",
+                "literal.sh",
+                1,
+                support::text_reply("patched", "patched"),
+            ),
+        ],
+        Vec::new(),
+    )
+    .await?;
+    let result = async {
+        let thread = env
+            .start(ThreadWorkspaceMode::Local, "patch literal text")
+            .await?
+            .thread
+            .id;
+        support::completed_prompt(&env.runtime, &thread, "patch literal text").await?;
+        ensure!(std::fs::read_to_string(env.repo.join("literal.sh"))? == CONTENT);
+        let requests = env.root_provider.recorded();
+        ensure!(
+            requests[0].body["tools"]
+                .as_array()
+                .context("initial tools")?
+                .iter()
+                .any(|tool| tool["type"] == "custom" && tool["name"] == "apply_patch")
+        );
+        let calls = requests
+            .iter()
+            .flat_map(|request| request.body["input"].as_array().into_iter().flatten())
+            .collect::<Vec<_>>();
+        ensure!(
+            !calls.iter().any(|item| item["name"] == "discover_tools"),
+            "ordinary patch unexpectedly required discovery"
+        );
+        ensure!(
+            calls.iter().any(|item| item["type"] == "custom_tool_call"
+                && item["call_id"] == "patch-call"
+                && item["input"] == patch),
+            "custom patch history did not preserve the original text"
+        );
+        Ok(())
+    }
+    .await;
+    env.finish(result).await
+}
 
 async fn public_artifact(
     runtime: &pl_studio_runtime::StudioRuntime,
@@ -112,6 +174,17 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             support::prompt_step(
                 "display",
                 0,
+                support::tool_reply(
+                    "discover_tools",
+                    "display-select",
+                    json!({"ids":["show_files"]}),
+                ),
+            ),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "display-select",
+                "show_files",
+                1,
                 show_files_reply(
                     "display-call",
                     json!({
@@ -124,10 +197,10 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                     }),
                 ),
             ),
-            support::prompt_step("display", 1, support::text_reply("done", "display-done")),
+            support::prompt_step("display", 2, support::text_reply("done", "display-done")),
             support::prompt_step(
                 "again",
-                2,
+                3,
                 show_files_reply(
                     "archive-call",
                     json!({
@@ -139,7 +212,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                     }),
                 ),
             ),
-            support::prompt_step("again", 3, support::text_reply("done", "archive-done")),
+            support::prompt_step("again", 4, support::text_reply("done", "archive-done")),
         ],
         Vec::new(),
     )
@@ -161,12 +234,16 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 .as_str()
                 .is_some_and(|name| name.ends_with("show_files"))
         }));
-        ensure!(catalog.iter().any(|tool| {
-            tool["name"] == "exec"
-                && tool["description"]
-                    .as_str()
-                    .is_some_and(|text| text.contains("tools[\"show_files\"]"))
-        }));
+        let selection = support::receipt(&env.root_provider, "display-select")?;
+        ensure!(selection["unavailableIds"] == json!([]));
+        ensure!(
+            selection["tools"]
+                .as_array()
+                .context("selected tool descriptions")?
+                .iter()
+                .any(|tool| { tool["id"] == "show_files" && tool["lua"]["call"].is_string() }),
+            "show_files selection did not deliver its real Lua binding"
+        );
         ensure!(!catalog.iter().any(|tool| {
             tool["name"]
                 .as_str()

@@ -83,9 +83,10 @@ pub fn replay_tool_arguments() -> String {
     } else {
         "printf 'replay-tool-marker\\n'"
     };
+    let input = crate::lua::arguments("exec_command", &json!({"command":command}));
     format!(
-        "{{ \"code\" : {} }}",
-        crate::lua::arguments("exec_command", &json!({"command":command}))["code"]
+        "{{ \"code\" : {}, \"args\" : {} }}",
+        input["code"], input["args"]
     )
 }
 

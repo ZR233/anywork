@@ -139,10 +139,7 @@ impl<'a> Flow<'a> {
                 } => acknowledgement,
             });
         }
-        require(
-            self.request.declared(tool),
-            &format!("required tool {tool} was not declared after discovery"),
-        )?;
+        self.select(&format!("{label}-select"), &[tool])?;
         let (tool, arguments) = self.request.invocation(tool, arguments);
         Err(Stop::Call(Box::new(Decision::call(
             label, &id, tool, arguments,
@@ -162,7 +159,7 @@ impl<'a> Flow<'a> {
                 .raw(label, tool, arguments)
                 .map(ToolProjection::Immediate);
         };
-        self.resolve_output(call_index, output, label, tool)
+        self.resolve_output(call_index, output, label)
     }
 
     fn resolve_output(
@@ -170,12 +167,15 @@ impl<'a> Flow<'a> {
         call_index: usize,
         output: ToolCallOutput,
         wait_label: &str,
-        tool: &str,
     ) -> Progress<ToolProjection> {
         let task_id = match output {
             ToolCallOutput::Immediate(text) => return Ok(ToolProjection::Immediate(text)),
             ToolCallOutput::Pending { task_id, .. } => task_id,
         };
+        let tool = self.request.input[call_index]
+            .name
+            .as_deref()
+            .context("background call has no tool identity")?;
 
         for retry in 0..8 {
             if let Some(completion) = self
@@ -228,7 +228,7 @@ impl<'a> Flow<'a> {
         else {
             return Err(anyhow::anyhow!("historical tool call {call_id} is missing").into());
         };
-        let text = match self.resolve_output(call_index, output, wait_label, tool)? {
+        let text = match self.resolve_output(call_index, output, wait_label)? {
             ToolProjection::Immediate(text) | ToolProjection::BackgroundSucceeded(text) => text,
             ToolProjection::BackgroundFailed(error) => {
                 return Err(
@@ -357,6 +357,10 @@ impl<'a> Flow<'a> {
 
     pub fn discover(&self) -> Progress<()> {
         let discovered = self.discovered("discover", "delegation_model")?;
+        self.select(
+            "select-model-queries",
+            &["list_delegation_models", "get_delegation_models"],
+        )?;
         require(
             ["list_delegation_models", "get_delegation_models"]
                 .iter()
@@ -372,7 +376,27 @@ impl<'a> Flow<'a> {
     }
 
     pub fn discovered(&self, label: &str, query: &str) -> Progress<DiscoveredTools> {
-        let result: DiscoveredTools = self.read(label, "discover_tools", json!({"query":query}))?;
+        #[derive(Deserialize)]
+        struct Candidate {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        struct Candidates {
+            candidates: Vec<Candidate>,
+            truncated: bool,
+        }
+        let candidates: Candidates = self.read(label, "discover_tools", json!({"query":query}))?;
+        require(
+            !candidates.truncated,
+            "discovery candidates were truncated; narrow the query",
+        )?;
+        let result = DiscoveredTools {
+            tool_ids: candidates
+                .candidates
+                .into_iter()
+                .map(|item| item.id)
+                .collect(),
+        };
         let id = format!("{}-{label}", self.prefix);
         let declaration = self
             .request
@@ -401,6 +425,39 @@ impl<'a> Flow<'a> {
             "discovery result exceeded its bound or has invalid/duplicate tool identities",
         )?;
         Ok(result)
+    }
+
+    pub fn select(&self, label: &str, ids: &[&str]) -> Progress<()> {
+        let missing = ids
+            .iter()
+            .copied()
+            .filter(|id| !self.request.declared(id))
+            .collect::<Vec<_>>();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        #[derive(Deserialize)]
+        struct Selected {
+            id: String,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Selection {
+            tools: Vec<Selected>,
+            unavailable_ids: Vec<String>,
+        }
+        let selected: Selection = self.read(label, "discover_tools", json!({"ids":missing}))?;
+        require(
+            selected.unavailable_ids.is_empty(),
+            "required fixture tools were unavailable",
+        )?;
+        require(
+            missing.iter().all(|id| {
+                selected.tools.iter().any(|tool| tool.id == *id) && self.request.declared(id)
+            }),
+            "exact selection did not install the requested declarations/bindings",
+        )?;
+        Ok(())
     }
 
     /// Read the complete production inventory without rebuilding its qualification rules.

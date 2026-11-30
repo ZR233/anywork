@@ -11,7 +11,7 @@ use pl_studio_runtime::{
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use support::{Environment, program_reply, prompt_step, receipt, text_reply, tool_reply};
+use support::{Environment, prompt_step, receipt, text_reply, tool_reply};
 use support::{completed, submit};
 
 const REPAIR_PATH: &str = ".anywork/lsp/fixture.toml";
@@ -62,13 +62,13 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         &mut steps,
         "failed-discovery",
         "lsp_status",
-        program_reply("lsp_status", "failed-status", json!({})),
+        tool_reply("lsp_status", "failed-status", json!({})),
     );
     after(
         &mut steps,
         "failed-status",
         "failed",
-        program_reply("stat_path", "ordinary-stat", json!({"path":"tracked.txt"})),
+        tool_reply("stat_path", "ordinary-stat", json!({"path":"tracked.txt"})),
     );
     after(
         &mut steps,
@@ -77,7 +77,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         text_reply("failure is isolated", "inspected"),
     );
     let repair = if shell {
-        program_reply(
+        tool_reply(
             "exec_command",
             "repair-file",
             json!({"command":format!(
@@ -88,7 +88,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
             )}),
         )
     } else {
-        program_reply(
+        tool_reply(
             "write_file",
             "repair-file",
             json!({"path":REPAIR_PATH,"mode":"overwrite","content":configuration}),
@@ -130,19 +130,19 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
     steps.push(prompt_step(
         "query repaired server",
         steps.len(),
-        program_reply("lsp_status", "mixed-status", json!({})),
+        tool_reply("lsp_status", "mixed-status", json!({})),
     ));
     after(
         &mut steps,
         "mixed-status",
         "ready",
-        program_reply("lsp_capabilities", "healthy-capabilities", json!({})),
+        tool_reply("lsp_capabilities", "healthy-capabilities", json!({})),
     );
     after(
         &mut steps,
         "healthy-capabilities",
         "fixture",
-        program_reply(
+        tool_reply(
             "lsp_query",
             "real-hover",
             json!({
@@ -263,8 +263,22 @@ async fn wait_thread_lsp(
 }
 
 fn tool_ids(env: &Environment, call: &str) -> Result<Vec<String>> {
-    serde_json::from_value(receipt(&env.root_provider, call)?["toolIds"].clone())
-        .context("actual discover_tools result")
+    let result = receipt(&env.root_provider, call)?;
+    ensure!(
+        result["truncated"] == false,
+        "narrow LSP search was truncated"
+    );
+    result["candidates"]
+        .as_array()
+        .context("actual discovery candidates")?
+        .iter()
+        .map(|candidate| {
+            candidate["id"]
+                .as_str()
+                .map(str::to_owned)
+                .context("candidate id")
+        })
+        .collect()
 }
 
 fn server<'a>(status: &'a Value, id: &str) -> Result<&'a Value> {
@@ -465,16 +479,14 @@ async fn configuration_journey(shell: bool) -> Result<()> {
 
         // Deferred declarations must really have reached the provider, not just a registry view.
         let requests = env.root_provider.recorded();
-        ensure!(requests.iter().any(|request| {
-            request.body["tools"].as_array().is_some_and(|tools| {
-                tools.iter().any(|tool| {
-                    tool["name"] == "exec"
-                        && tool["description"]
-                            .as_str()
-                            .is_some_and(|sdk| sdk.contains("tools[\"lsp_query\"]"))
-                })
-            })
-        }));
+        ensure!(
+            requests.iter().any(|request| {
+                pl_provider_fixture::callable_tool_names(&request.body)
+                    .iter()
+                    .any(|name| name == "lsp_query")
+            }),
+            "selected LSP declaration/binding never reached the provider"
+        );
         let messages = std::fs::read_to_string(env.repo.join("lsp-requests.jsonl"))?
             .lines()
             .map(serde_json::from_str::<Value>)

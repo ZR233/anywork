@@ -231,13 +231,7 @@ pub(super) fn finish_review(
     disposition: Disposition,
     note: &str,
 ) -> Progress<Decision> {
-    for tool in ["exec", "get_tool_task"] {
-        let discovered = flow.discovered(&format!("review-file-tools-{tool}"), tool)?;
-        require(
-            discovered.tool_ids.iter().any(|id| id == tool),
-            "reviewer could not discover the real command/result tool",
-        )?;
-    }
+    flow.select("review-file-tools", &["exec_command", "get_tool_task"])?;
     // Native acceptance runs on the fixture's host platform, as do the existing
     // tool-scroll commands. Preserve the file's actual newline bytes on Windows.
     let command = if cfg!(windows) {
