@@ -76,13 +76,7 @@ pub(crate) async fn prepare_open(
                  these tools. Receipt acceptance is not completion; use `anywork_wait_agent` \
                  cursors and retain actual report identities.\n\
                  Use `anywork_plan_current`, `anywork_plan_next`, and `anywork_plan_history` to \
-                 inspect your own Plan. Call `anywork_request_user_input` for questions that \
-                 require the user's answer. To submit a Plan, call `anywork_plan_transition` \
-                 with `targetState=awaitingConfirmation`, Markdown `content`, and the current \
-                 `expectedRevision`. Call each interactive tool on its own and wait for the \
-                 host card decision. Continue dependent work after the host returns an accepted \
-                 `snapshot.state=approved`. Use revision feedback to update and resubmit. If \
-                 the prompt ended before a decision, move the Plan to `drafting` before resubmitting.\n\
+                 inspect your own Plan.\n\
                  These host MCP tools do not grant recursive child-agent spawning or override \
                  configured filesystem restrictions.\n",
             );
@@ -338,11 +332,15 @@ impl HostMcp {
             true,
             &mut AgentMcpTools(tools),
         )?;
+        let allow_interaction = is_root
+            && workspace
+                .as_deref()
+                .is_none_or(super::acp_workspace_tools::WorkspaceTools::ask_user_enabled);
         if let Some(workspace) = workspace {
             workspace.bind(tools).await?;
         }
         if let Some(wp) = workflow_plan {
-            attach_workflow_and_plan_tools(tools, wp, is_root)?;
+            attach_workflow_and_plan_tools(tools, wp, is_root, allow_interaction)?;
         }
         let handler = Handler {
             host: self.host.clone(),
@@ -424,7 +422,18 @@ impl HostMcp {
         })
     }
 
-    pub(super) fn append_delegation_instructions(&self, instructions: &mut String) {
+    pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
+        if self.tools.contains_key("anywork_request_user_input") {
+            instructions.push_str(
+                "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
+                 Submit a Plan with `anywork_plan_transition`: set `targetState` to \
+                 `awaitingConfirmation` and send Markdown `content` and the current \
+                 `expectedRevision`. Call each interactive tool on its own and wait for the \
+                 host card decision. Continue dependent work after an accepted \
+                 `snapshot.state=approved`. Apply revision feedback and resubmit. If \
+                 the prompt ended before a decision, move the Plan to `drafting` first.\n",
+            );
+        }
         if !self.tools.contains_key("anywork_spawn_agent") {
             return;
         }
@@ -829,7 +838,7 @@ enum AcpPlanToolKind {
     Current,
     Next,
     History,
-    Transition,
+    Transition { allow_confirmation: bool },
 }
 
 /// ACP submits or withdraws a Plan. Feedback and approval arrive through the host card.
@@ -939,11 +948,16 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
                 )
                 .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::Transition => {
+            AcpPlanToolKind::Transition { allow_confirmation } => {
                 let args: AcpPlanTransitionInput = input.decode()?;
                 let outcome = self
                     .owner
-                    .transition_from_tool(args.into(), plan_ctx, &context.cancellation)
+                    .transition_from_tool(
+                        args.into(),
+                        plan_ctx,
+                        &context.cancellation,
+                        allow_confirmation,
+                    )
                     .await
                     .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
                 serde_json::to_value(&outcome).map_err(ToolError::new)?
@@ -1042,6 +1056,7 @@ fn attach_workflow_and_plan_tools(
     tools: &mut BTreeMap<String, HostBinding>,
     owner: Arc<super::acp_business::AcpWorkflowPlanOwner>,
     is_root: bool,
+    allow_interaction: bool,
 ) -> Result<()> {
     use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
     use pl_tool_plan::{
@@ -1050,11 +1065,13 @@ fn attach_workflow_and_plan_tools(
     };
 
     type Owner = super::acp_business::AcpWorkflowPlanOwner;
-    let plan_defs = [
+    let question = allow_interaction.then(|| {
         (
             AcpPlanToolKind::AskUser,
             pl_tool::ask_user::ask_user_tool_definition(),
-        ),
+        )
+    });
+    let plan_defs = [
         (
             AcpPlanToolKind::Current,
             ToolDefinition::json(
@@ -1083,16 +1100,22 @@ fn attach_workflow_and_plan_tools(
             .with_output_schema(output_schema_for::<pl_tool_plan::PlanHistoryResponse>())?,
         ),
         (
-            AcpPlanToolKind::Transition,
+            AcpPlanToolKind::Transition {
+                allow_confirmation: allow_interaction,
+            },
             ToolDefinition::json(
                 PlanTransitionTool::<Owner>::NAME,
-                "Submit Markdown for host confirmation with targetState=awaitingConfirmation and content. Use targetState=drafting to withdraw or revise.",
+                if allow_interaction {
+                    "Submit Markdown for host confirmation with targetState=awaitingConfirmation and content. Use targetState=drafting to withdraw or revise."
+                } else {
+                    "Record or update this agent's Plan. User confirmation is unavailable in this session."
+                },
                 input_schema_for::<AcpPlanTransitionInput>(),
             )?
             .with_output_schema(output_schema_for::<pl_tool_plan::PlanTransitionOutcome>())?,
         ),
     ];
-    for (kind, definition) in plan_defs {
+    for (kind, definition) in question.into_iter().chain(plan_defs) {
         let projection =
             prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
         attach_direct(
@@ -3478,6 +3501,11 @@ mod tests {
         ] {
             ensure!(child_names.iter().any(|name| name == expected));
         }
+        ensure!(
+            !child_names
+                .iter()
+                .any(|name| name == "anywork_request_user_input")
+        );
         ensure!(
             !child_names
                 .iter()

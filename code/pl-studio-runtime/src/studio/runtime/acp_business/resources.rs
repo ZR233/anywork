@@ -275,7 +275,7 @@ impl AcpResources {
             .set(calls)
             .map_err(|_| anyhow::anyhow!("ACP Host MCP metrics already bound"))?;
         self.mcp_injected.store(true, Ordering::Release);
-        service.append_delegation_instructions(&mut instructions);
+        service.append_tool_instructions(&mut instructions);
         Ok(OpenSetup {
             mcp_servers: vec![definition],
             allow_once_for_tool: Some(service.permission_filter()),

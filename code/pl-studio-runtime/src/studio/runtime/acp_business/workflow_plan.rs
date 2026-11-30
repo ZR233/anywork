@@ -435,16 +435,17 @@ impl AcpWorkflowPlanOwner {
         args: PlanTransitionArgs,
         context: AcpPlanToolContext,
         caller: &CancellationToken,
+        allow_confirmation: bool,
     ) -> Result<PlanTransitionOutcome> {
         ensure!(
             !matches!(
                 args.target_state,
                 PlanState::Approved | PlanState::RevisionRequested
             ),
-            "Plan approval and revision are decided by the user in the confirmation card"
+            "Plan approval and revision require a user decision"
         );
         ensure!(!args.force, "ACP Plan transitions do not support force");
-        if args.target_state != PlanState::AwaitingConfirmation {
+        if args.target_state != PlanState::AwaitingConfirmation || !allow_confirmation {
             return Ok(self.transition(args, context).await?);
         }
         let mut wait = self
