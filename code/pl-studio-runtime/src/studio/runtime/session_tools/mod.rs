@@ -105,7 +105,7 @@ pub(crate) fn registrations(
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
         let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), operation, reads:Default::default() };
         let registration = prepared.attach(ToolHandle::new(tool));
-        Ok(if matches!(operation, Operation::Send | Operation::ApprovePlan | Operation::RevisePlan | Operation::Answer | Operation::DecideApproval) { registration.foreground() } else { registration })
+        Ok(if matches!(operation, Operation::Send | Operation::ApprovePlan | Operation::RevisePlan | Operation::Answer | Operation::DecideApproval) { registration.foreground() } else { registration.with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false }) })
     }).collect()
 }
 

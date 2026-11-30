@@ -89,12 +89,17 @@ impl AgentToolSink for NativeAgentTools {
 /// Capability selection is host-owned; this function is the only shared operation enumeration.
 pub(crate) fn register<S: AgentToolSink>(
     host: Arc<AgentHost>,
-    allow_spawn: bool,
-    report_wait: bool,
+    has_children: bool,
+    frozen_mcp: bool,
     sink: &mut S,
 ) -> Result<()> {
     let profiles = host.spawn_profiles();
     let selection = host.delegation();
+    let allow_spawn = host.spawn_enabled()? && !profiles.is_empty();
+    let is_root = host.identity.parent_agent_id.is_none();
+    // Host MCP publishes one catalog for the lifetime of the ACP session. A root
+    // that can spawn needs its follow-up tools in that catalog from the start.
+    let manage_children = has_children || (frozen_mcp && allow_spawn);
     for kind in [
         AgentControlKind::Send,
         AgentControlKind::List,
@@ -102,7 +107,12 @@ pub(crate) fn register<S: AgentToolSink>(
         AgentControlKind::Close,
         AgentControlKind::Spawn,
     ] {
-        if matches!(kind, AgentControlKind::Spawn) && !allow_spawn {
+        let available = match kind {
+            AgentControlKind::Spawn => allow_spawn,
+            AgentControlKind::List => manage_children || frozen_mcp,
+            _ => is_root && manage_children,
+        };
+        if !available {
             continue;
         }
         let Some(definition) = kind.declaration(&profiles, selection.mode)? else {
@@ -110,6 +120,7 @@ pub(crate) fn register<S: AgentToolSink>(
         };
         let options = AgentToolOptions {
             foreground: !matches!(kind, AgentControlKind::List),
+            deferred: !matches!(kind, AgentControlKind::Spawn),
             presentation: match kind {
                 AgentControlKind::Spawn => Some("builtin.spawn_agent@1"),
                 AgentControlKind::Send => Some("builtin.send_message@1"),
@@ -117,7 +128,6 @@ pub(crate) fn register<S: AgentToolSink>(
                 AgentControlKind::Interrupt => Some("builtin.interrupt_agent@1"),
                 AgentControlKind::Close => Some("builtin.close_agent@1"),
             },
-            ..Default::default()
         };
         let prepared = sink.prepare(&definition, options)?;
         let caller = host.identity.clone();
@@ -139,16 +149,18 @@ pub(crate) fn register<S: AgentToolSink>(
         QueryKind::Model,
         QueryKind::Report,
     ] {
-        if matches!(kind, QueryKind::Report) {
-            if !report_wait {
-                continue;
+        let available = match kind {
+            QueryKind::Report => frozen_mcp,
+            QueryKind::Profiles => allow_spawn,
+            QueryKind::Models | QueryKind::Model => {
+                allow_spawn
+                    && selection.mode == crate::DelegationMode::Automatic
+                    && profiles
+                        .iter()
+                        .any(|profile| profile.backend == crate::AgentBackendKind::Native)
             }
-        } else if host.identity.parent_agent_id.is_some() {
-            continue;
-        }
-        if matches!(kind, QueryKind::Models | QueryKind::Model)
-            && selection.mode != crate::DelegationMode::Automatic
-        {
+        };
+        if !available {
             continue;
         }
         let definition = kind.definition()?;

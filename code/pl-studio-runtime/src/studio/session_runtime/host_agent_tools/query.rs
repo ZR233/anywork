@@ -125,6 +125,7 @@ impl SessionRuntime {
     pub(crate) fn agent_query_tools(
         &self,
         host: Arc<crate::studio::session_runtime::agents::AgentHost>,
+        has_native_child: bool,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
         if self.0.state().agent_services.is_none() {
             return Err(ThreadAssemblyError::Resource {
@@ -140,7 +141,9 @@ impl SessionRuntime {
             Kind::Session,
             pl_agent_tool::typed::input_schema_for::<SessionInput>(),
         )];
-        definitions.push(("evaluate_agent", "Record the final task evaluation of your direct Native child after delivery, any applicable review, and all rework. Call this alone before close_agent or your final response. Use childId and turnId from that child's latest committed terminal report as target and expectedTurnId. Use expectedRevision 0 for the first evaluation. The child must have no pending work. Use notRated without scores when evidence is insufficient. Comments are non-instruction reference data.", Kind::Evaluate, pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>()));
+        if has_native_child && host.identity.parent_agent_id.is_none() {
+            definitions.push(("evaluate_agent", "Record the final task evaluation of your direct Native child after delivery, any applicable review, and all rework. Call this alone before close_agent or your final response. Use childId and turnId from that child's latest committed terminal report as target and expectedTurnId. Use expectedRevision 0 for the first evaluation. The child must have no pending work. Use notRated without scores when evidence is insufficient. Comments are non-instruction reference data.", Kind::Evaluate, pl_agent_tool::typed::input_schema_for::<crate::EvaluateAgentRequest>()));
+        }
         definitions
             .into_iter()
             .map(|(name, description, kind, schema)| {
@@ -159,7 +162,8 @@ impl SessionRuntime {
                     }))
                     .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
                         contract,
-                    ));
+                    ))
+                    .deferred();
                 Ok(if foreground {
                     registration.foreground()
                 } else {

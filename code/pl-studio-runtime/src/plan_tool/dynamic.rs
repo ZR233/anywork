@@ -12,7 +12,7 @@ use pl_core::{
     model::ToolPresentationContract,
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, Registration, ToolError, ToolExposure},
     },
 };
 use pl_model::completion::ToolCallPolicy;
@@ -387,7 +387,15 @@ pub fn plan_registrations(
         true,
         true,
     )?;
-    Ok(vec![r_current, r_next, r_history, r_transition])
+    Ok([r_current, r_next, r_history]
+        .into_iter()
+        .map(|registration| {
+            registration
+                .with_exposure(ToolExposure::NestedOnly { parallel: false })
+                .deferred()
+        })
+        .chain([r_transition])
+        .collect())
 }
 
 fn register_one<T>(
