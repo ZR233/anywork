@@ -6,13 +6,13 @@ use super::owner::{attention, classify_send_error};
 use super::session::{ReplySession, ReplyTarget};
 use crate::bots::InboundWorkOutcome;
 use crate::bots::owner::{BotRuntime, ManagedBot};
-use crate::bots::protocol::cardkit::validate_card;
-use crate::bots::protocol::error::FeishuError;
 use crate::bots::storage::MarkOutcome;
 use crate::bots::storage::card::{
     CardAction, CardLifecycle, CardOperationStatus, CardRecovery, CardRecoveryPhase, CardStream,
     hash,
 };
+use crate::connectors::platforms::feishu::protocol::cardkit::validate_card;
+use crate::connectors::platforms::feishu::protocol::error::FeishuError;
 use tokio_util::sync::CancellationToken;
 
 enum CardFailure {

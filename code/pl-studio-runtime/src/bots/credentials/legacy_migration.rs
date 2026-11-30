@@ -2,11 +2,11 @@
 use super::journal::remove_path;
 use super::{io_error, map_io, ref_for_persist};
 use crate::bots::config::{BOT_CONFIG_SCHEMA_VERSION, BotConfigFile, save_config};
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::config::{
     BotCredentialCapability, BotCredentialIoKind, BotCredentialRef, BotCredentialRefKind,
     BotProtectedPayload, BotSecretVersion, try_decode_current_payload,
 };
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::studio::new_id;
 use serde::{Deserialize, Serialize};
 use std::path::Path;

@@ -12,10 +12,10 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use url::Url;
 
-use crate::bots::inbound::InboundAttachment;
-use crate::bots::protocol::download::{LocalResourceFiles, ResourceFiles};
-use crate::bots::protocol::endpoint::EndpointPolicy;
-use crate::bots::protocol::http::FeishuHttp;
+use crate::connectors::platforms::feishu::protocol::download::{LocalResourceFiles, ResourceFiles};
+use crate::connectors::platforms::feishu::protocol::endpoint::EndpointPolicy;
+use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
+use crate::connectors::types::InboundAttachment;
 
 use crate::bots::test_support::Fixture;
 use pl_tool::workspace::{SessionFiles, SessionTempBackend};

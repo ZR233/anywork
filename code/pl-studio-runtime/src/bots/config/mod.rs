@@ -1,5 +1,5 @@
-use super::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::config::BotCredentialRef;
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::studio::unix_seconds;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;

@@ -5,18 +5,19 @@
 
 use super::config::{BotConfigFile, validate_bot_id};
 use super::connect::BotConnectionOwner;
-use super::inbound::{InboundDecision, InboundHost};
+use super::inbound::InboundHost;
 use super::inbound_dispatch::join_inbound_recovery;
 use super::occupancy::OccupancyTasks;
 use super::operation::BotDiagnosticSet;
-use super::protocol::endpoint::EndpointPolicy;
-use super::protocol::error::{FeishuError, FeishuErrorKind};
-use super::protocol::http::FeishuHttp;
-use super::protocol::token::TokenLease;
 use super::registration::ActiveRegistration;
 use super::registry::BotRegistry;
 use super::storage::BotStateStore;
 use crate::config::ConfigRuntime;
+use crate::connectors::platforms::feishu::protocol::endpoint::EndpointPolicy;
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
+use crate::connectors::platforms::feishu::protocol::token::TokenLease;
+use crate::connectors::types::InboundDecision;
 use crate::protocol::{
     BotsCommandReply, CommandDisposition, CommandEffectPoint, ResourceStamp, StudioCommandReceipt,
 };

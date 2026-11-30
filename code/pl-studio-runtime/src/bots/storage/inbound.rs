@@ -15,7 +15,7 @@ pub struct FrozenInbound {
     pub chat_id: String,
     pub content_hash: String,
     pub text: String,
-    pub attachments: Vec<crate::bots::inbound::InboundAttachment>,
+    pub attachments: Vec<crate::connectors::types::InboundAttachment>,
     pub open_id: String,
     pub chat_kind: String,
     pub app_id: String,

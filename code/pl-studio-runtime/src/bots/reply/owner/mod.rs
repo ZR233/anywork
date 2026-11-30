@@ -16,9 +16,9 @@ use super::watch::ReplyWatch;
 use crate::TurnState;
 use crate::bots::InboundWorkOutcome;
 use crate::bots::owner::BotRuntime;
-use crate::bots::protocol::error::FeishuError;
 use crate::bots::storage::FrozenInbound;
 use crate::bots::storage::card::{CardLifecycle, CardOperationStatus};
+use crate::connectors::platforms::feishu::protocol::error::FeishuError;
 use crate::studio::StudioRuntime;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -669,9 +669,9 @@ mod archive_cancellation_tests {
     use super::super::session::bot_input_id;
     use super::*;
     use crate::bots::BotInputRead;
-    use crate::bots::inbound::InboundAttachment;
     use crate::bots::storage::card::{CardBinding, CardStream};
     use crate::bots::test_support::Fixture;
+    use crate::connectors::types::InboundAttachment;
     use std::collections::BTreeSet;
 
     #[tokio::test]

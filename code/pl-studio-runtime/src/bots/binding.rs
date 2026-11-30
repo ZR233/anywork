@@ -3,9 +3,9 @@ use super::InboundWorkOutcome;
 use super::SendAuthority;
 use super::occupancy::{OccupancyBudget, projection_freeze_bytes, studio_title_bytes};
 use super::owner::{BotRuntime, ManagedBot};
-use super::protocol::error::{FeishuError, FeishuErrorKind};
 use super::reply::{binding_failure, recoverable};
 use super::storage::FrozenInbound;
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::protocol::*;
 use crate::studio::StudioRuntime;
 use std::sync::Arc;
@@ -110,7 +110,7 @@ impl BotRuntime {
             expected_binding_revision,
         } = request;
         let managed = self.managed(&bot_id).await?;
-        let content_hash = super::protocol::im::content_hash(
+        let content_hash = crate::connectors::platforms::feishu::protocol::im::content_hash(
             &operation_id,
             &chat_id,
             &format!("{expected_binding_revision}"),

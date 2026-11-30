@@ -3,9 +3,9 @@ use super::text::{ClaimedSend, replay_send, send_text};
 use crate::bots::SendAuthority;
 use crate::bots::occupancy::OccupancyBudget;
 use crate::bots::owner::{BotRuntime, ManagedBot};
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::bots::query::ChatAuthorizer;
 use crate::bots::storage::{SendRecord, SendRecordStatus, SendSegmentFact};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::protocol::*;
 use std::sync::Arc;
 
@@ -157,7 +157,7 @@ impl BotRuntime {
         registry
             .register(
                 "feishu".into(),
-                crate::bots::protocol::files::FeishuFileAdapter {
+                crate::connectors::platforms::feishu::protocol::files::FeishuFileAdapter {
                     http: self.inner.http.clone(),
                     token,
                 },
@@ -187,8 +187,11 @@ impl BotRuntime {
         // 已持久同操作的本地回读：只核对持久指纹与当前来源权限，不联网、不刷新 token、
         // 不读 keyring；不同正文或会话命中同一 operationId 必须显式拒绝。
         if let Some(existing) = managed.store.load_send(&operation_id).await? {
-            let content_hash =
-                crate::bots::protocol::im::content_hash(&operation_id, &chat_id, &text);
+            let content_hash = crate::connectors::platforms::feishu::protocol::im::content_hash(
+                &operation_id,
+                &chat_id,
+                &text,
+            );
             crate::bots::storage::verify_send_identity(
                 &existing,
                 &operation_id,

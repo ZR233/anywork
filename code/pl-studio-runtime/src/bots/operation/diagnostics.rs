@@ -1,5 +1,5 @@
 use crate::BotDiagnostic;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 
 /// 凭据/提交状态无法核实时的固定安全诊断文案。
 const CREDENTIAL_STATE_UNVERIFIED: &str =

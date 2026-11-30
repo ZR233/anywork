@@ -1,10 +1,12 @@
 use super::config::BotConfigFile;
-use super::inbound::{InboundDecision, InboundHost, classify_event};
+use super::inbound::InboundHost;
 use super::owner::{BotRuntime, ManagedBot, RuntimeInboundHost};
-use super::protocol::error::{FeishuError, FeishuErrorKind};
-use super::protocol::http::FeishuHttp;
-use super::protocol::ws::{FeishuWsSession, WsEndpointDiscovery};
 use crate::BotConnectionState;
+use crate::connectors::platforms::feishu::inbound::{InboundPolicy, classify_event};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
+use crate::connectors::platforms::feishu::protocol::ws::{FeishuWsSession, WsEndpointDiscovery};
+use crate::connectors::types::InboundDecision;
 use crate::studio::unix_seconds;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -250,7 +252,8 @@ struct ConnectionOnce<'a> {
 
 async fn connect_once(
     args: &ConnectionOnce<'_>,
-) -> Result<Option<super::protocol::ws::ConnectConfig>, FeishuError> {
+) -> Result<Option<crate::connectors::platforms::feishu::protocol::ws::ConnectConfig>, FeishuError>
+{
     let ConnectionOnce {
         bot_id,
         discovery,
@@ -298,7 +301,11 @@ async fn connect_once(
                         return Ok(Some(config));
                     }
                     Some(event) => {
-                        let decision = classify_event(config, &event.payload, Some(bot_open_id.as_str()));
+                        let decision = classify_event(&event.payload, InboundPolicy {
+                            trusted_users: &config.feishu().trusted_open_ids,
+                            trusted_chats: &config.feishu().trusted_chat_ids,
+                            bot_open_id: Some(bot_open_id.as_str()),
+                        });
                         let ack_ok = match decision {
                             InboundDecision::Ignore => true,
                             other => host.admit(bot_id, other).await.is_ok(),
@@ -316,7 +323,10 @@ async fn connect_once(
     }
 }
 
-fn reconnect_wait(attempt: u32, config: Option<&super::protocol::ws::ConnectConfig>) -> Duration {
+fn reconnect_wait(
+    attempt: u32,
+    config: Option<&crate::connectors::platforms::feishu::protocol::ws::ConnectConfig>,
+) -> Duration {
     let base = config
         .map(|item| item.reconnect_interval)
         .unwrap_or(Duration::from_secs(u64::from(attempt.min(30))));
@@ -408,9 +418,11 @@ impl BotRuntime {
             return Ok(existing);
         }
         let token = self.token(&managed, config).await?;
-        let open_id = super::protocol::im::FeishuIm::new(self.inner.http.clone())
-            .bot_open_id(&token)
-            .await?;
+        let open_id = crate::connectors::platforms::feishu::protocol::im::FeishuIm::new(
+            self.inner.http.clone(),
+        )
+        .bot_open_id(&token)
+        .await?;
         if !host.is_current() {
             return Err(FeishuError::new(
                 FeishuErrorKind::Unavailable,

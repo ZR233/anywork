@@ -3,7 +3,7 @@
 
 use super::{BotStateStore, INBOUND_CLAIM_TTL_SECONDS, inbound_identity, statement, storage};
 use crate::BotDiagnostic;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::studio::unix_seconds;
 use sea_orm::{ConnectionTrait, QueryResult, TransactionTrait, Value};
 use serde::{Deserialize, Serialize};

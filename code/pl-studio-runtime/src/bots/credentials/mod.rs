@@ -4,10 +4,10 @@ mod journal;
 mod legacy_migration;
 
 use crate::bots::config::BotConfigFile;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::config::{
     BotCredentialCapability, BotCredentialIoError, BotCredentialIoKind, BotCredentialRef,
 };
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::{BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate};
 use commit::{
     CredentialChange, abandon_prepared_credentials_with_fs, commit_prepared_credentials_with_fs,

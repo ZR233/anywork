@@ -1,6 +1,6 @@
 //! Thread-scoped reply admission and retained join/ledger responsibilities.
 use super::owner::{BotRuntime, BotRuntimeInner};
-use super::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 /// The reliable archive operation remains the durable seal after this guard drops.

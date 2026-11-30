@@ -1,10 +1,10 @@
-use super::inbound::{ChatKind, InboundDecision};
 use super::occupancy::{OccupancyBudget, generated_id_bytes, projection_freeze_bytes};
 use super::operation::DiagnosticSlot;
 use super::owner::{BotRuntime, ManagedBot};
-use super::protocol::error::{FeishuError, FeishuErrorKind};
 use super::reply::ReplyIdentity;
 use super::storage::{FrozenInbound, InboundAdmit, InboundClaim};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::types::{ChatKind, InboundDecision};
 use crate::studio::new_id;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;

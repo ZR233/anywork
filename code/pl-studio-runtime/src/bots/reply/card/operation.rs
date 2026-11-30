@@ -1,13 +1,15 @@
 use super::{CardFailure, safe_failure};
 use crate::bots::InboundWorkOutcome;
 use crate::bots::owner::{BotRuntime, ManagedBot};
-use crate::bots::protocol::cardkit::{CardSettings, FeishuCardKit, validate_card};
-use crate::bots::protocol::im::FeishuIm;
 use crate::bots::reply::owner::{attention, classify_send_error};
 use crate::bots::reply::session::ReplySession;
 use crate::bots::storage::card::{
     CardAction, CardLifecycle, CardOperationStatus, CardStream, hash,
 };
+use crate::connectors::platforms::feishu::protocol::cardkit::{
+    CardSettings, FeishuCardKit, validate_card,
+};
+use crate::connectors::platforms::feishu::protocol::im::FeishuIm;
 use std::sync::atomic::Ordering;
 use tokio_util::sync::CancellationToken;
 

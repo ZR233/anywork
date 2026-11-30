@@ -1,9 +1,7 @@
 //! Authorized inbound resource download and handoff to the existing attachment admission.
-use super::{
-    BotRuntime,
-    inbound::InboundAttachment,
-    protocol::error::{FeishuError, FeishuErrorKind},
-};
+use super::BotRuntime;
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::types::InboundAttachment;
 use crate::studio::StudioRuntime;
 use sha2::{Digest, Sha256};
 

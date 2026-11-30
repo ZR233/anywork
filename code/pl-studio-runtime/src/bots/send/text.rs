@@ -1,8 +1,8 @@
 use super::plan::{SendPlan, SendRate};
-use crate::bots::protocol::error::FeishuError;
-use crate::bots::protocol::http::FeishuHttp;
-use crate::bots::protocol::im::FeishuIm;
 use crate::bots::storage::{BotStateStore, SendRecord, SendRecordStatus, SendSegmentFact};
+use crate::connectors::platforms::feishu::protocol::error::FeishuError;
+use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
+use crate::connectors::platforms::feishu::protocol::im::FeishuIm;
 
 pub struct ClaimedSend<'a> {
     pub http: &'a FeishuHttp,

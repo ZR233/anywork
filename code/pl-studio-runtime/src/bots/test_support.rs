@@ -1,7 +1,7 @@
 use super::config::BotConfigFile;
 use super::owner::{BotRuntime, ManagedBot};
-use super::protocol::error::FeishuError;
 use super::storage::{FrozenInbound, InboundAdmit};
+use crate::connectors::platforms::feishu::protocol::error::FeishuError;
 use crate::studio::bot_archive_test_host::BotArchiveTestHost;
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
 use crate::{BotSecretUpdate, SaveBotRequest};
@@ -81,7 +81,7 @@ impl Fixture {
         &self,
         chat_id: &str,
         bound: bool,
-        attachments: Vec<crate::bots::inbound::InboundAttachment>,
+        attachments: Vec<crate::connectors::types::InboundAttachment>,
     ) -> Result<FrozenInbound> {
         let creation_id = format!("archive-thread-{chat_id}");
         self.managed
@@ -141,7 +141,7 @@ impl Fixture {
 
     pub(super) async fn attach_transport(
         &mut self,
-        http: super::protocol::http::FeishuHttp,
+        http: crate::connectors::platforms::feishu::protocol::http::FeishuHttp,
     ) -> Result<()> {
         let mut bots = BotRuntime::new(
             self.bots.inner.paths.clone(),

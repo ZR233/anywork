@@ -18,7 +18,7 @@ pub(super) struct ReplySession {
     pub(super) chat_id: String,
     pub(super) message_id: String,
     pub(super) text: String,
-    pub(super) attachments: Vec<crate::bots::inbound::InboundAttachment>,
+    pub(super) attachments: Vec<crate::connectors::types::InboundAttachment>,
     pub(super) worker_id: String,
     pub(super) thread_id: String,
     pub(super) original_input: String,

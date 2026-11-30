@@ -1,8 +1,8 @@
 use super::SendAuthority;
 use super::config::BotConfigFile;
 use super::owner::{BotRuntime, ManagedBot};
-use super::protocol::error::{FeishuError, FeishuErrorKind};
-use super::protocol::im::{FeishuIm, to_product_message};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::im::{FeishuIm, to_product_message};
 use crate::protocol::*;
 
 impl BotRuntime {

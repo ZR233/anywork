@@ -5,7 +5,7 @@ mod worker;
 use self::machine::RegistrationStateMachine;
 use self::worker::{RegistrationJob, RegistrationWorker};
 use crate::bots::owner::{BotRuntime, ReceiptDurability};
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::studio::new_id;
 use crate::{BotRegistrationAttempt, BotsCommandReply};
 use std::time::Instant;

@@ -42,7 +42,7 @@ impl FeishuHttp {
         Self::with_transport(policy, REQUEST_TIMEOUT, Arc::new(LocalResourceFiles))
     }
 
-    pub(in crate::bots) fn with_transport(
+    pub(crate) fn with_transport(
         policy: EndpointPolicy,
         timeout: Duration,
         resource_files: Arc<dyn ResourceFiles>,

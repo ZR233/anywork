@@ -150,7 +150,7 @@ fn markdown_body<'a>(chat_id: &'a str, text: &str, uuid: &'a str) -> SendBody<'a
     }
 }
 
-pub(in crate::bots) fn markdown_request_bytes(chat_id: &str, text: &str, uuid: &str) -> usize {
+pub(crate) fn markdown_request_bytes(chat_id: &str, text: &str, uuid: &str) -> usize {
     serde_json::to_vec(&markdown_body(chat_id, text, uuid))
         .expect("IM request strings serialize")
         .len()

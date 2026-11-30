@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bots::InboundWorkOutcome;
 use crate::bots::owner::BotRuntime;
-use crate::bots::protocol::error::FeishuError;
 use crate::bots::storage::{FrozenInbound, MarkOutcome, WorkFinish};
+use crate::connectors::platforms::feishu::protocol::error::FeishuError;
 
 use crate::bots::archive::archive_error;
 

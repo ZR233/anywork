@@ -1,4 +1,4 @@
-use super::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::state_file::RuntimeStateFile;
 use crate::studio::paths::{SqliteFileMode, sqlite_file_options};
 use crate::studio::unix_seconds;

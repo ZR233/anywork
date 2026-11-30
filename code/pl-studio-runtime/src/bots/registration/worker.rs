@@ -4,8 +4,8 @@ use super::machine::RegistrationFinish;
 use crate::bots::credentials::{CredentialCommit, CredentialDecision};
 use crate::bots::operation::{DiagnosticSlot, RegistrationSave};
 use crate::bots::owner::BotRuntime;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::bots::protocol::registration::{
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::registration::{
     PollRegistration, PollRegistrationOutcome, RegistrationClient,
 };
 use crate::studio::{new_id, unix_seconds};

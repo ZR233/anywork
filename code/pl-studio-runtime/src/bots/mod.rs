@@ -16,7 +16,6 @@ mod media;
 mod occupancy;
 mod operation;
 mod owner;
-mod protocol;
 mod query;
 mod registration;
 mod registry;
@@ -27,12 +26,12 @@ mod storage;
 mod test_support;
 mod workspace;
 
+pub(crate) use crate::connectors::platforms::feishu::protocol::error::FeishuError;
 pub(crate) use archive::BotArchiveGuard;
 pub(crate) use config::load_config;
 pub(crate) use config::validate_bot_id;
 pub(crate) use host::StudioBotSessionHost;
 pub(crate) use owner::BotRuntime;
-pub(crate) use protocol::error::FeishuError;
 
 /// Borrow the handle while waiting so cancellation of the waiter leaves it in the owner's slot.
 async fn join_owned_task(

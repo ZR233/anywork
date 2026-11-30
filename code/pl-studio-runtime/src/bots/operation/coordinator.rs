@@ -9,12 +9,12 @@ use crate::bots::credentials::{
     has_credential_journal, prepare_bot_credentials, recover_bot_directory,
 };
 use crate::bots::owner::ManagedBot;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
-use crate::bots::protocol::token::TokenLease;
 use crate::bots::registry::{
     AppClaim, CandidateSettlement, PendingProjection, duplicate_app_error,
 };
 use crate::bots::storage::BotStateStore;
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::token::TokenLease;
 use crate::{
     BotCredentialAvailability, BotCredentialOperation, BotDiagnostic, BotSecretUpdate,
     BotsCommandReply, SaveBotRequest,

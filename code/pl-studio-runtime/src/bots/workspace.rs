@@ -1,9 +1,6 @@
 //! Bot-owned execution roots; historical session storage retains its canonical identity.
-use super::{
-    BotRuntime,
-    config::BotConfigFile,
-    protocol::error::{FeishuError, FeishuErrorKind},
-};
+use super::{BotRuntime, config::BotConfigFile};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

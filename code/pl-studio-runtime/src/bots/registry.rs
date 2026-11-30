@@ -2,7 +2,7 @@
 use super::connect::WatchSlot;
 use super::operation::{BotDiagnosticSet, BotOperationOwner};
 use super::owner::{BotRuntime, ManagedBot};
-use super::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::{BotCredentialOperation, BotPendingCredentialOperation};
 use std::collections::BTreeMap;
 use std::sync::Arc;

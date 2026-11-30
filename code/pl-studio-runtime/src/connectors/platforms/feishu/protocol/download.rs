@@ -7,7 +7,7 @@ use tempfile::NamedTempFile;
 use tokio_util::sync::CancellationToken;
 
 /// Filesystem operations run inside the download owner's blocking jobs.
-pub(in crate::bots) trait ResourceFiles: Send + Sync {
+pub(crate) trait ResourceFiles: Send + Sync {
     fn create(
         &self,
         destination: &Path,
@@ -21,7 +21,7 @@ pub(in crate::bots) trait ResourceFiles: Send + Sync {
     ) -> std::io::Result<()>;
 }
 
-pub(in crate::bots) struct LocalResourceFiles;
+pub(crate) struct LocalResourceFiles;
 
 impl ResourceFiles for LocalResourceFiles {
     fn create(

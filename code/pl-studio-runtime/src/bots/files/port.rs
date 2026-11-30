@@ -1,4 +1,3 @@
-use crate::bots::protocol::error::FeishuError;
 use crate::bots::{
     SendAuthority,
     owner::BotRuntime,
@@ -8,6 +7,7 @@ use crate::channel_output::{
     ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget, FileDelivery,
     PlatformMessageId,
 };
+use crate::connectors::platforms::feishu::protocol::error::FeishuError;
 use tokio_util::sync::CancellationToken;
 
 /// Source assembly for today's Feishu inbound owner. No credential access or HTTP
@@ -109,7 +109,7 @@ fn preflight_error(error: FeishuError) -> ChannelDeliveryResult {
 
 impl ChannelOutputPort for FeishuOutputPort {
     fn deferred_file_limit(&self) -> Option<u64> {
-        Some(crate::bots::protocol::files::FILE_UPLOAD_MAX_BYTES)
+        Some(crate::connectors::platforms::feishu::protocol::files::FILE_UPLOAD_MAX_BYTES)
     }
 
     async fn send_caption(

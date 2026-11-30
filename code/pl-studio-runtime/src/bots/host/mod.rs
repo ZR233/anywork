@@ -1,6 +1,6 @@
 use super::SendAuthority;
 use super::owner::BotRuntime;
-use super::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::{
     BotConnectionState, BotConversation, BotMessage, BotSendSegment, BotSendStatus,
     StudioCommandReceipt,

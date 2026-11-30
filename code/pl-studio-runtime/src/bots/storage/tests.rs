@@ -258,11 +258,11 @@ async fn migrated_ledger_reopens_media_without_duplicate_admission() -> anyhow::
     media.message_id = "media-after-migration".into();
     media.content_hash = "media-content".into();
     media.attachments = vec![
-        crate::bots::inbound::InboundAttachment::File {
+        crate::connectors::types::InboundAttachment::File {
             key: "file-key".into(),
             filename: "中文证据.txt".into(),
         },
-        crate::bots::inbound::InboundAttachment::Image {
+        crate::connectors::types::InboundAttachment::Image {
             key: "image-key".into(),
         },
     ];

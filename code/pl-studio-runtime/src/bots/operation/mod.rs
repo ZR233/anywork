@@ -10,7 +10,7 @@ use executor::SerialOperationExecutor;
 use crate::bots::config::{validate_app_id, validate_bot_id};
 use crate::bots::credentials::{CredentialCommit, has_credential_journal};
 use crate::bots::owner::BotRuntime;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::studio::new_id;
 use crate::{BotsCommandReply, SaveBotRequest};
 use std::collections::BTreeSet;

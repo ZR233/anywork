@@ -11,7 +11,7 @@
 //! 读取，这里不保存任何能力缓存，也不参与业务判断。
 
 use super::owner::BotRuntime;
-use super::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

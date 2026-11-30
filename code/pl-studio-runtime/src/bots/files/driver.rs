@@ -1,9 +1,9 @@
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::bots::send::{SendPermit, SendRate};
 use crate::bots::storage::{BotStateStore, SendRecord, SendRecordStatus, SendSegmentFact};
 use crate::channel_output::{
     ChannelError, ChannelRegistry, ChannelTarget, FileDelivery, UploadHandle,
 };
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::future::Future;

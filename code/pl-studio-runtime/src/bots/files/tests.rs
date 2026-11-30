@@ -2,7 +2,6 @@ use super::driver::DeliveryStage;
 use super::*;
 use crate::bots::{
     owner::BotRuntime,
-    protocol::download::LocalResourceFiles,
     send::SendRate,
     storage::{BotStateStore, FrozenInbound, SendRecord, SendRecordStatus, SendSegmentFact},
 };
@@ -10,11 +9,14 @@ use crate::channel_output::{
     ChannelDeliveryResult, ChannelError, ChannelOutputBinding, ChannelRegistry, ChannelTarget,
     FileDelivery, PlatformMessageId, UploadHandle,
 };
+use crate::connectors::platforms::feishu::protocol::download::LocalResourceFiles;
 use tokio_util::sync::CancellationToken;
 
 use crate::AttachmentModality;
-use crate::bots::protocol::{endpoint::EndpointPolicy, files::FeishuFileAdapter, http::FeishuHttp};
 use crate::channel_output::{ChannelAdapter, FileCapabilities};
+use crate::connectors::platforms::feishu::protocol::{
+    endpoint::EndpointPolicy, files::FeishuFileAdapter, http::FeishuHttp,
+};
 use pl_core::context::ResourceReference;
 use pl_provider_fixture::feishu::{
     CallKind, DIRECT_CHAT_ID, FeishuPeer, SendDisposition, TENANT_ACCESS_TOKEN,

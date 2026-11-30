@@ -4,7 +4,7 @@ use crate::bots::config::{
     BotConfigFile, decode_config_snapshot_at, encode_config_snapshot, load_config, save_config,
     save_recognized_config,
 };
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 

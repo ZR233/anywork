@@ -1,7 +1,7 @@
 //! Serial async operations and retained blocking task ownership.
 use super::{BotMutation, BotOperationOwner, RegistrationSave};
 use crate::bots::credentials::CredentialCommit;
-use crate::bots::protocol::error::{FeishuError, FeishuErrorKind};
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::{BotSecretUpdate, BotsCommandReply};
 use std::future::Future;
 use std::sync::Arc;
