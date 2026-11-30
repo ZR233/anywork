@@ -7,7 +7,7 @@ use crate::history::{
     HistoryEventKind, HistoryEventMeta, HistoryLimits, HistoryStore, HistoryTimelineRole,
     PendingBody, pack_bodies,
 };
-use crate::{ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome, Thread, ThreadTextChannel};
+use crate::{ChatDeliveryKind, ChatSourceId, ChatTerminalOutcome, ThreadTextChannel};
 
 use super::conversation_feed::{ConversationFeed, SessionMetaLayer};
 use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTERVAL};
@@ -16,11 +16,6 @@ use super::models::{
     ConversationEvent, LiveStatusPhase, TimelineItem, TimelinePatch, WorkGroupMember,
 };
 
-fn test_thread(id: &str) -> Thread {
-    Thread::placeholder(id)
-}
-
-#[allow(clippy::too_many_arguments)]
 fn make_text_event(
     id: &str,
     kind: HistoryEventKind,
@@ -280,11 +275,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
     let db_id = store.database_id().to_owned();
-    let bus = MetaEventBus::open(
-        test_thread("thread-1"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
+    let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
 
     let meta = SessionMetaLayer::empty("thread-1").snapshot();
     let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
@@ -553,11 +544,7 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-pages", HistoryLimits::default()).await?;
     let db_id = store.database_id().to_owned();
-    let bus = MetaEventBus::open(
-        test_thread("thread-pages"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
+    let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
 
     // Build: B1 (user) -> W1 (tool) -> B2 (assistant) -> W2 (tool) -> B3 (assistant)
     let b1 = make_text_event(
@@ -739,11 +726,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-multi", HistoryLimits::default()).await?;
     let db_id = store.database_id().to_owned();
-    let bus = MetaEventBus::open(
-        test_thread("thread-multi"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
+    let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
 
     let feed1 = ConversationFeed::open_static(
         "thread-multi",
@@ -1021,11 +1004,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let db_id = store.database_id().to_owned();
 
     // Seed one completed user turn while still cold.
-    let prior_bus = MetaEventBus::open(
-        test_thread("thread-cold-live"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
+    let prior_bus =
+        MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
     let prior_input = make_text_event(
         "input-old",
         HistoryEventKind::InputAccepted,
@@ -1078,11 +1058,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
 
     // Now start a live bus, admit an early commit BEFORE sending bus on watch (testing catchup!),
     // then attach it and emit a live streaming event.
-    let live_bus = MetaEventBus::open(
-        test_thread("thread-cold-live"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
+    let live_bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
     let early_user = make_text_event(
         "input-new",
         HistoryEventKind::InputAccepted,
@@ -1210,11 +1186,8 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
             break snapshot.revision;
         }
     };
-    let restarted_bus = MetaEventBus::open(
-        test_thread("thread-cold-live"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
+    let restarted_bus =
+        MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
     bus_tx.send(Some(restarted_bus.clone()))?;
     restarted_bus
         .emit_core_event(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
@@ -1729,531 +1702,6 @@ async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -
         .unwrap();
     assert!(matches!(idle.phase, LiveStatusPhase::Idle));
 
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_bus_admits_history_only_from_the_ordered_handoff() -> Result<()> {
-    use pl_core::{
-        context::{AgentMessageKind, OpaquePayload},
-        thread::{ThreadHandle, inbox::ThreadMessage},
-    };
-    use std::num::NonZeroUsize;
-
-    let temp = tempfile::tempdir()?;
-    let id = "ordered-handoff";
-    let store = HistoryStore::open(
-        &temp.path().join("history.sqlite"),
-        id,
-        HistoryLimits::default(),
-    )
-    .await?;
-    tokio::time::pause();
-    let thread = ThreadHandle::start_current(id.into(), None)?;
-    let mut child = test_thread(id);
-    child.parent_thread_id = Some("source".into());
-    let bus = MetaEventBus::open(child, store.clone(), thread.runtime_epoch());
-    bus.observe_loop(thread.clone());
-    for message in ["first", "second"] {
-        thread
-            .send_message(ThreadMessage {
-                id: message.into(),
-                source_id: "agent:source".into(),
-                kind: AgentMessageKind::Unclassified,
-                payload: OpaquePayload::text(message),
-                context: Vec::new(),
-            })
-            .await?;
-    }
-    let exports = thread.history_export_page(0, NonZeroUsize::new(8).unwrap())?;
-    let last = exports.last().unwrap().effect.sequence;
-    assert!(
-        tokio::time::timeout(Duration::from_millis(10), bus.wait_admitted_commit(last))
-            .await
-            .is_err(),
-        "the lossy observer must not admit an export while the ordered handoff is held"
-    );
-    tokio::time::resume();
-    for export in exports {
-        bus.ensure_durable_commit(id, export).await;
-    }
-    bus.flush_through_commit(last).await?;
-    let (_, originals, _) = store
-        .reader()
-        .events_window(
-            crate::history::HistoryEventsQuery::Originals {
-                scope: crate::ChatScope {
-                    query_class: crate::ChatClassFilter::All {},
-                    parent_id: None,
-                },
-            },
-            None,
-            None,
-            true,
-            crate::history::HistoryDemand::default(),
-        )
-        .await?;
-    let received = originals
-        .iter()
-        .filter_map(|record| match &record.source {
-            Some(ChatSourceId::InboxMessage { message_id, .. })
-                if record.kind == HistoryEventKind::InboxMessageReceived =>
-            {
-                Some((record.seq, message_id.as_str()))
-            }
-            _ => None,
-        })
-        .collect::<std::collections::BTreeMap<_, _>>();
-    assert_eq!(
-        received.into_values().collect::<Vec<_>>(),
-        ["first", "second"]
-    );
-    thread.close().await?;
-    bus.close().await;
-    store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_bus_preserves_original_child_input_when_consumption_arrives_first() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let db_path = temp.path().join("child-history.sqlite");
-    let store = HistoryStore::open(&db_path, "child-1", HistoryLimits::default()).await?;
-
-    let mut child = test_thread("child-1");
-    child.parent_thread_id = Some("parent-1".into());
-
-    let bus = MetaEventBus::open(
-        child,
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
-
-    let payload: pl_core::context::OpaquePayload = serde_json::from_value(serde_json::json!({
-        "format": "text/plain",
-        "version": 1,
-        "content": "child inbox instruction",
-    }))?;
-    let inbox = pl_core::thread::inbox::InboxRecord {
-        sequence: 1,
-        message: pl_core::thread::inbox::ThreadMessage {
-            id: "msg-1".into(),
-            source_id: "agent:parent-1".into(),
-            kind: pl_core::context::AgentMessageKind::Unclassified,
-            payload,
-            context: Vec::new(),
-        },
-    };
-    let state = pl_core::thread::ThreadSnapshot {
-        inbox: std::sync::Arc::from([inbox.clone()]),
-        ..Default::default()
-    };
-    // An observer installed after receipt may see the live consumption commit before replay
-    // supplies the older admission. Only the original admission owns the message identity.
-    let consumed = std::sync::Arc::new(pl_core::thread::HistoryExport {
-        effect: std::sync::Arc::new(pl_core::thread::ThreadEffectBatch {
-            thread_id: "child-1".into(),
-            sequence: 2,
-            committed_at: 2_000,
-            consumed_messages: Some(1),
-            ..Default::default()
-        }),
-        state: state.clone(),
-        output_claim: None,
-    });
-    bus.ensure_durable_commit("child-1", consumed).await;
-    bus.wait_admitted_commit(2).await?;
-
-    let effect = pl_core::thread::ThreadEffectBatch {
-        thread_id: "child-1".into(),
-        sequence: 1,
-        committed_at: 1_000,
-        inbox: std::sync::Arc::from([inbox]),
-        ..Default::default()
-    };
-    let export = std::sync::Arc::new(pl_core::thread::HistoryExport {
-        effect: std::sync::Arc::new(effect),
-        state,
-        output_claim: None,
-    });
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(std::sync::Arc::new(
-        pl_core::thread::CoreCommitEvent {
-            thread_id: "child-1".into(),
-            sequence: 1,
-            export,
-        },
-    )))
-    .await;
-    bus.wait_admitted_commit(1).await?;
-
-    let reader = store.reader();
-    let (_, originals, _) = reader
-        .events_window(
-            crate::history::HistoryEventsQuery::Originals {
-                scope: crate::ChatScope {
-                    query_class: crate::ChatClassFilter::All {},
-                    parent_id: None,
-                },
-            },
-            None,
-            None,
-            true,
-            crate::history::HistoryDemand::default(),
-        )
-        .await?;
-    let item_id = crate::studio::thread_projection::order::message_id("msg-1");
-    let inbox_events: Vec<_> = originals
-        .iter()
-        .filter(|ev| ev.entity_id.as_deref() == Some(item_id.as_str()))
-        .collect();
-    assert_eq!(inbox_events.len(), 1);
-    assert_eq!(inbox_events[0].kind, HistoryEventKind::InboxMessageReceived);
-    assert_eq!(inbox_events[0].occurred_at, Some(1_000_000));
-    assert!(matches!(
-        inbox_events[0].source,
-        Some(ChatSourceId::InboxMessage { ref message_id, .. }) if message_id == "msg-1"
-    ));
-
-    bus.close().await;
-    store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_bus_admits_only_new_records_from_mixed_replays() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("history.sqlite");
-    let store = HistoryStore::open(&path, "mixed-replay", HistoryLimits::default()).await?;
-    let event = |id: &str| {
-        HistoryEvent::new(
-            id,
-            HistoryEventKind::RunStarted,
-            HistoryTimelineRole::Hidden,
-            1,
-        )
-    };
-    store.accept_batch(&[event("seen")]).await?;
-    store.flush().await?;
-    store.close().await?;
-    let store = HistoryStore::open(&path, "mixed-replay", HistoryLimits::default()).await?;
-    let bus = MetaEventBus::open(
-        test_thread("mixed-replay"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
-    let mut replay = event("seen");
-    replay.payload_json = r#"{"ignored":true}"#.into();
-    assert_eq!(
-        bus.admit_history(vec![event("new-a"), replay, event("new-b")])
-            .await?,
-        [2, 3]
-    );
-    store.flush().await?;
-    let rows = store.reader().committed_events_after(1, 3, 2).await?;
-    let ids: Vec<_> = rows.iter().map(|record| record.event_id.as_str()).collect();
-    assert_eq!(ids, ["new-a", "new-b"]);
-    bus.close().await;
-    store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_bus_records_hidden_input_lifecycle_and_step_preemption_events() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let db_path = temp.path().join("meta-events.sqlite");
-    let store = HistoryStore::open(&db_path, "meta-events", HistoryLimits::default()).await?;
-    let bus = MetaEventBus::open(
-        test_thread("meta-events"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
-
-    let make_hidden_input = |id: &str,
-                             ordinal: u64,
-                             revision: u64,
-                             state: pl_core::thread::input::InputState|
-     -> Result<pl_core::thread::input::InputRecord> {
-        Ok(pl_core::thread::input::InputRecord {
-            accepted_sequence: 1,
-            input: pl_core::thread::input::ThreadInput {
-                id: id.into(),
-                purpose: pl_core::thread::input::InputPurpose::Message,
-                payload: pl_core::context::OpaquePayload::new(
-                    "pl.studio.prompt",
-                    1,
-                    r#"{"text":"hidden","presentation":"hidden","attachments":[]}"#,
-                )?,
-                context: vec![pl_core::context::ContextContent::Text {
-                    text: "hidden".into(),
-                }],
-            },
-            ordinal,
-            revision,
-            state,
-        })
-    };
-    let consumed_state = pl_core::thread::input::InputState::Consumed {
-        turn_id: "turn-1".into(),
-        attempt_id: "att-1".into(),
-    };
-    let discarded_state = pl_core::thread::input::InputState::Discarded;
-    let state = pl_core::thread::ThreadSnapshot {
-        inputs: std::sync::Arc::from([
-            make_hidden_input("in-1", 1, 2, consumed_state.clone())?,
-            make_hidden_input("in-2", 2, 3, discarded_state.clone())?,
-        ]),
-        ..Default::default()
-    };
-    let inputs = std::sync::Arc::from([
-        pl_core::thread::input::InputChange::Transition {
-            id: "in-1".into(),
-            ordinal: 1,
-            revision: 2,
-            state: consumed_state,
-            context_record_id: Some("input:in-1".into()),
-            injected_mid_turn: true,
-        },
-        pl_core::thread::input::InputChange::Transition {
-            id: "in-2".into(),
-            ordinal: 2,
-            revision: 3,
-            state: discarded_state,
-            context_record_id: None,
-            injected_mid_turn: false,
-        },
-    ]);
-    let step_preemptions = std::sync::Arc::from([pl_core::thread::StepPreemptionEvent {
-        seq: 1,
-        turn_id: "turn-1".into(),
-        attempt_id: Some("att-1".into()),
-        phase: pl_core::thread::PreemptedStepPhase::Streaming,
-        trigger_input_ids: vec!["in-3".into()],
-        partial_record_id: Some("att-1:partial".into()),
-    }]);
-
-    let commit = std::sync::Arc::new(pl_core::thread::CoreCommitEvent {
-        thread_id: "meta-events".into(),
-        sequence: 1,
-        export: std::sync::Arc::new(pl_core::thread::HistoryExport {
-            effect: std::sync::Arc::new(pl_core::thread::ThreadEffectBatch {
-                thread_id: "meta-events".into(),
-                sequence: 1,
-                committed_at: 1_000,
-                inputs,
-                step_preemptions,
-                ..Default::default()
-            }),
-            state,
-            output_claim: None,
-        }),
-    });
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
-        .await;
-    bus.wait_admitted_commit(1).await?;
-
-    let reader = store.reader();
-    let (_, originals, _) = reader
-        .events_window(
-            crate::history::HistoryEventsQuery::AllEvents,
-            None,
-            None,
-            true,
-            crate::history::HistoryDemand::default(),
-        )
-        .await?;
-
-    let consumed = originals
-        .iter()
-        .find(|ev| ev.kind == HistoryEventKind::InputConsumed)
-        .expect("InputConsumed meta event should be recorded");
-    assert_eq!(consumed.timeline_role, HistoryTimelineRole::Hidden);
-    let consumed_json: serde_json::Value = serde_json::from_str(&consumed.payload_json)?;
-    assert_eq!(consumed_json["factType"], "input_consumed");
-    assert_eq!(consumed_json["inputId"], "in-1");
-    assert_eq!(consumed_json["contextRecordId"], "input:in-1");
-    assert_eq!(consumed_json["injectedMidTurn"], true);
-
-    let discarded = originals
-        .iter()
-        .find(|ev| ev.kind == HistoryEventKind::InputDiscarded)
-        .expect("InputDiscarded meta event should be recorded");
-    assert_eq!(discarded.timeline_role, HistoryTimelineRole::Hidden);
-    let discarded_json: serde_json::Value = serde_json::from_str(&discarded.payload_json)?;
-    assert_eq!(discarded_json["factType"], "input_discarded");
-    assert_eq!(discarded_json["inputId"], "in-2");
-
-    let preempted = originals
-        .iter()
-        .find(|ev| ev.kind == HistoryEventKind::StepPreempted)
-        .expect("StepPreempted meta event should be recorded");
-    assert_eq!(preempted.timeline_role, HistoryTimelineRole::Hidden);
-    let preempted_json: serde_json::Value = serde_json::from_str(&preempted.payload_json)?;
-    assert_eq!(preempted_json["factType"], "step_preempted");
-    assert_eq!(preempted_json["attemptId"], "att-1");
-    assert_eq!(preempted_json["phase"], "streaming");
-    assert_eq!(
-        preempted_json["triggerInputIds"],
-        serde_json::json!(["in-3"])
-    );
-    assert_eq!(preempted_json["partialRecordId"], "att-1:partial");
-
-    let mut layer = super::timeline_layer::TimelineDataLayer::new();
-    match layer.load_initial_page(&reader, 10, false).await? {
-        TimelinePatch::Reset { items, .. } => assert!(items.is_empty()),
-        other => panic!("hidden meta events must not render visible items: {other:?}"),
-    }
-
-    bus.close().await;
-    store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn meta_bus_streaming_soft_preemption_keeps_partial_text_and_suppresses_interrupted_receipt()
--> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let db_path = temp.path().join("soft-preempt.sqlite");
-    let store = HistoryStore::open(&db_path, "soft-preempt", HistoryLimits::default()).await?;
-    let bus = MetaEventBus::open(
-        test_thread("soft-preempt"),
-        store.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
-    );
-
-    let attempt_update = pl_core::thread::journal::AttemptUpdate {
-        request_metadata: None,
-        usage_binding: None,
-        tool_projection: None,
-        turn_id: "turn-1".into(),
-        attempt_id: "att-1".into(),
-        retry_of: None,
-        input_revision: 1,
-        tools: std::sync::Arc::from([]),
-        outcome: pl_core::thread::AttemptOutcome::Cancelled {
-            result: Err(std::sync::Arc::new(pl_core::model::ModelError {
-                kind: pl_core::model::ModelFailureKind::Cancelled,
-                context_recovery: None,
-                source: None,
-                details: None,
-                usage: Box::default(),
-            })),
-        },
-        input_estimate: None,
-    };
-    let partial_record = pl_core::context::ContextRecord {
-        tool_data: Default::default(),
-        id: "att-1:partial".into(),
-        turn_id: Some("turn-1".into()),
-        source: pl_core::context::ContextSource::Assistant,
-        content: vec![pl_core::context::ContextContent::Text {
-            text: "partial work".into(),
-        }],
-        tool_calls: Vec::new(),
-    };
-    let preemptions = std::sync::Arc::from([pl_core::thread::StepPreemptionEvent {
-        seq: 1,
-        turn_id: "turn-1".into(),
-        attempt_id: Some("att-1".into()),
-        phase: pl_core::thread::PreemptedStepPhase::Streaming,
-        trigger_input_ids: vec!["in-2".into()],
-        partial_record_id: Some("att-1:partial".into()),
-    }]);
-
-    let state = pl_core::thread::ThreadSnapshot {
-        context: pl_core::context::ContextSnapshot {
-            revision: 1,
-            records: std::sync::Arc::from([partial_record.clone()]),
-        },
-        ..Default::default()
-    };
-    let effect = pl_core::thread::ThreadEffectBatch {
-        thread_id: "soft-preempt".into(),
-        sequence: 1,
-        committed_at: 1_000,
-        context: Some(pl_core::thread::journal::ContextChange::Append {
-            revision: 1,
-            records: std::sync::Arc::from([partial_record]),
-        }),
-        attempt: Some(attempt_update),
-        step_preemptions: preemptions,
-        ..Default::default()
-    };
-    let commit = std::sync::Arc::new(pl_core::thread::CoreCommitEvent {
-        thread_id: "soft-preempt".into(),
-        sequence: 1,
-        export: std::sync::Arc::new(pl_core::thread::HistoryExport {
-            effect: std::sync::Arc::new(effect),
-            state,
-            output_claim: None,
-        }),
-    });
-    bus.emit_core_event(pl_core::thread::CoreEvent::Durable(commit))
-        .await;
-    bus.wait_admitted_commit(1).await?;
-
-    let (_, originals, _) = store
-        .reader()
-        .events_window(
-            crate::history::HistoryEventsQuery::Originals {
-                scope: crate::ChatScope {
-                    query_class: crate::ChatClassFilter::All {},
-                    parent_id: None,
-                },
-            },
-            None,
-            None,
-            true,
-            crate::history::HistoryDemand::default(),
-        )
-        .await?;
-    assert!(
-        !originals
-            .iter()
-            .any(|ev| ev.kind == HistoryEventKind::TurnReceiptRecorded),
-        "soft preemption must not emit interrupted TurnReceiptRecorded"
-    );
-    assert!(
-        originals.iter().any(|ev| {
-            ev.kind == HistoryEventKind::TextCompleted
-                && ev.timeline_role == HistoryTimelineRole::Boundary
-        }),
-        "partial assistant text should be preserved as Boundary TextCompleted"
-    );
-
-    let mut hot = super::timeline_layer::TimelineDataLayer::new();
-    let hot_items = match hot.load_initial_page(&store.reader(), 10, true).await? {
-        TimelinePatch::Reset { items, .. } => items,
-        other => panic!("expected hot Reset, got {other:?}"),
-    };
-    assert!(
-        hot_items.iter().any(|item| matches!(
-            item,
-            TimelineItem::AssistantText {
-                channel,
-                outcome,
-                is_final_turn_delivery: false,
-                text,
-                ..
-            } if channel == "commentary" && outcome == "completed" && text == "partial work"
-        )),
-        "expected completed non-final partial commentary item, got {hot_items:?}"
-    );
-
-    store.flush().await?;
-    bus.close().await;
-    store.close().await?;
-
-    let reopened = HistoryStore::open(&db_path, "soft-preempt", HistoryLimits::default()).await?;
-    let mut cold = super::timeline_layer::TimelineDataLayer::new();
-    let cold_items = match cold
-        .load_initial_page(&reopened.reader(), 10, false)
-        .await?
-    {
-        TimelinePatch::Reset { items, .. } => items,
-        other => panic!("expected cold Reset, got {other:?}"),
-    };
-    assert_eq!(hot_items, cold_items);
-    reopened.close().await?;
     Ok(())
 }
 

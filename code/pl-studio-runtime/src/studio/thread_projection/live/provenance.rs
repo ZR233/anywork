@@ -215,7 +215,9 @@ fn event_kind_for_draft(atom: &ChatAtom) -> HistoryEventKind {
 }
 
 fn draft_timeline_role(atom: &ChatAtom) -> HistoryTimelineRole {
-    if crate::studio::thread_projection::hidden(atom) {
+    if atom.kind == ChatAtomKind::Compaction {
+        HistoryTimelineRole::Boundary
+    } else if crate::studio::thread_projection::hidden(atom) {
         HistoryTimelineRole::Hidden
     } else if crate::studio::thread_projection::work(atom) {
         HistoryTimelineRole::Work
@@ -224,6 +226,122 @@ fn draft_timeline_role(atom: &ChatAtom) -> HistoryTimelineRole {
     } else {
         HistoryTimelineRole::Boundary
     }
+}
+
+fn lifecycle_audit_events(
+    effect: &ThreadEffectBatch,
+    run: RuntimeEpoch,
+    recorded_at: i64,
+) -> Vec<HistoryEvent> {
+    let run_str = run.to_string();
+    let mut events = Vec::new();
+    for change in effect.inputs.iter() {
+        let pl_core::thread::input::InputChange::Transition {
+            id,
+            ordinal,
+            revision,
+            state: input_state,
+            context_record_id,
+            injected_mid_turn,
+        } = change
+        else {
+            continue;
+        };
+        match input_state {
+            pl_core::thread::input::InputState::Consumed {
+                turn_id,
+                attempt_id,
+            } => {
+                let event_id = format!(
+                    "input-consumed:{run_str}:{}:{id}:{revision}",
+                    effect.sequence
+                );
+                let mut ev = HistoryEvent::new(
+                    event_id,
+                    HistoryEventKind::InputConsumed,
+                    HistoryTimelineRole::Hidden,
+                    recorded_at,
+                );
+                ev.occurred_at = Some(recorded_at);
+                ev.run_id = Some(run_str.clone());
+                ev.turn_id = Some(turn_id.clone());
+                ev.attempt_id = Some(attempt_id.clone());
+                ev.entity_id = Some(id.clone());
+                ev.source = Some(ChatSourceId::Input {
+                    input_id: id.clone(),
+                });
+                ev.payload_schema = "anywork.business/1".into();
+                ev.payload_json = serde_json::json!({
+                    "factType": "input_consumed",
+                    "inputId": id,
+                    "ordinal": ordinal,
+                    "revision": revision,
+                    "turnId": turn_id,
+                    "attemptId": attempt_id,
+                    "contextRecordId": context_record_id,
+                    "injectedMidTurn": injected_mid_turn,
+                })
+                .to_string();
+                events.push(ev);
+            }
+            pl_core::thread::input::InputState::Discarded => {
+                let event_id = format!(
+                    "input-discarded:{run_str}:{}:{id}:{revision}",
+                    effect.sequence
+                );
+                let mut ev = HistoryEvent::new(
+                    event_id,
+                    HistoryEventKind::InputDiscarded,
+                    HistoryTimelineRole::Hidden,
+                    recorded_at,
+                );
+                ev.occurred_at = Some(recorded_at);
+                ev.run_id = Some(run_str.clone());
+                ev.entity_id = Some(id.clone());
+                ev.source = Some(ChatSourceId::Input {
+                    input_id: id.clone(),
+                });
+                ev.payload_schema = "anywork.business/1".into();
+                ev.payload_json = serde_json::json!({
+                    "factType": "input_discarded",
+                    "inputId": id,
+                    "ordinal": ordinal,
+                    "revision": revision,
+                })
+                .to_string();
+                events.push(ev);
+            }
+            pl_core::thread::input::InputState::Pending => {}
+        }
+    }
+    // 1b. Soft step preemption audit meta-events (Hidden = 0).
+    for (index, preemption) in effect.step_preemptions.iter().enumerate() {
+        let event_id = format!("step-preempted:{run_str}:{}:{index}", effect.sequence);
+        let mut ev = HistoryEvent::new(
+            event_id,
+            HistoryEventKind::StepPreempted,
+            HistoryTimelineRole::Hidden,
+            recorded_at,
+        );
+        ev.occurred_at = Some(recorded_at);
+        ev.run_id = Some(run_str.clone());
+        ev.turn_id = Some(preemption.turn_id.clone());
+        ev.attempt_id = preemption.attempt_id.clone();
+        ev.entity_id = preemption.attempt_id.clone();
+        ev.payload_schema = "anywork.business/1".into();
+        ev.payload_json = serde_json::json!({
+            "factType": "step_preempted",
+            "turnId": preemption.turn_id,
+            "attemptId": preemption.attempt_id,
+            "phase": preemption.phase,
+            "triggerInputIds": preemption.trigger_input_ids,
+            "partialRecordId": preemption.partial_record_id,
+        })
+        .to_string();
+        events.push(ev);
+    }
+
+    events
 }
 
 fn active_item_type(kind: ChatAtomKind) -> &'static str {
@@ -343,9 +461,13 @@ impl ProvenanceLedger {
             current_owner_id,
             ..
         } = window;
-        let mut staged = Vec::new();
-        let mut sources = Vec::new();
         let recorded_at = history_millis(effect.committed_at)?;
+        let audit_position = position(effect, 0)?;
+        let mut staged: Vec<_> = lifecycle_audit_events(effect, run, recorded_at)
+            .into_iter()
+            .map(|event| (audit_position, event))
+            .collect();
+        let mut sources = Vec::new();
         if let Some(turn) = &effect.turn
             && turn_outcome(&turn.state).is_none()
         {

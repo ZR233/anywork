@@ -136,7 +136,6 @@ async fn source_wait_reports_initialization_failure_and_preserves_its_owner_iden
                     handle.runtime_epoch(),
                     history.database_id().to_owned(),
                 )?;
-                projection.mark_bus_admitted();
                 projection.restore_current(&thread.into(), &snapshot)?;
                 Ok(RetainedProjection {
                     projection,

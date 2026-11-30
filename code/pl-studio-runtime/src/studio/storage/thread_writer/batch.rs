@@ -1,9 +1,8 @@
 //! Private scheduling and append-only history candidates over the original reliable queue.
 //!
 //! The queue still owns Core admission pressure and shutdown ordering. At a selected cut it
-//! converts already-published immutable product facts to schema-26 events, accepts each complete
-//! `PreparedEffect` in RAM as one cut, then flushes that prefix. It never reads, fences, or
-//! acknowledges `current.json`.
+//! writes each prepared effect to the append-only History database. The Current writer owns
+//! its separate checkpoint and acknowledgement.
 
 use super::*;
 use crate::history::HistoryEvent;
@@ -34,15 +33,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 pub(super) struct FrozenBatch {
     count: usize,
     usage: UsageSummary,
-    /// Complete `PreparedEffect`s whose atomic History acceptance already succeeded.
-    accepted_effects: usize,
-    /// Resumable preparation state for effects in this frozen queue prefix.
-    prepared_effects: Vec<PreparedEffectState>,
-}
-
-#[derive(Debug, Default)]
-struct PreparedEffectState {
-    frozen_events: Option<Arc<[HistoryEvent]>>,
+    events: Option<Arc<[HistoryEvent]>>,
 }
 
 pub(super) struct Effect {
@@ -117,8 +108,7 @@ pub(super) fn select(
         progress.in_flight = Some(FrozenBatch {
             count,
             usage: progress.usage.clone(),
-            accepted_effects: 0,
-            prepared_effects: Vec::new(),
+            events: None,
         });
     }
     let frozen = progress.in_flight.as_ref().expect("selected a batch");
@@ -140,80 +130,40 @@ pub(super) fn select(
     Selection::Ready(selected)
 }
 
-fn ensure_effect_state(inner: &Inner, index: usize) -> Result<()> {
-    let mut progress = lock_progress(inner);
-    let batch = progress
-        .in_flight
-        .as_mut()
-        .context("history prefix was not selected")?;
-    ensure!(
-        index < batch.count,
-        "history effect index is outside the frozen prefix"
-    );
-    if batch.prepared_effects.len() == index {
-        batch.prepared_effects.push(PreparedEffectState::default());
-    }
-    ensure!(
-        batch.prepared_effects.len() > index,
-        "history effect preparation has a missing slot"
-    );
-    Ok(())
-}
-
-fn frozen_events(inner: &Inner, index: usize) -> Result<Option<Arc<[HistoryEvent]>>> {
-    let progress = lock_progress(inner);
-    let batch = progress
-        .in_flight
-        .as_ref()
-        .context("history prefix was not selected")?;
-    Ok(batch
-        .prepared_effects
-        .get(index)
-        .context("history effect preparation slot disappeared")?
-        .frozen_events
-        .clone())
-}
-
-fn freeze_events(
+async fn freeze_batch(
     inner: &Inner,
-    index: usize,
-    events: Vec<HistoryEvent>,
+    history: &HistoryStore,
+    effects: &[Effect],
 ) -> Result<Arc<[HistoryEvent]>> {
-    let mut progress = lock_progress(inner);
-    let batch = progress
-        .in_flight
-        .as_mut()
-        .context("history prefix was not selected")?;
-    let state = batch
-        .prepared_effects
-        .get_mut(index)
-        .context("history effect preparation slot disappeared")?;
-    let events: Arc<[HistoryEvent]> = events.into();
-    state.frozen_events = Some(events.clone());
-    Ok(events)
-}
-
-fn accepted_effects(inner: &Inner) -> Result<usize> {
-    let progress = lock_progress(inner);
-    Ok(progress
+    let previous = lock_progress(inner)
         .in_flight
         .as_ref()
         .context("history prefix was not selected")?
-        .accepted_effects)
-}
-
-fn mark_effect_accepted(inner: &Inner, index: usize) -> Result<()> {
-    let mut progress = lock_progress(inner);
-    let batch = progress
+        .events
+        .clone();
+    if let Some(events) = previous {
+        return Ok(events);
+    }
+    let mut events = Vec::new();
+    let mut runs = BTreeSet::new();
+    let mut anchors = BTreeSet::new();
+    for effect in effects {
+        let run = effect.prepared.run_id.to_string();
+        let recorded_at = millis(effect.prepared.committed_at)?;
+        if runs.insert(run.clone()) {
+            events.push(run_event(&run, recorded_at)?);
+        }
+        events.extend(
+            prepare_basic_events(inner, history, effect, recorded_at, &run, &mut anchors).await?,
+        );
+    }
+    let events: Arc<[HistoryEvent]> = events.into();
+    lock_progress(inner)
         .in_flight
         .as_mut()
-        .context("history prefix was not selected")?;
-    ensure!(
-        batch.accepted_effects == index,
-        "history effect acceptance is out of order"
-    );
-    batch.accepted_effects = index + 1;
-    Ok(())
+        .context("history prefix was not selected")?
+        .events = Some(events.clone());
+    Ok(events)
 }
 
 async fn prepare_basic_events(
@@ -222,47 +172,13 @@ async fn prepare_basic_events(
     effect: &Effect,
     recorded_at: i64,
     run: &str,
+    local_anchors: &mut BTreeSet<String>,
 ) -> Result<Vec<HistoryEvent>> {
     let prepared = &effect.prepared;
     let database_id = history.database_id();
     let mut events = Vec::new();
-    let run_candidate = run_event(run, recorded_at)?;
-    let mut append_run = false;
-    if !history.event_exists(&run_candidate.event_id).await? {
-        append_run = true;
-    } else {
-        match history
-            .reader()
-            .read_event(
-                run_candidate.event_id.clone(),
-                crate::history::HistoryDemand {
-                    max_rows: 1,
-                    max_bytes: 4096,
-                },
-            )
-            .await
-        {
-            Ok(existing) => {
-                ensure!(
-                    existing.event_id == run_candidate.event_id
-                        && existing.kind == run_candidate.kind
-                        && existing.timeline_role == run_candidate.timeline_role
-                        && existing.run_id == run_candidate.run_id
-                        && existing.payload_schema == run_candidate.payload_schema
-                        && existing.payload_json == run_candidate.payload_json,
-                    "run start identity conflicts"
-                );
-            }
-            Err(crate::history::HistoryError::NotFound(_)) => append_run = true,
-            Err(error) => return Err(error.into()),
-        }
-    }
-    if append_run {
-        events.push(run_candidate);
-    }
     // Resolve every anchor predicate before allocating body IDs. Cancellation can then occur only
     // before this stage's immutable producer bytes exist; once they exist they are retained below.
-    let mut local_anchors = BTreeSet::new();
     let mut turn_anchors = Vec::with_capacity(prepared.history_turns.len());
     for turn in prepared.history_turns.iter() {
         let row = format!("turn:{}", turn.turn_id);
@@ -333,7 +249,12 @@ async fn prepare_basic_events(
         )?;
         events.push(event);
     }
-    for (source, anchor) in prepared.history_sources.iter().zip(source_anchors) {
+    for (index, (source, anchor)) in prepared
+        .history_sources
+        .iter()
+        .zip(source_anchors)
+        .enumerate()
+    {
         let (continuation_payload, entity_override, run_override, turn_override) =
             if let crate::HistorySource::Operation { operation_id } = &source.source
                 && let Some(operation) = effect
@@ -358,6 +279,7 @@ async fn prepare_basic_events(
                 (None, None, None, None)
             };
         let event = source_event(
+            format!("source:{run}:{}:{index}", prepared.sequence),
             source,
             continuation_payload,
             entity_override,
@@ -373,28 +295,6 @@ async fn prepare_basic_events(
     }
     events.extend(prepared.history_events.iter().cloned());
     Ok(events)
-}
-
-async fn admit_effect(
-    inner: &Inner,
-    history: &HistoryStore,
-    effect: &Effect,
-    index: usize,
-) -> Result<()> {
-    let prepared = &effect.prepared;
-    let recorded_at = millis(prepared.committed_at)?;
-    let run = prepared.run_id.to_string();
-    ensure_effect_state(inner, index)?;
-    let events = match frozen_events(inner, index)? {
-        Some(events) => events,
-        None => {
-            let events = prepare_basic_events(inner, history, effect, recorded_at, &run).await?;
-            freeze_events(inner, index, events)?
-        }
-    };
-    history.accept_batch(&events).await?;
-
-    mark_effect_accepted(inner, index)
 }
 
 pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<HistoryStore> {
@@ -414,7 +314,6 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
             .as_ref()
             .map_or_else(|| progress.usage.clone(), |batch| batch.usage.clone())
     };
-    let mut candidates = Vec::with_capacity(effects.len());
     for effect in effects {
         let projected = &effect.prepared;
         ensure!(
@@ -425,7 +324,6 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
             effect.sequence
         );
         projected.accounting.fold_into(&mut summary);
-        candidates.push(summary.clone());
     }
     {
         let mut progress = lock_progress(inner);
@@ -438,44 +336,8 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     let database_started = Instant::now();
     lock_progress(inner).enter_stage(Some(HistoryStage::SqlCommit), database_started);
     let committed: Result<()> = async {
-        for (index, effect) in effects.iter().enumerate() {
-            let accepted = accepted_effects(inner)?;
-            ensure!(
-                accepted <= effects.len(),
-                "history effect acceptance is ahead of the frozen prefix"
-            );
-            if index < accepted {
-                continue;
-            }
-            ensure_effect_state(inner, index)?;
-            if effect.prepared.bus_admitted {
-                if let Some(report) = &effect.prepared.parent_report {
-                    let events = match frozen_events(inner, index)? {
-                        Some(events) => events,
-                        None => freeze_events(
-                            inner,
-                            index,
-                            vec![delivery_event(
-                                &inner.thread.id,
-                                "parent_report",
-                                &report.id,
-                                serde_json::to_string(report)?,
-                                effect.prepared.run_id,
-                                BatchWriteContext {
-                                    recorded_at: millis(effect.prepared.committed_at)?,
-                                    anchor: false,
-                                    database_id: &database_id,
-                                },
-                            )?],
-                        )?,
-                    };
-                    history.accept_batch(&events).await?;
-                }
-                mark_effect_accepted(inner, index)?;
-            } else {
-                admit_effect(inner, &history, effect, index).await?;
-            }
-        }
+        let events = freeze_batch(inner, &history, effects).await?;
+        history.accept_batch(&events).await?;
         Ok(())
     }
     .await;
@@ -511,14 +373,14 @@ pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<History
     inner
         .conversation
         .confirm_committed(&CommittedBatch { database_id })?;
-    for candidate in candidates {
+    {
         let mut progress = lock_progress(inner);
-        if candidate.applied_sequence >= progress.usage.applied_sequence {
+        if summary.applied_sequence >= progress.usage.applied_sequence {
             inner
                 .store
                 .thread_persistence()
-                .set_usage(&inner.thread.id, candidate.clone());
-            progress.usage = candidate;
+                .set_usage(&inner.thread.id, summary.clone());
+            progress.usage = summary;
         }
     }
     inner

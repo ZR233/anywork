@@ -746,6 +746,21 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
         status.changed().await?;
     }
     let generation = status.borrow().fault_generation;
+    let reader = fixture.store.history(id).await?.reader();
+    let rolled_back = prepared_second.history_events[0].event_id.clone();
+    assert!(matches!(
+        reader
+            .read_event(
+                rolled_back,
+                crate::history::HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: 64 * 1024
+                }
+            )
+            .await,
+        Err(crate::history::HistoryError::NotFound(_))
+    ));
+
     let gate = channel.step_lock.lock().await;
     let fourth = ticket(id, 4);
     fixture.sink.admit(id, fourth.clone())?;
@@ -781,7 +796,6 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
     }
     assert_eq!(lock_progress(&fixture.sink.0).durable, 3);
 
-    let reader = fixture.store.history(id).await?.reader();
     for (event_id, payload_json, _body_id) in originals {
         let event = reader
             .read_event(

@@ -140,7 +140,7 @@ impl LiveOwner {
         let history = projector.store.history(&id).await?;
         let history_reader = history.reader();
         let runtime_epoch = handle.runtime_epoch();
-        let bus = MetaEventBus::open(thread.clone(), history.clone(), runtime_epoch);
+        let bus = MetaEventBus::open(history.clone(), runtime_epoch);
         let prepared = async {
             conversation.attach_current(handle.clone()).await?;
             bus.observe_loop(handle.clone());
@@ -172,7 +172,6 @@ impl LiveOwner {
                                 runtime_epoch,
                                 history.database_id().to_owned(),
                             )?;
-                            projection.mark_bus_admitted();
                             projection.restore_current(&thread, &snapshot)?;
                             Ok(RetainedProjection {
                                 projection,
@@ -309,9 +308,6 @@ impl LiveOwner {
             "a retained handoff must finish before projecting another effect"
         );
         let started = std::time::Instant::now();
-        self.bus
-            .ensure_durable_commit(&self.thread.id, Arc::clone(write))
-            .await;
         let prepared =
             match self
                 .retained
@@ -356,22 +352,23 @@ impl LiveOwner {
         self.prepare_parent_report()?;
         self.prepare_terminal_delivery(services)?;
         self.prepare_handoff(services, snapshot)?;
-        // Finish the history transaction before confirming the corresponding Current handoff.
-        if let Some(pending) = &self.retained.pending {
-            let sequence = pending.prepared.sequence;
-            if let Err(error) = self.bus.wait_admitted_commit(sequence).await {
-                self.channel.fail_projection(
-                    sequence,
-                    format!("live history admission failed: {error:#}"),
-                );
-                return Err(error);
-            }
-        }
+        let newly_admitted = self
+            .retained
+            .pending
+            .as_ref()
+            .is_some_and(|pending| !pending.admitted);
         self.binding.conversation.admit_prepared(
             &self.binding,
             &self.channel,
             &mut self.retained,
         )?;
+        if newly_admitted && let Some(pending) = &self.retained.pending {
+            self.bus.observe_effect(
+                pending.write.effect.turn.as_ref(),
+                &pending.prepared.history_events,
+                crate::history::milliseconds_from_seconds(pending.prepared.committed_at)?,
+            );
+        }
         self.publish_retained()?;
         if let (Some(exporter), Some(pending)) = (&services.run_export, &self.retained.pending)
             && (pending.mode == HandoffMode::Live
@@ -693,9 +690,6 @@ impl LiveOwner {
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
     ) -> Result<()> {
-        self.bus
-            .ensure_durable_commit(&self.thread.id, Arc::clone(write))
-            .await;
         let projected =
             self.retained
                 .projection

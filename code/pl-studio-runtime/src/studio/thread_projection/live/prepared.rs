@@ -44,8 +44,6 @@ pub(in crate::studio) struct PreparedEffect {
     /// Immutable diagnostics produced by application CAS changes in this very effect.
     pub(in crate::studio) review_delivery:
         Arc<[crate::thread_assembler::review_delivery::ReviewDeliveryFact]>,
-    /// True when `MetaEventBus` is already translating & admitting `HistoryEvent`s in RAM.
-    pub(in crate::studio) bus_admitted: bool,
 }
 
 pub(crate) fn prepared_turns(

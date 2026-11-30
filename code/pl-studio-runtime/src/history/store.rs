@@ -214,32 +214,7 @@ impl HistoryStore {
         db::anchor_exists(&self.inner.reader, row).await
     }
 
-    pub(crate) async fn event_exists(&self, event_id: &str) -> Result<bool> {
-        db::event_exists(&self.inner.reader, event_id).await
-    }
-
     pub async fn accept_batch(&self, events: &[HistoryEvent]) -> Result<Vec<u64>> {
-        Ok(self
-            .append(events, true)
-            .await?
-            .into_iter()
-            .map(|record| record.seq)
-            .collect())
-    }
-
-    /// Stable identities translated from the ordered Core handoff are already canonical.
-    pub(crate) async fn accept_new(
-        &self,
-        events: &[HistoryEvent],
-    ) -> Result<Vec<HistoryEventRecord>> {
-        self.append(events, false).await
-    }
-
-    async fn append(
-        &self,
-        events: &[HistoryEvent],
-        verify_replay: bool,
-    ) -> Result<Vec<HistoryEventRecord>> {
         let _write = self.inner.write.lock().await;
         if self.inner.read_only || self.is_closing() {
             return Err(HistoryError::Closed);
@@ -269,11 +244,9 @@ impl HistoryStore {
                 )));
             }
             if let Some(existing) = db::event(&tx, &event.event_id).await? {
-                if verify_replay {
-                    validate::event(event)?;
-                    ensure_same_event(&tx, &existing, event).await?;
-                    records.push(existing.record);
-                }
+                validate::event(event)?;
+                ensure_same_event(&tx, &existing, event).await?;
+                records.push(existing.record.seq);
                 continue;
             }
             bytes = bytes.saturating_add(validate::event(event)?);
@@ -287,9 +260,7 @@ impl HistoryStore {
                 .filter(|seq| *seq <= i64::MAX as u64)
                 .ok_or_else(|| HistoryError::InvalidEvent("history sequence exhausted".into()))?;
             db::insert(&tx, event, head).await?;
-            let mut record = event.to_record();
-            record.seq = head;
-            records.push(record);
+            records.push(head);
             inserted.push(event);
         }
         // A fact can point to a later event or body in the same batch.

@@ -551,11 +551,6 @@ impl ThreadObservations {
             await_history_durable(&observation.state.channel, &id, durable_through)
                 .await
                 .with_context(|| format!("Thread {id} product observation barrier"))?;
-            if let Some(bus) = self.meta_bus(&id) {
-                bus.flush_through_commit(target)
-                    .await
-                    .with_context(|| format!("Thread {id} MetaEventBus durability barrier"))?;
-            }
         }
         // The observation worker no longer waits on disk for each projected batch, so the explicit
         // sync barrier carries the durability: every product write admitted up to the watermark this

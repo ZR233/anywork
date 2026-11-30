@@ -624,11 +624,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
-            crate::Thread::placeholder(id),
-            store.clone(),
-            pl_core::thread::current::RuntimeEpoch::new(),
-        );
+        let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
         let mut meta = SessionMetaLayer::empty(id).snapshot();
         let feed =
             ConversationFeed::open_static(id, store.reader(), Some(bus.clone()), meta.clone(), 64)
@@ -705,11 +701,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
-            crate::Thread::placeholder("full-feed"),
-            store.clone(),
-            pl_core::thread::current::RuntimeEpoch::new(),
-        );
+        let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
         let meta = SessionMetaLayer::empty("full-feed").snapshot();
         let feed = ConversationFeed::open_static(
             "full-feed",
