@@ -162,16 +162,10 @@ impl WriterFixture {
         let active = &self.threads[0];
         let history = self.store.history(&active.sink.0.thread.id).await?;
         let status = active.sink.0.channel.subscribe().borrow().clone();
-        let usage = lock_progress(&active.sink.0).usage.clone();
         ensure!(
             history.reader().head().await? == u64::from(active.sequence != 0)
-                && status.committed_sequence == active.sequence
-                && usage
-                    == UsageSummary {
-                        applied_sequence: active.sequence,
-                        ..Default::default()
-                    },
-            "reliable history/accounting verification failed"
+                && status.committed_sequence == active.sequence,
+            "reliable history verification failed"
         );
         Ok(active.sequence)
     }

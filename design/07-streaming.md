@@ -1,6 +1,6 @@
 # 07 - 会话线程实时流
 
-本文描述 Native 会话的单一元事件广播、`ConversationFeed` 观察端口与产品主题传输边界。存储与实时区零读库边界见 [15](./15-session-storage.md)，时间线封组与状态机契约见 [26](./26-timeline-content.md)，客户端资源所有权见 [25](./25-frontend-state.md)，产品状态查询见 [18](./18-studio-state.md)。ACP 继续遵循 [28](./28-acp.md)，不套用 Native 协议。
+本文描述 Native 会话的历史与瞬态订阅、`ConversationFeed` 观察端口与产品主题传输边界。存储与执行边界见 [15](./15-session-storage.md)，时间线封组与状态机契约见 [26](./26-timeline-content.md)，客户端资源所有权见 [25](./25-frontend-state.md)，产品状态查询见 [18](./18-studio-state.md)。ACP 继续遵循 [28](./28-acp.md)，不套用 Native 协议。
 
 ## 7.1 两类独立观察
 
@@ -11,34 +11,34 @@
 
 Native 会话只使用上述单一 `ConversationFeed` 观察端口，不再拆分为互不协调的 `CurrentReader` 与 `HistoryReader` 双端口，也不在客户端同时开启多条观察流拼装时间线。
 
-## 7.2 单一元事件总线与零真空拼接
+## 7.2 历史提交与瞬态快照
 
-原生会话主循环通过 `LoopEventBus` 发布领域事件。订阅原子取得运行代次、最后序号及内存视图，后续事件按同一代次续接。`MetaEventBus` 通过领域广播接收瞬态信号，追不上时重新订阅当前视图。历史事实由独立交接按提交顺序交给同一个翻译器，广播缺口不会让靠后的事实先写入历史：
+原生会话主循环通过 `LoopEventBus` 发布瞬态信号，通过可靠保存通道交接对话事实。瞬态订阅原子取得运行代次与内存基线，广播追不上时重新订阅基线。可靠交接按提交顺序推进，不受瞬态广播缺口影响。
 
-1. **规范历史事实（`Durable`）**：翻译器按 `history_events.timeline_role`（`0=hidden` / `1=work` / `2=boundary`）与 16 KiB 混合正文规则组装不可变历史事件，**纯内存**同步追加到 `HistoryStore` 的未入库内存日志（`UnflushedLog`）并立即分配单调 `seq`（严禁在热路径查询 SQLite），随后向 `MetaEventBus` 广播；后台持久化工作者异步批量 `INSERT` 写入 `history.sqlite` 并在事务提交后安全回收已落盘内存。
-2. **瞬态实时信号（`Live`）**：流式文本开始/增量/结束、思考摘要增量、工具进度增量、压缩开始与模型断连重连恢复态不写历史库，由元事件所有者更新实时状态机，再发布 typed `LiveStatusSnapshot`；不额外把原始瞬态事件转发给主时间线。
+1. **对话事实**由驻留投影统一产生，以 `history_events.timeline_role`（`0=hidden`／`1=work`／`2=boundary`）分类。后台写入器将一个就绪队列前缀写入 Schema 27 历史库，在 SQLite 事务中分配序号并提交。事务成功后以 `watch<u64>` 发布最新提交水位。
+2. **瞬态实时信号**包括流式文本、思考增量、工具进度、压缩以及连接恢复进度。状态机从内存投影取得轮次和条目变化，实时状态与低频会话元数据分别通过各自的 `watch` 发布最新快照。流式文本按 16 ms 节拍合并。
 
-模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。Studio 用同一次实际传输的累计用量差计算实时速度。该通道独享容量与序号，逐次费用仍由可靠结算确认。
+模型适配器在传输边界通过独立 `ApiTelemetryBus` 发布实时观测。Studio 用同一次实际传输的累计用量差计算实时速度。该通道独享容量与序号。模型调用终态通过独立的 `ApiCallEventSink` 进入统计队列。
 
-由此保证：**已产生但尚未落盘 SQLite 的内存历史**与**已落盘历史**在同一个进程内对时间线数据处理层立即可见，彻底消除批处理窗口真空。
+主时间线从独立只读连接读取已提交历史。通知只携带最新提交序号，观察者用自己的游标按主键范围分批追平。
 
 ## 7.3 ConversationFeed 观察与按需查询
 
 `ConversationFeed` 是 Native 会话面向 FRB、HTTP 与纯 Dart 客户端的唯一观察端口。每个可见会话仅建立一条连接：
 
-- **订阅即同切面首帧**：打开 `ConversationFeed` 时先同步登记 `MetaEventBus` 接收者，再从 `(history.sqlite ∪ UnflushedLog)` 与当前内存态捕获同一切面的初始基线，随后持续输出有序增量流 `ConversationEvent`：
+- **初始化与订阅**：打开 `ConversationFeed` 时订阅运行所有者的变化，从 SQLite 建立初始时间线切面，并读取已有瞬态快照，随后输出 `ConversationEvent`：
   - `Timeline(TimelinePatch)`：`Reset`、`PrependOlder`、`Append`、`Update`、`Remove`，与 Flyer Chat 的 `ChatOperation` 1:1 对齐；
   - `LiveStatus(LiveStatusSnapshot)`：实时状态栏互斥状态机快照（经过 16ms 节拍合并高频流式文本增量）；
   - `SessionMeta(SessionMetaSnapshot)`：低频元数据（用量、吞吐、待决交互摘要、Plan 头、工作流摘要、存储状态）；
   - `InputPresented { input_id, item_id }`：已入列主时间线的输入及其条目 ID，用于结算临时发送回显。
 - **按需有界点查（复用同一句柄）**：
-  - `load_older(cursor, page_size)`：向上翻页读取更早历史（拼接 SQLite 与未入库内存），返回 `PrependOlder`；
+  - `load_older(cursor, page_size)`：向上翻页读取更早历史（读取初始 SQLite 切面），返回 `PrependOlder`；
   - `reset_to_latest(page_size)`：从历史浏览模式追平最新窗口；
   - `load_work_group_members(after_seq, before_seq)`：在服务端完成同 `call_id` / `entity_id` 折叠及跨区间 `tool_called` 参数补拉；
   - `read_body_window(body_ref, offset, max_bytes)`：按 64 KiB 窗口读取 `> 16 KiB` 大正文或二进制附件；
   - `read_session_detail(kind, offset, max_bytes)`：从 Feed 已应用的内存快照读取 Plan、待决交互、Todo、Workflow 或 Active Skills/MCP/LSP 的 JSON 字节窗口。窗口最多 64 KiB，按字节偏移读取。非 ASCII 字符可能跨窗，拼接时必须核对 `owner_epoch`、`revision`、偏移和总长度，再解码 UTF-8。超过末尾返回空窗口。
 
-若后端广播消费者发生滞后，`ConversationFeed` 重新订阅元事件，刷新实时视图并从已应用序号补读内存历史。补读会核对是否连续并忽略重复记录。历史缺口超出保留范围时，Feed 发出 `ResyncRequired`，桌面时间线重新打开句柄并用第一个 `TimelinePatch::Reset` 重建窗口。
+客户端消费速度低于写入速度时，提交通知仍保留最新序号。会话从冷态进入运行态后使用同一只读连接补读，SSH 等直接入库事件也经同一序号交付。遇到实际读库错误或提交序号缺口时，Feed 发出 `ResyncRequired`。
 
 ## 7.4 HTTP 与 FRB 边界
 
@@ -55,19 +55,19 @@ HTTP Server 与 FRB 共用 `ConversationFeed` 和强类型 DTO。类型化工具
 | 读取延迟详情字段 | `read_session_detail` | `POST /detail` |
 | 请求关闭与汇合 | `request_close` / `close` | `POST /{feed_id}/close` |
 
-CLI（`anywk`）、Bots 与内部运行导出仍可直接消费底层 `HistoryStore` 原子查询（`events_page`、`turns_page`、`read_body`）与内存 `MetaEventBus` 通知，并同步受益于零延迟内存序列。
+CLI（`anywk`）、机器人与内部运行导出使用同一套 SQLite 历史查询（`events_page`、`turns_page`、`read_body`）。
 
 ## 7.5 产品主题流、用量与关闭生命周期
 
 产品主题流（项目、目录、设置、账号、ACP、MCP/LSP、模型统计、更新器、启动与关机进度）沿用各自 typed topic 与既有 pull/feed 机制。无关领域变更不得触发会话 `ConversationFeed` 重建。
 
-当前累计用量、live 用量、吞吐率与控件资格随 `SessionMeta` 发布。Plan 只推送状态和修订信息，打开详情时经 `read_session_detail` 读取正文。待决交互和侧栏所需的当前集合也随元数据提供，详情调用可独立读取选定字段。详情读取失败只影响对应面板。
+会话累计用量使用调用库已提交的按线程摘要。运行期间由调用库的提交版本触发刷新，冷打开直接查询摘要。即时用量、吞吐率与控件资格随 `SessionMeta` 发布。Plan 只推送状态和修订信息，打开详情时经 `read_session_detail` 读取正文。待决交互和侧栏所需的当前集合也随元数据提供，详情调用可独立读取选定字段。详情读取失败只影响对应面板。
 
 打开、切换和关闭 `ConversationFeed` 只管理观察，不激活或停止执行。打开时先登记观察，再取得基线。没有运行所有者时，从只读保存状态取得暂停信息并读取历史；已有执行时只消费原观察所有者发布的当前状态。观察所有者先接住事件并准备历史来源与首份元数据，再发布可用观察源；准备期间的读取等待同一生命周期的完成、失败或取消，不另从执行句柄拼装一份修订含义不同的元数据。执行恢复边界见 [15](./15-session-storage.md#冷加载暂停与继续)。
 
-热打开与冷转热共用订阅、来源交接和接续规则。冷转热保留同一 Feed 的读取身份与游标校验，把按需查询来源交接给运行所有者持有的历史 Store，再发布对应补丁。每次查询在准入时固定来源；已开始的查询按原切面完成或随关闭取消，旧分页游标仍限制在原历史上界。实时接续只消费生产者最近广播的有界内存记录，重叠事件按序号去重；范围不足或广播滞后时发出 `ResyncRequired`，由客户端重开观察获取新基线，生产者不读 SQLite 补洞。
+冷打开与运行期间的初始化、分页、展开和正文查询使用同一个只读数据库来源。生命周期通知仅更新瞬态订阅与提交水位订阅。旧分页游标固定原历史上界，新的水位由各 Feed 从 SQLite 按序补读。写入快于消费时水位自动合并。只有读取失败或实际序号缺口才触发 `ResyncRequired`。
 
-关闭 `ConversationFeed` 先同步调用 `request_close()` 封闭查询与来源交接准入、撤销订阅与在途异步查询，再 `close()` 汇合等待所有在途任务退出并释放读取来源。失败保留原资源与重试责任，后台运行的业务 Thread 和共享 Store 的持久化写入器沿自身生命周期继续处理。
+关闭 `ConversationFeed` 先同步调用 `request_close()` 封闭查询准入、撤销订阅与在途异步查询，再 `close()` 汇合等待所有在途任务退出并释放读取来源。失败保留原资源与重试责任，后台运行的业务 Thread 和共享 Store 的持久化写入器沿自身生命周期继续处理。
 
 ## 7.6 统计、账号、ACP 与目录观察边界
 

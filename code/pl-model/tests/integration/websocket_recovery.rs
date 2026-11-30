@@ -121,7 +121,7 @@ async fn declared_remote_tools_with_response_events_are_not_replayed() {
         )
         .unwrap();
         let failure = runtime
-            .complete(input, ModelInvocationContext::in_memory(session.clone()))
+            .complete(input, ModelInvocationContext::new(session.clone()))
             .await
             .unwrap_err();
         assert_eq!(
@@ -155,7 +155,7 @@ async fn declared_remote_tools_with_response_events_are_not_replayed() {
         let next = runtime
             .complete(
                 request("next turn"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
             )
             .await
             .unwrap();
@@ -226,7 +226,7 @@ async fn cancellation_during_handshake_releases_admission_and_close_reaps_the_ne
     let session = ModelSession::default();
     let cancel = CancellationToken::new();
     let context =
-        ModelInvocationContext::in_memory(session.clone()).with_cancellation(Some(cancel.clone()));
+        ModelInvocationContext::new(session.clone()).with_cancellation(Some(cancel.clone()));
     let first = tokio::spawn({
         let runtime = runtime.clone();
         async move {
@@ -249,7 +249,7 @@ async fn cancellation_during_handshake_releases_admission_and_close_reaps_the_ne
         Duration::from_secs(5),
         runtime.complete(
             request("next"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         ),
     )
     .await
@@ -267,10 +267,7 @@ async fn cancellation_during_handshake_releases_admission_and_close_reaps_the_ne
         .unwrap();
     assert!(
         runtime
-            .complete(
-                request("sealed"),
-                ModelInvocationContext::in_memory(session)
-            )
+            .complete(request("sealed"), ModelInvocationContext::new(session))
             .await
             .is_err()
     );
@@ -311,7 +308,7 @@ async fn two_websocket_failures_fall_back_to_responses_http_and_stay_there() {
     let response = runtime
         .complete(
             request("fallback"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -321,7 +318,7 @@ async fn two_websocket_failures_fall_back_to_responses_http_and_stay_there() {
     let next = runtime
         .complete(
             request("next"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -366,7 +363,7 @@ async fn upgrade_required_falls_back_immediately_only_when_http_is_declared() {
         let result = runtime_with_profile(&fixture, profile)
             .complete(
                 request("upgrade"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
             )
             .await;
         session.close().await.unwrap();
@@ -412,7 +409,7 @@ async fn websocket_only_budget_exhaustion_keeps_last_typed_cause_and_failed_obse
     let failure = runtime_with_profile(&fixture, profile)
         .complete(
             request("exhaust"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap_err();
@@ -518,7 +515,7 @@ async fn close_and_abrupt_eof_replay_plain_output_but_protocol_and_auth_errors_d
         let result = runtime(&fixture)
             .complete(
                 request("fault"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
             )
             .await;
         session.close().await.unwrap();
@@ -566,7 +563,7 @@ async fn invalid_previous_id_after_response_metadata_recovers_with_full_frozen_h
     let first = runtime
         .complete(
             request("first"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -574,10 +571,7 @@ async fn invalid_previous_id_after_response_metadata_recovers_with_full_frozen_h
     second_request.append_response(&first).unwrap();
     second_request.input.extend(request("second").input);
     let response = runtime
-        .complete(
-            second_request,
-            ModelInvocationContext::in_memory(session.clone()),
-        )
+        .complete(second_request, ModelInvocationContext::new(session.clone()))
         .await
         .unwrap();
     session.close().await.unwrap();
@@ -753,7 +747,7 @@ async fn websocket_permanent_failure_preserves_usage_and_does_not_replay() {
     let result = runtime(&fixture)
         .complete(
             request("billed"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await;
     session.close().await.unwrap();
@@ -803,7 +797,7 @@ async fn websocket_retry_after_usage_keeps_both_settlements_and_success_usage_se
     let response = runtime(&fixture)
         .complete(
             request("billed retry"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -1613,7 +1607,7 @@ async fn invalid_continuation_replays_native_phase_reasoning_and_output_fields_w
     let first = runtime
         .complete(
             request("native first"),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -1621,7 +1615,7 @@ async fn invalid_continuation_replays_native_phase_reasoning_and_output_fields_w
     next.append_response(&first).unwrap();
     next.input.extend(request("native second").input);
     let response = runtime
-        .complete(next, ModelInvocationContext::in_memory(session.clone()))
+        .complete(next, ModelInvocationContext::new(session.clone()))
         .await
         .unwrap();
     assert_eq!(response.orchestration.continuation_invalid, 1);

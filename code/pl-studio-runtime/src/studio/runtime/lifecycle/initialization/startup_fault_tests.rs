@@ -722,7 +722,7 @@ async fn unsupported_layout_archives_sources_staging_and_configuration_before_de
 
 #[tokio::test]
 async fn corrupted_current_storage_is_archived_and_preserves_external_data() -> Result<()> {
-    for fault in ["product", "calls", "log"] {
+    for fault in ["product", "calls"] {
         let temp = tempfile::tempdir()?;
         let home = temp.path().join("home");
         let paths = seed(&home).await?;
@@ -732,19 +732,10 @@ async fn corrupted_current_storage_is_archived_and_preserves_external_data() -> 
         let broken = match fault {
             "product" => paths.database(),
             "calls" => paths.calls_database(),
-            "log" => paths.calls_dir().join("logs/calls-0000020000-000001.jsonl"),
             _ => unreachable!(),
         };
         std::fs::create_dir_all(broken.parent().expect("fault parent"))?;
-        // Unidentifiable diagnostic lines are deliberately preserved and skipped by #327.
-        // Exercise the strict startup failure with a locatable but unsupported record,
-        // rather than asking startup to reject an intentionally skippable opaque line.
-        let bytes: &[u8] = if fault == "log" {
-            b"{\"threadId\":\"cold\",\"callId\":\"broken-call\",\"kind\":\"attempt\",\"version\":999}\n"
-        } else {
-            b"invalid persistent data\n"
-        };
-        std::fs::write(&broken, bytes)?;
+        std::fs::write(&broken, b"invalid persistent data\n")?;
         let original = std::fs::read(&broken)?;
         let archived = recover_defaults(&home, &broken, &original).await?;
         assert_eq!(
@@ -788,7 +779,7 @@ async fn known_configuration_migration_and_cold_sessions_survive_initialization(
     let calls = CallsStore::open(&paths.calls_database()).await?;
     calls.start().await;
     let mut processed = calls.subscribe_processed_ticket();
-    calls.replace_session_usage(SessionUsageProjection {
+    calls.seed_fixture_usage(SessionUsageProjection {
         root_thread_id: "cold".into(),
         thread_id: "cold".into(),
         revision: 7,
@@ -984,8 +975,7 @@ async fn parallel_environment_failure_blocks_reset_and_releases_instance_lock() 
     let paths = seed(temp.path()).await?;
     // Configuration has a data error, while storage encounters an environmental path failure.
     std::fs::write(temp.path().join("config.toml"), b"invalid")?;
-    std::fs::remove_dir_all(paths.calls_dir().join("logs"))?;
-    std::fs::write(paths.calls_dir().join("logs"), b"occupied path")?;
+    std::fs::create_dir(paths.calls_database().with_extension("sqlite-wal"))?;
     let error = StudioRuntime::initialize(options(temp.path()))
         .await
         .err()

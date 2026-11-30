@@ -7,8 +7,6 @@ use crate::PureError;
 use crate::studio::store::object::{PersistedStudioObject, load_object, put_object};
 use crate::studio::{StudioStore, unix_seconds};
 
-use super::recent::RecentIdentities;
-
 const MODEL_PERFORMANCE_OWNER_ID: &str = "global";
 const CACHE_VERSION: u32 = 4;
 const LEGACY_CACHE_VERSION: u32 = 2;
@@ -61,57 +59,19 @@ impl PersistedStudioObject for ModelPerformanceState {
 
 #[derive(Default)]
 pub(super) struct PerformanceCache {
-    memory: Mutex<CacheMemory>,
+    memory: Mutex<ModelPerformanceState>,
     persisted_revision: AtomicU64,
     persist_lock: tokio::sync::Mutex<()>,
 }
 
-#[derive(Default)]
-struct CacheMemory {
-    metadata: ModelPerformanceState,
-    recent: RecentIdentities,
-}
-
 impl PerformanceCache {
-    pub(super) fn fingerprint_matches(
-        &self,
-        thread: &str,
-        inference: &str,
-        fingerprint: &str,
-    ) -> Option<bool> {
-        let memory = self
+    pub(super) fn advance(&self) {
+        let mut state = self
             .memory
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        memory
-            .recent
-            .get(thread, inference)
-            .map(|previous| previous == fingerprint)
-    }
-
-    pub(super) fn record(&self, identity: Option<(&str, &str, &str, String)>) {
-        let mut memory = self
-            .memory
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some((root, thread, inference, fingerprint)) = identity {
-            memory.recent.insert(root, thread, inference, fingerprint);
-        }
-        Self::advance(&mut memory.metadata);
-    }
-
-    pub(super) fn remove(&self, root: &str) {
-        let mut memory = self
-            .memory
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        memory.recent.remove_root(root);
-        Self::advance(&mut memory.metadata);
-    }
-
-    fn advance(metadata: &mut ModelPerformanceState) {
-        metadata.revision = metadata.revision.saturating_add(1);
-        metadata.updated_at = unix_seconds();
+        state.revision = state.revision.saturating_add(1);
+        state.updated_at = unix_seconds();
     }
 
     pub(super) async fn load(&self, store: &StudioStore) -> anyhow::Result<Option<u64>> {
@@ -132,13 +92,10 @@ impl PerformanceCache {
                 .memory
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            *state = CacheMemory {
-                metadata: ModelPerformanceState {
-                    version: CACHE_VERSION,
-                    revision: restored.revision,
-                    updated_at: restored.updated_at,
-                },
-                recent: RecentIdentities::default(),
+            *state = ModelPerformanceState {
+                version: CACHE_VERSION,
+                revision: restored.revision,
+                updated_at: restored.updated_at,
             };
         }
         self.persisted_revision
@@ -154,11 +111,7 @@ impl PerformanceCache {
                 .memory
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            (
-                state.metadata.revision,
-                state.metadata.updated_at,
-                state.metadata.clone(),
-            )
+            (state.revision, state.updated_at, state.clone())
         };
         if revision == 0 || revision <= self.persisted_revision.load(Ordering::Acquire) {
             return Ok(());

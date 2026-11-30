@@ -218,7 +218,7 @@ impl ThreadModel {
                 turn_id: request.turn_id.clone(),
                 inference_id: request.attempt_id.clone(),
             });
-        let invocation = invocation.bind_thread_settlement(self.independent_settlement);
+        let invocation = invocation.bind_call_port();
         let native = (options.strategy == ThreadCompactionStrategy::PreferNative
             && encoded.attachments.is_empty()
             && encoded.prepared_content.is_empty())

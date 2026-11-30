@@ -42,25 +42,6 @@ pub trait HistorySink: Send + Sync + fmt::Debug + 'static {
     ) -> impl Future<Output = Result<Option<DurableToolTask>, ColdStoreError>> + Send {
         std::future::ready(Ok(None))
     }
-
-    /// Reads only the committed original of an already retired settlement identity.
-    fn read_saved_model_settlement(
-        &self,
-        _thread_id: &str,
-        _settlement: &crate::model::ModelSubAttemptSettlement,
-    ) -> impl Future<
-        Output = Result<Option<crate::model::ModelSubAttemptSettlement>, ColdStoreError>,
-    > + Send {
-        std::future::ready(Ok(None))
-    }
-    /// Waits for the writer to commit the ordered effect containing this settlement.
-    fn confirm_model_settlement(
-        &self,
-        _thread_id: &str,
-        _effect_sequence: u64,
-    ) -> impl Future<Output = Result<(), ColdStoreError>> + Send {
-        std::future::ready(Ok(()))
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -134,21 +115,5 @@ impl<T: HistorySink> super::cold::ErasedStorage for ErasedHistorySink<T> {
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<DurableToolTask>, ColdStoreError>> {
         Box::pin(self.0.read_saved_tool_task(thread, id))
-    }
-
-    fn read_saved_model_settlement<'a>(
-        &'a self,
-        thread: &'a str,
-        settlement: &'a crate::model::ModelSubAttemptSettlement,
-    ) -> BoxFuture<'a, Result<Option<crate::model::ModelSubAttemptSettlement>, ColdStoreError>>
-    {
-        Box::pin(self.0.read_saved_model_settlement(thread, settlement))
-    }
-    fn confirm_model_settlement<'a>(
-        &'a self,
-        thread: &'a str,
-        sequence: u64,
-    ) -> BoxFuture<'a, Result<(), ColdStoreError>> {
-        Box::pin(self.0.confirm_model_settlement(thread, sequence))
     }
 }

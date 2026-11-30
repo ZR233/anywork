@@ -35,7 +35,6 @@ impl ModelRuntime {
         &self,
         request: CompletionRequest,
         context: ModelInvocationContext,
-        settlement: &crate::runtime::invocation_context::BoundSettlement,
         mut current: Option<&mut crate::runtime::current::CurrentProducer>,
         report: &mut InvocationReport,
     ) -> Outcome {
@@ -282,7 +281,7 @@ impl ModelRuntime {
                         &result,
                         &context,
                         identity,
-                        settlement.turn_id(),
+                        context.call_port.as_ref().and_then(|port| port.turn_id()),
                         logical_id,
                         generation,
                         retry,
@@ -292,34 +291,10 @@ impl ModelRuntime {
                     if let Some(current) = current.as_deref_mut() {
                         current.settle(payload.clone());
                     }
-                    report.settlements.push(payload.clone());
-                    let saving = settlement.settle(generation, payload);
-                    let saved = if let Some(current) = current.as_deref_mut() {
-                        current.wait(saving, None).await
-                    } else {
-                        saving.await
-                    };
-                    if let Err(local) = saved {
-                        report.stop = Some(ModelRecoveryStopReason::SaveFailed);
-                        let primary = match result {
-                            Err(error) => error,
-                            Ok(response) => {
-                                let mut failure = CompletionFailure::new(
-                                    PureError::LlmError(
-                                        "model response settlement could not be saved".into(),
-                                    ),
-                                    Box::new(response.accounting),
-                                )
-                                .with_optional_model_observation(response.model_observation);
-                                failure.timing = response.timing.map(Box::new);
-                                failure.usage_is_terminal = response.usage_is_terminal;
-                                failure.presentation_items = response.presentation_items;
-                                failure
-                            }
-                        };
-                        return Err(primary
-                            .with_recovery_error(PureError::Io(std::io::Error::other(local))));
+                    if let Some(port) = &context.call_port {
+                        port.publish(generation, payload.clone());
                     }
+                    report.settlements.push(payload);
                     match result {
                         Ok(response) => return Ok(response),
                         Err(error) => (error, replay_safe),

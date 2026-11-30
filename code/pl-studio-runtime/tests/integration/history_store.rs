@@ -3,7 +3,7 @@
 use anyhow::Result;
 use pl_core::thread::current::RuntimeEpoch;
 use pl_studio_runtime::history::*;
-use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome, RuntimeCostAmount};
+use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};
 use std::{path::Path, sync::Arc};
 
@@ -139,7 +139,7 @@ async fn raw(path: &Path) -> Result<DatabaseConnection> {
 }
 
 #[tokio::test]
-async fn accepted_and_committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<()> {
+async fn committed_pages_share_fixed_cuts_and_immutable_body_ranges() -> Result<()> {
     let temp = tempfile::tempdir()?;
     std::fs::write(temp.path().join("current.json"), b"not current JSON")?;
     let store = HistoryStore::open(
@@ -197,7 +197,6 @@ async fn accepted_and_committed_pages_share_fixed_cuts_and_immutable_body_ranges
         before
     );
     store.flush().await?;
-    assert_eq!(store.status().pending_events, 0);
     assert_eq!(
         reader.timeline_page(Some(cut), None, demand()).await?,
         before
@@ -298,9 +297,6 @@ async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback(
             ),
         ])
         .await?;
-    store
-        .record_usage(&usage("priced-usage", run, true))
-        .await?;
     let cut = reader.capture().await?;
     let main = reader
         .timeline_page(Some(cut.clone()), None, demand())
@@ -312,8 +308,6 @@ async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback(
         .await?;
     assert_eq!(members.events.len(), 1);
     let turns = reader.turns_page(Some(cut.clone()), None, demand()).await?;
-    let costs = reader.costs_page(Some(cut.clone()), None, demand()).await?;
-    let accounting = reader.accounting(Some(cut.clone())).await?;
 
     member_meta.state = HistoryEntityState::KnownTerminal {
         outcome: ChatTerminalOutcome::Completed,
@@ -381,12 +375,6 @@ async fn fixed_main_member_and_turn_pages_survive_terminal_changes_and_rollback(
         HistoryBusinessRowHead::Turn(head)
             if head.context_disposition == pl_studio_runtime::ThreadContextDisposition::RolledBack
     ));
-    assert_eq!(
-        reader.costs_page(None, None, demand()).await?.entries,
-        costs.entries,
-        "rollback must not retract costs"
-    );
-    assert_eq!(reader.accounting(None).await?, accounting);
     reader.close().await;
     store.close().await?;
     Ok(())
@@ -455,45 +443,32 @@ async fn event_retries_are_exact_and_sql_enforces_immutable_facts() -> Result<()
 }
 
 #[tokio::test]
-async fn failed_transaction_keeps_accepted_facts_and_corrupt_chunks_are_not_eof() -> Result<()> {
+async fn failed_transaction_rolls_back_and_corrupt_chunks_are_not_eof() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&path, "failure", HistoryLimits::default()).await?;
     let reader = store.reader();
     let db = raw(&path).await?;
-    db.execute_unprepared("CREATE TRIGGER reject_test_write BEFORE INSERT ON history_events BEGIN SELECT RAISE(ABORT,'injected database failure'); END;").await?;
+    db.execute_unprepared("CREATE TRIGGER reject_test_write BEFORE INSERT ON history_events WHEN NEW.event_id='retained' BEGIN SELECT RAISE(ABORT,'injected database failure'); END;").await?;
     let event = single(
         "retained",
         RuntimeEpoch::new(),
         store.database_id(),
         &b"original".repeat(3000),
     );
-    store.accept_batch(&[event]).await?;
-    let cut = reader.capture().await?;
-    assert!(store.flush().await.is_err());
-    assert_eq!(store.status().pending_events, 1);
-    assert!(store.status().write_error.is_some());
-    assert_eq!(
-        reader
-            .timeline_page(Some(cut.clone()), None, demand())
-            .await?
-            .entries
-            .len(),
-        1
+    let first = HistoryEvent::new(
+        "prefix",
+        HistoryEventKind::RunStarted,
+        HistoryTimelineRole::Hidden,
+        1,
     );
+    let batch = [first, event];
+    assert!(store.accept_batch(&batch).await.is_err());
+    assert_eq!(reader.head().await?, 0);
     db.execute_unprepared("DROP TRIGGER reject_test_write")
         .await?;
-    store.flush().await?;
-    assert_eq!(store.status().pending_events, 0);
-    assert!(store.status().write_error.is_none());
-    assert_eq!(
-        reader
-            .timeline_page(Some(cut), None, demand())
-            .await?
-            .entries
-            .len(),
-        1
-    );
+    assert_eq!(store.accept_batch(&batch).await?, [1, 2]);
+    assert_eq!(reader.head().await?, 2);
     let body = reader
         .list_bodies("retained".into(), None, demand())
         .await?
@@ -996,119 +971,6 @@ async fn source_composite_identity_and_close_do_not_share_query_consumption() ->
     ));
     new_reader.close().await;
     reopened.close().await?;
-    Ok(())
-}
-
-fn usage(id: &str, run: RuntimeEpoch, priced: bool) -> HistoryUsageFact {
-    let accounting = pl_studio_runtime::InferenceAccounting {
-        usage: pl_studio_runtime::UsageReport {
-            input_tokens: Some(100),
-            output_tokens: Some(20),
-            cache_read_tokens: Some(40),
-            cache_write_tokens: Some(0),
-            reasoning_tokens: Some(3),
-            total_tokens: Some(120),
-        },
-        pricing: if priced {
-            pl_studio_runtime::PricingOutcome::Estimated {
-                cost: RuntimeCostAmount {
-                    currency: "CNY".into(),
-                    amount: 0.25,
-                },
-                cache_savings: Some(RuntimeCostAmount {
-                    currency: "CNY".into(),
-                    amount: 0.1,
-                }),
-            }
-        } else {
-            pl_studio_runtime::PricingOutcome::default()
-        },
-        ..Default::default()
-    };
-    HistoryUsageFact { event_id: id.into(), runtime_epoch: run, turn_id: Some("turn-a".into()), outcome: pl_core::usage::UsageOutcome::Succeeded, settlement: None,
-        record: serde_json::from_value(serde_json::json!({"inferenceId":id,"purpose":null,"accounting":accounting,"recordedAt":20})).unwrap() }
-}
-#[tokio::test]
-async fn usage_is_folded_once_and_unknown_cost_or_cache_baselines_stay_unknown() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = HistoryStore::open(
-        temp.path().join("h.sqlite"),
-        "usage",
-        HistoryLimits::default(),
-    )
-    .await?;
-    let reader = store.reader();
-    let run = RuntimeEpoch::new();
-    let first = usage("usage-a", run, false);
-    let first_seq = store.record_usage(&first).await?;
-    assert_eq!(store.record_usage(&first).await?, first_seq);
-    let old = reader.capture().await?;
-    store.record_usage(&usage("usage-b", run, true)).await?;
-    let totals = reader.accounting(None).await?.unwrap();
-    assert_eq!(totals.inference_count, 2);
-    assert_eq!(totals.total_tokens, 240);
-    assert_eq!(totals.updated_at, 20_000);
-    assert!(totals.has_unpriced_usage);
-    assert_eq!(
-        reader.accounting(Some(old)).await?.unwrap().inference_count,
-        1
-    );
-    let costs = reader.costs_page(None, None, demand()).await?;
-    assert_eq!(costs.entries.len(), 1);
-    let HistoryBusinessRowHead::Cost(cost) = &costs.entries[0].head else {
-        panic!("cost")
-    };
-    assert_eq!(cost.cost_total, 0.25);
-    assert_eq!(cost.updated_at, 20_000);
-    let original_usage = reader.read_event("usage-a".into(), demand()).await?;
-    assert_eq!(original_usage.recorded_at, 20_000);
-    let raw_usage = read_event_body_bytes(&reader, &original_usage, "accounting", Some(65_536))
-        .await?
-        .expect("usage business fact payload");
-    assert_eq!(
-        serde_json::from_slice::<pl_studio_runtime::InferenceBillingRecord>(&raw_usage)?
-            .recorded_at,
-        20
-    );
-    let before_overflow = reader.capture().await?;
-    let mut invalid_usage = usage("overflow", run, false);
-    invalid_usage.record.recorded_at = i64::MAX;
-    assert!(matches!(
-        store.record_usage(&invalid_usage).await,
-        Err(HistoryError::InvalidEvent(_))
-    ));
-    assert_eq!(reader.capture().await?, before_overflow);
-    let events = reader
-        .events_page(HistoryEventsQuery::AllEvents, None, None, demand())
-        .await?;
-    assert_eq!(
-        events
-            .entries
-            .iter()
-            .filter(|event| {
-                event.kind == HistoryEventKind::UsageRecorded
-                    && event.row_scope == Some(HistoryBusinessRowScope::Accounting)
-            })
-            .count(),
-        2
-    );
-    store.flush().await?;
-    assert_eq!(
-        store.record_usage(&usage("usage-b", run, true)).await?,
-        events
-            .entries
-            .iter()
-            .find(|event| event.event_id == "usage-b")
-            .unwrap()
-            .seq
-    );
-    assert_eq!(reader.accounting(None).await?.unwrap().inference_count, 2);
-    reader.close().await;
-    store.close().await?;
-    assert!(matches!(
-        store.record_usage(&first).await,
-        Err(HistoryError::Closed)
-    ));
     Ok(())
 }
 

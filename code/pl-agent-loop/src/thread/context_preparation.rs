@@ -355,7 +355,7 @@ impl Owner {
         if let Some((inference_id, _)) = call.model {
             self.finish_model_members();
             self.model_members = None;
-            self.retire_model_settlement(&inference_id);
+            self.settle_operation_output(&inference_id);
         }
         let mut replacement_accepted = false;
         let mut preparation_storage_error = None;
@@ -590,15 +590,9 @@ impl Owner {
         let budget = self.try_reserve_operation_output(&inference_id)?;
         let (sender, receiver) =
             crate::model::ModelMemberSender::channel(&input.turn_id, &input.attempt_id);
-        let mut sender = sender.with_output(budget.clone());
-        if self.cold.is_some() || !self.is_current_owner {
-            sender = sender.with_settlement(self.register_model_settlement(
-                source_turn,
-                input.attempt_id.clone(),
-                budget,
-                false,
-            )?);
-        }
+        let sender = sender
+            .with_output(budget)
+            .with_call_port(self.model_call_port(source_turn, input.attempt_id.clone()));
         let call = super::model_members::MemberCall::new(receiver, &input, sender.registry());
         self.model_members = Some(call);
         self.compaction_call

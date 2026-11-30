@@ -28,7 +28,7 @@ pub enum HistoryError {
     Integrity(String),
     #[error("history object not found: {0}")]
     NotFound(String),
-    #[error("history pending capacity reached")]
+    #[error("history batch capacity exceeded")]
     Capacity,
     #[error("history owner is closed")]
     Closed,
@@ -180,29 +180,17 @@ impl HistoryEvent {
 
 #[derive(Debug, Clone, Copy)]
 pub struct HistoryLimits {
-    pub pending_events: u32,
-    pub pending_bytes: u32,
+    pub batch_events: u32,
+    pub batch_bytes: u32,
 }
 
 impl Default for HistoryLimits {
     fn default() -> Self {
         Self {
-            pending_events: 4096,
-            pending_bytes: 64 * 1024 * 1024,
+            batch_events: 4096,
+            batch_bytes: 64 * 1024 * 1024,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HistoryStatus {
-    /// Accepted events not yet committed to SQLite. These are not durable receipts.
-    pub pending_events: usize,
-    pub pending_bytes: usize,
-    /// Charged RAM, including committed roots still borrowed by in-flight readers.
-    pub retained_events: usize,
-    pub retained_bytes: usize,
-    pub write_error: Option<String>,
-    pub accepting: bool,
 }
 
 pub(super) fn source_key(source: &HistorySource) -> Result<String> {

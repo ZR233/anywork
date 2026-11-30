@@ -96,10 +96,7 @@ async fn model_sse(
         .build();
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        runtime.complete(
-            request,
-            ModelInvocationContext::in_memory(Default::default()),
-        ),
+        runtime.complete(request, ModelInvocationContext::new(Default::default())),
     )
     .await
     .unwrap();

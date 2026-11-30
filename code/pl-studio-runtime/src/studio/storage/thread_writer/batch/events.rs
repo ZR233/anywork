@@ -82,6 +82,7 @@ pub(crate) struct BatchWriteContext<'a> {
 }
 
 pub(crate) fn source_event(
+    event_id: String,
     source: &crate::history::HistorySourceHead,
     continuation_payload: Option<Vec<u8>>,
     entity_override: Option<&str>,
@@ -97,7 +98,7 @@ pub(crate) fn source_event(
     let identity = serde_json::to_string(&source.source)?;
     let ended = matches!(&source.lifecycle, crate::ChatSourceLifecycle::Ended { .. });
     let mut event = HistoryEvent::new(
-        format!("source:{identity}:{ended}:{recorded_at}"),
+        event_id,
         if ended {
             HistoryEventKind::SourceEnded
         } else {

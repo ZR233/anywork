@@ -648,7 +648,7 @@ async fn discovery_thread(fixture: &FixtureServer) -> ThreadHandle {
         model,
     )
     .unwrap();
-    let session = ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement())
+    let session = ModelFactory::new(ThreadModel::new(runtime, None))
         .open_session()
         .await
         .unwrap();

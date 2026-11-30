@@ -472,13 +472,14 @@ async fn connect_with_fk(
         } else {
             options
                 .journal_mode(SqliteJournalMode::Wal)
-                .synchronous(SqliteSynchronous::Full)
+                .synchronous(SqliteSynchronous::Normal)
         }
     })
     .await?;
     options
         .max_connections(if read_only { 4 } else { 1 })
-        .min_connections(1)
+        .min_connections(u32::from(!read_only))
+        .connect_lazy(read_only)
         .sqlx_logging(false);
     Ok(Database::connect(options).await?)
 }
@@ -582,27 +583,31 @@ async fn run_immediate(migrator: Migrator, db: &DatabaseConnection) -> Result<()
 
 pub(super) async fn identity(db: &DatabaseConnection, thread_id: &str) -> Result<(String, u64)> {
     let tx = db.begin().await?;
-    for table in tx
+    let mut objects = Vec::new();
+    for object in tx
         .query_all_raw(statement(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            "SELECT type,name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'",
             vec![],
         ))
         .await?
     {
-        let name: String = table.try_get("", "name")?;
-        if ![
-            "history_store_meta",
-            "history_events",
-            "history_bodies",
-            "history_body_chunks",
-            "seaql_migrations",
-        ]
-        .contains(&name.as_str())
+        let kind: String = object.try_get("", "type")?;
+        let name: String = object.try_get("", "name")?;
+        if kind == "table"
+            && ![
+                "history_store_meta",
+                "history_events",
+                "history_bodies",
+                "history_body_chunks",
+                "seaql_migrations",
+            ]
+            .contains(&name.as_str())
         {
             return Err(HistoryError::Integrity(format!(
                 "unexpected table in schema 27 history: {name}"
             )));
         }
+        objects.push((kind, name));
     }
     let row = tx
         .query_one_raw(statement(
@@ -679,13 +684,9 @@ pub(super) async fn identity(db: &DatabaseConnection, thread_id: &str) -> Result
         ),
     ] {
         for name in names {
-            if tx
-                .query_one_raw(statement(
-                    "SELECT 1 FROM sqlite_schema WHERE type=? AND name=?",
-                    vec![kind.into(), (*name).into()],
-                ))
-                .await?
-                .is_none()
+            if !objects
+                .iter()
+                .any(|(known_kind, known_name)| known_kind == kind && known_name.as_str() == *name)
             {
                 return Err(HistoryError::Integrity(format!(
                     "history {kind} {name} is missing"

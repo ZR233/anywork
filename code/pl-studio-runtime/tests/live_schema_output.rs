@@ -71,7 +71,7 @@ async fn live_schema_tool_output_continues() -> Result<()> {
     let first = runtime
         .complete(
             request.clone(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await?;
     ensure!(
@@ -93,10 +93,7 @@ async fn live_schema_tool_output_continues() -> Result<()> {
     request.append_response(&first)?;
     request.input.push(ModelContextItem::from(output));
     let second = runtime
-        .complete(
-            request,
-            ModelInvocationContext::in_memory(Default::default()),
-        )
+        .complete(request, ModelInvocationContext::new(Default::default()))
         .await?;
     ensure!(
         second.tool_calls.is_empty(),

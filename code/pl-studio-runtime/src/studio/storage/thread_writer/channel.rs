@@ -88,7 +88,7 @@ pub(super) struct Progress {
     /// live projection owner took it over, so this queue is the one reliable handoff between a core
     /// commit and both durable history and the live product.
     pub(super) effects: VecDeque<QueuedEffect>,
-    /// Identity and usage baseline of the original queue's frozen transaction prefix.
+    /// The original queue's frozen transaction prefix.
     pub(super) in_flight: Option<batch::FrozenBatch>,
     /// Highest fixed barrier target; cancelling a waiter does not retract its request.
     pub(super) flush_target: u64,
@@ -97,7 +97,6 @@ pub(super) struct Progress {
     pub(super) queue_metadata_bytes: u64,
     /// Counts original effect timestamps so the maximum age needs no queue scan.
     pub(super) pending_saved_at: BTreeMap<i64, u64>,
-    pub(super) pending_accounting: Option<PendingAccounting>,
     /// Retained bytes of the prepared batches the queue still holds.
     ///
     /// A prepared batch is the immutable product content the projection owner published, and the
@@ -127,12 +126,6 @@ pub(super) struct Progress {
     pub(super) in_flight_bytes: u64,
     /// Whether the newest admitted state paused inference admission under storage pressure.
     pub(super) pressure_paused: bool,
-    /// Cumulative usage summary folded through the effects committed so far.
-    ///
-    /// This is the running value hot reads see. Each effect folds its own absolute increment out of
-    /// a clone of this value and sets the result on its checkpoint, so the summary that becomes
-    /// durable with an effect is exactly the one this field advances to on that same commit.
-    pub(super) usage: UsageSummary,
     pub(super) error: Option<String>,
     pub(super) fault: Option<crate::HistoryFault>,
     pub(super) fault_generation: u64,
@@ -223,13 +216,6 @@ impl Progress {
             .queue_metadata_bytes
             .saturating_sub(PENDING_AGE_METADATA_BYTES);
     }
-}
-
-#[derive(Debug)]
-pub(super) struct PendingAccounting {
-    pub(super) projection: crate::studio::storage::calls::SessionUsageProjection,
-    pub(super) attempts: u8,
-    pub(super) retry_at: Instant,
 }
 
 #[derive(Debug)]
@@ -650,29 +636,6 @@ impl HistoryChannel {
         self.changed.notify_one();
     }
 
-    pub(super) async fn confirm_model_settlement(
-        &self,
-        sequence: u64,
-    ) -> Result<(), ColdStoreError> {
-        self.request_flush(sequence);
-        let mut history = self.subscribe();
-        loop {
-            {
-                let status = history.borrow_and_update();
-                if status.committed_sequence >= sequence {
-                    return Ok(());
-                }
-                if let Some(error) = &status.error {
-                    return Err(cold_error(error));
-                }
-            }
-            tokio::select! {
-                biased;
-                changed = history.changed() => changed.map_err(|_| cold_error("history writer closed before model settlement was saved"))?,
-                () = self.stopping.cancelled() => return Err(cold_error("history writer stopped before model settlement was saved")),
-            }
-        }
-    }
     pub(crate) fn is_stopping(&self) -> bool {
         self.stopping.is_cancelled()
     }
@@ -1207,7 +1170,6 @@ impl HistoryChannel {
                     std::mem::take(&mut progress.effects),
                     progress.in_flight.take(),
                     progress.projection_pending.take(),
-                    progress.pending_accounting.take(),
                 );
                 progress.effect_bytes = 0;
                 progress.queue_metadata_bytes = 0;

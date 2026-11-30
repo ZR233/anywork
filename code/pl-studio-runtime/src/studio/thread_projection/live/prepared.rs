@@ -26,7 +26,6 @@ pub(in crate::studio) struct PreparedEffect {
     /// Original journal timestamp in Unix seconds, retained across publication/ACK retries.
     pub(in crate::studio) committed_at: i64,
     pub(in crate::studio) run_id: RuntimeEpoch,
-    pub(in crate::studio) accounting: Arc<super::super::PreparedAccounting>,
     /// Stateless atomic History events produced by the projection for this effect.
     pub(in crate::studio) history_events: Arc<[HistoryEvent]>,
     pub(in crate::studio) history_turns: Arc<[HistoryTurnHead]>,
@@ -44,8 +43,6 @@ pub(in crate::studio) struct PreparedEffect {
     /// Immutable diagnostics produced by application CAS changes in this very effect.
     pub(in crate::studio) review_delivery:
         Arc<[crate::thread_assembler::review_delivery::ReviewDeliveryFact]>,
-    /// True when `MetaEventBus` is already translating & admitting `HistoryEvent`s in RAM.
-    pub(in crate::studio) bus_admitted: bool,
 }
 
 pub(crate) fn prepared_turns(
@@ -290,7 +287,6 @@ impl PreparedEffect {
                 serde_json::to_vec(self.retained_resources.as_ref())
                     .map_or(u64::MAX, |bytes| bytes.len() as u64),
             )
-            .saturating_add(self.accounting.retained_bytes())
             .saturating_add(
                 self.terminal_turn_id
                     .as_ref()

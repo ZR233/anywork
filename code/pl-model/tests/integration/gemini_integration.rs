@@ -384,7 +384,7 @@ async fn runtime_replays_single_gemini_tool_with_empty_id_over_mock_http() {
         }))
         .build();
 
-    let ctx = ModelInvocationContext::in_memory(Default::default());
+    let ctx = ModelInvocationContext::new(Default::default());
     let resp1 = runtime.complete(req.clone(), ctx.clone()).await.unwrap();
     assert_eq!(resp1.tool_calls.len(), 1);
     let call = &resp1.tool_calls[0];
@@ -499,7 +499,7 @@ async fn runtime_recovers_malformed_gemini_response_without_replaying_failed_out
         Duration::from_secs(10),
         runtime.complete(
             CompletionRequest::builder().build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         ),
     )
     .await
@@ -582,7 +582,7 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
         let runtime = new_with_account_id("acct-gemini", endpoint, model).unwrap();
         let cancellation = CancellationToken::new();
         let observer_token = cancellation.clone();
-        let context = ModelInvocationContext::in_memory(Default::default())
+        let context = ModelInvocationContext::new(Default::default())
             .with_cancellation(Some(cancellation))
             .with_stream_observer(move |_, event| {
                 if cancel && matches!(event, ModelStreamEvent::Failed { .. }) {
@@ -673,7 +673,7 @@ async fn unspecified_gemini_finish_reason_allows_retry_after_stream_loss() {
             Duration::from_secs(10),
             runtime.complete(
                 CompletionRequest::builder().build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             ),
         )
         .await
@@ -744,7 +744,7 @@ async fn other_gemini_finish_reasons_keep_their_terminal_failure_and_usage() {
         let failure = runtime
             .complete(
                 CompletionRequest::builder().build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap_err();
@@ -848,10 +848,7 @@ async fn runtime_rejects_gemini_error_received_after_stop_with_tool_call() {
     let request = CompletionRequest::builder().build();
 
     let error = runtime
-        .complete(
-            request,
-            ModelInvocationContext::in_memory(Default::default()),
-        )
+        .complete(request, ModelInvocationContext::new(Default::default()))
         .await
         .unwrap_err();
     assert!(error.to_string().contains("late stream error"), "{error}");
@@ -916,11 +913,10 @@ async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
         .find(|model| model.base.slug == "gemini-4-hydrogen")
         .unwrap();
     let runtime = new_with_account_id("acct-gemini", endpoint, model).unwrap();
-    let mut session =
-        ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement())
-            .open_session()
-            .await
-            .unwrap();
+    let mut session = ModelFactory::new(ThreadModel::new(runtime, None))
+        .open_session()
+        .await
+        .unwrap();
     let lookup = pl_agent_tool::ToolDefinition::json(
         "lookup",
         "Lookup something",

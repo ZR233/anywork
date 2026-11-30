@@ -225,7 +225,7 @@ impl TaskAccess {
     /// Registers a durable model review bound to this running task's Thread and Turn.
     pub async fn begin_model_review(
         &self,
-    ) -> Result<ModelSettlementPort, crate::model::ModelMemberError> {
+    ) -> Result<ModelCallPort, crate::model::ModelMemberError> {
         use crate::model::ModelMemberError;
         let (reply, response) = oneshot::channel();
         self.commands

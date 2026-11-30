@@ -84,7 +84,7 @@ async fn check_responses(protocol: Protocol, transport: ModelTransportProfile) {
         model,
     )
     .unwrap();
-    let session = ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement())
+    let session = ModelFactory::new(ThreadModel::new(runtime, None))
         .open_session()
         .await
         .unwrap();
@@ -187,7 +187,7 @@ async fn gemini_pairs_interrupted_batch_in_function_response_order() {
     let mut endpoint = gemini_api_endpoint(Some(base_url));
     endpoint.bearer_token = Some("synthetic-key".into());
     let runtime = new_with_account_id("fixture", endpoint, model).unwrap();
-    let session = ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement())
+    let session = ModelFactory::new(ThreadModel::new(runtime, None))
         .open_session()
         .await
         .unwrap();

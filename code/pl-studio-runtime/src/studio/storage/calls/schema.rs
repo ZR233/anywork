@@ -168,6 +168,12 @@ async fn admitted_version(db: &DatabaseConnection) -> Result<Option<i64>> {
                 );
             }
         }
+        if version >= 12 {
+            ensure!(
+                manager.has_table("api_call_ledger").await?,
+                "current calls ledger is missing; existing data preserved"
+            );
+        }
         Ok(Some(version))
     } else {
         ensure!(db.query_one_raw(statement("SELECT 1 FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name<>'seaql_migrations' LIMIT 1", vec![])).await?.is_none(), "unversioned nonempty calls database; existing data preserved");
@@ -193,8 +199,16 @@ async fn pending_matches(db: &DatabaseConnection, version: Option<i64>) -> Resul
     let names: Vec<_> = pending.iter().map(|step| step.name()).collect();
     let matches = match version {
         Some(CALLS_SCHEMA_VERSION) => names.is_empty(),
-        Some(10) => names == [HistorySummaryPosition.name()],
-        Some(9) => names == [RequestedServiceTier.name(), HistorySummaryPosition.name()],
+        Some(11) => names == [ApiCallLedger.name()],
+        Some(10) => names == [HistorySummaryPosition.name(), ApiCallLedger.name()],
+        Some(9) => {
+            names
+                == [
+                    RequestedServiceTier.name(),
+                    HistorySummaryPosition.name(),
+                    ApiCallLedger.name(),
+                ]
+        }
         _ => !names.is_empty(),
     };
     ensure!(
@@ -235,6 +249,7 @@ impl MigratorTraitSelf for Migrator {
             Box::new(LegacyCallFences),
             Box::new(RequestedServiceTier),
             Box::new(HistorySummaryPosition),
+            Box::new(ApiCallLedger),
         ]
     }
 }
@@ -520,6 +535,49 @@ impl MigrationTrait for LegacyCallFences {
              UPDATE calls_meta SET schema_version=9 WHERE id=1;",
         )
         .await?;
+        Ok(())
+    }
+}
+
+struct ApiCallLedger;
+impl MigrationName for ApiCallLedger {
+    fn name(&self) -> &str {
+        "m20261130_000010_calls_api_ledger"
+    }
+}
+
+#[sea_orm_migration::async_trait::async_trait]
+impl MigrationTrait for ApiCallLedger {
+    fn use_transaction(&self) -> Option<bool> {
+        Some(true)
+    }
+
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager
+            .get_connection()
+            .execute_unprepared(
+                "CREATE TABLE api_call_ledger (
+                    inference_id TEXT PRIMARY KEY NOT NULL,
+                    root_thread_id TEXT NOT NULL,
+                    thread_id TEXT NOT NULL,
+                    run_id TEXT,
+                    recorded_at INTEGER NOT NULL,
+                    content_hash TEXT NOT NULL,
+                    billing_json TEXT NOT NULL
+                );
+                CREATE INDEX api_call_ledger_by_thread
+                    ON api_call_ledger(thread_id, recorded_at, inference_id);
+                CREATE INDEX api_call_ledger_by_root
+                    ON api_call_ledger(root_thread_id, recorded_at, inference_id);
+                CREATE INDEX api_call_ledger_by_run
+                    ON api_call_ledger(thread_id, run_id, recorded_at, inference_id);
+                CREATE TABLE call_usage_totals (
+                    thread_id TEXT PRIMARY KEY NOT NULL,
+                    summary_json TEXT NOT NULL
+                );
+                UPDATE calls_meta SET schema_version=12 WHERE id=1;",
+            )
+            .await?;
         Ok(())
     }
 }
@@ -1219,6 +1277,7 @@ pub(super) fn legacy_record(row: &QueryResult) -> Result<CallLogRecord> {
             total_tokens: opt_u64(row, "total_tokens")?,
         }),
         usage_status: Some(pl_core::usage::UsageStatus::LegacyUnknown),
+        usage_is_terminal: None,
         cost,
         has_unpriced_usage: row.try_get::<i64>("", "has_unpriced_usage")? != 0,
         timing,
@@ -1349,7 +1408,7 @@ pub(super) async fn seed_version_for_test(
     .await?;
     options.sqlx_logging(false);
     let db = Database::connect(options).await?;
-    if (8..=10).contains(&schema_version) {
+    if (8..=11).contains(&schema_version) {
         // Build the published schema through its real migrations, including bookkeeping.
         // This keeps current auxiliary payloads out of the historical v7 conversion.
         Migrator {
@@ -1902,14 +1961,14 @@ mod storage_fault_tests {
                 );
             }
             assert_eq!(log_snapshot(temp.path()).await?, logs);
-            assert_eq!(
-                Migrator {
-                    log_dir: PathBuf::new()
-                }
-                .get_applied_migrations_read_only(&db)
-                .await?
-                .len(),
-                9,
+            let migrator = Migrator {
+                log_dir: PathBuf::new(),
+            };
+            assert!(
+                migrator
+                    .get_pending_migrations_read_only(&db)
+                    .await?
+                    .is_empty()
             );
             db.close().await?;
             let store = CallsStore::prepare(&path).await?;
@@ -1940,8 +1999,7 @@ mod storage_fault_tests {
     }
 
     #[tokio::test]
-    async fn schema_nine_adds_request_tier_and_replays_rolling_logs_without_rebilling() -> Result<()>
-    {
+    async fn schema_nine_preserves_statistics_and_diagnostic_logs() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
         seed_version_for_test(&path, 9,
@@ -2039,12 +2097,11 @@ mod storage_fault_tests {
         for _ in 0..2 {
             let store = CallsStore::open(&path).await?;
             let samples = store.recent_performance_samples(100).await?;
-            assert_eq!(samples.len(), 4);
+            assert_eq!(samples.len(), 3);
             for (id, tier) in [
                 ("native", None),
                 ("acp", Some("notApplicable")),
-                ("old-log", None),
-                ("new-log", Some("tier:ultrafast")),
+                ("new-log", None),
             ] {
                 assert_eq!(
                     samples
@@ -2065,15 +2122,10 @@ mod storage_fault_tests {
                 .await?
                 .summary
                 .unwrap();
-            assert_eq!(summary.len(), 2);
+            assert_eq!(summary.len(), 1);
             assert_eq!(summary[0].requested_service_tier, None);
             assert_eq!(summary[0].sample_count, 2);
             assert_eq!(summary[0].completion_tokens, 35);
-            assert_eq!(
-                summary[1].requested_service_tier.as_deref(),
-                Some("tier:ultrafast")
-            );
-            assert_eq!(summary[1].sample_count, 1);
             assert_eq!(
                 store.session_cost_rollups().await?[0].estimated_costs[0].amount,
                 4.5
@@ -2160,7 +2212,8 @@ mod storage_fault_tests {
         }
 
         let store = CallsStore::open(&path).await?;
-        let projection = SessionUsageProjection {
+        let mut processed = store.subscribe_processed_ticket();
+        store.seed_fixture_usage(SessionUsageProjection {
             root_thread_id: "root".into(),
             thread_id: "child".into(),
             revision: 2,
@@ -2173,29 +2226,22 @@ mod storage_fault_tests {
                     amount: 8.0,
                 }],
             }],
-        };
-        let mut stale = projection.clone();
-        stale.revision = 1;
-        stale.has_incomplete_usage = true;
-        stale.purpose_costs[0].estimated_costs[0].amount = 13.0;
-        let mut processed = store.subscribe_processed_ticket();
-        // Persist the new History revision first so the late update exercises the SQL fence.
-        for summary in [projection.clone(), projection, stale] {
-            store.replace_session_usage(summary)?;
-            let ticket = store.admitted_ticket();
-            tokio::time::timeout(
-                Duration::from_secs(5),
-                processed.wait_for(|done| *done >= ticket),
-            )
-            .await??;
-        }
-        assert!(!store.statistics_gap());
+        })?;
+        let ticket = store.admitted_ticket();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            processed.wait_for(|done| *done >= ticket),
+        )
+        .await??;
         let rollup = &store.session_cost_rollups().await?[0];
-        assert!(!rollup.has_incomplete_usage);
-        assert!(!rollup.has_unpriced_usage);
-        assert_eq!(rollup.estimated_costs.len(), 1);
-        assert_eq!(rollup.estimated_costs[0].currency, "USD");
-        assert_eq!(rollup.estimated_costs[0].amount, 8.0);
+        assert_eq!(
+            rollup
+                .estimated_costs
+                .iter()
+                .map(|cost| (cost.currency.as_str(), cost.amount))
+                .collect::<Vec<_>>(),
+            [("EUR", 2.0), ("USD", 12.5)],
+        );
         store.close().await?;
         Ok(())
     }
@@ -2311,7 +2357,7 @@ mod storage_fault_tests {
     }
 
     #[tokio::test]
-    async fn published_v5_repairs_foreign_key_and_replays_lost_samples_without_rebilling()
+    async fn published_v5_repairs_foreign_key_and_keeps_summary_without_rebilling_logs()
     -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
@@ -2374,28 +2420,20 @@ mod storage_fault_tests {
         drop(log);
         let store = CallsStore::open(&path).await?;
         assert!(!store.statistics_gap());
-        assert_eq!(store.recent_performance_samples(10).await?.len(), 1);
-        assert_eq!(
-            store
-                .read_statistics(StatisticsReadRequest {
-                    costs: false,
-                    performance: true,
-                })
-                .await?
-                .summary
-                .expect("performance summary requested")[0]
-                .completion_tokens,
-            41
-        );
+        assert!(store.recent_performance_samples(10).await?.is_empty());
         // A fresh successful call must also insert into the repaired table.
         let mut next = record;
+        next.root_thread_id = Some(next.thread_id.clone());
         next.call_id = "new-sample".into();
         let tx = store.writer.db.begin().await?;
-        let mut log = store.writer.log.lock().await;
-        apply_billing(&mut log, &tx, &PreparedRecord::new(next)?).await?;
-        log.sync_pending().await?;
+        apply_billing(
+            &tx,
+            &PreparedRecord::new(next)?,
+            #[cfg(feature = "benchmarks")]
+            &store.writer.observation,
+        )
+        .await?;
         tx.commit().await?;
-        drop(log);
         assert_eq!(
             store
                 .read_statistics(StatisticsReadRequest {
@@ -2406,7 +2444,7 @@ mod storage_fault_tests {
                 .summary
                 .expect("performance summary requested")[0]
                 .sample_count,
-            2
+            1
         );
         assert_eq!(
             store.session_cost_rollups().await?[0].estimated_costs[0].amount,
@@ -2425,7 +2463,7 @@ mod storage_fault_tests {
                 .summary
                 .expect("performance summary requested")[0]
                 .sample_count,
-            2
+            1
         );
         assert_eq!(
             reopened.session_cost_rollups().await?[0].estimated_costs[0].amount,

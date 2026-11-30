@@ -153,7 +153,9 @@ mod schema_admission_tests {
                         if family == "calls" {
                             // Restore the published v8 shape, before fence retirement, request tiers and usage completeness.
                             db.execute_unprepared(
-                                "ALTER TABLE call_usage_summary DROP COLUMN has_incomplete_usage;
+                                "DROP TABLE api_call_ledger;
+                                 DROP TABLE call_usage_totals;
+                                 ALTER TABLE call_usage_summary DROP COLUMN has_incomplete_usage;
                                  ALTER TABLE call_usage_summary DROP COLUMN legacy_import_eligible;
                                  ALTER TABLE performance_samples DROP COLUMN requested_service_tier;
                                  ALTER TABLE legacy_call_fences RENAME TO call_watermarks;

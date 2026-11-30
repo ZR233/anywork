@@ -341,7 +341,7 @@ async fn complete(
     )
     .unwrap();
     runtime
-        .complete(request, ModelInvocationContext::in_memory(session))
+        .complete(request, ModelInvocationContext::new(session))
         .await
         .unwrap()
 }
@@ -769,9 +769,7 @@ async fn thread_replays_all_assistant_output_without_losing_progress_or_wire_ide
             replay_model,
         )
         .unwrap();
-        let factory = ModelFactory::new(
-            pl_model::runtime::ThreadModel::new(runtime, None).with_in_memory_settlement(),
-        );
+        let factory = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None));
         let session = factory.open_session().await.unwrap();
         let thread = ThreadHandle::start("replay-thread".into(), session).unwrap();
         for (index, prompt) in ["inspect", "continue"].iter().enumerate() {
@@ -920,9 +918,8 @@ async fn restored_cross_provider_native_reasoning_fails_before_send_without_losi
         model("provider-a", ModelTransportProfile::responses_http()),
     )
     .unwrap();
-    let source_factory = ModelFactory::new(
-        pl_model::runtime::ThreadModel::new(source_runtime, None).with_in_memory_settlement(),
-    );
+    let source_factory =
+        ModelFactory::new(pl_model::runtime::ThreadModel::new(source_runtime, None));
     let thread = ThreadHandle::start_current(
         "cross-provider-thread".into(),
         Some(source_factory.open_session().await.unwrap()),
@@ -1028,14 +1025,10 @@ async fn restored_current_uses_new_model_configuration_for_plain_text_history() 
     {
         options.max_tokens_field = pl_model::model::ResponsesMaxTokensField::MaxOutputTokens;
     }
-    let source = ModelFactory::new(
-        pl_model::runtime::ThreadModel::new(
-            pl_model::runtime::new_with_account_id("fixture", endpoint.clone(), source_model)
-                .unwrap(),
-            None,
-        )
-        .with_in_memory_settlement(),
-    );
+    let source = ModelFactory::new(pl_model::runtime::ThreadModel::new(
+        pl_model::runtime::new_with_account_id("fixture", endpoint.clone(), source_model).unwrap(),
+        None,
+    ));
     let thread = ThreadHandle::start_current(
         "new-configuration".into(),
         Some(source.open_session().await.unwrap()),
@@ -1062,13 +1055,10 @@ async fn restored_current_uses_new_model_configuration_for_plain_text_history() 
     {
         options.max_tokens_field = pl_model::model::ResponsesMaxTokensField::MaxOutputTokens;
     }
-    let target = ModelFactory::new(
-        pl_model::runtime::ThreadModel::new(
-            pl_model::runtime::new_with_account_id("fixture", endpoint, target_model).unwrap(),
-            None,
-        )
-        .with_in_memory_settlement(),
-    );
+    let target = ModelFactory::new(pl_model::runtime::ThreadModel::new(
+        pl_model::runtime::new_with_account_id("fixture", endpoint, target_model).unwrap(),
+        None,
+    ));
     let restored =
         ThreadHandle::restore_current(saved, Some(target.open_session().await.unwrap())).unwrap();
     assert_eq!(server.recorded().len(), 1, "loading stays paused");
@@ -1162,13 +1152,10 @@ async fn same_account_model_switch_requires_explicit_native_reasoning_compatibil
         thread.close().await.unwrap();
         let mut target_model = model("target-model", ModelTransportProfile::responses_http());
         target_model.extra.capabilities.native_context_family = target_family.map(str::to_owned);
-        let target = ModelFactory::new(
-            pl_model::runtime::ThreadModel::new(
-                pl_model::runtime::new_with_account_id("fixture", endpoint, target_model).unwrap(),
-                None,
-            )
-            .with_in_memory_settlement(),
-        );
+        let target = ModelFactory::new(pl_model::runtime::ThreadModel::new(
+            pl_model::runtime::new_with_account_id("fixture", endpoint, target_model).unwrap(),
+            None,
+        ));
         let restored = ThreadHandle::restore_current(
             serde_json::from_slice(&saved).unwrap(),
             Some(target.open_session().await.unwrap()),
@@ -1464,10 +1451,7 @@ async fn responses_functions_keep_optional_role_specific_arguments() {
             )])
             .build();
         runtime
-            .complete(
-                request,
-                ModelInvocationContext::in_memory(Default::default()),
-            )
+            .complete(request, ModelInvocationContext::new(Default::default()))
             .await
             .unwrap();
         let records = fixture.finish().await.unwrap();
@@ -1669,7 +1653,7 @@ async fn responses_routes_author_data_only_to_hosted_result_carriers() {
     runtime
         .complete(
             request.clone(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -1677,10 +1661,7 @@ async fn responses_routes_author_data_only_to_hosted_result_carriers() {
         .input(serde_json::from_value(serde_json::to_value(&request.input).unwrap()).unwrap())
         .build();
     runtime
-        .complete(
-            replay,
-            ModelInvocationContext::in_memory(Default::default()),
-        )
+        .complete(replay, ModelInvocationContext::new(Default::default()))
         .await
         .unwrap();
     let records = fixture.finish().await.unwrap();
@@ -2322,9 +2303,7 @@ async fn tool_replay_survives_checkpoint_without_reexecuting_tools_or_failed_out
         let runtime = pl_model::runtime::new_with_account_id("fixture", endpoint, fixture_model)
             .unwrap()
             .with_pricing_mode(pl_model::model::PricingMode::NoCharge);
-        let factory = ModelFactory::new(
-            pl_model::runtime::ThreadModel::new(runtime, None).with_in_memory_settlement(),
-        );
+        let factory = ModelFactory::new(pl_model::runtime::ThreadModel::new(runtime, None));
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let contract = pl_core::model::ToolPresentationContract::new(match label {
             "http" => "future.vendor.contract@未知",
@@ -2612,7 +2591,7 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
         let first = runtime
             .complete(
                 request("question"),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap();
@@ -2633,10 +2612,7 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
             }
             assert!(
                 runtime
-                    .complete(
-                        changed,
-                        ModelInvocationContext::in_memory(Default::default())
-                    )
+                    .complete(changed, ModelInvocationContext::new(Default::default()))
                     .await
                     .is_err()
             );
@@ -2650,7 +2626,7 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
                     max_output_tokens: None,
                     empty_summary_error: "empty summary",
                 },
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap();
@@ -2680,10 +2656,7 @@ async fn auxiliary_requests_keep_frozen_replay_and_mutated_input_is_rejected() {
             let compacted = runtime
                 .compaction()
                 .unwrap()
-                .checkpoint(
-                    prefix,
-                    ModelInvocationContext::in_memory(Default::default()),
-                )
+                .checkpoint(prefix, ModelInvocationContext::new(Default::default()))
                 .await
                 .unwrap();
             assert!(
@@ -2732,7 +2705,7 @@ async fn terminal_replay_completes_missing_items_and_rejects_conflicting_authori
     let response = runtime
         .complete(
             request("terminal-only"),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -2756,10 +2729,7 @@ async fn terminal_replay_completes_missing_items_and_rejects_conflicting_authori
         }));
     }
     runtime
-        .complete(
-            prefix,
-            ModelInvocationContext::in_memory(Default::default()),
-        )
+        .complete(prefix, ModelInvocationContext::new(Default::default()))
         .await
         .unwrap();
     assert!(
@@ -2816,7 +2786,7 @@ async fn terminal_replay_completes_missing_items_and_rejects_conflicting_authori
             runtime
                 .complete(
                     request(kind),
-                    ModelInvocationContext::in_memory(Default::default())
+                    ModelInvocationContext::new(Default::default())
                 )
                 .await
                 .is_err(),
@@ -2861,7 +2831,7 @@ async fn responses_replay_strips_output_only_status_for_strict_input() {
     let response = source_runtime
         .complete(
             request("cross provider"),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -2917,10 +2887,7 @@ async fn responses_replay_strips_output_only_status_for_strict_input() {
     )
     .unwrap();
     target_runtime
-        .complete(
-            prefix,
-            ModelInvocationContext::in_memory(Default::default()),
-        )
+        .complete(prefix, ModelInvocationContext::new(Default::default()))
         .await
         .unwrap();
 
@@ -2987,7 +2954,7 @@ async fn mixed_provider_events_preserve_identity_order_and_content() {
     let result = runtime
         .complete(
             request("paced stress wire"),
-            ModelInvocationContext::in_memory(ModelSession::default()).with_trace_metadata(
+            ModelInvocationContext::new(ModelSession::default()).with_trace_metadata(
                 CompletionTraceContext {
                     session_id: "paced-session".into(),
                     turn_id: "paced-turn".into(),
@@ -3273,7 +3240,7 @@ async fn responses_message_parts_retain_distinct_provider_identity_and_content()
         let result = runtime
             .complete(
                 request("two parts"),
-                ModelInvocationContext::in_memory(session.clone()).with_trace_metadata(
+                ModelInvocationContext::new(session.clone()).with_trace_metadata(
                     CompletionTraceContext {
                         session_id: "parts-session".into(),
                         turn_id: "parts-turn".into(),
@@ -3369,7 +3336,7 @@ async fn responses_content_part_added_rejects_invalid_parts_without_losing_prefi
         let failure = runtime
             .complete(
                 request("invalid part"),
-                ModelInvocationContext::in_memory(session.clone()),
+                ModelInvocationContext::new(session.clone()),
             )
             .await
             .expect_err(label);
@@ -3568,7 +3535,7 @@ async fn websocket_keeps_session_connection_and_continuation_scoped_to_it() {
     let first = runtime
         .complete(
             first_input.clone(),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -3577,10 +3544,7 @@ async fn websocket_keeps_session_connection_and_continuation_scoped_to_it() {
     second_input.append_response(&first).unwrap();
     second_input.input.push(user("second").into());
     let second = runtime
-        .complete(
-            second_input,
-            ModelInvocationContext::in_memory(session.clone()),
-        )
+        .complete(second_input, ModelInvocationContext::new(session.clone()))
         .await
         .unwrap();
     assert_eq!(second.content.as_deref(), Some("two"));
@@ -3727,7 +3691,7 @@ async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay()
                     pl_model::completion::ToolCallPolicy::DirectOnly,
                 )])
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -3767,11 +3731,10 @@ async fn apply_patch_freeform_declares_custom_grammar_for_native_responses() {
     endpoint.apply_patch_tool_type = Some(ApplyPatchToolType::Freeform);
     let runtime =
         pl_model::runtime::new_with_account_id("fixture", endpoint, custom_tool_model()).unwrap();
-    let mut session =
-        ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement())
-            .open_session()
-            .await
-            .unwrap();
+    let mut session = ModelFactory::new(ThreadModel::new(runtime, None))
+        .open_session()
+        .await
+        .unwrap();
     let prepared = session
         .prepare(ModelRequest {
             thread_id: "patch-thread".into(),
@@ -3936,7 +3899,7 @@ async fn apply_patch_falls_back_to_function_without_freeform_tool_type() {
                     ),
                 ])
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -3996,7 +3959,7 @@ async fn apply_patch_falls_back_to_function_on_non_native_endpoint() {
                 .messages(vec![user("patch fallback")])
                 .tools(vec![apply_patch_declaration()])
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -4036,7 +3999,7 @@ async fn apply_patch_falls_back_to_function_without_required_model_capabilities(
                     .messages(vec![user("patch fallback")])
                     .tools(vec![apply_patch_declaration()])
                     .build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap();
@@ -4105,7 +4068,7 @@ async fn xai_responses_preserves_effort_cache_scope_and_function_schema() {
                     summary: None,
                 }))
                 .build(),
-            ModelInvocationContext::in_memory(Default::default())
+            ModelInvocationContext::new(Default::default())
                 .with_prompt_cache_scope(PromptCacheScope::thread("xai-session")),
         )
         .await
@@ -4263,11 +4226,10 @@ async fn attempt_scoped_calls_replay_original_ids_for_responses_and_chat() {
             info,
         )
         .unwrap();
-        let mut session =
-            ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement())
-                .open_session()
-                .await
-                .unwrap();
+        let mut session = ModelFactory::new(ThreadModel::new(runtime, None))
+            .open_session()
+            .await
+            .unwrap();
         let definition = pl_agent_tool::ToolDefinition::json(
             "lookup",
             "lookup",
@@ -4702,7 +4664,7 @@ async fn chat_tool_result_replays_the_provider_item_id_on_the_next_step() {
                 .messages(vec![user("lookup")])
                 .tools(tools.clone())
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -4734,7 +4696,7 @@ async fn chat_tool_result_replays_the_provider_item_id_on_the_next_step() {
                 .messages(vec![user("lookup"), previous_call, tool_result])
                 .tools(tools)
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -4775,7 +4737,7 @@ async fn deepseek_and_zhipu_use_their_declared_protocol_and_effort_wire() {
                     summary: None,
                 }))
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -4806,7 +4768,7 @@ async fn deepseek_and_zhipu_use_their_declared_protocol_and_effort_wire() {
                     summary: Some(ReasoningSummary::Disabled),
                 }))
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -4838,8 +4800,8 @@ async fn cancellation_unwinds_a_stalled_sse_without_fabricating_usage() {
     )
     .unwrap();
     let token = CancellationToken::new();
-    let invocation = ModelInvocationContext::in_memory(Default::default())
-        .with_cancellation(Some(token.clone()));
+    let invocation =
+        ModelInvocationContext::new(Default::default()).with_cancellation(Some(token.clone()));
     let task =
         tokio::spawn(async move { runtime.complete(request("cancel prompt"), invocation).await });
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -4907,7 +4869,7 @@ async fn failed_stream_retains_every_received_item_beyond_the_live_window() {
     let failure = runtime
         .complete(
             request("incomplete items"),
-            ModelInvocationContext::in_memory(ModelSession::default()),
+            ModelInvocationContext::new(ModelSession::default()),
         )
         .await
         .unwrap_err();
@@ -4995,7 +4957,7 @@ async fn provider_error_is_permanent_and_unknown_prompt_is_rejected() {
         let failure = runtime
             .complete(
                 request("bad request"),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap_err();
@@ -5033,7 +4995,7 @@ async fn provider_error_is_permanent_and_unknown_prompt_is_rejected() {
         runtime
             .complete(
                 request("unexpected"),
-                ModelInvocationContext::in_memory(Default::default())
+                ModelInvocationContext::new(Default::default())
             )
             .await
             .is_err()
@@ -5108,7 +5070,7 @@ async fn openai_hosted_search_and_native_custom_programmatic_tools_use_responses
                 .messages(vec![user("search it")])
                 .tools(tools)
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -5165,7 +5127,7 @@ async fn explicitly_enabled_deepseek_hosted_search_has_its_own_minimal_wire_dial
                     options: HostedWebSearchOptions::Bare,
                 }])
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -5212,7 +5174,7 @@ async fn coding_plan_uses_responses_http_and_model_effort_not_chat_thinking() {
                     summary: None,
                 }))
                 .build(),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap();
@@ -5246,7 +5208,7 @@ async fn openai_image_is_sent_as_replayable_input_image_and_cache_usage_is_bille
     let result = runtime
         .complete(
             image_request("describe", bytes.clone()),
-            ModelInvocationContext::in_memory(Default::default())
+            ModelInvocationContext::new(Default::default())
                 .with_prompt_cache_scope(PromptCacheScope::thread("stable-key")),
         )
         .await
@@ -5320,7 +5282,7 @@ async fn deepseek_file_upload_precedes_responses_and_sends_only_file_reference()
         let result = runtime
             .complete(
                 attachment_request("inspect", bytes, modality, name, mime),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap();
@@ -5385,7 +5347,7 @@ async fn attachment_preparation_and_inference_share_retry_budget_and_keep_succes
     let failure = runtime
         .complete(
             image_request("inspect", bytes.clone()),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap_err();
@@ -5412,7 +5374,7 @@ async fn attachment_preparation_and_inference_share_retry_budget_and_keep_succes
     let next = runtime
         .complete(
             image_request("next", bytes),
-            ModelInvocationContext::in_memory(session.clone()),
+            ModelInvocationContext::new(session.clone()),
         )
         .await
         .unwrap();
@@ -5474,7 +5436,7 @@ async fn native_compaction_returns_checkpoint_and_retains_reported_usage() {
     runtime
         .complete(
             prefix.clone(),
-            ModelInvocationContext::in_memory(Default::default())
+            ModelInvocationContext::new(Default::default())
                 .with_prompt_cache_scope(PromptCacheScope::thread("compact-thread")),
         )
         .await
@@ -5484,7 +5446,7 @@ async fn native_compaction_returns_checkpoint_and_retains_reported_usage() {
         .unwrap()
         .checkpoint(
             prefix,
-            ModelInvocationContext::in_memory(Default::default())
+            ModelInvocationContext::new(Default::default())
                 .with_prompt_cache_scope(PromptCacheScope::thread("compact-thread")),
         )
         .await
@@ -5581,7 +5543,7 @@ async fn empty_native_checkpoint_is_rejected_before_commit_and_keeps_usage() {
         .unwrap()
         .checkpoint(
             request("empty-native"),
-            ModelInvocationContext::in_memory(Default::default()),
+            ModelInvocationContext::new(Default::default()),
         )
         .await
         .unwrap_err();
@@ -5610,8 +5572,7 @@ async fn native_checkpoint_replay_requires_bound_origin_and_explicit_model_famil
     let source = ThreadModel::new(
         pl_model::runtime::new_with_account_id("source", endpoint.clone(), info.clone()).unwrap(),
         None,
-    )
-    .with_in_memory_settlement();
+    );
     let result = source
         .compact(
             ModelRequest {
@@ -6094,13 +6055,10 @@ async fn appended_full_snapshot_keeps_tool_scheduling_rules_and_stable_prefix() 
     endpoint.service_capabilities.history_instruction_role = HistoryInstructionRole::Developer;
     let mut info = model("snapshot-model", ModelTransportProfile::responses_http());
     info.extra.capabilities.instruction_snapshot_overrides = true;
-    let factory = ModelFactory::new(
-        ThreadModel::new(
-            pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap(),
-            None,
-        )
-        .with_in_memory_settlement(),
-    );
+    let factory = ModelFactory::new(ThreadModel::new(
+        pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap(),
+        None,
+    ));
     let mut session = factory.open_session().await.unwrap();
     let initial = "initial authority";
     let updated = "new complete authority";
@@ -6192,18 +6150,15 @@ async fn deepseek_responses_replaces_instruction_prefix_instead_of_appending() {
     )])
     .await
     .unwrap();
-    let factory = ModelFactory::new(
-        ThreadModel::new(
-            pl_model::runtime::new_with_account_id(
-                "fixture",
-                pl_model::protocol::providers::deepseek::endpoint(Some(fixture.base_url())),
-                bundled("deepseek-flash"),
-            )
-            .unwrap(),
-            None,
+    let factory = ModelFactory::new(ThreadModel::new(
+        pl_model::runtime::new_with_account_id(
+            "fixture",
+            pl_model::protocol::providers::deepseek::endpoint(Some(fixture.base_url())),
+            bundled("deepseek-flash"),
         )
-        .with_in_memory_settlement(),
-    );
+        .unwrap(),
+        None,
+    ));
     let mut session = factory.open_session().await.unwrap();
     let updated = "new complete authority";
     let call = session
@@ -6305,7 +6260,7 @@ async fn reserved_top_level_instructions_channel_is_rejected_before_network() {
         let result = runtime
             .complete(
                 builder.build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await;
         assert!(
@@ -6351,7 +6306,7 @@ async fn trusted_instructions_use_the_protocol_dispatch_role_not_the_model_name(
                     .system_prompt(SystemPrompt::new("host authority"))
                     .messages(vec![user("role-probe")])
                     .build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await;
         result.unwrap();
@@ -6382,7 +6337,7 @@ async fn trusted_instructions_use_the_protocol_dispatch_role_not_the_model_name(
                     .system_prompt(SystemPrompt::new("host authority"))
                     .messages(vec![user("role-probe")])
                     .build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap();
@@ -6416,7 +6371,7 @@ async fn trusted_instructions_use_the_protocol_dispatch_role_not_the_model_name(
                     .system_prompt(SystemPrompt::new("host authority"))
                     .messages(vec![user("role-probe")])
                     .build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await
             .unwrap();
@@ -6474,7 +6429,7 @@ async fn chat_reasoning_replay_uses_target_capability_and_rejects_untyped_detail
                 CompletionRequest::builder()
                     .messages(vec![assistant, user("target-probe")])
                     .build(),
-                ModelInvocationContext::in_memory(Default::default()),
+                ModelInvocationContext::new(Default::default()),
             )
             .await;
         let records = fixture.finish().await.unwrap();
@@ -6529,18 +6484,15 @@ async fn stable_cache_hint_keeps_diagnostics_separate_from_changed_instructions(
     let mut endpoint =
         pl_model::protocol::providers::openai::compatible_endpoint("cache", fixture.base_url());
     endpoint.service_capabilities.prompt_cache.dialect = PromptCacheDialect::ExplicitKey;
-    let factory = ModelFactory::new(
-        ThreadModel::new(
-            pl_model::runtime::new_with_account_id(
-                "fixture",
-                endpoint,
-                model("cache-model", ModelTransportProfile::responses_http()),
-            )
-            .unwrap(),
-            None,
+    let factory = ModelFactory::new(ThreadModel::new(
+        pl_model::runtime::new_with_account_id(
+            "fixture",
+            endpoint,
+            model("cache-model", ModelTransportProfile::responses_http()),
         )
-        .with_in_memory_settlement(),
-    );
+        .unwrap(),
+        None,
+    ));
     let mut session = factory.open_session().await.unwrap();
     let mut prompts = Vec::new();
     for index in 0..2 {
@@ -6686,7 +6638,6 @@ async fn compaction_keeps_recent_execution_proof_without_reexecuting_the_tool() 
         "Core identity is attempt scoped"
     );
     let compacted = source
-        .with_in_memory_settlement()
         .compact(
             ModelRequest {
                 thread_id: "proof-thread".into(),
@@ -6895,8 +6846,7 @@ async fn native_capacity_preview_keeps_measured_lower_bound_and_requires_bound_p
     let source = ThreadModel::new(
         pl_model::runtime::new_with_account_id("fixture", endpoint, info).unwrap(),
         None,
-    )
-    .with_in_memory_settlement();
+    );
     let mut session = ModelFactory::new(source.clone())
         .open_session()
         .await

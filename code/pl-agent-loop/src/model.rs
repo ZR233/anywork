@@ -22,13 +22,13 @@ pub use current::{
     ModelCurrentCaptureRequest,
 };
 pub(crate) use member::{
-    AdmittedPart, AdmittedSettlement, MemberCharge, MemberFact, MemberRegistry,
-    ModelMemberAdmission, StartedKey, encoded_member_bytes, same_started_identity,
+    AdmittedPart, MemberFact, MemberRegistry, ModelMemberAdmission, StartedKey,
+    encoded_member_bytes, same_started_identity,
 };
 pub use member::{
-    ModelCompletedMember, ModelConnectionEvent, ModelConnectionEventKind, ModelConnectionFact,
-    ModelContentAvailableMember, ModelMemberError, ModelMemberSender, ModelStartedMember,
-    ModelSubAttemptSettlement,
+    ApiCallEvent, ModelCompletedMember, ModelConnectionEvent, ModelConnectionEventKind,
+    ModelConnectionFact, ModelContentAvailableMember, ModelMemberError, ModelMemberSender,
+    ModelStartedMember,
 };
 
 /// Factory for independent Thread sessions. Clients may share pools, but never mutable history.

@@ -1,6 +1,5 @@
 use tokio_util::sync::CancellationToken;
 
-use super::invocation_context::BoundSettlement;
 use crate::completion::ToolSpec;
 use crate::completion::{CompletionRequest, CompletionResponse, ReasoningConfig};
 use crate::completion::{
@@ -97,27 +96,19 @@ pub struct ModelTurnOptions {
     session: Option<crate::runtime::ModelSession>,
     prompt_cache_scope: Option<super::PromptCacheScope>,
     trace: Option<crate::completion::CompletionTraceContext>,
-    settlement: Option<BoundSettlement>,
+    call_port: Option<pl_core::thread::ModelCallPort>,
     billing_purpose: Option<String>,
 }
 
 impl ModelTurnOptions {
-    /// Selects invocation-owned settlement for an independent call with no persistence owner.
-    pub fn in_memory() -> Self {
-        Self {
-            settlement: Some(BoundSettlement::Memory),
-            ..Self::default()
-        }
-    }
-
     /// Binds the original Thread call and its diagnostic purpose.
-    pub fn with_settlement_port(
+    pub fn with_call_port(
         mut self,
         purpose: impl Into<String>,
-        port: pl_core::thread::ModelSettlementPort,
+        port: pl_core::thread::ModelCallPort,
     ) -> Self {
-        self.trace = Some(super::invocation_context::settlement_trace(&port));
-        self.settlement = Some(BoundSettlement::Thread(port));
+        self.trace = Some(super::invocation_context::call_trace(&port));
+        self.call_port = Some(port);
         self.billing_purpose = Some(purpose.into());
         self
     }
@@ -197,7 +188,7 @@ impl ModelTurnClient {
         let session = options.session.unwrap_or_default();
         let mut invocation = ModelInvocationContext::new(session.clone())
             .with_cancellation(options.cancellation_token);
-        invocation.settlement = options.settlement;
+        invocation.call_port = options.call_port;
         if let Some(purpose) = options.billing_purpose {
             invocation = invocation.with_billing_purpose(purpose);
         }

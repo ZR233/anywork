@@ -2,10 +2,12 @@ use super::*;
 
 /// writer supervisor：worker panic 后重启；在途事实由等待方重试，不会被静默丢弃。
 pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
+    let (diagnostics, receiver) = tokio::sync::mpsc::channel(8);
+    let diagnostic_worker = tokio::spawn(run_diagnostics(shared.clone(), receiver));
     loop {
-        let worker = tokio::spawn(run_writer(shared.clone()));
+        let worker = tokio::spawn(run_writer(shared.clone(), diagnostics.clone()));
         let Err(error) = worker.await else {
-            return;
+            break;
         };
         let message = format!("call writer terminated unexpectedly: {error}");
         if shared.in_flight_bytes.swap(0, Ordering::AcqRel) > 0 {
@@ -14,40 +16,57 @@ pub(super) async fn supervise_writer(shared: Arc<CallsWriter>) {
             record_last_error(&shared, message);
         }
         if shared.stopping.load(Ordering::Acquire) {
-            return;
+            break;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
         if shared.stopping.load(Ordering::Acquire) {
-            return;
+            break;
         }
+    }
+    drop(diagnostics);
+    if let Err(error) = diagnostic_worker.await {
+        tracing::warn!(%error, "call diagnostics worker stopped");
     }
 }
 
-/// 唯一的调用库写入循环：取批、应用、重试、推进水位，并周期性清理日志。
-async fn run_writer(shared: Arc<CallsWriter>) {
+/// 调用库写入循环按批推进已提交材料和处理水位。
+async fn run_writer(
+    shared: Arc<CallsWriter>,
+    diagnostics: tokio::sync::mpsc::Sender<Vec<PreparedRecord>>,
+) {
     let mut retries = 0usize;
-    // 周期清理以绝对截止时间为准，即使队列一直非空（写入/重试未停）也会到点清理，
-    // 避免文档承诺的“每 15 分钟清理”被持续压力饿死。
-    let mut next_cleanup = tokio::time::Instant::now() + LOG_CLEANUP_INTERVAL;
+    let mut native_rx = shared.native_rx.lock().await;
     loop {
-        if tokio::time::Instant::now() >= next_cleanup {
-            next_cleanup = tokio::time::Instant::now() + LOG_CLEANUP_INTERVAL;
-            let mut log = shared.log.lock().await;
-            if let Err(error) = maintenance(&shared.db, &mut log).await {
-                record_last_error(&shared, format!("call log cleanup failed: {error}"));
-            }
+        if shared.native_gap.swap(false, Ordering::AcqRel) {
+            fail_mutation(&shared, "API call event channel is full or closed");
         }
         let stopping = shared.stopping.load(Ordering::Acquire);
+        if stopping {
+            native_rx.close();
+        }
+        for _ in 0..MAX_BATCH_MUTATIONS {
+            let Ok(event) = native_rx.try_recv() else {
+                break;
+            };
+            native::accept_native(&shared, event);
+        }
         let pressure = queue_pressure(&shared);
         if pressure.mutations == 0 {
+            if !native_rx.is_empty() {
+                continue;
+            }
             if stopping {
                 return;
             }
             tokio::select! {
-                _ = shared.work_notify.notified() => continue,
-                // 到点后唤醒执行顶部截止时间检查，而不是在空闲分支里重复清理逻辑。
-                _ = tokio::time::sleep_until(next_cleanup) => continue,
+                _ = shared.work_notify.notified() => {}
+                event = native_rx.recv() => {
+                    if let Some(event) = event {
+                        native::accept_native(&shared, event);
+                    }
+                }
             }
+            continue;
         }
         if pressure.bytes >= MAX_QUEUE_BYTES {
             tracing::warn!(
@@ -67,8 +86,16 @@ async fn run_writer(shared: Arc<CallsWriter>) {
             total.saturating_add(entry.bytes as u64)
         });
         shared.in_flight_bytes.store(batch_bytes, Ordering::Release);
-        let deferred = match apply_batch(&shared, &pending).await {
-            Ok((completed, failures, deferred)) => {
+        let deferred = match apply_material_batch(&shared, &pending).await {
+            Ok(AppliedBatch {
+                completed,
+                failures,
+                deferred,
+                diagnostics: records,
+            }) => {
+                if !records.is_empty() && diagnostics.try_send(records).is_err() {
+                    tracing::warn!("call diagnostic batch dropped");
+                }
                 if completed > 0 {
                     retries = 0;
                     clear_last_error(&shared);
@@ -120,6 +147,120 @@ async fn run_writer(shared: Arc<CallsWriter>) {
     }
 }
 
+async fn run_diagnostics(
+    shared: Arc<CallsWriter>,
+    mut receiver: tokio::sync::mpsc::Receiver<Vec<PreparedRecord>>,
+) {
+    let mut timer = tokio::time::interval_at(
+        tokio::time::Instant::now() + LOG_CLEANUP_INTERVAL,
+        LOG_CLEANUP_INTERVAL,
+    );
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = timer.tick() => {
+                let mut log = shared.log.lock().await;
+                if let Err(error) = maintenance(&shared.db, &mut log).await {
+                    tracing::warn!(%error, "call log cleanup failed");
+                }
+            }
+            records = receiver.recv() => {
+                let Some(records) = records else { return };
+                if let Err(error) = persist_diagnostics(&shared, &records, log::FileSync).await {
+                    tracing::warn!(%error, "call diagnostic batch failed");
+                }
+            }
+        }
+    }
+}
+
+pub(super) async fn persist_diagnostics(
+    shared: &CallsWriter,
+    records: &[PreparedRecord],
+    sync: impl log::SegmentSync,
+) -> Result<()> {
+    if records.is_empty() {
+        return Ok(());
+    }
+    #[cfg(feature = "benchmarks")]
+    let lock_started = std::time::Instant::now();
+    let mut log = shared.log.lock().await;
+    #[cfg(feature = "benchmarks")]
+    shared
+        .observation
+        .write_lock_acquired(lock_started.elapsed());
+    log.repair_pending_index(&shared.db).await?;
+    let now = crate::studio::unix_seconds();
+    let mut appended = Vec::new();
+    for original in records {
+        let encoded;
+        let record = if original.billing.is_some() {
+            match PreparedRecord::new(original.record.clone()) {
+                Ok(record) => {
+                    encoded = record;
+                    &encoded
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "call diagnostic could not be encoded");
+                    continue;
+                }
+            }
+        } else {
+            original
+        };
+        if deleted(shared, &record.thread_id)
+            || now.saturating_sub(record.recorded_at) >= log::LOG_RETENTION_SECONDS
+        {
+            continue;
+        }
+        let current = shared
+            .db
+            .query_one_raw(statement(
+                "SELECT revision FROM call_log_index WHERE thread_id=? AND call_id=? AND kind=?",
+                vec![
+                    record.thread_id.clone().into(),
+                    record.call_id.clone().into(),
+                    record.kind.clone().into(),
+                ],
+            ))
+            .await?;
+        if let Some(current) = current
+            && current.try_get::<i64>("", "revision")? >= record.revision
+        {
+            continue;
+        }
+        let outcome = log
+            .append(event::record_day(record.recorded_at), now, &record.line)
+            .await?;
+        appended.push((record.clone(), outcome));
+    }
+    log.sync_pending_with(sync).await?;
+    if appended.is_empty() {
+        return Ok(());
+    }
+
+    // No diagnostic file I/O is performed while the locator transaction is open.
+    let tx = shared.db.begin().await?;
+    for (record, outcome) in appended {
+        prune_index(&tx, &outcome.removed).await?;
+        #[cfg(feature = "benchmarks")]
+        shared
+            .observation
+            .increment(observation::Metric::LogIndexWriteSql);
+        index_record(
+            &tx,
+            &record,
+            &record.hash,
+            &outcome.record,
+            record.truncated,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// 清理日志并回收索引；周期任务与启动路径共用。
 pub(super) async fn maintenance(db: &DatabaseConnection, log: &mut CallLog) -> Result<()> {
     log.repair_pending_index(db).await?;
@@ -147,7 +288,7 @@ async fn wait_for_retry(shared: &CallsWriter, backoff: Duration) {
 }
 
 /// 一次受理得到结论（提交或显式拒绝）后推进处理 ticket，不表示成功物化。
-fn advance_processed(shared: &CallsWriter, ticket: u64) {
+pub(super) fn advance_processed(shared: &CallsWriter, ticket: u64) {
     let current = *shared.processed_ticket.borrow();
     if ticket > current {
         shared.processed_ticket.send_replace(ticket);

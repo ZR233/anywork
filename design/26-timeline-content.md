@@ -1,74 +1,37 @@
 # 26 - Native 时间线、实时状态机与 Flyer Chat 增量接入
 
-本文是 Native 时间线与实时状态栏架构的唯一权威源。线程主循环见 [03](./03-pipeline.md)，单一会话阅读流见 [07](./07-streaming.md)，存储与零读库边界见 [15](./15-session-storage.md)，Schema 27 物理结构见 [17](./17-studio-storage.md)，客户端资源归 [25](./25-frontend-state.md)，视觉规范见 [19](./19-studio-ui.md)。ACP 内容仍由其外部协议定义，不转换成这里的 Native 元事件。
+本文是 Native 时间线与实时状态栏架构的唯一权威源。线程主循环见 [03](./03-pipeline.md)，单一会话阅读流见 [07](./07-streaming.md)，存储与执行边界见 [15](./15-session-storage.md)，Schema 27 物理结构见 [17](./17-studio-storage.md)，客户端资源归 [25](./25-frontend-state.md)，视觉规范见 [19](./19-studio-ui.md)。ACP 内容仍由其外部协议定义，不转换成这里的 Native 元事件。
 
 ## 26.1 架构全景与职责边界
 
-Native 时间线将「未入库历史 + 已入库历史 + 实时流式广播」的拼接与状态机收敛在 Rust `pl-studio-runtime` 数据处理层中，经单一强类型 `ConversationFeed` 端口向 FRB / HTTP / Flutter 直接交付贴近 Flyer Chat `ChatOperation` 的增量补丁和实时状态栏快照：
+Native 时间线在 Rust `pl-studio-runtime` 中读取已提交的历史，并订阅最新的实时状态，经单一强类型 `ConversationFeed` 端口向 FRB / HTTP / Flutter 直接交付贴近 Flyer Chat `ChatOperation` 的增量补丁和实时状态栏快照：
 
 ```mermaid
 flowchart TD
-    subgraph RT["实时纯内存区 (严禁读取 SQLite 或 current.json)"]
-        UserCh["Tier 1 user_rx (用户消息 / 停止 / 审批 / 交互)"]
-        EventCh["Tier 2 event_rx (模型流事件 / 工具完成与进度 / Inbox / 定时器)"]
-        Loop["pl-agent-loop 串行执行所有者"]
-        Api["模型适配器的传输观测"]
-        Stats["ApiTelemetryBus (独立游标)"]
-        Bus["单点元事件翻译器 + MetaEventBus (纯内存递增 seq)"]
-        Unflushed["UnflushedLog (RAM 未入库日志, CoW 快照)"]
-        LiveSM["LiveStatusDataLayer (实时状态栏状态机 + 16ms 文本流合并)"]
-        TimelineLive["TimelineDataLayer 实时追加 (按 timeline_role=2 天然封组)"]
-        SessionMeta["SessionMetaLayer (用量 / 交互 / Plan / Workflow 元数据)"]
+    Loop["会话执行所有者"] -->|"可靠交接"| Project["驻留对话投影"]
+    Project -->|"对话事实与正文"| HistoryWriter["后台历史写入器"]
+    HistoryWriter --> History[("history.sqlite · WAL")]
+    HistoryWriter -->|"提交水位 watch"| Feed["ConversationFeed"]
+    History -->|"固定历史切面与按序补读"| Feed
+    SSH["SSH 状态观察"] --> HistoryWriter
 
-        UserCh -->|"biased 优先"| Loop
-        EventCh -->|"次优先"| Loop
-        Loop -->|"LoopEventBus · 批次与原子订阅切面"| Bus
-        Api -->|"实际发送、首个有效输出、累计用量"| Stats
-        Stats -->|"同次传输的两个可比样本"| SessionMeta
-        Bus -->|"1. 纯内存入队"| Unflushed
-        Bus -->|"更新瞬态状态"| LiveSM
-        Bus -->|"2. 广播 ThreadMetaEvent"| TimelineLive
-        Bus -->|"2. 广播 ThreadMetaEvent"| SessionMeta
-    end
+    Loop -->|"文本、进度与执行状态"| Live["实时状态与会话元数据"]
+    Project -->|"已受理的条目变化"| Live
+    Live -->|"最新快照 watch"| Feed
 
-    subgraph PERSIST["持久化与历史只读区 (异步写沉 + 冷启动恢复 + 历史翻页)"]
-        CurrentWriter["CurrentWriter (2s 节流写 current.json)"]
-        CurrentFile[("current.json")]
-        FlushWorker["HistoryPersistWorker (异步批量 INSERT 后回收 UnflushedLog)"]
-        HistoryDB[("history.sqlite (Schema 27 WAL)")]
-        HistoryJoin["TimelineDataLayer 历史拼接 (初始化 / 向上翻页 / 展开旧组 / 读大块正文)"]
-
-        Loop -.->|"异步快照写沉"| CurrentWriter
-        CurrentWriter -.->|"写"| CurrentFile
-        CurrentFile -.->|"每代执行准备统一加载"| Loop
-        Unflushed -.->|"异步批量落盘"| FlushWorker
-        FlushWorker -.->|"INSERT 后回收"| HistoryDB
-        HistoryDB -.->|"仅冷启动读 MAX seq"| Bus
-        HistoryDB -->|"已入库历史"| HistoryJoin
-        Unflushed -->|"未入库历史"| HistoryJoin
-    end
-
-    subgraph FRONT["FRB 单句柄 + Flutter 增量 Flyer Chat"]
-        Feed["BridgeConversationFeed (1 句柄 + 1 事件流 + 按需点查)"]
-        Flyer["Flyer Chat (ChatAnimatedList reversed + InMemoryChatController)"]
-        LiveBar["LiveStatusBar (纯视图, 零触碰 Timeline)"]
-
-        TimelineLive -->|"Append"| Feed
-        HistoryJoin -->|"Reset / PrependOlder / WorkGroupMembers / BodyWindow"| Feed
-        LiveSM -->|"LiveStatusSnapshot"| Feed
-        SessionMeta -->|"SessionMetaSnapshot"| Feed
-        Feed -->|"insert / insertAll / update / remove"| Flyer
-        Feed -->|"独立窄订阅"| LiveBar
-    end
+    Model["模型调用"] -->|"终态回执"| Ledger[("calls.sqlite · WAL")]
+    Model -->|"传输遥测"| Live
+    Ledger -->|"费用与性能统计"| Product["统计投影"]
+    Feed --> UI["FRB／HTTP 与 Flutter"]
 ```
 
 ## 26.2 `timeline_role` 作为唯一分组隔断定义（Schema 27 零迁移）
 
-主时间线以历史事件的 `timeline_role` 分类决定展示与封组。实时路径直接使用进入内存日志的事件自带的分类和序号，禁止读取持久化信息或等待 SQLite 提交。冷启动和按需历史查询使用同一分类在历史记录上重建分组。Schema 27 沿用现有字段：
+主时间线以历史事件的 `timeline_role` 分类决定展示与封组。实时追加按已提交 SQLite 事件的分类和序号推进。冷启动和按需历史查询使用同一分类在历史记录上重建分组。Schema 27 沿用现有字段：
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
-- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`usage_*`、`parent_report_recorded`、`review_delivery_recorded`、以及立即消息与软抢占元事件 `input_consumed`、`input_discarded`、`step_preempted`（记录 `inputId` / `ordinal` / `contextRecordId` / `injectedMidTurn` 与软抢占阶段、`triggerInputIds`、`partialRecordId`）。不进入主时间线，也不触发封组，均沿用 Schema 27。
+- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、以及立即消息与软抢占元事件 `input_consumed`、`input_discarded`、`step_preempted`（记录 `inputId` / `ordinal` / `contextRecordId` / `injectedMidTurn` 与软抢占阶段、`triggerInputIds`、`partialRecordId`）。不进入主时间线，也不触发封组，均沿用 Schema 27。
 - **软抢占部分正文的零中断回退**：模型流式阶段被立即消息触发步级软抢占时，若存在非空已生成正文（`{attempt_id}:partial`），产品投影将其以 `completed` 状态的非终局 `Commentary` `TextCompleted`（`is_final_turn_delivery = false`）持久化，同时抑制虚假的 `TurnReceiptRecorded`（`interrupted`）或取消提示，保证热内存视图与冷重启数据库重建完全一致。
 
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组事件，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
@@ -141,38 +104,22 @@ stateDiagram-v2
     Accumulating --> Clean : 任意 Boundary 事件 -> 先封组 Append [WorkGroup, Boundary], 清空 pending_work
 ```
 
-### 26.3.3 未入库与已入库零真空及封组时序图
+### 26.3.3 已提交时间线与瞬态状态
 
 ```mermaid
 sequenceDiagram
-    participant Loop as pl-core ThreadLoop
     participant Bus as MetaEventBus
-    participant Log as UnflushedLog + HistoryDB
+    participant Writer as HistoryStore
+    participant SQLite as history.sqlite
     participant TL as TimelineDataLayer
-    participant Live as LiveStatusDataLayer
-    participant UI as Flutter (Flyer Chat + LiveStatusBar)
+    participant UI as Flutter
 
-    Loop->>Bus: Durable: UserInputAccepted
-    Bus->>Log: 1. 纯内存压入 UnflushedLog (分配 seq=10, 后台异步写 SQLite)
-    Bus->>Live: 2. 广播 -> 切入 Working 容器
-    Bus->>TL: 2. 广播 -> 发 Append UserMsg("msg:10")
-    TL-->>UI: TimelinePatch::Append -> Flyer insertAllMessages (旧气泡 0 次重建)
-
-    Loop->>Bus: Ephemeral: ReasoningDelta + Durable: ToolCalled..Completed(seq=11..14)
-    Bus->>Log: 纯内存分配 seq=11..14 并入 UnflushedLog
-    Bus->>Live: 广播 -> Working 容器按 call_id 原地更新成员
-    Bus->>TL: 广播 -> 暂存 pending_work(first_seq=11), 不推送 Timeline
-
-    Loop->>Bus: Ephemeral: TextStreamStarted
-    Bus->>Live: 广播 -> 立即切入 StreamingText
-    Live-->>UI: LiveStatusBar 切换流式正文 (Timeline 保持静止)
-
-    Loop->>Bus: Durable: AssistantTextCompleted(seq=15) + TurnEnded(seq=16)
-    Bus->>Log: 纯内存分配 seq=15..16 -> 后台批量落盘 SQLite 并回收已提交前缀
-    Bus->>TL: 从内存事件立即识别 seq=15 为 Boundary
-    Bus->>Live: 广播 -> 切回 Idle
-    TL-->>UI: Append WorkGroup("work:11") 和 AssistantText("msg:15")
-    Live-->>UI: LiveStatusBar 收起
+    Bus->>Writer: 提交输入、工具与最终正文历史事件
+    Writer->>SQLite: 异步事务写入
+    Writer-->>TL: 提交后发布最新 seq
+    TL->>SQLite: 按 seq 范围读取追加事件
+    TL-->>UI: 发出输入补丁，按下一条边界封闭工作组
+    Bus-->>UI: 经 ConversationFeed 发布最新瞬态快照
 ```
 
 上级智能体发给子会话的消息由收件箱接纳事件确定身份、来源和接收时间。翻译器恢复较早的接纳事件前，可能先看到消息已被本轮消费，此时仍由原始接纳事件生成唯一的历史记录。
@@ -180,7 +127,7 @@ sequenceDiagram
 ## 26.4 混合正文、工作组折叠与单条回退
 
 1. **16 KiB 混合正文**：单正文 `<= 16 KiB` 且单事件累计内联 `<= 16 KiB` 的有效 UTF-8 直接以内联文本交付，首帧直出；超限正文或二进制附件走 64 KiB 分段窗口 `read_body_window`。
-2. **工作组展开折叠**：用户点击展开主时间线上的 `WorkGroup("work:<first_seq>")` 时，Rust 侧 `TimelineDataLayer::load_work_group_members` 在 `(history.sqlite ∪ UnflushedLog)` 区间内拉取全部 `timeline_role = 1` 原子事件，按 `call_id` / `entity_id` 折叠为最新态成员列表，并在同进程内对跨区间缺失 `tool_called` 的调用走 `idx_events_call` 补拉参数与契约，一次性交付强类型 `WorkGroupMember` 列表，消除跨 FFI 多次往返和 UI 线程 `jsonDecode`。
+2. **工作组展开折叠**：用户点击展开主时间线上的 `WorkGroup("work:<first_seq>")` 时，Rust 侧 `TimelineDataLayer::load_work_group_members` 在 SQLite 已提交的序号区间内拉取全部 `timeline_role = 1` 原子事件，按 `call_id` / `entity_id` 折叠为最新态成员列表，并在同进程内对跨区间缺失 `tool_called` 的调用走 `idx_events_call` 补拉参数与契约，一次性交付强类型 `WorkGroupMember` 列表，消除跨 FFI 多次往返和 UI 线程 `jsonDecode`。
 3. **单条独立降级**：未知工具契约回退内置 `generic@1` 适配器；未知事件 `kind`、未知 `payload_schema` 或损坏记录在单条原地转为 `Fallback` 卡片，绝不中断整页读取。
 4. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅 `finish_turn` 成功交付的原始最终正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
 

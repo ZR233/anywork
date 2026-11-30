@@ -706,56 +706,6 @@ async fn reprojecting_an_unchanged_effect_keeps_semantics_before_admission() -> 
 }
 
 #[tokio::test]
-async fn stopped_statistics_consumer_does_not_block_writer_shutdown() -> Result<()> {
-    let fixture = Fixture::new("statistics-gap").await?;
-    let calls_before = fixture.store.calls().metrics();
-    let materials_before = fixture.store.calls().subscribe_materials().borrow().clone();
-    fixture.store.calls().stop_best_effort();
-    submit_accounting(
-        &fixture.sink.0,
-        super::super::calls::SessionUsageProjection {
-            root_thread_id: "statistics-gap".into(),
-            thread_id: "statistics-gap".into(),
-            revision: 1,
-            has_unpriced_usage: false,
-            has_incomplete_usage: false,
-            purpose_costs: Vec::new(),
-        },
-    );
-    assert!(lock_progress(&fixture.sink.0).pending_accounting.is_some());
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        fixture.sink.0.channel.stop_and_join(),
-    )
-    .await??;
-    assert!(lock_progress(&fixture.sink.0).pending_accounting.is_none());
-    assert!(fixture.store.calls().statistics_gap());
-    assert_eq!(fixture.sink.0.channel.subscribe().borrow().fault, None);
-    let mut expected_metrics = calls_before;
-    expected_metrics.statistics_gap = true;
-    assert_eq!(fixture.store.calls().metrics(), expected_metrics);
-    let mut expected_materials = materials_before;
-    expected_materials.statistics_gap = true;
-    expected_materials.versions.status += 1;
-    assert_eq!(
-        *fixture.store.calls().subscribe_materials().borrow(),
-        expected_materials
-    );
-    fixture
-        .store
-        .thread_persistence()
-        .report_calls(fixture.store.calls());
-    assert!(
-        fixture
-            .store
-            .thread_persistence()
-            .queue_snapshot()
-            .statistics_gap
-    );
-    Ok(())
-}
-
-#[tokio::test]
 async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() -> Result<()> {
     let id = "batch-atomic-retry";
     let mut fixture = Fixture::new(id).await?;
@@ -796,15 +746,20 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
         status.changed().await?;
     }
     let generation = status.borrow().fault_generation;
-    assert!(
-        fixture
-            .store
-            .history(id)
-            .await?
-            .status()
-            .write_error
-            .is_some()
-    );
+    let reader = fixture.store.history(id).await?.reader();
+    let rolled_back = prepared_second.history_events[0].event_id.clone();
+    assert!(matches!(
+        reader
+            .read_event(
+                rolled_back,
+                crate::history::HistoryDemand {
+                    max_rows: 1,
+                    max_bytes: 64 * 1024
+                }
+            )
+            .await,
+        Err(crate::history::HistoryError::NotFound(_))
+    ));
 
     let gate = channel.step_lock.lock().await;
     let fourth = ticket(id, 4);
@@ -841,7 +796,6 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
     }
     assert_eq!(lock_progress(&fixture.sink.0).durable, 3);
 
-    let reader = fixture.store.history(id).await?.reader();
     for (event_id, payload_json, _body_id) in originals {
         let event = reader
             .read_event(
@@ -860,383 +814,6 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
     fixture.handoff(&fourth).await?;
     fixture.finish(4).await?;
     db.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn settlement_acknowledges_the_original_sqlite_effect_and_body() -> Result<()> {
-    use futures::FutureExt;
-    use pl_core::context::OpaquePayload;
-    use pl_core::model::ModelSubAttemptSettlement;
-
-    let id = "model-settlement-write";
-    let mut fixture = Fixture::new(id).await?;
-    fixture
-        .handoff(&visible_input_ticket(id, 1, "input")?)
-        .await?;
-    let channel = &fixture.sink.0.channel;
-    channel.await_handoff_durable(id, 1).await?;
-    let path = fixture
-        .store
-        .session_paths("project-test", id)?
-        .history_database();
-    let db = Database::connect(
-        crate::studio::paths::sqlite_file_options(
-            &path,
-            crate::studio::paths::SqliteFileMode::ReadWrite,
-            |options| options,
-        )
-        .await?,
-    )
-    .await
-    .context("open the initialized History database for fault injection")?;
-    db.execute_unprepared("CREATE TRIGGER reject_settlement BEFORE INSERT ON history_events \
-        WHEN NEW.event_id LIKE 'usage:%' BEGIN SELECT RAISE(ABORT, 'controlled settlement failure'); END").await?;
-
-    let receipt = serde_json::json!({
-        "turnId": "turn", "attemptId": "a", "logicalRequestId": "a", "generation": 0,
-        "retry": 0, "message": "upstream unavailable",
-        "billing": {
-            "inferenceId": "sub-attempt:1:a:0", "accountId": "account", "modelId": "model",
-            "purpose": "turn", "recordedAt": 1,
-            "attempt": { "logicalRequestId": "a", "coreAttemptId": "a", "generation": 0,
-                "stage": "stream", "outcome": "failed", "usageIsTerminal": false },
-            "accounting": { "usage": { "inputTokens": 17, "outputTokens": 7, "cacheReadTokens": 0,
-                "totalTokens": 24 }, "pricing": { "kind": "disabled" } }
-        }
-    });
-    let payload = OpaquePayload::new("pl.model.sub-attempt-settlement", 2, receipt.to_string())?;
-    let mut export = ticket(id, 2);
-    Arc::make_mut(&mut Arc::make_mut(&mut export).effect).model_sub_attempt_settlements =
-        Arc::from([ModelSubAttemptSettlement {
-            turn_id: Some("turn".into()),
-            attempt_id: "a".into(),
-            generation: 0,
-            payload: payload.clone(),
-        }]);
-    let sink = fixture.sink.clone();
-    fixture.sink.admit(id, export.clone())?;
-    let wait = sink.confirm_model_settlement(id, 2);
-    tokio::pin!(wait);
-    assert!(
-        wait.as_mut().now_or_never().is_none(),
-        "RAM admission cannot confirm SQLite persistence"
-    );
-    let accounting = crate::studio::thread_projection::PreparedAccounting::shared(&export.effect)?;
-    let prepared = fixture.handoff(&export).await?;
-    assert!(Arc::ptr_eq(&accounting, &prepared.accounting));
-    let failure = tokio::time::timeout(Duration::from_secs(5), &mut wait)
-        .await?
-        .expect_err("SQLite rejected the settlement");
-    assert!(
-        failure
-            .to_string()
-            .contains("controlled settlement failure"),
-        "unexpected SQLite fault: {failure}"
-    );
-    let generation = sink.0.channel.subscribe().borrow().fault_generation;
-    assert_eq!(sink.pressure(id).durable_sequence, 1);
-    db.execute_unprepared("DROP TRIGGER reject_settlement")
-        .await?;
-    let mut status = sink.0.channel.subscribe();
-    fixture
-        .store
-        .thread_persistence()
-        .retry_history(id, generation)
-        .await?;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while status.borrow_and_update().error.is_some() {
-            status.changed().await?;
-        }
-        Ok::<_, tokio::sync::watch::error::RecvError>(())
-    })
-    .await??;
-    let history = fixture.store.history(id).await?.reader();
-    tokio::time::timeout(Duration::from_secs(5), sink.confirm_model_settlement(id, 2)).await??;
-    let event_id = "usage:settlement:sub-attempt:1:a:0".to_owned();
-    let event = history
-        .read_event(
-            event_id,
-            HistoryDemand {
-                max_rows: 1,
-                max_bytes: 64 * 1024,
-            },
-        )
-        .await?;
-    assert_eq!(event.turn_id.as_deref(), Some("turn"));
-    let body = crate::history::read_event_body_bytes(&history, &event, "modelSettlement", None)
-        .await?
-        .expect("original receipt body");
-    assert_eq!(serde_json::from_slice::<OpaquePayload>(&body)?, payload);
-    let mut second = receipt;
-    second["attemptId"] = serde_json::json!("title");
-    second["logicalRequestId"] = serde_json::json!("title");
-    second["billing"]["inferenceId"] = serde_json::json!("sub-attempt:5:title:0");
-    second["billing"]["purpose"] = serde_json::json!("title");
-    second["billing"]["attempt"]["logicalRequestId"] = serde_json::json!("title");
-    second["billing"]["attempt"]["coreAttemptId"] = serde_json::json!("title");
-    second["billing"]["attempt"]["outcome"] = serde_json::json!("succeeded");
-    second["billing"]["attempt"]["usageIsTerminal"] = serde_json::json!(true);
-    second["billing"]["accounting"]["pricing"] = serde_json::json!({
-        "kind": "estimated", "cost": {"currency": "CNY", "amount": 0.25}
-    });
-    let auxiliary_payload =
-        OpaquePayload::new("pl.model.sub-attempt-settlement", 2, second.to_string())?;
-    let mut export = ticket(id, 3);
-    Arc::make_mut(&mut Arc::make_mut(&mut export).effect).model_sub_attempt_settlements =
-        Arc::from([ModelSubAttemptSettlement {
-            turn_id: Some("turn".into()),
-            attempt_id: "title".into(),
-            generation: 0,
-            payload: auxiliary_payload.clone(),
-        }]);
-    let prepared = fixture.handoff(&export).await?;
-    assert!(prepared.accounting.facts[0].auxiliary);
-    tokio::time::timeout(Duration::from_secs(5), sink.confirm_model_settlement(id, 3)).await??;
-    let aux_event = history
-        .read_event(
-            "usage:settlement:sub-attempt:5:title:0".into(),
-            HistoryDemand {
-                max_rows: 1,
-                max_bytes: 64 * 1024,
-            },
-        )
-        .await?;
-    let aux_body =
-        crate::history::read_event_body_bytes(&history, &aux_event, "modelSettlement", None)
-            .await?
-            .expect("original auxiliary receipt body");
-    assert_eq!(
-        serde_json::from_slice::<OpaquePayload>(&aux_body)?,
-        auxiliary_payload
-    );
-    let accounting = history.accounting(None).await?.unwrap();
-    assert_eq!(accounting.inference_count, 2);
-    assert_eq!(accounting.total_tokens, 48);
-    assert!(accounting.has_incomplete_usage);
-    assert!(accounting.cache_usage.has_incomplete_usage);
-    let costs = history
-        .costs_page(
-            None,
-            None,
-            HistoryDemand {
-                max_rows: 2,
-                max_bytes: 65536,
-            },
-        )
-        .await?;
-    assert_eq!(costs.entries.len(), 1);
-    let crate::history::HistoryBusinessRowHead::Cost(cost) = &costs.entries[0].head else {
-        panic!("expected title cost");
-    };
-    assert_eq!(cost.purpose.as_deref(), Some("title"));
-    assert_eq!(cost.cost_total, 0.25);
-    fixture.finish(3).await?;
-    db.close().await?;
-    Ok(())
-}
-
-fn auxiliary_title_payload(
-    attempt: &str,
-    turn: Option<&str>,
-    message: &str,
-) -> Result<pl_core::context::OpaquePayload> {
-    let receipt = serde_json::json!({
-        "turnId": turn, "attemptId": attempt, "logicalRequestId": attempt, "generation": 0,
-        "retry": 0, "message": message,
-        "billing": {
-            "inferenceId": format!("sub-attempt:{}:{attempt}:0", attempt.len()), "accountId": "account",
-            "purpose": "title", "recordedAt": 1,
-            "attempt": { "logicalRequestId": attempt, "coreAttemptId": attempt, "generation": 0,
-                "stage": "stream", "outcome": "failed", "usageIsTerminal": false },
-            "accounting": { "usage": { "inputTokens": 17, "outputTokens": 7, "cacheReadTokens": 0,
-                "totalTokens": 24 }, "pricing": { "kind": "estimated", "cost": { "currency": "USD", "amount": 0.25 } } }
-        }
-    });
-    Ok(pl_core::context::OpaquePayload::new(
-        "pl.model.sub-attempt-settlement",
-        2,
-        receipt.to_string(),
-    )?)
-}
-
-#[tokio::test]
-async fn repeated_auxiliary_settlement_is_confirmed_once_and_conflicting_body_is_rejected()
--> Result<()> {
-    use pl_core::{
-        context::OpaquePayload,
-        model::{ModelMemberError, ModelSubAttemptSettlement},
-        thread::{ThreadHandle, extensions::ExtensionMutation, history_sink::HistorySinkHandle},
-    };
-    let id = "duplicate-auxiliary-settlement";
-    let fixture = Fixture::new(id).await?;
-    let sink = fixture.sink.clone();
-    let owner = ThreadHandle::start_current(id.into(), None)?;
-    owner
-        .attach_history(HistorySinkHandle::new(sink.clone()))
-        .await?;
-    let port = owner.begin_auxiliary_model_call(None).await?;
-    let payload = auxiliary_title_payload(port.attempt_id(), port.turn_id(), "supplier failure")?;
-    let conflicting =
-        auxiliary_title_payload(port.attempt_id(), port.turn_id(), "different failure")?;
-    let original = ModelSubAttemptSettlement {
-        attempt_id: port.attempt_id().into(),
-        turn_id: port.turn_id().map(str::to_owned),
-        generation: 0,
-        payload: payload.clone(),
-    };
-    let start = owner.snapshot().commit_sequence;
-    let deliveries = tokio::spawn({
-        let port = port.clone();
-        async move { tokio::join!(port.settle(0, payload.clone()), port.settle(0, payload)) }
-    });
-    let mut states = owner.subscribe();
-    let sequence = tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(snapshot) = states.next().await {
-            if snapshot.usage_summary.totals.inference_count == 1 {
-                return Some(snapshot.commit_sequence);
-            }
-        }
-        None
-    })
-    .await?
-    .context("the owner must fold on admission")?;
-    assert_eq!(sequence, start + 1);
-    assert_eq!(owner.snapshot().usage_summary.totals.total_tokens, 24);
-    assert!(sink.pressure(id).durable_sequence < sequence);
-    assert!(!deliveries.is_finished());
-    assert!(matches!(
-        port.settle(0, conflicting.clone()).await,
-        Err(ModelMemberError::SettlementConflict)
-    ));
-    let projector =
-        super::storage_fault_tests::spawn_live_projection_for_thread(fixture.store.clone(), id);
-    let (first, second) = tokio::time::timeout(Duration::from_secs(10), deliveries).await??;
-    first?;
-    second?;
-    assert_eq!(owner.snapshot().commit_sequence, sequence);
-    assert_eq!(sink.pressure(id).durable_sequence, sequence);
-    let history = fixture.store.history(id).await?.reader();
-    assert_eq!(history.accounting(None).await?.unwrap().inference_count, 1);
-    let demand = HistoryDemand {
-        max_rows: 1,
-        max_bytes: 64 * 1024,
-    };
-    let event = history
-        .read_event(
-            format!(
-                "usage:settlement:{}",
-                pl_model::runtime::model_sub_attempt_id(port.attempt_id(), 0)
-            ),
-            demand,
-        )
-        .await?;
-    assert_eq!(
-        event.turn_id, None,
-        "a title started outside a Turn has no History Turn link"
-    );
-    let source = &owner.snapshot().usage_summary.diagnostics.recent_gaps[0].source;
-    assert_eq!(source.turn_id, None);
-    let costs = history.costs_page(None, None, demand).await?;
-    let crate::history::HistoryBusinessRowHead::Cost(cost) = &costs.entries[0].head else {
-        panic!("expected title cost");
-    };
-    assert_eq!(cost.cost_total, 0.25);
-    let detail = history
-        .read_event(
-            format!("usage_cost:{}:{}", event.event_id, cost.row_key()?),
-            demand,
-        )
-        .await?;
-    assert_eq!(detail.turn_id, None);
-    drop(port);
-    owner
-        .confirm_saved_model_settlement(original.clone())
-        .await?;
-    let mut changed = original.clone();
-    changed.payload = conflicting;
-    assert!(matches!(
-        owner.confirm_saved_model_settlement(changed.clone()).await,
-        Err(ModelMemberError::SettlementConflict)
-    ));
-    let mut missing = original.clone();
-    missing.generation = 1;
-    assert!(matches!(
-        owner.confirm_saved_model_settlement(missing.clone()).await,
-        Err(ModelMemberError::SettlementExpired)
-    ));
-    assert_eq!(owner.snapshot().commit_sequence, sequence);
-    owner
-        .mutate_extensions(vec![ExtensionMutation::Put {
-            id: "unrelated".into(),
-            expected_revision: None,
-            payload: OpaquePayload::text("later effect"),
-        }])
-        .await?;
-    let next = owner.snapshot().commit_sequence;
-    assert_eq!(next, sequence + 1);
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        sink.confirm_model_settlement(id, next),
-    )
-    .await??;
-    assert_eq!(history.accounting(None).await?.unwrap().inference_count, 1);
-    history.close().await;
-    owner.close().await?;
-    let saved_current = owner
-        .capture_current(tokio_util::sync::CancellationToken::new())
-        .await?;
-    fixture.finish(owner.snapshot().commit_sequence).await?;
-    projector.await?;
-
-    let new_sink = ThreadStorageSink::new(fixture.store.clone(), test_thread(id)).await?;
-    let reopened = ThreadHandle::restore_current(saved_current, None)?;
-    reopened
-        .attach_history(HistorySinkHandle::new(new_sink.clone()))
-        .await?;
-    assert_eq!(reopened.snapshot().usage_summary.totals.total_tokens, 24);
-    let before = reopened.snapshot().commit_sequence;
-    reopened.confirm_saved_model_settlement(original).await?;
-    assert!(matches!(
-        reopened.confirm_saved_model_settlement(changed).await,
-        Err(ModelMemberError::SettlementConflict)
-    ));
-    assert!(matches!(
-        reopened.confirm_saved_model_settlement(missing).await,
-        Err(ModelMemberError::SettlementExpired)
-    ));
-    assert_eq!(reopened.snapshot().commit_sequence, before);
-    let new_call = reopened.begin_auxiliary_model_call(None).await?;
-    let payload = auxiliary_title_payload(
-        new_call.attempt_id(),
-        new_call.turn_id(),
-        "new call after cold reopen",
-    )?;
-    let reprojector =
-        super::storage_fault_tests::spawn_live_projection_for_thread(fixture.store.clone(), id);
-    tokio::time::timeout(Duration::from_secs(5), new_call.settle(0, payload)).await??;
-    assert_eq!(reopened.snapshot().usage_summary.totals.total_tokens, 48);
-    assert_eq!(
-        fixture
-            .store
-            .history(id)
-            .await?
-            .reader()
-            .accounting(None)
-            .await?
-            .unwrap()
-            .inference_count,
-        2
-    );
-    drop(new_call);
-    reopened.close().await?;
-    new_sink
-        .0
-        .channel
-        .await_handoff_durable(id, reopened.snapshot().commit_sequence)
-        .await?;
-    new_sink.0.channel.stop_and_join().await?;
-    reprojector.await?;
     Ok(())
 }
 
@@ -1300,7 +877,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
         pl_model_openai::endpoint::endpoint(Some(provider.base_url())),
         model,
     )?;
-    let model = ModelFactory::new(ThreadModel::new(runtime, None).with_in_memory_settlement());
+    let model = ModelFactory::new(ThreadModel::new(runtime, None));
     let tools = Arc::from([ModelToolDeclaration {
         tool_id: "lookup".into(),
         definition: pl_agent_tool::ToolDefinition::json(
@@ -1500,7 +1077,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
 }
 
 #[tokio::test]
-async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Result<()> {
+async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     use pl_core::{
         context::{ContextContent, ContextRecord, ContextSource},
         model::ModelFactory,
@@ -1597,6 +1174,13 @@ async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Resu
     let fixture = Fixture::new(id).await?;
     let session = ModelFactory::new(model.clone()).open_session().await?;
     let owner = ThreadHandle::start_current(id.into(), Some(session))?;
+    let calls = fixture.store.calls();
+    let run_id = "manual-compaction-run";
+    owner.install_api_call_sink(Arc::new(calls.native_call_sink(
+        id,
+        id,
+        Some(run_id.into()),
+    )));
     owner
         .attach_history(HistorySinkHandle::new(fixture.sink.clone()))
         .await?;
@@ -1631,201 +1215,19 @@ async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Resu
     .with_context(|| format!("manual compaction fixture: {:?}", provider.recorded()))?;
     assert!(compacted.revision > base.revision);
     assert!(owner.snapshot().turns.is_empty());
-    assert_eq!(owner.snapshot().usage_summary.totals.inference_count, 1);
-    assert_eq!(owner.snapshot().usage_summary.totals.total_tokens, 18);
-    let history = fixture.store.history(id).await?.reader();
-    let demand = HistoryDemand {
-        max_rows: 1,
-        max_bytes: 64 * 1024,
-    };
-    let event_id = format!(
-        "usage:settlement:{}",
-        pl_model::runtime::model_sub_attempt_id(ATTEMPT, 0)
-    );
-    let event = history.read_event(event_id.clone(), demand).await?;
-    assert_eq!(event.turn_id, None);
-    let costs = history.costs_page(None, None, demand).await?;
-    let crate::history::HistoryBusinessRowHead::Cost(cost) = &costs.entries[0].head else {
-        panic!("expected compaction cost");
-    };
-    assert_eq!(cost.purpose.as_deref(), Some("compaction"));
-    let event = history
-        .read_event(format!("usage_cost:{event_id}:{}", cost.row_key()?), demand)
-        .await?;
-    assert_eq!(event.turn_id, None);
-    history.close().await;
     assert_eq!(provider.finish().await?.len(), 1);
     owner.close().await?;
     fixture.finish(owner.snapshot().commit_sequence).await?;
     projector.await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn preserving_close_waits_for_the_registered_auxiliary_call_and_its_sqlite_save() -> Result<()>
-{
-    use pl_core::{
-        model::ModelMemberError,
-        thread::{ThreadHandle, ThreadLifecycle, history_sink::HistorySinkHandle},
-    };
-    use sea_orm::{SqliteTransactionMode, TransactionOptions, TransactionTrait};
-    use tokio::time::timeout;
-    let deadline = Duration::from_secs(10);
-    let id = "auxiliary-preserve-close";
-    let mut fixture = Fixture::new(id).await?;
-    let sink = fixture.sink.clone();
-    let path = fixture
-        .store
-        .session_paths("project-test", id)?
-        .history_database();
-    let db = Database::connect(
-        crate::studio::paths::sqlite_file_options(
-            &path,
-            crate::studio::paths::SqliteFileMode::ReadWrite,
-            |options| options,
-        )
-        .await?,
-    )
-    .await?;
-    let write_lock = db
-        .begin_with_options(TransactionOptions {
-            sqlite_transaction_mode: Some(SqliteTransactionMode::Immediate),
-            ..Default::default()
-        })
-        .await?;
-    let owner = ThreadHandle::start_current(id.into(), None)?;
-    owner
-        .attach_history(HistorySinkHandle::new(sink.clone()))
-        .await?;
-    let port = owner.begin_auxiliary_model_call(None).await?;
-    let expected = auxiliary_title_payload(
-        port.attempt_id(),
-        port.turn_id(),
-        "supplier failure during shutdown",
-    )?;
-    let event_id = format!(
-        "usage:settlement:sub-attempt:{}:{}:0",
-        port.attempt_id().len(),
-        port.attempt_id()
-    );
-    let mut states = owner.subscribe();
-    let mut close = std::pin::pin!(owner.close());
-    assert!(futures::poll!(&mut close).is_pending());
-    timeout(deadline, async {
-        while let Some(snapshot) = states.next().await {
-            if snapshot.lifecycle == ThreadLifecycle::Closing {
-                return Ok(());
-            }
-        }
-        anyhow::bail!("owner closed while holding an active model call")
-    })
-    .await??;
-    assert!(matches!(
-        owner.begin_auxiliary_model_call(None).await,
-        Err(ModelMemberError::Closed)
-    ));
-    let delivery = tokio::spawn({
-        let expected = expected.clone();
-        async move { port.settle(0, expected).await }
-    });
-    let sequence = timeout(deadline, async {
-        while let Some(snapshot) = states.next().await {
-            if snapshot.usage_summary.totals.inference_count == 1 {
-                return Some(snapshot.commit_sequence);
-            }
-        }
-        None
-    })
-    .await?
-    .context("closing owner must retain the incurred receipt")?;
-    while let Some(export) = sink.0.channel.next_unprojected() {
-        fixture.handoff(&export).await?;
-    }
-    assert_eq!(owner.snapshot().lifecycle, ThreadLifecycle::Closing);
-    assert_eq!(owner.snapshot().usage_summary.totals.total_tokens, 24);
-    assert!(!delivery.is_finished());
-    assert!(sink.pressure(id).durable_sequence < sequence);
-    assert!(futures::poll!(&mut close).is_pending());
-    write_lock.rollback().await?;
-    let (delivery, closed) = timeout(deadline, async { tokio::join!(delivery, close) }).await?;
-    delivery??;
-    closed?;
-    assert!(owner.snapshot().commit_sequence > sequence);
-    while let Some(export) = sink.0.channel.next_unprojected() {
-        fixture.handoff(&export).await?;
-    }
-    let history = fixture.store.history(id).await?;
-    assert_eq!(
-        history.read_saved_model_settlement(&event_id).await?,
-        Some(expected)
-    );
-    assert_eq!(
-        history
-            .reader()
-            .accounting(None)
-            .await?
-            .unwrap()
-            .inference_count,
-        1
-    );
-    fixture.finish(owner.snapshot().commit_sequence).await?;
-    db.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn deleting_thread_cancels_a_model_settlement_wait_without_committing_it() -> Result<()> {
-    use pl_core::{
-        model::ModelMemberError,
-        thread::{ThreadHandle, ThreadLifecycle, history_sink::HistorySinkHandle},
-    };
-    let deadline = Duration::from_secs(10);
-    let id = "auxiliary-delete-with-pending-settlement";
-    let fixture = Fixture::new(id).await?;
-    let sink = &fixture.sink;
-    let owner = ThreadHandle::start_current(id.into(), None)?;
-    owner
-        .attach_history(HistorySinkHandle::new(sink.clone()))
-        .await?;
-    let port = owner.begin_auxiliary_model_call(None).await?;
-    let payload = auxiliary_title_payload(
-        port.attempt_id(),
-        port.turn_id(),
-        "incurred before deletion",
-    )?;
-    let event_id = format!(
-        "usage:settlement:{}",
-        pl_model::runtime::model_sub_attempt_id(port.attempt_id(), 0)
-    );
-    let mut states = owner.subscribe();
-    let delivery = tokio::spawn(async move { port.settle(0, payload).await });
-    let sequence = tokio::time::timeout(deadline, async {
-        while let Some(state) = states.next().await {
-            if state.usage_summary.totals.inference_count == 1 {
-                return Some(state.commit_sequence);
-            }
-        }
-        None
-    })
-    .await?
-    .context("the original owner must accept the settlement before deletion")?;
-    assert!(sink.pressure(id).durable_sequence < sequence);
-    assert!(!delivery.is_finished());
-
-    tokio::time::timeout(deadline, owner.close_for_deletion()).await??;
-    assert!(matches!(delivery.await?, Err(ModelMemberError::Closed)));
-    assert_eq!(owner.snapshot().lifecycle, ThreadLifecycle::Closed);
-    assert_eq!(owner.snapshot().commit_sequence, sequence);
-    sink.0.channel.stop_and_join_for_deletion().await?;
-    assert_eq!(
-        fixture
-            .store
-            .history(id)
-            .await?
-            .read_saved_model_settlement(&event_id)
-            .await?,
-        None
-    );
+    calls.stop_best_effort();
+    calls.join_stopped_writer().await?;
+    let ledger = calls.list_run_ledger(id, run_id, None).await?;
+    assert_eq!(ledger.len(), 1);
+    let receipt = &ledger[0].receipt;
+    assert_eq!(receipt.turn_id, None);
+    assert_eq!(receipt.billing.purpose.as_deref(), Some("compaction"));
+    assert_eq!(calls.thread_usage(id).await?.totals.total_tokens, 18);
+    fixture.store.close().await?;
     Ok(())
 }
 

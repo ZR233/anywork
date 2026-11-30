@@ -17,9 +17,9 @@ use super::types::{
     CompletionCursorV3, EVENTS_SCHEMA_VERSION, EventBodyV3, EventSourceV3, EventV3,
     ExecutionErrorV3, SealedMemberCutV3, TraceSummaryV3, format_utc_rfc3339,
 };
-use super::usage::{ThreadUsageInput, UsageAccumulator, fold_next_accounting};
+use super::usage::{ThreadUsageInput, UsageAccumulator};
 use crate::history::{HistoryCut, HistoryReader};
-use crate::studio::thread_projection::BillingFact;
+use crate::studio::storage::calls::{CallsStore, fold_receipt};
 
 /// Shared immutable member final cut passed cleanly when `ProjectionWorker` retires.
 #[derive(Clone)]
@@ -68,8 +68,6 @@ struct WriterMemberState {
     exported_history_seq: u64,
     last_history_cut: HistoryCut,
     admitted_effects: BTreeMap<u64, String>,
-    replayed_usage: pl_core::thread::UsageSummary,
-    inferences: BTreeMap<String, (u64, String)>,
     completions_by_seq: BTreeMap<u64, (String, String)>,
     scan_cut: Option<HistoryCut>,
     scan_through: Option<u64>,
@@ -153,13 +151,14 @@ impl WriterWorker {
         while let Some(cmd) = self.queue.pop().await {
             match cmd {
                 ExportCommand::Finalize {
+                    calls,
                     agent_ok,
                     flush_ok,
                     pending_after,
                     reply,
                 } => {
                     let outcome = self
-                        .handle_finalize(agent_ok, flush_ok, pending_after)
+                        .handle_finalize(calls.as_ref(), agent_ok, flush_ok, pending_after)
                         .await;
                     let _ = reply.send(outcome);
                     break;
@@ -231,11 +230,6 @@ impl WriterWorker {
                         exported_history_seq: initial_history_seq,
                         last_history_cut: initial_history_cut.clone(),
                         admitted_effects: BTreeMap::new(),
-                        replayed_usage: pl_core::thread::UsageSummary {
-                            applied_sequence: initial_effect_seq,
-                            ..Default::default()
-                        },
-                        inferences: BTreeMap::new(),
                         completions_by_seq: BTreeMap::new(),
                         scan_cut: None,
                         scan_through: None,
@@ -294,7 +288,6 @@ impl WriterWorker {
         let LiveHandoff {
             thread_id,
             effect_seq,
-            accounting,
             lifecycle,
             history,
             history_cut,
@@ -306,70 +299,40 @@ impl WriterWorker {
             .members
             .get_mut(&thread_id)
             .with_context(|| format!("live handoff arrived for unregistered thread {thread_id}"))?;
-        let effect_fp = super::types::handoff_fingerprint(&accounting, &lifecycle);
+        let effect_fp =
+            super::types::handoff_fingerprint(&lifecycle, &current_owner_id, current_revision);
         if let Some(prev_fp) = member.admitted_effects.get(&effect_seq) {
             ensure!(
                 *prev_fp == effect_fp,
-                "conflicting accounting redelivery for thread {thread_id} at effect_seq {effect_seq}"
+                "conflicting lifecycle redelivery for thread {thread_id} at effect_seq {effect_seq}"
             );
             return Ok(());
         }
+        let previous = member
+            .admitted_effects
+            .last_key_value()
+            .map_or(member.initial_effect_seq, |(sequence, _)| *sequence);
+        ensure!(
+            previous.checked_add(1) == Some(effect_seq),
+            "lifecycle effect gap for thread {thread_id}: after {previous}, got {effect_seq}"
+        );
         member.history = history;
 
-        let mut events_to_emit = Vec::new();
+        member.admitted_effects.insert(effect_seq, effect_fp);
         if !lifecycle.is_empty() {
-            events_to_emit.push((
+            self.write_event(
+                Some(thread_id.clone()),
                 EventSourceV3 {
                     effect_seq: Some(effect_seq),
-                    current_owner_id: Some(current_owner_id.clone()),
+                    current_owner_id: Some(current_owner_id),
                     current_revision: Some(current_revision),
                     ..Default::default()
                 },
                 EventBodyV3::ExecutionLifecycle {
                     facts: lifecycle.to_vec(),
                 },
-            ));
-        }
-        for fact in accounting.facts.iter() {
-            let fact_fp = fingerprint_billing_fact(fact)?;
-            if let Some((prev_effect_seq, prev_fact_fp)) =
-                member.inferences.get(&fact.record.inference_id)
-            {
-                ensure!(
-                    *prev_effect_seq == effect_seq && *prev_fact_fp == fact_fp,
-                    "inference_id conflict for {} in thread {thread_id}: effect {prev_effect_seq} vs {effect_seq}",
-                    fact.record.inference_id
-                );
-                continue;
-            }
-            member
-                .inferences
-                .insert(fact.record.inference_id.clone(), (effect_seq, fact_fp));
-            events_to_emit.push((
-                EventSourceV3 {
-                    effect_seq: Some(effect_seq),
-                    turn_id: fact.turn_id.clone(),
-                    current_owner_id: Some(current_owner_id.clone()),
-                    current_revision: Some(current_revision),
-                    ..Default::default()
-                },
-                EventBodyV3::InferenceFinished {
-                    status: fact.status.as_str().to_string(),
-                    auxiliary: fact.auxiliary,
-                    billing: Box::new(fact.record.clone()),
-                },
-            ));
-        }
-
-        member.admitted_effects.insert(effect_seq, effect_fp);
-        if effect_seq > member.initial_effect_seq {
-            fold_next_accounting(&thread_id, &accounting, &mut member.replayed_usage)?;
-            self.usage.record(&accounting);
-        }
-
-        for (source, body) in events_to_emit {
-            self.write_event(Some(thread_id.clone()), source, body)
-                .await?;
+            )
+            .await?;
         }
 
         // Stream the fixed original-event cut through the independent HistoryReader while live.
@@ -488,8 +451,57 @@ impl WriterWorker {
         Ok(())
     }
 
+    async fn export_ledger_member(
+        &mut self,
+        calls: &CallsStore,
+        thread_id: &str,
+        summary: &mut pl_core::thread::UsageSummary,
+        trace_failure: &mut Option<ExecutionErrorV3>,
+    ) -> Result<()> {
+        let mut after = None;
+        loop {
+            let entries = calls
+                .list_run_ledger(thread_id, &self.run_id, after.as_ref())
+                .await?;
+            if entries.is_empty() {
+                return Ok(());
+            }
+            for entry in entries {
+                let status = fold_receipt(summary, thread_id, &entry.receipt);
+                let record = entry.receipt.billing;
+                self.usage.record(&record);
+                after = Some(entry.position);
+                if trace_failure.is_none()
+                    && let Err(error) = self
+                        .write_event(
+                            Some(thread_id.to_owned()),
+                            EventSourceV3 {
+                                turn_id: entry.receipt.turn_id,
+                                ..Default::default()
+                            },
+                            EventBodyV3::InferenceFinished {
+                                status: status.as_str().to_owned(),
+                                auxiliary: matches!(
+                                    record.purpose.as_deref(),
+                                    Some("title" | "review" | "compaction")
+                                ),
+                                billing: Box::new(record),
+                            },
+                        )
+                        .await
+                {
+                    *trace_failure = Some(ExecutionErrorV3::export(
+                        "exportWriteFailed",
+                        error.to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
     async fn handle_finalize(
         &mut self,
+        calls: Option<&CallsStore>,
         agent_ok: bool,
         flush_ok: bool,
         pending_after: Option<usize>,
@@ -505,7 +517,6 @@ impl WriterWorker {
 
         // Ensure every member present in shared registry (e.g. if admission failed earlier) is accounted for.
         let mut missing_final_cut = Vec::new();
-        let mut member_usage_inputs = Vec::new();
 
         // First phase: exhaust each member's fixed History cut through its retained reader.
         if fatal.is_none() {
@@ -525,6 +536,23 @@ impl WriterWorker {
                         ),
                     ));
                     break;
+                }
+                if let Some(cut) = final_cut {
+                    let member = &self.members[thread_id];
+                    let last = member
+                        .admitted_effects
+                        .last_key_value()
+                        .map_or(member.initial_effect_seq, |(sequence, _)| *sequence);
+                    if last != cut.through_effect_seq {
+                        fatal = Some(ExecutionErrorV3::export(
+                            "lifecycleEffectGap",
+                            format!(
+                                "thread {thread_id} ended at effect {}, exported through {last}",
+                                cut.through_effect_seq
+                            ),
+                        ));
+                        break;
+                    }
                 }
                 let expected_seq = final_cut
                     .map(|cut| cut.history_seq)
@@ -571,56 +599,53 @@ impl WriterWorker {
                 .values()
                 .all(|snap| snap.spawn_aborted.is_some() || snap.final_cut.is_some());
 
-        // Check that admitted effects per member cover [initial ..= final through_effect_seq] without missing cuts.
-        let mut usage_storage: Vec<(
-            String,
-            u64,
-            pl_core::thread::UsageSummary,
-            pl_core::thread::UsageSummary,
-        )> = Vec::new();
-        for (thread_id, snap) in &snapshots {
-            if let Some(writer_member) = self.members.get(thread_id) {
-                let (through_seq, summary) = match &snap.final_cut {
-                    Some(cut) => (cut.through_effect_seq, cut.summary.clone()),
-                    None => (snap.latest_effect_seq, snap.latest_usage.clone()),
-                };
-                usage_storage.push((
-                    thread_id.clone(),
-                    through_seq,
-                    summary,
-                    writer_member.replayed_usage.clone(),
-                ));
+        let mut ledger_error = match calls {
+            Some(calls) if calls.statistics_gap() => {
+                Some("call ledger has a statistics gap".to_owned())
             }
+            Some(_) => None,
+            None => Some("call ledger unavailable".to_owned()),
+        };
+        let mut usage_by_thread = BTreeMap::new();
+        for (thread_id, snap) in &snapshots {
+            let source = snap
+                .final_cut
+                .as_ref()
+                .map_or(&snap.latest_usage, |cut| &cut.summary);
+            let through = snap
+                .final_cut
+                .as_ref()
+                .map_or(snap.latest_effect_seq, |cut| cut.through_effect_seq);
+            let mut summary = pl_core::thread::UsageSummary {
+                applied_sequence: through,
+                binding: source.binding.clone(),
+                context: source.context.clone(),
+                throughput: source.throughput.clone(),
+                ..Default::default()
+            };
+            if let Some(calls) = calls
+                && let Err(error) = self
+                    .export_ledger_member(calls, thread_id, &mut summary, &mut fatal)
+                    .await
+            {
+                ledger_error
+                    .get_or_insert_with(|| format!("read call ledger for {thread_id}: {error}"));
+            }
+            usage_by_thread.insert(thread_id, summary);
         }
-
-        for (thread_id, through_seq, summary, replayed) in &usage_storage {
-            member_usage_inputs.push(ThreadUsageInput {
+        let inputs: Vec<_> = usage_by_thread
+            .iter()
+            .map(|(thread_id, summary)| ThreadUsageInput {
                 thread_id,
-                through_effect_seq: *through_seq,
+                through_effect_seq: summary.applied_sequence,
                 summary,
-                replayed,
-            });
-        }
-        // A content/flush failure does not erase already reconciled accounting coverage.
-        let accounting_complete =
-            native_clean && cuts_complete && member_usage_inputs.len() == snapshots.len();
-        let built_usage = self.usage.finish(accounting_complete, &member_usage_inputs);
-
-        if fatal.is_none() && !built_usage.reconciled {
-            fatal = Some(ExecutionErrorV3::export(
-                "usageReconcileFailed",
-                built_usage
-                    .reconcile_error
-                    .clone()
-                    .unwrap_or_else(|| "accounting reconciliation failed".to_string()),
-            ));
-        }
-
-        let can_seal = native_clean
-            && cuts_complete
-            && fatal.is_none()
-            && built_usage.reconciled
-            && self.queue.fatal_error().is_none();
+            })
+            .collect();
+        let built_usage = self
+            .usage
+            .finish(native_clean && cuts_complete, ledger_error, &inputs);
+        let can_seal =
+            native_clean && cuts_complete && fatal.is_none() && self.queue.fatal_error().is_none();
 
         // Emit `threadSealed` for every member with a settled cut or explicit abort (if writer alive).
         let mut sealed_member_cuts = Vec::with_capacity(snapshots.len());
@@ -650,11 +675,7 @@ impl WriterWorker {
                 .as_ref()
                 .map(|c| c.through_effect_seq)
                 .unwrap_or(snap.latest_effect_seq);
-            let summary = snap
-                .final_cut
-                .as_ref()
-                .map(|c| c.summary.clone())
-                .unwrap_or_else(|| snap.latest_usage.clone());
+            let summary = usage_by_thread[thread_id].clone();
             let (status, aborted, err_msg) = if let Some(abort_err) = &snap.spawn_aborted {
                 (Some("aborted".to_string()), true, Some(abort_err.clone()))
             } else if let Some(cut) = &snap.final_cut {
@@ -850,15 +871,6 @@ impl WriterWorker {
             self.last_event_seq.unwrap_or(0),
         ))
     }
-}
-
-fn fingerprint_billing_fact(fact: &BillingFact) -> Result<String> {
-    let value = serde_json::json!({
-        "status": fact.status.as_str(),
-        "auxiliary": fact.auxiliary,
-        "record": &fact.record,
-    });
-    Ok(crate::hash::canonical_json_hash(&value))
 }
 
 /// Waits for finalize writer response, closing admission if `deadline` expires while blocked.

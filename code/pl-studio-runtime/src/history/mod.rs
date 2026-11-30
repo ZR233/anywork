@@ -1,15 +1,13 @@
-//! Independent append-only History store, reader, hybrid body codec, and legacy upgrade boundary.
+//! Independent append-only History store, reader, chunked body codec, and legacy upgrade boundary.
 #![allow(
     clippy::missing_errors_doc,
     clippy::missing_panics_doc,
     clippy::module_name_repetitions
 )]
 
-mod accounting;
 pub mod body;
 mod db;
 pub(crate) mod import;
-mod pending;
 mod reader;
 mod schema;
 mod store;
@@ -24,8 +22,6 @@ mod reader_regression_tests;
 #[cfg(test)]
 mod scale;
 
-pub use accounting::HistoryUsageFact;
-pub(crate) use accounting::PreparedHistoryUsage;
 pub use body::{
     EventPayloadEnvelope, PendingBody, decode_event_envelope, pack_bodies, read_event_body_bytes,
     stream_body_reference,

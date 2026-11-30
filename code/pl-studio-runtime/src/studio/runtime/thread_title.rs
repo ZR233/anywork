@@ -290,7 +290,7 @@ async fn generate_title(
         &input,
         request,
         ModelTurnOptions::default()
-            .with_settlement_port("title", settlement)
+            .with_call_port("title", settlement)
             .with_prompt_cache_scope(pl_model::runtime::PromptCacheScope::auxiliary(
                 thread_id, "title",
             ))

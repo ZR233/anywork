@@ -1,6 +1,5 @@
 //! Observation registration and incarnation lifecycle.
 
-use super::super::ModelPerformanceOwner;
 use super::directory;
 use super::slot::ObservationSlot;
 use super::worker::{Progress, WorkerState, await_history_durable, run};
@@ -91,7 +90,6 @@ pub(in crate::studio::runtime) struct ObservationServices {
     pub(in crate::studio::runtime) recovery: crate::studio::StudioRecoveryRegistry,
     pub(in crate::studio::runtime) store: StudioStore,
     pub(in crate::studio::runtime) events: ProductEventBus,
-    pub(in crate::studio::runtime) performance: ModelPerformanceOwner,
     pub(in crate::studio::runtime) sessions: crate::session::WeakSessionTable,
     pub(in crate::studio::runtime) writer:
         crate::studio::storage::write_behind::ThreadWriteBehindWriter,
@@ -553,11 +551,6 @@ impl ThreadObservations {
             await_history_durable(&observation.state.channel, &id, durable_through)
                 .await
                 .with_context(|| format!("Thread {id} product observation barrier"))?;
-            if let Some(bus) = self.meta_bus(&id) {
-                bus.flush_through_commit(target)
-                    .await
-                    .with_context(|| format!("Thread {id} MetaEventBus durability barrier"))?;
-            }
         }
         // The observation worker no longer waits on disk for each projected batch, so the explicit
         // sync barrier carries the durability: every product write admitted up to the watermark this

@@ -266,8 +266,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn feed_detail_reads_full_internal_plan_without_history_queries_and_rejects_close()
-    -> Result<()> {
+    async fn feed_detail_reads_full_internal_plan_and_rejects_close() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let store = crate::history::HistoryStore::open(
             temp.path().join("history.sqlite"),
@@ -287,7 +286,6 @@ mod tests {
             feed.next_event().await,
             Some(crate::ConversationEvent::SessionMeta(meta)) if meta.plan == Some(plan_head)
         ));
-        let reads = store.read_query_count();
         let window = feed.read_session_detail(SessionDetailKind::Plan, 0, 4096)?;
         assert_eq!(window.bytes, expected);
         assert_eq!(
@@ -299,7 +297,6 @@ mod tests {
                 .bytes
                 .is_empty()
         );
-        assert_eq!(store.read_query_count(), reads);
         feed.request_close();
         assert!(
             feed.read_session_detail(SessionDetailKind::Plan, 0, 4096)

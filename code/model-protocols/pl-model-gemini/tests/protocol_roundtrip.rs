@@ -724,7 +724,7 @@ async fn http_does_not_resend_a_complete_gemini_frame_with_an_invalid_finish_rea
     let failure = tokio::time::timeout(Duration::from_secs(10), async {
         tokio::select! {
             result = axum::serve(listener, router) => panic!("unexpected server exit: {result:?}"),
-            result = runtime.complete(request, ModelInvocationContext::in_memory(Default::default())) => result,
+            result = runtime.complete(request, ModelInvocationContext::new(Default::default())) => result,
         }
     })
     .await

@@ -8,7 +8,7 @@ use crate::{
     InferenceAccounting, InferenceBillingRecord, PricingOutcome, RuntimeCostAmount, UsageReport,
 };
 use anyhow::{Context, Result, ensure};
-use pl_core::thread::{ThreadEffectBatch, UsageSummary};
+use pl_core::thread::UsageSummary;
 use pl_model::model::UnpricedReason;
 use sha2::{Digest, Sha256};
 
@@ -19,7 +19,7 @@ use super::types::{
     ChatItemHeaderExportV3, EventBodyV3, EventSourceV3, EventV3, ExportedBlobV3, ExportedContentV3,
     RunExportOptions, RunManifestV3, UsageCoverage, UsageMetricKey,
 };
-use super::usage::{UsageAccumulator, fold_next_accounting};
+use super::usage::UsageAccumulator;
 use super::{NewMemberRegistration, RetiredThreadCut, RunExporter};
 use crate::history::{
     EventPayloadEnvelope, HistoryBody, HistoryBodyRole, HistoryEntityState, HistoryEvent,
@@ -27,7 +27,6 @@ use crate::history::{
     HistorySingleVisibility, HistoryStore, HistoryTimelineRole, PendingBody, decode_event_envelope,
     pack_bodies,
 };
-use crate::studio::thread_projection::PreparedAccounting;
 
 fn export_options(
     cwd: &std::path::Path,
@@ -48,14 +47,6 @@ fn export_options(
         skill_search: Default::default(),
         config: None,
     }
-}
-
-struct ThreadUsageInput<'a> {
-    thread_id: &'a str,
-    initial_effect_seq: u64,
-    through_effect_seq: u64,
-    summary: &'a UsageSummary,
-    receipts: &'a [PreparedAccounting],
 }
 
 fn read_contents_manifest(
@@ -163,57 +154,6 @@ fn text_original(
     Ok(event)
 }
 
-fn history_change(
-    event_id: &str,
-    kind: HistoryEventKind,
-    atom: &crate::ChatAtom,
-    recorded_at: i64,
-) -> Result<HistoryEvent> {
-    let state = match &atom.lifecycle {
-        crate::ChatAtomLifecycle::Active { status, .. } => {
-            HistoryEntityState::KnownActive { status: *status }
-        }
-        crate::ChatAtomLifecycle::Terminal { outcome, .. } => {
-            HistoryEntityState::KnownTerminal { outcome: *outcome }
-        }
-    };
-    let meta = HistoryEventMeta {
-        entity_id: atom.id.clone(),
-        entity_kind: atom.kind,
-        delivery: atom.delivery,
-        state,
-        started_at: atom.started_at,
-        finished_at: atom.finished_at,
-        text_channel: atom.text_channel,
-        model_recovery: atom.model_recovery.clone(),
-        single_visibility: None,
-        presentation_contract: None,
-        source_order: atom.source_order,
-        content_present: atom.content_present,
-        wait: atom
-            .wait
-            .clone()
-            .map(|presentation| crate::history::HistoryWaitHead::Inline { presentation }),
-        tool: atom.tool.clone(),
-    };
-    let envelope = EventPayloadEnvelope {
-        contract: "anywork.event/1".into(),
-        item_type: "contextCompaction".into(),
-        meta,
-        data: serde_json::json!({}),
-        bodies: Vec::new(),
-        source_order: atom.source_order,
-        turn_id: atom.turn_id.clone(),
-        captured_at: None,
-    };
-    let mut event = HistoryEvent::new(event_id, kind, HistoryTimelineRole::Hidden, recorded_at);
-    event.entity_id = Some(atom.id.clone());
-    event.turn_id = atom.turn_id.clone();
-    event.payload_schema = "anywork.event/1".into();
-    event.payload_json = serde_json::to_string(&envelope)?;
-    Ok(event)
-}
-
 #[test]
 fn event_v3_writer_reader_is_independent_of_object_field_order() -> Result<()> {
     let history = text_original(1, crate::ThreadTextChannel::Final, "original", "fixture-db")?;
@@ -315,48 +255,25 @@ async fn history_export_streams_body_directories_larger_than_one_page() -> Resul
     Ok(())
 }
 
-fn build_and_reconcile_usage(
-    trace_complete: bool,
-    threads: &[ThreadUsageInput<'_>],
+fn aggregate(
+    receipts: &[pl_model::runtime::ModelSubAttemptReceipt],
 ) -> super::usage::BuiltUsageExport {
     let mut acc = UsageAccumulator::default();
-    let mut replays = Vec::new();
-    for thread in threads {
-        let mut replay = UsageSummary {
-            applied_sequence: thread.initial_effect_seq,
-            ..Default::default()
-        };
-        for receipt in thread.receipts {
-            fold_next_accounting(thread.thread_id, receipt, &mut replay)
-                .expect("contiguous test receipts");
-            acc.record(receipt);
-        }
-        replays.push(replay);
+    for receipt in receipts {
+        acc.record(&receipt.billing);
     }
-    let inputs: Vec<_> = threads
-        .iter()
-        .zip(&replays)
-        .map(|(thread, replayed)| super::usage::ThreadUsageInput {
-            thread_id: thread.thread_id,
-            through_effect_seq: thread.through_effect_seq,
-            summary: thread.summary,
-            replayed,
-        })
-        .collect();
-    acc.finish(trace_complete, &inputs)
+    acc.finish(true, None, &[])
 }
 
 fn aux_effect(
-    thread_id: &str,
     sequence: u64,
     inference_id: &str,
     account_id: &str,
     model_id: Option<&str>,
     usage: UsageReport,
     pricing: PricingOutcome,
-) -> Result<PreparedAccounting> {
+) -> Result<pl_model::runtime::ModelSubAttemptReceipt> {
     aux_accounting_effect(
-        thread_id,
         sequence,
         inference_id,
         account_id,
@@ -372,16 +289,15 @@ fn aux_effect(
 }
 
 fn aux_accounting_effect(
-    thread_id: &str,
     sequence: u64,
     inference_id: &str,
     account_id: &str,
     model_id: Option<&str>,
     accounting: InferenceAccounting,
     outcome: pl_model::completion::InferenceAttemptOutcome,
-) -> Result<PreparedAccounting> {
+) -> Result<pl_model::runtime::ModelSubAttemptReceipt> {
     use pl_model::completion::InferenceAttemptMetadata;
-    let receipt = pl_model::runtime::ModelSubAttemptReceipt {
+    Ok(pl_model::runtime::ModelSubAttemptReceipt {
         turn_id: None,
         attempt_id: inference_id.into(),
         logical_request_id: inference_id.into(),
@@ -415,151 +331,106 @@ fn aux_accounting_effect(
             timing: None,
             recorded_at: 1_763_000_000_100 + sequence as i64,
         },
-    };
-    let payload = pl_core::context::OpaquePayload::new(
-        "pl.model.sub-attempt-settlement",
-        2,
-        serde_json::to_string(&receipt)?,
-    )?;
-    let effect = ThreadEffectBatch {
-        thread_id: thread_id.to_string(),
-        sequence,
-        committed_at: 1_763_000_000_100 + sequence as i64,
-        model_sub_attempt_settlements: Arc::from([pl_core::model::ModelSubAttemptSettlement {
-            turn_id: None,
-            attempt_id: inference_id.into(),
-            generation: 0,
-            payload,
-        }]),
-        ..Default::default()
-    };
-    let prepared = PreparedAccounting::prepare(&effect)?;
-    assert!(prepared.binding().is_none());
-    Ok(prepared)
+    })
 }
 
 #[tokio::test]
-async fn retry_billing_preserves_known_consumption_through_export_and_history_reopen() -> Result<()>
-{
-    let paid = |input, output, total, amount| InferenceAccounting {
-        usage: UsageReport {
-            input_tokens: input,
-            output_tokens: output,
-            total_tokens: total,
-            cache_read_tokens: Some(0),
-            ..Default::default()
-        },
-        pricing: PricingOutcome::Estimated {
-            cost: RuntimeCostAmount {
-                currency: "USD".into(),
-                amount,
-            },
-            cache_savings: None,
-        },
-        ..Default::default()
-    };
-    let receipts = vec![
-        aux_accounting_effect(
-            "retried",
-            1,
-            "failed",
-            "acct",
-            Some("gemini-4-hydrogen"),
-            paid(Some(12), Some(10), Some(22), 0.5),
-            pl_model::completion::InferenceAttemptOutcome::Failed,
-        )?,
-        aux_accounting_effect(
-            "retried",
-            2,
-            "unknown",
-            "acct",
-            Some("gemini-4-hydrogen"),
-            InferenceAccounting::default(),
-            pl_model::completion::InferenceAttemptOutcome::Failed,
-        )?,
-        aux_accounting_effect(
-            "retried",
-            3,
-            "success",
-            "acct",
-            Some("gemini-4-hydrogen"),
-            paid(Some(12), Some(3), Some(15), 0.25),
-            pl_model::completion::InferenceAttemptOutcome::Succeeded,
-        )?,
-    ];
-    assert!(receipts.iter().all(|receipt| receipt.facts.len() == 1));
-    let summary = fold_all(0, &receipts);
-    assert_eq!(summary.totals.prompt_tokens, 24);
-    assert_eq!(summary.totals.completion_tokens, 13);
-    assert_eq!(summary.pricing.estimated_costs[0].amount, 0.75);
-    let built = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "retried",
+async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
+    use pl_core::thread::ApiCallEventSink;
+    use pl_model::completion::InferenceAttemptOutcome;
+
+    let dir = tempfile::tempdir()?;
+    let history = idempotency_fixture(dir.path()).await?;
+    let (cut, seq) = history.capture_position().await?;
+    let exporter = RunExporter::start(export_options(
+        dir.path(),
+        dir.path().join("home"),
+        dir.path().join("export"),
+    ))
+    .await?;
+    let coordinator = exporter.coordinator();
+    coordinator.enroll_root("t-idem");
+    coordinator
+        .register_member(NewMemberRegistration {
+            root_thread_id: "t-idem".into(),
+            thread_id: "t-idem".into(),
+            agent_id: "agent".into(),
+            parent_agent_id: None,
+            parent_thread_id: None,
+            role: None,
+            workspace_id: "workspace".into(),
+            spawn_tool_call_id: None,
             initial_effect_seq: 0,
-            through_effect_seq: 3,
-            summary: &summary,
-            receipts: &receipts,
-        }],
-    );
-    assert!(built.reconciled);
-    assert_eq!(built.export.totals.inference_count, Some(3));
-    assert_eq!(built.export.totals.output_tokens, None);
-    assert_eq!(built.export.known_totals.output_tokens, 13);
-    assert_eq!(built.export.known_totals.total_tokens, 37);
-    assert_eq!(built.export.totals.estimated_cost_usd, None);
-    assert_eq!(built.export.known_totals.estimated_cost_usd, 0.75);
+            history: history.clone(),
+        })
+        .await;
+    coordinator.record_thread_final_cut(RetiredThreadCut {
+        thread_id: "t-idem".into(),
+        through_effect_seq: 0,
+        history,
+        history_cut: cut,
+        history_seq: seq,
+        summary: UsageSummary::default(),
+        status: Some("closed".into()),
+        aborted: false,
+        error: None,
+    });
 
-    let directory = tempfile::tempdir()?;
-    let path = directory.path().join("retries.sqlite");
-    let history = HistoryStore::open(&path, "retried", HistoryLimits::default()).await?;
-    let epoch = pl_core::thread::current::RuntimeEpoch::new();
-    for fact in receipts.iter().flat_map(|receipt| receipt.facts.iter()) {
-        history
-            .record_usage(&crate::history::HistoryUsageFact {
-                event_id: fact.record.inference_id.clone(),
-                settlement: Some(fact.settlement.clone()),
-                runtime_epoch: epoch,
-                turn_id: None,
-                outcome: if fact.status == crate::studio::storage::calls::CallStatus::Failed {
-                    pl_core::usage::UsageOutcome::Failed
-                } else {
-                    pl_core::usage::UsageOutcome::Succeeded
+    let calls =
+        crate::studio::storage::calls::CallsStore::open(&dir.path().join("calls.sqlite")).await?;
+    let current = calls.native_call_sink("t-idem", "t-idem", Some(Arc::from(coordinator.run_id())));
+    let other = calls.native_call_sink("t-idem", "t-idem", Some(Arc::from("another-run")));
+    let event = |id, output, outcome| -> Result<pl_core::model::ApiCallEvent> {
+        let receipt = aux_accounting_effect(
+            1,
+            id,
+            "account",
+            Some("model"),
+            InferenceAccounting {
+                usage: UsageReport {
+                    input_tokens: Some(2),
+                    output_tokens: Some(output),
+                    ..Default::default()
                 },
-                record: fact.record.clone(),
-            })
-            .await?;
-    }
-    history.close().await?;
-    let reopened = HistoryStore::open(&path, "retried", HistoryLimits::default()).await?;
-    let reader = reopened.reader();
-    let totals = reader.accounting(None).await?.unwrap();
-    assert_eq!(totals.inference_count, 3);
-    assert_eq!(totals.total_tokens, 37);
-    assert!(totals.has_incomplete_usage);
-    assert!(totals.has_unpriced_usage);
-    reader.close().await;
-    reopened.close().await?;
-    Ok(())
-}
-
-fn fold_all(initial_seq: u64, receipts: &[PreparedAccounting]) -> UsageSummary {
-    let mut summary = UsageSummary {
-        applied_sequence: initial_seq,
-        ..UsageSummary::default()
+                pricing: PricingOutcome::NoCharge,
+                ..Default::default()
+            },
+            outcome,
+        )?;
+        Ok(pl_core::model::ApiCallEvent {
+            turn_id: None,
+            attempt_id: id.into(),
+            generation: 0,
+            payload: pl_core::context::OpaquePayload::new(
+                "pl.model.sub-attempt-settlement",
+                2,
+                serde_json::to_string(&receipt)?,
+            )?,
+        })
     };
-    for receipt in receipts {
-        if receipt.sequence > summary.applied_sequence {
-            receipt.fold_into(&mut summary);
-        }
-    }
-    summary
+    let failed = event("failed", 2, InferenceAttemptOutcome::Failed)?;
+    current.publish(failed.clone());
+    current.publish(failed);
+    current.publish(event("success", 3, InferenceAttemptOutcome::Succeeded)?);
+    other.publish(event("unrelated", 100, InferenceAttemptOutcome::Succeeded)?);
+    calls.stop_best_effort();
+    calls.join_stopped_writer().await?;
+
+    let report = coordinator
+        .finalize_internal(Some(calls.clone()), true, true, Some(0), None)
+        .await;
+    assert!(report.trace_complete, "{:?}", report.failure);
+    let usage = report.usage.context("run did not export usage")?;
+    assert_eq!(usage.totals.inference_count, Some(2));
+    assert_eq!(usage.totals.output_tokens, Some(5));
+    assert_eq!(usage.by_thread[0].summary.totals.completion_tokens, 5);
+    calls.close().await?;
+    Ok(())
 }
 
 #[test]
 fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
     let r1 = aux_effect(
-        "t-unknown",
         1,
         "inf-1",
         "acct-a",
@@ -577,7 +448,6 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
         },
     )?;
     let r2 = aux_effect(
-        "t-unknown",
         2,
         "inf-2",
         "acct-a",
@@ -593,17 +463,7 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
         PricingOutcome::NoCharge,
     )?;
     let receipts = vec![r1, r2];
-    let summary = fold_all(0, &receipts);
-    let built = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "t-unknown",
-            initial_effect_seq: 0,
-            through_effect_seq: 2,
-            summary: &summary,
-            receipts: &receipts,
-        }],
-    );
+    let built = aggregate(&receipts);
     assert!(built.reconciled);
     assert!(!built.usage_complete);
     assert!(!built.cost_complete);
@@ -642,7 +502,6 @@ fn unknown_usage_and_no_charge_preserve_frozen_model_identity() -> Result<()> {
 #[test]
 fn non_usd_pricing_does_not_yield_usd_totals() -> Result<()> {
     let r_eur = aux_effect(
-        "t-eur",
         1,
         "inf-eur",
         "acct-eur",
@@ -663,17 +522,7 @@ fn non_usd_pricing_does_not_yield_usd_totals() -> Result<()> {
             cache_savings: None,
         },
     )?;
-    let sum_eur = fold_all(0, std::slice::from_ref(&r_eur));
-    let built_eur = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "t-eur",
-            initial_effect_seq: 0,
-            through_effect_seq: 1,
-            summary: &sum_eur,
-            receipts: std::slice::from_ref(&r_eur),
-        }],
-    );
+    let built_eur = aggregate(&[r_eur]);
     assert!(built_eur.reconciled);
     assert!(built_eur.usage_complete);
     assert!(!built_eur.cost_complete);
@@ -684,7 +533,6 @@ fn non_usd_pricing_does_not_yield_usd_totals() -> Result<()> {
 #[test]
 fn contradictory_explicit_total_makes_usage_incomplete() -> Result<()> {
     let r_contradict = aux_effect(
-        "t-contradict",
         1,
         "inf-contradict",
         "acct-c",
@@ -699,17 +547,7 @@ fn contradictory_explicit_total_makes_usage_incomplete() -> Result<()> {
         },
         PricingOutcome::NoCharge,
     )?;
-    let sum_contradict = fold_all(0, std::slice::from_ref(&r_contradict));
-    let built_contradict = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "t-contradict",
-            initial_effect_seq: 0,
-            through_effect_seq: 1,
-            summary: &sum_contradict,
-            receipts: std::slice::from_ref(&r_contradict),
-        }],
-    );
+    let built_contradict = aggregate(&[r_contradict]);
     assert!(built_contradict.reconciled);
     assert!(!built_contradict.usage_complete);
     assert_eq!(built_contradict.export.totals.total_tokens, None);
@@ -719,7 +557,6 @@ fn contradictory_explicit_total_makes_usage_incomplete() -> Result<()> {
 #[test]
 fn token_overflow_does_not_invalidate_known_cost() -> Result<()> {
     let r_big1 = aux_effect(
-        "t-ovf",
         1,
         "inf-b1",
         "acct-o",
@@ -735,7 +572,6 @@ fn token_overflow_does_not_invalidate_known_cost() -> Result<()> {
         PricingOutcome::NoCharge,
     )?;
     let r_big2 = aux_effect(
-        "t-ovf",
         2,
         "inf-b2",
         "acct-o",
@@ -750,18 +586,7 @@ fn token_overflow_does_not_invalidate_known_cost() -> Result<()> {
         },
         PricingOutcome::NoCharge,
     )?;
-    let big_receipts = vec![r_big1, r_big2];
-    let sum_big = fold_all(0, &big_receipts);
-    let built_big = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "t-ovf",
-            initial_effect_seq: 0,
-            through_effect_seq: 2,
-            summary: &sum_big,
-            receipts: &big_receipts,
-        }],
-    );
+    let built_big = aggregate(&[r_big1, r_big2]);
     assert!(built_big.reconciled);
     assert!(!built_big.usage_complete);
     assert!(
@@ -774,17 +599,7 @@ fn token_overflow_does_not_invalidate_known_cost() -> Result<()> {
 
 #[test]
 fn empty_run_has_complete_zero_totals() -> Result<()> {
-    let empty_summary = UsageSummary::default();
-    let built_empty = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "t-empty",
-            initial_effect_seq: 0,
-            through_effect_seq: 0,
-            summary: &empty_summary,
-            receipts: &[],
-        }],
-    );
+    let built_empty = aggregate(&[]);
     assert!(built_empty.reconciled);
     assert!(built_empty.usage_complete);
     assert!(built_empty.cost_complete);
@@ -793,41 +608,9 @@ fn empty_run_has_complete_zero_totals() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn authoritative_usage_mismatch_is_explicit() -> Result<()> {
-    let mut tampered = UsageSummary::default();
-    tampered.totals.prompt_tokens = 42;
-    let built = build_and_reconcile_usage(
-        true,
-        &[ThreadUsageInput {
-            thread_id: "t-mismatch",
-            initial_effect_seq: 0,
-            through_effect_seq: 0,
-            summary: &tampered,
-            receipts: &[],
-        }],
-    );
-    assert!(!built.reconciled);
-    assert!(built.reconcile_error.is_some());
-    Ok(())
-}
-
 #[tokio::test]
-async fn missing_effects_and_conflicting_blobs_cannot_be_sealed() -> Result<()> {
+async fn conflicting_blobs_cannot_be_sealed() -> Result<()> {
     use super::blob_sink::{BlobChunkWriter, ContentBlobSink};
-    let skipped = PreparedAccounting::prepare(&ThreadEffectBatch {
-        thread_id: "gap".into(),
-        sequence: 2,
-        ..Default::default()
-    })?;
-    let mut replay = UsageSummary::default();
-    assert!(fold_next_accounting("gap", &skipped, &mut replay).is_err());
-    assert_eq!(
-        replay,
-        UsageSummary::default(),
-        "reject the gap before changing the reducer"
-    );
-
     let dir = tempfile::tempdir()?;
     let mut sink = FsContentBlobSink::new(dir.path().to_path_buf());
     let mut writer = sink.begin_blob().await?;
@@ -900,7 +683,7 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
     coordinator.close_admission_on_producer_timeout();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let report = coordinator
-        .finalize_internal(false, false, Some(1), Some(deadline))
+        .finalize_internal(None, false, false, Some(1), Some(deadline))
         .await;
     assert!(exporter.cancellation().is_cancelled());
     assert!(!report.trace_complete);
@@ -915,401 +698,6 @@ async fn producer_timeout_reclaims_writer_and_retained_history() -> Result<()> {
             .members
             .is_empty()
     );
-    Ok(())
-}
-
-fn idempotency_accounting() -> Result<(PreparedAccounting, PreparedAccounting, UsageSummary)> {
-    let non_billing = PreparedAccounting::prepare(&ThreadEffectBatch {
-        thread_id: "t-idem".into(),
-        sequence: 1,
-        committed_at: 100,
-        ..Default::default()
-    })?;
-    let billing = aux_effect(
-        "t-idem",
-        2,
-        "inf-idem",
-        "acct",
-        Some("m"),
-        UsageReport {
-            input_tokens: Some(10),
-            output_tokens: Some(5),
-            cache_read_tokens: Some(0),
-            cache_write_tokens: Some(0),
-            reasoning_tokens: Some(0),
-            total_tokens: Some(15),
-        },
-        PricingOutcome::NoCharge,
-    )?;
-    let mut summary = UsageSummary::default();
-    non_billing.fold_into(&mut summary);
-    billing.fold_into(&mut summary);
-    Ok((non_billing, billing, summary))
-}
-
-#[tokio::test]
-async fn identical_redelivery_preserves_single_lifecycle_and_billing_facts() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let history_reader = idempotency_fixture(dir.path()).await?;
-    let (non_billing, billing, summary) = idempotency_accounting()?;
-    let exporter = RunExporter::start(export_options(
-        dir.path(),
-        dir.path().join("home"),
-        dir.path().join("idem-ok"),
-    ))
-    .await?;
-    let coord = exporter.coordinator();
-    coord.enroll_root("t-idem");
-    let make_reg = || NewMemberRegistration {
-        root_thread_id: "t-idem".into(),
-        thread_id: "t-idem".into(),
-        agent_id: "agent-idem".into(),
-        parent_agent_id: None,
-        parent_thread_id: None,
-        role: Some("root".into()),
-        workspace_id: "ws-1".into(),
-        spawn_tool_call_id: None,
-        initial_effect_seq: 0,
-        history: history_reader.clone(),
-    };
-    coord.register_member(make_reg()).await;
-    coord.register_member(make_reg()).await; // identical re-registration
-
-    let mut atom = crate::ChatAtom {
-        id: "bodyless".into(),
-        completion_item_id: None,
-        completion_seq: None,
-        source: crate::ChatSourceId::Operation {
-            operation_id: "bodyless".into(),
-        },
-        source_state: None,
-        source_order: None,
-        kind: crate::ChatAtomKind::Compaction,
-        delivery: crate::ChatDeliveryKind::Independent,
-        lifecycle: crate::ChatAtomLifecycle::Active {
-            started: Some(crate::ChatFactPosition {
-                effect_seq: 1,
-                suborder: 0,
-            }),
-            status: crate::ChatActiveStatus::Running,
-        },
-        turn_id: None,
-        attempt_id: None,
-        tool: None,
-        wait: None,
-        text_channel: None,
-        model_recovery: None,
-        started_at: None,
-        finished_at: None,
-        content_present: None,
-        contents: vec![],
-        payload: None,
-    };
-    let start = history_change(
-        "lifecycle-start",
-        HistoryEventKind::CompactionStarted,
-        &atom,
-        1,
-    )?;
-    atom.lifecycle = crate::ChatAtomLifecycle::Terminal {
-        started: Some(crate::ChatFactPosition {
-            effect_seq: 1,
-            suborder: 0,
-        }),
-        ended: Some(crate::ChatFactPosition {
-            effect_seq: 2,
-            suborder: 0,
-        }),
-        outcome: crate::ChatTerminalOutcome::Cancelled,
-    };
-    let end = history_change(
-        "lifecycle-end",
-        HistoryEventKind::CompactionCompleted,
-        &atom,
-        2,
-    )?;
-    let start: Arc<[_]> = Arc::from([start]);
-    let end: Arc<[_]> = Arc::from([end]);
-    coord
-        .admit_live_handoff(
-            "t-idem",
-            &non_billing,
-            &start,
-            &summary,
-            "fixture-database",
-            0,
-            &history_reader,
-        )
-        .await;
-    coord
-        .admit_live_handoff(
-            "t-idem",
-            &billing,
-            &end,
-            &summary,
-            "fixture-database",
-            0,
-            &history_reader,
-        )
-        .await;
-    coord
-        .admit_live_handoff(
-            "t-idem",
-            &billing,
-            &end,
-            &summary,
-            "fixture-database",
-            0,
-            &history_reader,
-        )
-        .await; // idempotent redelivery
-
-    let final_history = history_checkpoint(&history_reader).await?;
-    coord.record_thread_final_cut(RetiredThreadCut {
-        thread_id: "t-idem".into(),
-        through_effect_seq: 2,
-        history: history_reader.clone(),
-        history_cut: final_history.cut,
-        history_seq: final_history.history_seq,
-        summary: summary.clone(),
-        status: Some("retired".into()),
-        aborted: false,
-        error: None,
-    });
-    let ok_report = coord.finalize_internal(true, true, Some(0), None).await;
-    assert!(ok_report.trace_complete, "{:?}", ok_report.failure);
-    let usage = ok_report.usage.as_ref().expect("usage present");
-    assert_eq!(usage.totals.inference_count, Some(1));
-    assert_eq!(usage.totals.total_tokens, Some(15));
-
-    let events = std::fs::read_to_string(dir.path().join("idem-ok/events.jsonl"))?
-        .lines()
-        .map(serde_json::from_str::<EventV3>)
-        .collect::<Result<Vec<_>, _>>()?;
-    let facts = events
-        .iter()
-        .filter_map(|event| match &event.body {
-            super::types::EventBodyV3::ExecutionLifecycle { facts } => Some(facts),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(
-        facts.len(),
-        2,
-        "identical redelivery must not duplicate a lifecycle event"
-    );
-    assert!(
-        facts
-            .iter()
-            .flat_map(|facts| facts.iter())
-            .all(|fact| !fact.event_id.is_empty()
-                && fact.occurred_at.is_none()
-                && fact.head.started_at.is_none()
-                && fact.head.finished_at.is_none()
-                && fact.head.tool.is_none()),
-        "bodyless starts and unknown times cannot become fabricated completions"
-    );
-    assert_eq!(
-        facts[1][0].head.state,
-        HistoryEntityState::KnownTerminal {
-            outcome: crate::ChatTerminalOutcome::Cancelled
-        }
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn conflicting_same_effect_redelivery_cancels_run() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let history_reader = idempotency_fixture(dir.path()).await?;
-    let (_, billing, summary) = idempotency_accounting()?;
-    let exp_conflict = RunExporter::start(export_options(
-        dir.path(),
-        dir.path().join("home"),
-        dir.path().join("idem-conflict"),
-    ))
-    .await?;
-    let c2 = exp_conflict.coordinator();
-    c2.enroll_root("t-idem");
-    c2.register_member(NewMemberRegistration {
-        root_thread_id: "t-idem".into(),
-        thread_id: "t-idem".into(),
-        agent_id: "agent-idem".into(),
-        parent_agent_id: None,
-        parent_thread_id: None,
-        role: Some("root".into()),
-        workspace_id: "ws-1".into(),
-        spawn_tool_call_id: None,
-        initial_effect_seq: 0,
-        history: history_reader.clone(),
-    })
-    .await;
-    let changed_billing = aux_effect(
-        "t-idem",
-        2,
-        "inf-different",
-        "acct",
-        Some("m"),
-        UsageReport {
-            input_tokens: Some(99),
-            output_tokens: Some(1),
-            cache_read_tokens: Some(0),
-            cache_write_tokens: Some(0),
-            reasoning_tokens: Some(0),
-            total_tokens: Some(100),
-        },
-        PricingOutcome::NoCharge,
-    )?;
-    c2.admit_live_handoff(
-        "t-idem",
-        &billing,
-        &Arc::from([]),
-        &summary,
-        "fixture-database",
-        0,
-        &history_reader,
-    )
-    .await;
-    c2.admit_live_handoff(
-        "t-idem",
-        &changed_billing,
-        &Arc::from([]),
-        &summary,
-        "fixture-database",
-        0,
-        &history_reader,
-    )
-    .await;
-    assert!(exp_conflict.cancellation().is_cancelled());
-    let bad_report = c2.finalize_internal(true, true, Some(0), None).await;
-    assert!(!bad_report.trace_complete);
-    assert!(!bad_report.trace.sealed);
-    assert_eq!(
-        bad_report.failure.as_ref().map(|f| f.code.as_str()),
-        Some("effectRedeliveryConflict")
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn repeated_inference_in_a_later_effect_is_rejected() -> Result<()> {
-    verify_finalize_failure(false).await?;
-    Ok(())
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn event_file_failure_preserves_reconciled_usage() -> Result<()> {
-    verify_finalize_failure(true).await?;
-    Ok(())
-}
-
-async fn verify_finalize_failure(missing_events: bool) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let history_reader = idempotency_fixture(dir.path()).await?;
-    let (non_billing, billing, summary) = idempotency_accounting()?;
-    let out_dir = dir.path().join("export");
-    let exporter = RunExporter::start(export_options(
-        dir.path(),
-        dir.path().join("home"),
-        out_dir.clone(),
-    ))
-    .await?;
-    let make_reg = || NewMemberRegistration {
-        root_thread_id: "t-idem".into(),
-        thread_id: "t-idem".into(),
-        agent_id: "agent-idem".into(),
-        parent_agent_id: None,
-        parent_thread_id: None,
-        role: Some("root".into()),
-        workspace_id: "ws-1".into(),
-        spawn_tool_call_id: None,
-        initial_effect_seq: 0,
-        history: history_reader.clone(),
-    };
-    let coordinator = exporter.coordinator();
-    coordinator.enroll_root("t-idem");
-    coordinator.register_member(make_reg()).await;
-    coordinator
-        .admit_live_handoff(
-            "t-idem",
-            &non_billing,
-            &Arc::from([]),
-            &summary,
-            "fixture-database",
-            0,
-            &history_reader,
-        )
-        .await;
-    coordinator
-        .admit_live_handoff(
-            "t-idem",
-            &billing,
-            &Arc::from([]),
-            &summary,
-            "fixture-database",
-            0,
-            &history_reader,
-        )
-        .await;
-    let mut final_summary = summary.clone();
-    if missing_events {
-        // An open Unix file remains writable after unlink. Finalization must reject the
-        // missing archive path rather than claim success with a null event-file hash.
-        let events = out_dir.join("events.jsonl");
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while !events.exists() {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await?;
-        std::fs::remove_file(events)?;
-    } else {
-        let mut repeated = billing.clone();
-        repeated.sequence = 3;
-        repeated.fold_into(&mut final_summary);
-        coordinator
-            .admit_live_handoff(
-                "t-idem",
-                &repeated,
-                &Arc::from([]),
-                &final_summary,
-                "fixture-database",
-                0,
-                &history_reader,
-            )
-            .await;
-    }
-    let final_history = history_checkpoint(&history_reader).await?;
-    coordinator.record_thread_final_cut(RetiredThreadCut {
-        thread_id: "t-idem".into(),
-        through_effect_seq: final_summary.applied_sequence,
-        history: history_reader.clone(),
-        history_cut: final_history.cut,
-        history_seq: final_history.history_seq,
-        summary: final_summary,
-        status: Some("closed".into()),
-        aborted: false,
-        error: None,
-    });
-    let report = coordinator
-        .finalize_internal(true, true, Some(0), None)
-        .await;
-    assert!(!report.trace_complete);
-    assert!(!report.trace.sealed);
-    let failure = report.failure.context("export must fail explicitly")?;
-    if missing_events {
-        assert_eq!(failure.code, "exportMeasureFailed");
-        assert!(
-            report.usage_complete,
-            "complete accounting survives a content-file failure"
-        );
-    } else {
-        assert!(
-            failure.message.contains("inference_id conflict"),
-            "{failure:?}"
-        );
-    }
     Ok(())
 }
 
@@ -1466,7 +854,12 @@ async fn retired_child_keeps_history_reader_and_streams_bounded_body_windows() -
     // The retained HistoryReader is the only export source here; no live Current owner exists.
     drop(history);
     let expected_hash = hex::encode(Sha256::digest(huge_text.as_bytes()));
-    let report = coord.finalize_internal(true, true, Some(0), None).await;
+    let calls =
+        crate::studio::storage::calls::CallsStore::open(&dir.path().join("calls.sqlite")).await?;
+    let report = coord
+        .finalize_internal(Some(calls.clone()), true, true, Some(0), None)
+        .await;
+    calls.close().await?;
     assert!(report.trace_complete, "{:?}", report.failure);
     let out_dir = exporter.output_dir().to_path_buf();
     let exported: Vec<EventV3> = std::fs::read_to_string(out_dir.join("events.jsonl"))?

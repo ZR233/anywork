@@ -579,14 +579,13 @@ impl StudioRuntime {
         let effort = current_route
             .and_then(|route| (route.model_id == model.base.slug).then_some(route.effort.as_ref()))
             .flatten()
-            .map(|effort| effort.as_str().to_string())
-            .or_else(|| model.default_effort());
+            .map(|effort| effort.as_str());
         let route = validated_route(
             &current.config,
             "Default account",
             account_id.as_str(),
             &model.base.slug,
-            effort.as_deref(),
+            effort,
         )?;
         let mut next = current.config.clone();
         next.mode_model_routes.insert(ThreadModeId::auto(), route);
@@ -739,7 +738,7 @@ pub(super) fn validated_route(
             }
             Some(value.to_string())
         }
-        None => model.default_effort(),
+        None => None,
     };
     Ok(ModelRouteConfig {
         account_id: account_key,

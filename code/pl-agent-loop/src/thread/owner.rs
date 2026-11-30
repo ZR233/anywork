@@ -92,12 +92,9 @@ pub(super) struct Owner {
     pub(super) pending_context_compactions: Vec<ContextCompactionEvent>,
     pub(super) model_progress: Option<(String, watch::Receiver<crate::model::ModelProgress>)>,
     pub(super) model_members: Option<super::model_members::MemberCall>,
-    /// Outstanding receipt confirmations and auxiliary producer retirements, excluding ordinary flushes.
-    pub(super) model_settlement_jobs: usize,
-    pub(super) model_settlements:
-        std::collections::BTreeMap<String, super::model_settlement::SettlementCall>,
+    pub(super) call_events: super::model_calls::CallEvents,
+    pub(super) auxiliary_model_calls: std::collections::BTreeMap<String, CancellationToken>,
     pub(super) pending_model_members: Vec<crate::model::ModelCompletedMember>,
-    pub(super) pending_model_sub_attempt_settlements: Vec<crate::model::ModelSubAttemptSettlement>,
     pub(super) pending_model_member_starts: Vec<crate::model::ModelStartedMember>,
     pub(super) pending_model_member_content_available:
         Vec<crate::model::ModelContentAvailableMember>,
@@ -888,13 +885,7 @@ impl Owner {
                 turn_id,
                 reply,
             } => {
-                let _ = reply.send(self.open_auxiliary_model_settlement(caller, turn_id));
-            }
-            LoopEvent::SettleModel { settlement, reply } => {
-                self.admit_model_settlement(settlement, reply);
-            }
-            LoopEvent::VerifyModelSettlement { settlement, reply } => {
-                self.verify_saved_model_settlement(settlement, reply);
+                let _ = reply.send(self.open_auxiliary_model_call(caller, turn_id));
             }
             LoopEvent::RecordTaskObservation {
                 caller,
@@ -1312,7 +1303,6 @@ impl Owner {
                 completed: std::mem::take(&mut self.pending_model_members).into(),
                 started: std::mem::take(&mut self.pending_model_member_starts).into(),
                 content_available: std::mem::take(&mut self.pending_model_member_content_available),
-                settlements: std::mem::take(&mut self.pending_model_sub_attempt_settlements).into(),
                 connections: std::mem::take(&mut self.pending_model_connection_events).into(),
             },
             std::mem::take(&mut self.pending_context_compactions).into(),

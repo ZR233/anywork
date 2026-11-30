@@ -80,7 +80,6 @@ pub(in crate::studio) struct LiveProjection {
     run: Option<RuntimeEpoch>,
     database_id: Option<String>,
     owner_id: Option<String>,
-    bus_admitted: bool,
 }
 
 impl LiveProjection {
@@ -95,7 +94,6 @@ impl LiveProjection {
             run: None,
             database_id: None,
             owner_id: None,
-            bus_admitted: false,
         }
     }
 
@@ -152,10 +150,6 @@ impl LiveProjection {
         self.database_id = Some(database_id);
         self.owner_id = Some(run.to_string());
         Ok(())
-    }
-
-    pub(in crate::studio) fn mark_bus_admitted(&mut self) {
-        self.bus_admitted = true;
     }
 
     pub(in crate::studio) fn owner_id(&self) -> Option<&str> {
@@ -229,7 +223,6 @@ impl LiveProjection {
                 history_database_id: self.database_id.as_deref(),
             },
         )?;
-        let accounting = super::PreparedAccounting::shared(effect)?;
         let ProjectedContent {
             items,
             review_delivery,
@@ -260,7 +253,6 @@ impl LiveProjection {
             sequence: effect.sequence,
             committed_at: effect.committed_at,
             run_id: run,
-            accounting,
             history_events: history_events.into(),
             history_turns: history_turns.into(),
             history_turn_details: Arc::new(history_turn_details),
@@ -271,7 +263,6 @@ impl LiveProjection {
             parent_finish: None,
             terminal_retention: None,
             review_delivery: review_delivery.into(),
-            bus_admitted: self.bus_admitted,
         });
         self.mark_completed_drafts(&completion_drafts);
         self.retain(state);

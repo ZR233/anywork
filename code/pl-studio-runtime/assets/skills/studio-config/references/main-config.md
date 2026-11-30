@@ -249,7 +249,8 @@ Verify the actual Responses request and reported cache read/write usage. A saved
 capability or a present key does not prove a cache hit or lower cost.
 
 The built-in `mode.auto` route is required. A route contains `account_id`, `model_id`
-and optional `effort`, which must be supported by that model. Custom Modes inherit
+and optional `effort`, which must be supported by that model. Omit it to resolve the active
+model catalog default when the model is bound. Custom Modes inherit
 `mode.auto` unless their full ID has an explicit route. Existing Threads retain
 their own route; changing these defaults does not replace their frozen selection.
 

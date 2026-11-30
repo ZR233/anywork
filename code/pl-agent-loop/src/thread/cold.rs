@@ -290,30 +290,11 @@ pub(crate) trait ErasedStorage: Send + Sync + fmt::Debug {
         thread_id: &str,
         export: Arc<super::HistoryExport>,
     ) -> Result<(), ColdStoreError>;
-    fn is_history(&self) -> bool {
-        true
-    }
     fn read_saved_tool_task<'a>(
         &'a self,
         thread: &'a str,
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<DurableToolTask>, ColdStoreError>>;
-
-    fn read_saved_model_settlement<'a>(
-        &'a self,
-        _thread: &'a str,
-        _settlement: &'a crate::model::ModelSubAttemptSettlement,
-    ) -> BoxFuture<'a, Result<Option<crate::model::ModelSubAttemptSettlement>, ColdStoreError>>
-    {
-        Box::pin(std::future::ready(Ok(None)))
-    }
-    fn confirm_model_settlement<'a>(
-        &'a self,
-        _thread_id: &'a str,
-        _sequence: u64,
-    ) -> BoxFuture<'a, Result<(), ColdStoreError>> {
-        Box::pin(std::future::ready(Ok(())))
-    }
 }
 
 /// Shared store handle; Thread ownership and mutable model/tool instances remain private.
@@ -1144,7 +1125,6 @@ impl Owner {
         if receipt > self.state.persistence.durable_sequence {
             self.state.persistence.durable_sequence = receipt;
             self.effect_window.release_through(receipt);
-            self.release_saved_model_settlements();
         }
     }
 
@@ -1268,13 +1248,5 @@ impl Owner {
             })));
         }
         Ok(())
-    }
-
-    pub(super) fn confirm_flush(&mut self, through: u64) {
-        self.state.persistence.durable_sequence =
-            self.state.persistence.durable_sequence.max(through);
-        self.effect_window
-            .release_through(self.state.persistence.durable_sequence);
-        self.release_saved_model_settlements();
     }
 }

@@ -3,9 +3,9 @@ use super::*;
 /// 受理一次调用写入的轻量工作单元。
 pub(super) enum CallMutation {
     /// 从 effect 提取的实际 attempt/delivery 记录，不携带全 effect 水位。
+    #[cfg(test)]
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
-    Summary(PreparedSummary),
     AcpPerformance(Box<performance::PerformanceSample>),
 }
 
@@ -13,6 +13,7 @@ impl CallMutation {
     /// 估算条目保留字节，用于队列与批次的压力预算；只序列化轻量记录。
     pub(super) fn estimated_bytes(&self) -> usize {
         match self {
+            #[cfg(test)]
             Self::Records(records) => {
                 128 + records
                     .iter()
@@ -20,40 +21,20 @@ impl CallMutation {
                     .sum::<usize>()
             }
             Self::Billing(record) => record.retained_bytes(),
-            Self::Summary(projection) => projection.bytes,
             Self::AcpPerformance(sample) => sample.retained_bytes(),
         }
     }
 }
 
-pub(super) struct PreparedSummary {
-    pub(super) projection: SessionUsageProjection,
-    pub(super) hash: String,
-    pub(super) bytes: usize,
-}
-impl std::ops::Deref for PreparedSummary {
-    type Target = SessionUsageProjection;
-    fn deref(&self) -> &Self::Target {
-        &self.projection
-    }
-}
-impl PreparedSummary {
-    pub(super) fn new(projection: SessionUsageProjection) -> Result<Self> {
-        let encoded = serde_json::to_vec(&projection)?;
-        Ok(Self {
-            projection,
-            hash: pl_core::context::content_hash(&encoded),
-            bytes: encoded.len(),
-        })
-    }
-}
-
 /// The final (possibly truncated) fact and its bytes are selected before the queue lock.
 /// SQL identity checks, JSONL and samples all consume this same fact.
+#[derive(Clone)]
 pub(super) struct PreparedRecord {
     pub(super) record: CallLogRecord,
     pub(super) line: String,
     pub(super) hash: String,
+    pub(super) billing: Option<pl_core::context::OpaquePayload>,
+    pub(super) run_id: Option<Arc<str>>,
     pub(super) truncated: bool,
     /// Bound to `record` after final truncation selection; never decoded from JSONL.
     pub(super) throughput_valid: bool,
@@ -69,6 +50,30 @@ impl std::ops::Deref for PreparedRecord {
 impl PreparedRecord {
     pub(super) fn new(record: CallLogRecord) -> Result<Self> {
         Self::with_usage_analysis(record, pl_model::model::usage::analyze)
+    }
+
+    pub(super) fn native(
+        mut record: CallLogRecord,
+        receipt: pl_core::context::OpaquePayload,
+        run_id: Option<Arc<str>>,
+    ) -> Self {
+        let analysis = record
+            .usage
+            .as_ref()
+            .map(|usage| pl_model::model::usage::analyze(&usage.report()));
+        record.usage_status = analysis.as_ref().map(|analysis| analysis.status);
+        let throughput_valid = analysis
+            .as_ref()
+            .is_some_and(|analysis| record.throughput_sample_with_analysis(analysis).is_some());
+        Self {
+            record,
+            line: String::new(),
+            hash: String::new(),
+            billing: Some(receipt),
+            run_id,
+            truncated: false,
+            throughput_valid,
+        }
     }
 
     pub(super) fn with_usage_analysis(
@@ -109,13 +114,21 @@ impl PreparedRecord {
             record,
             line,
             hash,
+            billing: None,
+            run_id: None,
             truncated,
             throughput_valid,
         })
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        self.line.len() + 1 + std::mem::size_of::<bool>()
+        self.line.len()
+            + 1
+            + std::mem::size_of::<bool>()
+            + self
+                .billing
+                .as_ref()
+                .map_or(0, |event| event.content().len())
     }
 }
 
@@ -123,7 +136,6 @@ impl PreparedRecord {
 pub(super) struct MutationQueue {
     pub(super) entries: VecDeque<QueuedCallMutation>,
     pub(super) bytes: usize,
-    pub(super) billing: BTreeMap<(String, String, String), BTreeMap<u64, String>>,
 }
 impl std::ops::Deref for MutationQueue {
     type Target = VecDeque<QueuedCallMutation>;
@@ -133,69 +145,17 @@ impl std::ops::Deref for MutationQueue {
 }
 impl MutationQueue {
     pub(super) fn push_back(&mut self, entry: QueuedCallMutation) {
-        self.index_billing(&entry);
         self.bytes += entry.bytes;
         self.entries.push_back(entry);
     }
     fn push_front(&mut self, entry: QueuedCallMutation) {
-        self.index_billing(&entry);
         self.bytes += entry.bytes;
         self.entries.push_front(entry);
     }
     fn pop_front(&mut self) -> Option<QueuedCallMutation> {
         let entry = self.entries.pop_front()?;
         self.bytes -= entry.bytes;
-        if let CallMutation::Billing(record) = &entry.mutation {
-            let key = (
-                record.thread_id.clone(),
-                record.call_id.clone(),
-                record.kind.clone(),
-            );
-            if let Some(tickets) = self.billing.get_mut(&key) {
-                tickets.remove(&entry.ticket);
-                if tickets.is_empty() {
-                    self.billing.remove(&key);
-                }
-            }
-        }
         Some(entry)
-    }
-    fn index_billing(&mut self, entry: &QueuedCallMutation) {
-        if let CallMutation::Billing(record) = &entry.mutation {
-            self.billing
-                .entry((
-                    record.thread_id.clone(),
-                    record.call_id.clone(),
-                    record.kind.clone(),
-                ))
-                .or_default()
-                .insert(entry.ticket, record.hash.clone());
-        }
-    }
-    pub(super) fn retain(&mut self, mut keep: impl FnMut(&QueuedCallMutation) -> bool) {
-        let bytes = &mut self.bytes;
-        let billing = &mut self.billing;
-        self.entries.retain(|entry| {
-            if keep(entry) {
-                true
-            } else {
-                *bytes -= entry.bytes;
-                if let CallMutation::Billing(record) = &entry.mutation {
-                    let key = (
-                        record.thread_id.clone(),
-                        record.call_id.clone(),
-                        record.kind.clone(),
-                    );
-                    if let Some(tickets) = billing.get_mut(&key) {
-                        tickets.remove(&entry.ticket);
-                        if tickets.is_empty() {
-                            billing.remove(&key);
-                        }
-                    }
-                }
-                false
-            }
-        });
     }
 }
 

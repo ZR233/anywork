@@ -4,10 +4,8 @@ mod item;
 pub(in crate::studio) use agent_directory::{awaiting_scheduling, native_activity};
 pub(crate) use item::{ExecutionItem, ExecutionShape, ItemStamp};
 mod accounting;
-mod billing;
-pub(crate) use accounting::PreparedAccounting;
+pub(in crate::studio) use accounting::fold_billing_pricing;
 pub(in crate::studio) use accounting::merge_runtime_costs;
-pub(in crate::studio) use billing::BillingFact;
 mod activity;
 pub(in crate::studio) use activity::project_activity;
 mod completions;
@@ -44,7 +42,8 @@ pub(in crate::studio) fn project_interactions(
 mod runtime;
 mod usage_projection;
 pub(in crate::studio) use runtime::{
-    project_runtime, workflow_graph_from_definition, workflow_graph_from_saved_mode,
+    conversation_usage, project_runtime, workflow_graph_from_definition,
+    workflow_graph_from_saved_mode,
 };
 pub(in crate::studio) use usage_projection::usage_status;
 mod snapshot;

@@ -52,7 +52,10 @@ async fn finalize_deadline_rejects_a_waiting_producer_and_cancels_the_run() -> R
     fill(&queue).await;
     let mut waiting = Box::pin(queue.admit(command(), 64));
     assert!(futures::poll!(&mut waiting).is_pending());
-    let result = queue.enqueue_finalize(false, false, Some(1)).await.unwrap();
+    let result = queue
+        .enqueue_finalize(None, false, false, Some(1))
+        .await
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(1);
     let outcome = await_finalize_with_budget(&queue, result, Some(deadline)).await;
     assert!(!outcome.trace_complete);

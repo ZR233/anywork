@@ -1,18 +1,16 @@
 //! root/thread/purpose 维度的累计费用摘要。
 //!
-//! 摘要是 revision 绝对投影：可靠 writer 通过 [`super::CallsStore::replace_session_usage`] 提交某个
-//! root/thread 的完整累计值，只有当 revision 更大时才整体替换既有行。摘要与正文/日志解耦，因此
-//! 日志过期、截断或清理都不会丢失累计费用；幂等更新也不依赖任何将被删除的正文。
+//! 新调用在账本事务内累加。版本字段仅由显式的旧库迁移消费。
 
 use super::*;
 
-/// 单个 root/thread 的绝对累计投影。
+/// 旧版本摘要的编码，用于验证或迁移已经保存的摘要。
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct SessionUsageProjection {
     pub(crate) root_thread_id: String,
     pub(crate) thread_id: String,
-    /// 已持久化的 History 事件位置。较小版本忽略，相同版本校验内容。
+    /// 旧版生成该摘要时的 History 事件位置。
     pub(crate) revision: u64,
     pub(crate) has_unpriced_usage: bool,
     pub(crate) has_incomplete_usage: bool,
@@ -30,148 +28,7 @@ pub(crate) struct PurposeUsageProjection {
 /// 无费用仅标记未定价用量的行的占位币种；真实币种不会为空。
 const UNPRICED_CURRENCY: &str = "";
 
-/// 用 revision 绝对投影替换某个 root/thread 的累计摘要。
-pub(super) async fn replace(
-    db: &impl ConnectionTrait,
-    projection: &SessionUsageProjection,
-    content_hash: &str,
-    #[cfg(feature = "benchmarks")] observation: Option<&observation::Observation>,
-) -> Result<bool> {
-    let revision = integer(projection.revision)?;
-    let tx = db;
-    #[cfg(feature = "benchmarks")]
-    if let Some(observation) = observation {
-        observation.increment(observation::Metric::SummaryRevisionSql);
-    }
-    let identity = tx.query_one_raw(statement(
-        "SELECT revision,content_hash,root_thread_id FROM call_usage_summary WHERE thread_id=? ORDER BY revision DESC LIMIT 1",
-        vec![projection.thread_id.clone().into()],
-    )).await?;
-    let known_hash = identity
-        .as_ref()
-        .map(|row| row.try_get::<Option<String>>("", "content_hash"))
-        .transpose()?
-        .flatten();
-    if let Some(row) = identity.as_ref().filter(|_| known_hash.is_some()) {
-        let current: i64 = row.try_get("", "revision")?;
-        if revision == current {
-            ensure!(
-                row.try_get::<String>("", "content_hash")? == content_hash
-                    && row.try_get::<String>("", "root_thread_id")? == projection.root_thread_id,
-                "conflicting call summary revision"
-            );
-        }
-        if revision <= current {
-            #[cfg(feature = "benchmarks")]
-            if let Some(observation) = observation {
-                observation.increment(observation::Metric::SummarySkipped);
-            }
-            return Ok(false);
-        }
-    }
-    #[cfg(feature = "benchmarks")]
-    if let Some(observation) = observation {
-        observation.increment(observation::Metric::SummaryWriteSql);
-    }
-    tx.execute_raw(statement(
-        "DELETE FROM call_usage_summary WHERE thread_id=?",
-        vec![projection.thread_id.clone().into()],
-    ))
-    .await?;
-    if projection.purpose_costs.is_empty() {
-        #[cfg(feature = "benchmarks")]
-        if let Some(observation) = observation {
-            observation.increment(observation::Metric::SummaryWriteSql);
-        }
-        insert_row(
-            tx,
-            projection,
-            "",
-            UNPRICED_CURRENCY,
-            0.0,
-            revision,
-            content_hash,
-        )
-        .await?;
-    }
-    for purpose in &projection.purpose_costs {
-        let purpose_key = purpose.purpose.clone().unwrap_or_default();
-        if purpose.estimated_costs.is_empty() {
-            #[cfg(feature = "benchmarks")]
-            if let Some(observation) = observation {
-                observation.increment(observation::Metric::SummaryWriteSql);
-            }
-            insert_row(
-                tx,
-                projection,
-                &purpose_key,
-                UNPRICED_CURRENCY,
-                0.0,
-                revision,
-                content_hash,
-            )
-            .await?;
-            continue;
-        }
-        for cost in &purpose.estimated_costs {
-            #[cfg(feature = "benchmarks")]
-            if let Some(observation) = observation {
-                observation.increment(observation::Metric::SummaryWriteSql);
-            }
-            insert_row(
-                tx,
-                projection,
-                &purpose_key,
-                &cost.currency,
-                cost.amount,
-                revision,
-                content_hash,
-            )
-            .await?;
-        }
-    }
-    #[cfg(feature = "benchmarks")]
-    if let Some(observation) = observation {
-        observation.increment(observation::Metric::SummaryReplaced);
-    }
-    Ok(true)
-}
-
-async fn insert_row(
-    db: &impl ConnectionTrait,
-    projection: &SessionUsageProjection,
-    purpose: &str,
-    currency: &str,
-    amount: f64,
-    revision: i64,
-    content_hash: &str,
-) -> Result<()> {
-    db.execute_raw(statement(
-        "INSERT INTO call_usage_summary(
-            root_thread_id,thread_id,purpose,cost_currency,amount,has_unpriced_usage,has_incomplete_usage,revision,content_hash)
-         VALUES(?,?,?,?,?,?,?,?,?)
-         ON CONFLICT(root_thread_id,thread_id,purpose,cost_currency) DO UPDATE SET
-            amount=excluded.amount,
-            has_unpriced_usage=excluded.has_unpriced_usage,
-            has_incomplete_usage=excluded.has_incomplete_usage,
-            revision=excluded.revision,content_hash=excluded.content_hash",
-        vec![
-            projection.root_thread_id.clone().into(),
-            projection.thread_id.clone().into(),
-            purpose.to_owned().into(),
-            currency.to_owned().into(),
-            amount.into(),
-            (projection.has_unpriced_usage as i32).into(),
-            (projection.has_incomplete_usage as i32).into(),
-            revision.into(),
-            content_hash.into(),
-        ],
-    ))
-    .await?;
-    Ok(())
-}
-
-/// 迁移时先把旧 `model_calls` 的累计费用保全为摘要（revision 0，供可靠 writer 后续覆盖）。
+/// 迁移时先把旧 `model_calls` 的累计费用保全为摘要（revision 0）。
 pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()> {
     db.execute_raw(statement(
         "INSERT INTO call_usage_summary(
@@ -201,6 +58,47 @@ pub(super) async fn migrate_from_legacy(db: &impl ConnectionTrait) -> Result<()>
         vec![UNPRICED_CURRENCY.into()],
     ))
     .await?;
+    Ok(())
+}
+
+/// Applies the monetary contribution of a newly inserted ledger row in the same transaction.
+pub(super) async fn add_billing(
+    db: &DatabaseTransaction,
+    root: &str,
+    record: &CallLogRecord,
+) -> Result<()> {
+    let (currency, amount) = match &record.cost {
+        Some(cost) => {
+            ensure!(
+                !cost.currency.is_empty() && cost.amount.is_finite() && cost.amount >= 0.0,
+                "invalid cost for inference {}",
+                record.call_id
+            );
+            (cost.currency.as_str(), cost.amount)
+        }
+        None => (UNPRICED_CURRENCY, 0.0),
+    };
+    let incomplete = record.usage_status != Some(pl_core::usage::UsageStatus::Reported)
+        || record.usage_is_terminal == Some(false);
+    db.execute_raw(statement(
+        "INSERT INTO call_usage_summary(
+            root_thread_id,thread_id,purpose,cost_currency,amount,has_unpriced_usage,
+            has_incomplete_usage,revision,legacy_import_eligible)
+         VALUES(?,?,?,?,?,?,?,0,0)
+         ON CONFLICT(root_thread_id,thread_id,purpose,cost_currency) DO UPDATE SET
+            amount=call_usage_summary.amount+excluded.amount,
+            has_unpriced_usage=MAX(call_usage_summary.has_unpriced_usage,excluded.has_unpriced_usage),
+            has_incomplete_usage=MAX(call_usage_summary.has_incomplete_usage,excluded.has_incomplete_usage)",
+        vec![
+            root.into(),
+            record.thread_id.clone().into(),
+            record.purpose.as_deref().unwrap_or_default().into(),
+            currency.into(),
+            amount.into(),
+            (record.has_unpriced_usage as i32).into(),
+            (incomplete as i32).into(),
+        ],
+    )).await?;
     Ok(())
 }
 
@@ -380,7 +278,7 @@ mod tests {
                 vec![purpose(Some("free"), &[("USD", 0.0)])],
             ),
         ] {
-            store.replace_session_usage(SessionUsageProjection {
+            store.seed_fixture_usage(SessionUsageProjection {
                 root_thread_id: root.into(),
                 thread_id: thread.into(),
                 revision: 1,

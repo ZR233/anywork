@@ -11,7 +11,7 @@ use pl_core::thread::UsageSummary;
 
 use crate::history::HistoryReader;
 
-use super::meta_bus::{MetaEventBus, ThreadMetaEvent};
+use super::meta_bus::MetaEventBus;
 use super::models::{
     BodyRef, BodyWindow, ConversationEvent, LiveStatusPhase, LiveStatusSnapshot,
     SessionMetaSnapshot, TimelinePatch, WorkGroupMember,
@@ -104,16 +104,6 @@ impl SessionMetaLayer {
     }
 }
 
-fn attach_bus(
-    reader: &HistoryReader,
-    bus: &MetaEventBus,
-) -> Result<tokio::sync::broadcast::Receiver<ThreadMetaEvent>> {
-    // Subscribe before the cut/replay, and make pending reads available before publishing it.
-    let receiver = bus.subscribe();
-    reader.attach_store(bus.history())?;
-    Ok(receiver)
-}
-
 struct FeedInner {
     thread_id: String,
     reader: Mutex<Option<HistoryReader>>,
@@ -153,8 +143,6 @@ impl FeedInner {
         let reader = self.reader().clone();
         if let Some(reader) = reader {
             reader.close().await;
-            // A retired feed may still be held by a client. Release its share
-            // of the history writer so a new runtime can acquire the lease.
             self.reader().take();
         }
     }
@@ -224,9 +212,7 @@ impl ConversationFeed {
         Self::open(thread_id, reader, rx, initial_meta, initial_limit).await
     }
 
-    /// Opens a `ConversationFeed`. Subscribes to `bus_rx` (and its current `MetaEventBus` if
-    /// already active) BEFORE reading the initial `HistoryReader` cut so zero live/pending/DB
-    /// frames fall through any gap, and seamlessly attaches/detaches across cold->live transitions.
+    /// Opens a feed at a SQLite cut and follows its writer across cold and live transitions.
     pub async fn open(
         thread_id: impl Into<String>,
         reader: HistoryReader,
@@ -236,13 +222,11 @@ impl ConversationFeed {
     ) -> Result<Self> {
         let thread_id = thread_id.into();
         let initial_bus = bus_rx.borrow_and_update().clone();
-        let initial_live_rx = initial_bus
-            .as_ref()
-            .map(|bus| attach_bus(&reader, bus))
-            .transpose()?;
         let initial_live = initial_bus
             .as_ref()
-            .map_or_else(LiveStatusSnapshot::default, |b| b.live_status().snapshot());
+            .map_or_else(LiveStatusSnapshot::default, |b| {
+                b.subscribe_live().borrow().as_ref().clone()
+            });
         let initial_bus_meta = initial_bus.as_ref().and_then(MetaEventBus::latest_meta);
         let initial_meta_revision = initial_bus_meta.as_ref().map(|meta| meta.revision);
         let initial_meta = initial_bus_meta
@@ -285,7 +269,6 @@ impl ConversationFeed {
             pump_inner,
             bus_rx,
             initial_bus,
-            initial_live_rx,
             initial_live.revision,
             initial_meta_revision,
         ));
@@ -451,21 +434,75 @@ fn stage_live_status(inner: &FeedInner, mut snapshot: LiveStatusSnapshot) -> Con
     ConversationEvent::LiveStatus(snapshot)
 }
 
+async fn drain_committed(inner: &FeedInner, through: u64) -> Result<bool> {
+    const PAGE_ROWS: usize = 256;
+
+    let mut timeline = tokio::select! {
+        biased;
+        () = inner.cancel.cancelled() => return Ok(false),
+        timeline = inner.timeline.lock() => timeline,
+    };
+    if timeline.cut_seq() >= through {
+        return Ok(true);
+    }
+    let Some(reader) = inner.reader().clone() else {
+        return Ok(false);
+    };
+    while timeline.cut_seq() < through {
+        let after = timeline.cut_seq();
+        let records = reader
+            .committed_events_after(after, through, PAGE_ROWS)
+            .await?;
+        anyhow::ensure!(
+            records
+                .first()
+                .is_some_and(|record| record.seq == after + 1),
+            "committed history is missing a row after sequence {after}"
+        );
+        for record in records {
+            anyhow::ensure!(
+                record.seq == timeline.cut_seq() + 1,
+                "committed history has a gap before sequence {}",
+                record.seq
+            );
+            let input_id = match &record.source {
+                Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
+                _ => None,
+            };
+            if !emit_events(inner, timeline.on_history_record(&record, input_id)).await {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+async fn drain_or_report(inner: &FeedInner, through: u64) -> bool {
+    match drain_committed(inner, through).await {
+        Ok(active) => active,
+        Err(error) => {
+            let _ = send_event(
+                inner,
+                ConversationEvent::ResyncRequired {
+                    reason: format!("cannot read committed conversation history: {error:#}"),
+                },
+            )
+            .await;
+            false
+        }
+    }
+}
+
 async fn run_feed_pump(
     inner: Arc<FeedInner>,
     mut bus_rx: watch::Receiver<Option<MetaEventBus>>,
     mut current_bus: Option<MetaEventBus>,
-    mut initial_live_rx: Option<tokio::sync::broadcast::Receiver<ThreadMetaEvent>>,
     mut last_live_rev: u64,
     mut last_meta_rev: Option<u64>,
 ) {
     let mut attached_on_open = current_bus.is_some();
     let mut bus_watch_closed = false;
-
     loop {
-        if inner.cancel.is_cancelled() {
-            return;
-        }
         let Some(bus) = current_bus.take() else {
             if bus_watch_closed {
                 return;
@@ -478,155 +515,78 @@ async fn run_feed_pump(
                         return;
                     }
                     current_bus = bus_rx.borrow_and_update().clone();
-                    attached_on_open = false;
                 }
             }
             continue;
         };
 
-        let mut rx = match initial_live_rx.take() {
-            Some(rx) => rx,
-            None => {
-                let reader = inner.reader().clone();
-                let Some(reader) = reader else {
-                    return;
-                };
-                match attach_bus(&reader, &bus) {
-                    Ok(rx) => rx,
-                    Err(error) => {
-                        let _ = send_event(
-                            &inner,
-                            ConversationEvent::ResyncRequired {
-                                reason: format!("cannot attach history owner: {error}"),
-                            },
-                        )
-                        .await;
-                        return;
-                    }
-                }
-            }
-        };
-
-        if !attached_on_open {
-            // The receiver is installed before the replay cut. Duplicate records are ignored by
-            // sequence, and a missing range asks the client to reopen from cold history.
-            let snap = bus.live_status().snapshot();
-            // Each bus owns its own revisions. A new owner may start back at zero.
-            last_live_rev = snap.revision;
-            if !send_event(&inner, stage_live_status(&inner, snap)).await {
-                return;
-            }
-            let latest_meta = bus.latest_meta();
-            last_meta_rev = latest_meta.as_ref().map(|meta| meta.revision);
-            if let Some(meta) = latest_meta
-                && let Some(updated) = inner.session_meta.update((*meta).clone())
-                && !send_event(
-                    &inner,
-                    ConversationEvent::SessionMeta(session_meta_head(updated)),
-                )
-                .await
-            {
-                return;
-            }
-            let mut timeline = tokio::select! {
-                biased;
-                () = inner.cancel.cancelled() => return,
-                timeline = inner.timeline.lock() => timeline,
-            };
-            let Some(records) = bus.replay_history_after(timeline.cut_seq()) else {
-                let _ = send_event(
-                    &inner,
-                    ConversationEvent::ResyncRequired {
-                        reason: "in-memory history replay cannot reach the feed cut".into(),
-                    },
-                )
-                .await;
-                return;
-            };
-            for record in records {
-                let input_id = match &record.source {
-                    Some(crate::ChatSourceId::Input { input_id }) => Some(input_id.as_str()),
-                    _ => None,
-                };
-                if !emit_events(&inner, timeline.on_history_record(&record, input_id)).await {
-                    return;
-                }
-            }
+        let mut committed = bus.history().subscribe_committed();
+        let mut live = bus.subscribe_live();
+        let mut meta = bus.subscribe_meta();
+        let through = *committed.borrow_and_update();
+        if !drain_or_report(&inner, through).await {
+            return;
         }
-        attached_on_open = false;
-
         loop {
+            let snapshot = live.borrow_and_update().clone();
+            if !attached_on_open || snapshot.revision > last_live_rev {
+                last_live_rev = snapshot.revision;
+                if !send_event(&inner, stage_live_status(&inner, (*snapshot).clone())).await {
+                    return;
+                }
+            }
+            let snapshot = meta.borrow_and_update().clone();
+            if let Some(snapshot) = snapshot
+                && (!attached_on_open || last_meta_rev.is_none_or(|rev| snapshot.revision > rev))
+            {
+                last_meta_rev = Some(snapshot.revision);
+                if let Some(updated) = inner.session_meta.update((*snapshot).clone())
+                    && !send_event(
+                        &inner,
+                        ConversationEvent::SessionMeta(session_meta_head(updated)),
+                    )
+                    .await
+                {
+                    return;
+                }
+            }
+            attached_on_open = true;
+
             tokio::select! {
                 biased;
                 () = inner.cancel.cancelled() => return,
-                recv = rx.recv() => {
-                    match recv {
-                        Ok(ThreadMetaEvent::History { record, input_id, .. }) => {
-                            let mut timeline = tokio::select! {
-                                biased;
-                                () = inner.cancel.cancelled() => return,
-                                timeline = inner.timeline.lock() => timeline,
-                            };
-                            let evs = timeline.on_history_record(&record, input_id.as_deref());
-                            if !emit_events(&inner, evs).await {
-                                return;
-                            }
-                        }
-                        Ok(ThreadMetaEvent::LiveStatus(live)) => {
-                            if live.revision > last_live_rev {
-                                last_live_rev = live.revision;
-                                if !send_event(&inner, stage_live_status(&inner, (*live).clone())).await
-                                {
-                                    return;
-                                }
-                            }
-                        }
-                        Ok(ThreadMetaEvent::SessionMeta(meta)) => {
-                            if last_meta_rev.is_some_and(|revision| meta.revision <= revision) {
-                                continue;
-                            }
-                            last_meta_rev = Some(meta.revision);
-                            if let Some(updated) = inner.session_meta.update((*meta).clone())
-                                && !send_event(&inner, ConversationEvent::SessionMeta(session_meta_head(updated))).await
-                            {
-                                return;
-                            }
-                        }
-                        Ok(ThreadMetaEvent::Closed) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                            if bus_watch_closed {
-                                return;
-                            }
-                            current_bus = bus_rx.borrow_and_update().clone()
-                                .filter(|candidate| !candidate.ptr_eq(&bus));
-                            break;
-                        }
-                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                            tracing::debug!(skipped, "Reattaching conversation observation after lag");
-                            // The attachment path establishes a fresh live cut and replays any
-                            // missing history. Only a gap in that history requires a client reopen.
-                            current_bus = bus_rx.borrow_and_update().clone();
-                            break;
-                        }
-                    }
+                () = bus.closed() => {
+                    current_bus = bus_rx.borrow_and_update().clone()
+                        .filter(|candidate| !candidate.ptr_eq(&bus));
+                    break;
                 }
-                // Drain already-published records from the retiring owner before switching.
                 changed = bus_rx.changed(), if !bus_watch_closed => {
-                    match changed {
-                        Ok(()) => {
-                            let next = bus_rx.borrow_and_update().clone();
-                            if next.as_ref().is_some_and(|candidate| candidate.ptr_eq(&bus)) {
-                                continue;
-                            }
+                    if changed.is_err() {
+                        bus_watch_closed = true;
+                    } else {
+                        let next = bus_rx.borrow_and_update().clone();
+                        if !next.as_ref().is_some_and(|candidate| candidate.ptr_eq(&bus)) {
                             current_bus = next;
                             break;
                         }
-                        Err(_) => {
-                            bus_watch_closed = true;
-                        }
                     }
                 }
+                _ = committed.changed() => {
+                    let through = *committed.borrow_and_update();
+                    if !drain_or_report(&inner, through).await {
+                        return;
+                    }
+                }
+                _ = live.changed() => {}
+                _ = meta.changed() => {}
             }
         }
+        attached_on_open = false;
+        let through = *committed.borrow();
+        if !drain_or_report(&inner, through).await {
+            return;
+        }
+
         let needs_idle = current_bus.is_none()
             && inner
                 .live_status
@@ -653,7 +613,7 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
-    async fn lagged_feed_reattaches_and_replays_history_without_client_retry() -> Result<()> {
+    async fn slow_feed_catches_up_to_committed_history_and_latest_metadata() -> Result<()> {
         use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
 
         let temp = tempfile::tempdir()?;
@@ -664,11 +624,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
-            crate::Thread::placeholder(id),
-            store.clone(),
-            pl_core::thread::current::RuntimeEpoch::new(),
-        );
+        let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
         let mut meta = SessionMetaLayer::empty(id).snapshot();
         let feed =
             ConversationFeed::open_static(id, store.reader(), Some(bus.clone()), meta.clone(), 64)
@@ -688,31 +644,27 @@ mod tests {
         })
         .await?;
 
-        let mut witness = bus.subscribe();
-        let admitted = bus
-            .admit_and_broadcast(
-                ["first", "second"]
-                    .into_iter()
-                    .map(|event_id| {
-                        HistoryEvent::new(
-                            event_id,
-                            HistoryEventKind::RunStarted,
-                            HistoryTimelineRole::Hidden,
-                            1,
-                        )
-                    })
-                    .collect(),
-            )
-            .await?;
-        assert_eq!(admitted.len(), 2);
+        let mut through = 0;
+        // Direct writes represent producers such as SSH observation outside the Core bus.
+        for batch in 0..20 {
+            let events: Vec<_> = (0..250)
+                .map(|item| {
+                    HistoryEvent::new(
+                        format!("{batch}:{item}"),
+                        HistoryEventKind::RunStarted,
+                        HistoryTimelineRole::Hidden,
+                        1,
+                    )
+                })
+                .collect();
+            through = *store.accept_batch(&events).await?.last().unwrap();
+            store.flush().await?;
+        }
+        assert_eq!(through, 5000);
         for revision in 2..=4096 {
             meta.revision = revision;
             bus.update_session_meta(meta.clone());
         }
-        assert!(matches!(
-            witness.try_recv(),
-            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))
-        ));
         tokio::time::timeout(Duration::from_secs(2), async {
             loop {
                 match feed.next_event().await {
@@ -728,7 +680,7 @@ mod tests {
                     None => anyhow::bail!("feed closed while reattaching"),
                 }
             }
-            while feed.inner.timeline.lock().await.cut_seq() != admitted[1] {
+            while feed.inner.timeline.lock().await.cut_seq() != through {
                 tokio::task::yield_now().await;
             }
             Ok::<_, anyhow::Error>(())
@@ -749,11 +701,7 @@ mod tests {
             HistoryLimits::default(),
         )
         .await?;
-        let bus = MetaEventBus::open(
-            crate::Thread::placeholder("full-feed"),
-            store.clone(),
-            pl_core::thread::current::RuntimeEpoch::new(),
-        );
+        let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
         let meta = SessionMetaLayer::empty("full-feed").snapshot();
         let feed = ConversationFeed::open_static(
             "full-feed",

@@ -315,16 +315,9 @@ impl Owner {
                     .and_then(|error| error.context_recovery.as_deref())
                     .cloned(),
             );
-        let members = if self.cold.is_some() || !self.is_current_owner {
-            members.with_settlement(self.register_model_settlement(
-                Some(input.turn_id.clone()),
-                input.attempt_id.clone(),
-                output_budget.clone(),
-                false,
-            )?)
-        } else {
-            members
-        };
+        let members = members.with_call_port(
+            self.model_call_port(Some(input.turn_id.clone()), input.attempt_id.clone()),
+        );
         let member_registry = members.registry();
         let tools = plan.declarations();
         let request = ModelRequest {
@@ -728,7 +721,7 @@ impl Owner {
     }
 
     pub(super) fn finish_step(&mut self, attempt_id: &str) {
-        self.retire_model_settlement(attempt_id);
+        self.settle_operation_output(attempt_id);
         self.settle_operation_output(attempt_id);
         self.progress_tracker
             .finish_attempt(attempt_id, &self.event_bus);

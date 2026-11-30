@@ -1,4 +1,4 @@
-//! Schema 26 scale evidence for indexed event pages.
+//! Schema 27 scale evidence for indexed event pages.
 //!
 //! The probe attaches to every physical reader connection and reuses the production
 //! `HistoryReader::events_page` query. It does not issue a parallel page implementation.
@@ -411,6 +411,7 @@ unsafe extern "C" fn trace_callback(
         return 0;
     }
     let page = is_page_select(sql);
+    let head = sql.trim_ascii() == super::db::EVENT_HEAD_SQL.as_bytes();
     if event == libsqlite3_sys::SQLITE_TRACE_ROW as c_uint {
         if page {
             state.page_rows.fetch_add(1, Relaxed);
@@ -442,6 +443,10 @@ unsafe extern "C" fn trace_callback(
             state
                 .page_fullscan_steps
                 .fetch_add(fullscan as u64, Relaxed);
+        } else if head {
+            if fullscan != 0 || vm > 32 {
+                state.budget_exceeded.store(true, Relaxed);
+            }
         } else {
             state.other_statements.fetch_add(1, Relaxed);
             note_unexpected(state, sql);
@@ -633,7 +638,7 @@ async fn verify_indexed_event_pages(sizes: &[u64]) -> Result<()> {
             baseline = Some(work.page_vm_steps);
         }
         eprintln!(
-            "Schema26 size={size} page_rows={} statements={} vm_steps={} fullscan=0 denied_body_reads=0",
+            "Schema27 size={size} page_rows={} statements={} vm_steps={} fullscan=0 denied_body_reads=0",
             work.page_rows, work.page_statements, work.page_vm_steps
         );
         store.close().await?;

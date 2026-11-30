@@ -67,7 +67,7 @@ pub struct ModelContentAvailableMember {
 /// The producer's opaque settlement for one finished model observation generation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ModelSubAttemptSettlement {
+pub struct ApiCallEvent {
     /// The original Turn, when the owner proved this call belongs to one.
     pub turn_id: Option<String>,
     pub attempt_id: String,
@@ -167,16 +167,8 @@ pub enum ModelMemberError {
     Closed,
     #[error("model member identity is empty")]
     InvalidIdentity,
-    #[error("persistent model settlement requires an owner with a durable writer")]
-    SettlementUnavailable,
-    #[error("model settlement identity already has different content")]
-    SettlementConflict,
-    #[error("model settlement identity is no longer active or saved")]
-    SettlementExpired,
     #[error("model member was rejected: {0}")]
     Rejected(#[source] Arc<ThreadError>),
-    #[error("model sub-attempt settlement was retained but not saved: {0}")]
-    SettlementNotSaved(#[source] Arc<ThreadError>),
 }
 
 /// A single-slot input to the model call's existing Thread owner.
@@ -191,7 +183,7 @@ pub struct ModelMemberSender {
     output: Option<Arc<super::OutputBudget>>,
     registry: MemberRegistry,
     context_recovery: Option<super::ModelContextRecovery>,
-    settlement: Option<crate::thread::ModelSettlementPort>,
+    call_port: Option<crate::thread::ModelCallPort>,
 }
 
 #[derive(Debug, Default)]
@@ -201,13 +193,6 @@ pub(crate) struct AdmittedMembers {
     pub(crate) started: std::collections::BTreeMap<(u32, StartedKey), AdmittedPart>,
     pub(crate) connections:
         std::collections::BTreeMap<(u32, u8, u32), (ModelConnectionEvent, Option<MemberCharge>)>,
-}
-
-#[derive(Debug)]
-pub(crate) struct AdmittedSettlement {
-    pub(crate) payload: OpaquePayload,
-    pub(crate) sequence: u64,
-    pub(crate) _charge: Option<MemberCharge>,
 }
 
 #[derive(Debug)]
@@ -256,12 +241,6 @@ pub(crate) struct MemberCharge {
 }
 
 impl MemberCharge {
-    pub(crate) fn retain(
-        budget: Arc<super::OutputBudget>,
-        bytes: u64,
-    ) -> Result<Self, crate::thread::cold::ColdStoreError> {
-        budget.retain_member(bytes)
-    }
     pub(crate) fn fund_effect(
         &self,
         encoded: u64,
@@ -439,7 +418,7 @@ impl ModelMemberSender {
                 output: None,
                 registry: MemberRegistry::default(),
                 context_recovery: None,
-                settlement: None,
+                call_port: None,
             },
             receiver,
         )
@@ -467,17 +446,14 @@ impl ModelMemberSender {
         self.context_recovery.as_ref()
     }
 
-    pub(crate) fn with_settlement(
-        mut self,
-        settlement: crate::thread::ModelSettlementPort,
-    ) -> Self {
-        self.settlement = Some(settlement);
+    pub(crate) fn with_call_port(mut self, port: crate::thread::ModelCallPort) -> Self {
+        self.call_port = Some(port);
         self
     }
 
     /// The registered settlement capability of this call, independent of content delivery.
-    pub fn settlement_port(&self) -> Option<&crate::thread::ModelSettlementPort> {
-        self.settlement.as_ref()
+    pub fn call_port(&self) -> Option<&crate::thread::ModelCallPort> {
+        self.call_port.as_ref()
     }
 
     /// Transfers a validated, independently ended member to the original call owner.

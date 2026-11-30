@@ -1,6 +1,4 @@
-use std::{collections::BTreeSet, sync::Arc};
-
-use sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, Statement, Value};
+use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr, QueryResult, SqlErr, Statement, Value};
 use sha2::{Digest, Sha256};
 
 use super::{types::source_key, *};
@@ -28,15 +26,6 @@ pub(super) struct DirectTimelineRow {
 pub(super) struct Record {
     pub record: HistoryEventRecord,
     pub is_anchor: bool,
-}
-
-impl Record {
-    pub fn from_event(event: &HistoryEvent) -> Self {
-        Self {
-            record: event.to_record(),
-            is_anchor: event.is_anchor,
-        }
-    }
 }
 
 pub(super) fn decode_row(row: QueryResult) -> Result<Record> {
@@ -109,6 +98,26 @@ pub(super) fn decode_row(row: QueryResult) -> Result<Record> {
     })
 }
 
+pub(super) async fn event_exists(db: &impl ConnectionTrait, id: &str) -> Result<bool> {
+    Ok(db
+        .query_one_raw(statement(
+            "SELECT 1 FROM history_events WHERE event_id=?",
+            vec![id.into()],
+        ))
+        .await?
+        .is_some())
+}
+
+pub(super) async fn anchor_exists(db: &impl ConnectionTrait, row: &str) -> Result<bool> {
+    Ok(db
+        .query_one_raw(statement(
+            "SELECT 1 FROM history_events WHERE row_key=? AND is_anchor=1",
+            vec![row.into()],
+        ))
+        .await?
+        .is_some())
+}
+
 pub(super) async fn event(db: &impl ConnectionTrait, id: &str) -> Result<Option<Record>> {
     db.query_one_raw(statement(
         &format!("SELECT {COLUMNS} FROM history_events WHERE event_id=?"),
@@ -149,12 +158,11 @@ pub(super) async fn tool_receipt_events(
         .collect()
 }
 
+pub(super) const EVENT_HEAD_SQL: &str = "SELECT COALESCE(MAX(seq),0) AS seq FROM history_events";
+
 pub(super) async fn event_head(db: &impl ConnectionTrait) -> Result<u64> {
     let row = db
-        .query_one_raw(statement(
-            "SELECT COALESCE(MAX(seq),0) AS seq FROM history_events",
-            vec![],
-        ))
+        .query_one_raw(statement(EVENT_HEAD_SQL, vec![]))
         .await
         .inspect(|_| {
             tracing::debug!(target: "conversation_work", history_sql_read = 1u64, "history SQL read completed");
@@ -699,21 +707,14 @@ pub(super) async fn read_verified_body(db: &impl ConnectionTrait, body: &Body) -
     Ok(bytes)
 }
 
-pub(super) async fn insert(db: &impl ConnectionTrait, event: &HistoryEvent) -> Result<()> {
-    insert_event(db, event).await?;
+pub(super) async fn insert_bodies(db: &impl ConnectionTrait, event: &HistoryEvent) -> Result<()> {
     for ordinal in 0..event.bodies.len() {
         let header = Body::from_event(event, ordinal);
         insert_body_header(db, &header).await?;
         let raw = &event.bodies[ordinal].bytes;
-        let expected_digest = Sha256::digest(raw);
-        if expected_digest.as_slice() != header.digest.as_slice() {
-            return Err(HistoryError::Integrity(
-                "history body digest mismatch on insert".into(),
-            ));
-        }
         for (chunk_no, chunk) in raw.chunks(BODY_CHUNK_BYTES).enumerate() {
             db.execute_raw(statement(
-                "INSERT OR IGNORE INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
+                "INSERT INTO history_body_chunks(body_id,chunk_no,data) VALUES(?,?,?)",
                 vec![
                     header.id.clone().into(),
                     number(chunk_no as u64)?.into(),
@@ -727,7 +728,10 @@ pub(super) async fn insert(db: &impl ConnectionTrait, event: &HistoryEvent) -> R
     Ok(())
 }
 
-pub(super) async fn insert_event(db: &impl ConnectionTrait, event: &HistoryEvent) -> Result<()> {
+pub(super) async fn insert_event(
+    db: &impl ConnectionTrait,
+    event: &HistoryEvent,
+) -> Result<Option<u64>> {
     let source_id = event.source.as_ref().map(source_key).transpose()?;
     let (query_class, parent_id, original_kind) = match &event.original {
         Some(original) => {
@@ -748,13 +752,13 @@ pub(super) async fn insert_event(db: &impl ConnectionTrait, event: &HistoryEvent
         None => (None, None, None),
     };
     let row_scope = event.row_scope.map(|scope| scope.as_str().to_owned());
-    db.execute_raw(statement(
+    let inserted = db.query_one_raw(statement(
         &format!(
-            "INSERT OR IGNORE INTO history_events({COLUMNS}) \
-             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            "INSERT INTO history_events({COLUMNS})
+             VALUES((SELECT COALESCE(MAX(seq),0)+1 FROM history_events),?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+             ON CONFLICT(event_id) DO NOTHING RETURNING seq"
         ),
         vec![
-            number(event.seq)?.into(),
             event.event_id.clone().into(),
             event.kind.as_str().to_owned().into(),
             event.timeline_role.as_db_int().into(),
@@ -778,14 +782,21 @@ pub(super) async fn insert_event(db: &impl ConnectionTrait, event: &HistoryEvent
             event.payload_json.clone().into(),
         ],
     ))
-    .await?;
-    tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL event write completed");
-    Ok(())
+    .await
+    .map_err(insert_error)?;
+    if let Some(row) = inserted {
+        tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL event write completed");
+        let seq = u64::try_from(row.try_get::<i64>("", "seq")?)
+            .map_err(|_| HistoryError::Integrity("negative inserted event sequence".into()))?;
+        Ok(Some(seq))
+    } else {
+        Ok(None)
+    }
 }
 
 pub(super) async fn insert_body_header(db: &impl ConnectionTrait, body: &Body) -> Result<()> {
     db.execute_raw(statement(
-        "INSERT OR IGNORE INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest) \
+        "INSERT INTO history_bodies(body_id,owner_event_id,ordinal,body_key,role,byte_length,media_type,digest) \
          VALUES(?,?,?,?,?,?,?,?)",
         vec![
             body.id.clone().into(),
@@ -798,125 +809,16 @@ pub(super) async fn insert_body_header(db: &impl ConnectionTrait, body: &Body) -
             body.digest.clone().into(),
         ],
     ))
-    .await?;
+    .await
+    .map_err(insert_error)?;
     tracing::debug!(target: "conversation_work", history_sql_write = 1u64, "history SQL body header write completed");
     Ok(())
 }
 
-pub(super) fn dedup_records_desc(
-    database: Vec<Record>,
-    pending: Vec<&Arc<pending::Accepted>>,
-    limit: usize,
-) -> Vec<Record> {
-    let mut seen_seq = BTreeSet::new();
-    let mut merged: Vec<Record> = Vec::with_capacity(database.len() + pending.len());
-    for accepted in pending {
-        if seen_seq.insert(accepted.event.seq) {
-            merged.push(Record::from_event(&accepted.event));
-        }
+fn insert_error(error: DbErr) -> HistoryError {
+    if let Some(SqlErr::UniqueConstraintViolation(message)) = error.sql_err() {
+        HistoryError::Conflict(message)
+    } else {
+        error.into()
     }
-    for row in database {
-        if seen_seq.insert(row.record.seq) {
-            merged.push(row);
-        }
-    }
-    merged.sort_by_key(|a| std::cmp::Reverse(a.record.seq));
-    merged.truncate(limit);
-    merged
-}
-
-pub(super) struct KnownBodyMeta {
-    pub(super) owner: String,
-    pub(super) key: String,
-    pub(super) length: u64,
-}
-
-#[derive(Default)]
-pub(super) struct KnownIndex {
-    pub(super) events: std::collections::HashSet<String>,
-    pub(super) anchors: std::collections::HashSet<String>,
-    pub(super) bodies: std::collections::HashMap<String, KnownBodyMeta>,
-    pub(super) latest_accounting: Option<HistoryAccountingHead>,
-    pub(super) latest_costs: std::collections::BTreeMap<String, HistoryCostHead>,
-}
-
-pub(super) async fn load_known_index(db: &impl ConnectionTrait) -> Result<KnownIndex> {
-    let mut index = KnownIndex::default();
-    let event_rows = db
-        .query_all_raw(statement(
-            "SELECT event_id, is_anchor, row_scope, row_key, seq, payload_schema, payload_json FROM history_events ORDER BY seq ASC",
-            vec![],
-        ))
-        .await?;
-    for row in event_rows {
-        let event_id: String = row.try_get("", "event_id")?;
-        index.events.insert(event_id);
-        let is_anchor: i64 = row.try_get("", "is_anchor")?;
-        let row_key: Option<String> = row.try_get("", "row_key")?;
-        if is_anchor == 1
-            && let Some(row_key) = &row_key
-        {
-            index.anchors.insert(row_key.clone());
-        }
-        let row_scope: Option<String> = row.try_get("", "row_scope")?;
-        if matches!(row_scope.as_deref(), Some("accounting" | "cost"))
-            && let Some(row_key) = row_key
-        {
-            let schema: String = row.try_get("", "payload_schema")?;
-            let json_str: String = row.try_get("", "payload_json")?;
-            if schema == "anywork.accounting/1" {
-                if let Ok(env) = serde_json::from_str::<
-                    super::body::BusinessEnvelope<HistoryAccountingHead>,
-                >(&json_str)
-                {
-                    index.latest_accounting = Some(env.head);
-                }
-            } else if schema == "anywork.cost/1"
-                && let Ok(env) = serde_json::from_str::<
-                    super::body::BusinessEnvelope<HistoryCostHead>,
-                >(&json_str)
-            {
-                index.latest_costs.insert(row_key, env.head);
-            }
-        }
-    }
-    let body_rows = db
-        .query_all_raw(statement(
-            "SELECT body_id, owner_event_id, body_key, byte_length FROM history_bodies",
-            vec![],
-        ))
-        .await?;
-    for row in body_rows {
-        let body_id: String = row.try_get("", "body_id")?;
-        let owner: String = row.try_get("", "owner_event_id")?;
-        let key: String = row.try_get("", "body_key")?;
-        let length = u64::try_from(row.try_get::<i64>("", "byte_length")?)
-            .map_err(|_| HistoryError::Integrity("negative history body length".into()))?;
-        index
-            .bodies
-            .insert(body_id, KnownBodyMeta { owner, key, length });
-    }
-    Ok(index)
-}
-
-pub(super) fn dedup_records_asc(
-    database: Vec<Record>,
-    pending: Vec<&Arc<pending::Accepted>>,
-    limit: usize,
-) -> Vec<Record> {
-    let mut seen_seq = BTreeSet::new();
-    let mut merged: Vec<Record> = Vec::with_capacity(database.len() + pending.len());
-    for row in database {
-        if seen_seq.insert(row.record.seq) {
-            merged.push(row);
-        }
-    }
-    for accepted in pending {
-        if seen_seq.insert(accepted.event.seq) {
-            merged.push(Record::from_event(&accepted.event));
-        }
-    }
-    merged.sort_by_key(|a| a.record.seq);
-    merged.truncate(limit);
-    merged
 }

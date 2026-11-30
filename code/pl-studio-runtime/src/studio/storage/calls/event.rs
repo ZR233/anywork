@@ -15,6 +15,7 @@ pub(super) const CALL_LOG_RECORD_VERSION: u32 = 3;
 pub(super) const CALL_LOG_RECORD_MAX_BYTES: usize = 1024 * 1024;
 
 /// 迁移自旧 `model_calls` 的调用记录类别。
+#[cfg(test)]
 pub(super) const CALL_LOG_KIND_ATTEMPT: &str = "attempt";
 pub(super) const CALL_LOG_KIND_BILLING: &str = "billing";
 pub(super) const CALL_LOG_KIND_MIGRATED: &str = "migrated";
@@ -150,6 +151,8 @@ pub(super) struct CallLogRecord {
     pub(super) usage: Option<CallUsageRecord>,
     pub(super) usage_status: Option<pl_core::usage::UsageStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) usage_is_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) cost: Option<RuntimeCostAmount>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(super) has_unpriced_usage: bool,
@@ -176,6 +179,7 @@ impl CallLogRecord {
 
     /// Speed is a derived, paired fact. Raw counters and timings remain in the log even when this
     /// validation rejects them for performance statistics.
+    #[cfg(test)]
     pub(super) fn throughput_sample(&self) -> Option<(u64, crate::InferenceTiming)> {
         if self.version != CALL_LOG_RECORD_VERSION
             || !self.is_current_throughput_epoch()
@@ -237,6 +241,7 @@ impl CallLogRecord {
             requested_service_tier: None,
             usage: None,
             usage_status: self.usage_status,
+            usage_is_terminal: None,
             cost: None,
             has_unpriced_usage: self.has_unpriced_usage,
             timing: None,
@@ -289,6 +294,7 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// 从一次 effect 的 attempt 更新提取轻量记录；`tools`、context 与 request 元数据一律不进入记录。
+#[cfg(test)]
 pub(super) fn attempt_record(
     thread_id: &str,
     revision: i64,
@@ -321,6 +327,7 @@ pub(super) fn attempt_record(
         usage: outcome_usage(&attempt.outcome).map(usage_record_from_model),
         usage_status: outcome_usage(&attempt.outcome)
             .map(|usage| pl_core::usage::analyze_usage(usage).status),
+        usage_is_terminal: None,
         cost: None,
         has_unpriced_usage: false,
         timing: None,
@@ -381,6 +388,10 @@ pub(super) fn billing_record(
         }),
         // PreparedRecord binds the core analysis to the encoded record and SQL validity.
         usage_status: None,
+        usage_is_terminal: billing
+            .attempt
+            .as_ref()
+            .map(|attempt| attempt.usage_is_terminal),
         cost,
         has_unpriced_usage: billing.accounting.has_unpriced_usage(),
         timing,
@@ -391,6 +402,7 @@ pub(super) fn billing_record(
     }
 }
 
+#[cfg(test)]
 fn usage_record_from_model(usage: &ModelUsage) -> CallUsageRecord {
     CallUsageRecord {
         input_tokens: usage.input_tokens,

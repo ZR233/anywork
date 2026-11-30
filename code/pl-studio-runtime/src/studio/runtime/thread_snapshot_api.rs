@@ -35,11 +35,7 @@ impl StudioRuntime {
             .session_of(thread_id)
             .and_then(|session| session.observed_thread(thread_id))
         {
-            let snapshot = handle.snapshot();
-            self.store
-                .thread_persistence()
-                .seed_usage(thread_id, snapshot.usage_summary.clone());
-            return Ok(snapshot);
+            return Ok(handle.snapshot());
         }
         let thread = self.read_protocol_thread(thread_id).await?;
         // A read-only projection never prepares storage: it reports only an already-complete
@@ -49,11 +45,7 @@ impl StudioRuntime {
             .load_current_read_only(&thread)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Thread has no saved current"))?;
-        let state = current.state.to_paused_snapshot();
-        self.store
-            .thread_persistence()
-            .seed_usage(thread_id, state.usage_summary.clone());
-        Ok(state)
+        Ok(current.state.to_paused_snapshot())
     }
 
     /// Reads the thread's frozen workflow graph on demand (live, saved cold `current.json`, or

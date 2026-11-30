@@ -52,15 +52,14 @@ async fn permanent_delete_calls_removes_all_body_revisions_and_preserves_neighbo
 -> Result<()> {
     let temp = tempfile::tempdir()?;
     let path = temp.path().join("calls.sqlite");
-    let store = CallsStore::open(&path).await?;
+    let store = CallsStore::prepare(&path).await?;
     store.record_effect(&attempt_effect("deleted", "first", 1));
     store.record_effect(&attempt_effect("neighbor", "retained", 1));
-    let mut progress = store.subscribe_materials();
-    wait_material_ticket(&mut progress, store.admitted_ticket()).await?;
+    apply_batch(&store.writer, &drain_batch(&store.writer).into()).await?;
     store.writer.log.lock().await.close();
     // The same identity has a historical body that is no longer in the locator index.
     store.record_effect(&attempt_effect("deleted", "first", 2));
-    wait_material_ticket(&mut progress, store.admitted_ticket()).await?;
+    apply_batch(&store.writer, &drain_batch(&store.writer).into()).await?;
     {
         let mut log = store.writer.log.lock().await;
         let now = crate::studio::unix_seconds();
@@ -79,10 +78,15 @@ async fn permanent_delete_calls_removes_all_body_revisions_and_preserves_neighbo
         log.close();
     }
     store.record_effect(&attempt_effect("neighbor", "retained", 2));
-    wait_material_ticket(&mut progress, store.admitted_ticket()).await?;
+    apply_batch(&store.writer, &drain_batch(&store.writer).into()).await?;
     let before = indexed_bodies(&store).await?;
     assert!(before.iter().any(|record| record.thread_id == "neighbor"));
-    store.delete_threads(&["deleted".into()]).await?;
+    advance_processed(&store.writer, store.admitted_ticket());
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        store.delete_threads(&["deleted".into()]),
+    )
+    .await??;
     let retained = indexed_bodies(&store).await?;
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].thread_id, "neighbor");
@@ -90,6 +94,7 @@ async fn permanent_delete_calls_removes_all_body_revisions_and_preserves_neighbo
     // A late producer uses the original writer; its stale fact must not recreate a body.
     store.record_effect(&attempt_effect("deleted", "late", 3));
     store.record_effect(&attempt_effect("neighbor", "new", 3));
+    apply_batch(&store.writer, &drain_batch(&store.writer).into()).await?;
     store.close().await?;
     let reopened = CallsStore::open(&path).await?;
     let rows = reopened
@@ -115,6 +120,15 @@ async fn permanent_delete_calls_removes_all_body_revisions_and_preserves_neighbo
     }
     reopened.close().await?;
     Ok(())
+}
+
+async fn apply_batch(
+    shared: &CallsWriter,
+    pending: &VecDeque<QueuedCallMutation>,
+) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
+    let applied = apply_material_batch(shared, pending).await?;
+    persist_diagnostics(shared, &applied.diagnostics, log::FileSync).await?;
+    Ok((applied.completed, applied.failures, applied.deferred))
 }
 
 /// Exercise actual byte offsets and hashes, rather than only counting locator rows.
@@ -461,10 +475,8 @@ async fn permanent_delete_preserves_incomplete_tail_across_index_failure_restart
     assert_eq!(recovered[0].thread_id, "neighbor");
     reopened.delete_threads(&["deleted".into()]).await?;
 
-    let mut materials = reopened.subscribe_materials();
     reopened.record_effect(&attempt_effect("neighbor", "append-after-restart", 3));
-    reopened.start().await;
-    wait_material_ticket(&mut materials, reopened.admitted_ticket()).await?;
+    apply_batch(&reopened.writer, &drain_batch(&reopened.writer).into()).await?;
     assert!(tokio::fs::read(&log_path).await?.ends_with(incomplete));
     let recovered = indexed_bodies(&reopened).await?;
     assert!(
@@ -534,137 +546,6 @@ async fn permanent_delete_calls_failed_segment_repair_retries_before_next_write(
 #[tokio::test]
 async fn permanent_delete_calls_failed_segment_repair_recovers_after_restart() -> Result<()> {
     permanent_delete_calls_failed_segment_repair(true).await
-}
-
-#[tokio::test]
-async fn failed_locator_repair_does_not_starve_absolute_accounting() -> Result<()> {
-    assert_failed_locator_repair_does_not_starve_absolute_accounting(
-        "injected persistent locator failure",
-    )
-    .await
-}
-
-#[tokio::test]
-async fn busy_locator_repair_does_not_starve_absolute_accounting() -> Result<()> {
-    assert_failed_locator_repair_does_not_starve_absolute_accounting("database is busy").await
-}
-
-async fn assert_failed_locator_repair_does_not_starve_absolute_accounting(
-    message: &str,
-) -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    let pending = batch(vec![billing("deleted")?, billing("neighbor")?]);
-    let (_, failures, deferred) = apply_batch(&store.writer, &pending).await?;
-    assert!(failures.is_empty() && deferred.is_none());
-    store
-        .writer
-        .db
-        .execute_unprepared(&format!(
-            "CREATE TRIGGER reject_locator_repair BEFORE INSERT ON call_log_index
-         WHEN NEW.thread_id='neighbor' BEGIN
-             SELECT RAISE(ABORT,'{message}');
-         END;"
-        ))
-        .await?;
-    assert!(
-        store
-            .delete_threads(&["deleted".into()])
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains(message)
-    );
-    assert!(indexed_bodies(&store).await?.is_empty());
-
-    let mut materials = store.subscribe_materials();
-    // Queue diagnostics before the reliable projection so the test exercises the
-    // real writer's mixed-batch error isolation and receipt publication.
-    store.record_effect(&attempt_effect("another-session", "blocked-diagnostic", 1));
-    let mut projection = SessionUsageProjection {
-        root_thread_id: "another-root".into(),
-        thread_id: "another-session".into(),
-        revision: 9,
-        has_unpriced_usage: false,
-        has_incomplete_usage: false,
-        purpose_costs: vec![PurposeUsageProjection {
-            purpose: None,
-            estimated_costs: vec![RuntimeCostAmount {
-                currency: "USD".into(),
-                amount: 4.25,
-            }],
-        }],
-    };
-    store.replace_session_usage(projection.clone())?;
-    store.start().await;
-    wait_material_ticket(&mut materials, store.admitted_ticket()).await?;
-    assert!(store.statistics_gap());
-    assert!(store.last_error().unwrap().contains(message));
-    assert_eq!(materials.borrow().versions.costs, 1);
-    assert_eq!(materials.borrow().versions.performance, 1);
-    assert_eq!(
-        store.session_cost_rollups().await?[0].estimated_costs[0].amount,
-        4.25
-    );
-    assert!(indexed_bodies(&store).await?.is_empty());
-
-    // The fault remains enabled for a second, Summary-only batch.
-    projection.revision = 10;
-    projection.purpose_costs[0].estimated_costs[0].amount = 6.5;
-    store.replace_session_usage(projection)?;
-    wait_material_ticket(&mut materials, store.admitted_ticket()).await?;
-    let row = store
-        .writer
-        .db
-        .query_one_raw(statement(
-            "SELECT amount,revision FROM call_usage_summary WHERE thread_id='another-session'",
-            vec![],
-        ))
-        .await?
-        .unwrap();
-    assert_eq!(row.try_get::<f64>("", "amount")?, 6.5);
-    assert_eq!(row.try_get::<i64>("", "revision")?, 10);
-    assert_eq!(materials.borrow().versions.costs, 2);
-    assert!(
-        store
-            .writer
-            .log
-            .lock()
-            .await
-            .repair_pending_index(&store.writer.db)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains(message)
-    );
-
-    store
-        .writer
-        .db
-        .execute_unprepared(
-            "DROP TRIGGER reject_locator_repair;
-         CREATE TRIGGER forbid_sample_replay BEFORE INSERT ON performance_samples
-         BEGIN SELECT RAISE(ABORT,'performance replayed'); END;",
-        )
-        .await?;
-    let CallMutation::Billing(neighbor) = &pending[1].mutation else {
-        unreachable!()
-    };
-    let retry = batch(vec![CallMutation::Billing(Box::new(PreparedRecord::new(
-        neighbor.record.clone(),
-    )?))]);
-    let (completed, failures, deferred) = apply_batch(&store.writer, &retry).await?;
-    assert_eq!(completed, 1);
-    assert!(failures.is_empty() && deferred.is_none(), "{failures:?}");
-    let records = indexed_bodies(&store).await?;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].thread_id, "neighbor");
-    assert_eq!(materials.borrow().versions.costs, 2);
-    assert_eq!(materials.borrow().versions.performance, 1);
-    store.delete_threads(&["deleted".into()]).await?;
-    assert_eq!(store.recent_performance_samples(100).await?.len(), 1);
-    store.close().await?;
-    Ok(())
 }
 
 async fn permanent_delete_calls_failed_segment_repair(restart: bool) -> Result<()> {
@@ -826,7 +707,8 @@ fn billing(thread: &str) -> Result<CallMutation> {
             version: event::CALL_LOG_RECORD_VERSION,
             kind: "billing".into(),
             thread_id: thread.into(),
-            call_id: "call".into(),
+            root_thread_id: Some(thread.into()),
+            call_id: format!("{thread}:call"),
             status: "committed".into(),
             recorded_at: crate::studio::unix_seconds(),
             account_id: Some("account".into()),
@@ -991,82 +873,67 @@ fn truncated_billing_drops_the_original_bound_throughput_fact() -> Result<()> {
 }
 
 #[tokio::test]
-async fn queued_and_durable_billing_use_the_same_complete_identity_hash() -> Result<()> {
+async fn billing_ledger_deduplicates_replays_and_rejects_conflicting_identity() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
+    let path = temp.path().join("calls.sqlite");
+    schema::seed_version_for_test(
+        &path,
+        11,
+        "INSERT INTO call_usage_summary(root_thread_id,thread_id,purpose,cost_currency,amount,
+             has_incomplete_usage,revision) VALUES('root','thread','','USD',1.25,1,1);
+         INSERT INTO performance_samples(thread_id,call_id,completed_at)
+             VALUES('thread','previous-call',1);",
+    )
+    .await?;
+    let store = CallsStore::prepare(&path).await?;
     let record: InferenceBillingRecord = serde_json::from_value(serde_json::json!({
-        "inferenceId": "call", "accounting": crate::InferenceAccounting::default(),
+        "inferenceId": "call",
+        "accounting": {
+            "usage": {},
+            "pricing": {"kind": "estimated", "cost": {"currency": "USD", "amount": 0.25}},
+        },
         "recordedAt": crate::studio::unix_seconds(),
     }))?;
-    let ticket = store.admit_billing(
-        "root",
-        "thread",
-        &record,
-        CallStatus::Committed,
-        CallRetention::Turn,
-    )?;
-    assert_eq!(
+    for root in ["root", "root", "different-root"] {
         store.admit_billing(
-            "root",
+            root,
             "thread",
             &record,
             CallStatus::Committed,
-            CallRetention::Turn
-        )?,
-        ticket
-    );
-    let queued = store.metrics();
-    let bytes = queued.pending_bytes;
-    assert_eq!(queued.pending_operations, 1);
-    let variants = [
-        ("other-root", CallStatus::Committed, CallRetention::Turn),
-        ("root", CallStatus::Rejected, CallRetention::Turn),
-        ("root", CallStatus::Committed, CallRetention::Internal),
-    ];
-    for (root, status, retention) in variants {
-        assert!(
-            store
-                .admit_billing(root, "thread", &record, status, retention)
-                .is_err()
-        );
+            CallRetention::Turn,
+        )?;
     }
-    let drained = drain_batch(&store.writer);
-    assert_eq!(store.metrics().pending_bytes, 0);
-    requeue(&store.writer, drained.into());
-    assert_eq!(store.metrics().pending_bytes, bytes);
     let pending = drain_batch(&store.writer).into();
     let (_, failures, _) = apply_batch(&store.writer, &pending).await?;
-    assert!(failures.is_empty());
-    for (root, status, retention) in variants {
-        let changed = event::billing_record(root, "thread", retention, &record, status);
-        let pending = batch(vec![CallMutation::Billing(Box::new(PreparedRecord::new(
-            changed,
-        )?))]);
-        let (_, failures, _) = apply_batch(&store.writer, &pending).await?;
-        assert_eq!(
-            failures.len(),
-            1,
-            "durable checks reject the same conflicts as admission"
-        );
-    }
-    store.admit_billing(
-        "root",
-        "another-thread",
-        &record,
-        CallStatus::Committed,
-        CallRetention::Turn,
-    )?;
-    let (_, failures, _) = apply_batch(&store.writer, &drain_batch(&store.writer).into()).await?;
+    assert_eq!(failures.len(), 1);
+    let row = store
+        .writer
+        .db
+        .query_one_raw(statement(
+            "SELECT COUNT(*) AS count, MIN(root_thread_id) AS root FROM api_call_ledger",
+            vec![],
+        ))
+        .await?
+        .context("ledger count")?;
+    assert_eq!(row.try_get::<i64>("", "count")?, 1);
+    assert_eq!(row.try_get::<String>("", "root")?, "root");
+    let costs = store.session_cost_rollups().await?;
+    assert_eq!(costs.len(), 1);
+    assert_eq!(costs[0].estimated_costs[0].amount, 1.50);
+    assert!(costs[0].has_incomplete_usage);
     assert!(
-        failures.is_empty(),
-        "thread identity is not a global call-id deduplication key"
+        store
+            .recent_performance_samples(10)
+            .await?
+            .iter()
+            .any(|sample| sample.call_id == "previous-call")
     );
     store.close().await?;
     Ok(())
 }
 
 #[tokio::test]
-async fn billing_sample_failure_rolls_back_locator_and_preserves_other_items() -> Result<()> {
+async fn billing_sample_failure_rolls_back_ledger_and_preserves_other_items() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
     store
@@ -1114,11 +981,11 @@ async fn billing_sample_failure_rolls_back_locator_and_preserves_other_items() -
         0,
         "the batch never confirms receipts itself"
     );
-    // The failed savepoint can leave a complete isolated line, but not partial SQL.
+    // Failed accounting events are never handed to the diagnostic writer.
     let mut segments = tokio::fs::read_dir(temp.path().join("logs")).await?;
     let file = segments.next_entry().await?.unwrap();
     let text = tokio::fs::read_to_string(file.path()).await?;
-    assert_eq!(text.lines().count(), 3);
+    assert_eq!(text.lines().count(), 2);
     for line in text.lines() {
         event::decode_record(line)?;
     }
@@ -1127,10 +994,9 @@ async fn billing_sample_failure_rolls_back_locator_and_preserves_other_items() -
 }
 
 #[tokio::test]
-async fn file_barrier_failure_cannot_publish_sql_or_material_success() -> Result<()> {
+async fn diagnostic_sync_failure_keeps_committed_billing_and_sample() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    let materials = store.subscribe_materials();
     struct FailingSync;
     impl log::SegmentSync for FailingSync {
         async fn sync_data(&self, _: &tokio::fs::File) -> Result<()> {
@@ -1138,28 +1004,23 @@ async fn file_barrier_failure_cannot_publish_sql_or_material_success() -> Result
         }
     }
     let pending = batch(vec![billing("thread")?]);
-    assert_eq!(
-        apply_batch_with_sync(&store.writer, &pending, FailingSync)
-            .await
-            .err()
-            .map(|error| error.to_string())
-            .as_deref(),
-        Some("injected call log sync failure")
-    );
-    assert!(store.recent_performance_samples(100).await?.is_empty());
-    assert!(!materials.has_changed()?);
-    assert_eq!(store.processed_ticket(), 0);
-    let (completed, failures, deferred) = apply_batch(&store.writer, &pending).await?;
-    assert_eq!(
-        completed,
-        1,
-        "failures={failures:?}, deferred={:?}",
-        deferred.as_ref().map(|failure| &failure.message)
-    );
-    assert!(failures.is_empty());
-    assert!(deferred.is_none());
-    assert_eq!(materials.borrow().versions.performance, 1);
+    let applied = apply_material_batch(&store.writer, &pending).await?;
+    assert_eq!(applied.completed, 1);
+    assert!(applied.failures.is_empty());
+    let error = persist_diagnostics(&store.writer, &applied.diagnostics, FailingSync)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("injected call log sync failure"));
+    assert!(indexed_bodies(&store).await?.is_empty());
     assert_eq!(store.recent_performance_samples(100).await?.len(), 1);
+    assert_eq!(store.subscribe_materials().borrow().versions.performance, 1);
+    assert!(!store.statistics_gap());
+    assert!(
+        apply_material_batch(&store.writer, &pending)
+            .await?
+            .diagnostics
+            .is_empty()
+    );
     store.close().await?;
     Ok(())
 }
@@ -1423,326 +1284,6 @@ async fn attempt_and_delivery_revisions_are_idempotent_without_effect_fences() -
     )).await?.unwrap();
     assert_eq!(fence.try_get::<i64>("", "admitted_write_seq")?, 99);
     assert_eq!(fence.try_get::<i64>("", "durable_write_seq")?, 98);
-    let mut entries = tokio::fs::read_dir(temp.path().join("logs")).await?;
-    let mut lines = 0;
-    while let Some(entry) = entries.next_entry().await? {
-        lines += tokio::fs::read_to_string(entry.path())
-            .await?
-            .lines()
-            .count();
-    }
-    assert_eq!(lines, 4, "duplicates and older revisions append no JSONL");
     store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn records_retry_keeps_committed_prefix_and_recovers_without_duplicates() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("calls.sqlite");
-    let store = CallsStore::prepare(&path).await?;
-    store
-        .writer
-        .db
-        .execute_unprepared(
-            "CREATE TABLE busy_gate(enabled INTEGER NOT NULL);
-         INSERT INTO busy_gate VALUES(1);
-         CREATE TRIGGER busy_record BEFORE INSERT ON call_log_index
-         WHEN NEW.call_id='retry' AND (SELECT enabled FROM busy_gate)=1 BEGIN
-             SELECT RAISE(FAIL,'database is busy');
-         END;",
-        )
-        .await?;
-    for (index, call) in ["first", "retry", "last"].into_iter().enumerate() {
-        store.record_effect(&attempt_effect("thread", call, index as u64 + 1));
-    }
-    let mut materials = store.subscribe_materials();
-    store.start().await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let progress = materials.borrow_and_update().clone();
-            if progress
-                .last_error
-                .as_deref()
-                .is_some_and(|error| error.contains("database is busy"))
-            {
-                break;
-            }
-            materials.changed().await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
-    assert_eq!(materials.borrow().processed_ticket, 1);
-    assert_eq!(materials.borrow().versions.status, 2); // one committed prefix, one error
-    assert!(!materials.borrow().statistics_gap);
-    let rows = store
-        .writer
-        .db
-        .query_all_raw(statement(
-            "SELECT call_id FROM call_log_index ORDER BY call_id",
-            vec![],
-        ))
-        .await?;
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].try_get::<String>("", "call_id")?, "first");
-    store
-        .writer
-        .db
-        .execute_unprepared("UPDATE busy_gate SET enabled=0")
-        .await?;
-    store.writer.retry_notify.notify_one();
-    wait_material_ticket(&mut materials, 3).await?;
-    assert!(!store.statistics_gap());
-    assert!(store.last_error().is_none());
-    store.close().await?;
-    let reopened = CallsStore::open(&path).await?;
-    assert_eq!(
-        reopened
-            .writer
-            .db
-            .query_all_raw(statement("SELECT call_id FROM call_log_index", vec![],))
-            .await?
-            .len(),
-        3
-    );
-    reopened.close().await?;
-    Ok(())
-}
-
-async fn assert_busy_recovery_preserves_gap(prior_rejection: bool) -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    store
-        .writer
-        .db
-        .execute_unprepared(
-            "CREATE TABLE busy_gate(enabled INTEGER NOT NULL);
-         INSERT INTO busy_gate VALUES(1);
-         CREATE TRIGGER busy_effect BEFORE INSERT ON call_log_index
-         WHEN NEW.call_id='retry' AND (SELECT enabled FROM busy_gate)=1 BEGIN
-            SELECT RAISE(FAIL,'database is busy');
-         END;
-         CREATE TRIGGER rejected_effect BEFORE INSERT ON call_log_index
-         WHEN NEW.call_id='rejected' BEGIN
-            SELECT RAISE(FAIL,'injected rejected fact');
-         END;",
-        )
-        .await?;
-    let mut materials = store.subscribe_materials();
-    store.start().await;
-    if prior_rejection {
-        store.record_effect(&attempt_effect("thread", "rejected", 1));
-        wait_material_ticket(&mut materials, store.admitted_ticket()).await?;
-        assert!(materials.borrow().statistics_gap);
-        assert_eq!(materials.borrow().versions.performance, 0);
-        assert_eq!(materials.borrow().versions.costs, 0);
-        assert_empty_effect_unchanged(&store)?;
-    }
-    store.record_effect(&attempt_effect("thread", "retry", 2));
-    let ticket = store.admitted_ticket();
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            if materials
-                .borrow_and_update()
-                .last_error
-                .as_deref()
-                .is_some_and(|error| error.contains("database is busy"))
-            {
-                return Ok::<_, anyhow::Error>(());
-            }
-            materials.changed().await?;
-        }
-    })
-    .await??;
-    assert_eq!(materials.borrow().statistics_gap, prior_rejection);
-    assert!(
-        materials
-            .borrow()
-            .last_error
-            .as_deref()
-            .unwrap()
-            .contains("database is busy")
-    );
-    store
-        .writer
-        .db
-        .execute_unprepared("UPDATE busy_gate SET enabled=0")
-        .await?;
-    store.writer.retry_notify.notify_one();
-    wait_material_ticket(&mut materials, ticket).await?;
-    assert_eq!(store.processed_ticket(), ticket);
-    assert!(materials.borrow().last_error.is_none());
-    assert_eq!(materials.borrow().statistics_gap, prior_rejection);
-    assert_eq!(store.statistics_gap(), prior_rejection);
-    store.close().await?;
-    assert_eq!(store.statistics_gap(), prior_rejection);
-    Ok(())
-}
-
-#[tokio::test]
-async fn transient_busy_retry_succeeds_without_creating_statistics_gaps() -> Result<()> {
-    assert_busy_recovery_preserves_gap(false).await
-}
-
-#[tokio::test]
-async fn successful_busy_retry_preserves_prior_rejection_gaps() -> Result<()> {
-    assert_busy_recovery_preserves_gap(true).await
-}
-
-#[tokio::test]
-async fn summary_alone_notifies_costs_and_rejects_same_revision_conflicts() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let store = CallsStore::prepare(&temp.path().join("calls.sqlite")).await?;
-    let mut materials = store.subscribe_materials();
-    let projection = SessionUsageProjection {
-        root_thread_id: "root".into(),
-        thread_id: "thread".into(),
-        revision: 1,
-        has_unpriced_usage: false,
-        has_incomplete_usage: false,
-        purpose_costs: vec![],
-    };
-    store.replace_session_usage(projection.clone())?;
-    let mut conflict = projection.clone();
-    conflict.has_unpriced_usage = true;
-    assert!(store.replace_session_usage(conflict.clone()).is_err());
-    store.start().await;
-    tokio::time::timeout(Duration::from_secs(2), async {
-        loop {
-            let progress = materials.borrow_and_update().clone();
-            if progress.versions.costs == 1 && progress.processed_ticket == 1 {
-                break;
-            }
-            materials.changed().await?;
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await??;
-    assert_eq!(materials.borrow().versions.performance, 0);
-    let pending = batch(vec![CallMutation::Summary(PreparedSummary::new(conflict)?)]);
-    let (_, failures, _) = apply_batch(&store.writer, &pending).await?;
-    assert_eq!(failures.len(), 1);
-    assert_eq!(materials.borrow().versions.costs, 1);
-    store.close().await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn unwritable_diagnostics_do_not_starve_absolute_accounting() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    tokio::fs::write(temp.path().join("logs"), b"blocked directory").await?;
-    let store = CallsStore::open(&temp.path().join("calls.sqlite")).await?;
-    let record = CallLogRecord {
-        version: event::CALL_LOG_RECORD_VERSION,
-        kind: "billing".into(),
-        thread_id: "thread".into(),
-        call_id: "call".into(),
-        status: "committed".into(),
-        recorded_at: crate::studio::unix_seconds(),
-        ..Default::default()
-    };
-    let mutations = [
-        CallMutation::Billing(Box::new(PreparedRecord::new(record)?)),
-        CallMutation::Summary(PreparedSummary::new(SessionUsageProjection {
-            root_thread_id: "thread".into(),
-            thread_id: "thread".into(),
-            revision: 7,
-            has_unpriced_usage: false,
-            has_incomplete_usage: false,
-            purpose_costs: vec![PurposeUsageProjection {
-                purpose: None,
-                estimated_costs: vec![RuntimeCostAmount {
-                    currency: "USD".into(),
-                    amount: 3.0,
-                }],
-            }],
-        })?),
-    ];
-    let pending = mutations
-        .into_iter()
-        .enumerate()
-        .map(|(index, mutation)| QueuedCallMutation {
-            ticket: index as u64 + 1,
-            accepted_at: tokio::time::Instant::now(),
-            bytes: mutation.estimated_bytes(),
-            mutation,
-        })
-        .collect();
-    let (completed, failures, deferred) = apply_batch(&store.writer, &pending).await?;
-    assert_eq!(completed, 2);
-    assert_eq!(failures.len(), 1);
-    assert!(deferred.is_none());
-    assert!(
-        !store.statistics_gap(),
-        "unavailable diagnostics alone did not discard an accounting fact"
-    );
-    for failure in &failures {
-        fail_mutation(&store.writer, failure);
-    }
-    assert!(store.statistics_gap());
-    assert_eq!(
-        store.session_cost_rollups().await?[0].estimated_costs[0].amount,
-        3.0
-    );
-    store.stop_best_effort();
-    Ok(())
-}
-
-#[tokio::test]
-async fn batch_savepoint_failure_preserves_other_calls_and_commits_before_receipts() -> Result<()> {
-    let temp = tempfile::tempdir()?;
-    let path = temp.path().join("calls.sqlite");
-    let store = CallsStore::prepare(&path).await?;
-    store
-        .writer
-        .db
-        .execute_unprepared(
-            "CREATE TABLE failure_probe(thread_id TEXT NOT NULL);
-             CREATE TRIGGER reject_one BEFORE INSERT ON call_log_index
-             WHEN NEW.thread_id='rejected' BEGIN
-               INSERT INTO failure_probe VALUES(NEW.thread_id);
-               SELECT RAISE(FAIL,'injected invalid call');
-             END;",
-        )
-        .await?;
-    for thread in ["first", "rejected", "last"] {
-        store.record_effect(&attempt_effect(thread, "call", 1));
-    }
-    let pending = drain_batch(&store.writer).into();
-    let (completed, failures, deferred) = apply_batch(&store.writer, &pending).await?;
-    assert_eq!(completed, 3);
-    assert_eq!(failures.len(), 1);
-    assert!(failures[0].contains("injected invalid call"));
-    assert!(deferred.is_none());
-    // An independent connection observes both committed facts before a receipt is advanced.
-    let reader = Database::connect(
-        crate::studio::paths::sqlite_file_options(
-            &path,
-            crate::studio::paths::SqliteFileMode::ReadOnly,
-            |options| options,
-        )
-        .await?,
-    )
-    .await?;
-    let rows = reader
-        .query_all_raw(statement(
-            "SELECT thread_id FROM call_log_index ORDER BY thread_id",
-            vec![],
-        ))
-        .await?;
-    let ids = rows
-        .iter()
-        .map(|row| row.try_get::<String>("", "thread_id"))
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    assert_eq!(ids, ["first", "last"]);
-    // RAISE(FAIL) preserves earlier trigger writes unless the mutation's savepoint rolls back.
-    let failed_writes = reader
-        .query_all_raw(statement("SELECT thread_id FROM failure_probe", vec![]))
-        .await?;
-    assert!(failed_writes.is_empty());
-    assert_eq!(*store.writer.processed_ticket.borrow(), 0);
-    store.close().await?;
-    reader.close().await?;
     Ok(())
 }

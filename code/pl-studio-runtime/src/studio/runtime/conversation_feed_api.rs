@@ -27,8 +27,7 @@ impl StudioRuntime {
             .await
     }
 
-    /// Opens a unified `ConversationFeed` for `thread_id` (live `MetaEventBus` if resident +
-    /// bounded `HistoryReader` stitching `history.sqlite ∪ Pending` on cold open & paging).
+    /// Opens a conversation feed whose timeline reads committed SQLite rows.
     pub async fn open_conversation_feed(
         &self,
         thread_id: &str,
@@ -55,14 +54,14 @@ impl StudioRuntime {
             .await?;
         let (reader, initial_meta) = if let Some(bus) = bus {
             (
-                bus.history().reader(),
+                self.store.open_committed_history_reader(thread_id).await?,
                 (*bus.latest_meta().expect("published observation metadata")).clone(),
             )
         } else {
             if prepare_saved_history {
                 self.store.prepare_conversation_history(thread_id).await?;
             }
-            let reader = self.store.open_history_reader(thread_id).await?;
+            let reader = self.store.open_committed_history_reader(thread_id).await?;
             match self.build_cold_session_meta(thread, Some(&reader)).await {
                 Ok(meta) => (reader, meta),
                 Err(error) => {
@@ -127,23 +126,34 @@ impl StudioRuntime {
         reader: Option<&HistoryReader>,
     ) -> Result<SessionMetaSnapshot> {
         // Cold thread: synthesize from Thread directory record, read-only cold checkpoint, and
-        // HistoryReader only (never mutates current.json or activates execution).
+        // committed statistics. These reads do not activate execution.
         let mut meta = SessionMetaLayer::empty(&thread.id).snapshot();
         meta.status = thread.status;
         meta.title = Some(thread.title.clone());
         meta.parent_thread_id = thread.parent_thread_id.clone();
         meta.root_thread_id = thread.root_thread_id.clone();
         meta.mode = thread.mode.clone();
-        meta.usage = UsageSummary::default();
+        let committed_usage = match self.store.calls().thread_usage(&thread.id).await {
+            Ok(summary) => summary,
+            Err(error) => {
+                tracing::warn!(thread_id = thread.id, %error, "could not read committed call usage");
+                UsageSummary::default()
+            }
+        };
+        meta.usage = committed_usage.clone();
 
         if let Some(current) = self.store.load_current_read_only(thread).await? {
             let mut paused = current.state.to_paused_snapshot();
             crate::studio::producer_migration::prepare_plan_current(&mut paused.extensions)?;
+            meta.usage = crate::studio::thread_projection::conversation_usage(
+                &committed_usage,
+                &paused.usage_summary,
+            );
             let runtime = crate::studio::thread_projection::project_runtime(
                 &thread.id,
                 &paused,
                 thread.updated_at,
-                &paused.usage_summary,
+                &meta.usage,
             )?;
             let mut model_route = crate::studio::model_route::projected(&paused)?;
             if let Ok((config, _)) = self.config_runtime.read_with_catalog() {
@@ -165,7 +175,6 @@ impl StudioRuntime {
                 .ok()
                 .flatten()
                 .or_else(|| thread.mode.clone());
-            meta.usage = paused.usage_summary.clone();
             meta.context_metrics = context_metrics;
             meta.model_route = model_route;
             meta.runtime = Some(runtime);
