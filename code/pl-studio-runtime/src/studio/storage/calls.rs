@@ -82,6 +82,7 @@ const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(30);
 /// 调用结果类别；持久化为稳定字符串。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CallStatus {
+    #[cfg(test)]
     Running,
     Committed,
     #[cfg(test)]
@@ -95,6 +96,7 @@ pub(crate) enum CallStatus {
 impl CallStatus {
     pub(crate) const fn as_str(self) -> &'static str {
         match self {
+            #[cfg(test)]
             Self::Running => "running",
             Self::Committed => "committed",
             #[cfg(test)]
