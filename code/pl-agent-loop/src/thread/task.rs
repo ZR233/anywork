@@ -23,28 +23,6 @@ impl TaskStatus {
     }
 }
 
-/// Task metadata in the model-visible status view, without the complete task's internal links.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct TaskStatusView {
-    pub task_id: String,
-    pub tool_id: String,
-    #[schemars(with = "String")]
-    pub status: TaskStatus,
-    pub cancel_requested: bool,
-}
-
-impl From<&TaskRecord> for TaskStatusView {
-    fn from(task: &TaskRecord) -> Self {
-        Self {
-            task_id: task.id.clone(),
-            tool_id: task.tool_id.clone(),
-            status: task.status,
-            cancel_requested: task.cancel_requested,
-        }
-    }
-}
-
 pub use crate::tool::task::TaskCancellationReceipt;
 
 /// Identifies the exact context version containing the accepted task receipt.

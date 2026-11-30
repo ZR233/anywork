@@ -4,7 +4,7 @@ use pl_agent_tool::ToolDefinition;
 use pl_core::tool::opaque::Registration;
 use pl_tool::{
     binding::{PreparedNativeTool, ToolCallPolicy, prepare_native_tool, prepare_registration},
-    task_control::{ListTasksTool, TaskControlKind},
+    task_control::{ListTasksTool, TaskControlKind, TaskStatusView},
 };
 
 pub(crate) trait HostTaskSink {
@@ -18,9 +18,10 @@ pub(crate) trait HostTaskSink {
 }
 
 pub(crate) fn list<S: HostTaskSink>(sink: &mut S) -> Result<(), S::Error> {
-    sink.list(prepare_native_tool::<ListTasksTool>()?.with_output_schema(
-        pl_agent_tool::typed::output_schema_for::<Vec<pl_core::thread::task::TaskStatusView>>(),
-    )?)
+    sink.list(
+        prepare_native_tool::<ListTasksTool>()?
+            .with_output_schema(pl_agent_tool::typed::output_schema_for::<Vec<TaskStatusView>>())?,
+    )
 }
 
 pub(crate) fn controls<S: HostTaskSink>(sink: &mut S) -> Result<(), S::Error> {

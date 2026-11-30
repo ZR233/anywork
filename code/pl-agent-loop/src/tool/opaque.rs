@@ -3,6 +3,10 @@ use super::ToolOutput;
 use crate::{
     context::OpaquePayload,
     model::{ModelToolDeclaration, ToolPresentationContract},
+    thread::{
+        ThreadError,
+        barrier::{PlanBarrierCodec, PreparedBarrier},
+    },
 };
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -145,8 +149,7 @@ impl PreparedRegistration {
                 may_update_extensions: false,
                 may_reveal_tools: false,
                 may_request_interaction: false,
-                may_wait_tasks: false,
-                plan_barrier: false,
+                plan_barrier: None,
                 background_requested: None,
                 may_cancel_tasks: false,
                 scheduling: ToolScheduling::Direct,
@@ -368,10 +371,9 @@ pub(crate) struct FrozenTool {
     may_update_extensions: bool,
     may_reveal_tools: bool,
     may_request_interaction: bool,
-    may_wait_tasks: bool,
     may_cancel_tasks: bool,
     scheduling: ToolScheduling,
-    plan_barrier: bool,
+    plan_barrier: Option<Arc<dyn PlanBarrierCodec>>,
     background_requested: Option<fn(&OpaquePayload) -> bool>,
     nested: Option<NestedToolPolicy>,
     may_call_nested: bool,
@@ -388,7 +390,6 @@ pub(crate) struct ExecutionAuthority {
     may_update_extensions: bool,
     may_reveal_tools: bool,
     may_request_interaction: bool,
-    may_wait_tasks: bool,
     may_cancel_tasks: bool,
     solo: bool,
     plan_barrier: bool,
@@ -417,8 +418,7 @@ impl ExecutionAuthority {
                 && (!self.may_update_extensions || current.may_update_extensions)
                 && (!self.may_reveal_tools || current.may_reveal_tools)
                 && (!self.may_request_interaction || current.may_request_interaction)
-                && (!self.may_wait_tasks || current.may_wait_tasks)
-                && (!self.plan_barrier || current.plan_barrier)
+                && (!self.plan_barrier || current.plan_barrier.is_some())
                 && (!self.may_cancel_tasks || current.may_cancel_tasks)
                 && self.nested == current.nested
                 && (!self.may_call_nested || current.may_call_nested)
@@ -436,7 +436,9 @@ pub struct NestedToolPolicy {
 impl Registration {
     /// Makes an ordinary tool program-only. Does not grant execution permission.
     pub fn nested(mut self, parallel: bool) -> Self {
-        self.binding.nested = Some(NestedToolPolicy { parallel });
+        if self.binding.plan_barrier.is_none() {
+            self.binding.nested = Some(NestedToolPolicy { parallel });
+        }
         self
     }
     /// Grants a scoped dispatcher, with control tools excluded from its nested surface.
@@ -515,16 +517,12 @@ impl Registration {
         self
     }
 
-    /// Grants read-only task waiting and requires foreground exclusive execution.
-    pub fn with_task_waiting(mut self) -> Self {
-        self.binding.may_wait_tasks = true;
-        self
-    }
-    /// Grants read-only waiting at an ordered barrier in the model's tool plan.
-    pub(crate) fn with_plan_wait(mut self) -> Self {
-        self.binding.may_wait_tasks = true;
-        self.binding.plan_barrier = true;
-        self.foreground_coexisting()
+    /// Registers a top-level ordered barrier. The Thread runs the wait through the frozen codec
+    /// and owns its scheduling, and the attached tool handle retains its normal close lifecycle.
+    pub fn with_plan_barrier(mut self, codec: Arc<dyn PlanBarrierCodec>) -> Self {
+        self.binding.plan_barrier = Some(codec);
+        self.binding.nested = None;
+        self.top_level_only().foreground_coexisting()
     }
 
     /// Selects explicit background execution from the tool author's validated input.
@@ -598,7 +596,6 @@ impl FrozenTool {
             && !self.may_end_turn
             && !self.may_reveal_tools
             && !self.may_request_interaction
-            && !self.may_wait_tasks
             && !self.may_cancel_tasks
             && !self.may_call_nested
     }
@@ -631,10 +628,9 @@ impl FrozenTool {
             may_update_extensions: self.may_update_extensions,
             may_reveal_tools: self.may_reveal_tools,
             may_request_interaction: self.may_request_interaction,
-            may_wait_tasks: self.may_wait_tasks,
             may_cancel_tasks: self.may_cancel_tasks,
             solo: self.requires_solo_call(),
-            plan_barrier: self.plan_barrier,
+            plan_barrier: self.plan_barrier.is_some(),
             nested: self.nested,
             may_call_nested: self.may_call_nested,
         }
@@ -643,7 +639,7 @@ impl FrozenTool {
     pub(crate) fn task_permissions(&self) -> TaskPermissions {
         TaskPermissions {
             authorization: self.authorization.clone(),
-            wait: self.may_wait_tasks,
+            wait: self.plan_barrier.is_some(),
             cancel: self.may_cancel_tasks,
         }
     }
@@ -653,15 +649,14 @@ impl FrozenTool {
             || self.may_update_extensions
             || self.may_reveal_tools
             || self.may_request_interaction
-            || (self.may_wait_tasks && !self.plan_barrier)
             || self.may_cancel_tasks
     }
     pub(crate) fn requires_foreground_execution(&self) -> bool {
         self.scheduling != ToolScheduling::Direct || self.requires_solo_call()
     }
 
-    pub(crate) fn is_plan_wait(&self) -> bool {
-        self.plan_barrier
+    pub(crate) fn plan_barrier(&self) -> Option<&dyn PlanBarrierCodec> {
+        self.plan_barrier.as_deref()
     }
 
     pub(crate) fn requests_background(&self, input: &OpaquePayload) -> bool {
@@ -674,7 +669,7 @@ impl FrozenTool {
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
         if (output.control() == super::ToolControl::EndTurn && !self.may_end_turn)
             || (matches!(output.control(), super::ToolControl::SkipRemaining(_))
-                && !self.plan_barrier)
+                && self.plan_barrier.is_none())
             || (!output.extension_mutations().is_empty() && !self.may_update_extensions)
             || (!output.revealed_tools().is_empty() && !self.may_reveal_tools)
             || (output.control() == super::ToolControl::AwaitInteraction
@@ -694,6 +689,7 @@ impl FrozenTool {
         mut context: CallContext,
         cold: Option<crate::thread::cold::StorageHandle>,
         cold_error: Option<Arc<crate::thread::cold::ColdStoreError>>,
+        barrier: Option<Result<PreparedBarrier, ToolError>>,
     ) -> Result<ToolOutput, ToolError> {
         crate::error_record::catch_boundary("tool execution", async {
             if context.cancellation.is_cancelled() {
@@ -727,6 +723,16 @@ impl FrozenTool {
                 return Err(ToolError::new(
                     crate::thread::ThreadError::ToolPermissionRevoked,
                 ));
+            }
+            if let Some(codec) = self.plan_barrier() {
+                let barrier =
+                    barrier.ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))??;
+                let access = context
+                    .tasks
+                    .as_ref()
+                    .ok_or_else(|| ToolError::new(ThreadError::InvalidIdentity))?;
+                let outcome = barrier.observe(access, context.cancellation).await?;
+                return codec.format_outcome(outcome);
             }
             self.executor.execute(input, context).await
         })
@@ -1018,8 +1024,7 @@ impl ToolPlan {
                         && previous.may_update_extensions == next.may_update_extensions
                         && previous.may_reveal_tools == next.may_reveal_tools
                         && previous.may_request_interaction == next.may_request_interaction
-                        && previous.may_wait_tasks == next.may_wait_tasks
-                        && previous.plan_barrier == next.plan_barrier
+                        && previous.plan_barrier.is_some() == next.plan_barrier.is_some()
                         && previous.background_requested.is_some()
                             == next.background_requested.is_some()
                         && previous.may_cancel_tasks == next.may_cancel_tasks

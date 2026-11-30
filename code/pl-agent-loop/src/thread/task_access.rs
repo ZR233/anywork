@@ -1,4 +1,5 @@
 //! Restricted task capabilities; weak commands never keep their Thread alive.
+use super::barrier::{BarrierSignal, TaskWaitMode};
 use super::*;
 use futures::future::select_all;
 use std::{
@@ -54,19 +55,10 @@ impl CompletedTaskLedger {
     }
 }
 
-/// Wake policy for an explicitly authorized task wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum TaskWaitMode {
-    #[default]
-    AnyOrMessage,
-    Any,
-    All,
-}
-
 /// A coherent wait result; pending messages remain unconsumed until model admission.
 #[derive(Debug, Clone)]
 pub struct TaskWaitSnapshot {
+    pub mode: TaskWaitMode,
     /// Known selected tasks in request order. A pending lookup can leave an identity unresolved.
     pub tasks: Vec<task::TaskRecord>,
     pub messages_ready: bool,
@@ -90,8 +82,6 @@ pub struct TaskAccess {
     caller: String,
     may_wait: bool,
     may_cancel: bool,
-    pub(super) prepared_plan_wait:
-        Option<Result<super::plan_wait::PreparedPlanWait, Arc<crate::tool::opaque::ToolError>>>,
     pub(super) restored_plan_wait: bool,
     nested_catalog: Arc<[NestedToolDeclaration]>,
     pub(super) nested_invocations: Arc<std::sync::Mutex<Vec<String>>>,
@@ -206,7 +196,6 @@ impl TaskAccess {
             caller: format!("task:{caller}"),
             may_wait: permissions.wait,
             may_cancel: permissions.cancel,
-            prepared_plan_wait: None,
             restored_plan_wait: false,
             nested_catalog: Arc::from([]),
             nested_invocations: Arc::new(std::sync::Mutex::new(Vec::new())),
@@ -672,6 +661,7 @@ impl TaskAccess {
                     };
                 (
                     TaskWaitSnapshot {
+                        mode,
                         tasks,
                         messages_ready,
                         user_inputs_ready,
@@ -725,13 +715,12 @@ impl TaskAccess {
         }
     }
 
-    pub(super) async fn wait_for_plan_signal(
+    pub(super) async fn wait_for_barrier_signal(
         &self,
         inbox: Option<(u64, Option<&str>)>,
         deadline: tokio::time::Instant,
         cancellation: CancellationToken,
-    ) -> Result<super::plan_wait::PlanSignal, ThreadError> {
-        use super::plan_wait::PlanSignal;
+    ) -> Result<BarrierSignal, ThreadError> {
         if !self.may_wait {
             return Err(ThreadError::TaskAccessDenied);
         }
@@ -751,24 +740,24 @@ impl TaskAccess {
                     .iter()
                     .any(|input| input.state == input::InputState::Pending)
                 {
-                    return Ok(PlanSignal::Interrupted);
+                    return Ok(BarrierSignal::Interrupted);
                 }
                 if let Some((cursor, source)) = inbox {
                     if cursor < snapshot.consumed_messages {
-                        return Ok(PlanSignal::EventSourceGap);
+                        return Ok(BarrierSignal::EventSourceGap);
                     }
                     if let Some(record) = snapshot.inbox.iter().find(|record| {
                         record.sequence > cursor
                             && source.is_none_or(|id| record.message.source_id == id)
                     }) {
-                        return Ok(PlanSignal::Event(record.sequence));
+                        return Ok(BarrierSignal::Event(record.sequence));
                     }
                 }
                 if tokio::time::Instant::now() >= deadline {
                     return Ok(if inbox.is_some() {
-                        PlanSignal::TimedOut
+                        BarrierSignal::TimedOut
                     } else {
-                        PlanSignal::DelayElapsed
+                        BarrierSignal::DelayElapsed
                     });
                 }
             }

@@ -32,8 +32,7 @@ use pl_core::{
         opaque::{CallContext, Registration, ToolError},
     },
 };
-use tokio::sync::{Notify, mpsc};
-use tokio_util::sync::CancellationToken;
+use tokio::sync::Notify;
 
 use support::{response, text};
 
@@ -357,7 +356,13 @@ async fn tool_batch_injection_does_not_cancel_running_tool_and_continues_same_tu
 }
 
 #[tokio::test]
-async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
+async fn task_barrier_wakes_immediately_on_pending_immediate_input() {
+    use pl_core::thread::barrier::{
+        BarrierCondition, BarrierOutcome, BarrierPlan, BarrierResolveContext, BarrierSignal,
+        PlanBarrierCodec, TaskWaitMode,
+    };
+    use pl_core::tool::PlanSkipReason;
+
     struct HeldBgTool(Arc<Notify>);
     impl Tool for HeldBgTool {
         type Input = OpaquePayload;
@@ -389,42 +394,41 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
         }
     }
 
-    struct AccessTool {
-        started: mpsc::UnboundedSender<pl_core::thread::TaskAccess>,
-        release: Arc<Notify>,
-    }
-    impl Tool for AccessTool {
-        type Input = OpaquePayload;
-        type Context = CallContext;
-        type Output = ToolOutput;
-        type Error = ToolError;
-        fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-            static DEF: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
-                std::sync::LazyLock::new(|| {
-                    pl_agent_tool::ToolDefinition::text("AccessTool", "access").unwrap()
-                });
-            &DEF
-        }
-        async fn execute(
+    #[derive(Debug)]
+    struct ObserveTask;
+    impl PlanBarrierCodec for ObserveTask {
+        fn decode_barrier(
             &self,
-            input: OpaquePayload,
-            context: CallContext,
-        ) -> Result<ToolOutput, ToolError> {
-            self.started.send(context.tasks.clone().unwrap()).unwrap();
-            tokio::select! {
-                _ = self.release.notified() => {}
-                _ = context.cancellation.cancelled() => {
-                    return Err(ToolError::new(ThreadError::Cancelled));
+            input: &OpaquePayload,
+            _: &BarrierResolveContext<'_>,
+        ) -> Result<BarrierPlan, ToolError> {
+            Ok(BarrierPlan {
+                condition: BarrierCondition::Tasks {
+                    ids: vec![input.content().to_owned()],
+                    mode: TaskWaitMode::Any,
+                },
+                duration_ms: 30_000,
+            })
+        }
+
+        fn format_outcome(&self, outcome: BarrierOutcome) -> Result<ToolOutput, ToolError> {
+            let data = match outcome {
+                BarrierOutcome::Signal(BarrierSignal::Interrupted) => {
+                    return Ok(ToolOutput::text("saved interruption".into())
+                        .skipping_remaining(PlanSkipReason::InterruptedByInput));
                 }
-            }
-            Ok(ToolOutput::from_data(
-                serde_json::Value::String(input.content().to_owned()),
-                vec![text("access done")],
-            ))
+                BarrierOutcome::Tasks(observed) => serde_json::json!({
+                    "pendingInput": observed.user_inputs_ready,
+                    "deadlineElapsed": observed.timed_out,
+                    "observedTask": observed.tasks.first().map(|task| &task.id),
+                }),
+                other => panic!("unexpected outcome: {other:?}"),
+            };
+            Ok(ToolOutput::json(data).skipping_remaining(PlanSkipReason::InterruptedByInput))
         }
     }
 
-    // Step 0 emits HeldBgTool (runs > 1s and becomes an async TaskRecord); Step 1 emits AccessTool.
+    // The second model step observes the background task scheduled by the first.
     struct TwoCallModel(std::sync::atomic::AtomicUsize);
     impl ModelSession for TwoCallModel {
         async fn prepare(
@@ -442,9 +446,9 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
                 1 => vec![ModelToolCall {
                     presentation_contract: None,
                     rejection: None,
-                    call_id: "acc-1".into(),
-                    tool_id: "AccessTool".into(),
-                    arguments: OpaquePayload::text("acc"),
+                    call_id: "watch-1".into(),
+                    tool_id: "ObserveTask".into(),
+                    arguments: OpaquePayload::text("task:bg-1"),
                 }],
                 _ => vec![],
             };
@@ -458,8 +462,6 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
     }
 
     let bg_release = Arc::new(Notify::new());
-    let access_release = Arc::new(Notify::new());
-    let (tx, mut rx) = mpsc::unbounded_channel();
     let thread = ThreadHandle::start(
         "wait-wakeup-2".into(),
         DynModelSession::new(TwoCallModel(std::sync::atomic::AtomicUsize::new(0))),
@@ -473,13 +475,12 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
                     bg_release.clone(),
                 )))
                 .with_background_request(|_| true),
-            Registration::prepare("AccessTool".into(), OpaquePayload::text("access"))
+            Registration::prepare("ObserveTask".into(), OpaquePayload::text("observe a task"))
                 .unwrap()
-                .attach(pl_core::tool::opaque::RuntimeTool::new(AccessTool {
-                    started: tx,
-                    release: access_release.clone(),
-                }))
-                .with_task_waiting(),
+                .attach(pl_core::tool::opaque::RuntimeTool::new(HeldBgTool(
+                    bg_release.clone(),
+                )))
+                .with_plan_barrier(Arc::new(ObserveTask)),
         ])
         .await
         .unwrap();
@@ -487,39 +488,35 @@ async fn wait_tool_wakes_immediately_on_pending_immediate_input() {
         .submit_input(msg("m1", "Wait on task"), Some(driver()))
         .await
         .unwrap();
-    let access = rx.recv().await.unwrap();
-    let task_id = thread
-        .snapshot()
-        .tasks
-        .values()
-        .find(|t| t.call_id == "bg-1")
-        .unwrap()
-        .id
-        .clone();
-    let waiter = tokio::spawn(async move {
-        access
-            .wait(
-                &[task_id],
-                Duration::from_secs(30),
-                CancellationToken::new(),
-            )
-            .await
-            .unwrap()
-    });
-    tokio::task::yield_now().await;
+    wait_for(&thread, |s| s.tasks.contains_key("task:watch-1")).await;
     thread
         .submit_input(msg("m2", "Wake wait tool now"), Some(driver()))
         .await
         .unwrap();
-    let waited = tokio::time::timeout(Duration::from_secs(2), waiter)
-        .await
-        .expect("wait must wake immediately on pending immediate input")
-        .unwrap();
-    assert!(waited.user_inputs_ready);
-    assert!(!waited.timed_out);
-    access_release.notify_one();
-    bg_release.notify_one();
     wait_for(&thread, |s| s.execution.is_none() && s.inputs.is_empty()).await;
+    let delivered = thread
+        .effects()
+        .await
+        .unwrap()
+        .into_iter()
+        .flat_map(|effect| effect.deliveries.to_vec())
+        .find(|delivery| delivery.call_id == "watch-1")
+        .unwrap();
+    assert!(matches!(
+        delivered.outcome,
+        pl_core::thread::ToolOutcome::Succeeded
+    ));
+    assert_eq!(
+        delivered.output.data().unwrap(),
+        &serde_json::json!({
+            "pendingInput": true, "deadlineElapsed": false, "observedTask": "task:bg-1"
+        })
+    );
+    assert_eq!(
+        thread.snapshot().tasks["task:bg-1"].status,
+        pl_core::thread::task::TaskStatus::Running
+    );
+    bg_release.notify_one();
     thread.close().await.unwrap();
 }
 

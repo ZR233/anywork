@@ -16,7 +16,7 @@ pub(super) struct PendingCall {
     pub(super) executor: crate::tool::opaque::FrozenTool,
     pub(super) parent_call_id: Option<String>,
     pub(super) nested_plan: Option<Arc<crate::tool::opaque::ToolPlan>>,
-    pub(super) restored_wait: Option<plan_wait::PreparedPlanWait>,
+    pub(super) restored_wait: Option<barrier::PreparedBarrier>,
     pub(super) rebound_after_restart: bool,
 }
 
@@ -56,7 +56,7 @@ pub(super) struct Owner {
     pub(super) drain_waiters: Vec<oneshot::Sender<Result<(), ThreadError>>>,
     pub(super) runtime_epoch: current::RuntimeEpoch,
     pub(super) current_call: Option<current::CurrentModelCall>,
-    pub(super) current_plan_wait: Option<plan_wait::PreparedPlanWait>,
+    pub(super) current_plan_wait: Option<barrier::PreparedBarrier>,
     pub(super) current_plan_tail: Option<current::PlanTailDispatch>,
     pub(super) current_save_gate: Option<current::CurrentSaveGate>,
     pub(super) current_tail_save: Option<current::PlanTailSave>,

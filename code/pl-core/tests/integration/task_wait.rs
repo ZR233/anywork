@@ -24,6 +24,9 @@ use pl_core::model::{
 use pl_core::thread::{
     HistoryExport, StepInput, TaskAccess, ThreadEffectBatch, ThreadError, ThreadHandle,
     ToolDelivery, ToolDispatch, ToolOutcome, UsageSummary,
+    barrier::{
+        BarrierCondition, BarrierOutcome, BarrierPlan, BarrierResolveContext, PlanBarrierCodec,
+    },
     cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
     history_sink::{HistorySink, HistorySinkHandle},
     inbox::ThreadMessage,
@@ -31,6 +34,7 @@ use pl_core::thread::{
 };
 use pl_core::tool::{
     ToolFailureKind, ToolOutput,
+    execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
     opaque::{CallContext, Registration, ToolError},
 };
 use pretty_assertions::assert_eq;
@@ -156,6 +160,51 @@ struct AccessTool {
     release: Arc<Notify>,
 }
 
+impl AccessTool {
+    async fn retain(&self, context: &CallContext) -> Result<(), ToolError> {
+        let access = context
+            .tasks
+            .clone()
+            .expect("a running call owns its task access");
+        self.started.send(access).expect("the test observes access");
+        tokio::select! {
+            _ = self.release.notified() => Ok(()),
+            _ = context.cancellation.cancelled() => Err(ToolError::new(ThreadError::Cancelled)),
+        }
+    }
+}
+
+impl ExecutionPolicy for AccessTool {
+    async fn authorize(
+        &self,
+        _: &OpaquePayload,
+        context: &CallContext,
+    ) -> Result<ExecutionGrant, ToolError> {
+        self.retain(context).await?;
+        Ok(ExecutionGrant::default())
+    }
+}
+
+#[derive(Debug)]
+struct AccessBarrier;
+
+impl PlanBarrierCodec for AccessBarrier {
+    fn decode_barrier(
+        &self,
+        _: &OpaquePayload,
+        _: &BarrierResolveContext<'_>,
+    ) -> Result<BarrierPlan, ToolError> {
+        Ok(BarrierPlan {
+            condition: BarrierCondition::Delay,
+            duration_ms: 1,
+        })
+    }
+
+    fn format_outcome(&self, _: BarrierOutcome) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::text("barrier finished".into()))
+    }
+}
+
 impl pl_agent_tool::Tool for AccessTool {
     type Input = pl_core::context::OpaquePayload;
     type Context = pl_core::tool::opaque::CallContext;
@@ -179,17 +228,7 @@ impl pl_agent_tool::Tool for AccessTool {
         input: OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        let access = context
-            .tasks
-            .clone()
-            .expect("a running call owns its task access");
-        self.started.send(access).expect("the test observes access");
-        tokio::select! {
-            _ = self.release.notified() => {}
-            _ = context.cancellation.cancelled() => {
-                return Err(ToolError::new(ThreadError::Cancelled));
-            }
-        }
+        self.retain(&context).await?;
         Ok(ToolOutput::from_data(
             serde_json::Value::String(input.content().to_owned()),
             vec![text("waiter finished")],
@@ -721,23 +760,32 @@ impl Harness {
     ) {
         let (started, mut ready) = mpsc::unbounded_channel();
         let release = Arc::new(Notify::new());
-        let registration = Registration::prepare("waiter".into(), OpaquePayload::text("waiter"))
-            .unwrap()
-            .attach(pl_core::tool::opaque::RuntimeTool::new(AccessTool {
-                started,
-                release: release.clone(),
-            }));
+        let prepared =
+            Registration::prepare("waiter".into(), OpaquePayload::text("waiter")).unwrap();
+        let observer = AccessTool {
+            started,
+            release: release.clone(),
+        };
+        let registration = if waiting {
+            // Exercise low-level reads against an admitted barrier's TaskAccess while the
+            // execution policy holds the barrier before its own observation begins.
+            prepared
+                .attach(pl_core::tool::opaque::RuntimeTool::new(FastTool {
+                    fail: false,
+                }))
+                .with_plan_barrier(Arc::new(AccessBarrier))
+                .with_execution_policy(ExecutionPolicyHandle::new(observer))
+        } else {
+            prepared
+                .attach(pl_core::tool::opaque::RuntimeTool::new(observer))
+                .foreground_coexisting()
+        };
         let registration = if let Some(authority) = authority {
             registration
                 .with_authorization(authority)
                 .with_task_cancellation()
         } else {
             registration
-        };
-        let registration = if waiting {
-            registration.with_task_waiting()
-        } else {
-            registration.foreground_coexisting()
         };
         self.thread
             .register_tools(vec![
@@ -1185,7 +1233,11 @@ async fn revoked_authority_denies_wait_and_cancel_without_replacing_the_registry
         harness.thread.snapshot().tasks[&target.id].status,
         TaskStatus::Running
     );
-    finish(release, runner).await;
+    release.notify_waiters();
+    assert!(
+        matches!(runner.await.unwrap(), Err(ThreadError::Tool(error))
+        if error.source.downcast_ref::<ThreadError>().is_some_and(|source| matches!(source, ThreadError::ToolPermissionRevoked)))
+    );
     harness.thread.close().await.unwrap();
 }
 
@@ -1280,7 +1332,11 @@ async fn wait_rejects_identity_authorization_and_stale_callers() {
         waiting.await,
         Err(ThreadError::ToolPermissionRevoked)
     ));
-    finish(revoked_release, revoked_runner).await;
+    revoked_release.notify_waiters();
+    assert!(
+        matches!(revoked_runner.await.unwrap(), Err(ThreadError::Tool(error))
+        if error.source.downcast_ref::<ThreadError>().is_some_and(|source| matches!(source, ThreadError::ToolPermissionRevoked)))
+    );
     harness.thread.close().await.unwrap();
 }
 

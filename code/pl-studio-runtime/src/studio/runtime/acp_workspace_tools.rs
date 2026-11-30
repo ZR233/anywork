@@ -24,6 +24,7 @@ use pl_studio_mcp::{HostContent, HostResult};
 use pl_tool::{
     collaboration::control::{AgentCallContext, ControlError},
     invocation::{CommandTask, CommandTaskAccess, WorkspaceInvocation},
+    task_control::TaskStatusView,
 };
 use std::{
     collections::BTreeMap,
@@ -456,8 +457,8 @@ impl WorkspaceTools {
             Some(Err(_)) => TaskStatus::Failed,
         }
     }
-    fn view(&self, task: &ExecutionSnapshot) -> pl_core::thread::task::TaskStatusView {
-        pl_core::thread::task::TaskStatusView {
+    fn view(&self, task: &ExecutionSnapshot) -> TaskStatusView {
+        TaskStatusView {
             task_id: task.identity.task_id.clone(),
             tool_id: task.identity.tool_id.clone(),
             status: self.status(task),

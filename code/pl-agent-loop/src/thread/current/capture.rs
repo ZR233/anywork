@@ -291,7 +291,7 @@ impl Owner {
             let Some(executor) = tools.get(&call.tool_id) else {
                 return Ok(None);
             };
-            if index == 0 && !executor.is_plan_wait() {
+            if index == 0 && executor.plan_barrier().is_none() {
                 return Ok(None);
             }
             bindings.push(PendingCall {

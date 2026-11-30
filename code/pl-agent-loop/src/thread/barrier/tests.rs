@@ -8,13 +8,178 @@ use crate::{
         ModelStepLimit, ThreadHandle, TurnInput,
         inbox::ThreadMessage,
         input::{InputPurpose, ThreadInput},
+        task::TaskStatus,
+    },
+    tool::{
+        PlanSkipReason,
+        opaque::{CallContext, Registration},
     },
 };
+use pl_agent_tool::{ToolDefinition, ToolHandle};
 use serde_json::{Value, json};
-use std::{io::Write, path::PathBuf};
+use std::{io::Write, path::PathBuf, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
 struct OnePlan(Vec<ModelToolCall>);
+
+const GATE_TOOL: &str = "dependency_gate";
+
+#[derive(Debug)]
+struct Gate;
+
+impl pl_agent_tool::Tool for Gate {
+    type Input = OpaquePayload;
+    type Context = CallContext;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        static DEFINITION: std::sync::LazyLock<ToolDefinition> = std::sync::LazyLock::new(|| {
+            ToolDefinition::json(GATE_TOOL, "Observe a dependency", json!({"type":"object"}))
+                .unwrap()
+        });
+        &DEFINITION
+    }
+
+    async fn execute(&self, _: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
+        panic!("the Thread must execute the barrier through its codec")
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "observe", rename_all = "snake_case")]
+enum GateInput {
+    Timer {
+        millis: u64,
+    },
+    Predecessors {
+        indices: Vec<usize>,
+    },
+    Message {
+        cursor: Option<u64>,
+        sender: Option<String>,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("gate could not format {0:?}")]
+struct GateFormatError(BarrierSignal);
+
+#[derive(Debug, Default)]
+struct GateCodec {
+    format_error: Option<BarrierSignal>,
+}
+
+impl PlanBarrierCodec for GateCodec {
+    fn decode_barrier(
+        &self,
+        arguments: &OpaquePayload,
+        ctx: &BarrierResolveContext<'_>,
+    ) -> Result<BarrierPlan, ToolError> {
+        let input: GateInput = serde_json::from_str(arguments.content()).map_err(ToolError::new)?;
+        let (condition, duration_ms) = match input {
+            GateInput::Timer { millis } => (BarrierCondition::Delay, millis),
+            GateInput::Message { cursor, sender } => (
+                BarrierCondition::Inbox {
+                    after_cursor: cursor.unwrap_or_else(|| ctx.inbox_cursor()),
+                    source_id: sender,
+                },
+                60_000,
+            ),
+            GateInput::Predecessors { indices } => {
+                let ids = indices
+                    .into_iter()
+                    .map(|index| {
+                        ctx.preceding_task(index).ok_or_else(|| {
+                            ToolError::new(std::io::Error::other("unknown predecessor"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                (
+                    BarrierCondition::Tasks {
+                        ids,
+                        mode: TaskWaitMode::All,
+                    },
+                    60_000,
+                )
+            }
+        };
+        Ok(BarrierPlan {
+            condition,
+            duration_ms,
+        })
+    }
+
+    fn format_outcome(&self, outcome: BarrierOutcome) -> Result<ToolOutput, ToolError> {
+        let (status, skip, cursor) = match outcome {
+            BarrierOutcome::Tasks(ref tasks) if tasks.user_inputs_ready => (
+                "interrupted_by_input",
+                Some(PlanSkipReason::InterruptedByInput),
+                None,
+            ),
+            BarrierOutcome::Tasks(ref tasks) if tasks.timed_out => {
+                ("timed_out", Some(PlanSkipReason::WaitTimedOut), None)
+            }
+            BarrierOutcome::Tasks(ref tasks)
+                if tasks
+                    .tasks
+                    .iter()
+                    .all(|task| task.status == TaskStatus::Succeeded) =>
+            {
+                ("all_succeeded", None, None)
+            }
+            BarrierOutcome::Tasks(_) => ("failed", Some(PlanSkipReason::WaitFailed), None),
+            BarrierOutcome::Signal(signal) => {
+                if self.format_error == Some(signal) {
+                    return Err(ToolError::operation(
+                        GateFormatError(signal),
+                        ToolOutput::json(json!({"unformatted": true})),
+                    ));
+                }
+                match signal {
+                    BarrierSignal::Interrupted => (
+                        "interrupted_by_input",
+                        Some(PlanSkipReason::InterruptedByInput),
+                        None,
+                    ),
+                    BarrierSignal::DelayElapsed => ("delay_elapsed", None, None),
+                    BarrierSignal::Event(cursor) => ("event_received", None, Some(cursor)),
+                    BarrierSignal::EventSourceGap => {
+                        ("event_source_gap", Some(PlanSkipReason::WaitFailed), None)
+                    }
+                    BarrierSignal::TimedOut => {
+                        ("timed_out", Some(PlanSkipReason::WaitTimedOut), None)
+                    }
+                }
+            }
+        };
+        let mut data = json!({"gate": status});
+        if let Some(cursor) = cursor {
+            data["matched"] = json!(cursor);
+        }
+        if let BarrierOutcome::Tasks(tasks) = outcome {
+            data["observed"] = json!(
+                tasks
+                    .tasks
+                    .iter()
+                    .map(|task| task.id.as_str())
+                    .collect::<Vec<_>>()
+            );
+        }
+        let output = ToolOutput::json(data);
+        Ok(match skip {
+            Some(reason) => output.skipping_remaining(reason),
+            None => output,
+        })
+    }
+}
+
+fn gate_registration(codec: GateCodec) -> Registration {
+    Registration::prepare(GATE_TOOL.into(), OpaquePayload::text(GATE_TOOL))
+        .unwrap()
+        .attach(ToolHandle::new(Gate))
+        .with_plan_barrier(Arc::new(codec))
+}
 
 #[derive(Debug)]
 struct AppendMarker {
@@ -138,28 +303,25 @@ fn call(id: &str, tool: &str, input: Value) -> ModelToolCall {
 }
 
 async fn a_wait(input: Value, with_dependent: bool) -> ThreadHandle {
-    let mut calls = vec![call("wait", "wait", input)];
+    let mut calls = vec![call("wait", GATE_TOOL, input)];
     if with_dependent {
         calls.push(call(
             "dependent",
-            "wait",
-            json!({"kind":"delay","durationMs":1}),
+            GATE_TOOL,
+            json!({"observe":"timer","millis":1}),
         ));
     }
     start_plan(calls, vec![]).await
 }
 
 async fn start_plan(calls: Vec<ModelToolCall>, mut tools: Vec<Registration>) -> ThreadHandle {
+    tools.push(gate_registration(GateCodec::default()));
+    start_thread(calls, tools).await
+}
+
+async fn start_thread(calls: Vec<ModelToolCall>, tools: Vec<Registration>) -> ThreadHandle {
     let thread =
         ThreadHandle::start("plan-wait".into(), DynModelSession::new(OnePlan(calls))).unwrap();
-    let definition = ToolDefinition::json(
-        "wait",
-        "Native waiting",
-        pl_agent_tool::typed::input_schema_for::<WaitSpec>(),
-    )
-    .unwrap();
-    let prepared = Registration::prepare("wait".into(), OpaquePayload::text("wait")).unwrap();
-    tools.push(PlanWait::registration(definition, prepared));
     thread.register_tools(tools).await.unwrap();
     thread
 }
@@ -227,7 +389,7 @@ async fn send(thread: &ThreadHandle, id: &str, source_id: &str) -> u64 {
 
 #[tokio::test(start_paused = true)]
 async fn delay_releases_the_plan_only_when_its_timer_elapses() {
-    let thread = a_wait(json!({"kind":"delay","durationMs":5000}), true).await;
+    let thread = a_wait(json!({"observe":"timer","millis":5000}), true).await;
     let run = run_wait(&thread);
     wait_started(&thread).await;
     let current = thread
@@ -253,6 +415,12 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
         tokio::time::Instant::now()
     );
     restored.close().await.unwrap();
+    thread
+        .register_tools(vec![gate_registration(GateCodec {
+            format_error: Some(BarrierSignal::DelayElapsed),
+        })])
+        .await
+        .unwrap();
     tokio::time::advance(Duration::from_secs(4)).await;
     assert!(!run.is_finished());
     assert!(
@@ -263,9 +431,9 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
             .any(|task| task.call_id == "dependent")
     );
     run.await.unwrap().unwrap();
-    assert_eq!(result_of(&thread, "wait").await["status"], "delay_elapsed");
+    assert_eq!(result_of(&thread, "wait").await["gate"], "delay_elapsed");
     assert_eq!(
-        result_of(&thread, "dependent").await["status"],
+        result_of(&thread, "dependent").await["gate"],
         "delay_elapsed"
     );
     let current = thread
@@ -274,6 +442,63 @@ async fn delay_releases_the_plan_only_when_its_timer_elapses() {
         .unwrap();
     assert!(current.state.plan_wait.is_none());
     thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn formatter_failure_commits_the_original_error_and_clears_the_barrier() {
+    use crate::{thread::ToolOutcome, tool::opaque::ToolFailureKind};
+
+    for signal in [BarrierSignal::Interrupted, BarrierSignal::DelayElapsed] {
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("unexpected-tail");
+        let thread = start_thread(
+            vec![
+                call("wait", GATE_TOOL, json!({"observe":"timer","millis":10})),
+                call("dependent", "append_marker", json!({})),
+            ],
+            vec![
+                gate_registration(GateCodec {
+                    format_error: Some(signal),
+                }),
+                append_marker(marker.clone()),
+            ],
+        )
+        .await;
+        run_wait(&thread).await.unwrap().unwrap();
+        let deliveries = thread
+            .effects()
+            .await
+            .unwrap()
+            .into_iter()
+            .flat_map(|effect| effect.deliveries.to_vec())
+            .collect::<Vec<_>>();
+        let delivery = deliveries
+            .iter()
+            .find(|delivery| delivery.call_id == "wait")
+            .unwrap();
+        let ToolOutcome::Failed(error) = &delivery.outcome else {
+            panic!("expected formatter failure, got {:?}", delivery.outcome);
+        };
+        assert_eq!(error.kind(), ToolFailureKind::Operation);
+        assert_eq!(
+            error.source.downcast_ref::<GateFormatError>(),
+            Some(&GateFormatError(signal))
+        );
+        assert_eq!(delivery.output.data(), Some(&json!({"unformatted":true})));
+        assert_eq!(
+            result_of(&thread, "dependent").await,
+            json!({"status":"skipped","reason":"wait_failed"})
+        );
+        assert!(!marker.exists());
+        let current = thread
+            .capture_current(CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(current.state.plan_wait.is_none());
+        assert!(current.state.plan_tail.is_none());
+        current.state.context.validate_complete().unwrap();
+        thread.close().await.unwrap();
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -289,7 +514,7 @@ async fn saved_tail_intent_gates_the_first_dependent_call() {
         let marker = directory.path().join("effect");
         let thread = start_plan(
             vec![
-                call("wait", "wait", json!({"kind":"delay","durationMs":60000})),
+                call("wait", GATE_TOOL, json!({"observe":"timer","millis":60000})),
                 call("dependent", "append_marker", json!({})),
             ],
             vec![append_marker(marker.clone())],
@@ -479,8 +704,8 @@ async fn interrupt_preserves_wait_and_background_task_until_the_new_execution_re
             call("background", "deferred", json!({})),
             call(
                 "wait",
-                "wait",
-                json!({"kind":"task","mode":"all","refs":[{"callIndex":0}]}),
+                GATE_TOOL,
+                json!({"observe":"predecessors","indices":[0]}),
             ),
             call("dependent", "append_marker", json!({})),
         ],
@@ -545,7 +770,10 @@ async fn interrupt_preserves_wait_and_background_task_until_the_new_execution_re
     .await
     .unwrap();
     finished.context.validate_complete().unwrap();
-    assert_eq!(result_of(&thread, "wait").await["status"], "all_succeeded");
+    assert_eq!(
+        result_of(&thread, "wait").await,
+        json!({"gate":"all_succeeded", "observed":["task:background"]})
+    );
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "started\n");
     let repeat = thread.resume_execution(request, options).await.unwrap();
     assert_eq!(repeat.disposition, ContinuationDisposition::Effective);
@@ -567,8 +795,8 @@ async fn cold_resume_with_one_completed_task_preserves_its_body_and_does_not_rep
             call("b", "quick", json!({})),
             call(
                 "wait",
-                "wait",
-                json!({"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}),
+                GATE_TOOL,
+                json!({"observe":"predecessors","indices":[0,1]}),
             ),
             call("dependent", "append_marker", json!({})),
         ],
@@ -608,31 +836,40 @@ async fn cold_resume_with_one_completed_task_preserves_its_body_and_does_not_rep
             .iter()
             .any(|record| record.message.source_id == "task:b")
     );
-    let encoded = serde_json::to_vec(&saved).unwrap();
+    let encoded = serde_json::to_value(&saved).unwrap();
+    assert_eq!(
+        encoded["state"]["planWait"]["condition"],
+        json!({
+            "kind":"tasks", "ids":["task:a","task:b"], "mode":"all"
+        })
+    );
     source.close().await.unwrap();
     assert!(run.await.unwrap().is_err());
 
-    for add_input in [false, true] {
+    for (add_input, legacy) in [(false, false), (true, false), (true, true)] {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut checkpoint = encoded.clone();
+        if legacy {
+            checkpoint["state"]["planWait"]
+                .as_object_mut()
+                .unwrap()
+                .remove("interruptedOutput")
+                .unwrap();
+        }
         let restored = ThreadHandle::restore_current(
-            serde_json::from_slice::<ThreadCurrent>(&encoded).unwrap(),
+            serde_json::from_value::<ThreadCurrent>(checkpoint).unwrap(),
             Some(DynModelSession::new(RecordNextRequest(seen.clone()))),
         )
         .unwrap();
-        let definition = ToolDefinition::json(
-            "wait",
-            "Native waiting",
-            pl_agent_tool::typed::input_schema_for::<WaitSpec>(),
-        )
-        .unwrap();
-        let prepared = Registration::prepare("wait".into(), OpaquePayload::text("wait")).unwrap();
-        restored
-            .register_tools(vec![
-                PlanWait::registration(definition, prepared),
-                append_marker(marker.clone()),
-            ])
-            .await
-            .unwrap();
+        if !add_input {
+            restored
+                .register_tools(vec![
+                    gate_registration(GateCodec::default()),
+                    append_marker(marker.clone()),
+                ])
+                .await
+                .unwrap();
+        }
         restored
             .attach_current_save_gate(CurrentSaveGate::new(|_, _| Box::pin(async { Ok(()) })))
             .await
@@ -690,6 +927,47 @@ async fn cold_resume_with_one_completed_task_preserves_its_body_and_does_not_rep
         assert!(b[0].1.content.iter().any(|content| matches!(content,
             ContextContent::Text { text } if text.contains("released"))));
         if add_input {
+            let receipts = context
+                .records
+                .iter()
+                .filter(|record| record.id.starts_with("current:redirect:"))
+                .collect::<Vec<_>>();
+            let skipped = json!({"status":"skipped","reason":"interrupted_by_input"});
+            let expected = if legacy {
+                skipped.clone()
+            } else {
+                json!({"gate":"interrupted_by_input"})
+            };
+            assert_eq!(receipts.len(), 2);
+            assert_eq!(
+                receipts[0].source,
+                ContextSource::ToolResult {
+                    call_id: "wait".into(),
+                    tool_id: GATE_TOOL.into()
+                }
+            );
+            assert_eq!(
+                receipts[0].tool_data,
+                pl_agent_tool::ToolData::Value(expected.clone())
+            );
+            assert_eq!(receipts[0].content, ToolOutput::json(expected).content());
+            assert_eq!(
+                receipts[1].source,
+                ContextSource::ToolResult {
+                    call_id: "dependent".into(),
+                    tool_id: "append_marker".into()
+                }
+            );
+            assert_eq!(
+                receipts[1].tool_data,
+                pl_agent_tool::ToolData::Value(skipped)
+            );
+            let current = restored
+                .capture_current(CancellationToken::new())
+                .await
+                .unwrap();
+            assert!(current.state.plan_wait.is_none());
+            assert!(current.state.plan_tail.is_none());
             assert!(
                 b[0].0
                     < context
@@ -776,7 +1054,7 @@ async fn a_paused_direct_join_reuses_the_completed_call_and_preserves_its_tail()
 async fn a_paused_plan_accepts_new_input_or_stops_without_dispatching_the_tail() {
     use super::super::input::InputDriverOptions;
     for stop in [true, false] {
-        let thread = a_wait(json!({"kind":"delay","durationMs":60000}), true).await;
+        let thread = a_wait(json!({"observe":"timer","millis":60000}), true).await;
         let run = run_wait(&thread);
         wait_started(&thread).await;
         let id = thread.snapshot().execution.as_ref().unwrap().id.clone();
@@ -830,7 +1108,7 @@ async fn a_paused_plan_accepts_new_input_or_stops_without_dispatching_the_tail()
             .await
             .unwrap();
             assert_eq!(
-                result_of(&thread, "wait").await["status"],
+                result_of(&thread, "wait").await["gate"],
                 "interrupted_by_input"
             );
             assert_eq!(result_of(&thread, "dependent").await["status"], "skipped");
@@ -849,12 +1127,12 @@ async fn cold_resume_rechecks_saved_deadline_and_inbox_before_releasing_the_orig
 
     for (parameters, expected, executes_tail) in [
         (
-            json!({"kind":"delay","durationMs":60000}),
+            json!({"observe":"timer","millis":60000}),
             "delay_elapsed",
             true,
         ),
         (
-            json!({"kind":"event","source":"inbox","afterCursor":0}),
+            json!({"observe":"message","cursor":0}),
             "event_source_gap",
             false,
         ),
@@ -863,7 +1141,7 @@ async fn cold_resume_rechecks_saved_deadline_and_inbox_before_releasing_the_orig
         let marker = directory.path().join("effect");
         let source = start_plan(
             vec![
-                call("wait", "wait", parameters),
+                call("wait", GATE_TOOL, parameters),
                 call("dependent", "append_marker", json!({})),
             ],
             vec![append_marker(marker.clone())],
@@ -895,16 +1173,9 @@ async fn cold_resume_rechecks_saved_deadline_and_inbox_before_releasing_the_orig
             Some(DynModelSession::new(OnePlan(vec![]))),
         )
         .unwrap();
-        let definition = ToolDefinition::json(
-            "wait",
-            "Native waiting",
-            pl_agent_tool::typed::input_schema_for::<WaitSpec>(),
-        )
-        .unwrap();
-        let prepared = Registration::prepare("wait".into(), OpaquePayload::text("wait")).unwrap();
         restored
             .register_tools(vec![
-                PlanWait::registration(definition, prepared),
+                gate_registration(GateCodec::default()),
                 append_marker(marker.clone()),
             ])
             .await
@@ -951,7 +1222,7 @@ async fn cold_resume_rechecks_saved_deadline_and_inbox_before_releasing_the_orig
                 state.execution, state.input_execution, state.tasks
             );
         });
-        assert_eq!(result_of(&restored, "wait").await["status"], expected);
+        assert_eq!(result_of(&restored, "wait").await["gate"], expected);
         let repeated = restored.resume_execution(resume, options).await.unwrap();
         assert_eq!(repeated.execution_id, accepted.execution_id);
         assert_eq!(repeated.disposition, ContinuationDisposition::Effective);
@@ -968,7 +1239,7 @@ async fn cold_resume_rechecks_saved_deadline_and_inbox_before_releasing_the_orig
 
 #[tokio::test(start_paused = true)]
 async fn user_input_interrupts_delay_and_skips_its_dependency_once() {
-    let thread = a_wait(json!({"kind":"delay","durationMs":5000}), true).await;
+    let thread = a_wait(json!({"observe":"timer","millis":5000}), true).await;
     let run = run_wait(&thread);
     wait_started(&thread).await;
     let input = ThreadInput {
@@ -980,7 +1251,7 @@ async fn user_input_interrupts_delay_and_skips_its_dependency_once() {
     thread.submit_input(input, None).await.unwrap();
     run.await.unwrap().unwrap();
     assert_eq!(
-        result_of(&thread, "wait").await["status"],
+        result_of(&thread, "wait").await["gate"],
         "interrupted_by_input"
     );
     assert_eq!(result_of(&thread, "dependent").await["status"], "skipped");
@@ -1001,10 +1272,10 @@ async fn user_input_interrupts_delay_and_skips_its_dependency_once() {
 async fn inbox_wait_uses_a_matching_event_or_reports_an_expired_cursor() {
     for (expired, anchored) in [(false, false), (true, false), (false, true)] {
         let mut arguments = json!({
-                "kind":"event","source":"inbox","afterCursor":0,"match":{"sourceId":"wanted"}
+                "observe":"message","cursor":0,"sender":"wanted"
         });
         if anchored {
-            arguments.as_object_mut().unwrap().remove("afterCursor");
+            arguments.as_object_mut().unwrap().remove("cursor");
         }
         let thread = a_wait(arguments, false).await;
         if expired || anchored {
@@ -1017,14 +1288,11 @@ async fn inbox_wait_uses_a_matching_event_or_reports_an_expired_cursor() {
             assert!(!run.is_finished());
             let cursor = send(&thread, "matching-event", "wanted").await;
             run.await.unwrap().unwrap();
-            assert_eq!(result_of(&thread, "wait").await["eventCursor"], cursor);
-            assert_eq!(result_of(&thread, "wait").await["status"], "event_received");
+            assert_eq!(result_of(&thread, "wait").await["matched"], cursor);
+            assert_eq!(result_of(&thread, "wait").await["gate"], "event_received");
         } else {
             run.await.unwrap().unwrap();
-            assert_eq!(
-                result_of(&thread, "wait").await["status"],
-                "event_source_gap"
-            );
+            assert_eq!(result_of(&thread, "wait").await["gate"], "event_source_gap");
         }
         thread.close().await.unwrap();
     }
