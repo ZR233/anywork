@@ -1,9 +1,16 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/file_reading_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_markdown.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
+import 'package:anywork/src/features/shell/studio_shell.dart';
 import 'package:anywork/src/features/todo/todo_panel.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/l10n/studio_l10n.dart';
@@ -11,9 +18,15 @@ import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/models.dart' hide PlanConfirmationView;
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../support/chat_fixtures.dart';
+import '../support/pump_client_future.dart';
+import '../support/recording_demo_transport.dart';
+import '../support/test_app_lifecycle.dart';
+import '../support/test_statistics_feed.dart';
 import 'acp_components_support.dart';
 
 Widget _zhApp(Widget child) => MaterialApp(
@@ -486,6 +499,301 @@ void main() {
         await tester.sendKeyEvent(LogicalKeyboardKey.escape);
         await tester.pumpAndSettle();
         expect(find.byKey(StudioDriverKeys.rightSidebar), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'Plan history reads the selected receipt and keeps the pending Plan and feedback isolated',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1200, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        const threadId = 'thread-main';
+        const pending = '# Current implementation\n\nCurrent pending body.';
+        const old = '# Previous approval\n\nEarlier approved body.';
+        const revised = '# Requested revision\n\nFrozen revision body.';
+        final oldBytes = utf8.encode(old).length;
+        final oldRef = BodyRef(
+          databaseId: 'history',
+          ownerEventId: 'event-old-plan',
+          bodyKey: 'plan.document',
+          bodyId: 'old-plan-document',
+          role: 'body',
+          byteLength: oldBytes,
+        );
+        final oldRead = Completer<BodyWindow>();
+        final transport = RecordingDemoTransport()
+          ..onFeedOpened = (feed) {
+            feed.mapReset = (reset) => TimelineReset(
+              items: [
+                TimelinePlanResolution(
+                  id: 'old-plan',
+                  seq: 1,
+                  decision: 'approved',
+                  documentRef: oldRef,
+                ),
+                const TimelinePlanResolution(
+                  id: 'revised-plan',
+                  seq: 2,
+                  decision: 'revisionRequested',
+                  document: revised,
+                  feedback: 'Keep the earlier notes',
+                ),
+                TimelineUserMessage(
+                  id: 'plan-notes',
+                  seq: 3,
+                  channel: 'user',
+                  text: 'Plan notes',
+                  attachments: const [
+                    {
+                      'id': 'notes',
+                      'modality': 'file',
+                      'mediaType': 'text/markdown',
+                      'byteSize': 0,
+                      'filename': 'notes.md',
+                    },
+                  ],
+                ),
+              ],
+              hasMoreOlder: false,
+              revision: reset.revision,
+            );
+            feed.onReadBody = (_, _, _) => oldRead.future;
+          };
+        final graph = testAppGraph(
+          transport: transport,
+          statisticsFeed: const TestStatisticsFeedPort(),
+          clientId: 'history-plan-sidebar',
+        );
+        await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
+        await pumpClientFuture(
+          tester,
+          (graph
+                ..timeline.updateReadDemand(chatDemand)
+                ..setConversationPageVisible(true))
+              .client
+              .directoryCommands
+              .selectThread(threadId),
+          'select thread',
+        );
+        transport.seedConversationState(
+          threadId,
+          (workspace) => workspace.copyWith(
+            interactions: [
+              const PendingInteraction(
+                id: 'current-plan',
+                threadId: threadId,
+                turnId: 'current-turn',
+                kind: InteractionKind.userInput,
+                title: 'Current implementation',
+                body: pending,
+                payload: UserInputInteractionPayload(
+                  questions: [
+                    UserQuestionView(
+                      id: agentSessionPlanConfirmationQuestionId,
+                      header: 'Current implementation',
+                      question: pending,
+                      isSecret: false,
+                      options: [],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+            runtime: workspace.runtime.copyWith(
+              plan: PlanRuntimeView(
+                revision: 3,
+                state: PlanRuntimePhase.awaitingConfirmation,
+                updatedAt: DateTime.utc(2026, 4, 2),
+                document: const PlanDocumentView(
+                  version: 3,
+                  markdown: pending,
+                  contentHash: 'current-pending-plan',
+                ),
+              ),
+            ),
+            activity: null,
+          ),
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [appGraphProvider.overrideWithValue(graph)],
+            child: _zhApp(const AgentWorkspacePane(threadId: threadId)),
+          ),
+        );
+        final body = find.byKey(StudioDriverKeys.planDetailsMarkdown);
+        String displayedPlan() => tester.widget<TimelineMarkdown>(body).text;
+        final sidebar = find.byKey(StudioDriverKeys.rightSidebar);
+        final currentTab = find.byKey(StudioDriverKeys.rightSidebarTab('plan'));
+        final historyTab = find.byKey(
+          StudioDriverKeys.rightSidebarTab('planHistory'),
+        );
+        final divider = find.byKey(StudioDriverKeys.rightSidebarResizeHandle);
+        final approve = find.byKey(StudioDriverKeys.planApprove);
+        final feedbackInput = find.byKey(StudioDriverKeys.planFeedbackInput);
+        final oldCard = find.byKey(
+          StudioDriverKeys.timelinePlanReceipt('old-plan'),
+        );
+        final revisedCard = find.byKey(
+          StudioDriverKeys.timelinePlanReceipt('revised-plan'),
+        );
+        await pumpClientUntil(
+          tester,
+          () => body.evaluate().isNotEmpty && approve.evaluate().isNotEmpty,
+          'current pending Plan opens',
+        );
+        final feed = transport.feedFor(threadId);
+        expect(displayedPlan(), pending);
+        expect(divider, findsNothing);
+        expect(
+          tester.getRect(sidebar).bottom,
+          lessThan(tester.getRect(approve).top),
+        );
+        expect(historyTab, findsNothing);
+        expect(feed.bodyRequests, isEmpty);
+
+        await tester.enterText(feedbackInput, 'Current draft feedback');
+        final approvalElement = tester.element(approve);
+        await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
+        await pumpClientUntil(
+          tester,
+          () => oldCard.hitTestable().evaluate().isNotEmpty,
+          'history card visible after splitting the current Plan',
+        );
+        expect(feed.bodyRequests, isEmpty);
+        await tester.tap(oldCard);
+        await pumpClientUntil(
+          tester,
+          () => feed.bodyRequests.isNotEmpty,
+          'opening the old receipt requests its frozen body',
+        );
+        expect(feed.bodyRequests.single, (
+          reference: oldRef,
+          offset: 0,
+          maxBytes: 64 * 1024,
+        ));
+        expect(historyTab.hitTestable(), findsOneWidget);
+        expect(currentTab, findsOneWidget);
+        expect(divider, findsOneWidget);
+        expect(body, findsNothing);
+        expect(find.descendant(of: sidebar, matching: approve), findsNothing);
+
+        await tester.tap(revisedCard);
+        await tester.pump();
+        expect(displayedPlan(), revised);
+        expect(find.text('Keep the earlier notes'), findsOneWidget);
+        oldRead.complete(
+          BodyWindow(offset: 0, text: old, totalBytes: oldBytes, eof: true),
+        );
+        await tester.pump();
+        expect(displayedPlan(), revised);
+        expect(feed.bodyRequests, hasLength(1));
+
+        await tester.binding.setSurfaceSize(const Size(640, 900));
+        await tester.pump();
+        final scrim = find.byKey(StudioDriverKeys.rightSidebarOverlayScrim);
+        expect(scrim, findsOneWidget);
+        expect(divider, findsNothing);
+        expect(displayedPlan(), revised);
+        await tester.tapAt(const Offset(32, 200));
+        await tester.pump();
+        expect(sidebar, findsNothing);
+        await tester.binding.setSurfaceSize(const Size(1200, 900));
+        await tester.pump();
+
+        await tester.tap(revisedCard);
+        await tester.pump();
+        expect(displayedPlan(), revised);
+        expect(divider, findsOneWidget);
+        await tester.tap(revisedCard);
+        await tester.pump();
+        expect(sidebar, findsNothing);
+        await tester.tap(revisedCard);
+        await tester.pump();
+        expect(displayedPlan(), revised);
+
+        await tester.tap(oldCard);
+        await pumpClientUntil(
+          tester,
+          () => body.evaluate().isNotEmpty && displayedPlan() == old,
+          'reopening the earlier receipt reads its own body',
+        );
+        expect(feed.bodyRequests.map((read) => read.reference), [
+          oldRef,
+          oldRef,
+        ]);
+        expect(find.text('Keep the earlier notes'), findsNothing);
+        await tester.tap(revisedCard);
+        await tester.pump();
+        expect(displayedPlan(), revised);
+
+        await tester.tap(currentTab);
+        await pumpClientUntil(
+          tester,
+          () => body.evaluate().isNotEmpty && displayedPlan() == pending,
+          'the pending tab returns to its own document',
+        );
+        expect(find.text('Current draft feedback'), findsOneWidget);
+        expect(tester.element(approve), same(approvalElement));
+        await tester.tap(historyTab);
+        await tester.pump();
+        expect(displayedPlan(), revised);
+        await tester.tap(
+          find.byKey(StudioDriverKeys.rightSidebarPlanHistoryClose),
+        );
+        await pumpClientUntil(
+          tester,
+          () => body.evaluate().isNotEmpty && displayedPlan() == pending,
+          'closing history restores the pending tab',
+        );
+        expect(historyTab, findsNothing);
+        expect(divider, findsOneWidget);
+        expect(find.text('Current draft feedback'), findsOneWidget);
+
+        final notesCard = find.descendant(
+          of: find.byKey(StudioDriverKeys.timelineRow('plan-notes')),
+          matching: find.text('notes.md'),
+        );
+        final closeHistory = find.byKey(
+          StudioDriverKeys.rightSidebarPlanHistoryClose,
+        );
+        final closeFile = find.byKey(StudioDriverKeys.rightSidebarFileClose);
+        final filePanel = find.byType(FileReadingPanel);
+        final historyFeedback = find.text('Keep the earlier notes');
+        for (final (firstCard, secondCard, closeFirst, closeSecond, shown) in [
+          (revisedCard, notesCard, closeHistory, closeFile, filePanel),
+          (notesCard, revisedCard, closeFile, closeHistory, historyFeedback),
+        ]) {
+          await tester.tap(firstCard);
+          await tester.pump();
+          await tester.tap(secondCard);
+          await tester.pump();
+          expect(shown, findsOneWidget);
+
+          await tester.tap(closeFirst);
+          await tester.pump();
+          expect(closeFirst, findsNothing);
+          expect(shown, findsOneWidget);
+          expect(find.text('Current draft feedback'), findsOneWidget);
+
+          await tester.tap(closeSecond);
+          await tester.pump();
+          expect(sidebar, findsOneWidget);
+          expect(closeSecond, findsNothing);
+          await pumpClientUntil(
+            tester,
+            () => body.evaluate().isNotEmpty && displayedPlan() == pending,
+            'closing both temporary tabs returns to the pending Plan',
+          );
+          expect(tester.element(approve), same(approvalElement));
+          expect(find.text('Current draft feedback'), findsOneWidget);
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await pumpClientFuture(
+          tester,
+          graph.close(budget: ClientCloseBudget(const Duration(seconds: 5))),
+          'close Plan history workspace',
+        );
       },
     );
   });

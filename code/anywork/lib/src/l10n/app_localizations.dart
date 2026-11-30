@@ -15165,6 +15165,12 @@ abstract class AppLocalizations {
   /// **'Plan'**
   String get rightSidebarTabPlan;
 
+  /// No description provided for @rightSidebarTabPlanHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan history'**
+  String get rightSidebarTabPlanHistory;
+
   /// No description provided for @rightSidebarTabTodo.
   ///
   /// In en, this message translates to:
@@ -15182,6 +15188,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Close file'**
   String get rightSidebarCloseFile;
+
+  /// No description provided for @rightSidebarClosePlanHistory.
+  ///
+  /// In en, this message translates to:
+  /// **'Close plan history'**
+  String get rightSidebarClosePlanHistory;
 
   /// No description provided for @fileReadingFailed.
   ///

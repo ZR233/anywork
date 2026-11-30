@@ -74,6 +74,7 @@ class AgentWorkspacePane extends ConsumerStatefulWidget {
 class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
   final Map<String, ConversationSidebarState<FileReadingRequest>>
   _sidebarByThread = {};
+  PlanHistoryRequest? _planHistory;
   double? _sidebarCustomWidth;
   final GlobalKey _timelineHostKey = GlobalKey(debugLabel: 'timeline-host');
 
@@ -81,7 +82,10 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
   void didUpdateWidget(covariant AgentWorkspacePane oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.threadId != oldWidget.threadId) {
-      _sidebarByThread[oldWidget.threadId]?.closeFile();
+      _sidebarByThread[oldWidget.threadId]
+        ?..closeFile()
+        ..closeTemporaryPanel(ConversationSidebarPanelKind.planHistory);
+      _planHistory = null;
     }
   }
 
@@ -103,6 +107,33 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
         break;
     }
     return LatestScrollScope(child: _buildNativeWorkspace(threadId));
+  }
+
+  void _openPlanHistory(PlanHistoryRequest request) {
+    final threadId = widget.threadId;
+    final sidebar = _sidebarByThread[threadId];
+    final reader = request.reader;
+    if (threadId == null || sidebar == null || reader == null) return;
+    final lease = ref.read(appGraphProvider).timeline.lease(threadId);
+    if (lease == null ||
+        !lease.canRead ||
+        !identical(reader.identity, lease) ||
+        reader.generation != lease.generation) {
+      return;
+    }
+    setState(() {
+      final current = _planHistory;
+      final kind = ConversationSidebarPanelKind.planHistory;
+      if (current != null &&
+          current.itemId == request.itemId &&
+          identical(current.reader?.identity, lease) &&
+          current.reader?.generation == lease.generation) {
+        sidebar.togglePanel(kind);
+      } else {
+        _planHistory = request;
+        sidebar.openTemporaryPanel(kind);
+      }
+    });
   }
 
   Widget _buildNativeWorkspace(String threadId) {
@@ -168,7 +199,21 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
         .watch(timelineViewModelProvider(threadId))
         .asData
         ?.value;
-    final entries = <ConversationSidebarPanelEntry>[
+    final lease = ref.read(appGraphProvider).timeline.lease(threadId);
+    final selectedHistory = _planHistory;
+    if (selectedHistory != null &&
+        (lease == null ||
+            !lease.canRead ||
+            !identical(selectedHistory.reader?.identity, lease) ||
+            selectedHistory.reader?.generation != lease.generation)) {
+      _planHistory = null;
+    }
+    final history = _planHistory;
+    final entries = <ConversationSidebarPanelEntry>[];
+    Iterable<ConversationSidebarPanelKind> remainingWithout(
+      ConversationSidebarPanelKind kind,
+    ) => entries.map((entry) => entry.kind).where((other) => other != kind);
+    entries.addAll([
       if (hasWorkflow)
         ConversationSidebarPanelEntry(
           kind: ConversationSidebarPanelKind.workflow,
@@ -182,13 +227,8 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
         ConversationSidebarPanelEntry(
           kind: ConversationSidebarPanelKind.plan,
           icon: Icons.description_outlined,
-          label: l10n.rightSidebarTabPlan,
-          tooltip: l10n.interactionPlanDetailsTitle,
-          badge: PlanDetailStatusBadge(
-            status: planHead == null
-                ? presentedPlan.status
-                : planDetailStatusFromRuntime(planHead.state),
-          ),
+          label: l10n.interactionPlanDetailsTitle,
+          badge: PlanDetailStatusBadge(status: presentedPlan.status),
           defaultLayoutMode: pendingPlan != null
               ? ConversationSidebarLayoutMode.expanded
               : ConversationSidebarLayoutMode.split,
@@ -201,20 +241,42 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
             identity: presentedPlan.identity,
           ),
         ),
+      if (history != null)
+        ConversationSidebarPanelEntry(
+          kind: ConversationSidebarPanelKind.planHistory,
+          icon: Icons.history,
+          label: l10n.rightSidebarTabPlanHistory,
+          badge: _historyStatusBadge(context, history),
+          dismissTooltip: l10n.rightSidebarClosePlanHistory,
+          onDismiss: () => setState(() {
+            _planHistory = null;
+            sidebar.closeTemporaryPanel(
+              ConversationSidebarPanelKind.planHistory,
+              remainingAvailable: remainingWithout(
+                ConversationSidebarPanelKind.planHistory,
+              ),
+            );
+          }),
+          defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
+          builder: (_) => PlanHistoryConnector(
+            key: ObjectKey(history),
+            identity: 'history:$threadId:${history.itemId}',
+            request: history,
+          ),
+        ),
       if (sidebar.file case final file?)
         ConversationSidebarPanelEntry(
           kind: ConversationSidebarPanelKind.file,
           icon: Icons.article_outlined,
           label: file.filename,
           tooltip: file.filename,
-          onDismiss: () {
-            final remaining = [
-              if (hasWorkflow) ConversationSidebarPanelKind.workflow,
-              if (presentedPlan != null) ConversationSidebarPanelKind.plan,
-              if (hasTodo) ConversationSidebarPanelKind.todo,
-            ];
-            setState(() => sidebar.closeFile(remainingAvailable: remaining));
-          },
+          onDismiss: () => setState(
+            () => sidebar.closeFile(
+              remainingAvailable: remainingWithout(
+                ConversationSidebarPanelKind.file,
+              ).toList(),
+            ),
+          ),
           defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
           builder: (_) => FileReadingPanel(request: file),
         ),
@@ -239,7 +301,7 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
             ),
           },
         ),
-    ];
+    ]);
     sidebar.reconcileAvailable({for (final entry in entries) entry.kind});
 
     final activeEntry = sidebar.isOpen && entries.isNotEmpty
@@ -288,18 +350,27 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
             );
           });
         },
-        child: TimelineConnector(
-          threadId: threadId,
-          planConfirmation: pendingPlan,
-          planExpanded: sidebar.isPanelOpen(ConversationSidebarPanelKind.plan),
-          onPlanToggle: pendingPlan == null
-              ? null
-              : () => setState(
-                  () => sidebar.togglePanel(
-                    ConversationSidebarPanelKind.plan,
-                    defaultMode: ConversationSidebarLayoutMode.expanded,
+        child: PlanHistoryScope(
+          openItemId:
+              sidebar.isPanelOpen(ConversationSidebarPanelKind.planHistory)
+              ? history?.itemId
+              : null,
+          onOpen: _openPlanHistory,
+          child: TimelineConnector(
+            threadId: threadId,
+            planConfirmation: pendingPlan,
+            planExpanded: sidebar.isPanelOpen(
+              ConversationSidebarPanelKind.plan,
+            ),
+            onPlanToggle: pendingPlan == null
+                ? null
+                : () => setState(
+                    () => sidebar.togglePanel(
+                      ConversationSidebarPanelKind.plan,
+                      defaultMode: ConversationSidebarLayoutMode.expanded,
+                    ),
                   ),
-                ),
+          ),
         ),
       ),
     );
@@ -401,6 +472,11 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
               ),
       ),
     );
+  }
+
+  Widget _historyStatusBadge(BuildContext context, PlanHistoryRequest history) {
+    final (label, icon, tone) = history.decision.presentation(context);
+    return TimelineInteractionStatusPill(label: label, icon: icon, tone: tone);
   }
 
   /// 会话流失败重试。没有 thread 级 load 命令：重订阅当前 attachment，

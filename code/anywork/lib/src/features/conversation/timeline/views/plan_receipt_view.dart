@@ -1,8 +1,55 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
+import '../../../../l10n/studio_l10n.dart';
 import '../widgets/timeline_interaction_card.dart';
-import 'plan_document_theme.dart';
+
+enum PlanReceiptDecision {
+  approved,
+  revisionRequested,
+  cancelled,
+  resolved,
+  unknown;
+
+  static PlanReceiptDecision fromWire(String value) => switch (value) {
+    'approved' => approved,
+    'revisionRequested' => revisionRequested,
+    'cancelled' => cancelled,
+    'resolved' => resolved,
+    _ => unknown,
+  };
+
+  (String, IconData, StudioTone) presentation(BuildContext context) {
+    final l10n = context.l10n;
+    return switch (this) {
+      approved => (
+        l10n.interactionPlanApproved,
+        Icons.check_rounded,
+        StudioTone.success,
+      ),
+      revisionRequested => (
+        l10n.planDetailRevisionRequested,
+        Icons.edit_outlined,
+        StudioTone.brand,
+      ),
+      cancelled => (
+        l10n.planReceiptStatusCancelled,
+        Icons.close_rounded,
+        StudioTone.neutral,
+      ),
+      resolved => (
+        l10n.planReceiptStatusAnswered,
+        Icons.description_outlined,
+        StudioTone.neutral,
+      ),
+      unknown => (
+        l10n.usageUnknown,
+        Icons.description_outlined,
+        StudioTone.neutral,
+      ),
+    };
+  }
+}
 
 /// Extracts the leading Markdown H1 title from an inline Plan document.
 /// Returns `null` when the document does not start with an H1 heading.
@@ -19,8 +66,7 @@ String? extractPlanDocumentTitle(String? markdown) {
   return null;
 }
 
-/// A frozen, read-only Plan receipt using the unified timeline interaction card.
-/// Data admission and safe body rendering remain with the timeline owner.
+/// Summary of a frozen Plan receipt. Its document opens in the workspace.
 class PlanReceiptView extends StatelessWidget {
   const PlanReceiptView({
     super.key,
@@ -28,98 +74,26 @@ class PlanReceiptView extends StatelessWidget {
     required this.statusLabel,
     required this.icon,
     this.tone = StudioTone.neutral,
-    this.feedback,
-    required this.children,
-    this.initiallyExpanded = false,
-    this.onExpansionChanged,
+    this.onOpen,
+    this.isOpen = false,
   });
 
   final String title;
   final String statusLabel;
   final IconData icon;
   final StudioTone tone;
-  final Widget? feedback;
-  final List<Widget> children;
-  final bool initiallyExpanded;
-  final ValueChanged<bool>? onExpansionChanged;
+  final VoidCallback? onOpen;
+  final bool isOpen;
 
   @override
-  Widget build(BuildContext context) {
-    final hasBody = feedback != null || children.isNotEmpty;
-    return TimelineInteractionCard(
-      icon: icon,
-      title: title,
-      statusLabel: statusLabel,
-      statusIcon: icon,
-      tone: tone,
-      initiallyExpanded: initiallyExpanded,
-      onExpansionChanged: onExpansionChanged,
-      bodyBuilder: !hasBody
-          ? null
-          : (context) {
-              final colors = context.colors;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (feedback case final userFeedback?) ...[
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: colors.surfaceContainerLow,
-                        borderRadius: BorderRadius.circular(8),
-                        border: BorderDirectional(
-                          start: BorderSide(color: colors.primary, width: 3),
-                        ),
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 10,
-                        ),
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Padding(
-                              padding: const EdgeInsets.only(top: 2),
-                              child: Icon(
-                                Icons.edit_outlined,
-                                size: 15,
-                                color: colors.onSurfaceVariant,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: DefaultTextStyle.merge(
-                                style: context.text.bodyMedium?.copyWith(
-                                  color: colors.onSurface,
-                                  height: 1.5,
-                                ),
-                                child: userFeedback,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                    if (children.isNotEmpty) ...[
-                      const SizedBox(height: 12),
-                      Divider(
-                        height: 1,
-                        thickness: 1,
-                        color: colors.outlineVariant.withValues(alpha: 0.55),
-                      ),
-                      const SizedBox(height: 12),
-                    ],
-                  ],
-                  if (children.isNotEmpty)
-                    PlanDocumentTheme(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: children,
-                      ),
-                    ),
-                ],
-              );
-            },
-    );
-  }
+  Widget build(BuildContext context) => TimelineInteractionCard(
+    icon: icon,
+    title: title,
+    statusLabel: statusLabel,
+    statusIcon: icon,
+    tone: tone,
+    expanded: onOpen == null ? null : isOpen,
+    onToggle: onOpen,
+    emphasizedBorder: isOpen,
+  );
 }

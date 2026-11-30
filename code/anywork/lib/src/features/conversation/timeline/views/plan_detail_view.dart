@@ -1,13 +1,13 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../app/theme/studio_semantic_colors.dart';
+import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import 'markdown_document_body.dart';
 
 /// Dock 计划详情的展示状态。运行态来自 [PlanRuntimePhase]；历史决定
-/// `cancelled`/`resolved` 只出现在时间线回执，不进入当前 dock。
+/// `cancelled`/`resolved` 属于历史计划回执。
 enum PlanDetailStatus {
   drafting,
   awaitingConfirmation,
@@ -36,10 +36,16 @@ String planDetailStatusLabel(BuildContext context, PlanDetailStatus status) {
 }
 
 class PlanDetailView extends StatefulWidget {
-  const PlanDetailView({super.key, required this.identity, required this.body});
+  const PlanDetailView({
+    super.key,
+    required this.identity,
+    required this.body,
+    this.feedback,
+  });
 
   final String identity;
   final Widget? body;
+  final Widget? feedback;
 
   @override
   State<PlanDetailView> createState() => _PlanDetailViewState();
@@ -56,8 +62,20 @@ class _PlanDetailViewState extends State<PlanDetailView> {
 
   @override
   Widget build(BuildContext context) {
+    final feedback = widget.feedback;
     final body = MarkdownDocumentBody(
-      child: widget.body ?? const SizedBox.shrink(),
+      child: feedback == null
+          ? widget.body ?? const SizedBox.shrink()
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _PlanFeedback(feedback),
+                if (widget.body case final document?) ...[
+                  const SizedBox(height: 16),
+                  document,
+                ],
+              ],
+            ),
     );
     // Split/full layout can reparent the same panel state. A PageStorage key
     // preserves the user's reading position across that ScrollPosition swap.
@@ -78,6 +96,52 @@ class _PlanDetailViewState extends State<PlanDetailView> {
               child: body,
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PlanFeedback extends StatelessWidget {
+  const _PlanFeedback(this.child);
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.colors;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: colors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(8),
+        border: BorderDirectional(
+          start: BorderSide(color: colors.primary, width: 3),
+        ),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
+                Icons.edit_outlined,
+                size: 15,
+                color: colors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DefaultTextStyle.merge(
+                style: context.text.bodyMedium?.copyWith(
+                  color: colors.onSurface,
+                  height: 1.5,
+                ),
+                child: child,
+              ),
+            ),
+          ],
         ),
       ),
     );

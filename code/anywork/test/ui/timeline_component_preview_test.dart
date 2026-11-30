@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/app/theme/studio_semantic_colors.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/timeline_component_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/conversation_live_status_previews.dart';
 import 'package:anywork_previews/src/features/conversation/timeline/previews/plan_detail_previews.dart';
@@ -347,12 +346,22 @@ void main() {
         final receipts = tester
             .widgetList<PlanReceiptView>(find.byType(PlanReceiptView))
             .toList();
-        expect(receipts[1].initiallyExpanded, isTrue);
-        expect(receipts[0].initiallyExpanded, isFalse);
-        expect(receipts[2].initiallyExpanded, isFalse);
-        expect(receipts[3].initiallyExpanded, isFalse);
+        expect(receipts.every((receipt) => !receipt.isOpen), isTrue);
+        expect(find.byType(PlanDetailView), findsNothing);
         expect(find.text('已批准'), findsOneWidget);
         expect(find.text('已请求修改'), findsOneWidget);
+        await tester.tap(find.text('已请求修改'));
+        await tester.pumpAndSettle();
+        expect(find.byType(PlanDetailView), findsOneWidget);
+        expect(find.text('历史计划'), findsOneWidget);
+        expect(
+          tester
+              .widgetList<PlanReceiptView>(find.byType(PlanReceiptView))
+              .where((receipt) => receipt.isOpen)
+              .single
+              .statusLabel,
+          '已请求修改',
+        );
         expect(find.text('已批准此计划并开始执行'), findsNothing);
         expect(find.text('v1'), findsNothing);
         expect(find.text('v2'), findsNothing);
@@ -475,13 +484,13 @@ void main() {
                     body: markdown('plan-detail-body'),
                   ),
                 ),
-                PlanReceiptView(
-                  title: '优化项目搜索体验',
-                  statusLabel: '已批准',
-                  icon: Icons.check_rounded,
-                  tone: StudioTone.success,
-                  initiallyExpanded: true,
-                  children: [markdown('plan-receipt-body')],
+                SizedBox(
+                  height: 400,
+                  child: PlanDetailView(
+                    identity: 'receipt-typography',
+                    feedback: const Text('请补充验证方式。'),
+                    body: markdown('plan-receipt-body'),
+                  ),
                 ),
                 markdown('ordinary-body'),
               ],

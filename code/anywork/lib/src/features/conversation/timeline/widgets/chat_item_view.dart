@@ -10,6 +10,7 @@ import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_code_block.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../connectors/plan_history_connector.dart';
 import '../connectors/timeline_feed_body_connector.dart';
 import '../state/chat_item_presentation.dart';
 import '../state/chat_payload_reading.dart';
@@ -557,52 +558,46 @@ class _ChatItemViewState extends State<ChatItemView> {
 
   Widget _plan(BuildContext context) {
     final l10n = context.l10n;
-    final decision = chatString(item.data['decision'], 'plan.decision');
-    final (statusLabel, icon, tone) = switch (decision) {
-      'approved' => (
-        l10n.interactionPlanApproved,
-        Icons.check_rounded,
-        StudioTone.success,
-      ),
-      'revisionRequested' => (
-        l10n.planDetailRevisionRequested,
-        Icons.edit_outlined,
-        StudioTone.brand,
-      ),
-      'cancelled' => (
-        l10n.planReceiptStatusCancelled,
-        Icons.close_rounded,
-        StudioTone.neutral,
-      ),
-      'resolved' => (
-        l10n.planReceiptStatusAnswered,
-        Icons.description_outlined,
-        StudioTone.neutral,
-      ),
-      _ => (decision, Icons.description_outlined, StudioTone.neutral),
-    };
-    final feedbackBody = item.body('plan.feedback');
-    final docBodies = [
-      for (final body in item.bodies)
-        if (body.key != 'plan.feedback') body,
-    ];
-    final primaryDoc = item.body('plan.document');
-    final inlineDoc = primaryDoc != null && primaryDoc.hasInline
-        ? primaryDoc.text
-        : null;
+    final decision = PlanReceiptDecision.fromWire(
+      chatString(item.data['decision'], 'plan.decision'),
+    );
+    final (statusLabel, icon, tone) = decision.presentation(context);
+    final history = PlanHistoryScope.maybeOf(context);
+    final reader = TimelineFeedContent.of(context)?.bodyReader;
+    ChatBodyPresentation? readableBody(String key) {
+      final body = item.body(key);
+      if (body == null || body.byteLength == 0) return null;
+      return body.hasInline || (reader != null && body.hasReference)
+          ? body
+          : null;
+    }
+
+    final document = readableBody('plan.document');
+    final feedback = readableBody('plan.feedback');
     final title =
-        extractPlanDocumentTitle(inlineDoc) ?? l10n.interactionPlanDetailsTitle;
+        extractPlanDocumentTitle(document?.text) ??
+        l10n.interactionPlanDetailsTitle;
     return PlanReceiptView(
       key: StudioDriverKeys.timelinePlanReceipt(item.id),
       title: title,
       statusLabel: statusLabel,
       icon: icon,
       tone: tone,
-      initiallyExpanded: widget.initiallyExpanded,
-      feedback: feedbackBody == null
+      isOpen: history?.openItemId == item.id,
+      onOpen: history == null || (document == null && feedback == null)
           ? null
-          : _body(feedbackBody, disclosed: true),
-      children: [for (final body in docBodies) _body(body, disclosed: true)],
+          : () {
+              if (widget.isDisplayActive?.call() == false) return;
+              history.onOpen(
+                PlanHistoryRequest(
+                  itemId: item.id,
+                  decision: decision,
+                  document: document,
+                  feedback: feedback,
+                  reader: reader,
+                ),
+              );
+            },
     );
   }
 

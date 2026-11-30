@@ -68,6 +68,13 @@
 .pw-spinner { display: inline-block; width: 12px; height: 12px; margin-right: 6px; border: 1.5px solid rgb(var(--mdui-color-outline-variant)); border-top-color: currentColor; border-radius: 50%; vertical-align: middle; animation: pw-spin 1s linear infinite; }
 @keyframes pw-spin { to { transform: rotate(360deg); } }
 .pw-receipts { flex: 1; min-height: 0; overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; background: rgb(var(--mdui-color-surface)); }
+.pw-history { position: relative; display: flex; flex: 1; min-height: 0; container-type: inline-size; }
+.pw-history .pw-sheet { flex: 0 0 48%; min-width: 0; border-inline-start: 1px solid rgb(var(--mdui-color-outline-variant)); }
+.pw-history .pw-sheet[hidden] { display: none; }
+.pw-history-feedback { margin: 16px 24px 0; }
+@container (width < 701px) {
+  .pw-history .pw-sheet { position: absolute; inset: 0 0 0 auto; width: min(100%, 440px); }
+}
 .pw-icard { background: rgb(var(--mdui-color-surface-container-lowest)); border: 1px solid rgb(var(--mdui-color-outline-variant)); border-radius: 12px; overflow: hidden; flex-shrink: 0; }
 .pw-icard[data-emphasized="true"] { border-color: rgba(85, 121, 140, 0.55); }
 .pw-icard-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 48px; padding: 11px 14px; margin: 0; border: 0; background: transparent; text-align: left; font: inherit; color: inherit; cursor: pointer; list-style: none; }
