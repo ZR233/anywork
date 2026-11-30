@@ -4,7 +4,7 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../domain/models/composer_primary_action.dart';
-import '../../../../platform/clipboard_image_reader.dart';
+import '../../../../platform/clipboard_attachments.dart';
 import '../../../../platform/dropped_file.dart';
 import '../../../../platform/external_url_launcher.dart';
 import '../../../../platform/file_picking.dart';
@@ -393,7 +393,7 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
   ComposerAttachmentIntents get _attachments => ComposerAttachmentIntents(
     target: target,
     client: _client,
-    clipboard: ref.read(clipboardImageReaderProvider),
+    clipboard: ref.read(clipboardAttachmentReaderProvider),
     pickPaths: ref.read(attachmentPathPickerProvider),
     input: () => _current?.input,
     mode: _current?.start?.mode,

@@ -80,6 +80,7 @@ void main() {
       selection: TextSelection.collapsed(offset: 1),
       composing: TextRange(start: 0, end: 2),
     );
+    await tester.showKeyboard(find.byType(TextField));
     Actions.invoke(
       tester
           .state<EditableTextState>(find.byType(EditableText))
@@ -117,6 +118,7 @@ void main() {
         ),
       ),
     );
+    await tester.showKeyboard(find.byType(TextField));
     Actions.invoke(
       tester
           .state<EditableTextState>(find.byType(EditableText))
@@ -129,6 +131,36 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
     expect(isCurrent(), isFalse);
+  });
+
+  testWidgets('离开输入焦点后即使重新聚焦，旧粘贴资格仍失效', (tester) async {
+    late bool Function() isCurrent;
+    await tester.pumpWidget(
+      _testApp(
+        _composer(
+          identity: 'first',
+          text: '草稿',
+          onPaste: (_, eligibility) => isCurrent = eligibility,
+        ),
+      ),
+    );
+    final input = find.byType(TextField);
+    await tester.showKeyboard(input);
+    Actions.invoke(
+      tester
+          .state<EditableTextState>(find.byType(EditableText))
+          .widget
+          .focusNode
+          .context!,
+      const PasteTextIntent(SelectionChangedCause.keyboard),
+    );
+    expect(isCurrent(), isTrue);
+    tester.widget<TextField>(input).focusNode!.unfocus();
+    await tester.pump();
+    expect(isCurrent(), isFalse);
+    await tester.showKeyboard(input);
+    expect(isCurrent(), isFalse);
+    expect(tester.widget<TextField>(input).controller!.text, '草稿');
   });
 
   testWidgets('已启动的官方异步粘贴在身份切换后不能写入新目标', (tester) async {

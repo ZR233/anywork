@@ -3487,8 +3487,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'The current model does not support pasted images.';
 
   @override
-  String get composerClipboardReadFailed =>
-      'Unable to read the clipboard image.';
+  String get composerClipboardReadFailed => 'Unable to read the clipboard.';
 
   @override
   String settingsModelOutputCapabilities(String capabilities) {

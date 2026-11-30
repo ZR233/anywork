@@ -8,21 +8,57 @@ import 'package:anywork/src/features/conversation/acp/connectors/acp_timeline_co
 import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_configuration_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_plan_card_view_model.dart';
-import 'package:anywork/src/platform/clipboard_image_reader.dart';
+import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'acp_components_support.dart';
+import '../../../anywork_client/test/support/timeline_transport.dart'
+    show TestConversationTransport;
 
-final class _DelayedClipboardReader implements ClipboardImageReader {
-  var result = Completer<Uint8List?>();
+final class _DelayedClipboardReader implements ClipboardAttachmentReader {
+  var result = Completer<ClipboardAttachment?>();
 
   @override
-  Future<Uint8List?> readImage() => result.future;
+  Future<ClipboardAttachment?> read() => result.future;
+}
+
+final class _AttachmentTransport extends TestConversationTransport {
+  final admissions = <(AttachmentAdmissionContext, List<String>)>[];
+
+  @override
+  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
+    AttachmentAdmissionContext context,
+    List<AttachmentDraftSource> sources,
+  ) async {
+    final paths = [
+      for (final source in sources)
+        (source as LocalFileAttachmentDraftSource).path,
+    ];
+    admissions.add((context, paths));
+    return [
+      for (final (index, path) in paths.indexed)
+        AttachmentDraftView(
+          id: 'file-${admissions.length}-$index',
+          modality: AttachmentModalityView.file,
+          mediaType: 'text/plain',
+          filename: path.split('/').last,
+          byteSize: 0,
+        ),
+    ];
+  }
+
+  @override
+  Future<Uint8List> readAttachmentDraft(String draftId) async => Uint8List(0);
+
+  @override
+  Future<bool> removeAttachmentDraft(String draftId) async => true;
 }
 
 IconButton _sendButtonWidget(WidgetTester tester, String threadId) {
@@ -30,6 +66,15 @@ IconButton _sendButtonWidget(WidgetTester tester, String threadId) {
     ValueKey(AcpViewKeyValues.composerPrimaryAction(threadId)),
   );
   return tester.widget<IconButton>(primary);
+}
+
+Future<void> _pasteShortcut(WidgetTester tester) async {
+  final modifier = defaultTargetPlatform == TargetPlatform.macOS
+      ? LogicalKeyboardKey.metaLeft
+      : LogicalKeyboardKey.controlLeft;
+  await tester.sendKeyDownEvent(modifier);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyV);
+  await tester.sendKeyUpEvent(modifier);
 }
 
 void main() {
@@ -234,7 +279,7 @@ void main() {
     Widget host(String threadId) => ProviderScope(
       overrides: [
         appGraphProvider.overrideWithValue(harness.graph),
-        clipboardImageReaderProvider.overrideWithValue(reader),
+        clipboardAttachmentReaderProvider.overrideWithValue(reader),
       ],
       child: acpTestApp(AcpComposerConnector(threadId: threadId)),
     );
@@ -251,14 +296,7 @@ void main() {
       ),
     );
     await tester.pump();
-    Actions.invoke(
-      tester
-          .state<EditableTextState>(find.byType(EditableText))
-          .widget
-          .focusNode
-          .context!,
-      const PasteTextIntent(SelectionChangedCause.keyboard),
-    );
+    await _pasteShortcut(tester);
     await tester.pump();
     final draft = harness.client.drafts.composer('thread');
     expect(draft.state.draft, 'abcd');
@@ -272,22 +310,19 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.pump();
     expect(draft.state.draft, 'apasted\nd');
-    for (final staleImage in [null, Uint8List(1)]) {
-      reader.result = Completer<Uint8List?>();
-      Actions.invoke(
-        tester
-            .state<EditableTextState>(find.byType(EditableText))
-            .widget
-            .focusNode
-            .context!,
-        const PasteTextIntent(SelectionChangedCause.keyboard),
-      );
+    for (final staleAttachment in <ClipboardAttachment?>[
+      null,
+      ClipboardAttachmentImage(Uint8List(1)),
+      const ClipboardAttachmentFiles(['/clipboard/late.txt']),
+    ]) {
+      reader.result = Completer<ClipboardAttachment?>();
+      await _pasteShortcut(tester);
       await tester.pump();
       await tester.pumpWidget(host('other-thread'));
       await tester.pumpAndSettle();
       await tester.pumpWidget(host('thread'));
       await tester.pumpAndSettle();
-      reader.result.complete(staleImage);
+      reader.result.complete(staleAttachment);
       await tester.pumpAndSettle();
       expect(draft.state.draft, 'apasted\nd');
       expect(draft.state.failure, isNull);
@@ -298,6 +333,114 @@ void main() {
     expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
     await tester.pumpWidget(const SizedBox.shrink());
   }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
+  testWidgets('ACP Ctrl+V 将多个文件交给原会话准入并保留名称', (tester) async {
+    final transport = _AttachmentTransport();
+    final harness = await AcpComponentHarness.create(transport: transport);
+    addTearDown(() => harness.close(tester));
+    harness.emit(
+      const AcpInitializedEventView(
+        AcpAgentCapabilitiesView(
+          image: false,
+          audio: false,
+          embeddedContext: true,
+          loadSession: true,
+          listSessions: false,
+          resumeSession: false,
+        ),
+      ),
+    );
+    final reader = _DelayedClipboardReader();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appGraphProvider.overrideWithValue(harness.graph),
+          clipboardAttachmentReaderProvider.overrideWithValue(reader),
+        ],
+        child: acpTestApp(const AcpComposerConnector(threadId: 'thread')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final input = find.byType(TextField);
+    await tester.enterText(input, '保留草稿');
+    await _pasteShortcut(tester);
+    const paths = ['/clipboard/项目说明.txt', '/clipboard/review.md'];
+    reader.result.complete(const ClipboardAttachmentFiles(paths));
+    await tester.pumpAndSettle();
+
+    expect(transport.admissions, hasLength(1));
+    expect(
+      (transport.admissions.single.$1
+              as ExistingThreadAttachmentAdmissionContext)
+          .threadId,
+      'thread',
+    );
+    expect(transport.admissions.single.$2, paths);
+    final draft = harness.client.drafts.composer('thread');
+    expect(draft.state.attachments.map((item) => item.filename), [
+      '项目说明.txt',
+      'review.md',
+    ]);
+    expect(draft.state.draft, '保留草稿');
+    expect(draft.state.failure, isNull);
+    expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+  });
+
+  testWidgets('ACP 离开输入焦点使迟到附件、文本和错误失效', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    final reader = _DelayedClipboardReader();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appGraphProvider.overrideWithValue(harness.graph),
+          clipboardAttachmentReaderProvider.overrideWithValue(reader),
+        ],
+        child: acpTestApp(const AcpComposerConnector(threadId: 'thread')),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final input = find.byType(TextField);
+    await tester.enterText(input, '保留草稿');
+    final draft = harness.client.drafts.composer('thread');
+    final other = harness.client.drafts.composer('other-thread');
+    other.updateDraft('另一草稿');
+    for (final result in <Object?>[
+      null,
+      const ClipboardAttachmentFiles(['/clipboard/late.txt']),
+      ClipboardAttachmentImage(Uint8List(1)),
+      StateError('late clipboard failure'),
+    ]) {
+      reader.result = Completer<ClipboardAttachment?>();
+      await tester.showKeyboard(input);
+      await _pasteShortcut(tester);
+      tester.widget<TextField>(input).focusNode!.unfocus();
+      await tester.pump();
+      await tester.showKeyboard(input);
+      if (result is ClipboardAttachment?) {
+        reader.result.complete(result);
+      } else {
+        reader.result.completeError(result);
+      }
+      await tester.pumpAndSettle();
+      expect(draft.state.draft, '保留草稿');
+      expect(draft.state.attachments, isEmpty);
+      expect(draft.state.failure, isNull);
+      expect(other.state.draft, '另一草稿');
+      expect(other.state.attachments, isEmpty);
+      expect(other.state.failure, isNull);
+      expect(tester.takeException(), isNull);
+    }
+
+    reader.result = Completer<ClipboardAttachment?>();
+    await _pasteShortcut(tester);
+    reader.result.completeError(StateError('clipboard unavailable'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('无法读取剪贴板。'), findsOneWidget);
+    expect(draft.state.draft, '保留草稿');
+    expect(draft.state.attachments, isEmpty);
+  });
 
   testWidgets('仅音频能力不启用图片和文件附件入口', (tester) async {
     final harness = await AcpComponentHarness.create();

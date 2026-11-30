@@ -1,0 +1,109 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:anywork/src/platform/clipboard_attachments.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Future<Object> _platformImage(Uint8List bytes) async {
+  if (!Platform.isWindows) return bytes;
+  // Pasteboard's Windows implementation receives a temporary file path.
+  final directory = await Directory.systemTemp.createTemp('clipboard-test-');
+  addTearDown(() => directory.delete(recursive: true));
+  final image = File('${directory.path}/image');
+  await image.writeAsBytes(bytes);
+  return image.path;
+}
+
+void main() {
+  const reader = SystemClipboardAttachmentReader();
+  const channel = MethodChannel('pasteboard');
+  const gifBase64 =
+      'R0lGODdhAQABAIEAAB9/QQAAAAAAAAAAACwAAAAAAQABAAAIBAABBAQAOw==';
+
+  testWidgets('文件优先于图片，整批路径与名称原样交付', (tester) async {
+    const paths = ['/clipboard/项目说明.txt', '/clipboard/diagram.png'];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'files') return paths;
+      throw StateError('Files must take precedence over image reads.');
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    final result = await reader.read() as ClipboardAttachmentFiles;
+    expect(result.paths, paths);
+  });
+
+  testWidgets('没有文件时读取图片并交付可解码的 PNG', (tester) async {
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      channel,
+      (call) async => switch (call.method) {
+        'files' => <String>[],
+        'image' => await _platformImage(base64Decode(gifBase64)),
+        _ => throw StateError('Unexpected clipboard method: ${call.method}'),
+      },
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    final result = await tester.runAsync(reader.read);
+    final bytes = (result as ClipboardAttachmentImage).pngBytes;
+    expect(bytes.take(8), [137, 80, 78, 71, 13, 10, 26, 10]);
+    await tester.runAsync(() async {
+      final codec = await ui.instantiateImageCodec(bytes);
+      try {
+        final frame = await codec.getNextFrame();
+        try {
+          expect((frame.image.width, frame.image.height), (1, 1));
+        } finally {
+          frame.image.dispose();
+        }
+      } finally {
+        codec.dispose();
+      }
+    });
+  });
+
+  testWidgets('空剪贴板交回文本动作，读取或图片解码失败向调用方传播', (tester) async {
+    Object? image;
+    var failFiles = false;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
+      call,
+    ) async {
+      if (call.method == 'files') {
+        if (failFiles) throw PlatformException(code: 'clipboard-unavailable');
+        return <String>[];
+      }
+      if (call.method == 'image') {
+        final value = image;
+        return value is Uint8List ? await _platformImage(value) : value;
+      }
+      throw StateError('Unexpected clipboard method: ${call.method}');
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        channel,
+        null,
+      ),
+    );
+    expect(await reader.read(), isNull);
+    image = Uint8List(0);
+    expect(await tester.runAsync(reader.read), isNull);
+    failFiles = true;
+    await expectLater(reader.read(), throwsA(isA<PlatformException>()));
+    failFiles = false;
+    image = Uint8List.fromList([1, 2, 3]);
+    await tester.runAsync(
+      () => expectLater(reader.read(), throwsA(isA<Exception>())),
+    );
+  });
+}

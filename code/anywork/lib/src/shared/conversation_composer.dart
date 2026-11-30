@@ -120,10 +120,14 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       selection: TextSelection.collapsed(offset: _composer.text.length),
     ),
   );
-  late final FocusNode _focusNode = FocusNode(
-    onKeyEvent: _handleEditorKeyEvent,
-  );
+  late final FocusNode _focusNode = FocusNode(onKeyEvent: _handleEditorKeyEvent)
+    ..addListener(_handleFocusChanged);
+  var _focusGeneration = 0;
   var _dragging = false;
+
+  void _handleFocusChanged() {
+    if (!_focusNode.hasFocus) _focusGeneration++;
+  }
 
   KeyEventResult _handleEditorKeyEvent(FocusNode node, KeyEvent event) {
     final handler = _composer.onKeyEvent;
@@ -171,6 +175,16 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
 
   bool Function() _captureEligibility() {
     return () => mounted && _composer.enabled;
+  }
+
+  bool Function() _capturePasteEligibility() {
+    // Returning focus must not reactivate a paste started before leaving.
+    final generation = _focusGeneration;
+    return () =>
+        mounted &&
+        _composer.enabled &&
+        _focusNode.hasFocus &&
+        _focusGeneration == generation;
   }
 
   void _submit() {
@@ -259,8 +273,9 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       editor = Actions(
         actions: {
           PasteTextIntent: ComposerPasteAction(
-            canPaste: () => _composer.enabled,
-            paste: (pasteText) => onPaste(pasteText, _captureEligibility()),
+            canPaste: () => _composer.enabled && _focusNode.hasFocus,
+            paste: (pasteText) =>
+                onPaste(pasteText, _capturePasteEligibility()),
           ),
         },
         child: editor,

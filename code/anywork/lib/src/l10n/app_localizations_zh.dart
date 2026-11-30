@@ -3317,7 +3317,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerClipboardImageUnsupported => '当前模型不支持粘贴图片。';
 
   @override
-  String get composerClipboardReadFailed => '无法读取剪贴板图片。';
+  String get composerClipboardReadFailed => '无法读取剪贴板。';
 
   @override
   String settingsModelOutputCapabilities(String capabilities) {
