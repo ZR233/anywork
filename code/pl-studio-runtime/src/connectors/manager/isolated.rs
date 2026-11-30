@@ -237,7 +237,7 @@ impl ConnectorManager {
             tokio::fs::create_dir_all(workspace.join(disk)).await?;
         }
         let resources = FileResourceStore::new(directory.join("resources"));
-        let mut content = Vec::with_capacity(1 + inbound.attachments.len());
+        let mut content = Vec::with_capacity(1 + 2 * inbound.attachments.len());
         if !inbound.text.is_empty() {
             content.push(ContextContent::Text {
                 text: inbound.text.clone().into(),
@@ -248,9 +248,8 @@ impl ConnectorManager {
             .download_attachments(&id, &inbound.message, &inbound.attachments, cancel)
             .await?
         {
-            let bytes = tokio::fs::read(&path).await?;
             let reference = resources
-                .retain_bytes(Arc::from(bytes), "application/octet-stream")
+                .retain_file(&path, "application/octet-stream")
                 .await?;
             let filename = path
                 .file_name()
@@ -268,6 +267,7 @@ impl ConnectorManager {
                 )
                 .into(),
             });
+            content.push(ContextContent::Resource { reference });
         }
         let tool_workspace =
             ToolWorkspace::new(AgentWorkspace::local(&workspace).with_session_id(&id));
