@@ -1077,7 +1077,7 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
 }
 
 #[tokio::test]
-async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Result<()> {
+async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     use pl_core::{
         context::{ContextContent, ContextRecord, ContextSource},
         model::ModelFactory,
@@ -1174,6 +1174,13 @@ async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Resu
     let fixture = Fixture::new(id).await?;
     let session = ModelFactory::new(model.clone()).open_session().await?;
     let owner = ThreadHandle::start_current(id.into(), Some(session))?;
+    let calls = fixture.store.calls();
+    let run_id = "manual-compaction-run";
+    owner.install_api_call_sink(Arc::new(calls.native_call_sink(
+        id,
+        id,
+        Some(run_id.into()),
+    )));
     owner
         .attach_history(HistorySinkHandle::new(fixture.sink.clone()))
         .await?;
@@ -1208,32 +1215,19 @@ async fn manual_compaction_settles_over_http_and_sqlite_without_a_turn() -> Resu
     .with_context(|| format!("manual compaction fixture: {:?}", provider.recorded()))?;
     assert!(compacted.revision > base.revision);
     assert!(owner.snapshot().turns.is_empty());
-    assert_eq!(owner.snapshot().usage_summary.context.tokens, 18);
-    let history = fixture.store.history(id).await?.reader();
-    let demand = HistoryDemand {
-        max_rows: 1,
-        max_bytes: 64 * 1024,
-    };
-    let event_id = format!(
-        "usage:settlement:{}",
-        pl_model::runtime::model_sub_attempt_id(ATTEMPT, 0)
-    );
-    let event = history.read_event(event_id.clone(), demand).await?;
-    assert_eq!(event.turn_id, None);
-    let costs = history.costs_page(None, None, demand).await?;
-    let crate::history::HistoryBusinessRowHead::Cost(cost) = &costs.entries[0].head else {
-        panic!("expected compaction cost");
-    };
-    assert_eq!(cost.purpose.as_deref(), Some("compaction"));
-    let event = history
-        .read_event(format!("usage_cost:{event_id}:{}", cost.row_key()?), demand)
-        .await?;
-    assert_eq!(event.turn_id, None);
-    history.close().await;
     assert_eq!(provider.finish().await?.len(), 1);
     owner.close().await?;
     fixture.finish(owner.snapshot().commit_sequence).await?;
     projector.await?;
+    calls.stop_best_effort();
+    calls.join_stopped_writer().await?;
+    let ledger = calls.list_run_ledger(id, run_id, None).await?;
+    assert_eq!(ledger.len(), 1);
+    let receipt = &ledger[0].receipt;
+    assert_eq!(receipt.turn_id, None);
+    assert_eq!(receipt.billing.purpose.as_deref(), Some("compaction"));
+    assert_eq!(calls.thread_usage(id).await?.totals.total_tokens, 18);
+    fixture.store.close().await?;
     Ok(())
 }
 

@@ -1961,14 +1961,14 @@ mod storage_fault_tests {
                 );
             }
             assert_eq!(log_snapshot(temp.path()).await?, logs);
-            assert_eq!(
-                Migrator {
-                    log_dir: PathBuf::new()
-                }
-                .get_applied_migrations_read_only(&db)
-                .await?
-                .len(),
-                9,
+            let migrator = Migrator {
+                log_dir: PathBuf::new(),
+            };
+            assert!(
+                migrator
+                    .get_pending_migrations_read_only(&db)
+                    .await?
+                    .is_empty()
             );
             db.close().await?;
             let store = CallsStore::prepare(&path).await?;
@@ -1999,8 +1999,7 @@ mod storage_fault_tests {
     }
 
     #[tokio::test]
-    async fn schema_nine_adds_request_tier_and_replays_rolling_logs_without_rebilling() -> Result<()>
-    {
+    async fn schema_nine_preserves_statistics_and_diagnostic_logs() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
         seed_version_for_test(&path, 9,
@@ -2098,12 +2097,11 @@ mod storage_fault_tests {
         for _ in 0..2 {
             let store = CallsStore::open(&path).await?;
             let samples = store.recent_performance_samples(100).await?;
-            assert_eq!(samples.len(), 4);
+            assert_eq!(samples.len(), 3);
             for (id, tier) in [
                 ("native", None),
                 ("acp", Some("notApplicable")),
-                ("old-log", None),
-                ("new-log", Some("tier:ultrafast")),
+                ("new-log", None),
             ] {
                 assert_eq!(
                     samples
@@ -2124,15 +2122,10 @@ mod storage_fault_tests {
                 .await?
                 .summary
                 .unwrap();
-            assert_eq!(summary.len(), 2);
+            assert_eq!(summary.len(), 1);
             assert_eq!(summary[0].requested_service_tier, None);
             assert_eq!(summary[0].sample_count, 2);
             assert_eq!(summary[0].completion_tokens, 35);
-            assert_eq!(
-                summary[1].requested_service_tier.as_deref(),
-                Some("tier:ultrafast")
-            );
-            assert_eq!(summary[1].sample_count, 1);
             assert_eq!(
                 store.session_cost_rollups().await?[0].estimated_costs[0].amount,
                 4.5

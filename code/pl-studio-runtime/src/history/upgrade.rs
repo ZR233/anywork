@@ -6420,8 +6420,7 @@ mod migration_tests {
     }
 
     #[tokio::test]
-    async fn cost_only_v24_history_stays_incomplete_after_its_first_complete_settlement()
-    -> anyhow::Result<()> {
+    async fn legacy_costs_survive_the_first_complete_call() -> anyhow::Result<()> {
         use crate::studio::{
             StudioStore,
             storage::thread_writer::{ThreadStorageSink, storage_fault_tests},
@@ -6526,9 +6525,13 @@ mod migration_tests {
             }
 
             let owner = ThreadHandle::start_current(id.into(), Some(model.open_session().await?))?;
+            owner.install_api_call_sink(std::sync::Arc::new(sink.native_call_sink()));
             owner.attach_history(HistorySinkHandle::new(sink)).await?;
             let projector =
                 storage_fault_tests::spawn_live_projection_for_thread(store.clone(), id);
+            let calls = store.calls();
+            let mut material = calls.subscribe_materials();
+            let baseline = material.borrow_and_update().versions.costs;
             tokio::time::timeout(
                 Duration::from_secs(10),
                 owner.step(StepInput {
@@ -6549,22 +6552,13 @@ mod migration_tests {
                 .await?;
             channel.stop_and_join().await?;
             projector.await?;
-            wait_for_calls(&store).await?;
-
-            let saved = reader
-                .accounting(None)
-                .await?
-                .expect("new settlement accounting");
-            assert_eq!(
-                (
-                    saved.inference_count,
-                    saved.prompt_tokens,
-                    saved.completion_tokens,
-                    saved.total_tokens
-                ),
-                (1, 11, 7, 18)
-            );
-            assert!(!saved.has_unpriced_usage);
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                material.wait_for(|progress| progress.versions.costs > baseline),
+            )
+            .await??;
+            assert_eq!(calls.thread_usage(id).await?.totals.total_tokens, 18);
+            assert!(reader.accounting(None).await?.is_none());
             let rollups = store.calls().session_cost_rollups().await?;
             let rollup = rollups.iter().find(|row| row.root_thread_id == id).unwrap();
             let expected_total = NEW_COST + if legacy { 1.25 } else { 0.0 };
@@ -6586,7 +6580,7 @@ mod migration_tests {
                 (rollup.purpose_costs.last().unwrap().estimated_costs[0].amount - NEW_COST).abs()
                     < 1e-12
             );
-            flags.push((id, saved.has_incomplete_usage, rollup.has_incomplete_usage));
+            flags.push((id, rollup.has_incomplete_usage));
             reader.close().await;
             history.close().await?;
         }
@@ -6594,10 +6588,7 @@ mod migration_tests {
         store.close().await?;
         assert_eq!(
             flags,
-            [
-                ("known-complete", false, false),
-                ("legacy-cost-only", true, true)
-            ]
+            [("known-complete", false), ("legacy-cost-only", true)]
         );
         Ok(())
     }

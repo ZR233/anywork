@@ -81,7 +81,12 @@ async fn permanent_delete_calls_removes_all_body_revisions_and_preserves_neighbo
     apply_batch(&store.writer, &drain_batch(&store.writer).into()).await?;
     let before = indexed_bodies(&store).await?;
     assert!(before.iter().any(|record| record.thread_id == "neighbor"));
-    store.delete_threads(&["deleted".into()]).await?;
+    advance_processed(&store.writer, store.admitted_ticket());
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        store.delete_threads(&["deleted".into()]),
+    )
+    .await??;
     let retained = indexed_bodies(&store).await?;
     assert_eq!(retained.len(), 1);
     assert_eq!(retained[0].thread_id, "neighbor");

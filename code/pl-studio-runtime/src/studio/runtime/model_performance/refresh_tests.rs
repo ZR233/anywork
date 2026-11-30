@@ -4,7 +4,7 @@ use crate::studio::storage::write_behind::ThreadWriteBehindWriter;
 use std::time::Duration;
 
 #[tokio::test]
-async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyhow::Result<()> {
+async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()> {
     use crate::studio::storage::thread_writer::{ThreadStorageSink, storage_fault_tests};
     use anyhow::Context as _;
     use pl_core::{
@@ -102,6 +102,7 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
         ),
     )?;
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
+    thread_owner.install_api_call_sink(Arc::new(sink.native_call_sink()));
     thread_owner
         .attach_history(HistorySinkHandle::new(sink))
         .await?;
@@ -132,13 +133,6 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
     tokio::time::timeout(Duration::from_secs(5), retry_reached.cancelled())
         .await
         .with_context(|| format!("waiting for the model retry: {:?}", provider.recorded()))?;
-    let history_store = store.history(id).await?;
-    let history = history_store.reader();
-    let (first_cut, first_position) = history.capture_position().await?;
-    let partial = history.accounting(Some(first_cut)).await?.unwrap();
-    assert_eq!(partial.inference_count, 1);
-    assert!(partial.has_incomplete_usage);
-    assert!(!partial.has_unpriced_usage);
     let cost = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             if let Some(cost) = owner.session_costs_snapshot(id).await.cost {
@@ -148,7 +142,10 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
         }
     })
     .await
-    .expect("a committed History settlement must reach product costs on the next refresh");
+    .expect("a committed receipt must reach product costs while the retry is held");
+    let partial = store.calls().thread_usage(id).await?;
+    assert_eq!(partial.totals.inference_count, 1);
+    assert!(partial.pricing.incomplete);
     assert!(cost.has_incomplete_usage);
     assert!(!cost.has_unpriced_usage);
     assert_eq!(cost.estimated_costs[0].currency, "USD");
@@ -157,13 +154,6 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
     owner.request_close();
     release_retry.cancel();
     tokio::time::timeout(Duration::from_secs(5), step).await???;
-    let (final_cut, final_position) = history.capture_position().await?;
-    let complete = history.accounting(Some(final_cut)).await?.unwrap();
-    assert!(final_position > first_position);
-    assert_eq!(complete.updated_at, partial.updated_at);
-    assert_eq!(complete.inference_count, 2);
-    assert_eq!(complete.total_tokens, 34);
-    history.close().await;
     assert_eq!(provider.finish().await?.len(), 2);
     thread_owner.close().await?;
     let channel = store.thread_persistence().history_channel(id);
@@ -172,9 +162,11 @@ async fn committed_model_settlement_reaches_the_periodic_session_costs() -> anyh
         .await?;
     channel.stop_and_join().await?;
     projector.await?;
-    history_store.close().await?;
     store.calls().stop_best_effort();
     owner.close().await?;
+    let complete = store.calls().thread_usage(id).await?;
+    assert_eq!(complete.totals.inference_count, 2);
+    assert_eq!(complete.totals.total_tokens, 34);
     let final_state = owner.session_costs_snapshot(id).await;
     assert!(!final_state.statistics_gap);
     assert!(!final_state.statistics_pending);

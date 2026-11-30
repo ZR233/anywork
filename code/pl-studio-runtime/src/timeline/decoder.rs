@@ -173,8 +173,12 @@ pub fn decode_boundary_item(record: &HistoryEventRecord) -> TimelineItem {
             .get("outcome")
             .and_then(|o| o.get("kind"))
             .and_then(|v| v.as_str())
-            .unwrap_or_else(|| outcome_label(&envelope.meta.state))
-            .to_owned();
+            .unwrap_or_else(|| outcome_label(&envelope.meta.state));
+        let outcome = match (outcome, data.pointer("/outcome/data/cause/kind")) {
+            ("cancelled", Some(cause)) if cause.as_str() == Some("interrupted") => "interrupted",
+            (outcome, _) => outcome,
+        }
+        .to_owned();
         let message = data
             .get("outcome")
             .and_then(|o| o.get("data"))

@@ -402,7 +402,11 @@ impl CallsStore {
     pub(crate) async fn close(&self) -> Result<()> {
         self.stop_best_effort();
         let completion = self.join_stopped_writer().await;
-        self.writer.log.lock().await.close();
+        let mut log = self.writer.log.lock().await;
+        if self.writer.db.get_sqlite_connection_pool().is_closed() {
+            return completion;
+        }
+        log.close();
         let checkpoint = self
             .writer
             .db

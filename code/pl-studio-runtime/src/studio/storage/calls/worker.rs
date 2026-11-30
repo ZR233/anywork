@@ -288,7 +288,7 @@ async fn wait_for_retry(shared: &CallsWriter, backoff: Duration) {
 }
 
 /// 一次受理得到结论（提交或显式拒绝）后推进处理 ticket，不表示成功物化。
-fn advance_processed(shared: &CallsWriter, ticket: u64) {
+pub(super) fn advance_processed(shared: &CallsWriter, ticket: u64) {
     let current = *shared.processed_ticket.borrow();
     if ticket > current {
         shared.processed_ticket.send_replace(ticket);
