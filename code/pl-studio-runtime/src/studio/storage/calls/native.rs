@@ -68,6 +68,16 @@ pub enum NativeCallLedgerCoverage {
     Incomplete,
 }
 
+enum LedgerPage<'a> {
+    Run {
+        run_id: &'a str,
+        after: Option<&'a (i64, String)>,
+    },
+    Thread {
+        before: Option<&'a (i64, String)>,
+    },
+}
+
 impl CallsStore {
     pub(crate) fn native_call_sink(
         &self,
@@ -132,31 +142,49 @@ impl CallsStore {
         run_id: &str,
         after: Option<&(i64, String)>,
     ) -> Result<Vec<NativeCallLedgerEntry>> {
-        self.list_native_ledger(thread_id, Some(run_id), after)
+        self.list_native_ledger(thread_id, LedgerPage::Run { run_id, after })
             .await
     }
 
-    pub(crate) async fn list_native_ledger(
+    pub(crate) async fn list_native_ledger_before(
         &self,
         thread_id: &str,
-        run_id: Option<&str>,
-        after: Option<&(i64, String)>,
+        before: Option<&(i64, String)>,
     ) -> Result<Vec<NativeCallLedgerEntry>> {
-        let mut select = String::from(
-            "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger WHERE thread_id=?",
-        );
-        if run_id.is_some() {
-            select.push_str(" AND run_id=?");
-        }
-        const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 64";
+        self.list_native_ledger(thread_id, LedgerPage::Thread { before })
+            .await
+    }
+
+    async fn list_native_ledger(
+        &self,
+        thread_id: &str,
+        page: LedgerPage<'_>,
+    ) -> Result<Vec<NativeCallLedgerEntry>> {
+        const SELECT: &str =
+            "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger WHERE thread_id=?";
         let mut params = vec![thread_id.into()];
-        params.extend(run_id.map(sea_orm::Value::from));
-        let sql = if let Some((recorded_at, inference_id)) = after {
-            params.extend([(*recorded_at).into(), inference_id.as_str().into()]);
-            format!("{select} AND (recorded_at,inference_id) > (?,?) {ORDER}")
-        } else {
-            format!("{select} {ORDER}")
+        let mut sql = String::from(SELECT);
+        let (boundary, order) = match page {
+            LedgerPage::Run { run_id, after } => {
+                sql.push_str(" AND run_id=?");
+                params.push(run_id.into());
+                (
+                    after.map(|value| (" > ", value)),
+                    " ORDER BY recorded_at,inference_id LIMIT 64",
+                )
+            }
+            LedgerPage::Thread { before } => (
+                before.map(|value| (" < ", value)),
+                " ORDER BY recorded_at DESC,inference_id DESC LIMIT 64",
+            ),
         };
+        if let Some((operator, (recorded_at, inference_id))) = boundary {
+            sql.push_str(" AND (recorded_at,inference_id)");
+            sql.push_str(operator);
+            sql.push_str("(?,?)");
+            params.extend([(*recorded_at).into(), inference_id.as_str().into()]);
+        }
+        sql.push_str(order);
         self.writer
             .db
             .query_all_raw(statement(&sql, params))

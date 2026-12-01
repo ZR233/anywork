@@ -67,8 +67,13 @@ impl NativeSessionHost {
         query: NativeCallLedgerQuery<'_>,
     ) -> Result<Vec<NativeCallLedgerEntry>> {
         self.calls
-            .list_native_ledger(query.thread_id, None, query.after)
+            .list_native_ledger_before(query.thread_id, query.before)
             .await
+    }
+
+    /// 读取该 Thread 已持久化的累计用量。宿主可以先等待调用库的观察点。
+    pub async fn usage_summary(&self, thread_id: &str) -> Result<pl_core::thread::UsageSummary> {
+        self.calls.thread_usage(thread_id).await
     }
 
     /// 等待调用库 writer 停止，并释放账本连接。
@@ -81,7 +86,7 @@ impl NativeSessionHost {
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCallLedgerQuery<'a> {
     pub thread_id: &'a str,
-    pub after: Option<&'a (i64, String)>,
+    pub before: Option<&'a (i64, String)>,
 }
 
 /// 打开会话时允许的 Current 状态。
