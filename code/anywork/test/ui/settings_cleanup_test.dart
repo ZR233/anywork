@@ -4,7 +4,7 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/routing/app_route.dart';
 import 'package:anywork/src/app/routing/application_router.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
-import 'package:anywork/src/features/settings/settings_bots_tab.dart'
+import 'package:anywork/src/features/settings/bots/bots.dart'
     show BotDetailsPage;
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';

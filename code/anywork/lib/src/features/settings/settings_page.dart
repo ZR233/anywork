@@ -23,7 +23,7 @@ import 'settings_skills_tab.dart';
 import 'settings_ssh_tab.dart';
 import 'statistics/statistics.dart';
 import 'settings_views.dart';
-import 'settings_bots_tab.dart';
+import 'bots/bots.dart';
 
 class SettingsPage extends StatelessWidget {
   const SettingsPage({
