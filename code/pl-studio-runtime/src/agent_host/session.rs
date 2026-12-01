@@ -276,13 +276,8 @@ impl NativeSession {
         cancellation: CancellationToken,
     ) -> Result<Option<String>> {
         ensure!(!cancellation.is_cancelled(), "connector input cancelled");
-        let text = text_content(&content);
-        let payload = OpaquePayload::new(
-            "pl.studio.prompt",
-            1,
-            serde_json::json!({"text": text, "presentation":"visible", "attachments":[]})
-                .to_string(),
-        )?;
+        let mut input = native_text_input(input_id.clone(), text_content(&content))?;
+        input.context = content;
         // A real platform message authorizes the standard Core input driver. This driver also
         // reconciles saved execution before taking the first input after a cold restore.
         let mut views = self.thread.subscribe();
@@ -299,15 +294,7 @@ impl NativeSession {
                 .any(|receipt| receipt.id == input_id);
         let admission = self
             .thread
-            .submit_input(
-                ThreadInput {
-                    id: input_id.clone(),
-                    purpose: InputPurpose::Message,
-                    payload,
-                    context: content,
-                },
-                Some(InputDriverOptions { max_model_steps }),
-            )
+            .submit_input(input, Some(InputDriverOptions { max_model_steps }))
             .await?;
         if already_admitted || admission.state != InputState::Pending {
             return Ok(None);
@@ -406,6 +393,22 @@ impl NativeSession {
         self.history.close().await?;
         Ok(())
     }
+}
+
+/// 创建可由原生 History 生成可见正文的纯文本消息。
+/// 调用方可以在提交前加入仅供模型使用的额外上下文。
+pub fn native_text_input(id: String, text: String) -> Result<ThreadInput> {
+    let payload = OpaquePayload::new(
+        "pl.studio.prompt",
+        1,
+        serde_json::json!({"text": text, "presentation": "visible", "attachments": []}).to_string(),
+    )?;
+    Ok(ThreadInput {
+        id,
+        purpose: InputPurpose::Message,
+        payload,
+        context: vec![ContextContent::Text { text: text.into() }],
+    })
 }
 
 fn text_content(content: &[ContextContent]) -> String {
