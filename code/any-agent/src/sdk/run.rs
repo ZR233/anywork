@@ -284,17 +284,25 @@ impl TurnObserver {
         {
             return;
         }
-        let error = match &snapshot.input_execution {
-            InputExecution::Failed { error } => TurnStreamError::InputBlocked {
-                input_id: self.input_id.clone(),
-                source: error.clone(),
+        let source = snapshot.input_installation_failures.get(&self.input_id).or(
+            match &snapshot.input_execution {
+                InputExecution::Failed { error } => Some(error),
+                _ => None,
             },
-            InputExecution::Paused if snapshot.execution.is_none() => {
-                TurnStreamError::InputPaused {
-                    input_id: self.input_id.clone(),
-                }
+        );
+        let error = if let Some(source) = source {
+            TurnStreamError::InputBlocked {
+                input_id: self.input_id.clone(),
+                source: source.clone(),
             }
-            _ => return,
+        } else if matches!(snapshot.input_execution, InputExecution::Paused)
+            && snapshot.execution.is_none()
+        {
+            TurnStreamError::InputPaused {
+                input_id: self.input_id.clone(),
+            }
+        } else {
+            return;
         };
         self.blocked = Some((snapshot.commit_sequence, error));
     }

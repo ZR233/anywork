@@ -281,9 +281,7 @@ impl ExecutionDriver {
     }
 
     pub(super) fn fail(&mut self, error: Arc<ThreadError>) {
-        if !matches!(self, Self::Failed(_)) {
-            *self = Self::Failed(error);
-        }
+        *self = Self::Failed(error);
     }
 }
 
@@ -293,6 +291,7 @@ impl Owner {
             return Err(ThreadError::Closed);
         }
         // An explicit enable is a fresh user authorization after an earlier stop or failure.
+        self.state.input_installation_failures = Default::default();
         self.driver.enable(options);
         self.publish_snapshot();
         Ok(())
@@ -476,7 +475,6 @@ impl Owner {
                 self.driveable(record)
                     && (primary_input_id == Some(record.input.id.as_str())
                         || (record.input.purpose == InputPurpose::Message
-                            && !matches!(self.driver, ExecutionDriver::Failed(_))
                             && !self.input_waits_for_runtime_candidate(&record.input.id)))
             })
             .collect();
@@ -557,6 +555,9 @@ impl Owner {
         let record = record.clone();
         self.state.inputs = inputs.into();
         self.forget_runtime_candidate_input(id);
+        if self.state.input_installation_failures.contains_key(id) {
+            Arc::make_mut(&mut self.state.input_installation_failures).remove(id);
+        }
         let replaced_turn_id = self
             .active
             .as_ref()

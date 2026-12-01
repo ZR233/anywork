@@ -50,6 +50,79 @@ async fn queued_before_start_retains_candidate_supersession() {
     check_queued_candidate_loss(CandidateLoss::Superseded).await;
 }
 
+#[tokio::test]
+async fn two_waiting_inputs_keep_their_own_candidate_failures() {
+    let stage = ReplyStage::new();
+    let active = "still running on the installed route";
+    let mut events = responses_text("active finished", "installed-route", MODEL);
+    let finish_active = events.split_off(3);
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        active,
+        0,
+        stage.gated(events, finish_active),
+    )])
+    .await
+    .unwrap();
+    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let host = agent.host();
+    let mut active = agent.prompt(active).stream().await.unwrap();
+    tokio::time::timeout(DEADLINE, stage.wait_reached())
+        .await
+        .unwrap();
+
+    let mut waiting = Vec::new();
+    for name in ["first candidate", "second candidate"] {
+        let model = FailingCandidate::default();
+        let entered = model.entered.clone();
+        let finish = model.finish.clone();
+        let mut candidate = RuntimeBundle::model_only(
+            host,
+            &host.snapshot(),
+            RuntimeModel::new(name.into(), ModelFactory::new(model), None),
+        );
+        candidate.wait_for_model_before_input = true;
+        let receipt = host.apply_runtime_update(candidate).await.unwrap();
+        tokio::time::timeout(DEADLINE, entered.cancelled())
+            .await
+            .unwrap();
+        let mut stream = agent.prompt(name).stream().await.unwrap();
+        let Some(Ok(TurnStreamItem::InputAccepted(accepted))) = stream.next().await else {
+            panic!("missing queued input receipt");
+        };
+        finish.cancel();
+        let rejection = tokio::time::timeout(DEADLINE, receipt.installed())
+            .await
+            .unwrap()
+            .unwrap_err();
+        waiting.push((stream, accepted.input.id, rejection));
+    }
+
+    for (mut stream, id, rejection) in waiting {
+        let outcome = tokio::time::timeout(DEADLINE, stream.next()).await.unwrap();
+        let Some(Err(TurnStreamError::InputBlocked { input_id, source })) = outcome else {
+            panic!("candidate failure did not block its own input: {outcome:?}");
+        };
+        assert_eq!(input_id, id);
+        assert!(Arc::ptr_eq(&source, &rejection));
+    }
+
+    stage.release();
+    tokio::time::timeout(DEADLINE, async {
+        while let Some(item) = active.next().await {
+            if let TurnStreamItem::Completed(turn) = item.unwrap() {
+                assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
+                return;
+            }
+        }
+        panic!("the active Turn did not finish");
+    })
+    .await
+    .unwrap();
+    agent.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 1);
+}
+
 async fn check_queued_candidate_loss(loss: CandidateLoss) {
     const ACTIVE: &str = "already executing on the old route";
     const QUEUED: &str = "waiting for the selected model";

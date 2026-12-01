@@ -422,18 +422,7 @@ impl Owner {
             }
             self.state.runtime_bundle.preparing = None;
             self.state.runtime_bundle.preparing_model_identity = None;
-            let assigned = self
-                .active
-                .as_ref()
-                .and_then(|run| run.primary_input_id.as_deref());
-            if !self.interrupt.is_closing()
-                && pending
-                    .waiting_inputs
-                    .iter()
-                    .any(|id| Some(id.as_str()) != assigned)
-            {
-                self.driver.fail(error.clone());
-            }
+            self.block_unassigned_waiters(&pending.waiting_inputs, &error);
             if let Some(run) = self.active.as_mut()
                 && run.waiting_for_runtime == Some(pending.generation)
                 && matches!(run.phase, super::execution::RunPhase::Starting)
@@ -448,6 +437,26 @@ impl Owner {
                 .result
                 .send_replace(InstallState::Finished(Err(error)));
         }
+    }
+
+    fn block_unassigned_waiters(
+        &mut self,
+        waiting: &std::collections::BTreeSet<String>,
+        error: &Arc<ThreadError>,
+    ) {
+        if self.interrupt.is_closing() || waiting.is_empty() {
+            return;
+        }
+        let assigned = self
+            .active
+            .as_ref()
+            .and_then(|run| run.primary_input_id.as_deref());
+        Arc::make_mut(&mut self.state.input_installation_failures).extend(
+            waiting
+                .iter()
+                .filter(|id| Some(id.as_str()) != assigned)
+                .map(|id| (id.clone(), error.clone())),
+        );
     }
 
     pub(super) fn install_ready_bundle(&mut self) {
@@ -558,6 +567,10 @@ impl Owner {
         let result = committed
             .map(|()| Arc::new(self.state.clone()))
             .map_err(Arc::new);
+        if let Err(error) = &result {
+            self.block_unassigned_waiters(&pending.waiting_inputs, error);
+            self.publish_snapshot();
+        }
         if let Some(run) = self.active.as_mut()
             && run.waiting_for_runtime == Some(pending.generation)
         {

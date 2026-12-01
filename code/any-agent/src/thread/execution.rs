@@ -1759,6 +1759,17 @@ impl Owner {
         } else {
             result
         };
+        if let Err(ThreadError::RuntimeInstallation(cause)) = &result
+            && let Some(id) = &run.primary_input_id
+            && self
+                .state
+                .inputs
+                .iter()
+                .any(|input| input.input.id == *id && input.state == input::InputState::Pending)
+        {
+            Arc::make_mut(&mut self.state.input_installation_failures)
+                .insert(id.clone(), cause.clone());
+        }
         if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
             let state = match &result {
                 Ok(completion) => TurnState::Finished(completion.outcome),

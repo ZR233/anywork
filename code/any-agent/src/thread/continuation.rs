@@ -296,6 +296,11 @@ impl Owner {
     }
 
     pub(super) fn driveable(&self, record: &input::InputRecord) -> bool {
-        record.state == input::InputState::Pending && record.input.purpose.is_message()
+        record.state == input::InputState::Pending
+            && record.input.purpose.is_message()
+            && !self
+                .state
+                .input_installation_failures
+                .contains_key(&record.input.id)
     }
 }
