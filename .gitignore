@@ -22,8 +22,7 @@
 /code/pure-studio/linux/flutter/ephemeral/
 
 # IDE
-/.claude/*
-!/.claude/skills/
+/.claude/
 /.vscode
 /.idea
 /.zcode
