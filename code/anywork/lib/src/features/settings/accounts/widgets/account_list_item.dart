@@ -35,46 +35,17 @@ class AccountListItem extends StatelessWidget {
       final AcpAccountRowContent acp => acp,
       _ => null,
     };
-    final nativeContent = switch (value.content) {
-      final NativeAccountRowContent native => native,
-      _ => null,
-    };
     final upgradeAvailable =
         acpContent?.upgrade?.phase == AcpUpgradePhase.updateAvailable;
 
-    final identity = AccountIdentity(
-      name: value.name,
-      iconKey: value.iconKey,
-      isDefault: value.isDefault,
-      subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
-      subtitle: nativeContent == null
-          ? null
-          : nativeContent.accountLabel ?? nativeContent.displayEndpoint,
-    );
-
-    final metaChips = acpContent == null
-        ? const <Widget>[]
-        : [
-            if (acpContent.sourceLabel case final source?
-                when source.isNotEmpty)
-              _MetadataTag(
-                label: source,
-                accent: acpContent.isManaged
-                    ? scheme.primary
-                    : scheme.onSurfaceVariant,
-                background: acpContent.isManaged
-                    ? scheme.primaryContainer.withValues(alpha: 0.42)
-                    : scheme.surfaceContainerHigh,
-              ),
-            if (acpContent.versionLabel case final version?
-                when version.isNotEmpty)
-              _MetadataTag(
-                label: version,
-                accent: scheme.onSurfaceVariant,
-                background: scheme.surfaceContainerHigh,
-                tabular: true,
-              ),
-          ];
+    final subtitle = switch (value.content) {
+      NativeAccountRowContent(:final accountLabel, :final displayEndpoint) =>
+        accountLabel ?? displayEndpoint,
+      AcpAccountRowContent(:final sourceLabel, :final versionLabel) => [
+        if (sourceLabel case final source? when source.isNotEmpty) source,
+        if (versionLabel case final version? when version.isNotEmpty) version,
+      ].join(' · '),
+    };
 
     final detailTarget = InkWell(
       key: ValueKey<String>(
@@ -84,18 +55,12 @@ class AccountListItem extends StatelessWidget {
       onTap: onOpen,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            identity,
-            if (metaChips.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Padding(
-                padding: const EdgeInsets.only(left: 50),
-                child: Wrap(spacing: 6, runSpacing: 6, children: metaChips),
-              ),
-            ],
-          ],
+        child: AccountIdentity(
+          name: value.name,
+          iconKey: value.iconKey,
+          isDefault: value.isDefault,
+          subtitle: subtitle,
+          subtitleLayout: AccountIdentitySubtitleLayout.singleLine,
         ),
       ),
     );
@@ -292,35 +257,4 @@ class AccountListItem extends StatelessWidget {
       ),
     );
   }
-}
-
-class _MetadataTag extends StatelessWidget {
-  const _MetadataTag({
-    required this.label,
-    required this.accent,
-    required this.background,
-    this.tabular = false,
-  });
-
-  final String label;
-  final Color accent;
-  final Color background;
-  final bool tabular;
-
-  @override
-  Widget build(BuildContext context) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-    decoration: BoxDecoration(
-      color: background,
-      borderRadius: BorderRadius.circular(999),
-    ),
-    child: Text(
-      label,
-      style: Theme.of(context).textTheme.labelSmall?.copyWith(
-        color: accent,
-        fontWeight: FontWeight.w600,
-        fontFeatures: tabular ? const [FontFeature.tabularFigures()] : null,
-      ),
-    ),
-  );
 }

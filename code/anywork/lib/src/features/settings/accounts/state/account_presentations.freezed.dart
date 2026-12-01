@@ -3236,11 +3236,11 @@ return acp(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  bool isManaged,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
 return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
-return acp(_that.status,_that.phase,_that.isManaged,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
+return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return orElse();
 
 }
@@ -3258,11 +3258,11 @@ return acp(_that.status,_that.phase,_that.isManaged,_that.sourceLabel,_that.vers
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  bool isManaged,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)  native,required TResult Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent():
 return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent():
-return acp(_that.status,_that.phase,_that.isManaged,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
+return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -3276,11 +3276,11 @@ return acp(_that.status,_that.phase,_that.isManaged,_that.sourceLabel,_that.vers
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  bool isManaged,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AccountBilling billing,  AccountUsagePresentation usage,  String? displayEndpoint,  String? accountLabel)?  native,TResult? Function( String status,  AcpPresentationPhase phase,  String? sourceLabel,  String? versionLabel,  AcpCardUpgradePresentation? upgrade,  AcpUsagePresentation? usage)?  acp,}) {final _that = this;
 switch (_that) {
 case NativeAccountRowContent() when native != null:
 return native(_that.billing,_that.usage,_that.displayEndpoint,_that.accountLabel);case AcpAccountRowContent() when acp != null:
-return acp(_that.status,_that.phase,_that.isManaged,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
+return acp(_that.status,_that.phase,_that.sourceLabel,_that.versionLabel,_that.upgrade,_that.usage);case _:
   return null;
 
 }
@@ -3375,12 +3375,11 @@ $AccountUsagePresentationCopyWith<$Res> get usage {
 
 
 class AcpAccountRowContent implements AccountRowContent {
-  const AcpAccountRowContent({required this.status, this.phase = AcpPresentationPhase.idle, this.isManaged = false, this.sourceLabel, this.versionLabel, this.upgrade, this.usage});
+  const AcpAccountRowContent({required this.status, this.phase = AcpPresentationPhase.idle, this.sourceLabel, this.versionLabel, this.upgrade, this.usage});
 
 
  final  String status;
 @JsonKey() final  AcpPresentationPhase phase;
-@JsonKey() final  bool isManaged;
  final  String? sourceLabel;
  final  String? versionLabel;
  final  AcpCardUpgradePresentation? upgrade;
@@ -3396,18 +3395,18 @@ $AcpAccountRowContentCopyWith<AcpAccountRowContent> get copyWith => _$AcpAccount
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpAccountRowContent&&(identical(other.status, status) || other.status == status)&&(identical(other.phase, phase) || other.phase == phase)&&(identical(other.isManaged, isManaged) || other.isManaged == isManaged)&&(identical(other.sourceLabel, sourceLabel) || other.sourceLabel == sourceLabel)&&(identical(other.versionLabel, versionLabel) || other.versionLabel == versionLabel)&&(identical(other.upgrade, upgrade) || other.upgrade == upgrade)&&(identical(other.usage, usage) || other.usage == usage));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpAccountRowContent&&(identical(other.status, status) || other.status == status)&&(identical(other.phase, phase) || other.phase == phase)&&(identical(other.sourceLabel, sourceLabel) || other.sourceLabel == sourceLabel)&&(identical(other.versionLabel, versionLabel) || other.versionLabel == versionLabel)&&(identical(other.upgrade, upgrade) || other.upgrade == upgrade)&&(identical(other.usage, usage) || other.usage == usage));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,status,phase,isManaged,sourceLabel,versionLabel,upgrade,usage);
+    return Object.hash(runtimeType,status,phase,sourceLabel,versionLabel,upgrade,usage);
 }
 
 @override
 String toString() {
-    return 'AccountRowContent.acp(status: $status, phase: $phase, isManaged: $isManaged, sourceLabel: $sourceLabel, versionLabel: $versionLabel, upgrade: $upgrade, usage: $usage)';
+    return 'AccountRowContent.acp(status: $status, phase: $phase, sourceLabel: $sourceLabel, versionLabel: $versionLabel, upgrade: $upgrade, usage: $usage)';
 }
 
 
@@ -3418,7 +3417,7 @@ abstract mixin class $AcpAccountRowContentCopyWith<$Res> implements $AccountRowC
   factory $AcpAccountRowContentCopyWith(AcpAccountRowContent value, $Res Function(AcpAccountRowContent) _then) = _$AcpAccountRowContentCopyWithImpl;
 @useResult
 $Res call({
- String status, AcpPresentationPhase phase, bool isManaged, String? sourceLabel, String? versionLabel, AcpCardUpgradePresentation? upgrade, AcpUsagePresentation? usage
+ String status, AcpPresentationPhase phase, String? sourceLabel, String? versionLabel, AcpCardUpgradePresentation? upgrade, AcpUsagePresentation? usage
 });
 
 
@@ -3435,12 +3434,11 @@ class _$AcpAccountRowContentCopyWithImpl<$Res>
 
 /// Create a copy of AccountRowContent
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? status = null,Object? phase = null,Object? isManaged = null,Object? sourceLabel = freezed,Object? versionLabel = freezed,Object? upgrade = freezed,Object? usage = freezed,}) {
+@pragma('vm:prefer-inline') $Res call({Object? status = null,Object? phase = null,Object? sourceLabel = freezed,Object? versionLabel = freezed,Object? upgrade = freezed,Object? usage = freezed,}) {
   return _then(AcpAccountRowContent(
 status: null == status ? _self.status : status // ignore: cast_nullable_to_non_nullable
 as String,phase: null == phase ? _self.phase : phase // ignore: cast_nullable_to_non_nullable
-as AcpPresentationPhase,isManaged: null == isManaged ? _self.isManaged : isManaged // ignore: cast_nullable_to_non_nullable
-as bool,sourceLabel: freezed == sourceLabel ? _self.sourceLabel : sourceLabel // ignore: cast_nullable_to_non_nullable
+as AcpPresentationPhase,sourceLabel: freezed == sourceLabel ? _self.sourceLabel : sourceLabel // ignore: cast_nullable_to_non_nullable
 as String?,versionLabel: freezed == versionLabel ? _self.versionLabel : versionLabel // ignore: cast_nullable_to_non_nullable
 as String?,upgrade: freezed == upgrade ? _self.upgrade : upgrade // ignore: cast_nullable_to_non_nullable
 as AcpCardUpgradePresentation?,usage: freezed == usage ? _self.usage : usage // ignore: cast_nullable_to_non_nullable

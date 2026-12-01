@@ -354,8 +354,7 @@ abstract final class AccountPreviewFixtures {
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
-      isManaged: true,
-      sourceLabel: '官方受管 · 1.x',
+      sourceLabel: '官方受管 · Antigravity',
       versionLabel: 'v1.4.5',
       upgrade: AcpCardUpgradePresentation(
         phase: AcpUpgradePhase.updateAvailable,
@@ -382,8 +381,7 @@ abstract final class AccountPreviewFixtures {
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
-      isManaged: true,
-      sourceLabel: '官方受管 · 1.x',
+      sourceLabel: '官方受管 · Antigravity',
       versionLabel: 'v1.4.5',
       upgrade: AcpCardUpgradePresentation(
         phase: AcpUpgradePhase.upgrading,
@@ -410,8 +408,7 @@ abstract final class AccountPreviewFixtures {
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
-      isManaged: true,
-      sourceLabel: '官方受管 · 1.x',
+      sourceLabel: '官方受管 · Antigravity',
       versionLabel: 'v1.4.5',
       upgrade: AcpCardUpgradePresentation(
         phase: AcpUpgradePhase.pendingSwitch,
@@ -436,8 +433,7 @@ abstract final class AccountPreviewFixtures {
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
-      isManaged: true,
-      sourceLabel: '官方受管 · 1.x',
+      sourceLabel: '官方受管 · Antigravity',
       versionLabel: 'v1.5.2',
       upgrade: AcpCardUpgradePresentation(
         phase: AcpUpgradePhase.upToDate,
@@ -462,8 +458,7 @@ abstract final class AccountPreviewFixtures {
     content: AccountRowContent.acp(
       status: '已连接',
       phase: AcpPresentationPhase.connected,
-      isManaged: true,
-      sourceLabel: '官方受管 · 1.x',
+      sourceLabel: '官方受管 · Antigravity',
       versionLabel: 'v1.5.2',
       upgrade: AcpCardUpgradePresentation(
         phase: AcpUpgradePhase.incompatibleMajor,
@@ -488,7 +483,6 @@ abstract final class AccountPreviewFixtures {
     content: AccountRowContent.acp(
       status: '需要登录',
       phase: AcpPresentationPhase.needsLogin,
-      isManaged: false,
       sourceLabel: '本机命令 · agy',
       versionLabel: 'v1.5.2',
     ),

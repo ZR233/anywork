@@ -330,7 +330,6 @@ sealed class AccountRowContent with _$AccountRowContent {
   const factory AccountRowContent.acp({
     required String status,
     @Default(AcpPresentationPhase.idle) AcpPresentationPhase phase,
-    @Default(false) bool isManaged,
     String? sourceLabel,
     String? versionLabel,
     AcpCardUpgradePresentation? upgrade,

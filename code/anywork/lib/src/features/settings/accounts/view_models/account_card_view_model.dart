@@ -472,7 +472,6 @@ class AccountCardViewModel extends _$AccountCardViewModel {
                       ? 'acp.cancelled'
                       : 'acp'],
               phase: acpPhase,
-              isManaged: isManaged,
               sourceLabel: sourceLabel,
               versionLabel: versionLabel,
               upgrade: acpUpgrade,
