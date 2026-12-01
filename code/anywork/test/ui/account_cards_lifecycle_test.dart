@@ -4,6 +4,7 @@ import 'package:anywork/src/features/settings/accounts/view_models/account_card_
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/l10n/app_localizations_en.dart';
+import 'package:anywork/src/shared/widgets/account_brand.dart';
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:material_ui/material_ui.dart';
@@ -244,6 +245,25 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(AccountListItem), findsNWidgets(2));
+      final title = find.text('Gamma');
+      final subtitle = find.text('Managed · Antigravity · v1.4.5');
+      final card = find.ancestor(
+        of: title,
+        matching: find.byType(AccountListItem),
+      );
+      final logo = find.descendant(
+        of: card,
+        matching: find.byType(AccountBrandMark),
+      );
+      expect(tester.getTopLeft(subtitle).dx, tester.getTopLeft(title).dx);
+      expect(
+        tester.getTopLeft(title).dx,
+        greaterThan(tester.getTopRight(logo).dx),
+      );
+      expect(
+        tester.getCenter(subtitle).dy,
+        lessThan(tester.getBottomLeft(logo).dy),
+      );
       expect(
         find.byKey(ValueKey(AccountViewKeyValues.rowUpgrade('acp', 'gamma'))),
         findsOneWidget,

@@ -336,6 +336,10 @@ void main() {
             children: [
               for (final brand in brands)
                 AccountBrandMark(iconKey: brand, fallbackName: brand),
+              const AccountBrandMark(
+                iconKey: 'antigravity',
+                fallbackName: 'Antigravity',
+              ),
             ],
           ),
         ),
@@ -358,6 +362,22 @@ void main() {
       final bytes = await loader.loadBytes(null);
       expect(bytes.lengthInBytes, greaterThan(0));
     }
+    final antigravity = find.byType(Image);
+    final asset = tester.widget<Image>(antigravity).image as AssetImage;
+    expect(
+      asset.keyName,
+      'packages/anywork/assets/provider-logos/antigravity.png',
+    );
+    expect(manifest.listAssets(), contains(asset.keyName));
+    await tester.runAsync(
+      () => precacheImage(asset, tester.element(antigravity)),
+    );
+    await tester.pumpAndSettle();
+    final decoded = find.descendant(
+      of: antigravity,
+      matching: find.byType(RawImage),
+    );
+    expect(tester.widget<RawImage>(decoded).image, isNotNull);
   });
 
   testWidgets(

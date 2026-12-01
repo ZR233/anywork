@@ -4298,7 +4298,6 @@ void main() {
         .read(accountCardViewModelProvider(cardKey))
         .requireValue!;
     final updateContent = updateRow.content as AcpAccountRowContent;
-    expect(updateContent.isManaged, isTrue);
     expect(updateContent.versionLabel, 'v1.4.5');
     expect(updateContent.upgrade?.phase, AcpUpgradePhase.updateAvailable);
     expect(updateContent.upgrade?.latestVersion, '1.5.2');
