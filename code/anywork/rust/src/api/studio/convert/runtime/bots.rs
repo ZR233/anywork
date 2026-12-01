@@ -8,9 +8,10 @@ use pl_studio_runtime::{
     BotMessage, BotMessageBody, BotMessagePage, BotPairingRequest, BotPendingCredentialOperation,
     BotPlatform, BotRegistrationAttempt, BotRegistrationStatus, BotSecretUpdate, BotSendResult,
     BotSendSegment, BotSendStatus, BotSnapshot, BotsCommandReply, BotsStateSnapshot,
-    CancelBotRegistrationRequest, ListBotConversationsRequest, ReadBotMessagesRequest,
-    RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest, SetBotEnabledRequest,
-    SetBotTrustedChatRequest, SetBotTrustedUserRequest, StartBotRegistrationRequest,
+    CancelBotRegistrationRequest, DeleteBotRequest, ListBotConversationsRequest,
+    ReadBotMessagesRequest, RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest,
+    SetBotEnabledRequest, SetBotTrustedChatRequest, SetBotTrustedUserRequest,
+    StartBotRegistrationRequest,
 };
 
 pub(crate) fn bridge_bots_state(value: BotsStateSnapshot) -> BridgeBotsStateSnapshot {
@@ -251,6 +252,14 @@ pub(crate) fn protocol_cancel_registration(
     CancelBotRegistrationRequest {
         operation_id: value.operation_id,
         attempt_id: value.attempt_id,
+    }
+}
+
+pub(crate) fn protocol_delete_bot(value: BridgeDeleteBotRequest) -> DeleteBotRequest {
+    DeleteBotRequest {
+        operation_id: value.operation_id,
+        bot_id: value.bot_id,
+        expected_config_revision: value.expected_config_revision,
     }
 }
 

@@ -17,6 +17,7 @@ import '../../../../shared/studio_driver_keys.dart';
 import '../../settings_agent_routes.dart';
 import '../../settings_common.dart';
 import '../../settings_scope.dart';
+import '../../settings_section.dart';
 import '../../settings_views.dart';
 import '../feishu_setup_spec.dart';
 import '../views/bot_details_view.dart';
@@ -203,6 +204,7 @@ class _BotsTabState extends ConsumerState<BotsTab> {
         errorMessage: _error,
         onBack: () => context.pop(),
         onEdit: () => _editBot(selected, view.projects),
+        onDelete: _deleteBot,
         onEnabled: (enabled) => _run(
           () => _client.botsCommands.setEnabled(
             botId: selected.id,
@@ -490,6 +492,37 @@ class _BotsTabState extends ConsumerState<BotsTab> {
         ),
       ),
     );
+  }
+
+  Future<void> _deleteBot(BotSnapshot bot) async {
+    if (_busy) return;
+    final route = ModalRoute.of(context);
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    bool stillOnTarget() =>
+        mounted &&
+        route?.isCurrent != false &&
+        _selectedBotId == bot.id &&
+        widget.chatId == null;
+    try {
+      await _client.botsCommands.deleteBot(
+        botId: bot.id,
+        expectedConfigRevision: bot.configRevision,
+      );
+      if (!mounted || !stillOnTarget()) return;
+      const SettingsRoute(section: SettingsSection.bots).go(context);
+    } catch (error) {
+      if (!mounted || !stillOnTarget()) return;
+      setState(() {
+        _error = error is StudioFailure
+            ? error.message
+            : context.l10n.settingsBotsOperationFailed;
+      });
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _runQuery(String botId, Future<void> Function() action) async {

@@ -100,6 +100,26 @@ Widget botsDetailsHealthyPreview() => botsPreviewHost(
 );
 
 @Preview(
+  name: 'Delete Config / Interactive / 920 wide',
+  group: 'Bots · Details',
+  size: Size(920, 1000),
+)
+Widget botsDeleteConfigPreview() => botsPreviewHost(
+  (record) => BotDeletePreviewScenario(record: record),
+  scenarioIdentity: 'bots-delete-config',
+);
+
+@Preview(
+  name: 'Delete Config / Last Bot / 420 narrow',
+  group: 'Bots · Details',
+  size: Size(420, 860),
+)
+Widget botsDeleteLastConfigPreview() => botsPreviewHost(
+  (record) => BotDeletePreviewScenario(record: record, lastBot: true),
+  scenarioIdentity: 'bots-delete-last-config',
+);
+
+@Preview(
   name: 'Details / 21001 Policy Error + Checklist / 920 wide',
   group: 'Bots · Details',
   size: Size(920, 1180),

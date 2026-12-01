@@ -1,16 +1,18 @@
 use crate::api::studio::bridge_runtime::active_bridge;
 use crate::api::studio::convert::runtime::{
     bridge_bots_command_reply, bridge_conversation_page, bridge_message_page, bridge_send_result,
-    protocol_cancel_registration, protocol_list_conversations, protocol_read_messages,
-    protocol_retry_connection, protocol_save_bot, protocol_send_message, protocol_set_enabled,
-    protocol_set_trusted_chat, protocol_set_trusted_user, protocol_start_registration,
+    protocol_cancel_registration, protocol_delete_bot, protocol_list_conversations,
+    protocol_read_messages, protocol_retry_connection, protocol_save_bot, protocol_send_message,
+    protocol_set_enabled, protocol_set_trusted_chat, protocol_set_trusted_user,
+    protocol_start_registration,
 };
 use crate::api::studio::types::{
     BridgeBotConversationPage, BridgeBotMessagePage, BridgeBotSendResult, BridgeBotsCommandReply,
-    BridgeCancelBotRegistrationRequest, BridgeError, BridgeListBotConversationsRequest,
-    BridgeReadBotMessagesRequest, BridgeRetryBotConnectionRequest, BridgeSaveBotRequest,
-    BridgeSendBotMessageRequest, BridgeSetBotEnabledRequest, BridgeSetBotTrustedChatRequest,
-    BridgeSetBotTrustedUserRequest, BridgeStartBotRegistrationRequest,
+    BridgeCancelBotRegistrationRequest, BridgeDeleteBotRequest, BridgeError,
+    BridgeListBotConversationsRequest, BridgeReadBotMessagesRequest,
+    BridgeRetryBotConnectionRequest, BridgeSaveBotRequest, BridgeSendBotMessageRequest,
+    BridgeSetBotEnabledRequest, BridgeSetBotTrustedChatRequest, BridgeSetBotTrustedUserRequest,
+    BridgeStartBotRegistrationRequest,
 };
 
 pub async fn save_bot(
@@ -19,6 +21,18 @@ pub async fn save_bot(
     let bridge = active_bridge().await?;
     Ok(bridge_bots_command_reply(
         bridge.studio.save_bot(protocol_save_bot(request)).await?,
+    ))
+}
+
+pub async fn delete_bot(
+    request: BridgeDeleteBotRequest,
+) -> Result<BridgeBotsCommandReply, BridgeError> {
+    let bridge = active_bridge().await?;
+    Ok(bridge_bots_command_reply(
+        bridge
+            .studio
+            .delete_bot(protocol_delete_bot(request))
+            .await?,
     ))
 }
 

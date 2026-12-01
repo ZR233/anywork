@@ -367,6 +367,10 @@ abstract final class StudioDriverKeys {
   static const botsName = ValueKey<String>('bots-name');
   static const botsRiskAck = ValueKey<String>('bots-risk-ack');
   static const botsEdit = ValueKey<String>('bots-edit');
+  static const botsMore = ValueKey<String>('bots-more');
+  static const botsDelete = ValueKey<String>('bots-delete');
+  static const botsDeleteDialog = ValueKey<String>('bots-delete-dialog');
+  static const botsDeleteConfirm = ValueKey<String>('bots-delete-confirm');
   static const botsEnabled = ValueKey<String>('bots-enabled');
   static const botsRetry = ValueKey<String>('bots-retry');
   static const botsCancelRegistration = ValueKey<String>(

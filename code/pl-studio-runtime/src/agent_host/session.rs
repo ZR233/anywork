@@ -5,7 +5,8 @@ use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload, ResourceAccess},
     thread::{
         AgentHost, EventReadError, HistoryExport, ModelStepLimit, RuntimeBinding, RuntimeBundle,
-        RuntimeModel, RuntimeTools, ThreadEffectBatch, TurnOutcome, TurnRecord, TurnState,
+        RuntimeModel, RuntimeTools, ThreadEffectBatch, ThreadError, ThreadLifecycle, TurnOutcome,
+        TurnRecord, TurnState,
         input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
 };
@@ -38,6 +39,7 @@ pub(crate) struct ComposedAgentSession {
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
     completion: Arc<ConnectorCompletion>,
+    history_close: Option<std::result::Result<(), Arc<crate::history::HistoryError>>>,
 }
 
 struct PendingCompletion {
@@ -136,12 +138,13 @@ impl ComposedAgentSession {
                 return Err(error);
             }
         };
-        let session = Self {
+        let mut session = Self {
             thread,
             current,
             history,
             channel,
             completion,
+            history_close: None,
         };
         if let Err(error) = session
             .thread
@@ -311,23 +314,39 @@ impl ComposedAgentSession {
         Ok(())
     }
 
-    pub(crate) async fn stop_failed_history(&self) -> Result<()> {
-        self.channel.stop_and_join_for_deletion().await?;
-        self.history.close().await?;
-        Ok(())
-    }
-
-    pub(crate) async fn close(&self) -> Result<()> {
+    pub(crate) async fn close(&mut self) -> Result<()> {
+        if let Some(outcome) = &self.history_close {
+            return outcome.clone().context("close isolated history store");
+        }
+        self.channel.drain_isolated_for_close(self.id()).await?;
+        // Let the Core retry its own close before stopping Current. Otherwise a failed Core
+        // handoff would leave Current with no final snapshot to retry.
+        match self.thread.close().await {
+            Ok(()) => {}
+            Err(ThreadError::Closed)
+                if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
+            {
+                self.thread.flush().await?;
+            }
+            Err(error) => return Err(error).context("close isolated Core owner"),
+        }
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
-        let history = self.channel.subscribe().borrow().admitted_sequence;
-        self.channel
-            .await_admitted_durable(self.id(), history)
-            .await?;
+        self.channel.drain_isolated_for_close(self.id()).await?;
+        // Detect a checkpoint fault while the store is still open and can retry it.
+        self.history.flush().await?;
         self.channel.stop_and_join().await?;
-        self.history.close().await?;
-        Ok(())
+        // HistoryStore marks itself closed before the final physical close. Cache its actual
+        // outcome, since a subsequent Ok would not settle a failed checkpoint or lease release.
+        let outcome = self.history.close().await.map_err(Arc::new);
+        self.history_close = Some(outcome.clone());
+        outcome.context("close isolated history store")
+    }
+
+    #[cfg(test)]
+    pub(crate) fn storage_test_handles(&self) -> (AgentHost, Arc<HistoryChannel>) {
+        (self.thread.clone(), self.channel.clone())
     }
 }
 

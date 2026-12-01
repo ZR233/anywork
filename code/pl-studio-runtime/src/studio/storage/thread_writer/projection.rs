@@ -79,7 +79,7 @@ pub(super) async fn run(
                 channel.accept_prepared(Some(&write), prepared)
             })();
             if let Err(error) = result {
-                channel.fail_projection(write.effect.sequence, error.to_string());
+                channel.fail_isolated_projection(write.effect.sequence, error.to_string());
                 // The channel retains the failed admission, so closing cannot report a durable
                 // prefix which skipped it.
                 break;

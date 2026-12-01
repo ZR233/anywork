@@ -2327,6 +2327,22 @@ class FrbStudioTransport
   }
 
   @override
+  Future<BotsCommandReply> deleteBot(DeleteBotRequest request) async {
+    await _ensureReady();
+    return _botsCommandReplyFromFrb(
+      await _bridgeCall(
+        () => frb_bots.deleteBot(
+          request: frb_bots_types.BridgeDeleteBotRequest(
+            operationId: request.operationId,
+            botId: request.botId,
+            expectedConfigRevision: BigInt.from(request.expectedConfigRevision),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
   Future<BotsCommandReply> retryBotConnection(
     RetryBotConnectionRequest request,
   ) async {

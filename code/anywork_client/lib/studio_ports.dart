@@ -349,6 +349,7 @@ abstract class StudioTransport
     CancelBotRegistrationRequest request,
   );
   Future<BotsCommandReply> setBotEnabled(SetBotEnabledRequest request);
+  Future<BotsCommandReply> deleteBot(DeleteBotRequest request);
   Future<BotsCommandReply> retryBotConnection(
     RetryBotConnectionRequest request,
   );

@@ -122,6 +122,18 @@ class BotsQueries extends ReadModel<BotsQueryState> {
     }
   }
 
+  /// 撤销已删除配置的展示身份；底层在途请求仍由原 lane 等待收束。
+  void retainBots(Set<String> botIds) {
+    final conversationBot = state.selectedConversationBotId;
+    if (conversationBot != null && !botIds.contains(conversationBot)) {
+      forgetConversations();
+    }
+    final messageBot = state.selectedMessageBotId;
+    if (messageBot != null && !botIds.contains(messageBot)) {
+      forgetMessages();
+    }
+  }
+
   void forgetMessages() {
     _messages?.invalidate();
     _messages = null;

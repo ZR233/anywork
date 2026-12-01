@@ -142,6 +142,25 @@ class BotsCommands {
     );
   }
 
+  Future<BotsStateSnapshot> deleteBot({
+    required String botId,
+    required int expectedConfigRevision,
+  }) => _mutate(
+    'delete:$botId',
+    (operationId) => _api.deleteBot(
+      DeleteBotRequest(
+        operationId: operationId,
+        botId: botId,
+        expectedConfigRevision: expectedConfigRevision,
+      ),
+    ),
+  );
+
+  /// 只清理已不在权威配置中的消息草稿，不触及保存的会话历史。
+  void retainBots(Set<String> botIds) {
+    _messageDrafts.removeWhere((key, _) => !botIds.contains(key.$1));
+  }
+
   Future<BotsStateSnapshot> setTrustedUser({
     required String botId,
     required int expectedConfigRevision,
