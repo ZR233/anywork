@@ -13,7 +13,7 @@ impl AcpResources {
         // Releases only the original observation; SDK cancellation settles pending permissions.
         self.retained_observation.lock().await.take();
         let mut owned = self.owned.lock().await;
-        self.close_unpublished_and_title(&mut owned).await;
+        self.close_unpublished_and_projections(&mut owned).await;
         self.start_workspace_close(&owned).await;
         let mut host_mcp = self.host_mcp.lock().await;
         self.close_host_transport(&mut owned, &mut host_mcp).await;
@@ -25,6 +25,7 @@ impl AcpResources {
         let local_complete = owned.join.is_none()
             && owned.draft_worktree.is_none()
             && owned.association.is_none()
+            && owned.activity_join.is_none()
             && owned.title_join.is_none()
             && owned.report_join.is_none()
             && host_mcp.is_none()
@@ -53,7 +54,15 @@ impl AcpResources {
         outcome
     }
 
-    async fn close_unpublished_and_title(&self, owned: &mut Owned) {
+    async fn close_unpublished_and_projections(&self, owned: &mut Owned) {
+        if let Some(join) = owned.activity_join.as_mut()
+            && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
+        {
+            owned.activity_join = None;
+            if let Err(error) = result {
+                owned.driver_error = Some(format!("ACP activity projection failed: {error}"));
+            }
+        }
         if let Some(join) = owned.title_join.as_mut()
             && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
         {

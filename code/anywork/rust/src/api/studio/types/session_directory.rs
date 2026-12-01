@@ -87,6 +87,14 @@ pub enum BridgeAgentBackend {
     },
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BridgeAcpDirectoryActivity {
+    Running,
+    WaitingInteraction,
+    Cancelling,
+}
+
 /// 会话目录行的 FRB 镜像（目录 owner 提交切面的轻量行投影）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +118,8 @@ pub struct BridgeSessionDirectoryRow {
     /// 成员定义 ID：root 为内置根定义，child 为冻结 Profile ID。
     pub role: String,
     pub backend: BridgeAgentBackend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_activity: Option<BridgeAcpDirectoryActivity>,
     pub created_at: i64,
     pub updated_at: i64,
     pub last_user_message_at: Option<i64>,

@@ -25,6 +25,7 @@ pub struct AcpSessionOpen {
     pub completion: AcpSessionCompletion,
     pub info_snapshot: Option<AcpSessionInfoSnapshot>,
     pub workflow_state: Option<AcpWorkflowStateSnapshot>,
+    pub active_skills: Vec<String>,
 }
 
 /// Immutable leases of existing service owners; never holds a StudioRuntime or SessionTable.
@@ -521,7 +522,10 @@ impl StudioRuntime {
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
             .snapshot()
             .await
-            .map(|snapshot| projection::snapshot(target, snapshot, workflow_state))
+            .map(|snapshot| {
+                let (active_skills, _) = resources.observe_active_skills();
+                projection::snapshot(target, snapshot, workflow_state, active_skills)
+            })
             .map_err(projection::failure)
     }
     pub(in crate::studio::runtime) async fn acp_prompt_capabilities_for_thread(
@@ -648,14 +652,21 @@ async fn observe_resident(
     };
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
+    let (active_skills, skill_updates) = acp.observe_active_skills();
     AcpSessionOpen {
         target: target(session, agent, acp),
         observation: acp.take_observation().await.map(|observer| {
-            AcpSessionObservation::new(observer, acp.completion.clone(), workflow_updates)
+            AcpSessionObservation::new(
+                observer,
+                acp.completion.clone(),
+                workflow_updates,
+                skill_updates,
+            )
         }),
         completion: acp.completion.clone(),
         info_snapshot,
         workflow_state,
+        active_skills,
     }
 }
 

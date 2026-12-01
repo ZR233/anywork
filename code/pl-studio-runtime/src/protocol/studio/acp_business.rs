@@ -294,6 +294,9 @@ pub enum AcpSessionEvent {
     WorkflowStateUpdated {
         state: Box<AcpWorkflowStateSnapshot>,
     },
+    ActiveSkillsUpdated {
+        active_skills: Vec<String>,
+    },
     Gap {
         gap: AcpObservationGap,
     },
@@ -314,6 +317,8 @@ pub enum AcpSessionFrame {
         info_snapshot: Option<Box<AcpSessionInfoSnapshot>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         workflow_state: Option<Box<AcpWorkflowStateSnapshot>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        active_skills: Vec<String>,
     },
     Settled {
         #[schema(value_type = Object)]
@@ -344,6 +349,9 @@ pub struct AcpBusinessSnapshot {
     pub info_snapshot: Option<AcpSessionInfoSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_state: Option<AcpWorkflowStateSnapshot>,
+    /// Host skills successfully loaded by this resident instance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub active_skills: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]

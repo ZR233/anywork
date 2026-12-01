@@ -148,6 +148,8 @@ final class AcpAgentBackendView extends AgentBackendView {
   int get hashCode => Object.hash(runtimeType, reference);
 }
 
+enum AcpDirectoryActivity { running, waitingInteraction, cancelling }
+
 /// 会话目录行：typed 身份四元组加目录事实，是 root/child 与成员归属的唯一判据。
 ///
 /// `parentAgentId == null` 即 root 行；child 行的 `sessionId` 指向所属会话，
@@ -167,6 +169,7 @@ class SessionDirectoryRow {
     required this.workspacePath,
     this.role = 'planner',
     required this.backend,
+    this.acpActivity,
     this.createdAt,
     required this.updatedAt,
     this.lastUserMessageAt,
@@ -193,6 +196,7 @@ class SessionDirectoryRow {
   final String role;
 
   final AgentBackendView backend;
+  final AcpDirectoryActivity? acpActivity;
   final DateTime? createdAt;
   final DateTime updatedAt;
 
@@ -237,6 +241,7 @@ class SessionDirectoryRow {
     DateTime? updatedAt,
     String? role,
     AgentBackendView? backend,
+    Object? acpActivity = _rowUnchanged,
     bool? archived,
     String? workspacePath,
   }) {
@@ -256,6 +261,9 @@ class SessionDirectoryRow {
       workspacePath: workspacePath ?? this.workspacePath,
       role: role ?? this.role,
       backend: backend ?? this.backend,
+      acpActivity: identical(acpActivity, _rowUnchanged)
+          ? this.acpActivity
+          : acpActivity as AcpDirectoryActivity?,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       lastUserMessageAt: lastUserMessageAt ?? this.lastUserMessageAt,

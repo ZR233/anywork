@@ -11,8 +11,8 @@ use pl_studio_runtime::plan_tool::{
     AgentSessionPlanDocument, AgentSessionPlanPhase, AgentSessionPlanRuntimeSnapshot,
 };
 use pl_studio_runtime::{
-    BudgetLimitKind, BudgetLimitSnapshot, McpAvailabilityDescriptor, McpHealthSnapshot,
-    McpServerDescriptor, PromptPrefixChangedReason, RuntimeCostAmount, Thread,
+    AcpDirectoryActivity, BudgetLimitKind, BudgetLimitSnapshot, McpAvailabilityDescriptor,
+    McpHealthSnapshot, McpServerDescriptor, PromptPrefixChangedReason, RuntimeCostAmount, Thread,
     ThreadRuntimeLiveUsage, ThreadRuntimeSnapshot, ThreadRuntimeUsage, ThreadRuntimeUsageState,
     ThreadStatus, TodoItem, TodoListSnapshot, TodoStatus, Turn, TurnCancellationCause,
     TurnCompletion, TurnPhase, TurnRolloverOutcome, TurnState,
@@ -60,6 +60,13 @@ pub(crate) fn bridge_session_row(
                 },
             },
         },
+        acp_activity: value.acp_activity.map(|activity| match activity {
+            AcpDirectoryActivity::Running => BridgeAcpDirectoryActivity::Running,
+            AcpDirectoryActivity::WaitingInteraction => {
+                BridgeAcpDirectoryActivity::WaitingInteraction
+            }
+            AcpDirectoryActivity::Cancelling => BridgeAcpDirectoryActivity::Cancelling,
+        }),
         created_at: value.created_at,
         updated_at: value.updated_at,
         last_user_message_at: value.last_user_message_at,
@@ -865,6 +872,7 @@ mod tests {
             workspace_path: "/workspace path".into(),
             role: "profile-id".into(),
             backend,
+            acp_activity: None,
             created_at: 11,
             updated_at: 22,
             last_user_message_at: Some(17),
@@ -883,7 +891,7 @@ mod tests {
             }),
             system_instructions: None,
         };
-        let cases = [
+        let mut cases = [
             directory_row(
                 AgentBackend::Native {
                     config: pl_studio_runtime::NativeAgentConfig {
@@ -915,7 +923,12 @@ mod tests {
                 None,
             ),
         ];
-        for source in cases {
+        cases[2].acp_activity = Some(AcpDirectoryActivity::WaitingInteraction);
+        for (source, expected_activity) in cases.into_iter().zip([
+            None,
+            None,
+            Some(BridgeAcpDirectoryActivity::WaitingInteraction),
+        ]) {
             let mapped = bridge_session_row(source.clone());
             assert_eq!(mapped.session_id, source.session_id);
             assert_eq!(mapped.agent_id, source.agent_id);
@@ -928,6 +941,7 @@ mod tests {
             assert_eq!(mapped.workspace_mode, "worktree");
             assert_eq!(mapped.title, source.title);
             assert_eq!(mapped.role, source.role);
+            assert_eq!(mapped.acp_activity, expected_activity);
             assert_eq!(mapped.delegation_mode, BridgeDelegationMode::Automatic);
             assert_eq!(
                 mapped.delegation_preference,

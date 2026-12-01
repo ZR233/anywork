@@ -3,6 +3,7 @@ import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_connector.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_timeline_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
+import 'package:anywork/src/features/conversation/composer/views/composer_dock_view.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
@@ -137,25 +138,28 @@ void main() {
       ],
     );
 
-    var showSteps = false;
     final rows = [
       for (var i = 0; i < 40; i++) _assistant('msg-$i', '内容第 $i 条'),
     ];
     await tester.pumpWidget(
       _zhApp(
-        StatefulBuilder(
-          builder: (context, setState) => AcpWorkspaceView(
-            readingArea: AcpConversationContentView(
-              threadId: 'plan-thread',
-              header: const AcpTimelineHeaderViewState(
-                ready: true,
-                loading: false,
-                hasConversationalContent: true,
-              ),
-              rows: rows,
-              itemBuilder: _messageView,
+        ConversationWorkspace(
+          threadId: 'plan-thread',
+          readingBuilder: (_, _) => AcpConversationContentView(
+            threadId: 'plan-thread',
+            header: const AcpTimelineHeaderViewState(
+              ready: true,
+              loading: false,
+              hasConversationalContent: true,
             ),
-            composerBuilder: (_, compact) => AcpConversationComposerView(
+            rows: rows,
+            itemBuilder: _messageView,
+          ),
+          footerDockBuilder: (_, compact, _) => ComposerDockView(
+            compact: compact,
+            additionalDiagnostics: const [],
+            childInteractions: null,
+            content: AcpConversationComposerView(
               state: const AcpComposerViewState(
                 threadId: 'plan-thread',
                 canSend: true,
@@ -168,40 +172,30 @@ void main() {
               onAddRemoteAttachment: (_) async {},
               onRemoveAttachment: (_) {},
             ),
-            sidebarBuilder: !showSteps
-                ? null
-                : (_, presentation) => ConversationRightSidebar(
-                    entries: [
-                      ConversationSidebarPanelEntry(
-                        kind: ConversationSidebarPanelKind.todo,
-                        icon: Icons.checklist_outlined,
-                        label: '执行步骤',
-                        builder: (_) => const AcpPlanPanel(state: plan),
-                      ),
-                    ],
-                    activeKind: ConversationSidebarPanelKind.todo,
-                    presentation: presentation,
-                    onSelectKind: (_) {},
-                    onCollapse: () => setState(() => showSteps = false),
-                  ),
-            statusBar: AcpStatusBarView(
-              status: const AcpConnectionStatusView(
-                state: AcpStatusBarViewState(
-                  phase: AcpSessionStatusPhase.running,
-                ),
+          ),
+          taskPanel: (
+            label: '执行步骤',
+            tooltip: null,
+            badge: null,
+            builder: (_) => const AcpPlanPanel(state: plan),
+          ),
+          statusBarBuilder: (_, sidebar) => AcpStatusBarView(
+            status: const AcpConnectionStatusView(
+              state: AcpStatusBarViewState(
+                phase: AcpSessionStatusPhase.running,
               ),
-              steps: InkWell(
-                key: const ValueKey('acp-plan-status-pill'),
-                onTap: () => setState(() => showSteps = !showSteps),
-                child: const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                  child: Text('1/3'),
-                ),
-              ),
-              contextUsage: const SizedBox.shrink(),
-              cost: const SizedBox.shrink(),
-              externalHistory: const SizedBox.shrink(),
             ),
+            steps: InkWell(
+              key: const ValueKey('acp-plan-status-pill'),
+              onTap: sidebar.onTogglePanel(ConversationSidebarPanelKind.todo),
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                child: Text('1/3'),
+              ),
+            ),
+            contextUsage: const SizedBox.shrink(),
+            cost: const SizedBox.shrink(),
+            externalHistory: const SizedBox.shrink(),
           ),
         ),
       ),
@@ -695,7 +689,7 @@ void main() {
           builder: (context) => MediaQuery(
             data: MediaQuery.of(context)
                 .copyWith(textScaler: const TextScaler.linear(1.6)),
-            child: AcpWorkspaceView(
+            child: ConversationWorkspaceShell(
               readingArea: AcpConversationContentView(
                 threadId: 'narrow-overflow-thread',
                 header: const AcpTimelineHeaderViewState(
@@ -720,48 +714,52 @@ void main() {
                 onSelectKind: (_) {},
                 onCollapse: () {},
               ),
-              permissionDock: AcpPermissionDock(
-                state: const AcpPermissionDockViewState(
-                  pendingCount: 2,
-                  activeRequest: AcpPermissionRequestPresentation(
-                    id: 'perm-narrow',
-                    title: '应用代码修改到 acp_views.dart',
-                    kindLabel: 'edit',
-                    locations: [
-                      'code/anywork/lib/src/features/conversation/acp/acp_views.dart:11',
-                    ],
-                    diffs: [dockDiff],
-                    options: [
-                      AcpPermissionOptionPresentation(
-                        optionId: 'allow-once',
-                        name: '仅此次允许',
-                        tone: AcpPermissionOptionTone.allowOnce,
-                      ),
-                      AcpPermissionOptionPresentation(
-                        optionId: 'reject-once',
-                        name: '拒绝',
-                        tone: AcpPermissionOptionTone.rejectOnce,
-                      ),
-                    ],
-                  ),
-                ),
-                onSelectOption: (_, _) {},
-                onCancel: (_) {},
-              ),
-              composerBuilder: (_, compact) => AcpConversationComposerView(
-                state: const AcpComposerViewState(
-                  threadId: 'narrow-overflow-thread',
-                  canSend: true,
-                  isRunning: true,
-                  canInterrupt: true,
-                ),
+              footerDockBuilder: (_, compact) => ComposerDockView(
                 compact: compact,
-                onDraftChanged: (_) {},
-                onSubmit: () {},
-                onInterrupt: () {},
-                onPickLocalAttachments: (_) async {},
-                onAddRemoteAttachment: (_) async {},
-                onRemoveAttachment: (_) {},
+                additionalDiagnostics: const [],
+                childInteractions: AcpPermissionDock(
+                  state: const AcpPermissionDockViewState(
+                    pendingCount: 2,
+                    activeRequest: AcpPermissionRequestPresentation(
+                      id: 'perm-narrow',
+                      title: '应用代码修改到 acp_views.dart',
+                      kindLabel: 'edit',
+                      locations: [
+                        'code/anywork/lib/src/features/conversation/acp/acp_views.dart:11',
+                      ],
+                      diffs: [dockDiff],
+                      options: [
+                        AcpPermissionOptionPresentation(
+                          optionId: 'allow-once',
+                          name: '仅此次允许',
+                          tone: AcpPermissionOptionTone.allowOnce,
+                        ),
+                        AcpPermissionOptionPresentation(
+                          optionId: 'reject-once',
+                          name: '拒绝',
+                          tone: AcpPermissionOptionTone.rejectOnce,
+                        ),
+                      ],
+                    ),
+                  ),
+                  onSelectOption: (_, _) {},
+                  onCancel: (_) {},
+                ),
+                content: AcpConversationComposerView(
+                  state: const AcpComposerViewState(
+                    threadId: 'narrow-overflow-thread',
+                    canSend: true,
+                    isRunning: true,
+                    canInterrupt: true,
+                  ),
+                  compact: compact,
+                  onDraftChanged: (_) {},
+                  onSubmit: () {},
+                  onInterrupt: () {},
+                  onPickLocalAttachments: (_) async {},
+                  onAddRemoteAttachment: (_) async {},
+                  onRemoveAttachment: (_) {},
+                ),
               ),
               statusBar: const AcpStatusBarView(
                 status: AcpConnectionStatusView(

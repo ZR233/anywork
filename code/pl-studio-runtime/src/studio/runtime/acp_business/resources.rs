@@ -46,6 +46,7 @@ struct Owned {
     usage: Option<WorkspaceUsageLease>,
     driver_error: Option<String>,
     association: Option<Association>,
+    activity_join: Option<JoinHandle<()>>,
     title_join: Option<JoinHandle<()>>,
     report_join: Option<JoinHandle<()>>,
     workspace_closed: bool,
@@ -126,6 +127,7 @@ impl AcpResources {
                 usage: None,
                 driver_error: None,
                 association: None,
+                activity_join: None,
                 title_join: None,
                 report_join: None,
                 workspace_closed: false,
@@ -574,6 +576,7 @@ impl AcpResources {
             baseline,
         }) = association
         {
+            let activity_source = agent.clone();
             if agent.parent_agent_id.is_some() {
                 if let Some((_, agent_base)) = baseline {
                     events.commit_agent_update(agent_base, agent).await?;
@@ -607,6 +610,37 @@ impl AcpResources {
                     .await?;
             }
             let mut owned = self.owned.lock().await;
+            if !self.cancellation.is_cancelled()
+                && let Some(session) = self.session.get()
+                && let Some(observation) =
+                    events.attach_acp_activity(&activity_source, self.instance)
+            {
+                use crate::AcpDirectoryActivity;
+                use pl_acp::session::PromptActivity;
+
+                let mut changes = session.activity_changes();
+                let close = self.cancellation.clone();
+                owned.activity_join = Some(tokio::spawn(async move {
+                    loop {
+                        if close.is_cancelled() {
+                            break;
+                        }
+                        let activity = *changes.borrow_and_update();
+                        observation.update(activity.map(|activity| match activity {
+                            PromptActivity::Running => AcpDirectoryActivity::Running,
+                            PromptActivity::WaitingInteraction => {
+                                AcpDirectoryActivity::WaitingInteraction
+                            }
+                            PromptActivity::Cancelling => AcpDirectoryActivity::Cancelling,
+                        }));
+                        tokio::select! {
+                            biased;
+                            () = close.cancelled() => break,
+                            result = changes.changed() => if result.is_err() { break; },
+                        }
+                    }
+                }));
+            }
             owned.association = None;
             if let Some((factory, id)) = owned.draft_worktree.take() {
                 factory.complete_acp_draft_worktree(&id);
@@ -648,6 +682,9 @@ impl Drop for AcpResources {
         }
         if let Some(title) = &self.owned.get_mut().title_join {
             title.abort();
+        }
+        if let Some(activity) = &self.owned.get_mut().activity_join {
+            activity.abort();
         }
     }
 }

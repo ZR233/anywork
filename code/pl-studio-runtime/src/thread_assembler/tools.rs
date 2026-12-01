@@ -495,7 +495,7 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
             metadata,
         } = prepared;
         let author = pl_tool::binding::NativeWorkspaceTool::new(author);
-        let author = if metadata.native_skill_view_effect {
+        let author = if metadata.records_skill_view {
             author.with_skill_view_effect()
         } else {
             author
@@ -519,7 +519,7 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         if metadata.deferred {
             registration = registration.deferred();
         }
-        if metadata.native_skill_view_effect {
+        if metadata.records_skill_view {
             registration = registration.with_extension_updates();
         }
         self.0.push(registration.with_exposure(metadata.exposure));

@@ -295,6 +295,7 @@ mod tests {
                 },
                 status: crate::ThreadStatus::Idle,
             },
+            acp_activity: None,
             created_at: 0,
             updated_at: 0,
             last_user_message_at: None,

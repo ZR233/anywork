@@ -2,8 +2,7 @@ part of 'studio_sidebar.dart';
 
 /// 侧栏会话行前导状态槽位（与项目图标列垂直对齐）的单行状态指示。
 ///
-/// 每行只消费自己的 canonical [ThreadStatusView]，不用选中会话的忙碌
-/// 状态替代：排队、执行、等待工具、停止中与关闭中显示 15px 小型活动圈；
+/// 每行呈现自己观察到的状态。排队、执行、停止中与关闭中显示 15px 小型活动圈；
 /// 等待用户确认是静态待确认标识，失败是错误标识，空闲与已关闭保持 16px 前导槽位
 /// 留白而不渲染图形以维持标题左边界对齐且避免噪音。等待用户确认绝不转圈冒充模型工作。
 ///
@@ -41,7 +40,11 @@ class _ThreadStatusBadge extends StatelessWidget {
     return Semantics(
       container: true,
       label: label,
-      child: Tooltip(message: label, child: indicator),
+      child: Tooltip(
+        message: label,
+        excludeFromSemantics: true,
+        child: indicator,
+      ),
     );
   }
 }

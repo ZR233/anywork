@@ -173,29 +173,13 @@ class StartedItemsPanel extends StatelessWidget {
     mainAxisSize: MainAxisSize.min,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      if (state.skills.isNotEmpty) ...[
-        _GroupHeading(
-          title: context.l10n.statusSkillsSection,
-          count: state.skillsTotal,
-          action: state.skillsHasMore
-              ? TextButton(
-                  onPressed: state.skillsLoading ? null : onLoadMoreSkills,
-                  child: Text(
-                    state.skillsLoading
-                        ? context.l10n.settingsStateChecking
-                        : '${state.skills.length}/${state.skillsTotal}',
-                  ),
-                )
-              : null,
-        ),
-        for (final skill in state.skills)
-          _ServiceRow(
-            key: StudioDriverKeys.statusActiveSkill(skill),
-            icon: Icons.extension_outlined,
-            name: skill,
-          ),
-        const Divider(height: 20),
-      ],
+      StartedSkillsSection(
+        skills: state.skills,
+        total: state.skillsTotal,
+        hasMore: state.skillsHasMore,
+        loading: state.skillsLoading,
+        onLoadMore: onLoadMoreSkills,
+      ),
       _GroupHeading(
         title: context.l10n.statusMcpSection,
         count: state.mcpSync.isReady ? state.mcpStateTotal : null,
@@ -277,6 +261,60 @@ class StartedItemsPanel extends StatelessWidget {
         ),
     ],
   );
+}
+
+/// The shared skill section used by Native and ACP capability menus.
+class StartedSkillsSection extends StatelessWidget {
+  const StartedSkillsSection({
+    required this.skills,
+    this.total,
+    this.hasMore = false,
+    this.loading = false,
+    this.onLoadMore,
+    this.showDivider = true,
+    this.showEmpty = false,
+    super.key,
+  });
+
+  final List<String> skills;
+  final int? total;
+  final bool hasMore;
+  final bool loading;
+  final VoidCallback? onLoadMore;
+  final bool showDivider;
+  final bool showEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    if (skills.isEmpty && !showEmpty) return const SizedBox.shrink();
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _GroupHeading(
+          title: context.l10n.statusSkillsSection,
+          count: total,
+          action: hasMore
+              ? TextButton(
+                  onPressed: loading ? null : onLoadMore,
+                  child: Text(
+                    loading
+                        ? context.l10n.settingsStateChecking
+                        : '${skills.length}/${total ?? skills.length}',
+                  ),
+                )
+              : null,
+        ),
+        for (final skill in skills)
+          _ServiceRow(
+            key: StudioDriverKeys.statusActiveSkill(skill),
+            icon: Icons.extension_outlined,
+            name: skill,
+          ),
+        if (showDivider) const Divider(height: 20),
+      ],
+    );
+  }
 }
 
 class _GroupHeading extends StatelessWidget {

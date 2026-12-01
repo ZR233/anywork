@@ -5,10 +5,10 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
-import '../../../../presentation/providers/mode_catalog_store.dart';
 import '../../../../shared/studio_driver_keys.dart';
+import '../../../status/connectors/workflow_status_readout.dart';
+import '../../../status/started_items_panel.dart';
 import '../../../status/status_bar_item.dart';
-import '../../../status/views/workflow_graph_panel.dart';
 import '../../workspace/conversation_workspace.dart';
 import '../state/acp_view_state.dart';
 import '../view_models/acp_external_history_view_model.dart';
@@ -63,6 +63,9 @@ class AcpStatusBarConnector extends StatelessWidget {
       expanded: stepsExpanded,
       onTap: onToggleSteps,
     ),
+    startedItemsEntry: StartedItemsMenu(
+      panelBuilder: (_) => _AcpActiveSkillsConnector(threadId: threadId),
+    ),
     contextUsage: AcpContextUsageConnector(threadId: threadId),
     cost: AcpCostConnector(threadId: threadId),
     throughput: _AcpThroughputConnector(threadId: threadId),
@@ -83,55 +86,37 @@ class _AcpPlanStatusPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fgColor = expanded
-        ? context.colors.primary
-        : context.colors.onSurfaceVariant;
-    final bgColor = expanded
-        ? context.colors.primaryContainer.withValues(alpha: 0.45)
-        : Colors.transparent;
-    final borderColor = expanded
-        ? context.colors.primary.withValues(alpha: 0.55)
-        : context.colors.outlineVariant.withValues(alpha: 0.65);
-
     return Padding(
-      padding: const EdgeInsets.only(left: 6),
-      child: Tooltip(
-        message: context.l10n.statusPlanEntry,
-        child: Material(
-          color: bgColor,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(StudioRadii.sm),
-            side: BorderSide(color: borderColor),
-          ),
-          child: InkWell(
-            key: StudioDriverKeys.statusPlanEntry,
-            borderRadius: BorderRadius.circular(StudioRadii.sm),
-            onTap: onTap,
-            child: SizedBox(
-              height: 26,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.description_outlined, size: 14, color: fgColor),
-                    const SizedBox(width: 5),
-                    Text(
-                      context.l10n.rightSidebarTabPlan,
-                      style: context.text.labelSmall?.copyWith(
-                        color: fgColor,
-                        fontWeight: expanded
-                            ? FontWeight.w600
-                            : FontWeight.w500,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ),
+      padding: const EdgeInsets.only(left: 4),
+      child: StatusBarButton(
+        key: StudioDriverKeys.statusPlanEntry,
+        icon: Icons.description_outlined,
+        iconOnly: true,
+        label: context.l10n.rightSidebarTabPlan,
+        tooltip: context.l10n.statusPlanEntry,
+        selected: expanded,
+        onPressed: onTap,
       ),
+    );
+  }
+}
+
+class _AcpActiveSkillsConnector extends ConsumerWidget {
+  const _AcpActiveSkillsConnector({required this.threadId});
+
+  final String threadId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final skills = ref.watch(
+      acpConversationStateProvider(threadId)
+          .select((value) => value.value?.activeSkills),
+    );
+    return StartedSkillsSection(
+      skills: skills ?? const [],
+      total: skills?.length ?? 0,
+      showDivider: false,
+      showEmpty: true,
     );
   }
 }
@@ -245,31 +230,14 @@ class _AcpWorkflowStatusConnector extends ConsumerWidget {
           .select((value) => value.value?.workflowState),
     );
     if (workflowState == null) return const SizedBox.shrink();
-    final run = workflowState.run;
-    final catalog = ref.watch(modeCatalogStoreProvider).value;
-    final modeId = run?.modeId ?? workflowState.modeId ?? '';
-    final deleted = catalog == null
-        ? (run?.modeDeleted ?? false)
-        : !catalog.modes.any((mode) => mode.id == modeId);
-    final modeName = (run?.modeDisplayName.isNotEmpty == true)
-        ? run!.modeDisplayName
-        : (workflowState.modeDisplayName?.trim().isNotEmpty == true)
-        ? workflowState.modeDisplayName!.trim()
-        : context.workflowModeLabel(modeId);
-    final stateTitle = run != null
-        ? (run.currentStateTitle.isEmpty
-              ? context.workflowStateLabel(run.currentStateId)
-              : run.currentStateTitle)
-        : modeName;
     return Padding(
       padding: const EdgeInsets.only(left: 6),
-      child: WorkflowStatusPill(
-        stateTitle: stateTitle,
-        modeName: modeName,
-        deleted: deleted,
-        terminal: run?.terminal ?? false,
+      child: WorkflowStatusReadout(
+        run: workflowState.run,
+        modeId: workflowState.modeId,
+        modeDisplayName: workflowState.modeDisplayName,
         expanded: expanded,
-        onTap: onToggle,
+        onToggle: onToggle,
       ),
     );
   }

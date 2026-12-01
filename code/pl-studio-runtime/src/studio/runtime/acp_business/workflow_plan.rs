@@ -81,7 +81,7 @@ impl PendingInteraction {
 struct InteractionWait<'a> {
     owner: &'a AcpWorkflowPlanOwner,
     id: String,
-    prompt: CancellationToken,
+    prompt: pl_acp::session::PromptInput,
     answer: oneshot::Receiver<InteractionDecision>,
 }
 
@@ -92,6 +92,7 @@ impl Drop for InteractionWait<'_> {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.prompt.clear_wait();
         if let Some(pending) = guard
             .interaction
             .as_ref()
@@ -111,7 +112,7 @@ impl Drop for InteractionWait<'_> {
 }
 
 impl InteractionWait<'_> {
-    fn publish(&self) -> Result<()> {
+    fn publish(&mut self) -> Result<()> {
         let mut guard = self
             .owner
             .inner
@@ -123,6 +124,7 @@ impl InteractionWait<'_> {
             .filter(|pending| pending.id() == self.id)
             .context("ACP interaction retired")?;
         ensure!(!pending.is_cancelled(), "ACP interaction cancelled");
+        self.prompt.publish_wait()?;
         pending.published = true;
         self.owner.updates.send_modify(|snapshot| {
             if let Some(snapshot) = snapshot {
@@ -136,9 +138,33 @@ impl InteractionWait<'_> {
         tokio::select! {
             biased;
             () = caller.cancelled() => anyhow::bail!("ACP interaction cancelled"),
-            () = self.prompt.cancelled() => anyhow::bail!("ACP prompt can no longer receive user input"),
+            () = self.prompt.cancellation().cancelled() => anyhow::bail!("ACP prompt can no longer receive user input"),
             answer = &mut self.answer => answer.context("ACP interaction answer dropped"),
         }
+    }
+
+    /// Restore the same interaction's answer slot after a decision failed to commit.
+    fn rearm_plan_decision(&mut self, revision: u64) -> bool {
+        let mut guard = self
+            .owner
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.plan.revision != revision || guard.plan.state != PlanState::AwaitingConfirmation {
+            return false;
+        }
+        let Some(pending) = guard.interaction.as_mut().filter(|pending| {
+            pending.id() == self.id
+                && pending.published
+                && !pending.is_cancelled()
+                && pending.answer.is_none()
+        }) else {
+            return false;
+        };
+        let (send, receive) = oneshot::channel();
+        self.answer = receive;
+        pending.answer = Some(send);
+        true
     }
 }
 
@@ -299,11 +325,11 @@ impl AcpWorkflowPlanOwner {
             .session
             .get()
             .context("ACP session is unavailable")?
-            .active_prompt_input_lifetime()?;
+            .active_prompt_input()?;
         let _gate = tokio::select! {
             biased;
             () = caller.cancelled() => anyhow::bail!("ACP interaction cancelled"),
-            () = prompt.cancelled() => anyhow::bail!("ACP prompt can no longer receive user input"),
+            () = prompt.cancellation().cancelled() => anyhow::bail!("ACP prompt can no longer receive user input"),
             gate = self.persist_gate.lock() => gate,
         };
         let mut guard = self
@@ -311,7 +337,7 @@ impl AcpWorkflowPlanOwner {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure!(
-            !caller.is_cancelled() && !prompt.is_cancelled(),
+            !caller.is_cancelled() && !prompt.cancellation().is_cancelled(),
             "ACP interaction cancelled"
         );
         ensure!(
@@ -334,7 +360,7 @@ impl AcpWorkflowPlanOwner {
         let pending = PendingInteraction {
             view,
             caller: caller.clone(),
-            prompt: prompt.clone(),
+            prompt: prompt.cancellation().clone(),
             answer: Some(send),
             published: false,
         };
@@ -461,54 +487,58 @@ impl AcpWorkflowPlanOwner {
             return Ok(submitted);
         }
         wait.publish()?;
-        let decision = wait.receive(caller).await?;
-        let (target_state, feedback, cancelled) = match decision.answer {
-            AcpHostInteractionAnswer::ApprovePlan => (PlanState::Approved, None, false),
-            AcpHostInteractionAnswer::RevisePlan { feedback } => {
-                (PlanState::RevisionRequested, Some(feedback), false)
-            }
-            AcpHostInteractionAnswer::Cancel => (PlanState::Drafting, None, true),
-            AcpHostInteractionAnswer::Question { .. } => {
-                unreachable!("interaction answer was validated")
-            }
-        };
-        let decided = self
-            .transition_as(
-                PlanTransitionArgs {
-                    target_state,
-                    content: None,
-                    feedback,
-                    reason: cancelled.then(|| "The user cancelled Plan confirmation".to_owned()),
-                    force: false,
-                    expected_revision: Some(submitted.snapshot.revision),
-                    idempotency_key: Some(format!("{}/user-decision", context.call_id)),
-                },
-                AcpPlanToolContext {
-                    now_ms: crate::studio::unix_seconds() * 1000,
-                    ..context
-                },
-                PlanActor::User,
-            )
-            .await;
-        drop(wait);
-        let decided = match decided {
-            Ok(decided) if decided.accepted => decided,
-            result => {
-                let message = result.err().map_or_else(
-                    || "Could not record the user's Plan decision".to_owned(),
-                    |error| error.to_string(),
-                );
-                let _ = decision
-                    .recorded
-                    .send(Err(anyhow::anyhow!(message.clone())));
+        let revision = submitted.snapshot.revision;
+        let decision_key = format!("{}/user-decision", context.call_id);
+        loop {
+            let decision = wait.receive(caller).await?;
+            let (target_state, feedback, cancelled) = match decision.answer {
+                AcpHostInteractionAnswer::ApprovePlan => (PlanState::Approved, None, false),
+                AcpHostInteractionAnswer::RevisePlan { feedback } => {
+                    (PlanState::RevisionRequested, Some(feedback), false)
+                }
+                AcpHostInteractionAnswer::Cancel => (PlanState::Drafting, None, true),
+                AcpHostInteractionAnswer::Question { .. } => {
+                    unreachable!("interaction answer was validated")
+                }
+            };
+            let result = self
+                .transition_as(
+                    PlanTransitionArgs {
+                        target_state,
+                        content: None,
+                        feedback,
+                        reason: cancelled.then(|| "The user cancelled Plan confirmation".into()),
+                        force: false,
+                        expected_revision: Some(revision),
+                        idempotency_key: Some(decision_key.clone()),
+                    },
+                    AcpPlanToolContext {
+                        now_ms: crate::studio::unix_seconds() * 1000,
+                        ..context.clone()
+                    },
+                    PlanActor::User,
+                )
+                .await;
+            let message = match result {
+                Ok(decided) if decided.accepted => {
+                    drop(wait);
+                    let _ = decision.recorded.send(Ok(()));
+                    if cancelled {
+                        anyhow::bail!("The user cancelled Plan confirmation");
+                    }
+                    return Ok(decided);
+                }
+                Err(error) => error.to_string(),
+                Ok(_) => "Could not record the user's Plan decision".to_owned(),
+            };
+            let retry = wait.rearm_plan_decision(revision);
+            let _ = decision
+                .recorded
+                .send(Err(anyhow::anyhow!(message.clone())));
+            if !retry {
                 anyhow::bail!(message);
             }
-        };
-        let _ = decision.recorded.send(Ok(()));
-        if cancelled {
-            anyhow::bail!("The user cancelled Plan confirmation");
         }
-        Ok(decided)
     }
 
     pub(crate) fn snapshot(&self) -> AcpWorkflowStateSnapshot {

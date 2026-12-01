@@ -258,6 +258,67 @@ pub struct Session {
     opened: watch::Receiver<Option<Result<SessionId, Error>>>,
     completion_changes: watch::Receiver<u64>,
     title_changes: watch::Receiver<Option<SessionTitleUpdate>>,
+    activity_changes: watch::Receiver<Option<PromptActivity>>,
+}
+
+/// Current activity of the original SDK prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptActivity {
+    Running,
+    WaitingInteraction,
+    Cancelling,
+}
+
+/// Host input admission tied to the original prompt and its observation.
+pub struct PromptInput {
+    state: Shared,
+    run: RunId,
+    cancellation: CancellationToken,
+    waiting: bool,
+}
+
+impl PromptInput {
+    pub fn cancellation(&self) -> &CancellationToken {
+        &self.cancellation
+    }
+
+    /// Keep the prompt visibly waiting until this published interaction ends.
+    pub fn publish_wait(&mut self) -> Result<(), Error> {
+        let mut state = lock(&self.state);
+        state.ready()?;
+        if self.cancellation.is_cancelled() || state.events.gap().is_some() {
+            return Err(Error::Stale);
+        }
+        let active = state
+            .active
+            .as_mut()
+            .filter(|active| active.id == self.run && !active.cancelling)
+            .ok_or(Error::Stale)?;
+        if active.waiting_for_host_input {
+            return Err(Error::Busy);
+        }
+        active.waiting_for_host_input = true;
+        self.waiting = true;
+        state.publish_activity();
+        Ok(())
+    }
+
+    /// Retire the published wait while retaining the original prompt admission.
+    pub fn clear_wait(&mut self) {
+        if std::mem::take(&mut self.waiting) {
+            let mut state = lock(&self.state);
+            if let Some(active) = state.active.as_mut().filter(|active| active.id == self.run) {
+                active.waiting_for_host_input = false;
+                state.publish_activity();
+            }
+        }
+    }
+}
+
+impl Drop for PromptInput {
+    fn drop(&mut self) {
+        self.clear_wait();
+    }
 }
 
 /// 对端正式会话标题的显式更新；字符串保持原样，不生成或规整标题。
@@ -341,16 +402,20 @@ impl Session {
 
     /// Qualifies host input against the active prompt and its original observation.
     /// The token ends on interruption, completion, observation loss, or close.
-    pub fn active_prompt_input_lifetime(&self) -> Result<CancellationToken, Error> {
+    pub fn active_prompt_input(&self) -> Result<PromptInput, Error> {
         let state = lock(&self.state);
         state.ready()?;
         let active = state
             .active
             .as_ref()
-            .filter(|run| !run.cancelling && state.events.gap().is_none());
-        active
-            .map(|run| run.input_lifetime.child_token())
-            .ok_or(Error::Stale)
+            .filter(|run| !run.cancelling && state.events.gap().is_none())
+            .ok_or(Error::Stale)?;
+        Ok(PromptInput {
+            state: self.state.clone(),
+            run: active.id,
+            cancellation: active.input_lifetime.child_token(),
+            waiting: false,
+        })
     }
 
     /// 先注册再读取 snapshot.last_completed，随后等待 changed，避免丢失完成通知。
@@ -365,6 +430,11 @@ impl Session {
     /// 读取时应及时释放 watch 借用，不跨 await 保留借用。
     pub fn title_changes(&self) -> watch::Receiver<Option<SessionTitleUpdate>> {
         self.title_changes.clone()
+    }
+
+    /// Latest activity without consuming content events. Close clears the value.
+    pub fn activity_changes(&self) -> watch::Receiver<Option<PromptActivity>> {
+        self.activity_changes.clone()
     }
 
     /// 仅确认开始关闭；必须继续 join driver，并由宿主回收进程。
@@ -409,6 +479,7 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
     let (opened, open_result) = watch::channel(None);
     let (completion_changes, completion_receiver) = watch::channel(0);
     let (title_changes, title_receiver) = watch::channel(None);
+    let (activity_changes, activity_receiver) = watch::channel(None);
     let session_id = match &request.intent {
         Open::New => None,
         Open::Load(id) | Open::Resume(id) => Some(id.clone()),
@@ -427,6 +498,7 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
         last_completed: None,
         completion_changes: Some(completion_changes),
         title_changes: Some(title_changes),
+        activity_changes: Some(activity_changes),
         prompt_instructions: None,
         on_text_performance: request.on_text_performance.clone(),
         next_run: 0,
@@ -461,6 +533,7 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
             opened: open_result,
             completion_changes: completion_receiver,
             title_changes: title_receiver,
+            activity_changes: activity_receiver,
         },
         observer,
         Driver {
@@ -481,6 +554,7 @@ pub(crate) fn lock(state: &Shared) -> MutexGuard<'_, State> {
 struct Active {
     id: RunId,
     input_lifetime: CancellationToken,
+    waiting_for_host_input: bool,
     summary: String,
     truncated: bool,
     cancelling: bool,
@@ -581,6 +655,7 @@ pub(crate) struct State {
     last_completed: Option<Completed>,
     completion_changes: Option<watch::Sender<u64>>,
     title_changes: Option<watch::Sender<Option<SessionTitleUpdate>>>,
+    activity_changes: Option<watch::Sender<Option<PromptActivity>>>,
     prompt_instructions: Option<String>,
     on_text_performance: Option<OnTextPerformance>,
     next_run: u64,
@@ -610,6 +685,35 @@ pub(crate) struct State {
 }
 
 impl State {
+    fn publish_activity(&self) {
+        let activity = self
+            .active
+            .as_ref()
+            .filter(|_| !self.closing && !self.finished)
+            .map(|active| {
+                if active.cancelling {
+                    PromptActivity::Cancelling
+                } else if !self.permissions.is_empty()
+                    || (active.waiting_for_host_input
+                        && !active.input_lifetime.is_cancelled()
+                        && self.events.gap().is_none())
+                {
+                    PromptActivity::WaitingInteraction
+                } else {
+                    PromptActivity::Running
+                }
+            });
+        if let Some(changes) = &self.activity_changes {
+            changes.send_if_modified(|previous| {
+                if *previous == activity {
+                    return false;
+                }
+                *previous = activity;
+                true
+            });
+        }
+    }
+
     /// 账户撤代的同步准入闸门；驱动随后发送自身取消并等待真实尾部，不排空其他成员。
     pub(crate) fn revoke(&mut self) {
         if self.finished {
@@ -644,6 +748,7 @@ impl State {
         }
         self.completion_changes.take();
         self.title_changes.take();
+        self.activity_changes.take();
         self.events.close();
     }
 
@@ -861,6 +966,7 @@ impl State {
                 self.close_error.get_or_insert(error.into());
             }
         }
+        self.publish_activity();
     }
 
     fn emit(&mut self, event: Event, size: Result<usize, agent_client_protocol::Error>) -> bool {
@@ -1007,6 +1113,7 @@ impl State {
                 responder,
                 _bytes: permit,
             });
+            self.publish_activity();
         } else {
             self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
         }
@@ -1500,6 +1607,7 @@ fn start_prompt(
     owner.active = Some(Active {
         id,
         input_lifetime: CancellationToken::new(),
+        waiting_for_host_input: false,
         summary: String::new(),
         truncated: false,
         cancelling: false,
@@ -1575,6 +1683,7 @@ fn start_prompt(
         owner.active = None;
         return Err(error.into());
     }
+    owner.publish_activity();
     Ok(id)
 }
 
@@ -1608,8 +1717,9 @@ fn begin_close(connection: &ConnectionTo<Agent>, owner: &mut State) {
     if owner.closing {
         return;
     }
+    owner.closing = true;
     if let Some(run) = owner.active.as_ref().map(|run| run.id)
-        && let Err(error) = cancel(connection, owner, run)
+        && let Err(error) = cancel_owned_run(connection, owner, run)
     {
         owner.close_error = Some(error);
     }
@@ -1617,7 +1727,6 @@ fn begin_close(connection: &ConnectionTo<Agent>, owner: &mut State) {
     if let Some((_, reply)) = owner.replacement.take() {
         let _ = reply.send(Err(Error::Closed));
     }
-    owner.closing = true;
     owner.settle_open(Err(Error::Closed));
     owner.reason.get_or_insert(ExitReason::Closed);
     owner.wake.notify_one();
@@ -1647,6 +1756,7 @@ fn answer_permission(
         return Err(Error::InvalidOption);
     }
     let permission = owner.permissions.remove(index);
+    owner.publish_activity();
     permission
         .responder
         .respond(RequestPermissionResponse::new(match option {
@@ -3520,7 +3630,16 @@ mod tests {
     async fn prompt_busy_permissions_cancel_tail_replacement_and_stale_interrupt() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
+        let mut activity = harness.session.activity_changes();
+        assert_eq!(*activity.borrow_and_update(), None);
         let first = harness.session.submit(input("first")).await.unwrap();
+        assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
+        let mut host_input = harness.session.active_prompt_input().unwrap();
+        host_input.publish_wait().unwrap();
+        assert_eq!(
+            *activity.borrow_and_update(),
+            Some(PromptActivity::WaitingInteraction)
+        );
         harness.wait(|state| state.prompts.len() == 1).await;
         assert!(matches!(
             harness
@@ -3541,6 +3660,12 @@ mod tests {
             Event::Permission { id, .. } => id,
             event => panic!("{event:?}"),
         };
+        host_input.clear_wait();
+        assert_eq!(
+            *activity.borrow_and_update(),
+            Some(PromptActivity::WaitingInteraction),
+            "the pending SDK permission keeps the original prompt waiting"
+        );
         assert!(matches!(
             harness
                 .session
@@ -3566,6 +3691,7 @@ mod tests {
             .answer_permission(permission, Some("allow".into()))
             .await
             .unwrap();
+        assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
         harness
             .wait(|state| state.permission_results.len() == 1)
             .await;
@@ -3581,6 +3707,10 @@ mod tests {
         harness
             .wait(|state| state.cancels == 1 && state.permission_results.len() == 2)
             .await;
+        assert_eq!(
+            *activity.borrow_and_update(),
+            Some(PromptActivity::Cancelling)
+        );
         assert!(matches!(
             peer_lock(&harness.state).permission_results[1],
             RequestPermissionOutcome::Cancelled
@@ -3610,6 +3740,8 @@ mod tests {
         assert!(matches!(harness.event().await, Event::Completed(_)));
         let second = replacement.await.unwrap().unwrap();
         assert_ne!(first, second);
+        assert!(matches!(host_input.publish_wait(), Err(Error::Stale)));
+        assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
         harness.wait(|state| state.prompt_requests.len() == 2).await;
         assert!(matches!(
             harness.session.interrupt(first).await,
@@ -3624,6 +3756,10 @@ mod tests {
         assert_eq!(completed.run, second);
         assert_eq!(completed.completion_sequence, 2);
         assert!(completed.summary.is_empty());
+        tokio::time::timeout(Duration::from_secs(5), activity.wait_for(Option::is_none))
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(
             peer_lock(&harness.state).prompt_requests[1].prompt,
             input("replacement")
@@ -3965,6 +4101,7 @@ mod tests {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let mut titles = harness.session.title_changes();
+        let mut activity = harness.session.activity_changes();
         let run = harness.session.submit(input("active close")).await.unwrap();
         harness.wait(|state| !state.prompts.is_empty()).await;
         harness.control.send(PeerCommand::Permission).await.unwrap();
@@ -3973,6 +4110,7 @@ mod tests {
             event => panic!("{event:?}"),
         };
         harness.session.close().await.unwrap();
+        assert_eq!(*activity.borrow_and_update(), None);
         harness
             .wait(|state| state.cancels == 1 && state.permission_results.len() == 1)
             .await;
@@ -4171,7 +4309,13 @@ mod tests {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let run = harness.session.submit(input("long")).await.unwrap();
-        let host_input = harness.session.active_prompt_input_lifetime().unwrap();
+        let mut activity = harness.session.activity_changes();
+        let mut host_input = harness.session.active_prompt_input().unwrap();
+        host_input.publish_wait().unwrap();
+        assert_eq!(
+            *activity.borrow_and_update(),
+            Some(PromptActivity::WaitingInteraction)
+        );
         harness.wait(|state| !state.prompts.is_empty()).await;
         harness
             .updates((0..65).map(|_| update("business", text("x"))).collect())
@@ -4187,11 +4331,15 @@ mod tests {
             Event::Gap(Gap::WindowExceeded)
         ));
         assert!(harness.observer.recv().await.is_none());
-        tokio::time::timeout(std::time::Duration::from_secs(3), host_input.cancelled())
-            .await
-            .expect("observation gap retires pending host input");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            host_input.cancellation().cancelled(),
+        )
+        .await
+        .expect("observation gap retires pending host input");
+        assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
         assert!(matches!(
-            harness.session.active_prompt_input_lifetime(),
+            harness.session.active_prompt_input(),
             Err(Error::Stale)
         ));
         assert_eq!(
@@ -4256,6 +4404,8 @@ mod tests {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let run = harness.session.submit(input("pending")).await.unwrap();
+        let mut activity = harness.session.activity_changes();
+        assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
         harness.wait(|state| !state.prompts.is_empty()).await;
         let mut changes = harness.session.completion_changes();
         harness.control.send(PeerCommand::Eof).await.unwrap();
@@ -4264,6 +4414,8 @@ mod tests {
             .unwrap()
             .unwrap();
         harness.peer.await.unwrap().unwrap();
+        assert_eq!(*activity.borrow_and_update(), None);
+        assert!(activity.changed().await.is_err());
         assert!(matches!(exit.reason, ExitReason::IncomingClosed));
         assert!(
             exit.last_completed.is_none() || exit.last_completed.as_ref().unwrap().result.is_err()
@@ -4929,6 +5081,7 @@ mod tests {
                 sequence: 1,
             },
             input_lifetime: CancellationToken::new(),
+            waiting_for_host_input: false,
             summary: String::new(),
             truncated: false,
             cancelling: false,

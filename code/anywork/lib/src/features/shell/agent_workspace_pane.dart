@@ -57,7 +57,7 @@ class _ReadingErrorBanner extends StatelessWidget {
   }
 }
 
-class AgentWorkspacePane extends ConsumerStatefulWidget {
+class AgentWorkspacePane extends ConsumerWidget {
   const AgentWorkspacePane({
     required this.threadId,
     this.needsOpen = false,
@@ -68,78 +68,58 @@ class AgentWorkspacePane extends ConsumerStatefulWidget {
   final bool needsOpen;
 
   @override
-  ConsumerState<AgentWorkspacePane> createState() => _AgentWorkspacePaneState();
-}
-
-class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
-  final Map<String, ConversationSidebarState<FileReadingRequest>>
-  _sidebarByThread = {};
-  PlanHistoryRequest? _planHistory;
-  double? _sidebarCustomWidth;
-  final GlobalKey _timelineHostKey = GlobalKey(debugLabel: 'timeline-host');
-
-  @override
-  void didUpdateWidget(covariant AgentWorkspacePane oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.threadId != oldWidget.threadId) {
-      _sidebarByThread[oldWidget.threadId]
-        ?..closeFile()
-        ..closeTemporaryPanel(ConversationSidebarPanelKind.planHistory);
-      _planHistory = null;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final threadId = widget.threadId;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final threadId = this.threadId;
     if (threadId == null) return const _StudioStartPage();
-    switch (ref.watch(conversationBackendViewModelProvider(threadId))) {
-      case ConversationBackendKind.acp:
-        return AcpWorkspaceConnector(threadId: threadId);
-      case ConversationBackendKind.loading:
-        return const Center(
-          key: ValueKey('agent-workspace-loading'),
-          child: CircularProgressIndicator(),
-        );
-      case ConversationBackendKind.unresolved:
-        return _ConversationDirectoryUnavailable(threadId: threadId);
-      case ConversationBackendKind.native:
-        break;
-    }
-    return LatestScrollScope(child: _buildNativeWorkspace(threadId));
+    return switch (ref.watch(conversationBackendViewModelProvider(threadId))) {
+      ConversationBackendKind.acp => AcpWorkspaceConnector(threadId: threadId),
+      ConversationBackendKind.loading => const Center(
+        key: ValueKey('agent-workspace-loading'),
+        child: CircularProgressIndicator(),
+      ),
+      ConversationBackendKind.unresolved => _ConversationDirectoryUnavailable(
+        threadId: threadId,
+      ),
+      ConversationBackendKind.native => LatestScrollScope(
+        child: _buildNativeWorkspace(context, ref, threadId),
+      ),
+    };
   }
 
-  void _openPlanHistory(PlanHistoryRequest request) {
-    final threadId = widget.threadId;
-    final sidebar = _sidebarByThread[threadId];
-    final reader = request.reader;
-    if (threadId == null || sidebar == null || reader == null) return;
+  bool Function() _retainFile(WidgetRef ref, String threadId) {
+    final conversations = ref.read(anyworkClientProvider).conversations;
+    final session = conversations.existingSession(threadId);
+    final timeline = ref.read(appGraphProvider).timeline;
+    final lease = timeline.lease(threadId);
+    // The lease stays active when the timeline row scrolls out of view.
+    return () =>
+        conversations.visibleThreadId.value == threadId &&
+        identical(conversations.existingSession(threadId), session) &&
+        lease != null &&
+        !lease.isRetired &&
+        identical(timeline.lease(threadId), lease);
+  }
+
+  bool _canReadHistory(
+    WidgetRef ref,
+    String threadId,
+    PlanHistoryRequest history,
+  ) {
     final lease = ref.read(appGraphProvider).timeline.lease(threadId);
-    if (lease == null ||
-        !lease.canRead ||
-        !identical(reader.identity, lease) ||
-        reader.generation != lease.generation) {
-      return;
-    }
-    setState(() {
-      final current = _planHistory;
-      final kind = ConversationSidebarPanelKind.planHistory;
-      if (current != null &&
-          current.itemId == request.itemId &&
-          identical(current.reader?.identity, lease) &&
-          current.reader?.generation == lease.generation) {
-        sidebar.togglePanel(kind);
-      } else {
-        _planHistory = request;
-        sidebar.openTemporaryPanel(kind);
-      }
-    });
+    return lease != null &&
+        lease.canRead &&
+        identical(history.reader?.identity, lease) &&
+        history.reader?.generation == lease.generation;
   }
 
-  Widget _buildNativeWorkspace(String threadId) {
+  Widget _buildNativeWorkspace(
+    BuildContext context,
+    WidgetRef ref,
+    String threadId,
+  ) {
     final workspaceProvider = conversationWorkspaceProvider(
       threadId,
-      needsOpen: widget.needsOpen,
+      needsOpen: needsOpen,
     );
     final workspace = ref.watch(
       workspaceProvider.select(
@@ -160,7 +140,7 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
         ],
       );
     }
-    final planHead = widget.needsOpen
+    final PlanRuntimeView? planHead = needsOpen
         ? null
         : ref.watch(
             threadSessionStoreProvider(threadId)
@@ -172,219 +152,134 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
         workflow.hasError ||
         workflow.asData?.value != null;
     final todoProvider = threadTodoProvider(threadId);
-    final todoState = widget.needsOpen
+    final todoState = needsOpen
         ? const AsyncData<TimelineTodoListUpdate?>(null)
         : ref.watch(todoProvider);
     final todo = todoState.isLoading ? null : todoState.asData?.value;
     final hasTodo = todo != null || todoState.hasError;
     final pendingPlan = workspace.pendingPlan;
-    final referencedPlan = _referencedPlanPresentation(planHead);
-    // pending 独占确认动作与 interaction 正文；无 pending 时，有 document 的
-    // 起草 / 要求修订 / 已批准按真实状态提供只读入口。
-    final presentedPlan = pendingPlan != null
-        ? _WorkspacePlanPresentation.fromPending(pendingPlan)
-        : referencedPlan;
-    final sidebar = _sidebarByThread.putIfAbsent(
-      threadId,
-      ConversationSidebarState<FileReadingRequest>.new,
-    );
-    // 同步接收输入，不排队首帧回调，避免旧交互的延迟展开覆盖新选择。
-    sidebar.observePlan(
-      identity: presentedPlan?.identity,
-      pending: pendingPlan != null,
-    );
-
-    final l10n = context.l10n;
+    final planIdentity = pendingPlan != null
+        ? 'interaction:${pendingPlan.interactionId}'
+        : planHead == null
+        ? null
+        : 'plan:${planHead.revision}';
     final timelineDisplay = ref
         .watch(timelineViewModelProvider(threadId))
         .asData
         ?.value;
-    final lease = ref.read(appGraphProvider).timeline.lease(threadId);
-    final selectedHistory = _planHistory;
-    if (selectedHistory != null &&
-        (lease == null ||
-            !lease.canRead ||
-            !identical(selectedHistory.reader?.identity, lease) ||
-            selectedHistory.reader?.generation != lease.generation)) {
-      _planHistory = null;
-    }
-    final history = _planHistory;
-    final entries = <ConversationSidebarPanelEntry>[];
-    Iterable<ConversationSidebarPanelKind> remainingWithout(
-      ConversationSidebarPanelKind kind,
-    ) => entries.map((entry) => entry.kind).where((other) => other != kind);
-    entries.addAll([
-      if (hasWorkflow)
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.workflow,
-          icon: Icons.account_tree_outlined,
-          label: l10n.rightSidebarTabWorkflow,
-          tooltip: l10n.workflowGraphPanelTitle,
-          defaultWidthBuilder: (w) => (w * 0.36).clamp(360.0, 440.0),
-          builder: (_) => ThreadWorkflowGraphPanelConnector(threadId: threadId),
-        ),
-      if (presentedPlan != null)
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.plan,
-          icon: Icons.description_outlined,
-          label: l10n.interactionPlanDetailsTitle,
-          badge: PlanDetailStatusBadge(status: presentedPlan.status),
-          defaultLayoutMode: pendingPlan != null
-              ? ConversationSidebarLayoutMode.expanded
-              : ConversationSidebarLayoutMode.split,
-          expandedDockBehavior: pendingPlan != null
-              ? ConversationExpandedDockBehavior.keepFooterBelow
-              : ConversationExpandedDockBehavior.coverAll,
-          defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
-          builder: (_) => PlanDetailConnector(
-            threadId: threadId,
-            identity: presentedPlan.identity,
-          ),
-        ),
-      if (history != null)
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.planHistory,
-          icon: Icons.history,
-          label: l10n.rightSidebarTabPlanHistory,
-          badge: _historyStatusBadge(context, history),
-          dismissTooltip: l10n.rightSidebarClosePlanHistory,
-          onDismiss: () => setState(() {
-            _planHistory = null;
-            sidebar.closeTemporaryPanel(
-              ConversationSidebarPanelKind.planHistory,
-              remainingAvailable: remainingWithout(
-                ConversationSidebarPanelKind.planHistory,
+    final l10n = context.l10n;
+    const planKind = ConversationSidebarPanelKind.plan;
+    const workflowKind = ConversationSidebarPanelKind.workflow;
+    const todoKind = ConversationSidebarPanelKind.todo;
+    final showPlanEntry = pendingPlan == null && planHead != null;
+
+    return ConversationWorkspace(
+      threadId: threadId,
+      workflowPanel: hasWorkflow
+          ? (_) => ThreadWorkflowGraphPanelConnector(threadId: threadId)
+          : null,
+      plan: planIdentity == null
+          ? null
+          : ConversationWorkspacePlan(
+              identity: planIdentity,
+              badge: PlanDetailStatusBadge(
+                status: pendingPlan != null
+                    ? PlanDetailStatus.awaitingConfirmation
+                    : planDetailStatusFromRuntime(planHead!.state),
               ),
-            );
-          }),
-          defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
-          builder: (_) => PlanHistoryConnector(
-            key: ObjectKey(history),
-            identity: 'history:$threadId:${history.itemId}',
-            request: history,
-          ),
-        ),
-      if (sidebar.file case final file?)
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.file,
-          icon: Icons.article_outlined,
-          label: file.filename,
-          tooltip: file.filename,
-          onDismiss: () => setState(
-            () => sidebar.closeFile(
-              remainingAvailable: remainingWithout(
-                ConversationSidebarPanelKind.file,
-              ).toList(),
+              pending: pendingPlan != null,
+              builder: (_) => PlanDetailConnector(
+                threadId: threadId,
+                identity: planIdentity,
+              ),
             ),
-          ),
-          defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
-          builder: (_) => FileReadingPanel(request: file),
-        ),
-      if (hasTodo)
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.todo,
-          icon: Icons.checklist_outlined,
-          label: l10n.rightSidebarTabTodo,
-          tooltip: todo?.explanation?.trim().isNotEmpty == true
-              ? todo!.explanation!.trim()
-              : l10n.timelineTodoListFallback,
-          badge: todo == null ? null : TodoCountBadge(todo: todo),
-          defaultWidthBuilder: (w) => (w * 0.34).clamp(340.0, 420.0),
-          builder: (_) => switch (todo) {
-            final value? => TodoPanel(todo: value),
-            null when todoState.isLoading => const Center(
-              child: CircularProgressIndicator(),
-            ),
-            null => _ReadingErrorBanner(
-              message: todoState.asError!.error.toString(),
-              onRetry: () => ref.invalidate(todoProvider),
-            ),
-          },
-        ),
-    ]);
-    sidebar.reconcileAvailable({for (final entry in entries) entry.kind});
-
-    final activeEntry = sidebar.isOpen && entries.isNotEmpty
-        ? entries.firstWhere(
-            (entry) => entry.kind == sidebar.activeKind,
-            orElse: () => entries.first,
-          )
-        : null;
-    final activeLayoutMode = activeEntry == null
-        ? ConversationSidebarLayoutMode.split
-        : sidebar.layoutModeFor(
-            activeEntry.kind,
-            defaultMode: activeEntry.defaultLayoutMode,
-          );
-    final availableOrder = [for (final entry in entries) entry.kind];
-
-    final readingArea = KeyedSubtree(
-      key: _timelineHostKey,
-      child: FileReadingScope(
+      taskPanel: hasTodo
+          ? (
+              label: l10n.rightSidebarTabTodo,
+              tooltip: todo?.explanation?.trim().isNotEmpty == true
+                  ? todo!.explanation!.trim()
+                  : l10n.timelineTodoListFallback,
+              badge: todo == null ? null : TodoCountBadge(todo: todo),
+              builder: (_) => switch (todo) {
+                final value? => TodoPanel(todo: value),
+                null when todoState.isLoading => const Center(
+                  child: CircularProgressIndicator(),
+                ),
+                null => _ReadingErrorBanner(
+                  message: todoState.asError!.error.toString(),
+                  onRetry: () => ref.invalidate(todoProvider),
+                ),
+              },
+            )
+          : null,
+      topBanner: needsOpen ? _OpenThreadBanner(threadId: threadId) : null,
+      readingBuilder: (_, sidebar) => FileReadingScope(
         onOpen: (request) {
           if (!request.isActive()) return;
-          final conversations = ref.read(anyworkClientProvider).conversations;
-          final session = conversations.existingSession(threadId);
-          final timeline = ref.read(appGraphProvider).timeline;
-          final content = timeline.lease(threadId);
-          setState(() {
-            // A document is a shell-local demand, not a borrow from a virtual
-            // timeline row. Scrolling that row away must not retire the panel.
-            sidebar.openFile(
-              FileReadingRequest(
-                identity: request.identity,
-                filename: request.filename,
-                readBytes: request.readBytes,
-                isActive: () =>
-                    mounted &&
-                    widget.threadId == threadId &&
-                    conversations.visibleThreadId.value == threadId &&
-                    identical(
-                      conversations.existingSession(threadId),
-                      session,
-                    ) &&
-                    content != null &&
-                    !content.isRetired &&
-                    identical(timeline.lease(threadId), content),
+          sidebar.openFile(
+            ConversationWorkspaceFile(
+              identity: request.identity,
+              filename: request.filename,
+              isCurrent: _retainFile(ref, threadId),
+              builder: (isActive) => FileReadingPanel(
+                request: FileReadingRequest(
+                  identity: request.identity,
+                  filename: request.filename,
+                  readBytes: request.readBytes,
+                  isActive: isActive,
+                ),
               ),
-            );
-          });
+            ),
+          );
         },
         child: PlanHistoryScope(
-          openItemId:
-              sidebar.isPanelOpen(ConversationSidebarPanelKind.planHistory)
-              ? history?.itemId
-              : null,
-          onOpen: _openPlanHistory,
+          openItemId: sidebar.openPlanHistoryItemId,
+          onOpen: (history) {
+            final reader = history.reader;
+            if (reader == null) return;
+            sidebar.openPlanHistory(
+              ConversationWorkspacePlanHistory(
+                identity: (
+                  ObjectKey(reader.identity),
+                  reader.generation,
+                  history.itemId,
+                ),
+                itemId: history.itemId,
+                isCurrent: () => _canReadHistory(ref, threadId, history),
+                badge: (context) {
+                  final (label, icon, tone) = history.decision.presentation(
+                    context,
+                  );
+                  return TimelineInteractionStatusPill(
+                    label: label,
+                    icon: icon,
+                    tone: tone,
+                  );
+                },
+                builder: (_) => PlanHistoryConnector(
+                  key: ObjectKey(history),
+                  identity: 'history:$threadId:${history.itemId}',
+                  request: history,
+                ),
+              ),
+            );
+          },
           child: TimelineConnector(
             threadId: threadId,
             planConfirmation: pendingPlan,
-            planExpanded: sidebar.isPanelOpen(
-              ConversationSidebarPanelKind.plan,
-            ),
+            planExpanded: sidebar.isPanelOpen(planKind),
             onPlanToggle: pendingPlan == null
                 ? null
-                : () => setState(
-                    () => sidebar.togglePanel(
-                      ConversationSidebarPanelKind.plan,
-                      defaultMode: ConversationSidebarLayoutMode.expanded,
-                    ),
-                  ),
+                : sidebar.onTogglePanel(planKind),
           ),
         ),
       ),
-    );
-
-    return ConversationWorkspaceShell(
-      topBanner: widget.needsOpen
-          ? _OpenThreadBanner(threadId: threadId)
-          : null,
-      readingArea: readingArea,
       readingAction: const ReturnToLatestButton(),
       readingBanner: switch (workspace.loadError) {
         final error? => _ReadingErrorBanner(
           message: error,
-          onRetry: () => _retryThreadLoad(threadId),
+          onRetry: () =>
+              ref.read(timelineSessionOwnerProvider).refresh(threadId),
         ),
         null => null,
       },
@@ -397,127 +292,27 @@ class _AgentWorkspacePaneState extends ConsumerState<AgentWorkspacePane> {
                   timelineDisplay.generation > 0,
             )
           : null,
-      scrollFooter: pendingPlan != null,
-      footerDockBuilder: (context, compact) => _Footer(
+      footerDockBuilder: (_, compact, _) => _Footer(
         threadId: threadId,
         compact: compact,
         contentKey: StudioDriverKeys.workspaceFooterScroll,
       ),
-      sidebarBuilder: activeEntry == null
-          ? null
-          : (context, presentation) => ConversationRightSidebar(
-              entries: entries,
-              activeKind: activeEntry.kind,
-              presentation: presentation,
-              onSelectKind: (kind) {
-                final target = entries.firstWhere(
-                  (entry) => entry.kind == kind,
-                );
-                setState(
-                  () => sidebar.openPanel(
-                    kind,
-                    defaultMode: target.defaultLayoutMode,
-                  ),
-                );
-              },
-              onToggleLayoutMode: () => setState(
-                () => sidebar.toggleLayoutMode(
-                  activeEntry.kind,
-                  defaultMode: activeEntry.defaultLayoutMode,
-                ),
-              ),
-              onCollapse: () => setState(sidebar.collapse),
-            ),
-      sidebarExpanded:
-          activeEntry != null &&
-          activeLayoutMode == ConversationSidebarLayoutMode.expanded,
-      expandedDockBehavior:
-          activeEntry?.expandedDockBehavior ??
-          ConversationExpandedDockBehavior.coverAll,
-      sidebarCustomWidth: _sidebarCustomWidth,
-      sidebarDefaultWidthBuilder: activeEntry?.defaultWidthBuilder,
-      onSidebarWidthChanged: (width) => _sidebarCustomWidth = width,
-      onCollapseSidebar: () => setState(sidebar.collapse),
-      statusBar: ThreadStatusConnector(
+      statusBarBuilder: (_, sidebar) => ThreadStatusConnector(
         threadId: threadId,
         showTodo: hasTodo,
-        todoExpanded: sidebar.isPanelOpen(ConversationSidebarPanelKind.todo),
-        onToggleTodo: !hasTodo
-            ? null
-            : () => setState(
-                () => sidebar.togglePanel(ConversationSidebarPanelKind.todo),
-              ),
-        workflowExpanded: sidebar.isPanelOpen(
-          ConversationSidebarPanelKind.workflow,
-        ),
-        onToggleWorkflow: () => setState(
-          () => sidebar.togglePanel(ConversationSidebarPanelKind.workflow),
-        ),
-        showPlanEntry: pendingPlan == null && referencedPlan != null,
-        planExpanded: sidebar.isPanelOpen(ConversationSidebarPanelKind.plan),
-        onOpenPlan: pendingPlan != null || referencedPlan == null
-            ? null
-            : () => setState(
-                () => sidebar.togglePanel(
-                  ConversationSidebarPanelKind.plan,
-                  defaultMode: ConversationSidebarLayoutMode.split,
-                ),
-              ),
-        hasSidebarPanels: entries.isNotEmpty,
+        todoExpanded: sidebar.isPanelOpen(todoKind),
+        onToggleTodo: sidebar.onTogglePanel(todoKind),
+        workflowExpanded: sidebar.isPanelOpen(workflowKind),
+        onToggleWorkflow: sidebar.onTogglePanel(workflowKind),
+        showPlanEntry: showPlanEntry,
+        planExpanded: sidebar.isPanelOpen(planKind),
+        onOpenPlan: showPlanEntry ? sidebar.onTogglePanel(planKind) : null,
+        hasSidebarPanels: sidebar.hasPanels,
         sidebarOpen: sidebar.isOpen,
-        onToggleSidebar: entries.isEmpty
-            ? null
-            : () => setState(
-                () => sidebar.toggleSidebar(availableOrder: availableOrder),
-              ),
+        onToggleSidebar: sidebar.onToggleSidebar,
       ),
     );
   }
-
-  Widget _historyStatusBadge(BuildContext context, PlanHistoryRequest history) {
-    final (label, icon, tone) = history.decision.presentation(context);
-    return TimelineInteractionStatusPill(label: label, icon: icon, tone: tone);
-  }
-
-  /// 会话流失败重试。没有 thread 级 load 命令：重订阅当前 attachment，
-  /// 并先标 reconnecting，避免失败条在新帧到达前一直盖住时间线。
-  /// `selectThread` 对已选中会话只 `markOpened`，不能重开已关闭的流。
-  void _retryThreadLoad(String threadId) {
-    ref.read(timelineSessionOwnerProvider).refresh(threadId);
-  }
-
-  static _WorkspacePlanPresentation? _referencedPlanPresentation(
-    PlanRuntimeView? plan,
-  ) {
-    if (plan == null) {
-      return null;
-    }
-    return _WorkspacePlanPresentation.fromHead(plan);
-  }
-}
-
-class _WorkspacePlanPresentation {
-  const _WorkspacePlanPresentation({
-    required this.identity,
-    required this.status,
-  });
-
-  factory _WorkspacePlanPresentation.fromPending(PlanConfirmationView plan) {
-    return _WorkspacePlanPresentation(
-      identity: 'interaction:${plan.interactionId}',
-      status: PlanDetailStatus.awaitingConfirmation,
-    );
-  }
-
-  factory _WorkspacePlanPresentation.fromHead(PlanRuntimeView plan) {
-    return _WorkspacePlanPresentation(
-      identity: 'plan:${plan.revision}',
-      status: planDetailStatusFromRuntime(plan.state),
-    );
-  }
-
-  final String identity;
-  final PlanDetailStatus status;
 }
 
 /// 已选中但尚未打开的会话：显式打开入口。

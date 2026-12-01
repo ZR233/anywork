@@ -32,6 +32,7 @@ use std::{
     time::Duration,
 };
 use task_contract::{QueryOutput, ResultPage, WaitInput, WaitOutput};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::thread_assembler::host_workspace_tools::{
@@ -42,6 +43,7 @@ use crate::thread_assembler::host_workspace_tools::{
 struct InvocationPolicy {
     domain: OperationDomain,
     authorization: Option<pl_core::tool::opaque::ToolAuthorization>,
+    records_skill_view: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +67,7 @@ pub(super) struct WorkspaceTools {
     permission_mode: crate::approval::PermissionMode,
     tasks: ExecutionTasks<Completion>,
     closed: CancellationToken,
+    active_skills: watch::Sender<Vec<String>>,
     faults: Mutex<Vec<Arc<OutputStorageFault>>>,
     repairs: Mutex<Vec<OutputRepair>>,
     foreground_handoff_timeout: Duration,
@@ -113,6 +116,7 @@ impl WorkspaceTools {
             permission_mode: config.runtime.permission_mode,
             tasks: ExecutionTasks::default(),
             closed: CancellationToken::new(),
+            active_skills: watch::Sender::new(Vec::new()),
             faults: Mutex::new(Vec::new()),
             repairs: Mutex::new(Vec::new()),
             foreground_handoff_timeout,
@@ -123,6 +127,30 @@ impl WorkspaceTools {
         self.tasks.stop_admission();
         self.closed.cancel();
         self.tasks.cancel_all();
+    }
+
+    pub(super) fn subscribe_active_skills(&self) -> watch::Receiver<Vec<String>> {
+        self.active_skills.subscribe()
+    }
+
+    fn record_skill_view(&self, output: ToolOutput) -> Result<ToolOutput, ToolError> {
+        let name = match pl_tool::skill::loaded_skill_name(output.data()) {
+            Ok(name) => name,
+            Err(error) => return Err(ToolError::new(error).with_output(output)),
+        };
+        if let Some(name) = name {
+            self.active_skills.send_if_modified(|skills| {
+                if self.closed.is_cancelled()
+                    || skills.iter().any(|skill| skill.eq_ignore_ascii_case(&name))
+                {
+                    return false;
+                }
+                skills.push(name);
+                skills.sort_unstable();
+                true
+            });
+        }
+        Ok(output)
     }
 
     /// Runs under the original AcpResources cleanup join; a failed retry keeps this same owner.
@@ -376,10 +404,15 @@ impl WorkspaceTools {
                         ));
                     }
                     invocation.grant = owner.authorize(&name, &input, policy.domain).await?;
-                    operation
+                    let output = operation
                         .execute(input, invocation)
                         .await
-                        .and_then(super::acp_host_mcp::data_output)
+                        .and_then(super::acp_host_mcp::data_output)?;
+                    if policy.records_skill_view {
+                        owner.record_skill_view(output)
+                    } else {
+                        Ok(output)
+                    }
                 }
                 .await;
                 if let Err(error) = &output
@@ -623,6 +656,7 @@ impl HostWorkspaceSink for McpWorkspaceSink<'_> {
             InvocationPolicy {
                 domain: metadata.domain,
                 authorization: metadata.authorization,
+                records_skill_view: metadata.records_skill_view,
             },
         ))
     }

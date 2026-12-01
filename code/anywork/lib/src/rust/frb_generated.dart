@@ -9127,6 +9127,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpDirectoryActivity
+  dco_decode_box_autoadd_bridge_acp_directory_activity(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_acp_directory_activity(raw);
+  }
+
+  @protected
   BridgeAcpEmbeddedResource dco_decode_box_autoadd_bridge_acp_embedded_resource(
     dynamic raw,
   ) {
@@ -11753,8 +11760,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 13)
-      throw Exception('unexpected arr length: expect 13 but see ${arr.length}');
+    if (arr.length != 14)
+      throw Exception('unexpected arr length: expect 14 but see ${arr.length}');
     return BridgeAcpBusinessSnapshot(
       target: dco_decode_bridge_acp_session_target(arr[0]),
       acpSessionId: dco_decode_opt_box_autoadd_bridge_acp_remote_session_id(
@@ -11780,6 +11787,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           dco_decode_opt_box_autoadd_bridge_acp_workflow_state_snapshot(
             arr[12],
           ),
+      activeSkills: dco_decode_list_String(arr[13]),
     );
   }
 
@@ -12108,6 +12116,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fileName: dco_decode_String(arr[0]),
       message: dco_decode_String(arr[1]),
     );
+  }
+
+  @protected
+  BridgeAcpDirectoryActivity dco_decode_bridge_acp_directory_activity(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeAcpDirectoryActivity.values[raw as int];
   }
 
   @protected
@@ -13092,6 +13108,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           state: dco_decode_box_bridge_acp_workflow_state_snapshot(raw[1]),
         );
       case 9:
+        return BridgeAcpSessionEvent_ActiveSkillsUpdated(
+          activeSkills: dco_decode_list_String(raw[1]),
+        );
+      case 10:
         return BridgeAcpSessionEvent_Gap(
           gap: dco_decode_bridge_acp_observation_gap(raw[1]),
         );
@@ -13114,6 +13134,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           workflowState: dco_decode_opt_box_bridge_acp_workflow_state_snapshot(
             raw[4],
           ),
+          activeSkills: dco_decode_list_String(raw[5]),
         );
       case 1:
         return BridgeAcpSessionFrame_Settled(
@@ -17395,8 +17416,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 18)
+      throw Exception('unexpected arr length: expect 18 but see ${arr.length}');
     return BridgeSessionDirectoryRow(
       sessionId: dco_decode_String(arr[0]),
       agentId: dco_decode_String(arr[1]),
@@ -17411,10 +17432,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       workspacePath: dco_decode_String(arr[10]),
       role: dco_decode_String(arr[11]),
       backend: dco_decode_bridge_agent_backend(arr[12]),
-      createdAt: dco_decode_i_64(arr[13]),
-      updatedAt: dco_decode_i_64(arr[14]),
-      lastUserMessageAt: dco_decode_opt_box_autoadd_i_64(arr[15]),
-      archived: dco_decode_bool(arr[16]),
+      acpActivity: dco_decode_opt_box_autoadd_bridge_acp_directory_activity(
+        arr[13],
+      ),
+      createdAt: dco_decode_i_64(arr[14]),
+      updatedAt: dco_decode_i_64(arr[15]),
+      lastUserMessageAt: dco_decode_opt_box_autoadd_i_64(arr[16]),
+      archived: dco_decode_bool(arr[17]),
     );
   }
 
@@ -21644,6 +21668,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpDirectoryActivity?
+  dco_decode_opt_box_autoadd_bridge_acp_directory_activity(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_bridge_acp_directory_activity(raw);
+  }
+
+  @protected
   BridgeAcpInstallFailure?
   dco_decode_opt_box_autoadd_bridge_acp_install_failure(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
@@ -23895,6 +23928,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_acp_cost_snapshot(deserializer));
+  }
+
+  @protected
+  BridgeAcpDirectoryActivity
+  sse_decode_box_autoadd_bridge_acp_directory_activity(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_acp_directory_activity(deserializer));
   }
 
   @protected
@@ -27121,6 +27163,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_decode_opt_box_autoadd_bridge_acp_workflow_state_snapshot(
           deserializer,
         );
+    var var_activeSkills = sse_decode_list_String(deserializer);
     return BridgeAcpBusinessSnapshot(
       target: var_target,
       acpSessionId: var_acpSessionId,
@@ -27135,6 +27178,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       authMethods: var_authMethods,
       infoSnapshot: var_infoSnapshot,
       workflowState: var_workflowState,
+      activeSkills: var_activeSkills,
     );
   }
 
@@ -27555,6 +27599,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       fileName: var_fileName,
       message: var_message,
     );
+  }
+
+  @protected
+  BridgeAcpDirectoryActivity sse_decode_bridge_acp_directory_activity(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeAcpDirectoryActivity.values[inner];
   }
 
   @protected
@@ -28775,6 +28828,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
         return BridgeAcpSessionEvent_WorkflowStateUpdated(state: var_state);
       case 9:
+        var var_activeSkills = sse_decode_list_String(deserializer);
+        return BridgeAcpSessionEvent_ActiveSkillsUpdated(
+          activeSkills: var_activeSkills,
+        );
+      case 10:
         var var_gap = sse_decode_bridge_acp_observation_gap(deserializer);
         return BridgeAcpSessionEvent_Gap(gap: var_gap);
       default:
@@ -28799,11 +28857,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_opt_box_bridge_acp_session_info_snapshot(deserializer);
         var var_workflowState =
             sse_decode_opt_box_bridge_acp_workflow_state_snapshot(deserializer);
+        var var_activeSkills = sse_decode_list_String(deserializer);
         return BridgeAcpSessionFrame_Accepted(
           target: var_target,
           hasObservation: var_hasObservation,
           infoSnapshot: var_infoSnapshot,
           workflowState: var_workflowState,
+          activeSkills: var_activeSkills,
         );
       case 1:
         var var_result = sse_decode_box_autoadd_bridge_acp_settlement(
@@ -34303,6 +34363,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_workspacePath = sse_decode_String(deserializer);
     var var_role = sse_decode_String(deserializer);
     var var_backend = sse_decode_bridge_agent_backend(deserializer);
+    var var_acpActivity =
+        sse_decode_opt_box_autoadd_bridge_acp_directory_activity(deserializer);
     var var_createdAt = sse_decode_i_64(deserializer);
     var var_updatedAt = sse_decode_i_64(deserializer);
     var var_lastUserMessageAt = sse_decode_opt_box_autoadd_i_64(deserializer);
@@ -34321,6 +34383,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       workspacePath: var_workspacePath,
       role: var_role,
       backend: var_backend,
+      acpActivity: var_acpActivity,
       createdAt: var_createdAt,
       updatedAt: var_updatedAt,
       lastUserMessageAt: var_lastUserMessageAt,
@@ -40218,6 +40281,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpDirectoryActivity?
+  sse_decode_opt_box_autoadd_bridge_acp_directory_activity(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_acp_directory_activity(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   BridgeAcpInstallFailure?
   sse_decode_opt_box_autoadd_bridge_acp_install_failure(
     SseDeserializer deserializer,
@@ -43170,6 +43249,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_acp_cost_snapshot(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_directory_activity(
+    BridgeAcpDirectoryActivity self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_acp_directory_activity(self, serializer);
   }
 
   @protected
@@ -46287,6 +46375,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.workflowState,
       serializer,
     );
+    sse_encode_list_String(self.activeSkills, serializer);
   }
 
   @protected
@@ -46633,6 +46722,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.fileName, serializer);
     sse_encode_String(self.message, serializer);
+  }
+
+  @protected
+  void sse_encode_bridge_acp_directory_activity(
+    BridgeAcpDirectoryActivity self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
   }
 
   @protected
@@ -47622,8 +47720,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionEvent_WorkflowStateUpdated(state: final state):
         sse_encode_i_32(8, serializer);
         sse_encode_box_bridge_acp_workflow_state_snapshot(state, serializer);
-      case BridgeAcpSessionEvent_Gap(gap: final gap):
+      case BridgeAcpSessionEvent_ActiveSkillsUpdated(
+        activeSkills: final activeSkills,
+      ):
         sse_encode_i_32(9, serializer);
+        sse_encode_list_String(activeSkills, serializer);
+      case BridgeAcpSessionEvent_Gap(gap: final gap):
+        sse_encode_i_32(10, serializer);
         sse_encode_bridge_acp_observation_gap(gap, serializer);
     }
   }
@@ -47640,6 +47743,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         hasObservation: final hasObservation,
         infoSnapshot: final infoSnapshot,
         workflowState: final workflowState,
+        activeSkills: final activeSkills,
       ):
         sse_encode_i_32(0, serializer);
         sse_encode_box_autoadd_bridge_acp_session_target(target, serializer);
@@ -47652,6 +47756,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           workflowState,
           serializer,
         );
+        sse_encode_list_String(activeSkills, serializer);
       case BridgeAcpSessionFrame_Settled(result: final result):
         sse_encode_i_32(1, serializer);
         sse_encode_box_autoadd_bridge_acp_settlement(result, serializer);
@@ -51958,6 +52063,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.workspacePath, serializer);
     sse_encode_String(self.role, serializer);
     sse_encode_bridge_agent_backend(self.backend, serializer);
+    sse_encode_opt_box_autoadd_bridge_acp_directory_activity(
+      self.acpActivity,
+      serializer,
+    );
     sse_encode_i_64(self.createdAt, serializer);
     sse_encode_i_64(self.updatedAt, serializer);
     sse_encode_opt_box_autoadd_i_64(self.lastUserMessageAt, serializer);
@@ -56651,6 +56760,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_acp_cost_snapshot(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_directory_activity(
+    BridgeAcpDirectoryActivity? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_acp_directory_activity(self, serializer);
     }
   }
 

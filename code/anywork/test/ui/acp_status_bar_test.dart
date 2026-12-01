@@ -4,6 +4,7 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_external_h
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
 import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -475,6 +476,7 @@ void main() {
         ),
       ),
     );
+    expect(tester.getSize(find.byType(AcpStatusBarView)).height, 38);
     expect(tester.takeException(), isNull);
     final scroll = tester.state<ScrollableState>(find.byType(Scrollable));
     expect(scroll.position.maxScrollExtent, greaterThan(0));
@@ -489,6 +491,37 @@ void main() {
           .hitTestable(),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('ACP capability menu presents the live loaded skills', (
+    tester,
+  ) async {
+    final h = await AcpComponentHarness.create();
+    addTearDown(() => h.close(tester));
+    await tester.pumpWidget(
+      h.scope(const AcpStatusBarConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+
+    final menu = find.byKey(StudioDriverKeys.statusStartedItems);
+    expect(menu, findsOneWidget);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    expect(find.text('技能'), findsOneWidget);
+    expect(find.text('0'), findsOneWidget);
+
+    h.emit(
+      AcpActiveSkillsUpdatedEventView(['acp-skill-alpha', 'acp-skill-beta']),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('技能'), findsOneWidget);
+    expect(find.text('acp-skill-alpha'), findsOneWidget);
+    expect(find.text('acp-skill-beta'), findsOneWidget);
+    expect(find.byKey(StudioDriverKeys.mcpResetAll), findsNothing);
+    expect(find.text('MCP'), findsNothing);
+    expect(find.text('LSP'), findsNothing);
     expect(tester.takeException(), isNull);
   });
 

@@ -510,6 +510,13 @@ final class AcpWorkflowStateUpdatedEventView extends AcpSessionEventView {
   final AcpWorkflowStateView state;
 }
 
+final class AcpActiveSkillsUpdatedEventView extends AcpSessionEventView {
+  AcpActiveSkillsUpdatedEventView(Iterable<String> activeSkills)
+    : activeSkills = List.unmodifiable(activeSkills);
+
+  final List<String> activeSkills;
+}
+
 final class AcpGapEventView extends AcpSessionEventView {
   const AcpGapEventView(this.gap);
   final AcpObservationGapView gap;
@@ -525,11 +532,13 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
     required this.hasObservation,
     this.infoSnapshot,
     this.workflowState,
+    this.activeSkills = const [],
   });
   final AcpSessionTargetView target;
   final bool hasObservation;
   final AcpSessionInfoSnapshotView? infoSnapshot;
   final AcpWorkflowStateView? workflowState;
+  final List<String> activeSkills;
 }
 
 final class AcpSettledFrameView extends AcpSessionFrameView {
@@ -556,11 +565,13 @@ final class AcpBusinessSnapshotView {
     this.observationGap,
     this.infoSnapshot,
     this.workflowState,
+    Iterable<String> activeSkills = const [],
     Iterable<AcpBusinessAuthMethodView> authMethods = const [],
   }) : configOptions = configOptions == null
            ? null
            : List.unmodifiable(configOptions),
-       authMethods = List.unmodifiable(authMethods);
+       authMethods = List.unmodifiable(authMethods),
+       activeSkills = List.unmodifiable(activeSkills);
   final AcpSessionTargetView target;
   final AcpRemoteSessionId? acpSessionId;
   final bool ready;
@@ -573,6 +584,7 @@ final class AcpBusinessSnapshotView {
   final AcpObservationGapView? observationGap;
   final AcpSessionInfoSnapshotView? infoSnapshot;
   final AcpWorkflowStateView? workflowState;
+  final List<String> activeSkills;
   final List<AcpBusinessAuthMethodView> authMethods;
 }
 

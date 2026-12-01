@@ -73,6 +73,7 @@ AcpBusinessSnapshotView snapshot({
     configPending: true,
     configOptions: configOptions,
     authMethods: const [],
+    activeSkills: const [],
   ),
 );
 void expectMeta(AcpJsonObject? value) =>
@@ -579,13 +580,18 @@ void main() {
     'frames and all event variants keep target/SDK qualifications independent',
     () {
       final accepted = acpFrameFromFrb(
-        b.BridgeAcpSessionFrame.accepted(target: target, hasObservation: false),
+        b.BridgeAcpSessionFrame.accepted(
+          target: target,
+          hasObservation: false,
+          activeSkills: const ['project-communication'],
+        ),
       ) as AcpAcceptedFrameView;
       expect(accepted.target.sessionId, 'product-session');
       expect(accepted.target.agentId, 'agent');
       expect(accepted.target.threadId, 'thread');
       expect(accepted.target.instance, maxU64);
       expect(accepted.hasObservation, false);
+      expect(accepted.activeSkills, ['project-communication']);
       final ready = event(
         const b.BridgeAcpSessionEvent.ready(
           response: b.BridgeAcpNewSessionResponse(
@@ -873,6 +879,7 @@ void main() {
         lastCompleted: completed,
         observationGap: b.BridgeAcpObservationGap.encoding,
         authMethods: failure.authMethods,
+        activeSkills: const [],
       ),
     );
     expect(state.target.instance, maxU64);
@@ -985,10 +992,12 @@ void main() {
         closing: false,
         configPending: false,
         authMethods: const [],
+        activeSkills: const ['project-communication'],
         infoSnapshot: wireSnapshot,
       ),
     );
     final info = mappedSnapshot.infoSnapshot!;
+    expect(mappedSnapshot.activeSkills, ['project-communication']);
     expect(info.usage!.used, BigInt.from(12000));
     expect(info.usage!.size, BigInt.from(200000));
     expect(info.usage!.updatedAt, 1700000010);
@@ -1012,9 +1021,17 @@ void main() {
         target: target,
         hasObservation: true,
         infoSnapshot: wireSnapshot,
+        activeSkills: const ['project-communication'],
       ),
     ) as AcpAcceptedFrameView;
     expect(acceptedFrame.infoSnapshot, info);
+    expect(acceptedFrame.activeSkills, ['project-communication']);
+    final loaded = event(
+      const b.BridgeAcpSessionEvent.activeSkillsUpdated(
+        activeSkills: ['project-communication', 'test-quality'],
+      ),
+    ) as AcpActiveSkillsUpdatedEventView;
+    expect(loaded.activeSkills, ['project-communication', 'test-quality']);
 
     final initFrame = acpFrameFromFrb(
       const b.BridgeAcpSessionFrame.event(

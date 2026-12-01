@@ -78,6 +78,7 @@ final class AcpConversationState {
     this.modes,
     this.plan,
     this.workflowState,
+    this.activeSkills = const [],
     this.latestUsage,
     this.previousContextUsed,
     this.latestCost,
@@ -116,6 +117,7 @@ final class AcpConversationState {
   final AcpSessionModeStateView? modes;
   final AcpPlanView? plan;
   final AcpWorkflowStateView? workflowState;
+  final List<String> activeSkills;
   final AcpConversationUsage? latestUsage;
   final BigInt? previousContextUsed;
   final ({double amount, String currency})? latestCost;
@@ -204,6 +206,7 @@ final class AcpConversationSession {
   AcpSessionModeStateView? _modes;
   AcpPlanView? _plan;
   AcpWorkflowStateView? _workflowState;
+  List<String> _activeSkills = const [];
   AcpConversationUsage? _latestUsage;
   BigInt? _previousContextUsed;
   ({double amount, String currency})? _latestCost;
@@ -244,6 +247,7 @@ final class AcpConversationSession {
     modes: _modes,
     plan: _plan,
     workflowState: _workflowState,
+    activeSkills: _activeSkills,
     latestUsage: _latestUsage,
     previousContextUsed: _previousContextUsed,
     latestCost: _latestCost,
@@ -290,6 +294,7 @@ final class AcpConversationSession {
             :final hasObservation,
             :final infoSnapshot,
             :final workflowState,
+            :final activeSkills,
           ):
             if (_target != null) throw StateError('Duplicate ACP Accepted');
             _target = target;
@@ -303,6 +308,7 @@ final class AcpConversationSession {
             if (workflowState != null) {
               _acceptWorkflowState(workflowState);
             }
+            _activeSkills = List.unmodifiable(activeSkills);
             _accepted.complete();
           case AcpSettledFrameView(:final result):
             _openPending = false;
@@ -389,7 +395,10 @@ final class AcpConversationSession {
   }
 
   void _event(AcpSessionEventView event) {
-    if (event is! AcpUpdateEventView) _canMergeMessage = false;
+    if (event is! AcpUpdateEventView &&
+        event is! AcpActiveSkillsUpdatedEventView) {
+      _canMergeMessage = false;
+    }
     switch (event) {
       case AcpInitializedEventView(:final capabilities, :final serverInfo):
         _capabilities = capabilities;
@@ -439,6 +448,8 @@ final class AcpConversationSession {
         }
       case AcpWorkflowStateUpdatedEventView(:final state):
         _acceptWorkflowState(state);
+      case AcpActiveSkillsUpdatedEventView(:final activeSkills):
+        _activeSkills = activeSkills;
       case AcpGapEventView(:final gap):
         _observationGap = gap;
         _loseObservation();

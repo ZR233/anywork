@@ -5,20 +5,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
+import '../../../../shared/studio_driver_keys.dart';
 import '../../interactions/state/interaction_payload.dart';
 import '../../interactions/views/plan_confirmation_view.dart';
 import '../../interactions/views/user_input_view.dart';
+import '../../timeline/views/plan_receipt_view.dart';
+import '../../timeline/widgets/plan_summary_card.dart';
 import '../view_models/acp_session_view_model.dart';
 
 class AcpHostInteractionConnector extends ConsumerWidget {
   const AcpHostInteractionConnector({
     super.key,
     required this.threadId,
+    required this.planExpanded,
     required this.onReadPlan,
   });
 
   final String threadId;
-  final VoidCallback onReadPlan;
+  final bool planExpanded;
+  final VoidCallback? onReadPlan;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -32,7 +37,7 @@ class AcpHostInteractionConnector extends ConsumerWidget {
         return (
           target: session?.target,
           interaction: session?.pendingHostInteraction,
-          hasPlan: session?.workflowState?.plan?.document != null,
+          markdown: session?.workflowState?.plan?.document?.markdown,
           submitting: session?.hostInteractionAnswerPending ?? false,
         );
       }),
@@ -49,7 +54,9 @@ class AcpHostInteractionConnector extends ConsumerWidget {
       target: target,
       interaction: interaction,
       submitting: current.submitting,
-      onReadPlan: current.hasPlan ? onReadPlan : null,
+      planMarkdown: current.markdown,
+      planExpanded: planExpanded,
+      onReadPlan: onReadPlan,
     );
   }
 }
@@ -62,6 +69,8 @@ class _AcpHostInteractionCard extends ConsumerStatefulWidget {
     required this.target,
     required this.interaction,
     required this.submitting,
+    required this.planMarkdown,
+    required this.planExpanded,
     this.onReadPlan,
   });
 
@@ -70,6 +79,8 @@ class _AcpHostInteractionCard extends ConsumerStatefulWidget {
   final AcpSessionTargetView target;
   final AcpPendingInteractionView interaction;
   final bool submitting;
+  final String? planMarkdown;
+  final bool planExpanded;
   final VoidCallback? onReadPlan;
 
   @override
@@ -146,26 +157,32 @@ class _AcpHostInteractionCardState
             ),
           ),
         ),
-        AcpPendingPlanConfirmationView(:final id) => PlanConfirmationView(
-          interactionId: id,
-          available: widget.onReadPlan != null,
-          enabled: enabled,
-          submitting: widget.submitting,
-          error: _error,
-          trailing: Wrap(
-            alignment: WrapAlignment.end,
-            children: [
-              TextButton.icon(
-                onPressed: widget.onReadPlan,
-                icon: const Icon(Icons.description_outlined),
-                label: Text(l10n.interactionPlanViewDetails),
-              ),
-              cancel,
-            ],
-          ),
-          onSubmitRevision: (feedback) =>
-              unawaited(_answer(AcpHostRevisePlanView(feedback))),
-          onApprove: () => unawaited(_answer(const AcpHostApprovePlanView())),
+        AcpPendingPlanConfirmationView(:final id) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            PlanSummaryCard(
+              key: StudioDriverKeys.planSummary,
+              title:
+                  extractPlanDocumentTitle(widget.planMarkdown) ??
+                  l10n.interactionPlanDetailsTitle,
+              expanded: widget.planExpanded,
+              onToggle: widget.onReadPlan,
+            ),
+            const SizedBox(height: 8),
+            PlanConfirmationView(
+              interactionId: id,
+              available: widget.planMarkdown != null,
+              enabled: enabled,
+              submitting: widget.submitting,
+              error: _error,
+              trailing: cancel,
+              onSubmitRevision: (feedback) =>
+                  unawaited(_answer(AcpHostRevisePlanView(feedback))),
+              onApprove: () =>
+                  unawaited(_answer(const AcpHostApprovePlanView())),
+            ),
+          ],
         ),
       },
     );

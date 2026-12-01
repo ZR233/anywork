@@ -242,11 +242,23 @@ class SidebarThreadRow extends StatelessWidget {
   final bool touchMode;
   final bool removalPending;
 
+  ThreadStatusView? get _status => switch (row.backend) {
+    NativeAgentBackendView(:final status) => status,
+    AcpAgentBackendView() => switch (row.acpActivity) {
+      AcpDirectoryActivity.running => ThreadStatusView.running,
+      AcpDirectoryActivity.waitingInteraction =>
+        ThreadStatusView.waitingInteraction,
+      AcpDirectoryActivity.cancelling => ThreadStatusView.cancelling,
+      null => null,
+    },
+  };
+
   @override
   Widget build(BuildContext context) {
     final issue = recoveryIssue;
     final target = touchMode ? 44.0 : 28.0;
     final alias = project.sshAlias;
+    final status = _status;
     return KeyedSubtree(
       key: StudioDriverKeys.threadRow(row.threadId),
       child: _SidebarHoverDetail(
@@ -270,13 +282,9 @@ class SidebarThreadRow extends StatelessWidget {
                 key: ValueKey('thread-status-slot-${row.threadId}'),
                 dimension: 16,
                 child: Center(
-                  child: archived
+                  child: archived || status == null
                       ? const SizedBox.shrink()
-                      : switch (row.backend) {
-                          NativeAgentBackendView(:final status) =>
-                            _ThreadStatusBadge(status: status),
-                          AcpAgentBackendView() => const SizedBox.shrink(),
-                        },
+                      : _ThreadStatusBadge(status: status),
                 ),
               ),
               const SizedBox(width: 6),
@@ -384,12 +392,10 @@ class SidebarThreadRow extends StatelessWidget {
     final environment = alias == null
         ? context.l10n.sidebarLocal
         : 'SSH · $alias';
-    final statusLabel = switch (row.backend) {
-      NativeAgentBackendView(:final status) => context.threadStatusLabel(
-        status,
-      ),
-      AcpAgentBackendView() => 'ACP',
-    };
+    final status = _status;
+    final statusLabel = status == null
+        ? 'ACP'
+        : context.threadStatusLabel(status);
     final updated = _relativeUpdatedLabel(context, row.updatedAt);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -443,18 +449,16 @@ class SidebarThreadRow extends StatelessWidget {
     );
   }
 
-  Color _statusDotColor(BuildContext context) => switch (row.backend) {
-    AcpAgentBackendView() => context.colors.onSurfaceVariant,
-    NativeAgentBackendView(:final status) => switch (status) {
-      ThreadStatusView.faulted ||
-      ThreadStatusView.closeFailed => context.colors.error,
-      ThreadStatusView.waitingInteraction => context.statusColors.warning,
-      ThreadStatusView.queued ||
-      ThreadStatusView.running ||
-      ThreadStatusView.cancelling ||
-      ThreadStatusView.closing => context.statusColors.activeIndicator,
-      ThreadStatusView.idle || ThreadStatusView.closed =>
-        context.colors.onSurfaceVariant.withValues(alpha: 0.6),
-    },
+  Color _statusDotColor(BuildContext context) => switch (_status) {
+    null => context.colors.onSurfaceVariant,
+    ThreadStatusView.faulted ||
+    ThreadStatusView.closeFailed => context.colors.error,
+    ThreadStatusView.waitingInteraction => context.statusColors.warning,
+    ThreadStatusView.queued ||
+    ThreadStatusView.running ||
+    ThreadStatusView.cancelling ||
+    ThreadStatusView.closing => context.statusColors.activeIndicator,
+    ThreadStatusView.idle || ThreadStatusView.closed =>
+      context.colors.onSurfaceVariant.withValues(alpha: 0.6),
   };
 }

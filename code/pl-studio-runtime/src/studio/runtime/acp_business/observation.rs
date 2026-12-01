@@ -2,7 +2,7 @@ use crate::protocol::*;
 use pl_acp::session::{Event, Observer};
 use tokio::sync::watch;
 
-use super::projection;
+use super::{AcpResources, projection};
 
 pub(super) type Publication = Option<Result<(), AcpBusinessFailure>>;
 
@@ -34,6 +34,7 @@ pub struct AcpSessionObservation {
     pub(super) observer: Observer,
     completion: AcpSessionCompletion,
     workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
+    skill_updates: Option<watch::Receiver<Vec<String>>>,
     ended: bool,
 }
 
@@ -42,11 +43,13 @@ impl AcpSessionObservation {
         observer: Observer,
         completion: AcpSessionCompletion,
         workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
+        skill_updates: Option<watch::Receiver<Vec<String>>>,
     ) -> Self {
         Self {
             observer,
             completion,
             workflow_updates,
+            skill_updates,
             ended: false,
         }
     }
@@ -56,29 +59,23 @@ impl AcpSessionObservation {
             if self.ended {
                 return None;
             }
-            let event = if let Some(workflow_rx) = self.workflow_updates.as_mut() {
-                tokio::select! {
-                    biased;
-                    changed = workflow_rx.changed() => {
-                        match changed {
-                            Ok(()) => {
-                                if let Some(state) = workflow_rx.borrow_and_update().clone() {
-                                    return Some(AcpSessionEvent::WorkflowStateUpdated {
-                                        state: Box::new(state),
-                                    });
-                                }
-                                continue;
-                            }
-                            Err(_) => {
-                                self.workflow_updates = None;
-                                continue;
-                            }
-                        }
+            let event = tokio::select! {
+                biased;
+                state = watch_change(&mut self.workflow_updates) => {
+                    if let Some(Some(state)) = state {
+                        return Some(AcpSessionEvent::WorkflowStateUpdated {
+                            state: Box::new(state),
+                        });
                     }
-                    event = self.observer.recv() => event,
+                    continue;
                 }
-            } else {
-                self.observer.recv().await
+                active_skills = watch_change(&mut self.skill_updates) => {
+                    if let Some(active_skills) = active_skills {
+                        return Some(AcpSessionEvent::ActiveSkillsUpdated { active_skills });
+                    }
+                    continue;
+                }
+                event = self.observer.recv() => event,
             };
             return Some(match event {
                 Some(Event::Initialized {
@@ -137,4 +134,28 @@ impl AcpSessionObservation {
             });
         }
     }
+}
+
+impl AcpResources {
+    pub(super) fn observe_active_skills(
+        &self,
+    ) -> (Vec<String>, Option<watch::Receiver<Vec<String>>>) {
+        let Some(tools) = self.workspace_tools.get() else {
+            return (Vec::new(), None);
+        };
+        let mut updates = tools.subscribe_active_skills();
+        let current = updates.borrow_and_update().clone();
+        (current, Some(updates))
+    }
+}
+
+async fn watch_change<T: Clone>(updates: &mut Option<watch::Receiver<T>>) -> Option<T> {
+    let Some(receiver) = updates else {
+        return std::future::pending().await;
+    };
+    if receiver.changed().await.is_err() {
+        *updates = None;
+        return None;
+    }
+    Some(receiver.borrow_and_update().clone())
 }

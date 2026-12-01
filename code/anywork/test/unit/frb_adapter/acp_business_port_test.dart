@@ -109,6 +109,7 @@ final class _BusinessApi implements RustLibApi {
     configPending: false,
     activeRun: _wireRun,
     authMethods: const [],
+    activeSkills: const [],
   );
   b.BridgeAcpBusinessClose closed = b.BridgeAcpBusinessClose(
     localComplete: false,
@@ -413,6 +414,7 @@ void main() {
         b.BridgeAcpSessionFrame.accepted(
           target: _wireTarget,
           hasObservation: true,
+          activeSkills: const [],
         ),
         const b.BridgeAcpSessionFrame.event(
           event: b.BridgeAcpSessionEvent.ready(
@@ -465,6 +467,7 @@ void main() {
         b.BridgeAcpSessionFrame.accepted(
           target: _wireTarget,
           hasObservation: false,
+          activeSkills: const [],
         ),
         const b.BridgeAcpSessionFrame.settled(
           result: b.BridgeAcpSettlement.succeeded(),

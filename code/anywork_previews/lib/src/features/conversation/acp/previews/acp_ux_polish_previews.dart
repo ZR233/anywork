@@ -1,5 +1,6 @@
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
+import 'package:anywork/src/features/conversation/composer/views/composer_dock_view.dart';
 import 'package:anywork/src/features/conversation/timeline/state/patch_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/tool_presentation.dart';
 import 'package:anywork/src/features/conversation/workspace/conversation_workspace.dart';
@@ -190,7 +191,7 @@ Widget acpUxMultiHunkDiffPreview() => _shell(
   size: Size(1040, 680),
 )
 Widget acpUxStickyPlanAndSlashPreview() => _shell(
-  AcpWorkspaceView(
+  ConversationWorkspaceShell(
     readingArea: AcpConversationContentView(
       threadId: 'preview-slash',
       header: const AcpTimelineHeaderViewState(
@@ -221,21 +222,26 @@ Widget acpUxStickyPlanAndSlashPreview() => _shell(
       onSelectKind: (_) {},
       onCollapse: () {},
     ),
-    composerBuilder: (_, compact) => AcpConversationComposerView(
-      state: const AcpComposerViewState(
-        threadId: 'preview-slash',
-        draftText: '/re',
-        canSend: true,
-        canAttach: true,
-        availableCommands: _sampleSlashCommands,
-      ),
+    footerDockBuilder: (_, compact) => ComposerDockView(
       compact: compact,
-      onDraftChanged: (_) {},
-      onSubmit: () {},
-      onInterrupt: () {},
-      onPickLocalAttachments: (_) async {},
-      onAddRemoteAttachment: (_) async {},
-      onRemoveAttachment: (_) {},
+      additionalDiagnostics: const [],
+      childInteractions: null,
+      content: AcpConversationComposerView(
+        state: const AcpComposerViewState(
+          threadId: 'preview-slash',
+          draftText: '/re',
+          canSend: true,
+          canAttach: true,
+          availableCommands: _sampleSlashCommands,
+        ),
+        compact: compact,
+        onDraftChanged: (_) {},
+        onSubmit: () {},
+        onInterrupt: () {},
+        onPickLocalAttachments: (_) async {},
+        onAddRemoteAttachment: (_) async {},
+        onRemoveAttachment: (_) {},
+      ),
     ),
     statusBar: const AcpStatusBarView(
       status: AcpConnectionStatusView(
@@ -302,7 +308,7 @@ Widget _conversationWithFoldAndPermission({required bool narrow}) {
       ),
     ],
   );
-  return AcpWorkspaceView(
+  return ConversationWorkspaceShell(
     readingArea: AcpConversationContentView(
       threadId: narrow ? 'preview-narrow' : 'preview-wide',
       header: const AcpTimelineHeaderViewState(
@@ -330,53 +336,57 @@ Widget _conversationWithFoldAndPermission({required bool narrow}) {
             onSelectKind: (_) {},
             onCollapse: () {},
           ),
-    permissionDock: AcpPermissionDock(
-      state: AcpPermissionDockViewState(
-        pendingCount: 2,
-        activeRequest: AcpPermissionRequestPresentation(
-          id: 'perm-1',
-          title: '应用代码修改到 acp_views.dart',
-          kindLabel: 'edit',
-          locations: [
-            'code/anywork/lib/src/features/conversation/acp/acp_views.dart:11',
-          ],
-          diffs: [dockDiff],
-          options: const [
-            AcpPermissionOptionPresentation(
-              optionId: 'allow-once',
-              name: '仅此次允许',
-              tone: AcpPermissionOptionTone.allowOnce,
-            ),
-            AcpPermissionOptionPresentation(
-              optionId: 'allow-always',
-              name: '本会话总是允许',
-              tone: AcpPermissionOptionTone.allowAlways,
-            ),
-            AcpPermissionOptionPresentation(
-              optionId: 'reject-once',
-              name: '拒绝',
-              tone: AcpPermissionOptionTone.rejectOnce,
-            ),
-          ],
-        ),
-      ),
-      onSelectOption: (_, _) {},
-      onCancel: (_) {},
-    ),
-    composerBuilder: (_, compact) => AcpConversationComposerView(
-      state: const AcpComposerViewState(
-        threadId: 'preview-ux',
-        canSend: true,
-        isRunning: true,
-        canInterrupt: true,
-      ),
+    footerDockBuilder: (_, compact) => ComposerDockView(
       compact: compact,
-      onDraftChanged: (_) {},
-      onSubmit: () {},
-      onInterrupt: () {},
-      onPickLocalAttachments: (_) async {},
-      onAddRemoteAttachment: (_) async {},
-      onRemoveAttachment: (_) {},
+      additionalDiagnostics: const [],
+      childInteractions: AcpPermissionDock(
+        state: AcpPermissionDockViewState(
+          pendingCount: 2,
+          activeRequest: AcpPermissionRequestPresentation(
+            id: 'perm-1',
+            title: '应用代码修改到 acp_views.dart',
+            kindLabel: 'edit',
+            locations: [
+              'code/anywork/lib/src/features/conversation/acp/acp_views.dart:11',
+            ],
+            diffs: [dockDiff],
+            options: const [
+              AcpPermissionOptionPresentation(
+                optionId: 'allow-once',
+                name: '仅此次允许',
+                tone: AcpPermissionOptionTone.allowOnce,
+              ),
+              AcpPermissionOptionPresentation(
+                optionId: 'allow-always',
+                name: '本会话总是允许',
+                tone: AcpPermissionOptionTone.allowAlways,
+              ),
+              AcpPermissionOptionPresentation(
+                optionId: 'reject-once',
+                name: '拒绝',
+                tone: AcpPermissionOptionTone.rejectOnce,
+              ),
+            ],
+          ),
+        ),
+        onSelectOption: (_, _) {},
+        onCancel: (_) {},
+      ),
+      content: AcpConversationComposerView(
+        state: const AcpComposerViewState(
+          threadId: 'preview-ux',
+          canSend: true,
+          isRunning: true,
+          canInterrupt: true,
+        ),
+        compact: compact,
+        onDraftChanged: (_) {},
+        onSubmit: () {},
+        onInterrupt: () {},
+        onPickLocalAttachments: (_) async {},
+        onAddRemoteAttachment: (_) async {},
+        onRemoveAttachment: (_) {},
+      ),
     ),
     statusBar: const AcpStatusBarView(
       status: AcpConnectionStatusView(

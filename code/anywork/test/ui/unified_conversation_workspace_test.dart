@@ -5,6 +5,7 @@ import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_workspace_connector.dart';
+import 'package:anywork/src/features/conversation/acp/view_models/acp_session_view_model.dart';
 import 'package:anywork/src/features/conversation/interactions/views/plan_confirmation_view.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/file_reading_panel.dart';
 import 'package:anywork/src/features/conversation/timeline/views/plan_detail_view.dart';
@@ -799,6 +800,311 @@ void main() {
   });
 
   group('ACP unified sidebar connector', () {
+    testWidgets(
+      'ACP remount restores the pending Plan selection and releases temporary files',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(1280, 800));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final harness = await AcpComponentHarness.create();
+        addTearDown(() => harness.close(tester));
+        final second = await harness.openSecondConversation();
+        final firstId = harness.owner.state.target!.threadId;
+        final secondId = second.owner.state.target!.threadId;
+
+        Future<void> showPage(String threadId) => tester.pumpWidget(
+          harness.scope(
+            AcpWorkspaceConnector(key: ValueKey(threadId), threadId: threadId),
+          ),
+        );
+
+        await showPage(firstId);
+        await tester.pumpAndSettle();
+        harness.emit(
+          AcpWorkflowStateUpdatedEventView(
+            AcpWorkflowStateView(
+              modeId: 'mode.auto',
+              plan: PlanRuntimeView(
+                revision: 1,
+                state: PlanRuntimePhase.awaitingConfirmation,
+                updatedAt: DateTime.utc(2026),
+                document: const PlanDocumentView(
+                  version: 1,
+                  markdown: '# Awaiting a decision',
+                  contentHash: 'resident-plan',
+                ),
+              ),
+              pendingInteraction: const AcpPendingPlanConfirmationView('plan'),
+            ),
+          ),
+        );
+        harness.update(
+          const AcpAgentMessageChunkView(
+            AcpContentChunkView(
+              content: AcpEmbeddedResourceView(
+                resource: AcpTextResourceContentsView(
+                  uri: 'file:///docs/notes.md',
+                  mimeType: 'text/markdown',
+                  text: '# Temporary notes',
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final sidebar = find.byKey(StudioDriverKeys.rightSidebar);
+        final toggle = find.byKey(StudioDriverKeys.rightSidebarToggle);
+        final collapse = find.byKey(StudioDriverKeys.rightSidebarCollapse);
+        final divider = find.byKey(StudioDriverKeys.rightSidebarResizeHandle);
+        final plan = find.byType(PlanDetailView);
+        final file = find.byType(FileReadingPanel);
+        final openNotes = find.byKey(
+          const ValueKey('acp-open-markdown:file:///docs/notes.md'),
+        );
+        final ownerProvider = acpConversationOwnerProvider(firstId);
+        void expectSplitPlan() {
+          expect(plan, findsOneWidget);
+          expect(divider, findsOneWidget);
+          expect(file, findsNothing);
+        }
+
+        Future<void> remountFirst() async {
+          await showPage(secondId);
+          final container = ProviderScope.containerOf(
+            tester.element(find.byType(AcpWorkspaceConnector)),
+          );
+          await pumpClientUntil(
+            tester,
+            () => !container.read(ownerProvider.exists),
+            'dispose the departed page provider while its Client owner stays',
+          );
+          expect(
+            harness.client.acpSessions.conversationForThread(firstId),
+            same(harness.owner),
+          );
+          await showPage(firstId);
+          expect(
+            sidebar,
+            findsNothing,
+            reason: 'reattachment is still loading',
+          );
+          expect(toggle, findsNothing);
+          await tester.pumpAndSettle();
+        }
+
+        await tester.tap(find.byKey(StudioDriverKeys.rightSidebarExpandMode));
+        await tester.pumpAndSettle();
+        expectSplitPlan();
+        await remountFirst();
+        expectSplitPlan();
+
+        await tester.tap(collapse);
+        await tester.pumpAndSettle();
+        await remountFirst();
+        expect(sidebar, findsNothing);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expectSplitPlan();
+
+        for (final wasOpen in [true, false]) {
+          if (!wasOpen) {
+            await tester.tap(collapse);
+            await tester.pumpAndSettle();
+          }
+          await tester.ensureVisible(openNotes);
+          await tester.tap(openNotes);
+          await tester.pumpAndSettle();
+          final request = tester.widget<FileReadingPanel>(file).request;
+          expect(request.isActive(), isTrue);
+          expect(
+            find.textContaining('Temporary notes', findRichText: true),
+            findsOneWidget,
+          );
+
+          await remountFirst();
+          expect(request.isActive(), isFalse);
+          if (!wasOpen) {
+            expect(sidebar, findsNothing);
+            await tester.tap(toggle);
+            await tester.pumpAndSettle();
+          }
+          expectSplitPlan();
+        }
+
+        harness.emit(
+          const AcpWorkflowStateUpdatedEventView(
+            AcpWorkflowStateView(modeId: 'mode.auto'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(sidebar, findsNothing);
+        expect(find.byType(PlanConfirmationView), findsNothing);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(StudioDriverKeys.rightSidebarTab('workflow')),
+          findsOneWidget,
+        );
+        expect(plan, findsNothing);
+        expect(
+          harness.port.calls.where((call) => call.$1 == 'open'),
+          hasLength(2),
+        );
+      },
+    );
+
+    testWidgets(
+      'host Plan keeps its feedback and layout through a failed decision',
+      (tester) async {
+        const wide = Size(1280, 800);
+        await tester.binding.setSurfaceSize(wide);
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final harness = await AcpComponentHarness.create();
+        addTearDown(() => harness.close(tester));
+        await tester.pumpWidget(
+          harness.scope(const AcpWorkspaceConnector(threadId: 'thread')),
+        );
+        await tester.pumpAndSettle();
+
+        void publishPlan(int revision, String? pendingId) {
+          harness.emit(
+            AcpWorkflowStateUpdatedEventView(
+              AcpWorkflowStateView(
+                modeId: 'mode.auto',
+                plan: PlanRuntimeView(
+                  revision: revision,
+                  state: pendingId == null
+                      ? PlanRuntimePhase.approved
+                      : PlanRuntimePhase.awaitingConfirmation,
+                  updatedAt: DateTime.utc(2026),
+                  document: PlanDocumentView(
+                    version: revision,
+                    markdown: '# Host plan\n\nDocument revision $revision.',
+                    contentHash: 'revision-$revision',
+                  ),
+                ),
+                pendingInteraction: pendingId == null
+                    ? null
+                    : AcpPendingPlanConfirmationView(pendingId),
+              ),
+            ),
+          );
+        }
+
+        final sidebar = find.byKey(StudioDriverKeys.rightSidebar);
+        final feedback = find.byKey(StudioDriverKeys.planFeedbackInput);
+        final layout = find.byKey(StudioDriverKeys.rightSidebarExpandMode);
+        final collapse = find.byKey(StudioDriverKeys.rightSidebarCollapse);
+        final restore = find.byKey(StudioDriverKeys.rightSidebarToggle);
+        final revise = find.byKey(StudioDriverKeys.planSubmitRevision);
+        final approve = find.byKey(StudioDriverKeys.planApprove);
+        final error = find.byKey(StudioDriverKeys.planFeedbackError);
+        final composer = find.byType(AcpConversationComposerView);
+        final confirmation = find.byType(PlanConfirmationView);
+
+        publishPlan(1, 'first');
+        await tester.pumpAndSettle();
+        expect(tester.getSize(sidebar).width, wide.width);
+        expect(
+          tester.getRect(sidebar).bottom,
+          lessThan(tester.getRect(feedback).top),
+        );
+        expect(find.byType(PlanDetailView), findsOneWidget);
+        expect(composer, findsNothing);
+        final originalConfirmation = tester.state(confirmation);
+        await tester.enterText(feedback, 'Keep the scope narrow.');
+        await tester.tap(layout);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
+        );
+
+        final attempt = Completer<void>();
+        harness.port.hostInteractionAnswerResult = attempt;
+        await tester.tap(revise);
+        await tester.pump();
+        expect(tester.widget<OutlinedButton>(revise).onPressed, isNull);
+        final request =
+            harness.port.calls
+                    .where((call) => call.$1 == 'answerHostInteraction')
+                    .single
+                    .$2
+                as AcpHostInteractionAnswerRequestView;
+        expect(request.target, harness.owner.state.target);
+        expect(request.interactionId, 'first');
+        expect(
+          (request.answer as AcpHostRevisePlanView).feedback,
+          'Keep the scope narrow.',
+        );
+
+        attempt.completeError(
+          AcpBusinessFailureView(
+            kind: AcpBusinessFailureKindView.rpc,
+            message: 'Decision was rejected.',
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<Text>(error).data, 'Decision was rejected.');
+        expect(tester.widget<OutlinedButton>(revise).onPressed, isNotNull);
+        await tester.tap(collapse);
+        await tester.pumpAndSettle();
+        publishPlan(2, 'first');
+        await tester.pumpAndSettle();
+        expect(sidebar, findsNothing);
+        expect(tester.state(confirmation), same(originalConfirmation));
+        expect(
+          tester.widget<TextField>(feedback).controller!.text,
+          'Keep the scope narrow.',
+        );
+        expect(tester.widget<Text>(error).data, 'Decision was rejected.');
+
+        await tester.tap(restore);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
+        );
+        expect(
+          find.textContaining('Document revision 2', findRichText: true),
+          findsOneWidget,
+        );
+        await tester.binding.setSurfaceSize(const Size(640, 800));
+        await tester.pumpAndSettle();
+        expect(tester.getSize(sidebar).width, 640);
+        expect(
+          tester.getRect(sidebar).bottom,
+          lessThan(tester.getRect(feedback).top),
+        );
+        expect(tester.state(confirmation), same(originalConfirmation));
+        await tester.binding.setSurfaceSize(wide);
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(feedback).right,
+          lessThan(tester.getRect(sidebar).left),
+        );
+
+        publishPlan(3, 'second');
+        await tester.pumpAndSettle();
+        expect(tester.getSize(sidebar).width, wide.width);
+        expect(tester.widget<TextField>(feedback).controller!.text, isEmpty);
+        expect(error, findsNothing);
+        harness.port.hostInteractionAnswerResult = null;
+        await tester.tap(approve);
+        await tester.pump();
+        expect(tester.widget<FilledButton>(approve).onPressed, isNull);
+        final approved =
+            harness.port.calls.last.$2 as AcpHostInteractionAnswerRequestView;
+        expect(approved.target, request.target);
+        expect(approved.interactionId, 'second');
+        expect(approved.answer, isA<AcpHostApprovePlanView>());
+        publishPlan(3, null);
+        await tester.pumpAndSettle();
+        expect(confirmation, findsNothing);
+        expect(composer, findsOneWidget);
+      },
+    );
+
     testWidgets(
       'guards uninitialized host plan, opens initialized plan and steps in sidebar, and opens embedded markdown resource',
       (tester) async {

@@ -741,6 +741,7 @@ void main() {
 
     final bar = find.byKey(const ValueKey('thread-status-bar-preview'));
     expect(tester.getRect(bar).left, 0);
+    expect(tester.getSize(bar).height, 38);
     expect(
       tester.getRect(find.byKey(const ValueKey('workflow-status-pill'))).left,
       8,
@@ -794,6 +795,12 @@ void main() {
     final scrollable = find.descendant(
       of: find.byKey(const ValueKey('thread-status-bar-preview')),
       matching: find.byType(Scrollable),
+    );
+    expect(
+      tester
+          .getSize(find.byKey(const ValueKey('thread-status-bar-preview')))
+          .height,
+      38,
     );
     final position = tester.state<ScrollableState>(scrollable).position;
     expect(position.maxScrollExtent, greaterThan(0));

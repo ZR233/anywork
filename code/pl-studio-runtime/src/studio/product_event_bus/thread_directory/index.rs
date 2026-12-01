@@ -1,5 +1,6 @@
 //! 会话与成员的唯一目录切面、反向索引及有界查询。
 
+use super::acp_activity::AcpActivityProjection;
 use super::*;
 
 /// 一个会话在内存目录中的完整事实：会话记录 + 其全部成员。
@@ -57,6 +58,7 @@ pub(in crate::studio::product_event_bus) struct ThreadDirectoryIndex {
     pub(super) metadata_signals: TopicMap<watch::Sender<()>, String>,
     /// Only Native runtime facts. Membership and common metadata remain in `sessions`.
     pub(super) native_activity: HashMap<String, NativeAgentProjection>,
+    pub(super) acp_activity: HashMap<String, AcpActivityProjection>,
     pub(super) observation_generation: u64,
 }
 
@@ -101,6 +103,7 @@ impl ThreadDirectoryIndex {
             deleted_sessions: HashSet::new(),
             metadata_signals: TopicMap::default(),
             native_activity: HashMap::new(),
+            acp_activity: HashMap::new(),
             observation_generation: 0,
         };
         for session in sessions {
@@ -120,8 +123,9 @@ impl ThreadDirectoryIndex {
         if session.archived
             && let Some(entry) = self.sessions.get(&session.session_id)
         {
-            for id in entry.agents.keys() {
-                self.native_activity.remove(id);
+            for agent in entry.agents.values() {
+                self.native_activity.remove(&agent.agent_id);
+                self.acp_activity.remove(&agent.thread_id);
             }
         }
         let key = (session.directory_sort_time(), session.session_id.clone());
@@ -169,7 +173,7 @@ impl ThreadDirectoryIndex {
             return None;
         }
         let previous = self.get_agent(&agent.agent_id).cloned();
-        let changed = self
+        let mut changed = self
             .directory_facts(&agent.thread_id)
             .map(|(session, member)| row_projection(session, member))
             != self
@@ -202,6 +206,16 @@ impl ThreadDirectoryIndex {
         {
             self.native_activity.remove(&agent.agent_id);
         }
+        if self
+            .acp_activity
+            .get(&agent.thread_id)
+            .is_some_and(|projection| !projection.matches_member(&agent))
+        {
+            changed |= self
+                .acp_activity
+                .remove(&agent.thread_id)
+                .is_some_and(|projection| projection.activity.is_some());
+        }
         self.agent_order.insert(agent.agent_id.clone());
         self.thread_to_session
             .insert(agent.thread_id.clone(), agent.session_id.clone());
@@ -224,6 +238,7 @@ impl ThreadDirectoryIndex {
         {
             entry.agents_by_thread.remove(&agent.thread_id);
             self.thread_to_session.remove(&agent.thread_id);
+            self.acp_activity.remove(&agent.thread_id);
             self.metadata_signals.wake(&agent.thread_id);
         }
         self.agent_order.remove(agent_id);
@@ -246,6 +261,7 @@ impl ThreadDirectoryIndex {
                         self.metadata_signals.wake(&member.thread_id);
                         self.explicitly_closed.remove(&member.agent_id);
                         self.native_activity.remove(&member.agent_id);
+                        self.acp_activity.remove(&member.thread_id);
                         self.deleted.insert(member.thread_id.clone());
                     }
                 }
