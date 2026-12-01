@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use crate::AttachmentModality;
-use anyhow::Result;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextRecord, ContextSource, OpaquePayload, ResourceReference},
     model::ToolCallMode,
     thread::{
@@ -17,6 +16,7 @@ use pl_core::{
     },
     tool::ToolOutput,
 };
+use anyhow::Result;
 use pl_model::runtime::{attachment_content, decode_attachment};
 
 use super::{CurrentFile, VerifiedResources, verify_recovery_resources};

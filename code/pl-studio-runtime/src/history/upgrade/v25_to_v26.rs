@@ -841,7 +841,7 @@ async fn load_and_lift_canonical_payload(
         return Ok(None);
     };
     if body_meta.role != "canonical_payload"
-        || body_meta.byte_length > pl_core::chat::MAX_READ_BYTES as u64
+        || body_meta.byte_length > crate::chat::MAX_READ_BYTES as u64
     {
         return Ok(None);
     }

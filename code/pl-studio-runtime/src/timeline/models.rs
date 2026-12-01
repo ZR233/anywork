@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use pl_core::thread::UsageSummary;
+use any_agent::thread::UsageSummary;
 
 use crate::{
     ThreadActivity, ThreadModelRouteSnapshot, ThreadRuntimeSnapshot, ThreadRuntimeUsage,

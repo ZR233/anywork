@@ -7,9 +7,9 @@
 //! never claims to use the newest role, and old bot sessions are not given the new channel
 //! guidance. Missing or conflicting identities fail without rewriting the checkpoint.
 
+use any_agent::context::OpaquePayload;
+use any_agent::thread::ThreadSnapshot;
 use anyhow::{Context, Result, bail};
-use pl_core::context::OpaquePayload;
-use pl_core::thread::ThreadSnapshot;
 use serde::Deserialize;
 
 use crate::agent::definition::{

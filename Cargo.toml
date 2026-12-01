@@ -3,7 +3,6 @@ members = [
     "code/pl-agent-tool",
     "code/pl-agent-tool-macros",
     "code/pl-protocol",
-    "code/pl-trace",
     "code/pl-model",
     "code/model-protocols/pl-model-openai-mimo",
     "code/model-protocols/pl-model-openai-xai",
@@ -23,8 +22,7 @@ members = [
     "code/pl-patch",
     "code/pl-skill-core",
     "code/pl-lifecycle",
-    "code/pl-core",
-    "code/pl-agent-loop",
+    "code/any-agent",
     "code/pl-dev-support",
     "code/pl-tool",
     "code/tools/filesystem",
@@ -179,8 +177,7 @@ pl-output = { path = "code/pl-output" }
 pl-patch = { path = "code/pl-patch" }
 pl-skill-core = { path = "code/pl-skill-core" }
 pl-lifecycle = { path = "code/pl-lifecycle" }
-pl-core = { path = "code/pl-core" }
-pl-agent-loop = { path = "code/pl-agent-loop" }
+any-agent = { path = "code/any-agent" }
 pl-dev-support = { path = "code/pl-dev-support" }
 pl-tool = { path = "code/pl-tool" }
 pl-tool-filesystem = { path = "code/tools/filesystem" }

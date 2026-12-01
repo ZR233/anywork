@@ -314,7 +314,7 @@ fn content_revision(declaration: &Declaration, instructions: &str) -> anyhow::Re
         instructions,
         workspace_mode: declaration.workspace_mode,
     };
-    Ok(pl_core::context::content_hash(&serde_json::to_vec(
+    Ok(any_agent::context::content_hash(&serde_json::to_vec(
         &revision,
     )?))
 }

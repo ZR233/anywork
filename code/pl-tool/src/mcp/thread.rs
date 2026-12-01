@@ -1,21 +1,21 @@
 //! Anywork binding for the independent dynamic MCP executor.
 use super::{McpRuntimeToolDescriptor, McpTurnLease};
 use crate::media::{DomainMediaHost, ToolMediaHost, domain_error, image_limits};
-use pl_agent_tool::Tool;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
     },
 };
+use pl_agent_tool::Tool;
 use pl_tool_mcp::support::{
     Content, FrozenTool, McpContext, McpError, McpOutput, Observed, ResultKind,
 };
 use std::sync::Arc;
 
 pub struct ThreadMcpTool<H> {
-    authorization: pl_core::tool::opaque::ToolAuthorization,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
     inner: pl_tool_mcp::tool::McpTool<McpTurnLease, DomainMediaHost<H>>,
 }
 
@@ -33,7 +33,7 @@ impl<H: ToolMediaHost> ThreadMcpTool<H> {
 
     pub fn registration(
         self,
-        prepared: pl_core::tool::opaque::PreparedRegistration,
+        prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
         let authorization = self.authorization.clone();
         prepared

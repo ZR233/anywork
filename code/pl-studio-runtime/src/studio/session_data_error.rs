@@ -1,4 +1,4 @@
-use pl_core::model::ModelError;
+use any_agent::model::ModelError;
 
 /// Session data failures retain their stage and original cause independently of workspace checks.
 #[derive(Debug, thiserror::Error)]

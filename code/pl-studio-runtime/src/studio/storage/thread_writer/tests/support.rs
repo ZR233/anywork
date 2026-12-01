@@ -1,5 +1,5 @@
 use super::*;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
         ThreadEffectBatch, ThreadSnapshot, TurnOutcome, TurnRecord, TurnState,
@@ -239,7 +239,7 @@ fn spawn_projection(store: StudioStore, thread: crate::Thread) -> tokio::task::J
 async fn saved_current(
     store: &StudioStore,
     thread: &crate::Thread,
-) -> Result<Option<pl_core::thread::current::ThreadCurrent>> {
+) -> Result<Option<any_agent::thread::current::ThreadCurrent>> {
     let paths = store.registered_session_paths(&thread.id)?;
     store
         .state_for(paths.workspace_id(), &thread.id)?
@@ -273,7 +273,7 @@ pub(super) async fn live_projection(
 pub(crate) async fn save_terminal_report(
     store: &StudioStore,
     thread: &crate::Thread,
-    message: pl_core::thread::inbox::ThreadMessage,
+    message: any_agent::thread::inbox::ThreadMessage,
 ) -> Result<()> {
     let saved = saved_current(store, thread).await?;
     // This is a new History producer incarnation. Its handoff sequence starts at one;
@@ -292,7 +292,7 @@ pub(crate) async fn save_terminal_report(
         model_steps: 0,
         elapsed_ms: None,
     };
-    snapshot.lifecycle = pl_core::thread::ThreadLifecycle::Closed;
+    snapshot.lifecycle = any_agent::thread::ThreadLifecycle::Closed;
     snapshot.turns = Arc::from([turn.clone()]);
     let terminal = Arc::new(HistoryExport {
         effect: Arc::new(ThreadEffectBatch {
@@ -335,7 +335,7 @@ pub(crate) fn visible_input_ticket(
     let input = InputRecord {
         accepted_sequence: sequence,
         input: ThreadInput {
-            purpose: pl_core::thread::input::InputPurpose::Message,
+            purpose: any_agent::thread::input::InputPurpose::Message,
             id: input_id.to_owned(),
             payload: OpaquePayload::new(
                 "pl.studio.prompt",

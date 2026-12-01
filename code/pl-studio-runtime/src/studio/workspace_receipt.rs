@@ -3,8 +3,8 @@
 //! 创建回执、spawn 返回值与 review 目标解析都消费同一编码；不存在第二套解释。
 use crate::AgentWorkspaceAssignmentSnapshot;
 use crate::studio::session_data_error::SessionDataError;
+use any_agent::context::OpaquePayload;
 use anyhow::{Result, ensure};
-use pl_core::context::OpaquePayload;
 
 pub(crate) mod migration;
 
@@ -13,7 +13,7 @@ const FORMAT: &str = "pl.studio.workspace";
 
 /// Decodes a snapshot's frozen workspace receipt; `Ok(None)` means the Thread has none.
 pub(crate) fn from_snapshot(
-    snapshot: &pl_core::thread::ThreadSnapshot,
+    snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> Result<Option<AgentWorkspaceAssignmentSnapshot>> {
     match snapshot.extensions.get(EXTENSION) {
         Some(record) => from_payload(&record.payload).map(Some),

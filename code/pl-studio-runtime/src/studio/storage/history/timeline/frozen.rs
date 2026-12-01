@@ -1,5 +1,5 @@
 //! Frozen schema-11 record representation. Not a normal runtime/chat API.
-use pl_core::{chat::PresentationPart, model::ContentBlock};
+use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

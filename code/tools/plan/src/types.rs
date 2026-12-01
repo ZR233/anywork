@@ -15,7 +15,7 @@ pub const MAX_HISTORY_RECORDS: usize = 64;
 pub const MAX_RECEIPT_RECORDS: usize = 32;
 pub const DEFAULT_HISTORY_LIMIT: usize = 32;
 
-/// Computes canonical lowercase `sha256:<hex>` content digest matching `pl-core`.
+/// Computes canonical lowercase `sha256:<hex>` content digest matching `any-agent`.
 #[must_use]
 pub fn content_hash(content: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(content)))

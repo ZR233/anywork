@@ -483,7 +483,7 @@ impl HistoryChannel {
     pub(in crate::studio) fn terminal_material_bytes(
         &self,
         authority: &crate::thread_assembler::review_dispatch::TerminalAuthority,
-        original: &pl_core::thread::inbox::ThreadMessage,
+        original: &any_agent::thread::inbox::ThreadMessage,
         finish: Option<&pl_tool::finish_turn::SavedFinishTurn>,
     ) -> u64 {
         // The producer retains these materials only, not an effect, prepared items or checkpoint.

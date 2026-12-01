@@ -1,7 +1,7 @@
 //! HistoryStore SQLite invariants. These tests open the store directly and do not
 //! start a Studio runtime, model provider, or ACP process.
+use any_agent::thread::current::RuntimeEpoch;
 use anyhow::Result;
-use pl_core::thread::current::RuntimeEpoch;
 use pl_studio_runtime::history::*;
 use pl_studio_runtime::{ChatActiveStatus, ChatTerminalOutcome};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, Statement};

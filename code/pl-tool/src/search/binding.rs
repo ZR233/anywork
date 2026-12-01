@@ -5,7 +5,7 @@
 
 use crate::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
 use crate::search::WebSearchConfig;
-use pl_core::tool::opaque::Registration;
+use any_agent::tool::opaque::Registration;
 use pl_model::protocol::HostedWebSearchDialect;
 use pl_model::runtime::HostedTool;
 use pl_model_openai_deepseek::tools::{ToolsClient, ToolsError, ToolsOptions};
@@ -124,7 +124,7 @@ impl WebSearchPlans {
                             prepared
                                 .attach(pl_agent_tool::ToolHandle::new(native.attach(tool)))
                                 .with_presentation_contract(
-                                    pl_core::model::ToolPresentationContract::new(
+                                    any_agent::model::ToolPresentationContract::new(
                                         "builtin.web_search@1",
                                     ),
                                 ),
@@ -170,7 +170,7 @@ impl WebSearchPlans {
                                 prepared
                                     .attach(pl_agent_tool::ToolHandle::new(native.attach(tool)))
                                     .with_presentation_contract(
-                                        pl_core::model::ToolPresentationContract::new(
+                                        any_agent::model::ToolPresentationContract::new(
                                             "builtin.deepseek_web_search@1",
                                         ),
                                     ),
@@ -182,7 +182,7 @@ impl WebSearchPlans {
                                 prepared
                                     .attach(pl_agent_tool::ToolHandle::new(native.attach(tool)))
                                     .with_presentation_contract(
-                                        pl_core::model::ToolPresentationContract::new(
+                                        any_agent::model::ToolPresentationContract::new(
                                             "builtin.deepseek_web_fetch@1",
                                         ),
                                     ),

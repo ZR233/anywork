@@ -329,7 +329,7 @@ mod tests {
         .unwrap();
         let session = ModelSession::default();
         let cancellation = CancellationToken::new();
-        let progress = pl_core::model::ModelProgressSender::detached(1024 * 1024);
+        let progress = pl_model_types::model::ModelProgressSender::detached(1024 * 1024);
         let invocation = runner.complete(
             CompletionRequest::builder()
                 .messages(vec![Message {
@@ -356,7 +356,7 @@ mod tests {
                     .observation()
                     .recovery
                     .is_some_and(|status| {
-                        status.phase == pl_core::model::ModelRecoveryPhase::Waiting
+                        status.phase == pl_model_types::model::ModelRecoveryPhase::Waiting
                     })
                 {
                     Poll::Ready(())
@@ -543,7 +543,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let progress = pl_core::model::ModelProgressSender::detached(1024 * 1024);
+        let progress = pl_model_types::model::ModelProgressSender::detached(1024 * 1024);
         let run = runner.complete(
             CompletionRequest::builder()
                 .messages(vec![Message {
@@ -569,7 +569,7 @@ mod tests {
                     .observation()
                     .recovery
                     .is_some_and(|status| {
-                        status.phase == pl_core::model::ModelRecoveryPhase::Waiting
+                        status.phase == pl_model_types::model::ModelRecoveryPhase::Waiting
                     })
                 {
                     Poll::Ready(())

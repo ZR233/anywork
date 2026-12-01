@@ -1,6 +1,6 @@
 //! Caller-owned attachment sources, independent of provider wire representations.
 use super::AttachmentModality;
-pub use pl_core::context::{ResourceAccess, ResourceReference};
+pub use crate::context::{ResourceAccess, ResourceReference};
 use std::sync::Arc;
 
 #[derive(Clone)]

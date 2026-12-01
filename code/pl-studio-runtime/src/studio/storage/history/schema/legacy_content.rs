@@ -1,8 +1,8 @@
 //! Frozen full-snapshot body writer for the published current migrations only.
 use super::super::conversation::content::{CHUNK_BYTES, MANIFEST_BYTES, Manifest};
 use super::super::{integer, statement};
+use crate::chat::{ChatContent, ChatError};
 use anyhow::{Context, Result, ensure};
-use pl_core::chat::{ChatContent, ChatError};
 use sea_orm::ConnectionTrait;
 pub(in super::super) async fn validate_content(
     db: &impl ConnectionTrait,

@@ -54,7 +54,7 @@ pub(crate) struct InputIdentityEntry {
     ///
     /// 旧行没有该字段时按普通消息解码。
     #[serde(default)]
-    pub(crate) purpose: pl_core::thread::input::InputPurpose,
+    pub(crate) purpose: any_agent::thread::input::InputPurpose,
     /// 控制输入受理时调用方冻结的模型路由版本；首写值即请求身份的一部分。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) expected_model_route_revision: Option<u64>,
@@ -63,7 +63,7 @@ pub(crate) struct InputIdentityEntry {
     pub(crate) continuation_admission_revision: Option<u64>,
     pub(crate) ordinal: u64,
     pub(crate) revision: u64,
-    pub(crate) state: pl_core::thread::input::InputState,
+    pub(crate) state: any_agent::thread::input::InputState,
     /// Original admission watermark, returned as the repeat submission cursor.
     pub(crate) accepted_sequence: u64,
 }
@@ -318,7 +318,7 @@ impl StateStore {
                     .context("legacy extension sequence exhausted")?;
                 checkpoint.state.extensions.insert(
                     crate::studio::model_route::MODEL_ROUTE_EXTENSION.into(),
-                    pl_core::thread::extensions::ExtensionRecord {
+                    any_agent::thread::extensions::ExtensionRecord {
                         revision: checkpoint.state.extension_sequence,
                         payload: crate::studio::model_route::encode(&route.into())?,
                     },
@@ -370,7 +370,7 @@ impl StateStore {
             else {
                 continue;
             };
-            let mut payload: pl_core::context::OpaquePayload =
+            let mut payload: any_agent::context::OpaquePayload =
                 serde_json::from_value(metadata.clone())?;
             if payload.format() != "pl.model.prepared-request" {
                 continue;
@@ -388,7 +388,7 @@ impl StateStore {
                         let bytes =
                             tokio::fs::read(entry.reference.path_in(&self.directory)?).await?;
                         entry.reference.verify(&bytes)?;
-                        payload = pl_core::context::OpaquePayload::new(
+                        payload = any_agent::context::OpaquePayload::new(
                             payload.format(),
                             payload.version(),
                             String::from_utf8(bytes)?,

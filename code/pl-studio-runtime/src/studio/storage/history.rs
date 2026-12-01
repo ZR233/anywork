@@ -456,7 +456,7 @@ async fn write_fact_receipt(
         !receipt.item_id.is_empty(),
         "durable fact receipt identity must not be empty"
     );
-    let digest = pl_core::context::content_hash(receipt.payload.as_bytes());
+    let digest = any_agent::context::content_hash(receipt.payload.as_bytes());
     let revision = integer(receipt.revision)?;
     let existing = db
         .query_one_raw(statement(

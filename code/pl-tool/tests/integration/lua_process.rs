@@ -1,12 +1,12 @@
 //! Linux process evidence for the composed Lua -> Thread -> production executor cancellation path.
 use crate::binding_host as host;
-use pl_agent_tool::{Tool, ToolHandle};
-use pl_core::{
+use any_agent::{
     context::ResourceReference,
     model::DynModelSession,
-    thread::ThreadHandle,
+    thread::AgentHost,
     tool::opaque::{ToolError, ToolExposure},
 };
+use pl_agent_tool::{Tool, ToolHandle};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     command::{CommandCaptureStream, CommandOutputSnapshot},
@@ -18,27 +18,28 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 /// Explicit provider call identities keep scripted receipt queries reproducible, while all
 /// scheduling, task queries, waits, cancellation and commands remain production.
 struct LifecycleModel {
-    calls: std::collections::VecDeque<pl_core::model::ModelToolCall>,
-    requests: Arc<std::sync::Mutex<Vec<pl_core::model::ModelRequest>>>,
+    calls: std::collections::VecDeque<any_agent::model::ModelToolCall>,
+    requests: Arc<std::sync::Mutex<Vec<any_agent::model::ModelRequest>>>,
     message_wakes: usize,
     interactive_ready: Option<Arc<tokio::sync::Notify>>,
 }
 
-impl pl_core::model::ModelSession for LifecycleModel {
+impl any_agent::model::ModelSession for LifecycleModel {
     async fn prepare(
         &mut self,
-        request: pl_core::model::ModelRequest,
-    ) -> Result<pl_core::model::PreparedModelCall, pl_core::model::ModelError> {
+        request: any_agent::model::ModelRequest,
+    ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
         self.requests.lock().unwrap().push(request.clone());
         let last_result = request.context.records.iter().rev().find(|record| {
             matches!(
                 record.source,
-                pl_core::context::ContextSource::ToolResult { .. }
+                any_agent::context::ContextSource::ToolResult { .. }
             )
         });
         let mut followup = None;
         if let Some(record) = last_result
-            && let pl_core::context::ContextSource::ToolResult { call_id, tool_id } = &record.source
+            && let any_agent::context::ContextSource::ToolResult { call_id, tool_id } =
+                &record.source
             && tool_id == "wait"
             && (call_id.starts_with("wait-slow-program") || call_id.starts_with("wait-interactive"))
         {
@@ -46,7 +47,7 @@ impl pl_core::model::ModelSession for LifecycleModel {
                 .content
                 .iter()
                 .find_map(|part| match part {
-                    pl_core::context::ContextContent::Text { text } => Some(text.as_ref()),
+                    any_agent::context::ContextContent::Text { text } => Some(text.as_ref()),
                     _ => None,
                 })
                 .expect("wait must deliver its real result");
@@ -90,11 +91,11 @@ impl pl_core::model::ModelSession for LifecycleModel {
             && call.call_id.starts_with("recover-output")
         {
             let text = request.context.records.iter().find_map(|record| {
-                if !matches!(&record.source, pl_core::context::ContextSource::ToolResult { call_id, .. } if call_id == "truncated-program") {
+                if !matches!(&record.source, any_agent::context::ContextSource::ToolResult { call_id, .. } if call_id == "truncated-program") {
                     return None;
                 }
                 record.content.iter().find_map(|part| match part {
-                    pl_core::context::ContextContent::Text { text } => Some(text.as_ref()),
+                    any_agent::context::ContextContent::Text { text } => Some(text.as_ref()),
                     _ => None,
                 })
             }).expect("foreground program must deliver its result");
@@ -132,7 +133,7 @@ impl pl_core::model::ModelSession for LifecycleModel {
                 .replace("RECOVER_TASK_ID", &serde_json::to_string(&id).unwrap())
                 .into();
             call.arguments =
-                pl_core::context::OpaquePayload::new("application/json", 1, args.to_string())
+                any_agent::context::OpaquePayload::new("application/json", 1, args.to_string())
                     .unwrap();
         }
         if let Some(call) = next.as_mut()
@@ -150,7 +151,7 @@ impl pl_core::model::ModelSession for LifecycleModel {
                 .rev()
                 .flat_map(|record| record.content.iter())
                 .find_map(|part| {
-                    let pl_core::context::ContextContent::Text { text } = part else {
+                    let any_agent::context::ContextContent::Text { text } = part else {
                         return None;
                     };
                     if let Some((header, body)) = text.split_once('\n')
@@ -178,13 +179,16 @@ impl pl_core::model::ModelSession for LifecycleModel {
                     "OBSERVED_COMMAND_TASK",
                     &serde_json::to_string(&observed).unwrap(),
                 ));
-            call.arguments =
-                pl_core::context::OpaquePayload::new("application/json", 1, arguments.to_string())
-                    .unwrap();
+            call.arguments = any_agent::context::OpaquePayload::new(
+                "application/json",
+                1,
+                arguments.to_string(),
+            )
+            .unwrap();
         }
         let calls = next.into_iter().collect();
-        Ok(pl_core::model::PreparedModelCall::new(async move {
-            Ok(pl_core::model::ModelStepOutput {
+        Ok(any_agent::model::PreparedModelCall::new(async move {
+            Ok(any_agent::model::ModelStepOutput {
                 turn_action: Default::default(),
                 attempt_id: request.attempt_id,
                 base_context_revision: request.context.revision,
@@ -196,7 +200,7 @@ impl pl_core::model::ModelSession for LifecycleModel {
         }))
     }
 
-    async fn close(&mut self) -> Result<(), pl_core::model::ModelError> {
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
         Ok(())
     }
 }
@@ -292,10 +296,10 @@ return {{pages=#chunks,bytes=#saved.output}}
                 (recovery_id, serde_json::json!({"code":recovery})),
             ]
             .into_iter()
-            .map(|(id, args)| pl_core::model::ModelToolCall {
+            .map(|(id, args)| any_agent::model::ModelToolCall {
                 call_id: id.into(),
                 tool_id: "exec".into(),
-                arguments: pl_core::context::OpaquePayload::new(
+                arguments: any_agent::context::OpaquePayload::new(
                     "application/json",
                     1,
                     args.to_string(),
@@ -309,7 +313,7 @@ return {{pages=#chunks,bytes=#saved.output}}
             message_wakes: 0,
             interactive_ready: None,
         };
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             format!("truncation-{fails}-{diagnostic_only}"),
             DynModelSession::new(model),
         )
@@ -327,7 +331,7 @@ return {{pages=#chunks,bytes=#saved.output}}
             .unwrap();
         assert!(matches!(
             delivery.outcome,
-            pl_core::thread::ToolOutcome::Succeeded
+            any_agent::thread::ToolOutcome::Succeeded
         ));
         assert_eq!(
             std::fs::read_to_string(root.path().join("invocation-count")).unwrap(),
@@ -339,7 +343,7 @@ return {{pages=#chunks,bytes=#saved.output}}
 
 #[tokio::test]
 async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_lifecycle() {
-    use pl_core::thread::task::TaskStatus;
+    use any_agent::thread::task::TaskStatus;
     use pl_tool::task_control::TaskControlKind;
     use serde_json::json;
 
@@ -385,7 +389,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         .attach(ToolHandle::new(pl_tool::binding::NativeWorkspaceTool::new(
             pl_tool::exec::ThreadWriteStdinTool::new(processes, stdin_definition),
         )))
-        .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
+        .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
             "builtin.write_stdin@1",
         ));
     let command = vec![command, stdin];
@@ -411,16 +415,16 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
             prepare_registration("get_tool_task", &query, ToolCallPolicy::DirectOnly).unwrap(),
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: true });
-    let sleep = pl_tool::session::SleepTool::declaration();
+    let sleep = any_agent::control::sleep::SleepTool::declaration();
     let sleep = prepare_registration("sleep", &sleep, ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(
-            pl_tool::binding::prepare_native_tool::<pl_tool::session::SleepTool>()
+            pl_tool::binding::prepare_native_tool::<any_agent::control::sleep::SleepTool>()
                 .unwrap()
-                .attach(pl_tool::session::SleepTool),
+                .attach(any_agent::control::sleep::SleepTool),
         ))
         .with_exposure(ToolExposure::TopLevelOnly)
-        .with_background_request(pl_tool::session::SleepTool::requests_background);
+        .with_background_request(any_agent::control::sleep::SleepTool::requests_background);
     let mut registrations = command
         .into_iter()
         .map(|tool| tool.with_exposure(ToolExposure::NestedOnly { parallel: false }))
@@ -519,10 +523,10 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     let model = LifecycleModel {
         calls: script
             .into_iter()
-            .map(|(id, tool, arguments)| pl_core::model::ModelToolCall {
+            .map(|(id, tool, arguments)| any_agent::model::ModelToolCall {
                 call_id: id.into(),
                 tool_id: tool.into(),
-                arguments: pl_core::context::OpaquePayload::new(
+                arguments: any_agent::context::OpaquePayload::new(
                     "application/json",
                     1,
                     arguments.to_string(),
@@ -537,10 +541,10 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         interactive_ready: Some(interactive_ready.clone()),
     };
     let thread =
-        ThreadHandle::start("lua-process-observe".into(), DynModelSession::new(model)).unwrap();
+        AgentHost::start("lua-process-observe".into(), DynModelSession::new(model)).unwrap();
     thread.register_tools(registrations).await.unwrap();
     let mut input = host::turn("observe");
-    input.max_model_steps = pl_core::thread::ModelStepLimit::Limited(20.try_into().unwrap());
+    input.max_model_steps = any_agent::thread::ModelStepLimit::Limited(20.try_into().unwrap());
     let runner = tokio::spawn({
         let thread = thread.clone();
         async move { thread.run_turn(input).await }
@@ -607,7 +611,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     wait_cancellation.cancel();
     assert!(matches!(
         pending_wait.await,
-        Err(pl_core::thread::ThreadError::Cancelled)
+        Err(any_agent::thread::ThreadError::Cancelled)
     ));
     assert_eq!(
         thread.snapshot().tasks[&process.id].status,
@@ -637,7 +641,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
             .output
             .content()
             .iter()
-            .all(|part| matches!(part, pl_core::context::ContextContent::Text { .. }))
+            .all(|part| matches!(part, any_agent::context::ContextContent::Text { .. }))
     );
     let capture = &terminal.output.details().unwrap()["command"];
     let terminal = terminal.output.data().unwrap();
@@ -834,8 +838,7 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
         let timeout = if action == "deadline" { 300 } else { 60000 };
         let model = host::Calls { calls: [("exec".into(), serde_json::json!({"code":"tools.exec_command({command='echo $$ > business.pid; exec sleep 600', timeoutSeconds=600})", "timeoutMs":timeout}).to_string())].into(), requests: Default::default() };
         let thread =
-            ThreadHandle::start(format!("lua-process-{action}"), DynModelSession::new(model))
-                .unwrap();
+            AgentHost::start(format!("lua-process-{action}"), DynModelSession::new(model)).unwrap();
         thread.register_tools(vec![command, lua]).await.unwrap();
         let input = host::turn("process");
         let cancellation = input.cancellation.clone();
@@ -878,7 +881,7 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
                 .snapshot()
                 .tasks
                 .values()
-                .all(|task| task.status != pl_core::thread::task::TaskStatus::Running)
+                .all(|task| task.status != any_agent::thread::task::TaskStatus::Running)
         );
         if action == "deadline" {
             result.unwrap();
@@ -890,7 +893,7 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
 
 #[tokio::test]
 async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancelling_the_program() {
-    use pl_core::thread::{
+    use any_agent::thread::{
         ToolDeliveryTarget, ToolOutcome,
         task::{TaskCancellationReceipt, TaskStatus},
     };
@@ -934,7 +937,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
         requests: requests.clone(),
     };
     let thread =
-        ThreadHandle::start("lua-child-only-cancel".into(), DynModelSession::new(model)).unwrap();
+        AgentHost::start("lua-child-only-cancel".into(), DynModelSession::new(model)).unwrap();
     thread.register_tools(vec![command, lua]).await.unwrap();
     let mut snapshots = thread.subscribe();
     let runner = tokio::spawn({
@@ -994,7 +997,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
     assert!(child_delivery.delivered_context.is_empty());
     assert_eq!(
         child_delivery.output.control(),
-        pl_core::tool::ToolControl::Continue
+        any_agent::tool::ToolControl::Continue
     );
     assert!(child_delivery.output.extension_mutations().is_empty());
     assert!(child_delivery.output.revealed_tools().is_empty());
@@ -1031,7 +1034,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
         .records
         .iter()
         .find(|record| {
-            matches!(&record.source, pl_core::context::ContextSource::ToolResult { call_id, .. }
+            matches!(&record.source, any_agent::context::ContextSource::ToolResult { call_id, .. }
             if call_id == &parent_delivery.call_id)
         })
         .expect("the model got the Lua program's selected output");
@@ -1091,8 +1094,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             calls: [("exec".into(), serde_json::json!({"code": code}).to_string())].into(),
             requests: requests.clone(),
         };
-        let thread =
-            ThreadHandle::start("lua-nonzero".into(), DynModelSession::new(model)).unwrap();
+        let thread = AgentHost::start("lua-nonzero".into(), DynModelSession::new(model)).unwrap();
         thread.register_tools(vec![command, lua]).await.unwrap();
         thread.run_turn(host::turn("nonzero")).await.unwrap();
         let effects = thread.effects().await.unwrap();
@@ -1112,7 +1114,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             .unwrap();
         assert_eq!(
             parent.status,
-            pl_core::thread::task::TaskStatus::Succeeded,
+            any_agent::thread::task::TaskStatus::Succeeded,
             "signal case {signal:?}: {diagnostic_payload}"
         );
         let child = effects
@@ -1121,7 +1123,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             .rev()
             .find(|t| t.tool_id == "exec_command")
             .unwrap();
-        assert_eq!(child.status, pl_core::thread::task::TaskStatus::Failed);
+        assert_eq!(child.status, any_agent::thread::task::TaskStatus::Failed);
         assert_eq!(
             child.parent_call_id.as_deref(),
             Some(parent.call_id.as_str())
@@ -1207,7 +1209,7 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
         requests: requests.clone(),
     };
     let thread =
-        ThreadHandle::start("lua-archive-failure".into(), DynModelSession::new(model)).unwrap();
+        AgentHost::start("lua-archive-failure".into(), DynModelSession::new(model)).unwrap();
     thread.register_tools(vec![command, lua]).await.unwrap();
     thread
         .run_turn(host::turn("archive-failure"))
@@ -1229,10 +1231,10 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
         .flat_map(|effect| effect.deliveries.iter())
         .find(|delivery| delivery.call_id == child.call_id)
         .unwrap();
-    let pl_core::thread::ToolOutcome::Failed(failure) = &child_output.outcome else {
+    let any_agent::thread::ToolOutcome::Failed(failure) = &child_output.outcome else {
         panic!("archive failure must fail the command invocation");
     };
-    assert_eq!(failure.kind(), pl_core::tool::ToolFailureKind::Invocation);
+    assert_eq!(failure.kind(), any_agent::tool::ToolFailureKind::Invocation);
     assert!(failure.source.downcast_ref::<std::io::Error>().is_some());
     let child_data = child_output.output.data().unwrap();
     assert_eq!(child_data["exitCode"], 7);
@@ -1261,7 +1263,7 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
 
 #[tokio::test]
 async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
-    use pl_core::tool::ToolFailureKind;
+    use any_agent::tool::ToolFailureKind;
     use serde_json::{Value, json};
 
     let root = tempfile::tempdir().unwrap();
@@ -1305,7 +1307,7 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
         assert(write.output.inputReceipt.outcome=='notSent' and write.output.inputReceipt.acceptedBytes==0)
         return 'checked'
     "#;
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "command-schema-branches".into(),
         DynModelSession::new(host::Calls {
             calls: [("exec".into(), json!({"code":code}).to_string())].into(),
@@ -1341,10 +1343,10 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
             .iter()
             .find(|delivery| {
                 delivery.tool_id == tool_id
-                    && matches!(delivery.outcome, pl_core::thread::ToolOutcome::Failed(_))
+                    && matches!(delivery.outcome, any_agent::thread::ToolOutcome::Failed(_))
             })
             .unwrap();
-        let pl_core::thread::ToolOutcome::Failed(error) = &delivery.outcome else {
+        let any_agent::thread::ToolOutcome::Failed(error) = &delivery.outcome else {
             unreachable!()
         };
         assert_eq!(error.kind(), ToolFailureKind::Invocation);

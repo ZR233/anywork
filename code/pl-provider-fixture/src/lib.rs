@@ -5582,6 +5582,20 @@ fn tool_scroll_wait_count(body: &Value, step: usize) -> usize {
 }
 
 fn exec_result_is_terminal(text: &str) -> bool {
+    // The command projection puts its status first, before any stdout or stderr.
+    if let Some(status) = text
+        .lines()
+        .next()
+        .and_then(|line| line.strip_prefix("Command task:"))
+        && let Some((task_id, code)) = status.split_once(" exited with code ")
+        && !task_id.is_empty()
+        && !task_id.contains(char::is_whitespace)
+        && let Some(code) = code.strip_suffix('.')
+        && code.parse::<i32>().is_ok()
+    {
+        return true;
+    }
+
     let Some(start) = text.find('{') else {
         return false;
     };

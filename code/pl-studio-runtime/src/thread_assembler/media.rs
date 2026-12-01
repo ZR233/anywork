@@ -1,6 +1,6 @@
 //! Persistent raw media and model-owned image projection for Thread tools.
 use crate::resource_store::FileResourceStore;
-use pl_core::{context::ContextContent, tool::opaque::ToolError};
+use any_agent::{context::ContextContent, tool::opaque::ToolError};
 use pl_tool::media::{RetainedToolMedia, ToolMedia, ToolMediaHost, ToolMediaKind};
 use std::sync::Arc;
 
@@ -47,19 +47,19 @@ impl ToolMediaHost for MediaHost {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_agent_tool::ToolHandle;
-    use pl_core::{
+    use any_agent::{
         context::{OpaquePayload, ResourceReader},
         model::{
             DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
             ModelToolCall, PreparedModelCall,
         },
         thread::{
-            HistoryExport, StepInput, ThreadEffectBatch, ThreadHandle, ToolDispatch, UsageSummary,
+            AgentHost, HistoryExport, StepInput, ThreadEffectBatch, ToolDispatch, UsageSummary,
             cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
             history_sink::{HistorySink, HistorySinkHandle},
         },
     };
+    use pl_agent_tool::ToolHandle;
     use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
     use std::{collections::VecDeque, io::Cursor, sync::Mutex};
 
@@ -218,7 +218,7 @@ mod tests {
             pl_tool::file_display::ThreadShowFilesTool::new(backend, host),
         )));
         let history = RecordingSink::default();
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             "media-bindings".into(),
             DynModelSession::new(MediaCalls(
                 [

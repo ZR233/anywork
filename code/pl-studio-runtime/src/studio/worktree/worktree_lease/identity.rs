@@ -131,7 +131,7 @@ pub(in crate::studio) async fn migrate_bot_identities(
             }
             let payload = serde_json::to_string(&saved)?;
             let mut active = row.into_active_model();
-            active.payload_hash = Set(pl_core::context::content_hash(payload.as_bytes()));
+            active.payload_hash = Set(any_agent::context::content_hash(payload.as_bytes()));
             active.payload_json = Set(payload);
             active.update(&tx).await?;
         }

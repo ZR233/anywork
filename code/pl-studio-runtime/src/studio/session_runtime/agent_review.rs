@@ -5,14 +5,14 @@ use crate::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot,
     AgentWorkspaceAssignmentSnapshot,
 };
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     thread::{
         ThreadSnapshot,
         inbox::{ThreadMessage, message_receipt},
     },
 };
+use anyhow::{Context, Result, ensure};
 
 /// First-send authority is provenance, never inferred from whether a notification wakes its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,9 @@ pub(crate) enum ReviewForwardReason {
     StorageUnavailable(
         #[serde(serialize_with = "serialize_error")] Arc<super::ThreadAssemblyError>,
     ),
-    SendUnconfirmed(#[serde(serialize_with = "serialize_error")] Arc<pl_core::thread::ThreadError>),
+    SendUnconfirmed(
+        #[serde(serialize_with = "serialize_error")] Arc<any_agent::thread::ThreadError>,
+    ),
     WorkspaceCheckRejected(
         #[serde(serialize_with = "serialize_workspace_error")]
         Arc<crate::studio::thread_factory::ReviewWorkspaceError>,
@@ -204,12 +206,12 @@ impl ReviewFeedbackSettlement {
         ensure!(
             !self.decision_message_id.is_empty()
                 && !self.target_agent_id.is_empty()
-                && self.message.kind == pl_core::context::AgentMessageKind::Report
+                && self.message.kind == any_agent::context::AgentMessageKind::Report
                 && !self.message.id.is_empty()
                 && self.message.source_id.starts_with("studio.review:")
                 && self.sequence > 0
                 && self.message.context
-                    == vec![pl_core::context::ContextContent::Text {
+                    == vec![any_agent::context::ContextContent::Text {
                         text: self.message.payload.content().to_owned().into()
                     }],
             "review feedback settlement message identity mismatch"
@@ -237,11 +239,11 @@ pub(crate) fn review_feedback_message(
     body: &str,
 ) -> ThreadMessage {
     ThreadMessage {
-        kind: pl_core::context::AgentMessageKind::Report,
+        kind: any_agent::context::AgentMessageKind::Report,
         id: review_message_id(reviewer, turn_id, terminal_sequence),
         source_id: format!("studio.review:{reviewer}"),
-        payload: pl_core::context::OpaquePayload::text(body),
-        context: vec![pl_core::context::ContextContent::Text {
+        payload: any_agent::context::OpaquePayload::text(body),
+        context: vec![any_agent::context::ContextContent::Text {
             text: body.to_owned().into(),
         }],
     }
@@ -269,7 +271,7 @@ fn exact_receipt_disposition(
     match message_receipt(state, receipt_extension_id, message) {
         Ok(Some(receipt)) => Ok(DeliveryDisposition::Receipt(receipt.sequence)),
         Ok(None) => Ok(DeliveryDisposition::New),
-        Err(pl_core::thread::ThreadError::InvalidIdentity) => Ok(DeliveryDisposition::Conflict),
+        Err(any_agent::thread::ThreadError::InvalidIdentity) => Ok(DeliveryDisposition::Conflict),
         Err(error) => Err(error.into()),
     }
 }

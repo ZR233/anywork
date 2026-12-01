@@ -1,6 +1,6 @@
 use super::*;
 use crate::agent::definition::VerifiedAgentIdentity;
-use pl_core::thread::extensions::ExtensionRecord;
+use any_agent::thread::extensions::ExtensionRecord;
 
 /// bot 归属必须解码校验；没有正向证明时不推断普通渠道，而是明确渠道未指定的 legacy-root。
 #[test]

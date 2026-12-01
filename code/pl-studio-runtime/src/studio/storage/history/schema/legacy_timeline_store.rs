@@ -528,7 +528,7 @@ async fn rebuild_thinking_summary(
         let ContentTarget::Body { owner, key } = &content.reference.target else {
             anyhow::bail!("reasoning summary is not a body reference");
         };
-        let key = pl_core::chat::ChatContentKey {
+        let key = crate::chat::ChatContentKey {
             owner: crate::studio::content_owner_key(owner)?,
             key: key.clone(),
         };

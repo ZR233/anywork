@@ -21,7 +21,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) async fn verify_thread_execution_preparation(
         &self,
         thread: &crate::Thread,
-        snapshot: Option<&pl_core::thread::ThreadSnapshot>,
+        snapshot: Option<&any_agent::thread::ThreadSnapshot>,
     ) -> Result<()> {
         Box::pin(
             self.thread_factory

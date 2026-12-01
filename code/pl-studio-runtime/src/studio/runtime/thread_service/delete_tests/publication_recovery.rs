@@ -111,7 +111,7 @@ impl crate::thread_assembler::StudioActivationFactory for FailedRestoreFactory {
     ) -> std::result::Result<
         (
             Option<crate::DelegationSettings>,
-            Option<pl_core::thread::current::ThreadCurrent>,
+            Option<any_agent::thread::current::ThreadCurrent>,
         ),
         crate::thread_assembler::ThreadAssemblyError,
     > {

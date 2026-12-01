@@ -1,8 +1,8 @@
 //! Last-mile admission shared by direct assembler inputs and interaction continuations.
 use super::{SessionRuntime, ThreadAssemblyError, owner::StudioSessionOwner};
 use crate::studio::model_binding::{NativeBundleOwner, NativeModelConfiguration};
+use any_agent::thread::{AgentHost, ThreadError};
 use anyhow::Result;
-use pl_core::thread::{ThreadError, ThreadHandle};
 
 #[derive(Clone, Copy)]
 pub(crate) enum WorkspaceAdmission<'a> {
@@ -15,7 +15,7 @@ impl StudioSessionOwner {
         &self,
         session: &SessionRuntime,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         workspace: WorkspaceAdmission<'_>,
     ) -> Result<()> {
         let snapshot = thread.snapshot();
@@ -48,7 +48,7 @@ impl SessionRuntime {
     pub(crate) async fn prepare_native_input(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
     ) -> Result<pl_model::config::ResolvedModelRoute> {
         let services = self
             .0
@@ -58,7 +58,7 @@ impl SessionRuntime {
             .ok_or(ThreadAssemblyError::Closed)?;
         let mut snapshot = thread.snapshot();
         let mut config = NativeModelConfiguration::resolve(&services.config, &snapshot)?;
-        let model_ready = |state: &pl_core::thread::ThreadSnapshot,
+        let model_ready = |state: &any_agent::thread::ThreadSnapshot,
                            config: &NativeModelConfiguration| {
             state.model_available
                 && state.runtime_bundle.model_identity.as_deref() == Some(config.model.identity())
@@ -110,7 +110,7 @@ impl SessionRuntime {
     pub(crate) async fn prepare_input_admission(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
     ) -> Result<(), ThreadAssemblyError> {
         self.ensure_agent_admission_open(id)?;
         let services = self.0.state().agent_services.clone();
@@ -138,7 +138,7 @@ impl SessionRuntime {
     pub(crate) async fn prepare_verified_review_admission(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         proof: &crate::studio::thread_factory::ReviewWorkspaceCheck,
     ) -> Result<(), ThreadAssemblyError> {
         self.ensure_agent_admission_open(id)?;

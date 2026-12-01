@@ -4,7 +4,7 @@
 use super::*;
 use crate::studio::store::directory::{DirectoryDelta, ProjectDirectoryRecord};
 use crate::studio::thread_projection::LiveProjection;
-use pl_core::thread::{ThreadSnapshot, history_sink::HistorySink};
+use any_agent::thread::{ThreadSnapshot, history_sink::HistorySink};
 use std::path::Path;
 
 struct ActiveThread {
@@ -66,7 +66,7 @@ impl WriterFixture {
                 let mut projection = LiveProjection::new();
                 projection.bind_execution(
                     sink.0.channel.order_index(),
-                    pl_core::thread::current::RuntimeEpoch::new(),
+                    any_agent::thread::current::RuntimeEpoch::new(),
                     fixture
                         .store
                         .history(&thread.id)
@@ -103,7 +103,7 @@ impl WriterFixture {
         let sequence = active.sequence + 1;
         let id = active.sink.0.thread_id.clone();
         let write = Arc::new(HistoryExport {
-            effect: Arc::new(pl_core::thread::ThreadEffectBatch {
+            effect: Arc::new(any_agent::thread::ThreadEffectBatch {
                 thread_id: id.clone(),
                 sequence,
                 committed_at: crate::studio::benchmark::FIXTURE_TIME,

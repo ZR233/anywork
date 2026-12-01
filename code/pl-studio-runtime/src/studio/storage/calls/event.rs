@@ -1,6 +1,6 @@
 //! 轻量调用事件与版本化 JSONL 记录的编解码。
 //!
-//! 队列只承载这里提取出的轻量记录：绝不 clone/encode 整个 [`pl_core::thread::ThreadEffectBatch`]，
+//! 队列只承载这里提取出的轻量记录：绝不 clone/encode 整个 [`any_agent::thread::ThreadEffectBatch`]，
 //! 记录里不包含 context、tools 或其它重型正文。每条记录序列化成一行版本化 JSON，写入滚动日志。
 
 use super::*;
@@ -149,7 +149,7 @@ pub(super) struct CallLogRecord {
     pub(super) requested_service_tier: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) usage: Option<CallUsageRecord>,
-    pub(super) usage_status: Option<pl_core::usage::UsageStatus>,
+    pub(super) usage_status: Option<any_agent::usage::UsageStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) usage_is_terminal: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -184,7 +184,7 @@ impl CallLogRecord {
         if self.version != CALL_LOG_RECORD_VERSION
             || !self.is_current_throughput_epoch()
             || self.status != CallStatus::Committed.as_str()
-            || self.usage_status == Some(pl_core::usage::UsageStatus::LegacyUnknown)
+            || self.usage_status == Some(any_agent::usage::UsageStatus::LegacyUnknown)
         {
             return None;
         }
@@ -196,7 +196,7 @@ impl CallLogRecord {
     /// serialized status alone. Recovery also rejects a raw/status pair that disagrees.
     pub(super) fn throughput_sample_with_analysis(
         &self,
-        analysis: &pl_core::usage::UsageAnalysis,
+        analysis: &any_agent::usage::UsageAnalysis,
     ) -> Option<(u64, crate::InferenceTiming)> {
         if self.status != CallStatus::Committed.as_str() || !self.is_current_throughput_epoch() {
             return None;
@@ -205,7 +205,7 @@ impl CallLogRecord {
         let timing = self.timing?.protocol_timing();
         if self.version != CALL_LOG_RECORD_VERSION
             || self.usage_status != Some(analysis.status)
-            || analysis.status == pl_core::usage::UsageStatus::Invalid
+            || analysis.status == any_agent::usage::UsageStatus::Invalid
             || !timing.has_throughput_sample()
         {
             return None;
@@ -278,7 +278,7 @@ impl StoredCallRecord {
             "unsupported call log record version"
         );
         if record.version < 3 {
-            record.usage_status = Some(pl_core::usage::UsageStatus::LegacyUnknown);
+            record.usage_status = Some(any_agent::usage::UsageStatus::LegacyUnknown);
         }
         record.version = CALL_LOG_RECORD_VERSION;
         record.account_id = record.account_id.or(self.provider_instance_id);
@@ -326,7 +326,7 @@ pub(super) fn attempt_record(
         requested_service_tier: None,
         usage: outcome_usage(&attempt.outcome).map(usage_record_from_model),
         usage_status: outcome_usage(&attempt.outcome)
-            .map(|usage| pl_core::usage::analyze_usage(usage).status),
+            .map(|usage| any_agent::usage::analyze_usage(usage).status),
         usage_is_terminal: None,
         cost: None,
         has_unpriced_usage: false,
@@ -498,14 +498,14 @@ pub(super) fn tool_record(
     turn_id: Option<String>,
     revision: i64,
     recorded_at: i64,
-    delivery: &pl_core::thread::ToolDelivery,
+    delivery: &any_agent::thread::ToolDelivery,
 ) -> CallLogRecord {
     let (diagnostic, truncated) = diagnostic(delivery);
     let status = match delivery.outcome {
-        pl_core::thread::ToolOutcome::Succeeded => "committed",
-        pl_core::thread::ToolOutcome::Failed(_) => "failed",
-        pl_core::thread::ToolOutcome::Cancelled => "cancelled",
-        pl_core::thread::ToolOutcome::Interrupted => "interrupted",
+        any_agent::thread::ToolOutcome::Succeeded => "committed",
+        any_agent::thread::ToolOutcome::Failed(_) => "failed",
+        any_agent::thread::ToolOutcome::Cancelled => "cancelled",
+        any_agent::thread::ToolOutcome::Interrupted => "interrupted",
     };
     CallLogRecord {
         version: CALL_LOG_RECORD_VERSION,
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(record.effort.as_deref(), Some("high"));
         assert_eq!(
             record.usage_status,
-            Some(pl_core::usage::UsageStatus::LegacyUnknown)
+            Some(any_agent::usage::UsageStatus::LegacyUnknown)
         );
         Ok(())
     }

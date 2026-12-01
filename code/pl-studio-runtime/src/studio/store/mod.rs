@@ -48,7 +48,7 @@ impl StudioStore {
     pub(crate) async fn load_current_read_only(
         &self,
         thread: &crate::Thread,
-    ) -> anyhow::Result<Option<pl_core::thread::current::ThreadCurrent>> {
+    ) -> anyhow::Result<Option<any_agent::thread::current::ThreadCurrent>> {
         self.state_for(&thread.workspace_id, &thread.id)?
             .load_current_read_only()
             .await

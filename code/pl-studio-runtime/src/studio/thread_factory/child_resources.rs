@@ -4,7 +4,7 @@ use super::errors::resource_error;
 use crate::thread_assembler::{
     ChildThreadRequest, StudioChildResources, StudioThreadSpec, ThreadAssemblyError,
 };
-use pl_core::context::{ContextContent, ContextRecord, ContextSource};
+use any_agent::context::{ContextContent, ContextRecord, ContextSource};
 use pl_tool::workspace::{AgentWorkspace, ToolWorkspace};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
@@ -617,7 +617,7 @@ pub(super) fn assigned_workspace(
 
 fn check_cancelled(request: &ChildThreadRequest) -> Result<(), ThreadAssemblyError> {
     if request.cancellation.is_cancelled() {
-        Err(pl_core::thread::ThreadError::Cancelled.into())
+        Err(any_agent::thread::ThreadError::Cancelled.into())
     } else {
         Ok(())
     }

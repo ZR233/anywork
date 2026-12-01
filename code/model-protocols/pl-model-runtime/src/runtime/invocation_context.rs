@@ -2,7 +2,7 @@ use super::ModelSession;
 use super::transport_policy::MODEL_MAX_RETRIES;
 use crate::completion::stream::event::ModelStreamEvent;
 use crate::completion::{CompletionFailure, CompletionTraceContext};
-use pl_core::thread::ModelCallPort;
+use pl_model_types::model::ModelCallPort;
 use pl_protocol::{PureError, Result};
 use std::sync::Arc;
 
@@ -24,8 +24,8 @@ pub struct ModelInvocationContext {
     pub(super) trace: Option<CompletionTraceContext>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) prompt_cache_scope: Option<super::PromptCacheScope>,
-    pub(super) progress: Option<pl_core::model::ModelProgressSender>,
-    pub(super) members: Option<pl_core::model::ModelMemberSender>,
+    pub(super) progress: Option<pl_model_types::model::ModelProgressSender>,
+    pub(super) members: Option<pl_model_types::model::ModelMemberSender>,
     pub(super) call_port: Option<ModelCallPort>,
     pub(super) current: Option<super::current::CurrentInvocation>,
     pub(super) observer: Option<StreamObserver>,
@@ -73,7 +73,7 @@ impl ModelInvocationContext {
     }
     pub(super) fn with_members(
         mut self,
-        members: Option<pl_core::model::ModelMemberSender>,
+        members: Option<pl_model_types::model::ModelMemberSender>,
     ) -> Self {
         self.members = members;
         self
@@ -86,7 +86,7 @@ impl ModelInvocationContext {
 
     pub(super) fn with_progress(
         mut self,
-        progress: Option<pl_core::model::ModelProgressSender>,
+        progress: Option<pl_model_types::model::ModelProgressSender>,
     ) -> Self {
         self.progress = progress;
         self
@@ -152,7 +152,7 @@ impl ModelInvocationContext {
         &self,
         error: &mut CompletionFailure,
         decision: super::ModelRecoveryDecision,
-        phase: pl_core::model::ModelRecoveryPhase,
+        phase: pl_model_types::model::ModelRecoveryPhase,
         preparation: bool,
     ) -> Result<()> {
         let sender = self
@@ -196,9 +196,9 @@ impl ModelInvocationContext {
 
     pub(super) async fn admit_connection(
         &self,
-        fact: pl_core::model::ModelConnectionFact,
+        fact: pl_model_types::model::ModelConnectionFact,
         current: Option<&mut super::current::CurrentProducer>,
-    ) -> std::result::Result<(), pl_core::model::ModelMemberError> {
+    ) -> std::result::Result<(), pl_model_types::model::ModelMemberError> {
         let Some(members) = self.members.as_ref() else {
             return Ok(());
         };

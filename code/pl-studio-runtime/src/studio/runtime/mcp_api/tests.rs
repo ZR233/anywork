@@ -315,7 +315,7 @@ fn tool_id(server: &str) -> String {
 }
 async fn wait_tool(
     runtime: &StudioRuntime,
-    thread: &pl_core::thread::ThreadHandle,
+    thread: &any_agent::thread::AgentHost,
     id: String,
 ) -> Result<()> {
     let mut snapshots = thread.subscribe();

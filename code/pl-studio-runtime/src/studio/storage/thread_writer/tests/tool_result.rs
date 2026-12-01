@@ -2,19 +2,19 @@ use super::{
     ThreadStorageSink,
     storage_fault_tests::{Fixture, spawn_live_projection_for_thread, test_thread},
 };
-use anyhow::{Context, Result};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         PreparedModelCall,
     },
-    thread::{ModelStepLimit, ThreadHandle, TurnInput, history_sink::HistorySinkHandle},
+    thread::{AgentHost, ModelStepLimit, TurnInput, history_sink::HistorySinkHandle},
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
     },
 };
+use anyhow::{Context, Result};
 use pl_tool::{
     exec::TOOL_EXEC,
     task_control::{TaskControlKind, query_definition},
@@ -116,7 +116,7 @@ fn query_registration() -> Result<Registration> {
     Ok(TaskControlKind::Query.registration(definition, prepared))
 }
 
-async fn run_turn(owner: &ThreadHandle, turn: &str) -> Result<()> {
+async fn run_turn(owner: &AgentHost, turn: &str) -> Result<()> {
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         owner.run_turn(TurnInput {
@@ -133,7 +133,7 @@ async fn run_turn(owner: &ThreadHandle, turn: &str) -> Result<()> {
     Ok(())
 }
 
-fn query_page(owner: &ThreadHandle, turn: &str) -> Result<Value> {
+fn query_page(owner: &AgentHost, turn: &str) -> Result<Value> {
     let context = owner.snapshot().context.clone();
     let call_id = format!("query:{turn}");
     let data = context
@@ -204,12 +204,12 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
     let expected = serde_json::to_string(result.result())?;
     let executions = Arc::new(AtomicUsize::new(0));
     let owner =
-        ThreadHandle::start_current(id.into(), Some(DynModelSession::new(Script { cursor: 0 })))?;
+        AgentHost::start_current(id.into(), Some(DynModelSession::new(Script { cursor: 0 })))?;
     owner
         .attach_history(HistorySinkHandle::new(fixture.sink.clone()))
         .await?;
     let projector = spawn_live_projection_for_thread(fixture.store.clone(), id);
-    let command = pl_core::tool::opaque::RuntimeTool::new(CommandResult {
+    let command = any_agent::tool::opaque::RuntimeTool::new(CommandResult {
         executions: executions.clone(),
         result,
     });
@@ -270,8 +270,7 @@ async fn tool_result_attached_history_preserves_pages_and_command_resources_afte
         .load()
         .await?
         .context("cold Current is absent")?;
-    let cold =
-        ThreadHandle::restore_current(current, Some(DynModelSession::new(Script { cursor })))?;
+    let cold = AgentHost::restore_current(current, Some(DynModelSession::new(Script { cursor })))?;
     cold.attach_history(HistorySinkHandle::new(cold_sink.clone()))
         .await?;
     let reprojector = spawn_live_projection_for_thread(fixture.store.clone(), id);

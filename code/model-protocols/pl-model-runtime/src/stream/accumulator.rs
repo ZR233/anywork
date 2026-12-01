@@ -3,7 +3,9 @@
 use crate::runtime::model_part_identity::{
     PartKey, observation, observed_part_kind, part_key, provider_observation,
 };
-use pl_core::model::{AggregateChannel, ObservedItemKind, ObservedPartIdentity, ObservedPartKind};
+use pl_model_types::model::{
+    AggregateChannel, ObservedItemKind, ObservedPartIdentity, ObservedPartKind,
+};
 use std::collections::HashMap;
 
 use crate::completion::ModelTextChannel;

@@ -1,8 +1,8 @@
 //! Product ancestry and state projections; notifications never replay old child execution.
 use super::ObservationServices;
 use crate::Thread;
+use any_agent::thread::ThreadSnapshot;
 use anyhow::Result;
-use pl_core::thread::ThreadSnapshot;
 
 pub(super) async fn publish(
     projector: &ObservationServices,

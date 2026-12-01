@@ -66,7 +66,7 @@ pub struct ModelRecoveryNotice {
     #[schema(value_type = Option<String>)]
     pub effective_wait_millis: Option<u64>,
     #[schema(value_type = String)]
-    pub phase: pl_core::model::ModelRecoveryPhase,
+    pub phase: any_agent::model::ModelRecoveryPhase,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<Object>)]
     pub failure: Option<TurnFailure>,

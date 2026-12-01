@@ -1,7 +1,6 @@
 //! Model identity conversion at the explicit Current recovery/import boundaries.
 use crate::studio::session_data_error::SessionDataError;
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::ModelToolCall,
     thread::{
@@ -11,6 +10,7 @@ use pl_core::{
     },
     tool::opaque::{interaction_tool_call_id, tool_interaction_id},
 };
+use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeMap, sync::Arc};
 
 struct CallMove {
@@ -192,7 +192,7 @@ fn replace_call(id: &mut String, moves: &BTreeMap<String, CallMove>) {
 }
 
 fn relocate_interactions(
-    state: &mut pl_core::thread::current::ThreadCurrentState,
+    state: &mut any_agent::thread::current::ThreadCurrentState,
     moves: &BTreeMap<String, CallMove>,
 ) -> Result<()> {
     let mut interactions = BTreeMap::new();
@@ -269,7 +269,7 @@ fn relocate_plan(
 #[cfg(test)]
 mod result_reference_tests {
     use super::*;
-    use pl_core::thread::{
+    use any_agent::thread::{
         ToolDelivery, ToolOutcome,
         current::RuntimeEpoch,
         inbox::{InboxRecord, ThreadMessage},
@@ -309,7 +309,7 @@ mod result_reference_tests {
             },
             call_id: call.call_id.clone(),
             tool_id: call.tool_id.clone(),
-            output: pl_core::tool::ToolOutput::from_data(
+            output: any_agent::tool::ToolOutput::from_data(
                 serde_json::json!({"exitCode":0}),
                 content.clone(),
             ),
@@ -322,7 +322,7 @@ mod result_reference_tests {
             message: ThreadMessage {
                 id: "task-result:1".into(),
                 source_id: task.id.clone(),
-                kind: pl_core::context::AgentMessageKind::Report,
+                kind: any_agent::context::AgentMessageKind::Report,
                 payload: OpaquePayload::new(
                     "pl.core.tool-result-reference",
                     1,

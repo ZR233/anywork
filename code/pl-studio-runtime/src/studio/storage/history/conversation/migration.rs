@@ -1,7 +1,7 @@
 //! Published schema-11 container decoding. No current tool or TimelineMeta decoder is used here.
 
 use super::*;
-use pl_core::chat::{
+use crate::chat::{
     ChatContent, ChatContentKey, ChatContents, ChatDraft, ContentData, ContentDescriptor,
 };
 use serde::Deserialize;
@@ -472,12 +472,12 @@ pub(in super::super) async fn active_members(
             "legacy member entry owner/revision differs"
         );
         ensure!(
-            entry.byte_length <= pl_core::chat::MAX_READ_BYTES as u64,
+            entry.byte_length <= crate::chat::MAX_READ_BYTES as u64,
             "legacy member entry exceeds the content read budget; original database preserved"
         );
         let data = super::content::read_body_bytes(
             db,
-            &pl_core::chat::ChatContentKey {
+            &crate::chat::ChatContentKey {
                 owner: expected,
                 key: entry.key,
             },

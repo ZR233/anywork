@@ -1,15 +1,15 @@
 //! Real Thread admission against real local peers, not direct token comparison alone.
 use super::{binding_host, stdio};
-use pl_agent_tool::ToolHandle;
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         PreparedModelCall,
     },
-    thread::{ThreadError, ThreadHandle, ToolOutcome},
+    thread::{AgentHost, ThreadError, ToolOutcome},
     tool::opaque::{Registration, ToolError},
 };
+use pl_agent_tool::ToolHandle;
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     mcp::{
@@ -41,7 +41,7 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
         let original = ready(&runtime, &["a", "b"]).await?;
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             "scope-change".into(),
             DynModelSession::new(FrozenResponse {
                 call: Some((
@@ -89,7 +89,7 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
         let outcome = running.await?;
         let effects = thread.effects().await?;
         thread.close().await?;
-        let fresh = ThreadHandle::start(
+        let fresh = AgentHost::start(
             "fresh-scope".into(),
             DynModelSession::new(binding_host::Calls {
                 calls: [(
@@ -303,7 +303,7 @@ async fn removed_or_disabled_resource_server_revokes_frozen_read_and_aggregate_l
         ] {
             let started = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
-            let thread = ThreadHandle::start(
+            let thread = AgentHost::start(
                 format!("{name}-{disable}"),
                 DynModelSession::new(FrozenResponse {
                     call: Some((name.into(), input.into())),
@@ -382,7 +382,7 @@ async fn identical_transport_reset_rejects_frozen_thread_calls_not_yet_admitted(
         .clone();
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "unchanged-authorization".into(),
         DynModelSession::new(FrozenResponse {
             call: Some((name.clone(), r#"{"mode":"success"}"#.into())),

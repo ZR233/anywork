@@ -1,6 +1,6 @@
 //! Monetary accumulation shared by committed call projections.
 
-use pl_core::thread::UsageSummary;
+use any_agent::thread::UsageSummary;
 
 pub(in crate::studio) fn fold_billing_pricing(
     summary: &mut UsageSummary,
@@ -36,7 +36,7 @@ impl MergeableCost for crate::RuntimeCostAmount {
     }
 }
 
-impl MergeableCost for pl_core::thread::UsageCost {
+impl MergeableCost for any_agent::thread::UsageCost {
     fn currency(&self) -> &str {
         &self.currency
     }

@@ -1,9 +1,9 @@
 //! Actual workspace invocation facts, independent of a Native Turn or ACP transport.
-use futures::future::BoxFuture;
-use pl_core::{
+use any_agent::{
     thread::cold::OutputStorageFault,
     tool::{execution_policy::ExecutionGrant, opaque::ToolError},
 };
+use futures::future::BoxFuture;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -21,7 +21,7 @@ pub struct CommandTask {
     pub task_id: String,
     pub call_id: String,
     pub tool_id: String,
-    pub status: pl_core::thread::task::TaskStatus,
+    pub status: any_agent::thread::task::TaskStatus,
     pub cancel_requested: bool,
 }
 
@@ -41,7 +41,7 @@ pub trait CommandTaskAccess: std::fmt::Debug + Send + Sync {
     ) -> BoxFuture<'a, Result<CommandTask, ToolError>>;
     fn report_output(
         &self,
-        update: pl_core::model::ToolProgressUpdate,
+        update: any_agent::model::ToolProgressUpdate,
     ) -> BoxFuture<'_, Result<(), ToolError>>;
     fn report_storage_fault(
         &self,
@@ -49,8 +49,8 @@ pub trait CommandTaskAccess: std::fmt::Debug + Send + Sync {
     ) -> BoxFuture<'_, Result<(), ToolError>>;
 }
 
-impl From<pl_core::tool::opaque::CallContext> for WorkspaceInvocation {
-    fn from(context: pl_core::tool::opaque::CallContext) -> Self {
+impl From<any_agent::tool::opaque::CallContext> for WorkspaceInvocation {
+    fn from(context: any_agent::tool::opaque::CallContext) -> Self {
         Self {
             owner_id: context.thread_id,
             call_id: context.call_id,
@@ -63,10 +63,10 @@ impl From<pl_core::tool::opaque::CallContext> for WorkspaceInvocation {
     }
 }
 
-impl CommandTaskAccess for pl_core::thread::TaskAccess {
+impl CommandTaskAccess for any_agent::thread::TaskAccess {
     fn validate_execution(&self) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
-            pl_core::thread::TaskAccess::validate_execution(self)
+            any_agent::thread::TaskAccess::validate_execution(self)
                 .await
                 .map_err(ToolError::new)
         })
@@ -93,7 +93,7 @@ impl CommandTaskAccess for pl_core::thread::TaskAccess {
             .map(|task| task.id)
     }
     fn get(&self, receipt: &str) -> Result<CommandTask, ToolError> {
-        let task = pl_core::thread::TaskAccess::get(self, receipt).map_err(ToolError::new)?;
+        let task = any_agent::thread::TaskAccess::get(self, receipt).map_err(ToolError::new)?;
         Ok(CommandTask {
             task_id: task.id,
             call_id: task.call_id,
@@ -104,10 +104,10 @@ impl CommandTaskAccess for pl_core::thread::TaskAccess {
     }
     fn report_output(
         &self,
-        update: pl_core::model::ToolProgressUpdate,
+        update: any_agent::model::ToolProgressUpdate,
     ) -> BoxFuture<'_, Result<(), ToolError>> {
         Box::pin(async move {
-            pl_core::thread::TaskAccess::report_output(self, update)
+            any_agent::thread::TaskAccess::report_output(self, update)
                 .await
                 .map_err(ToolError::new)
         })

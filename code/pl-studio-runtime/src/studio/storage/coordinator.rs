@@ -1431,7 +1431,7 @@ mod tests {
     #[tokio::test]
     async fn tool_result_current_migration_orders_registration_behind_the_same_admission()
     -> Result<()> {
-        use pl_core::thread::current::{RuntimeEpoch, ThreadCurrent};
+        use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
         let temp = tempfile::tempdir()?;
         let path = temp
             .path()

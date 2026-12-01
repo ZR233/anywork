@@ -4,7 +4,7 @@ use crate::{
     completion::{AttachmentInput, AttachmentModality, AttachmentSource, CompletionRequest},
     model::{ModelDefinition, ModelInputSource, ModelModality},
 };
-use pl_core::{
+use pl_model_types::{
     context::{ContextContent, OpaquePayload, ResourceReference},
     model::{ModelError, ModelFailureKind, ModelRequest},
 };
@@ -242,11 +242,13 @@ pub(super) async fn prepare(
             .await
             .map_err(|error| {
                 let kind = match &error {
-                    pl_core::context::ResourceReadError::Cancelled => ModelFailureKind::Cancelled,
-                    pl_core::context::ResourceReadError::Integrity(_) => {
+                    pl_model_types::context::ResourceReadError::Cancelled => {
+                        ModelFailureKind::Cancelled
+                    }
+                    pl_model_types::context::ResourceReadError::Integrity(_) => {
                         ModelFailureKind::IncompatibleContext
                     }
-                    pl_core::context::ResourceReadError::Unavailable { .. } => {
+                    pl_model_types::context::ResourceReadError::Unavailable { .. } => {
                         ModelFailureKind::Unavailable
                     }
                 };

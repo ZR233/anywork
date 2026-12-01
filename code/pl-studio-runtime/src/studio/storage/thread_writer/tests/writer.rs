@@ -3,14 +3,14 @@ use super::storage_fault_tests::{
 };
 use super::*;
 use crate::history::{HistoryDemand, HistoryEventsQuery};
-use pl_core::thread::{ToolDeliveryTarget, history_sink::HistorySink};
+use any_agent::thread::{ToolDeliveryTarget, history_sink::HistorySink};
 use sea_orm::{ConnectionTrait, Database};
 
 #[tokio::test]
 async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source() -> Result<()> {
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
+    use any_agent::thread::current::ThreadCurrent;
     use pl_agent_tool::InputFormat;
-    use pl_core::thread::current::ThreadCurrent;
     use serde_json::json;
 
     let original = include_bytes!("../../../../agent_host/current_file/current_v2.json");
@@ -87,7 +87,7 @@ async fn saved_tool_catalog_v2_prepares_both_catalogs_and_preserves_exact_source
 #[tokio::test]
 async fn tool_result_current_production_recovery_upgrades_legacy_bytes_once() -> Result<()> {
     use crate::studio::thread_factory::recovery::load_current_for_recovery;
-    use pl_core::thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent};
+    use any_agent::thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent};
 
     let directory = tempfile::tempdir()?;
     let store = StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
@@ -222,7 +222,7 @@ async fn assert_saved_tool_payload_is_queryable(
     target: ToolDeliveryTarget,
     cancellation_message: Option<&str>,
 ) -> Result<()> {
-    use pl_core::{
+    use any_agent::{
         context::{AgentMessageKind, ContextContent, OpaquePayload},
         model::ModelToolCall,
         thread::{
@@ -395,9 +395,9 @@ async fn assert_saved_tool_payload_is_queryable(
     history.close().await?;
     drop(history);
 
-    let mut current = pl_core::thread::current::ThreadCurrent::new(
+    let mut current = any_agent::thread::current::ThreadCurrent::new(
         id.clone(),
-        pl_core::thread::current::RuntimeEpoch::new(),
+        any_agent::thread::current::RuntimeEpoch::new(),
     );
     current.state.tasks.insert(task.id.clone(), task.clone());
     let paths = fixture.store.registered_session_paths(&id)?;
@@ -460,7 +460,7 @@ fn sqlite_literal(value: &str) -> String {
 
 #[tokio::test]
 async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts() -> Result<()> {
-    use pl_core::thread::{ContinuationDisposition, ContinuationOperation, ResumeRequest};
+    use any_agent::thread::{ContinuationDisposition, ContinuationOperation, ResumeRequest};
     let id = "resume-history";
     let mut fixture = Fixture::new(id).await?;
     let mut operation = ContinuationOperation {
@@ -469,7 +469,7 @@ async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts(
             expected_continuation_token: "original-token".into(),
             request_digest: Some("original-route".into()),
         },
-        acceptance_epoch: pl_core::thread::current::RuntimeEpoch::new(),
+        acceptance_epoch: any_agent::thread::current::RuntimeEpoch::new(),
         execution_id: "reserved-execution".into(),
         turn_id: "reserved-turn".into(),
         accepted_revision: 1,
@@ -530,7 +530,7 @@ async fn resume_feedback_uses_operation_sources_and_immutable_original_receipts(
             crate::history::read_event_body_bytes(&reader, &detail, "payload", Some(64 * 1024))
                 .await?
                 .context("immutable resume payload")?;
-        let payload: pl_core::context::OpaquePayload = serde_json::from_slice(&bytes)?;
+        let payload: any_agent::context::OpaquePayload = serde_json::from_slice(&bytes)?;
         assert_eq!(payload.format(), "pl.core.resume-operation");
         let saved: ContinuationOperation = serde_json::from_str(payload.content())?;
         assert_eq!(saved.request, operation.request);
@@ -819,7 +819,7 @@ async fn sql_failure_rolls_back_and_retries_the_same_frozen_events_and_bodies() 
 
 #[tokio::test]
 async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_request() -> Result<()> {
-    use pl_core::{
+    use any_agent::{
         context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload},
         model::{ModelFactory, ModelRequest, ModelToolDeclaration, ToolCallMode},
         thread::{
@@ -1078,11 +1078,11 @@ async fn cold_current_upgrades_assistant_pairing_before_the_next_loopback_reques
 
 #[tokio::test]
 async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
-    use pl_core::{
+    use any_agent::{
         context::{ContextContent, ContextRecord, ContextSource},
         model::ModelFactory,
         thread::{
-            ContextReplacementReason, ReplaceContext, ThreadHandle,
+            AgentHost, ContextReplacementReason, ReplaceContext,
             context_preparation::{
                 ContextPreparation, ContextPreparationHook, ContextPreparationRequest,
                 ContextPreparer,
@@ -1098,18 +1098,13 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
 
     const INSTRUCTIONS: &str = "Compress the conversation";
     const REQUIREMENT: &str = "Summarize the committed history";
-    const ATTEMPT: &str = "manual-compaction-request";
-
     #[derive(Debug)]
     struct ManualCompactor(ThreadModel);
     impl ContextPreparationHook for ManualCompactor {
         async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
-            let members = request
-                .enter_model_compacting(ATTEMPT.into())
-                .await
-                .unwrap();
+            let (attempt, members) = request.enter_model_compacting().await.unwrap();
             let mut model = request.model;
-            model.attempt_id = ATTEMPT.into();
+            model.attempt_id = attempt;
             model.members = Some(members);
             let result = self
                 .0
@@ -1173,7 +1168,7 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
     let id = "manual-compaction-without-turn";
     let fixture = Fixture::new(id).await?;
     let session = ModelFactory::new(model.clone()).open_session().await?;
-    let owner = ThreadHandle::start_current(id.into(), Some(session))?;
+    let owner = AgentHost::start_current(id.into(), Some(session))?;
     let calls = fixture.store.calls();
     let run_id = "manual-compaction-run";
     owner.install_api_call_sink(Arc::new(calls.native_call_sink(
@@ -1319,19 +1314,23 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
     };
     use crate::history::{HistoryLimits, HistoryStore};
     use crate::thread_assembler::ClosePurpose;
-    use pl_core::thread::{ThreadHandle, history_sink::HistorySinkHandle};
+    use any_agent::thread::{AgentHost, history_sink::HistorySinkHandle};
 
     let directory = tempfile::tempdir()?;
     let id = "standalone-history";
     let path = directory.path().join("history.sqlite");
     let history = HistoryStore::open(&path, id, HistoryLimits::default()).await?;
     let channel = Arc::new(HistoryChannel::new(Arc::new(AtomicU64::new(0))));
-    let thread = ThreadHandle::start_current(id.to_owned(), None)?;
+    let thread = AgentHost::start_current(id.to_owned(), None)?;
     let sink = ThreadStorageSink::start(
         history.clone(),
         channel.clone(),
         None,
-        Some((thread.runtime_epoch(), None)),
+        Some(IsolatedHistory {
+            epoch: thread.runtime_epoch(),
+            files: None,
+            completion: None,
+        }),
     )
     .await?;
     thread.attach_history(HistorySinkHandle::new(sink)).await?;
@@ -1370,7 +1369,7 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
     channel.stop_and_join().await?;
     history.close().await?;
 
-    let restored = ThreadHandle::restore_current(checkpoint, None)?;
+    let restored = AgentHost::restore_current(checkpoint, None)?;
     assert!(
         restored
             .snapshot()
@@ -1384,7 +1383,11 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         history.clone(),
         channel.clone(),
         None,
-        Some((restored.runtime_epoch(), None)),
+        Some(IsolatedHistory {
+            epoch: restored.runtime_epoch(),
+            files: None,
+            completion: None,
+        }),
     )
     .await?;
     restored

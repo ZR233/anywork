@@ -3,9 +3,9 @@
 use std::sync::{Arc, Weak};
 
 use crate::{McpScope, ThreadMcpStateSnapshot};
+use any_agent::tool::opaque::{CallContext, Registration, ToolError};
 use pl_agent_tool::ToolHandle;
 use pl_agent_tool::typed::TypedTool;
-use pl_core::tool::opaque::{CallContext, Registration, ToolError};
 use pl_tool::binding::{ToolCallPolicy, prepare_json_tool, prepare_registration};
 
 use super::{StudioThreadFactory, mcp::ThreadMcpOwner};
@@ -86,6 +86,6 @@ pub(super) fn registration(
             factory,
             owner: Arc::downgrade(owner),
         })))
-        .with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false })
+        .with_exposure(any_agent::tool::opaque::ToolExposure::NestedOnly { parallel: false })
         .deferred())
 }

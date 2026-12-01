@@ -1,6 +1,6 @@
 //! MCP tools and resource façades share the Thread's persistent media host.
 use super::{StudioThreadTools, ThreadAssemblyError, media::MediaHost};
-use pl_core::tool::opaque::ToolExposure;
+use any_agent::tool::opaque::ToolExposure;
 use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 use pl_tool::mcp::{McpTurnLease, thread::ThreadMcpTool};
 use std::sync::Arc;
@@ -25,7 +25,7 @@ impl StudioThreadTools {
             };
             let prepared = prepare_registration(&descriptor.exposed_name, &definition, policy)?;
             let tool = ThreadMcpTool::new(lease.clone(), &descriptor.exposed_name, media.clone())
-                .map_err(|error| pl_core::thread::ThreadError::Tool(Arc::new(error)))?;
+                .map_err(|error| any_agent::thread::ThreadError::Tool(Arc::new(error)))?;
             self.registrations
                 .push(
                     tool.registration(prepared)
@@ -61,10 +61,10 @@ impl StudioThreadTools {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
-    use pl_core::model::{
+    use any_agent::model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, PreparedModelCall,
     };
-    use pl_core::thread::ThreadHandle;
+    use any_agent::thread::AgentHost;
     use pl_tool::mcp::{McpConnector, McpRuntime};
     use std::{collections::BTreeMap, time::Duration};
 
@@ -138,7 +138,7 @@ mod tests {
                 assert_eq!(ids.contains(&name), resources, "{name} resource exposure");
             }
             assert_eq!(ids.len(), if resources { 4 } else { 1 });
-            let thread = ThreadHandle::start(
+            let thread = AgentHost::start(
                 format!("exposure-{resources}"),
                 DynModelSession::new(UnusedModel),
             )?;

@@ -15,7 +15,7 @@ const ATTACHMENT_BYTES: &[u8] = b"fixture connector original bytes\n";
 const ATTACHMENT_REPLY: &str = "附件已验证";
 
 fn attachment_id() -> String {
-    let digest = pl_core::context::content_hash(ATTACHMENT_BYTES);
+    let digest = any_agent::context::content_hash(ATTACHMENT_BYTES);
     format!(
         "pl.studio.resource:{}",
         digest.trim_start_matches("sha256:")
@@ -187,7 +187,7 @@ async fn attachment_roundtrip(session: &Session) -> Result<()> {
             .any(|call| call.accepted && call.kind == Some(CallKind::MessageResourceDownload)),
         "the production transport did not download the original attachment"
     );
-    let expected = pl_core::context::content_hash(ATTACHMENT_BYTES);
+    let expected = any_agent::context::content_hash(ATTACHMENT_BYTES);
     let upload = report
         .calls
         .iter()

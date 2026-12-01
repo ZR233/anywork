@@ -1,12 +1,12 @@
 //! Session note access through opaque Thread extensions instead of core business state.
 use super::*;
-use pl_agent_tool::typed::decode_json;
-use pl_core::context::OpaquePayload;
-use pl_core::thread::extensions::ExtensionMutation;
-use pl_core::tool::{
+use any_agent::context::OpaquePayload;
+use any_agent::thread::extensions::ExtensionMutation;
+use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, Registration, ToolError},
 };
+use pl_agent_tool::typed::decode_json;
 
 const NOTE_FORMAT: &str = "pl.tool.session-note";
 
@@ -22,7 +22,7 @@ pub struct NoteTool {
 /// The supplied definition is frozen once by the host before constructing the instance.
 pub fn registration(
     kind: SessionNoteToolKind,
-    prepared: pl_core::tool::opaque::PreparedRegistration,
+    prepared: any_agent::tool::opaque::PreparedRegistration,
     definition: pl_agent_tool::ToolDefinition,
 ) -> Registration {
     let contract = match kind {
@@ -35,7 +35,7 @@ pub fn registration(
         .attach(pl_agent_tool::ToolHandle::new(NoteTool::new(
             kind, definition,
         )))
-        .with_presentation_contract(pl_core::model::ToolPresentationContract::new(contract));
+        .with_presentation_contract(any_agent::model::ToolPresentationContract::new(contract));
     match kind {
         SessionNoteToolKind::Read | SessionNoteToolKind::Search => registration,
         SessionNoteToolKind::Write | SessionNoteToolKind::ApplyPatch => {
@@ -45,10 +45,10 @@ pub fn registration(
 }
 
 impl pl_agent_tool::Tool for NoteTool {
-    type Input = pl_core::context::OpaquePayload;
-    type Context = pl_core::tool::opaque::CallContext;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Input = any_agent::context::OpaquePayload;
+    type Context = any_agent::tool::opaque::CallContext;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -90,7 +90,7 @@ impl NoteTool {
             content_hash: String::new(),
             updated_at: 0,
         };
-        note.content_hash = pl_core::context::content_hash(note.content.as_bytes());
+        note.content_hash = any_agent::context::content_hash(note.content.as_bytes());
         let mut mutations = Vec::new();
         let result = match self.kind {
             SessionNoteToolKind::Read => {
@@ -135,7 +135,7 @@ impl NoteTool {
                         ToolError::new(tool_error(self.kind.name(), "note revision exhausted"))
                     })?;
                     note.content = content;
-                    note.content_hash = pl_core::context::content_hash(note.content.as_bytes());
+                    note.content_hash = any_agent::context::content_hash(note.content.as_bytes());
                     mutations.push(ExtensionMutation::Put {
                         id: NOTE_FORMAT.into(),
                         expected_revision: previous.map(|record| record.revision),

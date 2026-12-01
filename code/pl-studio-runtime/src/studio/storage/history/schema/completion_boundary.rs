@@ -134,9 +134,9 @@ pub(super) async fn validate_originals(db: &impl ConnectionTrait) -> Result<()> 
 
 /// Migration-only relocation. No normal writer can take over an unfinished body.
 async fn archive_unfinished_contents(db: &impl ConnectionTrait) -> Result<()> {
+    use crate::chat::ChatKey;
     use crate::{ChatAtom, ContentTarget};
     use conversation::content;
-    use pl_core::chat::ChatKey;
 
     db.execute_unprepared(
         "

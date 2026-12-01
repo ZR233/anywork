@@ -1,8 +1,8 @@
 //! Native task queries read the producer receipt carried by the canonical tool original.
 use std::sync::Arc;
 
-use pl_core::thread::cold::DurableToolTask;
-use pl_core::thread::{ToolDelivery, task::TaskRecord};
+use any_agent::thread::cold::DurableToolTask;
+use any_agent::thread::{ToolDelivery, task::TaskRecord};
 
 use crate::history::{HistoryBody, HistoryBodyRole, HistoryError, HistoryReader, Result};
 use serde_json::value::RawValue;
@@ -19,11 +19,17 @@ struct StoredToolTask {
 impl StoredToolTask {
     fn validate(&self, call_id: &str) -> Result<()> {
         let expected = match &self.delivery.outcome {
-            pl_core::thread::ToolOutcome::Succeeded => pl_core::thread::task::TaskStatus::Succeeded,
-            pl_core::thread::ToolOutcome::Failed(_) => pl_core::thread::task::TaskStatus::Failed,
-            pl_core::thread::ToolOutcome::Cancelled => pl_core::thread::task::TaskStatus::Cancelled,
-            pl_core::thread::ToolOutcome::Interrupted => {
-                pl_core::thread::task::TaskStatus::Interrupted
+            any_agent::thread::ToolOutcome::Succeeded => {
+                any_agent::thread::task::TaskStatus::Succeeded
+            }
+            any_agent::thread::ToolOutcome::Failed(_) => {
+                any_agent::thread::task::TaskStatus::Failed
+            }
+            any_agent::thread::ToolOutcome::Cancelled => {
+                any_agent::thread::task::TaskStatus::Cancelled
+            }
+            any_agent::thread::ToolOutcome::Interrupted => {
+                any_agent::thread::task::TaskStatus::Interrupted
             }
         };
         if self.task.id != format!("task:{call_id}")

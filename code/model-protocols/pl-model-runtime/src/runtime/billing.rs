@@ -1,14 +1,10 @@
 //! 从已提交的模型 attempt 事实构造稳定的计费记录。
 //!
-//! `pl-core` 只负责保存 opaque attempt 事实；模型 receipt 的解释属于本 crate。把这段解码
-//! 放在模型边界，Studio、其它宿主和历史查询都能复用同一套语义，而无需复制 provider
-//! receipt 解析或读取存储表。
+//! 模型回执的解释由模型层统一处理，执行器在边界提供冻结的请求和已提交的结果。
 
-use crate::completion::InferenceBillingRecord;
-use pl_core::thread::{AttemptOutcome, journal::AttemptUpdate};
-
-use pl_core::context::OpaquePayload;
-use pl_core::model::{ModelError, ModelFailureKind};
+use crate::completion::{InferenceAttemptOutcome, InferenceBillingRecord};
+use pl_model_types::context::OpaquePayload;
+use pl_model_types::model::{ApiCallEvent, ModelError, ModelFailureKind, ModelStepOutput};
 use serde::{Deserialize, Serialize};
 
 const SETTLEMENT_FORMAT: &str = "pl.model.sub-attempt-settlement";
@@ -97,7 +93,7 @@ impl ModelSubAttemptReceipt {
 
 /// Validates an original owner's settlement envelope and returns its frozen receipt.
 pub fn model_sub_attempt_receipt(
-    settlement: &pl_core::model::ApiCallEvent,
+    settlement: &ApiCallEvent,
 ) -> Result<ModelSubAttemptReceipt, ModelError> {
     let receipt: ModelSubAttemptReceipt =
         decode_sub_attempt(&settlement.payload, SETTLEMENT_VERSION)?;
@@ -154,37 +150,156 @@ pub fn model_sub_attempt_id(attempt: &str, generation: u32) -> String {
     format!("sub-attempt:{}:{attempt}:{generation}", attempt.len())
 }
 
-/// Reads the already counted settlement of a Core-committed result for context and throughput.
+/// Frozen facts from an invocation whose response the execution owner committed.
+#[derive(Debug, Clone, Copy)]
+pub struct CommittedModelBillingInput<'a> {
+    pub turn_id: &'a str,
+    pub attempt_id: &'a str,
+    pub request_metadata: Option<&'a OpaquePayload>,
+    pub output: &'a ModelStepOutput,
+}
+
+/// Original model material to read for one main attempt.
+#[derive(Debug, Clone, Copy)]
+pub enum ModelAttemptBillingInput<'a> {
+    Committed(CommittedModelBillingInput<'a>),
+    /// The owner did not commit the model output. A provider may still have succeeded and billed it.
+    Uncommitted {
+        turn_id: &'a str,
+        attempt_id: &'a str,
+        result: Result<&'a ModelStepOutput, &'a ModelError>,
+    },
+}
+
+/// Reads the already counted settlement of a committed result for context and throughput.
 pub fn model_committed_sub_attempt_billing(
-    attempt: &AttemptUpdate,
+    attempt: CommittedModelBillingInput<'_>,
 ) -> Result<Option<InferenceBillingRecord>, ModelError> {
-    let AttemptOutcome::Committed(output) = &attempt.outcome else {
-        return Ok(None);
+    model_attempt_billing(ModelAttemptBillingInput::Committed(attempt))
+        .map(|mut records| records.pop())
+}
+
+/// Reads the original settlements in generation order without repricing or filling missing usage.
+///
+/// A committed response with settlements must agree with its frozen request and final settlement.
+/// An uncommitted result retains each provider's recorded outcome and observed usage.
+pub fn model_attempt_billing(
+    attempt: ModelAttemptBillingInput<'_>,
+) -> Result<Vec<InferenceBillingRecord>, ModelError> {
+    match attempt {
+        ModelAttemptBillingInput::Committed(input) => {
+            let Some(frame) = super::thread_model::model_response_receipt(input.output)? else {
+                return Ok(Vec::new());
+            };
+            let records = decode_billing_records(
+                input.turn_id,
+                input.attempt_id,
+                &frame.response.settlements,
+            )?;
+            validate_committed_billing(input, &frame, &records)?;
+            Ok(records)
+        }
+        ModelAttemptBillingInput::Uncommitted {
+            turn_id,
+            attempt_id,
+            result,
+        } => {
+            let settlements = match result {
+                Ok(output) => super::thread_model::model_response_receipt(output)?
+                    .map(|frame| frame.response.settlements),
+                Err(error)
+                    if error
+                        .details
+                        .as_ref()
+                        .is_some_and(|details| details.format() == "pl.model.failure") =>
+                {
+                    super::thread_model::model_failure_receipt(error)?
+                        .map(|frame| frame.settlements)
+                }
+                Err(_) => None,
+            };
+            decode_billing_records(
+                turn_id,
+                attempt_id,
+                settlements.as_deref().unwrap_or_default(),
+            )
+        }
+    }
+}
+
+fn decode_billing_records(
+    turn_id: &str,
+    attempt_id: &str,
+    settlements: &[OpaquePayload],
+) -> Result<Vec<InferenceBillingRecord>, ModelError> {
+    settlements
+        .iter()
+        .enumerate()
+        .map(|(generation, payload)| {
+            model_sub_attempt_receipt(&ApiCallEvent {
+                turn_id: Some(turn_id.to_owned()),
+                attempt_id: attempt_id.to_owned(),
+                generation: u32::try_from(generation).map_err(invalid)?,
+                payload: payload.clone(),
+            })
+            .map(|receipt| receipt.billing)
+        })
+        .collect()
+}
+
+fn validate_committed_billing(
+    input: CommittedModelBillingInput<'_>,
+    frame: &super::thread_model::ModelResponseReceipt,
+    records: &[InferenceBillingRecord],
+) -> Result<(), ModelError> {
+    let Some((last, prior)) = records.split_last() else {
+        return Ok(());
     };
-    let Some(frame) = super::thread_model::model_response_receipt(output)? else {
-        return Ok(None);
-    };
-    let response = frame.response;
-    let Some(last) = response.settlements.last() else {
-        return Ok(None);
-    };
-    let generation = u32::try_from(response.settlements.len() - 1).map_err(invalid)?;
-    let receipt = model_sub_attempt_receipt(&pl_core::model::ApiCallEvent {
-        turn_id: Some(attempt.turn_id.clone()),
-        attempt_id: attempt.attempt_id.clone(),
-        generation,
-        payload: last.clone(),
+    if input.output.attempt_id != input.attempt_id {
+        return Err(invalid(std::io::Error::other(
+            "committed response belongs to another attempt",
+        )));
+    }
+    let metadata = input.request_metadata.ok_or_else(|| {
+        invalid(std::io::Error::other(
+            "committed response has no frozen request binding",
+        ))
     })?;
-    if receipt.billing.accounting != response.accounting
-        || receipt.billing.attempt.as_ref().is_none_or(|metadata| {
-            metadata.outcome != crate::completion::InferenceAttemptOutcome::Succeeded
+    let request = super::thread_model::model_request_receipt(metadata)?;
+    let binding = &request.binding;
+    if *binding != frame.binding
+        || records.iter().any(|record| {
+            record.account_id != binding.account_id
+                || record.model_id.as_deref() != Some(binding.model_id.as_str())
+                || record.purpose.as_deref() != Some(binding.purpose.as_str())
+                || record.context_window != binding.context_window
+        })
+        || last.requested_service_tier != request.requested_service_tier
+        || last.effort != request.reasoning.and_then(|reasoning| reasoning.effort)
+    {
+        return Err(invalid(std::io::Error::other(
+            "committed response differs from the frozen request binding",
+        )));
+    }
+    let response = &frame.response;
+    if last.accounting != response.accounting
+        || input.output.usage != super::thread_model::usage(&response.accounting.usage)
+        || last.attempt.as_ref().is_none_or(|metadata| {
+            metadata.outcome != InferenceAttemptOutcome::Succeeded
+                || metadata.usage_is_terminal != response.usage_is_terminal
+                || prior.iter().any(|record| {
+                    record.attempt.as_ref().is_none_or(|earlier| {
+                        earlier.outcome == InferenceAttemptOutcome::Succeeded
+                            || earlier.logical_request_id != metadata.logical_request_id
+                    })
+                })
         })
     {
         return Err(invalid(std::io::Error::other(
             "settlement does not describe the committed response",
         )));
     }
-    Ok(Some(receipt.billing))
+    Ok(())
 }
 
 fn invalid(source: impl std::error::Error + Send + Sync + 'static) -> ModelError {

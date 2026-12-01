@@ -3,14 +3,14 @@
 use super::ThreadAssemblyError;
 use super::tools::{StudioCommandBinding, StudioGitBinding};
 use crate::resource_store::FileResourceStore;
-use pl_agent_tool::{Tool, ToolDefinition};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
         opaque::{ToolAuthorization, ToolError, ToolExposure},
     },
 };
+use pl_agent_tool::{Tool, ToolDefinition};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_native_tool},
     invocation::WorkspaceInvocation,

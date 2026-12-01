@@ -94,7 +94,7 @@ struct TodoDocument {
 /// # Errors
 /// Rejects unsupported producer versions and malformed checklist data.
 pub fn saved_snapshot(
-    payload: &pl_core::context::OpaquePayload,
+    payload: &any_agent::context::OpaquePayload,
     call_id: String,
 ) -> Result<TodoListSnapshot, PureError> {
     if payload.format() != "pl.tool.todo" || payload.version() != 1 {
@@ -161,22 +161,23 @@ impl pl_agent_tool::typed::TypedTool for TodoUpdateTool {
     const NAME: &'static str = TODO_UPDATE_TOOL_NAME;
     const DESCRIPTION: &'static str = TODO_UPDATE_TOOL_DESCRIPTION;
     type Args = TodoListInput;
-    type Context = pl_core::tool::opaque::CallContext;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Context = any_agent::tool::opaque::CallContext;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     async fn execute(
         &self,
         input: Self::Args,
-        context: pl_core::tool::opaque::CallContext,
-    ) -> Result<pl_core::tool::ToolOutput, pl_core::tool::opaque::ToolError> {
-        let decode = |source: PureError| pl_core::tool::opaque::ToolError::new(source);
+        context: any_agent::tool::opaque::CallContext,
+    ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
+        let decode = |source: PureError| any_agent::tool::opaque::ToolError::new(source);
         let document = todo_document(input).map_err(decode)?;
         let encoded =
-            serde_json::to_string(&document).map_err(pl_core::tool::opaque::ToolError::new)?;
-        let data = serde_json::to_value(document).map_err(pl_core::tool::opaque::ToolError::new)?;
-        let payload = pl_core::context::OpaquePayload::new("pl.tool.todo", 1, encoded)
-            .map_err(pl_core::tool::opaque::ToolError::new)?;
+            serde_json::to_string(&document).map_err(any_agent::tool::opaque::ToolError::new)?;
+        let data =
+            serde_json::to_value(document).map_err(any_agent::tool::opaque::ToolError::new)?;
+        let payload = any_agent::context::OpaquePayload::new("pl.tool.todo", 1, encoded)
+            .map_err(any_agent::tool::opaque::ToolError::new)?;
         let previous = context.extensions.get("pl.tool.todo");
         if previous.is_some_and(|record| {
             record.payload.format() != "pl.tool.todo" || record.payload.version() != 1
@@ -188,13 +189,13 @@ impl pl_agent_tool::typed::TypedTool for TodoUpdateTool {
         let mutations = if previous.is_some_and(|record| record.payload == payload) {
             Vec::new()
         } else {
-            vec![pl_core::thread::extensions::ExtensionMutation::Put {
+            vec![any_agent::thread::extensions::ExtensionMutation::Put {
                 id: "pl.tool.todo".into(),
                 expected_revision: previous.map(|record| record.revision),
                 payload,
             }]
         };
-        Ok(pl_core::tool::ToolOutput::json(data).with_extension_mutations(mutations))
+        Ok(any_agent::tool::ToolOutput::json(data).with_extension_mutations(mutations))
     }
 }
 

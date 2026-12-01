@@ -1,7 +1,7 @@
 //! Archive only a target-confirmed prefix. Unknown output cannot be recovered by replay.
 use super::{CommandOutputArchive, ExecFailure};
 use crate::command::CommandOutputSnapshot;
-use pl_core::{context::ResourceReference, tool::opaque::ToolError};
+use any_agent::{context::ResourceReference, tool::opaque::ToolError};
 pub(super) async fn retain<A: CommandOutputArchive>(
     archive: &A,
     thread_id: &str,

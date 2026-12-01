@@ -29,7 +29,7 @@ async fn hot_patch_and_query_do_not_wait_for_the_catalog_write_lock() -> Result<
                 worker_events.begin_native_observation("root").as_ref(),
                 crate::ThreadStatus::Running,
                 2,
-                &pl_core::thread::ThreadSnapshot::default(),
+                &any_agent::thread::ThreadSnapshot::default(),
                 None,
             )?;
             worker_events.read_thread_metadata("root", "contention-test")
@@ -69,7 +69,7 @@ async fn update_uses_the_request_baseline_not_a_later_runtime_row() -> Result<()
         events.begin_native_observation("root").as_ref(),
         crate::ThreadStatus::Running,
         2,
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         None,
     )?;
     events
@@ -143,7 +143,7 @@ async fn explicit_close_intent_survives_hot_mode_message_and_generic_closed_cand
         events.begin_native_observation("child").as_ref(),
         crate::ThreadStatus::Running,
         3,
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         None,
     )?;
     let (_, baseline_agent) = events.directory_facts("child").expect("facts");
@@ -274,7 +274,7 @@ async fn queued_close_restoration_reads_latest_durable_ack_and_never_regresses()
         events.begin_native_observation("child").as_ref(),
         crate::ThreadStatus::Idle,
         6,
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         None,
     )?;
     assert_eq!(

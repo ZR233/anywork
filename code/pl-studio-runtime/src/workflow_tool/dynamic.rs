@@ -11,9 +11,7 @@ use super::state::validate_session_state_size;
 use crate::thread_mode_id::MODE_EXTENSION;
 use crate::tool_json::{JsonToolInput, json_output, put_extension};
 use crate::workflow_tool::WorkflowSessionState;
-use pl_agent_tool::typed::{input_schema_for, output_schema_for};
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     model::ToolPresentationContract,
     tool::{
@@ -21,6 +19,8 @@ use pl_core::{
         opaque::{CallContext, Registration, ToolError, ToolExposure},
     },
 };
+use pl_agent_tool::typed::{input_schema_for, output_schema_for};
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
 use pl_tool::binding::{BindingError, prepare_registration};
 
@@ -155,7 +155,7 @@ impl Tool for ThreadWorkflowTool {
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let input = JsonToolInput::new(&input)?;
         let saved = context

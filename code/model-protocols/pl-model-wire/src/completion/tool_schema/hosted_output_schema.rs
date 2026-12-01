@@ -44,7 +44,7 @@ impl<'a> HostedOutputSchemaResources<'a> {
         // resource. An anonymous author's relative references cannot use the generated ID.
         if let serde_json::map::Entry::Vacant(entry) = resource.entry("$id") {
             let identity = serde_json::json!([tool_name, schema]).to_string();
-            let digest = pl_core::context::content_hash(identity.as_bytes());
+            let digest = pl_model_types::context::content_hash(identity.as_bytes());
             let id = format!("https://anywork.invalid/responses/tool-output/{digest}");
             self.register(Url::parse(&id).expect("generated schema URI"), schema)?;
             entry.insert(id.into());

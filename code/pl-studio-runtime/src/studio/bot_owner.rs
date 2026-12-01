@@ -1,11 +1,11 @@
 //! Frozen bot ownership of native sessions.
 
+#[cfg(test)]
+use any_agent::context::OpaquePayload;
+use any_agent::thread::ThreadSnapshot;
 use anyhow::Result;
 #[cfg(test)]
 use anyhow::bail;
-#[cfg(test)]
-use pl_core::context::OpaquePayload;
-use pl_core::thread::ThreadSnapshot;
 
 pub(crate) const BOT_OWNER_EXTENSION: &str = "studio.bot-owner";
 

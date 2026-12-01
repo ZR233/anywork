@@ -1,5 +1,5 @@
 use crate::{PureError, Result};
-use pl_core::context::OpaquePayload;
+use any_agent::context::OpaquePayload;
 
 use super::{
     AgentInstructionShape, InstructionBlock, InstructionSnapshot, InstructionSourceKind,
@@ -167,7 +167,7 @@ fn validate_agent_hash(blocks: &[&InstructionBlock], expected_hash: &str) -> Res
             "the frozen Agent content identity is missing or ambiguous",
         ));
     }
-    let actual = pl_core::context::content_hash(blocks[0].content.as_bytes());
+    let actual = any_agent::context::content_hash(blocks[0].content.as_bytes());
     if actual != expected_hash {
         return Err(invalid(
             "the Agent source disagrees with its frozen content identity",

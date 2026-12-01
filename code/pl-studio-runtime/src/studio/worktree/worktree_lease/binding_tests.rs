@@ -208,7 +208,7 @@ async fn hydrated_active_binding_surfaces_a_real_revision_conflict_without_an_ac
     let mut conflicting = active.clone();
     conflicting.base_commit = "b".repeat(40);
     let payload = serde_json::to_string(&conflicting)?;
-    let hash = pl_core::context::content_hash(payload.as_bytes());
+    let hash = any_agent::context::content_hash(payload.as_bytes());
     let changed = store
         .database()
         .execute_raw(Statement::from_sql_and_values(

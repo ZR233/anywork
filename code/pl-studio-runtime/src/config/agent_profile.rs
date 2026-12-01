@@ -518,7 +518,7 @@ fn load_user_profile(path: &Path, include_disabled: bool) -> Result<Option<Agent
     if !profile.enabled && !include_disabled {
         return Ok(None);
     }
-    let revision = pl_core::context::content_hash(
+    let revision = any_agent::context::content_hash(
         toml::to_string(&profile)
             .map_err(|error| {
                 PureError::ConfigError(format!("failed to serialize Profile revision: {error}"))
@@ -542,7 +542,7 @@ fn load_user_profile(path: &Path, include_disabled: bool) -> Result<Option<Agent
     };
     current.definition.content_hash = match &current.binding {
         AgentBinding::Native(_) => with_content_hash(current.freeze_native()?).content_hash,
-        AgentBinding::Acp(_) => pl_core::context::content_hash(
+        AgentBinding::Acp(_) => any_agent::context::content_hash(
             &serde_json::to_vec(&current).expect("Agent Profile must serialize"),
         ),
     };
@@ -660,7 +660,7 @@ pub(super) fn validate_profile_id(profile_id: &str) -> Result<()> {
 fn with_content_hash(mut snapshot: AgentProfileSnapshot) -> AgentProfileSnapshot {
     let mut hashable = snapshot.clone();
     hashable.content_hash.clear();
-    snapshot.content_hash = pl_core::context::content_hash(
+    snapshot.content_hash = any_agent::context::content_hash(
         &serde_json::to_vec(&hashable).expect("Agent Profile snapshot must serialize"),
     );
     snapshot

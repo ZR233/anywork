@@ -25,7 +25,7 @@ pub enum StudioInteractionError {
 pub fn project_thread_interaction(
     thread_id: &str,
     local_id: &str,
-    snapshot: &pl_core::thread::ThreadSnapshot,
+    snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> Result<Option<InteractionRequest>, StudioInteractionError> {
     match (
         snapshot.permissions.get(local_id),
@@ -51,7 +51,7 @@ pub fn project_thread_interaction(
 /// so Plan diagnostics and terminal records cannot drift between the two surfaces.
 pub(crate) fn project_pending_child_interactions(
     thread_id: &str,
-    snapshot: &pl_core::thread::ThreadSnapshot,
+    snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> Result<Vec<ChildInteractionSummary>, StudioInteractionError> {
     let mut summaries = Vec::new();
     for local_id in snapshot
@@ -72,7 +72,7 @@ pub(crate) fn project_pending_child_interactions(
     Ok(summaries)
 }
 
-fn is_child_plan_diagnostic(snapshot: &pl_core::thread::ThreadSnapshot, local_id: &str) -> bool {
+fn is_child_plan_diagnostic(snapshot: &any_agent::thread::ThreadSnapshot, local_id: &str) -> bool {
     snapshot.interactions.get(local_id).is_some_and(|record| {
         record.request.payload.format() == crate::plan_tool::PLAN_CONFIRMATION_FORMAT
     })

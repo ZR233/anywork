@@ -147,7 +147,7 @@ assert_eq!(explicit_null.data(), Some(&JsonValue::Null));
 ## Anywork 宿主绑定
 
 原 `pl_core::tool::opaque::Tool` 已迁至本库；raw/dynamic 作者直接实现 `pl_agent_tool::Tool`，
-普通 JSON 作者使用上述 typed 层。Anywork 的固定端点为 `pl_core::tool::opaque::RuntimeTool`。
+普通 JSON 作者使用上述 typed 层。Anywork 的固定端点为 `any_agent::tool::opaque::RuntimeTool`。
 
 - 原生作者使用 `pl_tool::binding::prepare_native_tool` 交付 `ToolOutput` 和 `ToolError`。
   `ToolOutput::new` 接收 `ToolResult<ContextContent>`，可明确提供 `Text`、`Media` 等内容。

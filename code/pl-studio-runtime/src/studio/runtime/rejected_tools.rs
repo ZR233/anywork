@@ -1,6 +1,6 @@
 //! Owns failed candidate closures across refresh retries and cancelled shutdown waiters.
-use pl_core::{
-    thread::{RuntimeBundle, ThreadError, ThreadHandle, ThreadSnapshot},
+use any_agent::{
+    thread::{AgentHost, RuntimeBundle, ThreadError, ThreadSnapshot},
     tool::opaque::{RejectedTools, ToolError},
 };
 use std::sync::{Arc, Mutex};
@@ -10,7 +10,7 @@ pub(crate) struct NativeToolCandidates {
     entries: Arc<Mutex<Vec<Arc<Entry>>>>,
 }
 struct Entry {
-    thread: ThreadHandle,
+    thread: AgentHost,
     operation: Option<String>,
     gate: tokio::sync::Mutex<()>,
     resources: Mutex<Option<Resources>>,
@@ -65,20 +65,20 @@ impl NativeToolCandidates {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
     }
-    pub(crate) fn retain(&self, thread: ThreadHandle, resources: Box<RejectedTools>) {
+    pub(crate) fn retain(&self, thread: AgentHost, resources: Box<RejectedTools>) {
         self.insert(thread, Resources::Rejected(resources), None);
     }
 
     pub(crate) async fn stage_runtime_bundle(
         &self,
-        thread: ThreadHandle,
-        update: pl_core::thread::RuntimeBundle,
-    ) -> anyhow::Result<pl_core::thread::RuntimeBundleReceipt> {
+        thread: AgentHost,
+        update: any_agent::thread::RuntimeBundle,
+    ) -> anyhow::Result<any_agent::thread::RuntimeBundleReceipt> {
         let owner = thread.clone();
         let operation = format!("install Native resources {}", update.desired);
         self.transfer(thread, operation, async move {
             owner
-                .install_runtime_bundle(update)
+                .apply_runtime_update(update)
                 .await
                 .map_err(TransferFailure::Core)
         })
@@ -89,7 +89,7 @@ impl NativeToolCandidates {
     /// transfer any unfinished persistence/recovery obligation before returning an error.
     pub(super) async fn reconfigure<T, F, C>(
         &self,
-        thread: ThreadHandle,
+        thread: AgentHost,
         update: RuntimeBundle,
         operation: String,
         complete: F,
@@ -102,7 +102,7 @@ impl NativeToolCandidates {
         let owner = thread.clone();
         self.transfer(thread, operation, async move {
             let receipt = owner
-                .install_runtime_bundle(update)
+                .apply_runtime_update(update)
                 .await
                 .map_err(TransferFailure::Core)?;
             let snapshot = receipt
@@ -116,7 +116,7 @@ impl NativeToolCandidates {
 
     async fn transfer<T: Send + 'static>(
         &self,
-        thread: ThreadHandle,
+        thread: AgentHost,
         operation: String,
         transfer: impl std::future::Future<Output = Result<T, TransferFailure>> + Send + 'static,
     ) -> anyhow::Result<T> {
@@ -165,7 +165,7 @@ impl NativeToolCandidates {
 
     fn insert(
         &self,
-        thread: ThreadHandle,
+        thread: AgentHost,
         resources: Resources,
         operation: Option<String>,
     ) -> Arc<Entry> {
@@ -181,7 +181,7 @@ impl NativeToolCandidates {
             .push(entry.clone());
         entry
     }
-    pub(crate) async fn retry(&self, thread: Option<&ThreadHandle>) -> anyhow::Result<()> {
+    pub(crate) async fn retry(&self, thread: Option<&AgentHost>) -> anyhow::Result<()> {
         let entries = self
             .entries
             .lock()
@@ -294,7 +294,7 @@ impl RejectedToolOwners {
         Self { sessions }
     }
 
-    fn pool(&self, thread: &ThreadHandle) -> anyhow::Result<NativeToolCandidates> {
+    fn pool(&self, thread: &AgentHost) -> anyhow::Result<NativeToolCandidates> {
         let sessions = self.sessions.upgrade().ok_or(ThreadError::Closed)?;
         sessions
             .resident_sessions()
@@ -305,7 +305,7 @@ impl RejectedToolOwners {
     }
     pub(super) async fn reconfigure<T, F, C>(
         &self,
-        thread: ThreadHandle,
+        thread: AgentHost,
         update: RuntimeBundle,
         operation: String,
         complete: F,
@@ -319,7 +319,7 @@ impl RejectedToolOwners {
             .reconfigure(thread, update, operation, complete)
             .await
     }
-    pub(super) async fn retry(&self, thread: Option<&ThreadHandle>) -> anyhow::Result<()> {
+    pub(super) async fn retry(&self, thread: Option<&AgentHost>) -> anyhow::Result<()> {
         if let Some(thread) = thread {
             return self.pool(thread)?.retry(Some(thread)).await;
         }

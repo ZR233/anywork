@@ -12,7 +12,7 @@ flowchart LR
   C --> A["anywork_client 公共 API"]
   A --> P["类型化传输端口 (Transport Ports)"]
   F["FRB 适配器 (Adapter)"] -.实现.-> P
-  F --> R["Rust 运行时 / pl-core"]
+  F --> R["Rust 运行时 / any-agent"]
   R --> F
   A --> C
   C --> V

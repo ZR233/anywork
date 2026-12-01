@@ -4,14 +4,14 @@ use super::{
     thread::{json_text, map_error, map_output, mcp_context},
 };
 use crate::media::{DomainMediaHost, ToolMediaHost};
-use pl_agent_tool::typed::TypedTool;
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
     },
 };
+use pl_agent_tool::typed::TypedTool;
 use std::sync::Arc;
 
 type List = pl_tool_mcp::list_resources::ListMcpResources<McpTurnLease>;
@@ -113,7 +113,7 @@ enum ResourceTool<H> {
 
 pub struct ThreadMcpResourceTool<H> {
     definition: pl_agent_tool::ToolDefinition,
-    authorization: pl_core::tool::opaque::ToolAuthorization,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
     inner: ResourceTool<H>,
 }
 
@@ -143,7 +143,7 @@ impl<H: ToolMediaHost> ThreadMcpResourceTool<H> {
 
     pub fn registration(
         self,
-        prepared: pl_core::tool::opaque::PreparedRegistration,
+        prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
         let authorization = self.authorization.clone();
         prepared

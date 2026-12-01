@@ -210,7 +210,7 @@ fn saved_streaming_prefix(home: &Path, id: &str, head: &str) -> Result<Option<su
     let Some(call) = saved.current.model_call.as_ref() else {
         return Ok(None);
     };
-    let pl_core::thread::current::SavedModelPhase::Streaming { stream } = &call.phase else {
+    let any_agent::thread::current::SavedModelPhase::Streaming { stream } = &call.phase else {
         return Ok(None);
     };
     let stream = pl_model::completion::ModelStreamCurrent::decode(stream)?;

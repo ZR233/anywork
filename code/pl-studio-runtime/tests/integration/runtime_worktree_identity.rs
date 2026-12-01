@@ -202,7 +202,7 @@ async fn lease_fact(home: &Path, id: &str, preserve: bool) -> Result<serde_json:
         let result = db.execute_raw(Statement::from_sql_and_values(
             DbBackend::Sqlite,
             "UPDATE studio_objects SET revision=?,payload_json=?,payload_hash=? WHERE owner_kind='agent' AND owner_id=? AND object_kind='worktreeLease'",
-            [revision.into(), payload.clone().into(), pl_core::context::content_hash(payload.as_bytes()).into(), id.into()],
+            [revision.into(), payload.clone().into(), any_agent::context::content_hash(payload.as_bytes()).into(), id.into()],
         )).await?;
         ensure!(result.rows_affected() == 1);
     }

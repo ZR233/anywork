@@ -12,7 +12,7 @@ use crate::runtime::transport_policy::{
     MODEL_MAX_RETRIES, RESPONSES_WEBSOCKET_MAX_RETRIES, model_request_retry_delay,
 };
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
-use pl_core::model::{ModelContextRecovery, ModelRecoveryPhase};
+use pl_model_types::model::{ModelContextRecovery, ModelRecoveryPhase};
 use pl_protocol::{
     ProviderFailureKind, ProviderFailureStage, ProviderRecovery, PureError, RetryDisposition,
 };
@@ -25,7 +25,7 @@ type Outcome = std::result::Result<CompletionResponse, CompletionFailure>;
 pub(crate) struct InvocationReport {
     pub(crate) stop: Option<ModelRecoveryStopReason>,
     pub(crate) recovery: Option<ModelContextRecovery>,
-    pub(crate) settlements: Vec<pl_core::context::OpaquePayload>,
+    pub(crate) settlements: Vec<pl_model_types::context::OpaquePayload>,
     pub(crate) retry: Option<u32>,
     pub(crate) usage_is_terminal: bool,
 }
@@ -192,9 +192,9 @@ impl ModelRuntime {
                     let mut reconnected_emitted = false;
                     let reconnect_arg = pending_reconnect.as_ref().map(|(at, retry, fallback)| {
                         (
-                            pl_core::model::ModelConnectionFact {
+                            pl_model_types::model::ModelConnectionFact {
                                 generation,
-                                kind: pl_core::model::ModelConnectionEventKind::Reconnected,
+                                kind: pl_model_types::model::ModelConnectionEventKind::Reconnected,
                                 transport: transport.trace_label().to_owned(),
                                 fallback_transport: fallback.clone(),
                                 retry: *retry,
@@ -334,9 +334,9 @@ impl ModelRuntime {
                         }
                     }
                     if pending_reconnect.is_none() {
-                        let fact = pl_core::model::ModelConnectionFact {
+                        let fact = pl_model_types::model::ModelConnectionFact {
                             generation: context.current_generation(),
-                            kind: pl_core::model::ModelConnectionEventKind::Disconnected,
+                            kind: pl_model_types::model::ModelConnectionEventKind::Disconnected,
                             transport: transport.trace_label().to_owned(),
                             fallback_transport,
                             retry,
@@ -346,8 +346,8 @@ impl ModelRuntime {
                             duration_ms: None,
                         };
                         match context.admit_connection(fact, current.as_deref_mut()).await {
-                            Ok(()) | Err(pl_core::model::ModelMemberError::Closed) => {}
-                            Err(pl_core::model::ModelMemberError::Cancelled) => {
+                            Ok(()) | Err(pl_model_types::model::ModelMemberError::Closed) => {}
+                            Err(pl_model_types::model::ModelMemberError::Cancelled) => {
                                 error.cancelled = true;
                                 report.stop = Some(ModelRecoveryStopReason::Cancelled);
                             }
@@ -411,7 +411,7 @@ impl ModelRuntime {
             if retry >= MODEL_MAX_RETRIES {
                 report.stop = Some(ModelRecoveryStopReason::BudgetExhausted);
                 if let Some(progress) = &context.progress {
-                    progress.finish_recovery(pl_core::model::ModelRecoveryPhase::Exhausted);
+                    progress.finish_recovery(pl_model_types::model::ModelRecoveryPhase::Exhausted);
                 }
                 return Err(preserve_recovery_failure(attachment_repair.take(), error));
             }
@@ -498,9 +498,9 @@ impl ModelRuntime {
                         *pending_fallback = fallback;
                     }
                 } else {
-                    let fact = pl_core::model::ModelConnectionFact {
+                    let fact = pl_model_types::model::ModelConnectionFact {
                         generation: context.current_generation(),
-                        kind: pl_core::model::ModelConnectionEventKind::Disconnected,
+                        kind: pl_model_types::model::ModelConnectionEventKind::Disconnected,
                         transport: transport.trace_label().to_owned(),
                         fallback_transport: fallback.clone(),
                         retry,
@@ -513,12 +513,12 @@ impl ModelRuntime {
                         Ok(()) => {
                             pending_reconnect = Some((std::time::Instant::now(), retry, fallback))
                         }
-                        Err(pl_core::model::ModelMemberError::Cancelled) => {
+                        Err(pl_model_types::model::ModelMemberError::Cancelled) => {
                             error.cancelled = true;
                             report.stop = Some(ModelRecoveryStopReason::Cancelled);
                             return Err(error);
                         }
-                        Err(pl_core::model::ModelMemberError::Closed) => {}
+                        Err(pl_model_types::model::ModelMemberError::Closed) => {}
                         Err(cause) => {
                             report.stop = Some(ModelRecoveryStopReason::SaveFailed);
                             return Err(

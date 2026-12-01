@@ -1,8 +1,8 @@
 //! Frozen schema-24 conversation decoding for the explicit legacy migration boundary.
 
 use super::{integer, statement};
+use crate::chat::{ChatItem, ChatItemHeader, ChatKey};
 use anyhow::{Context, Result, ensure};
-use pl_core::chat::{ChatItem, ChatItemHeader, ChatKey};
 use sea_orm::{ConnectionTrait, QueryResult};
 use std::sync::Arc;
 

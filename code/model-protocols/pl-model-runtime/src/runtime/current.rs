@@ -2,7 +2,7 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use pl_core::{
+use pl_model_types::{
     context::OpaquePayload,
     model::{CurrentCaptureHandle, CurrentCaptureReceiver, ModelError, ModelFailureKind},
 };
@@ -167,7 +167,6 @@ impl CurrentProducer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_core::thread::current::RuntimeEpoch;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
         time::Duration,
@@ -197,15 +196,14 @@ mod tests {
                 .await
         });
         tokio::time::advance(Duration::from_millis(400)).await;
-        let epoch = RuntimeEpoch::new();
         handle
-            .capture(epoch, "attempt", CancellationToken::new())
+            .capture("attempt", CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         tokio::time::advance(Duration::from_millis(400)).await;
         handle
-            .capture(epoch, "attempt", CancellationToken::new())
+            .capture("attempt", CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(drops.load(Ordering::SeqCst), 0);

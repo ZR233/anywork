@@ -44,7 +44,7 @@ pub(super) enum CatalogPreparation {
         policy_key: String,
         policies: std::collections::BTreeMap<
             String,
-            pl_core::tool::execution_policy::ExecutionPolicyHandle,
+            any_agent::tool::execution_policy::ExecutionPolicyHandle,
         >,
     },
 }
@@ -87,7 +87,7 @@ impl StudioThreadFactory {
                 self.lsp_binding_updates(),
             )),
             incarnation: std::sync::Arc::new(()),
-            authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
+            authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             catalog: None,
             policy_key: approval_policy_key(assembly.config, assembly.route),
             policies: Default::default(),
@@ -197,7 +197,7 @@ impl StudioThreadFactory {
                 })?,
         };
         if cancellation.is_cancelled() {
-            return Err(pl_core::thread::ThreadError::Cancelled.into());
+            return Err(any_agent::thread::ThreadError::Cancelled.into());
         }
         let identity = match &remote {
             Some(host) => crate::studio::worktree::worktree_lease::WorkspaceIdentity::canonical(

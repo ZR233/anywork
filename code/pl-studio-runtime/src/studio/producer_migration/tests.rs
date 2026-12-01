@@ -32,7 +32,7 @@ const LEGACY_AUX_BUDGET: &str = r#"{
 #[test]
 fn auxiliary_billing_v1_converts_account_identity_and_keeps_frozen_facts() {
     let payload =
-        pl_core::context::OpaquePayload::new("pl.studio.auxiliary-billing", 1, LEGACY_AUX_BUDGET)
+        any_agent::context::OpaquePayload::new("pl.studio.auxiliary-billing", 1, LEGACY_AUX_BUDGET)
             .unwrap();
     let payload = normalize(&payload).unwrap().unwrap();
     let receipt: AuxiliaryBillingReceipt = serde_json::from_str(payload.content()).unwrap();
@@ -75,7 +75,7 @@ fn auxiliary_billing_v1_without_observation_keeps_configured_model_unknown() {
             r#""reasoningEffort": null,"#,
         );
     let payload =
-        pl_core::context::OpaquePayload::new("pl.studio.auxiliary-billing", 1, legacy).unwrap();
+        any_agent::context::OpaquePayload::new("pl.studio.auxiliary-billing", 1, legacy).unwrap();
     let payload = normalize(&payload).unwrap().unwrap();
     let receipt: AuxiliaryBillingReceipt = serde_json::from_str(payload.content()).unwrap();
     let record = &receipt.billing;
@@ -117,7 +117,8 @@ const LEGACY_COMPACTION: &str = r#"{
 #[test]
 fn compaction_receipt_v1_converts_legacy_binding_into_current_account_semantics() {
     let payload =
-        pl_core::context::OpaquePayload::new("pl.studio.compaction", 1, LEGACY_COMPACTION).unwrap();
+        any_agent::context::OpaquePayload::new("pl.studio.compaction", 1, LEGACY_COMPACTION)
+            .unwrap();
     let payload = normalize(&payload).unwrap().unwrap();
     let receipt =
         crate::context_preparation::decode_receipt(payload.version(), payload.content()).unwrap();
@@ -134,6 +135,6 @@ fn compaction_receipt_v1_converts_legacy_binding_into_current_account_semantics(
 #[test]
 fn unsupported_auxiliary_versions_fail_without_guessing() {
     let payload =
-        pl_core::context::OpaquePayload::new("pl.studio.auxiliary-billing", 9, "{}").unwrap();
+        any_agent::context::OpaquePayload::new("pl.studio.auxiliary-billing", 9, "{}").unwrap();
     assert!(normalize(&payload).is_err());
 }

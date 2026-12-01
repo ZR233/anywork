@@ -1,14 +1,14 @@
 //! Projects the admitted thread's runtime facts for model context construction.
-use pl_core::thread::context_preparation::ContextPreparationRequest;
+use any_agent::thread::context_preparation::ContextPreparationRequest;
 
 use super::compaction::receipt_error;
 
 pub(super) fn append_preview_facts(
-    records: &mut Vec<pl_core::context::ContextRecord>,
-    facts: &[pl_core::thread::RuntimeFact],
+    records: &mut Vec<any_agent::context::ContextRecord>,
+    facts: &[any_agent::thread::RuntimeFact],
     sequence: u64,
 ) {
-    use pl_core::context::{ContextRecord, ContextSource};
+    use any_agent::context::{ContextRecord, ContextSource};
     for fact in facts {
         let source = ContextSource::RuntimeFact {
             source_id: fact.source_id.clone(),
@@ -35,8 +35,8 @@ pub(super) fn append_preview_facts(
 pub(super) fn current_facts(
     request: &ContextPreparationRequest,
     mode: Option<&crate::mode::RegisteredThreadMode>,
-) -> Result<Vec<pl_core::thread::RuntimeFact>, pl_core::model::ModelError> {
-    use pl_core::{context::ContextContent, thread::RuntimeFact};
+) -> Result<Vec<any_agent::thread::RuntimeFact>, any_agent::model::ModelError> {
+    use any_agent::{context::ContextContent, thread::RuntimeFact};
     let mut facts = request
         .current_facts
         .iter()
@@ -123,7 +123,7 @@ pub(super) fn current_facts(
         let snapshot =
             crate::instruction::decode_snapshot(&record.payload).map_err(receipt_error)?;
         for record in snapshot.context_records(&request.model.thread_id) {
-            if let pl_core::context::ContextSource::RuntimeFact { source_id } = record.source {
+            if let any_agent::context::ContextSource::RuntimeFact { source_id } = record.source {
                 facts.insert(
                     source_id.clone(),
                     RuntimeFact {

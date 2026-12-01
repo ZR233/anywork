@@ -5,7 +5,7 @@
 //! automatically retry an unknown outcome.
 
 use crate::AttachmentModality;
-use pl_core::context::ResourceReference;
+use any_agent::context::ResourceReference;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
 use tokio_util::sync::CancellationToken;

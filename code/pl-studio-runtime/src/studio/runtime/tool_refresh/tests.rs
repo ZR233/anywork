@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use any_agent::tool::opaque::RegistryError;
 use anyhow::Context as _;
-use pl_core::tool::opaque::RegistryError;
 
 use super::*;
 use crate::studio::bot_archive_test_host::BotArchiveTestHost;
@@ -202,6 +202,76 @@ async fn catalog_refresh_retries_a_previous_fingerprint_after_another_bundle_ins
 }
 
 #[tokio::test]
+async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::Result<()> {
+    let root = tempfile::tempdir()?;
+    let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
+    let runtime = &host.runtime;
+    let result = async {
+        runtime.tool_refresh.stopping.cancel();
+        background_task::finish(&runtime.tool_refresh.task).await?;
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace)?;
+        let project = runtime.open_project(&workspace).await?;
+        let record = runtime.create_thread(&project.id, "Catalog").await?;
+        let thread = runtime.ensure_thread_owner(&record.id).await?;
+        let snapshot = thread.snapshot();
+        let configuration = NativeModelConfiguration::resolve(&runtime.config_runtime, &snapshot)?;
+        let identity = configuration.model.identity().to_owned();
+        anyhow::ensure!(snapshot.model_available);
+        anyhow::ensure!(
+            snapshot.runtime_bundle.model_identity.as_deref() == Some(identity.as_str())
+        );
+
+        let session = runtime.require_session(&record.id)?;
+        let resources = session.native_resources(&thread)?;
+        let candidate = configuration
+            .prepare_bundle(
+                NativeBundleOwner {
+                    id: &record.id,
+                    session: &session,
+                    factory: &runtime.thread_factory,
+                    config: &runtime.config_runtime,
+                    thread: &thread,
+                    snapshot: &snapshot,
+                    bot_tools_enabled: Some(false),
+                },
+                tokio_util::sync::CancellationToken::new(),
+                "same-route-catalog".into(),
+                || true,
+            )
+            .await?;
+        let carried_identity = candidate
+            .model
+            .as_ref()
+            .map(|model| model.identity().to_owned());
+        anyhow::ensure!(!candidate.wait_for_model_before_input);
+        let installed = tokio::time::timeout(REFRESH_TIMEOUT, async {
+            resources
+                .candidates
+                .stage_runtime_bundle(thread, candidate)
+                .await?
+                .installed()
+                .await
+                .map_err(anyhow::Error::new)
+        })
+        .await??;
+        anyhow::ensure!(
+            carried_identity.as_deref() == Some(identity.as_str()),
+            "a same-route catalog candidate must forward the freshly prepared model policy"
+        );
+        anyhow::ensure!(
+            installed.runtime_bundle.model_identity == snapshot.runtime_bundle.model_identity
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    result?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn prepared_catalog_matches_the_bot_authorization_in_its_sources() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let host = BotArchiveTestHost::new(&root.path().join("home")).await?;
@@ -288,7 +358,7 @@ async fn save_fixture_bot(
     Ok(())
 }
 
-async fn assert_bot_tools_unknown(thread: &ThreadHandle) -> anyhow::Result<()> {
+async fn assert_bot_tools_unknown(thread: &AgentHost) -> anyhow::Result<()> {
     for id in BOT_TOOL_IDS {
         let result = thread.reveal_tools(vec![id.into()]).await;
         anyhow::ensure!(

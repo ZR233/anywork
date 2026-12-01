@@ -1,8 +1,8 @@
-use pl_agent_tool::typed::TypedTool;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextRecord, ContextSource, ResourceReference},
     tool::opaque::{CallContext, ToolError},
 };
+use pl_agent_tool::typed::TypedTool;
 use pl_tool::{
     file_display::{
         FileDisplayOrigin, FileDisplayResult, ShowFilesInput, ThreadShowFilesTool,
@@ -24,7 +24,7 @@ impl ToolMediaHost for Media {
     async fn retain(&self, media: ToolMedia) -> Result<RetainedToolMedia, ToolError> {
         assert!(media.model_image.is_none());
         self.0.lock().unwrap().push(media.bytes.to_vec());
-        let digest = pl_core::context::content_hash(&media.bytes);
+        let digest = any_agent::context::content_hash(&media.bytes);
         let reference = ResourceReference::new(
             digest.clone(),
             digest,
@@ -130,7 +130,7 @@ async fn deferred_stream_reopens_saved_fact_and_rejects_changed_or_replaced_bind
 
 #[tokio::test]
 async fn deferred_host_grant_is_scoped_to_original_workspace_and_path() {
-    use pl_core::tool::execution_policy::ExecutionGrant;
+    use any_agent::tool::execution_policy::ExecutionGrant;
     use pl_tool::workspace::{AgentWorkspace, ToolWorkspace, WorkspaceMutability};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("workspace");
@@ -237,7 +237,7 @@ async fn file_display_artifact_serializes_four_states_with_source_facts() {
         },
     );
 
-    let digest = pl_core::context::content_hash(markdown);
+    let digest = any_agent::context::content_hash(markdown);
     let artifact = [json!({"fileDisplay": receipt})];
     let encoded = serde_json::to_vec_pretty(&artifact).unwrap();
     let [artifact]: [serde_json::Value; 1] = serde_json::from_slice(&encoded).unwrap();
@@ -588,11 +588,11 @@ impl TypedTool for HistoricalCard {
     const DESCRIPTION: &'static str = "Historical receipt fixture.";
     type Args = Empty;
     type Context = CallContext;
-    type Output = pl_core::tool::ToolOutput;
+    type Output = any_agent::tool::ToolOutput;
     type Error = ToolError;
     async fn execute(&self, _: Empty, _: CallContext) -> Result<Self::Output, ToolError> {
         Ok(
-            pl_core::tool::ToolOutput::text("An image card was added to the timeline.".into())
+            any_agent::tool::ToolOutput::text("An image card was added to the timeline.".into())
                 .with_details(serde_json::json!({"imageCard":{"image":self.0}})),
         )
     }
@@ -600,8 +600,8 @@ impl TypedTool for HistoricalCard {
 
 #[tokio::test]
 async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
+    use any_agent::{model::DynModelSession, thread::AgentHost};
     use pl_agent_tool::ToolHandle;
-    use pl_core::{model::DynModelSession, thread::ThreadHandle};
     use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
     let temp = tempfile::tempdir().unwrap();
     let image = ResourceReference::new(
@@ -623,7 +623,7 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
     let new_registration =
         prepare_registration("show_files", new.definition(), ToolCallPolicy::DirectOnly).unwrap();
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = ThreadHandle::start("legacy-display".into(), DynModelSession::new(host::Calls {
+    let thread = AgentHost::start("legacy-display".into(), DynModelSession::new(host::Calls {
         calls: [
             ("historical_fixture".into(), "{}".into()),
             ("show_files".into(), serde_json::json!({"files":[{"kind":"attachment","attachmentId":"legacy-image"}]}).to_string()),

@@ -3,12 +3,12 @@ use super::StudioRuntime;
 use crate::instruction::INSTRUCTIONS_EXTENSION;
 use crate::mode::{MODE_EXTENSION, RegisteredThreadMode, ThreadModeId};
 use crate::studio::model_binding::{self, NativeBundleOwner, NativeModelConfiguration};
-use anyhow::{Context, Result};
-use pl_core::thread::{
+use any_agent::thread::{AgentHost, RuntimeBundle, ThreadSnapshot};
+use any_agent::thread::{
     ContextReplacementReason, ReplaceContext, RuntimeApplication, RuntimeFact,
     extensions::{ApplicationUpdate, ExtensionMutation},
 };
-use pl_core::thread::{RuntimeBundle, ThreadHandle, ThreadSnapshot};
+use anyhow::{Context, Result};
 
 struct ModeCompletion {
     operation_id: String,
@@ -44,7 +44,7 @@ impl StudioRuntime {
         let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;
-            () = cancellation.cancelled() => return Err(pl_core::thread::ThreadError::Closed.into()),
+            () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),
             guard = gate.lock_owned() => guard,
         };
         let state = thread.snapshot();
@@ -73,7 +73,7 @@ impl StudioRuntime {
 
     async fn install_thread_mode(
         &self,
-        thread: ThreadHandle,
+        thread: AgentHost,
         update: RuntimeBundle,
         operation: String,
         completion: ModeCompletion,
@@ -94,7 +94,7 @@ impl StudioRuntime {
     async fn prepare_mode_bundle(
         &self,
         thread_id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         state: &ThreadSnapshot,
         mode_id: &ThreadModeId,
         prepared: PreparedModeInstallation,
@@ -106,7 +106,7 @@ impl StudioRuntime {
         } = prepared.application;
         let configuration = NativeModelConfiguration::resolve(&self.config_runtime, &candidate)?;
         if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
-            return Err(pl_core::thread::ThreadError::StaleRuntimeBundle.into());
+            return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());
         }
         let desired = format!("mode:{mode_id}:{}", configuration.desired()).into();
         let session = self.require_session(thread_id)?;
@@ -142,7 +142,7 @@ impl StudioRuntime {
 
     async fn complete_thread_mode(
         &self,
-        committed: std::sync::Arc<pl_core::thread::ThreadSnapshot>,
+        committed: std::sync::Arc<any_agent::thread::ThreadSnapshot>,
         completion: ModeCompletion,
     ) -> Result<crate::ThreadModeCommandReply> {
         let ModeCompletion {
@@ -250,7 +250,7 @@ fn prepare_mode_application(
         .iter()
         .rev()
         .find_map(|record| match &record.source {
-            pl_core::context::ContextSource::InstructionSnapshot { content_hash, .. } => {
+            any_agent::context::ContextSource::InstructionSnapshot { content_hash, .. } => {
                 Some(content_hash.clone())
             }
             _ => None,
@@ -267,21 +267,21 @@ fn prepare_mode_application(
     let (instruction_replace, instruction_binding) = if instruction_unchanged {
         (None, None)
     } else {
-        let snapshot = pl_core::context::ContextRecord {
+        let snapshot = any_agent::context::ContextRecord {
             tool_data: Default::default(),
             id: format!("instruction:{thread_id}:{}", uuid::Uuid::new_v4()),
             turn_id: None,
-            source: pl_core::context::ContextSource::InstructionSnapshot {
+            source: any_agent::context::ContextSource::InstructionSnapshot {
                 revision: previous.revision,
                 content_hash: hash.clone(),
                 replaces: latest_hash,
             },
-            content: vec![pl_core::context::ContextContent::Text {
+            content: vec![any_agent::context::ContextContent::Text {
                 text: complete.clone().into(),
             }],
             tool_calls: Vec::new(),
         };
-        let version_binding = pl_core::thread::extensions::InstructionRevisionBinding {
+        let version_binding = any_agent::thread::extensions::InstructionRevisionBinding {
             record_id: snapshot.id.clone(),
             extension_id: INSTRUCTIONS_EXTENSION.into(),
         };
@@ -296,8 +296,8 @@ fn prepare_mode_application(
                 .filter(|record| {
                     !matches!(
                         record.source,
-                        pl_core::context::ContextSource::Instruction
-                            | pl_core::context::ContextSource::InstructionSnapshot { .. }
+                        any_agent::context::ContextSource::Instruction
+                            | any_agent::context::ContextSource::InstructionSnapshot { .. }
                     )
                 })
                 .cloned()
@@ -356,7 +356,7 @@ fn prepare_mode_application(
         mutations.push(ExtensionMutation::Put {
             id: "studio.instructions.binding".into(),
             expected_revision: binding_record.map(|record| record.revision),
-            payload: pl_core::context::OpaquePayload::new(
+            payload: any_agent::context::OpaquePayload::new(
                 "pl.studio.instruction-binding",
                 1,
                 serde_json::to_string(&binding)?,
@@ -375,7 +375,7 @@ fn prepare_mode_application(
         {
             facts.push(RuntimeFact {
                 source_id: "studio.workflow".into(),
-                content: vec![pl_core::context::ContextContent::Text {
+                content: vec![any_agent::context::ContextContent::Text {
                     text: section.content.into(),
                 }],
             });
@@ -406,14 +406,14 @@ fn prepare_mode_application(
     let mut candidate = state.clone();
     candidate.extensions.insert(
         MODE_EXTENSION.into(),
-        pl_core::thread::extensions::ExtensionRecord {
+        any_agent::thread::extensions::ExtensionRecord {
             revision: mode_record.map_or(1, |record| record.revision),
             payload: mode_payload,
         },
     );
     candidate.extensions.insert(
         crate::studio::model_route::MODEL_ROUTE_EXTENSION.into(),
-        pl_core::thread::extensions::ExtensionRecord {
+        any_agent::thread::extensions::ExtensionRecord {
             revision: route_record.revision,
             payload: route_payload,
         },

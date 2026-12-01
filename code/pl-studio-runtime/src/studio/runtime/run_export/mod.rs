@@ -16,8 +16,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use any_agent::thread::UsageSummary;
 use anyhow::Result;
-use pl_core::thread::UsageSummary;
 use pl_tool::skill::FrozenSkillCatalog;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;

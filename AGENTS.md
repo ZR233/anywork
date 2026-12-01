@@ -99,7 +99,7 @@ gh pr view PR_NUMBER --repo OWNER/REPO --json body --jq .body
 ### 基本目录
 
 - 仓库 Python 脚本统一用 `python3` 运行；系统 `python` 是 Python 2。
-- Rust crate 名称统一以 `pl-` 开头，例如 `pl-core`、`pl-model`、`pl-studio-bridge`。
+- 面向外部的官方产品和 SDK 使用 `any` 命名空间，例如 `any-agent`、`anywork` 和 `anywork_client`。Rust 协议栈、独立工具家族和 Studio 组件使用 `pl-`，外部可以按需直接选用 `pl-agent-tool` 和独立工具家族。
 - Flutter app 的 Dart package 名称是 `anywork`。
 - Flutter 项目根目录是 `code/anywork`。
 - 开发用组件预览独立位于 `code/anywork_previews`，只持有 `@Preview` 入口和合成数据，引用应用的生产组件；应用仅通过 dev dependency 在测试中复用它。

@@ -4,12 +4,12 @@ pub(crate) use crate::studio::{StudioStore, ThreadStorageBinding};
 pub(crate) use crate::test_support::storage::{
     HistoryChannel, ThreadStorageSink, register_test_thread, spawn_live_projection_for_thread,
 };
-use anyhow::Context as _;
-pub(crate) use anyhow::Result;
-pub(crate) use pl_core::{
+pub(crate) use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
     thread::{TurnOutcome, TurnRecord, TurnState, history_sink::HistorySinkHandle},
 };
+use anyhow::Context as _;
+pub(crate) use anyhow::Result;
 pub(crate) use pl_tool::collaboration::thread::WorkspaceRelease;
 pub(crate) use std::{
     collections::BTreeMap,
@@ -73,7 +73,7 @@ impl CorruptCurrentAfterLoad {
         store: &StudioStore,
         id: &str,
     ) -> Result<Self> {
-        use pl_core::thread::current::{CurrentModelCall, PendingStepInput, SavedModelPhase};
+        use any_agent::thread::current::{CurrentModelCall, PendingStepInput, SavedModelPhase};
 
         let paths = store.registered_session_paths(id)?;
         let mut current = store
@@ -87,7 +87,7 @@ impl CorruptCurrentAfterLoad {
             source_turn_id: "interrupted-turn".into(),
             source_attempt_id: "interrupted-attempt".into(),
             tools: Arc::from([]),
-            tool_call_mode: pl_core::model::ToolCallMode::Sequential,
+            tool_call_mode: any_agent::model::ToolCallMode::Sequential,
             solo_tool_ids: Arc::from([]),
             prepared_parameters: None,
             phase: SavedModelPhase::Preparing {
@@ -104,8 +104,8 @@ impl CorruptCurrentAfterLoad {
         Ok(Self { native, path })
     }
 
-    pub(crate) async fn assert_recovered_model_input(thread: &ThreadHandle) -> Result<()> {
-        use pl_core::thread::current::SavedModelPhase;
+    pub(crate) async fn assert_recovered_model_input(thread: &AgentHost) -> Result<()> {
+        use any_agent::thread::current::SavedModelPhase;
 
         let current = thread.capture_current(Default::default()).await?;
         let call = current.model_call.context("restored model call")?;
@@ -154,7 +154,7 @@ pub(crate) async fn history_parent_report(
     history: &crate::history::HistoryStore,
     thread: &str,
     terminal: u64,
-) -> Result<Option<pl_core::thread::inbox::ThreadMessage>> {
+) -> Result<Option<any_agent::thread::inbox::ThreadMessage>> {
     let reader = history.reader();
     let id = crate::studio::agent_close::terminal_report_id(thread, terminal);
     let event = match reader
@@ -187,7 +187,7 @@ pub(crate) async fn history_parent_report(
 
 #[derive(Clone)]
 pub(crate) struct ObservedOwner {
-    pub(crate) thread: ThreadHandle,
+    pub(crate) thread: AgentHost,
     pub(crate) channel: Arc<HistoryChannel>,
     pub(crate) projection: Arc<tokio::sync::Mutex<ProjectionTask>>,
 }
@@ -396,7 +396,7 @@ impl Fixture {
         activation
     }
 
-    pub(crate) async fn add(&self, id: &str, parent: Option<&str>) -> Result<ThreadHandle> {
+    pub(crate) async fn add(&self, id: &str, parent: Option<&str>) -> Result<AgentHost> {
         self.add_with_workspace(id, parent, None).await
     }
 
@@ -405,14 +405,14 @@ impl Fixture {
         id: &str,
         parent: Option<&str>,
         workspace: Option<&std::path::Path>,
-    ) -> Result<ThreadHandle> {
+    ) -> Result<AgentHost> {
         let mut protocol = Self::protocol(id, parent);
         if let Some(workspace) = workspace {
             protocol.workspace_path = workspace.to_string_lossy().into_owned();
         }
         register_test_thread(&self.store, &protocol).await?;
         let sink = ThreadStorageSink::new(self.store.clone(), protocol.clone()).await?;
-        let thread = ThreadHandle::start_current(id.into(), None)?;
+        let thread = AgentHost::start_current(id.into(), None)?;
         thread
             .attach_history(HistorySinkHandle::new(sink.clone()))
             .await?;
@@ -438,8 +438,8 @@ impl Fixture {
                         parent_id: parent.map(str::to_owned),
                         ready: true,
                         incarnation: Arc::new(()),
-                        execution: pl_core::thread::input::InputDriverOptions {
-                            max_model_steps: pl_core::thread::ModelStepLimit::Limited(
+                        execution: any_agent::thread::input::InputDriverOptions {
+                            max_model_steps: any_agent::thread::ModelStepLimit::Limited(
                                 std::num::NonZeroU32::new(1).unwrap(),
                             ),
                         },

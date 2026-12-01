@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ContentOwner;
-use pl_core::chat::{ChatError, ChatKey};
+use crate::chat::{ChatError, ChatKey};
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 

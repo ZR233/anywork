@@ -14,7 +14,7 @@ pub(super) struct PerformanceSample {
     pub(super) thread_id: String,
     pub(super) call_id: String,
     pub(super) purpose: Option<String>,
-    pub(super) usage_status: pl_core::usage::UsageStatus,
+    pub(super) usage_status: any_agent::usage::UsageStatus,
     pub(super) first_output_source: crate::FirstOutputSource,
     pub(super) throughput_valid: bool,
     pub(super) completed_at: i64,
@@ -79,7 +79,7 @@ fn sample_with_validity(
         purpose: record.purpose.clone(),
         usage_status: record
             .usage_status
-            .unwrap_or(pl_core::usage::UsageStatus::LegacyUnknown),
+            .unwrap_or(any_agent::usage::UsageStatus::LegacyUnknown),
         first_output_source: timing.map_or(crate::FirstOutputSource::Unobserved, |timing| {
             timing.first_output_source
         }),
@@ -334,7 +334,7 @@ INSERT INTO performance_samples VALUES
         assert_eq!(unknown.response_millis, Some(100));
         assert_eq!(
             unknown.usage_status,
-            pl_core::usage::UsageStatus::LegacyUnknown
+            any_agent::usage::UsageStatus::LegacyUnknown
         );
         assert_eq!(
             unknown.first_output_source,
@@ -494,7 +494,7 @@ INSERT INTO performance_samples VALUES
         let mut record = CallLogRecord {
             version: event::CALL_LOG_RECORD_VERSION,
             status: "committed".to_owned(),
-            usage_status: Some(pl_core::usage::UsageStatus::Partial),
+            usage_status: Some(any_agent::usage::UsageStatus::Partial),
             usage: Some(event::CallUsageRecord {
                 output_tokens: Some(100),
                 ..Default::default()
@@ -545,7 +545,7 @@ INSERT INTO performance_samples VALUES
             version: event::CALL_LOG_RECORD_VERSION,
             status: "committed".into(),
             throughput_epoch: event::THROUGHPUT_EPOCH,
-            usage_status: Some(pl_core::usage::UsageStatus::Invalid),
+            usage_status: Some(any_agent::usage::UsageStatus::Invalid),
             usage: Some(event::CallUsageRecord {
                 input_tokens: Some(10),
                 output_tokens: Some(20),
@@ -578,7 +578,7 @@ INSERT INTO performance_samples VALUES
 
     #[test]
     fn restored_samples_validate_raw_status_pairs_and_version_boundaries() {
-        use pl_core::usage::UsageStatus;
+        use any_agent::usage::UsageStatus;
 
         let mut record = CallLogRecord {
             version: event::CALL_LOG_RECORD_VERSION,
@@ -700,7 +700,7 @@ INSERT INTO performance_samples VALUES
                 thread_id: "thread".to_owned(),
                 call_id: "call-new".to_owned(),
                 purpose: None,
-                usage_status: pl_core::usage::UsageStatus::Partial,
+                usage_status: any_agent::usage::UsageStatus::Partial,
                 first_output_source: crate::FirstOutputSource::Unobserved,
                 throughput_valid: true,
                 completed_at: now,

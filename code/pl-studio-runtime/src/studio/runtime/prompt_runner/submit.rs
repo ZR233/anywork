@@ -13,7 +13,7 @@ fn ensure_submission_not_cancelled(
     cancel: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<()> {
     if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
-        return Err(pl_core::thread::ThreadError::Cancelled.into());
+        return Err(any_agent::thread::ThreadError::Cancelled.into());
     }
     Ok(())
 }
@@ -64,7 +64,7 @@ impl StudioRuntime {
         let _lifecycle_guard = match cancel {
             Some(cancel) => tokio::select! {
                 biased;
-                _ = cancel.cancelled() => return Err(pl_core::thread::ThreadError::Cancelled.into()),
+                _ = cancel.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
                 guard = self.lifecycle_lock.lock() => guard,
             },
             None => self.lifecycle_lock.lock().await,
@@ -189,14 +189,14 @@ impl StudioRuntime {
                 .await?;
             let mut context = Vec::new();
             if !prompt.is_empty() {
-                context.push(pl_core::context::ContextContent::Text {
+                context.push(any_agent::context::ContextContent::Text {
                     text: prompt.clone().into(),
                 });
             }
             for attachment in &attachments {
                 let reference = self.store.retain_attachment_resource(attachment).await?;
                 if let Some(filename) = &attachment.filename {
-                    context.push(pl_core::context::ContextContent::Text {
+                    context.push(any_agent::context::ContextContent::Text {
                         text: format!("Attachment: {filename}").into(),
                     });
                 }
@@ -215,7 +215,7 @@ impl StudioRuntime {
                 presentation: crate::MessagePresentation,
                 attachments: &'a [crate::studio::AttachmentRecord],
             }
-            let payload = pl_core::context::OpaquePayload::new(
+            let payload = any_agent::context::OpaquePayload::new(
                 "pl.studio.prompt",
                 1,
                 serde_json::to_string(&PromptPayload {
@@ -230,7 +230,7 @@ impl StudioRuntime {
                 self.thread_factory
                     .skill_suggestions(&thread_id, &prompt, &thread.snapshot())
             {
-                context.push(pl_core::context::ContextContent::Text {
+                context.push(any_agent::context::ContextContent::Text {
                     text: suggestions.into(),
                 });
             }
@@ -244,13 +244,13 @@ impl StudioRuntime {
                 "prompt resources prepared"
             );
             let admission_started = std::time::Instant::now();
-            let thread_input = pl_core::thread::input::ThreadInput {
-                purpose: pl_core::thread::input::InputPurpose::Message,
+            let thread_input = any_agent::thread::input::ThreadInput {
+                purpose: any_agent::thread::input::InputPurpose::Message,
                 id: input_id,
                 payload,
                 context,
             };
-            let driver = pl_core::thread::input::InputDriverOptions {
+            let driver = any_agent::thread::input::InputDriverOptions {
                 max_model_steps: submission_step_limit(
                     options.max_model_steps,
                     thread_record.parent_thread_id.is_none(),
@@ -298,8 +298,8 @@ impl StudioRuntime {
 fn submission_step_limit(
     requested: Option<std::num::NonZeroU32>,
     is_root: bool,
-) -> pl_core::thread::ModelStepLimit {
-    use pl_core::thread::ModelStepLimit;
+) -> any_agent::thread::ModelStepLimit {
+    use any_agent::thread::ModelStepLimit;
     let policy = if is_root {
         ModelStepLimit::Unlimited
     } else {
@@ -327,7 +327,7 @@ pub(in crate::studio::runtime) fn validate_prompt_content(
 #[cfg(test)]
 mod budget_tests {
     use super::submission_step_limit;
-    use pl_core::thread::ModelStepLimit;
+    use any_agent::thread::ModelStepLimit;
     use std::num::NonZeroU32;
 
     #[test]

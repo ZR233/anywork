@@ -8,17 +8,14 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 mod history;
+use crate::chat::{
+    ChatContent, ChatContentKey, ChatContents, ChatDraft, ChatKey, ContentData, ContentDescriptor,
+};
+use any_agent::model::{ContentBlock, presentation::PresentationPart};
 use anyhow::{Result, ensure};
 pub(crate) use history::{
     build_active_state_event, build_active_tool_event, build_connection_event,
     build_event_from_draft,
-};
-use pl_core::{
-    chat::{
-        ChatContent, ChatContentKey, ChatContents, ChatDraft, ChatKey, ContentData,
-        ContentDescriptor, PresentationPart,
-    },
-    model::ContentBlock,
 };
 use std::{collections::BTreeMap, sync::Arc};
 

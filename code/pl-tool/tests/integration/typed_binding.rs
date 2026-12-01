@@ -2,16 +2,16 @@
 mod authors;
 use crate::binding_host as host;
 
-use pl_agent_tool::{Tool, ToolHandle};
-use pl_core::tool::{
+use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, ToolError},
 };
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::DynModelSession,
-    thread::ThreadHandle,
+    thread::AgentHost,
 };
+use pl_agent_tool::{Tool, ToolHandle};
 use pl_tool::binding::{JsonOutputError, prepare_json_tool, prepare_native_tool};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -172,7 +172,7 @@ async fn json_binding_decodes_before_handler_and_encodes_success_exactly_once() 
 
 struct ObservedFailure {
     fail_close: bool,
-    storage_source: Option<Arc<pl_core::thread::cold::ColdStoreError>>,
+    storage_source: Option<Arc<any_agent::thread::cold::ColdStoreError>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -182,8 +182,8 @@ struct NativeFailure;
 impl ObservedFailure {
     fn failure(&self) -> ToolError {
         match &self.storage_source {
-            Some(source) => ToolError::new(pl_core::thread::cold::OutputStorageFault::new(
-                pl_core::thread::cold::StorageFaultKind::WriteFailed,
+            Some(source) => ToolError::new(any_agent::thread::cold::OutputStorageFault::new(
+                any_agent::thread::cold::StorageFaultKind::WriteFailed,
                 source.clone(),
             )),
             None => ToolError::new(NativeFailure),
@@ -218,7 +218,7 @@ impl ObservedFailure {
 
 #[tokio::test]
 async fn native_errors_keep_source_output_and_close_identity() {
-    let source = Arc::new(pl_core::thread::cold::ColdStoreError {
+    let source = Arc::new(any_agent::thread::cold::ColdStoreError {
         source: Box::new(NativeFailure),
     });
     let tool = prepare_native_tool::<ObservedFailure>()
@@ -236,13 +236,13 @@ async fn native_errors_keep_source_output_and_close_identity() {
         .unwrap_err();
     let fault = error
         .source
-        .downcast_ref::<pl_core::thread::cold::OutputStorageFault>()
+        .downcast_ref::<any_agent::thread::cold::OutputStorageFault>()
         .unwrap();
     assert!(Arc::ptr_eq(&fault.source, &source));
     let error = tool.close().await.unwrap_err();
     let fault = error
         .source
-        .downcast_ref::<pl_core::thread::cold::OutputStorageFault>()
+        .downcast_ref::<any_agent::thread::cold::OutputStorageFault>()
         .unwrap();
     assert!(Arc::ptr_eq(&fault.source, &source));
     let tool = prepare_native_tool::<ObservedFailure>().unwrap();
@@ -252,7 +252,7 @@ async fn native_errors_keep_source_output_and_close_identity() {
         pl_tool::binding::ToolCallPolicy::DirectOnly,
     )
     .unwrap();
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "native-observed".into(),
         DynModelSession::new(host::Calls {
             calls: [("native.observed".into(), "{}".into())].into(),
@@ -318,7 +318,7 @@ fn host_advertises_programmatic_calling_only_with_policy_and_output_schema() {
 #[tokio::test]
 async fn host_keeps_internal_id_distinct_and_only_explicitly_grants_completion() {
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "typed-add".into(),
         DynModelSession::new(host::Calls {
             calls: [("example.add".into(), r#"{"left":2,"right":3}"#.into())].into(),
@@ -344,7 +344,7 @@ async fn host_keeps_internal_id_distinct_and_only_explicitly_grants_completion()
 
     for allowed in [false, true] {
         let requests = Arc::new(Mutex::new(Vec::new()));
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             format!("finish-{allowed}"),
             DynModelSession::new(host::Calls {
                 calls: [("example.finish".into(), r#"{"message":"complete"}"#.into())].into(),

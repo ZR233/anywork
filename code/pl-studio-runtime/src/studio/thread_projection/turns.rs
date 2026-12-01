@@ -1,7 +1,7 @@
 //! Turn lifecycle and diagnostics projected from saved commit metadata.
 use super::ProjectionError;
 use crate::{Turn, TurnPhase, TurnState};
-use pl_core::thread::{
+use any_agent::thread::{
     AttemptStatus, ThreadSnapshot, TurnOutcome as CoreTurnOutcome, TurnRecord,
     TurnState as CoreTurnState,
 };
@@ -143,8 +143,8 @@ fn state(
     })
 }
 
-fn model_failure_facts(facts: &pl_core::model::ModelFailureFacts) -> crate::TurnFailure {
-    let mut failure = model_failure(&pl_core::model::ModelError {
+fn model_failure_facts(facts: &any_agent::model::ModelFailureFacts) -> crate::TurnFailure {
+    let mut failure = model_failure(&any_agent::model::ModelError {
         context_recovery: None,
         kind: facts.kind,
         details: facts.details.clone(),
@@ -174,7 +174,7 @@ fn model_failure_facts(facts: &pl_core::model::ModelFailureFacts) -> crate::Turn
 /// relying on a Turn record update.
 pub(super) fn phase(snapshot: &ThreadSnapshot, turn_id: &str) -> TurnPhase {
     if snapshot.tasks.values().any(|task| {
-        task.turn_id == turn_id && task.status == pl_core::thread::task::TaskStatus::Running
+        task.turn_id == turn_id && task.status == any_agent::thread::task::TaskStatus::Running
     }) {
         return TurnPhase::RunningTool;
     }
@@ -194,7 +194,7 @@ pub(super) fn phase(snapshot: &ThreadSnapshot, turn_id: &str) -> TurnPhase {
                 .rev()
                 .find(|record| {
                     record.turn_id.as_deref() == Some(turn_id)
-                        && matches!(record.source, pl_core::context::ContextSource::Assistant)
+                        && matches!(record.source, any_agent::context::ContextSource::Assistant)
                 })
                 .is_some_and(|record| !record.tool_calls.is_empty()) =>
         {
@@ -224,7 +224,7 @@ fn failure(snapshot: &ThreadSnapshot, turn_id: &str, description: &str) -> crate
     crate::TurnFailure::permanent(category, description)
 }
 
-pub(super) fn model_failure(error: &pl_core::model::ModelError) -> crate::TurnFailure {
+pub(super) fn model_failure(error: &any_agent::model::ModelError) -> crate::TurnFailure {
     let description = error.to_string();
     match pl_model::runtime::model_failure_receipt(error) {
         Ok(Some(receipt)) => {

@@ -4,7 +4,7 @@ use super::{
     independent::{FileCapability, granted_backend},
 };
 use crate::{file::WriteFileInput, workspace::ToolWorkspace};
-use pl_core::{
+use any_agent::{
     context::ContextContent,
     tool::{ToolOutput, opaque::ToolError},
 };
@@ -32,8 +32,8 @@ impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::typed::TypedTool for Thre
     > as pl_agent_tool::typed::TypedTool>::DESCRIPTION;
     type Args = WriteFileInput;
     type Context = crate::invocation::WorkspaceInvocation;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     async fn execute(
         &self,
@@ -45,11 +45,11 @@ impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::typed::TypedTool for Thre
             .map_err(ToolError::new)?;
         let _lease = tokio::select! {
             biased;
-            _ = context.cancellation.cancelled() => return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled)),
+            _ = context.cancellation.cancelled() => return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled)),
             lease = self.workspace.write_lock() => lease,
         };
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let backend = granted_backend(&self.backend, &context.grant);
         let receipt = pl_tool_filesystem::write_file::WriteFileTool::new()

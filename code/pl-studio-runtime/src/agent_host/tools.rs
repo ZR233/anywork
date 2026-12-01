@@ -1,8 +1,8 @@
 //! Stateful Native tools shared by desktop and external host assembly.
 
 use crate::thread_assembler::ThreadAssemblyError;
+use any_agent::tool::opaque::{Registration, ToolExposure};
 use pl_agent_tool::ToolHandle;
-use pl_core::tool::opaque::{Registration, ToolExposure};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_native_tool, prepare_registration},
     thread_catalog::ThreadBuiltin,
@@ -28,7 +28,7 @@ pub(crate) fn todo() -> Result<Registration, ThreadAssemblyError> {
 
 pub(crate) fn discovery() -> Result<Registration, ThreadAssemblyError> {
     // Every standard catalog has discoverable operations, even without optional capabilities.
-    let discover = pl_tool::discovery::DiscoverTools::prepare()?;
+    let discover = pl_tool::discover_tools::DiscoverTools::prepare()?;
     let prepared = prepare_registration(
         "discover_tools",
         discover.definition(),
@@ -36,7 +36,7 @@ pub(crate) fn discovery() -> Result<Registration, ThreadAssemblyError> {
     )?;
     Ok(prepared
         .attach(ToolHandle::new(
-            discover.attach(pl_tool::discovery::DiscoverTools),
+            discover.attach(pl_tool::discover_tools::DiscoverTools),
         ))
         .with_tool_discovery())
 }
@@ -65,7 +65,7 @@ use pl_tool::workspace::ToolWorkspace;
 /// Latest `studio.session-files` fact from the bound layout, not a second string source.
 pub(crate) fn session_files_fact(
     workspace: &ToolWorkspace,
-) -> Option<pl_core::thread::RuntimeFact> {
+) -> Option<any_agent::thread::RuntimeFact> {
     let files = workspace.workspace().session_files()?;
     let posix = |path: std::path::PathBuf| path.to_string_lossy().replace('\\', "/");
     let text = format!(
@@ -86,9 +86,9 @@ pub(crate) fn session_files_fact(
         posix(files.uploads()),
         posix(files.python_environment()),
     );
-    Some(pl_core::thread::RuntimeFact {
+    Some(any_agent::thread::RuntimeFact {
         source_id: "studio.session-files".into(),
-        content: vec![pl_core::context::ContextContent::Text { text: text.into() }],
+        content: vec![any_agent::context::ContextContent::Text { text: text.into() }],
     })
 }
 

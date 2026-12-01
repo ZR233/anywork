@@ -1,5 +1,5 @@
+use any_agent::thread::{CoreEvent, CoreLiveEvent};
 use anyhow::Result;
-use pl_core::thread::{CoreEvent, CoreLiveEvent};
 use tokio::time::Duration;
 
 use crate::history::{
@@ -283,7 +283,10 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-1", HistoryLimits::default()).await?;
     let db_id = store.database_id().to_owned();
-    let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
+    let bus = MetaEventBus::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
 
     let meta = SessionMetaLayer::empty("thread-1").snapshot();
     let reader = HistoryStore::open_reader(&db_path, "thread-1", HistoryLimits::default()).await?;
@@ -360,7 +363,7 @@ async fn live_turns_use_committed_rows_and_match_the_reopened_timeline() -> Resu
     let first_work_seq = seqs[0];
 
     // 3. TextStreamStarted only changes live status; Work stays pending until Boundary.
-    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-1".into(),
             item_id: "text-1".into(),
@@ -546,7 +549,10 @@ async fn load_older_preserves_page_seam_work_group_and_seals_bounded_ranges() ->
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-pages", HistoryLimits::default()).await?;
     let db_id = store.database_id().to_owned();
-    let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
+    let bus = MetaEventBus::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
 
     // Build: B1 (user) -> W1 (tool) -> B2 (assistant) -> W2 (tool) -> B3 (assistant)
     let b1 = make_text_event(
@@ -722,7 +728,10 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let db_path = temp.path().join("history.sqlite");
     let store = HistoryStore::open(&db_path, "thread-multi", HistoryLimits::default()).await?;
     let db_id = store.database_id().to_owned();
-    let bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
+    let bus = MetaEventBus::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
 
     let feed1 = ConversationFeed::open_static(
         "thread-multi",
@@ -749,7 +758,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     }
 
     // Check dual-feed coalesced StreamingText delivery.
-    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-1".into(),
             item_id: "item-1".into(),
@@ -757,7 +766,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         },
     ))
     .await;
-    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamDelta {
             attempt_id: "att-1".into(),
             item_id: "item-1".into(),
@@ -802,7 +811,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     bus.admit_history(vec![w_t1]).await?;
-    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-2".into(),
             item_id: "item-2".into(),
@@ -886,7 +895,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
     let w_t3_seq = seqs_t3[0];
 
     // Mid-turn cold open while `LiveStatusPhase::Working` merges pre-open & post-open work into ONE WorkGroup.
-    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
         CoreLiveEvent::ReasoningDelta {
             attempt_id: "att-3".into(),
             item_id: "reason-3".into(),
@@ -941,7 +950,7 @@ async fn live_sealed_work_group_expands_without_leaking_next_turn_and_broadcasts
         &db_id,
     )?;
     bus.admit_history(vec![w_t2_b]).await?;
-    bus.emit_core_event(pl_core::thread::CoreEvent::Live(
+    bus.emit_core_event(any_agent::thread::CoreEvent::Live(
         CoreLiveEvent::TextStreamStarted {
             attempt_id: "att-3".into(),
             item_id: "item-3".into(),
@@ -994,8 +1003,10 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     let db_id = store.database_id().to_owned();
 
     // Seed one completed user turn while still cold.
-    let prior_bus =
-        MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
+    let prior_bus = MetaEventBus::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
     let prior_input = make_text_event(
         "input-old",
         HistoryEventKind::InputAccepted,
@@ -1044,7 +1055,10 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
 
     // Now start a live bus, admit an early commit BEFORE sending bus on watch (testing catchup!),
     // then attach it and emit a live streaming event.
-    let live_bus = MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
+    let live_bus = MetaEventBus::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
     let early_user = make_text_event(
         "input-new",
         HistoryEventKind::InputAccepted,
@@ -1059,7 +1073,7 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
     assert!(store.durable_head() >= early_seq);
     bus_tx.send(Some(live_bus.clone()))?;
     live_bus
-        .emit_core_event(pl_core::thread::CoreEvent::Live(
+        .emit_core_event(any_agent::thread::CoreEvent::Live(
             CoreLiveEvent::TextStreamStarted {
                 attempt_id: "att-live".into(),
                 item_id: "item-live".into(),
@@ -1168,8 +1182,10 @@ async fn cold_opened_feed_transitions_seamlessly_when_bus_attaches() -> Result<(
             break snapshot.revision;
         }
     };
-    let restarted_bus =
-        MetaEventBus::open(store.clone(), pl_core::thread::current::RuntimeEpoch::new());
+    let restarted_bus = MetaEventBus::open(
+        store.clone(),
+        any_agent::thread::current::RuntimeEpoch::new(),
+    );
     bus_tx.send(Some(restarted_bus.clone()))?;
     restarted_bus
         .emit_core_event(CoreEvent::Live(CoreLiveEvent::TextStreamStarted {
@@ -1496,8 +1512,8 @@ async fn live_status_coalesces_reasoning_deltas_and_preserves_tool_progress_summ
         task_id: "task-x".into(),
         call_id: "call-x".into(),
         tool_id: "shell".into(),
-        progress: pl_core::model::ToolProgress::default().applied(
-            &pl_core::model::ToolProgressUpdate::replace("stdout", "running cargo test"),
+        progress: any_agent::model::ToolProgress::default().applied(
+            &any_agent::model::ToolProgressUpdate::replace("stdout", "running cargo test"),
         ),
     });
     let mut completed = make_tool_event(
@@ -1535,7 +1551,7 @@ async fn live_status_coalesces_reasoning_deltas_and_preserves_tool_progress_summ
 
 #[tokio::test]
 async fn live_status_state_machine_stopping_summary_boundary_and_stray_guard() -> Result<()> {
-    use pl_core::thread::{ActiveExecution, ExecutionPhase};
+    use any_agent::thread::{ActiveExecution, ExecutionPhase};
 
     let layer = LiveStatusDataLayer::new();
 
@@ -1752,9 +1768,9 @@ fn live_status_resets_streaming_text_to_working_on_step_preempted() {
 
     let stopping = layer
         .on_live_event(&CoreLiveEvent::RunActivity {
-            execution: Some(pl_core::thread::ActiveExecution {
+            execution: Some(any_agent::thread::ActiveExecution {
                 id: "exec-1".into(),
-                phase: pl_core::thread::ExecutionPhase::Stopping,
+                phase: any_agent::thread::ExecutionPhase::Stopping,
                 turn_id: Some("turn-1".into()),
             }),
         })
@@ -1946,9 +1962,9 @@ fn live_status_reasoning_completed_matches_fifo_and_refreshes_preview() -> Resul
 fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> Result<()> {
     let layer = LiveStatusDataLayer::new();
     let _ = layer.on_live_event(&CoreLiveEvent::RunActivity {
-        execution: Some(pl_core::thread::ActiveExecution {
+        execution: Some(any_agent::thread::ActiveExecution {
             id: "exec-1".into(),
-            phase: pl_core::thread::ExecutionPhase::Preparing,
+            phase: any_agent::thread::ExecutionPhase::Preparing,
             turn_id: Some("turn-1".into()),
         }),
     });
@@ -1971,8 +1987,8 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
             task_id: "task-sed".into(),
             call_id: "call-sed".into(),
             tool_id: "exec".into(),
-            progress: pl_core::model::ToolProgress::default().applied(
-                &pl_core::model::ToolProgressUpdate::replace(
+            progress: any_agent::model::ToolProgress::default().applied(
+                &any_agent::model::ToolProgressUpdate::replace(
                     "stderr",
                     "[stderr] sed: missing.txt: No such file or directory",
                 ),
@@ -2039,9 +2055,9 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
 fn live_status_preserves_structured_agent_file_change_and_skill_members() -> Result<()> {
     let layer = LiveStatusDataLayer::new();
     let _ = layer.on_live_event(&CoreLiveEvent::RunActivity {
-        execution: Some(pl_core::thread::ActiveExecution {
+        execution: Some(any_agent::thread::ActiveExecution {
             id: "exec-1".into(),
-            phase: pl_core::thread::ExecutionPhase::Preparing,
+            phase: any_agent::thread::ExecutionPhase::Preparing,
             turn_id: Some("turn-1".into()),
         }),
     });

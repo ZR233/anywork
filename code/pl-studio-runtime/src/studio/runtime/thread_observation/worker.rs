@@ -5,8 +5,8 @@ use super::live_owner::{HandoffMode, LiveOwner, PendingHandoff};
 use super::registry::ObservationServices;
 use super::slot::ObservationSlot;
 use crate::studio::storage::thread_writer::HistoryChannel;
+use any_agent::thread::{AgentHost, HistoryExport, ThreadLifecycle, ThreadSnapshot};
 use anyhow::{Context, Result};
-use pl_core::thread::{HistoryExport, ThreadHandle, ThreadLifecycle, ThreadSnapshot};
 use std::sync::Arc;
 use tokio::sync::{Notify, broadcast, watch};
 
@@ -52,7 +52,7 @@ fn product_revision(
 ) -> (
     u64,
     ThreadLifecycle,
-    Option<pl_core::thread::ActiveExecution>,
+    Option<any_agent::thread::ActiveExecution>,
 ) {
     (
         snapshot.commit_sequence,
@@ -64,7 +64,7 @@ fn product_revision(
 pub(super) async fn run(
     projector: ObservationServices,
     id: String,
-    thread: ThreadHandle,
+    thread: AgentHost,
     state: Arc<WorkerState>,
     recovered_through: u64,
     slot: Arc<ObservationSlot>,
@@ -231,10 +231,10 @@ pub(super) async fn run(
                                     .ok()
                                     .and_then(|value| value.as_str().map(str::to_owned));
                                 let (aborted, error) = match &current.input_execution {
-                                    pl_core::thread::input::InputExecution::Failed { error } => {
+                                    any_agent::thread::input::InputExecution::Failed { error } => {
                                         (false, Some(error.to_string()))
                                     }
-                                    pl_core::thread::input::InputExecution::Interrupting {
+                                    any_agent::thread::input::InputExecution::Interrupting {
                                         ..
                                     } => (true, None),
                                     _ => (false, None),
@@ -406,7 +406,7 @@ pub(super) async fn run(
 struct ProjectionWorker {
     services: ObservationServices,
     id: String,
-    thread: ThreadHandle,
+    thread: AgentHost,
     state: Arc<WorkerState>,
     /// Committed watermark the Thread already had when this projection was seeded. Terminal reports
     /// for Turns at or below it are repairs, not fresh continuations, so they do not wake a parent.
@@ -649,7 +649,7 @@ impl ProjectionWorker {
         let summary = match snapshot
             .turns
             .last()
-            .filter(|turn| turn.state != pl_core::thread::TurnState::Running)
+            .filter(|turn| turn.state != any_agent::thread::TurnState::Running)
         {
             Some(turn) => live
                 .retained

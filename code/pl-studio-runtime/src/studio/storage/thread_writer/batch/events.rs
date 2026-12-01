@@ -162,7 +162,7 @@ pub(crate) fn delivery_event(
     prefix: &str,
     message_id: &str,
     payload: String,
-    run: pl_core::thread::current::RuntimeEpoch,
+    run: any_agent::thread::current::RuntimeEpoch,
     context: BatchWriteContext<'_>,
 ) -> Result<HistoryEvent> {
     let BatchWriteContext {
@@ -183,7 +183,7 @@ pub(crate) fn delivery_event(
     event.run_id = Some(run.to_string());
     event.message_id = Some(message_id.to_owned());
     event.source = Some(crate::studio::history_delivery::source(thread_id, prefix));
-    let payload = pl_core::context::OpaquePayload::new(
+    let payload = any_agent::context::OpaquePayload::new(
         match prefix {
             "parent_report" => "pl.studio.parent-report",
             _ => "pl.studio.review-delivery",
@@ -215,7 +215,7 @@ pub(crate) fn delivery_event(
 pub(in crate::studio) async fn prepare_effect_events(
     history: &HistoryStore,
     prepared: &PreparedEffect,
-    effect: &pl_core::thread::ThreadEffectBatch,
+    effect: &any_agent::thread::ThreadEffectBatch,
     recorded_at: i64,
     run: &str,
     local_anchors: &mut BTreeSet<String>,
@@ -307,7 +307,7 @@ pub(in crate::studio) async fn prepare_effect_events(
                     .iter()
                     .find(|operation| &operation.request.operation_id == operation_id)
             {
-                let payload = pl_core::context::OpaquePayload::new(
+                let payload = any_agent::context::OpaquePayload::new(
                     "pl.core.resume-operation",
                     1,
                     serde_json::to_string(operation)?,

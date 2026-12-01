@@ -1,5 +1,6 @@
 //! Loopback transport through the real production host bindings and provider clients.
 use crate::binding_host as host;
+use any_agent::{context::OpaquePayload, tool::opaque::CallContext};
 use axum::{
     Json, Router,
     extract::State,
@@ -7,7 +8,6 @@ use axum::{
     response::IntoResponse,
 };
 use pl_agent_tool::Tool;
-use pl_core::{context::OpaquePayload, tool::opaque::CallContext};
 use pl_model::{
     config::{AccountConfig, AccountId, AgentModelConfig, AgentRoleId, ModelRouteConfig},
     model::ModelDefinition,
@@ -230,9 +230,9 @@ async fn standalone_openai_search_sends_the_current_gpt_model_or_luna() {
             Some(search_model)
         );
         let binding = plan.build_thread(&config).unwrap();
-        let thread = pl_core::thread::ThreadHandle::start(
+        let thread = any_agent::thread::AgentHost::start(
             model_id.into(),
-            pl_core::model::DynModelSession::new(host::Calls {
+            any_agent::model::DynModelSession::new(host::Calls {
                 calls: [(
                     "web_search".into(),
                     json!({"weather":[{"location":"济南"}]}).to_string(),
@@ -287,9 +287,9 @@ async fn deepseek_hosts_keep_real_client_wire_sources_and_observed_failures() {
         pl_tool::binding::ToolCallPolicy::DirectOnly,
     )
     .unwrap();
-    let thread = pl_core::thread::ThreadHandle::start(
+    let thread = any_agent::thread::AgentHost::start(
         "search-host".into(),
-        pl_core::model::DynModelSession::new(host::Calls {
+        any_agent::model::DynModelSession::new(host::Calls {
             calls: [(
                 "deepseek_web_search".into(),
                 json!({"queries":["failure"]}).to_string(),
@@ -312,7 +312,7 @@ async fn deepseek_hosts_keep_real_client_wire_sources_and_observed_failures() {
         .flat_map(|effect| effect.deliveries.iter())
         .collect();
     assert_eq!(deliveries.len(), 1);
-    let pl_core::thread::ToolOutcome::Failed(error) = &deliveries[0].outcome else {
+    let any_agent::thread::ToolOutcome::Failed(error) = &deliveries[0].outcome else {
         panic!("provider failure became success")
     };
     assert!(matches!(

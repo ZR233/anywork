@@ -5,7 +5,7 @@ use crate::{
     protocol::{ProtocolId, WireApi},
     runtime::ModelRuntime,
 };
-use pl_core::model::{
+use pl_model_types::model::{
     ModelError, ModelFailureKind, ModelProgress, ModelStepOutput, ObservedItemKind,
     ObservedPartKind,
 };
@@ -18,7 +18,7 @@ pub const FAILURE_RECEIPT_VERSION: u32 = 7;
 pub const REQUEST_RECEIPT_VERSION: u32 = 3;
 
 /// Non-secret binding facts selected before execution; diagnostic purpose is not a permission.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelCallBinding {
     pub account_id: String,
@@ -110,7 +110,7 @@ pub struct ModelResponseReceipt {
 #[serde(rename_all = "camelCase")]
 pub struct ModelFailureReceipt {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settlements: Vec<pl_core::context::OpaquePayload>,
+    pub settlements: Vec<pl_model_types::context::OpaquePayload>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery_stop: Option<crate::runtime::ModelRecoveryStopReason>,
@@ -186,15 +186,15 @@ pub(super) fn failure_error_with_report(
     report: crate::runtime::invocation::InvocationReport,
 ) -> ModelError {
     let kind = if failure.is_cancelled() {
-        pl_core::model::ModelFailureKind::Cancelled
+        pl_model_types::model::ModelFailureKind::Cancelled
     } else if failure
         .source
         .provider_failure_ref()
         .is_some_and(|failure| failure.kind == pl_protocol::ProviderFailureKind::ContextLimit)
     {
-        pl_core::model::ModelFailureKind::ContextLimit
+        pl_model_types::model::ModelFailureKind::ContextLimit
     } else {
-        pl_core::model::ModelFailureKind::Unavailable
+        pl_model_types::model::ModelFailureKind::Unavailable
     };
     let usage = super::usage(&failure.accounting.usage);
     let model_observation = failure.model_observation().cloned();
@@ -244,7 +244,7 @@ pub(super) fn postprocess_failure_error(
     model_observation: Option<crate::completion::InferenceModelObservation>,
     timing: Option<crate::completion::InferenceTiming>,
     partial_progress: Option<ModelProgress>,
-    settlements: Vec<pl_core::context::OpaquePayload>,
+    settlements: Vec<pl_model_types::context::OpaquePayload>,
     error: ModelError,
 ) -> ModelError {
     let receipt = ModelFailureReceipt {
@@ -272,15 +272,15 @@ pub(super) fn postprocess_failure_error(
     }
 }
 
-fn failure_details(receipt: &ModelFailureReceipt) -> pl_core::context::OpaquePayload {
+fn failure_details(receipt: &ModelFailureReceipt) -> pl_model_types::context::OpaquePayload {
     match serde_json::to_string(receipt) {
-        Ok(content) => pl_core::context::OpaquePayload::new(
+        Ok(content) => pl_model_types::context::OpaquePayload::new(
             "pl.model.failure",
             FAILURE_RECEIPT_VERSION,
             content,
         )
         .expect("static format and version are valid"),
-        Err(encoding) => pl_core::context::OpaquePayload::new(
+        Err(encoding) => pl_model_types::context::OpaquePayload::new(
             "pl.model.failure-diagnostic",
             1,
             format!(
@@ -315,20 +315,23 @@ pub struct ModelRequestReceipt {
 /// # Errors
 /// Rejects unsupported record formats and malformed payloads without consulting current configuration.
 pub fn model_request_receipt(
-    payload: &pl_core::context::OpaquePayload,
+    payload: &pl_model_types::context::OpaquePayload,
 ) -> Result<ModelRequestReceipt, ModelError> {
     if payload.format() != "pl.model.prepared-request" {
         return Err(super::failure(
-            pl_core::model::ModelFailureKind::UnsupportedContent,
+            pl_model_types::model::ModelFailureKind::UnsupportedContent,
             std::io::Error::other("unsupported prepared model request record"),
         ));
     }
     match payload.version() {
         REQUEST_RECEIPT_VERSION => serde_json::from_str(payload.content()).map_err(|source| {
-            super::failure(pl_core::model::ModelFailureKind::UnsupportedContent, source)
+            super::failure(
+                pl_model_types::model::ModelFailureKind::UnsupportedContent,
+                source,
+            )
         }),
         _ => Err(super::failure(
-            pl_core::model::ModelFailureKind::UnsupportedContent,
+            pl_model_types::model::ModelFailureKind::UnsupportedContent,
             std::io::Error::other("unsupported prepared model request record"),
         )),
     }
@@ -350,7 +353,7 @@ pub(super) fn request_metadata(
     binding: &ModelCallBinding,
     request: &crate::completion::CompletionRequest,
     prompt: Option<&crate::runtime::ThreadPromptSnapshot>,
-) -> Result<pl_core::context::OpaquePayload, ModelError> {
+) -> Result<pl_model_types::context::OpaquePayload, ModelError> {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
     struct RequestMetadata<'a> {
@@ -376,14 +379,22 @@ pub(super) fn request_metadata(
         prompt,
     })
     .map_err(|source| {
-        super::failure(pl_core::model::ModelFailureKind::UnsupportedContent, source)
+        super::failure(
+            pl_model_types::model::ModelFailureKind::UnsupportedContent,
+            source,
+        )
     })?;
-    pl_core::context::OpaquePayload::new(
+    pl_model_types::context::OpaquePayload::new(
         "pl.model.prepared-request",
         REQUEST_RECEIPT_VERSION,
         content,
     )
-    .map_err(|source| super::failure(pl_core::model::ModelFailureKind::UnsupportedContent, source))
+    .map_err(|source| {
+        super::failure(
+            pl_model_types::model::ModelFailureKind::UnsupportedContent,
+            source,
+        )
+    })
 }
 
 pub(in crate::runtime) fn requested_service_tier(

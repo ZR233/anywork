@@ -58,15 +58,17 @@ impl StudioRuntime {
         let route = selector.resolve(&settings.config)?;
         crate::studio::delegation::validate_credential(&route)?;
         let committed = match thread
-            .mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-                id: route_extension_id.into(),
-                expected_revision: Some(request.expected_model_route_revision),
-                payload: crate::studio::model_route::encode(&selector)?,
-            }])
+            .mutate_extensions(vec![
+                any_agent::thread::extensions::ExtensionMutation::Put {
+                    id: route_extension_id.into(),
+                    expected_revision: Some(request.expected_model_route_revision),
+                    payload: crate::studio::model_route::encode(&selector)?,
+                },
+            ])
             .await
         {
             Ok(committed) => committed,
-            Err(pl_core::thread::ThreadError::ExtensionConflict {
+            Err(any_agent::thread::ThreadError::ExtensionConflict {
                 id,
                 expected: Some(expected),
                 actual: Some(actual),

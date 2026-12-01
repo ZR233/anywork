@@ -2,8 +2,8 @@
 
 use super::{HistoryStore, applied_write_seq, begin_write, integer, statement};
 use crate::studio::storage::legacy_checkpoint::{ThreadCheckpoint, restore_tool_bodies};
+use any_agent::context::{ContextRecord, content_hash};
 use anyhow::{Context, Result, ensure};
-use pl_core::context::{ContextRecord, content_hash};
 use sea_orm::{ConnectionTrait, TransactionTrait};
 use std::path::Path;
 
@@ -78,7 +78,7 @@ impl HistoryStore {
                 ))
                 .await?
             {
-                let task: pl_core::thread::task::TaskRecord =
+                let task: any_agent::thread::task::TaskRecord =
                     serde_json::from_str(&row.try_get::<String>("", "task_payload")?)?;
                 checkpoint
                     .state
@@ -113,7 +113,7 @@ impl HistoryStore {
                             total.amount += cost.amount;
                         } else {
                             checkpoint.state.usage_summary.pricing.estimated_costs.push(
-                                pl_core::thread::UsageCost {
+                                any_agent::thread::UsageCost {
                                     currency: cost.currency.clone(),
                                     amount: cost.amount,
                                 },
@@ -239,7 +239,7 @@ pub(super) async fn write_representation(
 }
 
 fn model_route_head(
-    state: &pl_core::thread::ThreadSnapshot,
+    state: &any_agent::thread::ThreadSnapshot,
 ) -> Result<(Option<String>, Option<String>)> {
     let json = crate::studio::model_route::saved(state)?
         .map(|route| serde_json::to_string(&route))
@@ -251,7 +251,7 @@ fn model_route_head(
 /// Mechanical projection used only inside the original checkpoint/migration transaction.
 pub(super) async fn write_model_route_head(
     db: &impl ConnectionTrait,
-    state: &pl_core::thread::ThreadSnapshot,
+    state: &any_agent::thread::ThreadSnapshot,
 ) -> Result<()> {
     let (json, hash) = model_route_head(state)?;
     let result = db

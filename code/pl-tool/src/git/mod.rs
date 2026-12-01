@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
+use any_agent::tool::{ToolOutput, opaque::ToolError};
 use pl_agent_tool::{Tool, ToolDefinition};
-use pl_core::tool::{ToolOutput, opaque::ToolError};
 use pl_tool_git::{
     GitCommand, GitCommandOutput, GitError, GitExecutor, GitNetwork, GitOutput, GitRunner,
 };
@@ -140,9 +140,9 @@ where
     /// Transfers this statically adapted instance under the host's policy identity.
     pub fn registration(
         self,
-        prepared: pl_core::tool::opaque::PreparedRegistration,
-        authorization: pl_core::tool::opaque::ToolAuthorization,
-    ) -> pl_core::tool::opaque::Registration {
+        prepared: any_agent::tool::opaque::PreparedRegistration,
+        authorization: any_agent::tool::opaque::ToolAuthorization,
+    ) -> any_agent::tool::opaque::Registration {
         prepared
             .attach(pl_agent_tool::ToolHandle::new(
                 crate::binding::NativeWorkspaceTool::new(self),
@@ -157,7 +157,7 @@ where
     B::Error: Into<pl_tool_git::BoxError>,
     P: GitCredentialProvider + 'static,
 {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
     type Output = ToolOutput;
     type Error = ToolError;
@@ -177,7 +177,7 @@ where
 
     async fn execute(
         &self,
-        input: pl_core::context::OpaquePayload,
+        input: any_agent::context::OpaquePayload,
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
         if input.format() != "application/json" || input.version() != 1 {
@@ -187,7 +187,7 @@ where
             )));
         }
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         match self.invoke(input.content().to_owned()).await {
             Ok(output) => dynamic_output(&output),
@@ -204,7 +204,7 @@ where
 }
 
 fn dynamic_output(outcome: &GitOutput) -> Result<ToolOutput, ToolError> {
-    use pl_core::context::ContextContent;
+    use any_agent::context::ContextContent;
     let description = outcome.data().to_string();
     let preview = pl_output::bounded_text(&description, 12 * 1024, 0);
     let context = if preview.truncated {

@@ -5,9 +5,7 @@ use crate::plan_tool::state::AgentSessionPlanOptions;
 use crate::thread_assembler::ThreadAssemblyError;
 use crate::tool_json::{JsonToolInput, json_output, put_extension};
 use crate::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion, UserQuestionOption};
-use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     model::ToolPresentationContract,
     tool::{
@@ -15,6 +13,8 @@ use pl_core::{
         opaque::{CallContext, Registration, ToolError, ToolExposure},
     },
 };
+use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
 use pl_tool::binding::prepare_registration;
 use pl_tool_plan::{
@@ -303,7 +303,7 @@ where
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let input = JsonToolInput::new(&input)?;
         let args: T::Args = input.decode()?;
@@ -425,8 +425,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use any_agent::thread::extensions::{ExtensionMutation, ExtensionRecord};
     use pl_agent_tool::typed::{ArgumentError, JsonError};
-    use pl_core::thread::extensions::{ExtensionMutation, ExtensionRecord};
     use serde_json::json;
 
     fn initial_context() -> CallContext {
@@ -593,11 +593,11 @@ mod tests {
 mod migration_tests {
     use super::super::types::PlanState;
     use super::*;
-    use pl_core::context::OpaquePayload;
+    use any_agent::context::OpaquePayload;
 
     #[test]
     fn version_one_legacy_shape_migrates_once_and_hot_decode_rejects_it() {
-        let hash = pl_core::context::content_hash(b"keep");
+        let hash = any_agent::context::content_hash(b"keep");
         let saved = OpaquePayload::new(
             FORMAT,
             1,

@@ -1,6 +1,6 @@
 use super::storage_fault_tests::{Fixture, ready, ticket};
 use super::*;
-use pl_core::thread::history_sink::HistorySink;
+use any_agent::thread::history_sink::HistorySink;
 
 #[tokio::test]
 async fn continuous_arrival_keeps_the_original_deadline_and_retry_boundary() -> Result<()> {
@@ -113,16 +113,16 @@ async fn count_and_encoded_byte_limits_cut_a_batch_without_starving_large_effect
     let channel = fixture.sink.0.channel.clone();
     let gate = channel.step_lock.lock().await;
     let mut large = (*ticket("batch-large", 1)).clone();
-    let extension = pl_core::thread::extensions::ExtensionRecord {
+    let extension = any_agent::thread::extensions::ExtensionRecord {
         revision: 1,
-        payload: pl_core::context::OpaquePayload::text("large".repeat(256 * 1024)),
+        payload: any_agent::context::OpaquePayload::text("large".repeat(256 * 1024)),
     };
     large
         .state
         .extensions
         .insert("test.large".into(), extension.clone());
     Arc::make_mut(&mut large.effect).extensions =
-        Arc::from([pl_core::thread::extensions::ExtensionChange::Put {
+        Arc::from([any_agent::thread::extensions::ExtensionChange::Put {
             id: "test.large".into(),
             record: extension,
         }]);

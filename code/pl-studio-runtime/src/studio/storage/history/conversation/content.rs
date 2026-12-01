@@ -1,5 +1,5 @@
 use super::*;
-use pl_core::chat::{
+use crate::chat::{
     ChatContent, ChatContentKey, ChatContents, ChatError, ContentData, ContentDescriptor,
 };
 use serde::{Deserialize, Serialize};

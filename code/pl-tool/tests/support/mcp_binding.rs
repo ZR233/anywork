@@ -1,10 +1,10 @@
 use super::{binding_host, stdio};
-use pl_agent_tool::{Tool, ToolHandle};
-use pl_core::{
+use any_agent::{
     model::DynModelSession,
-    thread::{ThreadHandle, ToolOutcome},
+    thread::{AgentHost, ToolOutcome},
     tool::opaque::{ToolError, ToolExposure},
 };
+use pl_agent_tool::{Tool, ToolHandle};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     mcp::{McpConnector, McpRuntime, McpRuntimeHandle, McpTurnLease, thread::ThreadMcpTool},
@@ -157,7 +157,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             "local ok,r=pcall(mcp.call, {:?}, args_json); {checks}; return 'checked'",
             definition.name()
         );
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             format!("peer-{mode}"),
             DynModelSession::new(binding_host::Calls {
                 calls: [(
@@ -250,7 +250,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             };
             assert_eq!(
                 error.kind(),
-                pl_core::tool::opaque::ToolFailureKind::Invocation
+                any_agent::tool::opaque::ToolFailureKind::Invocation
             );
         }
         thread.close().await?;
@@ -277,7 +277,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         .attach(ToolHandle::new(lua))
         .with_nested_calls()
         .foreground();
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "peer-untyped".into(),
         DynModelSession::new(binding_host::Calls {
             calls: [(

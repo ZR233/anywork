@@ -83,7 +83,7 @@ pub struct ResolvedThreadMcpServer {
 /// One configuration-owner snapshot. The authority is process-local and never serialized.
 pub(crate) struct ResolvedThreadMcpSnapshot {
     pub servers: BTreeMap<String, ResolvedThreadMcpServer>,
-    pub authorization: pl_core::tool::opaque::ToolAuthorization,
+    pub authorization: any_agent::tool::opaque::ToolAuthorization,
     pub catalog_revision: u64,
 }
 
@@ -98,7 +98,7 @@ pub struct ScopedMcpScan {
 struct ScopeResourceState {
     revision: u64,
     scan: ScopedMcpScan,
-    authorization: pl_core::tool::opaque::ToolAuthorization,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
     updates: Arc<watch::Sender<u64>>,
 }
 
@@ -170,7 +170,7 @@ impl McpCatalogResource {
             ScopeResourceState {
                 revision: 1,
                 scan,
-                authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
+                authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
                 updates: Arc::new(tx),
             },
         );
@@ -195,7 +195,7 @@ impl McpCatalogResource {
                 ScopeResourceState {
                     revision: 1,
                     scan,
-                    authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
+                    authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
                     updates: Arc::new(tx),
                 },
             );
@@ -265,7 +265,7 @@ impl McpCatalogResource {
                 || !state.authorization.is_active()
             {
                 state.authorization.revoke();
-                state.authorization = pl_core::tool::opaque::ToolAuthorization::unique();
+                state.authorization = any_agent::tool::opaque::ToolAuthorization::unique();
             }
             let changed = state.scan != scan;
             if changed {
@@ -298,7 +298,7 @@ impl McpCatalogResource {
                 ScopeResourceState {
                     revision: 1,
                     scan,
-                    authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
+                    authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
                     updates: Arc::new(tx),
                 },
             );
@@ -396,7 +396,7 @@ impl McpCatalogResource {
     pub(crate) fn configuration_authorization(
         &self,
         scope: &McpScope,
-    ) -> Option<(pl_core::tool::opaque::ToolAuthorization, u64)> {
+    ) -> Option<(any_agent::tool::opaque::ToolAuthorization, u64)> {
         self.scopes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

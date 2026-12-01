@@ -6,12 +6,12 @@ use std::time::Duration;
 #[tokio::test]
 async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()> {
     use crate::studio::storage::thread_writer::{ThreadStorageSink, storage_fault_tests};
-    use anyhow::Context as _;
-    use pl_core::{
+    use any_agent::{
         context::ContextContent,
         model::ModelFactory,
-        thread::{StepInput, ThreadHandle, history_sink::HistorySinkHandle},
+        thread::{AgentHost, StepInput, history_sink::HistorySinkHandle},
     };
+    use anyhow::Context as _;
     use pl_model::{
         model::{ModelDefinition, ModelPricing, ModelTransportProfile, TokenPriceTier},
         runtime::{InferenceClock, ThreadModel},
@@ -93,7 +93,7 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
         model,
     )?
     .with_clock(Arc::new(FixedClock));
-    let thread_owner = ThreadHandle::start_current(
+    let thread_owner = AgentHost::start_current(
         id.into(),
         Some(
             ModelFactory::new(ThreadModel::new(runtime, None))

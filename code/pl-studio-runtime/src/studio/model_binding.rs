@@ -1,9 +1,9 @@
 //! Model selection, context validation and construction for Native resource installation.
-use anyhow::{Context, Result};
-use pl_core::{
+use any_agent::{
     context::ContextContent,
     thread::{RuntimeModel, ThreadSnapshot},
 };
+use anyhow::{Context, Result};
 use pl_model::{config::ResolvedModelRoute, runtime::ThreadModel};
 use std::sync::Arc;
 
@@ -43,7 +43,7 @@ pub(crate) fn validate_context(
     let pending = snapshot
         .inputs
         .iter()
-        .filter(|record| record.state == pl_core::thread::input::InputState::Pending)
+        .filter(|record| record.state == any_agent::thread::input::InputState::Pending)
         .flat_map(|record| &record.input.context);
     validate_media(history.chain(pending), &route.model)?;
     let model = ThreadModel::new(
@@ -86,18 +86,18 @@ pub(crate) struct NativeBundleOwner<'a> {
     pub session: &'a crate::session::SessionRuntime,
     pub factory: &'a super::StudioThreadFactory,
     pub config: &'a crate::config::ConfigRuntime,
-    pub thread: &'a pl_core::thread::ThreadHandle,
+    pub thread: &'a any_agent::thread::AgentHost,
     pub snapshot: &'a ThreadSnapshot,
     /// The authorization already captured by an event-driven catalog refresh.
     pub bot_tools_enabled: Option<bool>,
 }
 
 pub(crate) fn bundle_base(
-    thread: &pl_core::thread::ThreadHandle,
+    thread: &any_agent::thread::AgentHost,
     snapshot: &ThreadSnapshot,
-) -> pl_core::thread::RuntimeBundleBase {
+) -> any_agent::thread::RuntimeBundleBase {
     let mut base = thread.runtime_bundle_base(snapshot);
-    base.extension_inputs = pl_core::thread::extensions::ExtensionInputs::capture(
+    base.extension_inputs = any_agent::thread::extensions::ExtensionInputs::capture(
         &snapshot.extensions,
         &[
             "studio.mode",
@@ -136,8 +136,8 @@ impl NativeModelConfiguration {
         cancellation: tokio_util::sync::CancellationToken,
         desired: Arc<str>,
         is_current: impl Fn() -> bool + Send + Sync + 'static,
-    ) -> Result<pl_core::thread::RuntimeBundle> {
-        use pl_core::thread::{RuntimeBinding, RuntimeBundle, RuntimeTools};
+    ) -> Result<any_agent::thread::RuntimeBundle> {
+        use any_agent::thread::{RuntimeBinding, RuntimeBundle, RuntimeTools};
 
         let NativeBundleOwner {
             id,
@@ -180,15 +180,15 @@ impl NativeModelConfiguration {
         let config_owner = config_owner.clone();
         let revision = self.revision;
         let profile_revision = profiles.revision;
-        let apply_model = snapshot.runtime_bundle.model_identity.as_deref()
+        let wait_for_model_before_input = snapshot.runtime_bundle.model_identity.as_deref()
             != Some(self.model.identity())
             || !snapshot.model_available;
         Ok(RuntimeBundle {
             base: bundle_base(thread, snapshot),
             desired,
-            model: apply_model.then_some(self.model),
+            model: Some(self.model),
             require_idle: false,
-            wait_for_model_before_input: true,
+            wait_for_model_before_input,
             // Validate replay in the turn's context preparation, after any old turn settles.
             model_context_revision: None,
             tools: Some(RuntimeTools {

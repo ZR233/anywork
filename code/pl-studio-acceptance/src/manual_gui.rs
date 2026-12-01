@@ -5563,12 +5563,12 @@ pub(super) fn history_owner_thread(home: &Path) -> Result<String> {
 fn read_saved_current(
     home: &Path,
     thread_id: &str,
-) -> Result<pl_core::thread::current::ThreadCurrent> {
+) -> Result<any_agent::thread::current::ThreadCurrent> {
     let database = history_lock_database(home)?;
     let path = database.with_file_name("current.json");
     let bytes =
         fs::read(&path).with_context(|| format!("read saved Current {}", path.display()))?;
-    Ok(pl_core::thread::current::ThreadCurrent::from_json(
+    Ok(any_agent::thread::current::ThreadCurrent::from_json(
         &bytes, thread_id,
     )?)
 }

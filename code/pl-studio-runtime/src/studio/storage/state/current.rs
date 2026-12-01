@@ -2,12 +2,12 @@
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use pl_core::thread::{
+use any_agent::thread::{
     ThreadError, ThreadLifecycle,
     cold::ColdStoreError,
     current::{CurrentSaveGate, RuntimeEpoch, ThreadCurrent},
 };
+use anyhow::{Context, Result};
 
 use super::super::coordinator::ThreadPersistenceCoordinator;
 use super::StateStore;
@@ -155,7 +155,7 @@ mod tests {
     #[tokio::test]
     async fn cold_current_read_normalizes_legacy_approval_response() -> Result<()> {
         use crate::thread_assembler::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
-        use pl_core::{
+        use any_agent::{
             context::OpaquePayload,
             thread::permissions::{PermissionRecord, PermissionState},
         };

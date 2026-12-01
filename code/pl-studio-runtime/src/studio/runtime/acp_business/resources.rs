@@ -250,7 +250,7 @@ impl AcpResources {
 
     pub(crate) async fn prepare_host_mcp(
         &self,
-        host: crate::thread_assembler::AgentHost,
+        host: crate::thread_assembler::StudioAgentHost,
         caller: crate::AgentId,
         is_root: bool,
         frontend: Option<crate::host_mcp_assets::HostMcpAsset>,

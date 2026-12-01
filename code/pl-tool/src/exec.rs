@@ -25,8 +25,8 @@ pub fn saved_command_exit_code(details: Option<&serde_json::Value>) -> Option<i3
 /// Reads the reliable capture references kept by the author's command result.
 pub fn saved_command_resources(
     details: Option<&serde_json::Value>,
-) -> Result<Vec<pl_core::context::ResourceReference>, pl_core::tool::opaque::ToolError> {
-    use pl_core::tool::opaque::ToolError;
+) -> Result<Vec<any_agent::context::ResourceReference>, any_agent::tool::opaque::ToolError> {
+    use any_agent::tool::opaque::ToolError;
     let Some(command) = details.and_then(|details| details.get("command")) else {
         return Ok(Vec::new());
     };
@@ -39,7 +39,7 @@ pub fn saved_command_resources(
         .into_iter()
         .filter_map(|key| command.get(key).filter(|value| !value.is_null()))
         .map(|value| {
-            let reference: pl_core::context::ResourceReference =
+            let reference: any_agent::context::ResourceReference =
                 serde_json::from_value(value.clone()).map_err(ToolError::new)?;
             reference.validate().map_err(ToolError::new)?;
             Ok(reference)
@@ -50,7 +50,7 @@ pub const TOOL_EXEC: &str = "exec_command";
 pub const TOOL_WRITE_STDIN: &str = "write_stdin";
 
 /// Scheduling hint from the same strict input validator used before execution.
-pub fn requests_background(input: &pl_core::context::OpaquePayload) -> bool {
+pub fn requests_background(input: &any_agent::context::OpaquePayload) -> bool {
     input.format() == "application/json"
         && input.version() == 1
         && parse_and_validate_exec_input(input.content())

@@ -1,12 +1,12 @@
 //! Focused opt-in SSH acceptance. All business I/O uses the production helper backend.
 use super::{Media, host};
-use anyhow::{Context, Result, ensure};
-use pl_agent_tool::ToolHandle;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, ResourceReference},
     model::{DynModelSession, ToolPresentationContract},
-    thread::ThreadHandle,
+    thread::AgentHost,
 };
+use anyhow::{Context, Result, ensure};
+use pl_agent_tool::ToolHandle;
 use pl_tool::workspace_file::ExecutorWorkspaceFileBackend;
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_native_tool, prepare_registration},
@@ -226,7 +226,7 @@ async fn exercise(manager: &SshManager, remote_path: &str, artifacts: &Path) -> 
         ToolCallPolicy::DirectOnly,
     )?;
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "ssh-file-display".into(),
         DynModelSession::new(host::Calls {
             calls: [(

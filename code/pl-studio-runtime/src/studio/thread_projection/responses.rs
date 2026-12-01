@@ -2,7 +2,7 @@
 use super::{ProjectionError, content::text_content};
 use crate::{ExecutionItem, ExecutionShape};
 use crate::{ThreadContentLifecycle, ThreadTextChannel, ThreadTextItem, ThreadThinkingItem};
-use pl_core::{
+use any_agent::{
     context::ContextContent,
     model::{
         AggregateChannel, ModelStepOutput, ObservedItemKind, ObservedPartIdentity, ObservedPartKind,
@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Copy)]
 pub(super) struct AttemptStamp<'a> {
     pub(super) thread_id: &'a str,
-    pub(super) attempt: &'a pl_core::thread::journal::AttemptUpdate,
+    pub(super) attempt: &'a any_agent::thread::journal::AttemptUpdate,
     pub(super) ordinal: u64,
     pub(super) created_at: i64,
     pub(super) revision: u64,
@@ -32,7 +32,7 @@ pub(super) struct AttemptStamp<'a> {
 /// be closed without emitting duplicate aggregate content. Provider part identities use the same
 /// function as terminal projection and the caller's durable item/reservation fact.
 pub(in crate::studio) fn started_channels(
-    attempt: &pl_core::thread::journal::AttemptUpdate,
+    attempt: &any_agent::thread::journal::AttemptUpdate,
     known_ids: impl IntoIterator<Item = String>,
     started: impl Fn(&str) -> bool,
 ) -> BTreeSet<String> {
@@ -89,7 +89,7 @@ pub(in crate::studio) fn keeps_bounded_preview(outcome: &AttemptOutcome) -> bool
 /// The previous item is required to preserve its channel and partially streamed content.
 pub(super) fn finalize_missing_presentation(
     thread_id: &str,
-    attempt: &pl_core::thread::journal::AttemptUpdate,
+    attempt: &any_agent::thread::journal::AttemptUpdate,
     revision: u64,
     updated_at: i64,
     finalize: &BTreeSet<String>,
@@ -199,14 +199,15 @@ pub(super) fn project_attempt(
         for item in &mut response.presentation_items {
             if let CompletionPresentationItemKind::Text(_) = item.kind {
                 item.kind = CompletionPresentationItemKind::Text(
-                    pl_core::model::ModelTextChannel::Commentary,
+                    any_agent::model::ModelTextChannel::Commentary,
                 );
             }
         }
         if response.text.is_empty() && response.presentation_items.is_empty() {
             let partial_id = format!("{}:partial", attempt.attempt_id);
             if let Some(record) = snapshot.context.records.iter().find(|r| {
-                r.id == partial_id && matches!(r.source, pl_core::context::ContextSource::Assistant)
+                r.id == partial_id
+                    && matches!(r.source, any_agent::context::ContextSource::Assistant)
             }) {
                 for item in &record.content {
                     if let ContextContent::Text { text } = item {
@@ -557,7 +558,7 @@ struct PresentationStamp<'a> {
 /// The reliable member port supplies its own terminal fact; it is not an attempt outcome.
 pub(super) fn project_model_member(
     thread_id: &str,
-    member: &pl_core::model::ModelCompletedMember,
+    member: &any_agent::model::ModelCompletedMember,
     revision: u64,
     committed_at: i64,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
@@ -690,9 +691,9 @@ fn project_presentation_items(
 /// The same provider-neutral facts drive live commentary and durable final projection.
 pub(super) fn recovery_notices(
     attempt_id: &str,
-    observation: &pl_core::model::ModelObservation,
+    observation: &any_agent::model::ModelObservation,
 ) -> Vec<(String, String, crate::ModelRecoveryNotice)> {
-    use pl_core::model::ModelRecoveryPhase;
+    use any_agent::model::ModelRecoveryPhase;
     let Some(status) = observation.recovery else {
         return Vec::new();
     };
@@ -759,7 +760,7 @@ pub(super) fn recovery_notices(
 
 fn project_recovery(
     stamp: AttemptStamp<'_>,
-    observation: &pl_core::model::ModelObservation,
+    observation: &any_agent::model::ModelObservation,
     cancelled_failure: Option<crate::ModelRecoveryNotice>,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
     let AttemptStamp {
@@ -832,7 +833,7 @@ fn project_recovery(
 
 fn inference_item(
     thread_id: &str,
-    attempt: &pl_core::thread::journal::AttemptUpdate,
+    attempt: &any_agent::thread::journal::AttemptUpdate,
     created_at: i64,
     updated_at: i64,
     revision: u64,
@@ -907,12 +908,12 @@ struct ResponseContent {
     text: String,
     reasoning: Option<String>,
     presentation_items: Vec<CompletionPresentationItem>,
-    observation: pl_core::model::ModelObservation,
+    observation: any_agent::model::ModelObservation,
     cancelled_failure: Option<crate::ModelRecoveryNotice>,
 }
 
 fn failure_content(
-    error: &pl_core::model::ModelError,
+    error: &any_agent::model::ModelError,
     cancelled: bool,
 ) -> Result<ResponseContent, ProjectionError> {
     let receipt = error
@@ -955,7 +956,7 @@ fn failure_content(
                 retry_count,
                 max_retries,
                 effective_wait_millis: None,
-                phase: pl_core::model::ModelRecoveryPhase::Cancelled,
+                phase: any_agent::model::ModelRecoveryPhase::Cancelled,
                 failure,
             });
         }
@@ -972,7 +973,7 @@ fn failure_content(
 /// response; provider observations regroup by their stable item identity. This is a read of the
 /// observation snapshot, so it materializes text only where this projection needs it.
 fn progress_content(
-    progress: &pl_core::model::ModelProgress,
+    progress: &any_agent::model::ModelProgress,
 ) -> Result<ResponseContent, ProjectionError> {
     let mut text = String::new();
     let mut reasoning = String::new();
@@ -1080,8 +1081,8 @@ fn response_content(output: &ModelStepOutput) -> Result<ResponseContent, Project
 #[cfg(test)]
 mod recovery_tests {
     use super::*;
-    use pl_core::context::OpaquePayload;
-    use pl_core::model::{ModelProgressSender, ModelRecoveryPhase};
+    use any_agent::context::OpaquePayload;
+    use any_agent::model::{ModelProgressSender, ModelRecoveryPhase};
     use pl_model::runtime::ModelRecoveryDecision;
     use pl_protocol::{
         ProviderFailure, ProviderFailureKind, ProviderFailureStage, ProviderRecovery,

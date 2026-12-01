@@ -5,14 +5,14 @@ use crate::{
     FailedThreadTool, SucceededThreadTool, ThreadToolInvocation, ThreadToolItem, ThreadToolOutput,
     ThreadToolState,
 };
-use pl_core::context::ResourceReference;
-use pl_core::thread::{
+use any_agent::context::ResourceReference;
+use any_agent::thread::{
     ThreadSnapshot, ToolDelivery, ToolOutcome, permissions::PermissionState, task::TaskStatus,
 };
 
 pub(in crate::studio) fn project_tool_call(
     snapshot: &ThreadSnapshot,
-    call: &pl_core::model::ModelToolCall,
+    call: &any_agent::model::ModelToolCall,
     stamp: crate::ItemStamp<'_>,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
     let id = call.call_id.as_str();
@@ -290,17 +290,17 @@ fn completed_interaction_output(
 ) -> Option<ThreadToolOutput> {
     // Core admits a tool-produced interaction with its successful result. Consuming its answer
     // prunes the interaction but retains Core's terminal context alongside the paired result.
-    let interaction_id = pl_core::tool::opaque::tool_interaction_id(call_id);
+    let interaction_id = any_agent::tool::opaque::tool_interaction_id(call_id);
     let admitted = snapshot.interactions.contains_key(&interaction_id)
         || snapshot.context.records.iter().any(|record| {
-            matches!(&record.source, pl_core::context::ContextSource::Runtime { source_id }
+            matches!(&record.source, any_agent::context::ContextSource::Runtime { source_id }
                 if source_id.strip_prefix("interaction:") == Some(interaction_id.as_str()))
         });
     if !admitted {
         return None;
     }
     let result = snapshot.context.records.iter().find(|record| {
-        matches!(&record.source, pl_core::context::ContextSource::ToolResult {
+        matches!(&record.source, any_agent::context::ContextSource::ToolResult {
             call_id: known_call, tool_id: known_tool,
         } if known_call == call_id && known_tool == tool_id)
     })?;
@@ -312,9 +312,9 @@ fn completed_interaction_output(
     ))
 }
 
-pub(super) fn delivery_context(delivery: &ToolDelivery) -> &[pl_core::context::ContextContent] {
+pub(super) fn delivery_context(delivery: &ToolDelivery) -> &[any_agent::context::ContextContent] {
     match delivery.target {
-        pl_core::thread::ToolDeliveryTarget::Nested { .. } => delivery.output.content(),
+        any_agent::thread::ToolDeliveryTarget::Nested { .. } => delivery.output.content(),
         _ => &delivery.delivered_context,
     }
 }
@@ -323,12 +323,12 @@ fn terminal(delivery: &ToolDelivery, at: i64) -> Result<ThreadToolState, Project
     let mut resources = Vec::new();
     for content in delivery_context(delivery) {
         match content {
-            pl_core::context::ContextContent::Text { .. } => {}
-            pl_core::context::ContextContent::Resource { reference } => {
+            any_agent::context::ContextContent::Text { .. } => {}
+            any_agent::context::ContextContent::Resource { reference } => {
                 resources.push(serde_json::to_value(reference)?)
             }
-            pl_core::context::ContextContent::Media { .. }
-            | pl_core::context::ContextContent::Opaque { .. } => {
+            any_agent::context::ContextContent::Media { .. }
+            | any_agent::context::ContextContent::Opaque { .. } => {
                 resources.push(serde_json::to_value(content)?);
             }
         }
@@ -397,12 +397,12 @@ fn command_exit_code(delivery: &ToolDelivery) -> Option<i32> {
 #[cfg(test)]
 mod interaction_current_tests {
     use super::*;
+    use any_agent::context::{ContextContent, ContextRecord, ContextSource, OpaquePayload};
     use anyhow::{Context, Result};
-    use pl_core::context::{ContextContent, ContextRecord, ContextSource, OpaquePayload};
 
     #[test]
     fn consumed_interaction_keeps_only_its_proven_completed_result() -> Result<()> {
-        let call = pl_core::model::ModelToolCall {
+        let call = any_agent::model::ModelToolCall {
             call_id: "call".into(),
             tool_id: "request_user_input".into(),
             arguments: OpaquePayload::new("application/json", 1, "{}")?,
@@ -474,9 +474,9 @@ mod interaction_current_tests {
 #[cfg(test)]
 mod tool_data_tests {
     use super::*;
+    use any_agent::context::ContextContent;
+    use any_agent::tool::ToolOutput;
     use pl_agent_tool::{ToolData, ToolResult};
-    use pl_core::context::ContextContent;
-    use pl_core::tool::ToolOutput;
     use serde_json::json;
 
     fn text(value: &str) -> ContextContent {
@@ -742,7 +742,7 @@ mod tool_data_tests {
             delivery.tool_id = tool_name.into();
             if failed {
                 delivery.outcome = ToolOutcome::Failed(std::sync::Arc::new(
-                    pl_core::tool::opaque::ToolError::operation(
+                    any_agent::tool::opaque::ToolError::operation(
                         std::io::Error::other("business operation failed"),
                         delivery.output.clone(),
                     ),
@@ -782,8 +782,8 @@ mod file_display_wire_tests {
         HistoryEvent, HistoryEventKind, HistoryTimelineRole, decode_event_envelope,
     };
     use crate::studio::runtime::chat_item::{atom, build_event_from_draft, completion_draft};
+    use any_agent::{context::ContextContent, tool::ToolOutput};
     use pl_agent_tool::{ToolData, ToolResult};
-    use pl_core::{context::ContextContent, tool::ToolOutput};
     use serde_json::json;
 
     #[test]

@@ -5,14 +5,14 @@ use super::{
     prepared::{original_tool_result_body, review_delivery_facts},
     preview_cache::fields_equal,
 };
+use crate::chat::ChatDraft;
 use crate::studio::thread_projection::observation_parts::{classify, stable_id};
 use crate::studio::{
     runtime::chat_item::{background_started_draft, completion_draft, static_state},
     storage::thread_writer::ExecutionMaterialization,
 };
 use crate::{ExecutionItem, ExecutionShape, ThreadContentLifecycle};
-use pl_core::{
-    chat::ChatDraft,
+use any_agent::{
     model::ObservedPartIdentity,
     thread::{ThreadEffectBatch, ThreadSnapshot},
 };
@@ -81,8 +81,8 @@ impl LiveProjection {
         let mut background_ids = Vec::new();
         if let Some(context) = &effect.context {
             let revision = match context {
-                pl_core::thread::journal::ContextChange::Append { revision, .. } => *revision,
-                pl_core::thread::journal::ContextChange::Replace(snapshot) => snapshot.revision,
+                any_agent::thread::journal::ContextChange::Append { revision, .. } => *revision,
+                any_agent::thread::journal::ContextChange::Replace(snapshot) => snapshot.revision,
             };
             for task in effect.tasks.iter() {
                 if task
@@ -169,7 +169,7 @@ impl LiveProjection {
                     .is_some_and(|record| {
                         matches!(
                             record.state,
-                            pl_core::thread::TurnState::Failed {
+                            any_agent::thread::TurnState::Failed {
                                 model_failure: Some(_),
                                 ..
                             }
@@ -332,7 +332,7 @@ impl LiveProjection {
         // Completion order within an effect: accepted inputs, accepted inbox,
         // then its original terminal receipts. All share Session's one allocator.
         for (index, change) in effect.inputs.iter().enumerate() {
-            if let pl_core::thread::input::InputChange::Accepted(record) = change
+            if let any_agent::thread::input::InputChange::Accepted(record) = change
                 && let Some(draft) = crate::studio::runtime::chat_item::accepted_input_draft(
                     thread,
                     record,
@@ -415,10 +415,10 @@ impl LiveProjection {
             if crate::studio::runtime::chat_item::atom(item).kind == crate::ChatAtomKind::Input
                 || state.inputs.iter().any(|record| record.input.id == item.id)
                 || effect.inputs.iter().any(|change| match change {
-                    pl_core::thread::input::InputChange::Accepted(record) => {
+                    any_agent::thread::input::InputChange::Accepted(record) => {
                         record.input.id == item.id
                     }
-                    pl_core::thread::input::InputChange::Transition { id, .. } => id == &item.id,
+                    any_agent::thread::input::InputChange::Transition { id, .. } => id == &item.id,
                 })
                 || super::super::order::is_inbox_message_item(
                     &item.id,

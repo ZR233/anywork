@@ -1,6 +1,7 @@
 //! Writer startup, Core callbacks and ordered durable processing.
 
 use super::*;
+use crate::agent_host::session::ConnectorCompletion;
 
 /// How long one writer incarnation may keep retrying a transient storage conflict before it must
 /// report it.
@@ -41,6 +42,13 @@ pub(super) struct Inner {
     pub(super) channel: Arc<HistoryChannel>,
     pub(super) changed: Arc<tokio::sync::Notify>,
     history_observer_stop: tokio::sync::watch::Sender<bool>,
+    connector_completion: Option<Arc<ConnectorCompletion>>,
+}
+
+pub(super) struct IsolatedHistory {
+    pub(super) epoch: any_agent::thread::current::RuntimeEpoch,
+    pub(super) files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
+    pub(super) completion: Option<Arc<ConnectorCompletion>>,
 }
 
 impl Inner {
@@ -114,7 +122,7 @@ pub(super) fn lock_progress(inner: &Inner) -> std::sync::MutexGuard<'_, Progress
 }
 
 /// Encoded size of one effect, or `u64::MAX` when it cannot be encoded.
-fn encoded_bytes(effect: &pl_core::thread::ThreadEffectBatch) -> u64 {
+fn encoded_bytes(effect: &any_agent::thread::ThreadEffectBatch) -> u64 {
     effect
         .encode()
         .map_or(u64::MAX, |payload| payload.content().len() as u64)
@@ -271,20 +279,27 @@ impl ThreadStorageSink {
 
     pub(crate) async fn attach_isolated(
         history: HistoryStore,
-        thread: &pl_core::thread::ThreadHandle,
+        thread: &any_agent::thread::AgentHost,
         budget: Arc<AtomicU64>,
         files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,
+        completion: Arc<ConnectorCompletion>,
     ) -> Result<Arc<HistoryChannel>> {
         let channel = Arc::new(HistoryChannel::new(budget));
         let sink = Self::start(
             history,
             channel.clone(),
             None,
-            Some((thread.runtime_epoch(), Some(files))),
+            Some(IsolatedHistory {
+                epoch: thread.runtime_epoch(),
+                files: Some(files),
+                completion: Some(completion),
+            }),
         )
         .await?;
         if let Err(error) = thread
-            .attach_history(pl_core::thread::history_sink::HistorySinkHandle::new(sink))
+            .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
+                sink,
+            ))
             .await
         {
             channel.stop_and_join_for_deletion().await?;
@@ -300,21 +315,18 @@ impl ThreadStorageSink {
             DesktopHistory,
             super::super::coordinator::HistoryWriterRegistration,
         )>,
-        standalone: Option<(
-            pl_core::thread::current::RuntimeEpoch,
-            Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
-        )>,
+        standalone: Option<IsolatedHistory>,
     ) -> Result<Self> {
         ensure!(
             desktop.is_some() != standalone.is_some(),
             "history must have exactly one projection owner"
         );
-        let standalone = standalone
-            .map(|(epoch, files)| {
-                super::projection::bind(&history, &channel, epoch)
-                    .map(|projection| (projection, files))
-            })
+        let projection = standalone
+            .as_ref()
+            .map(|setup| super::projection::bind(&history, &channel, setup.epoch))
             .transpose()?;
+        let (files, connector_completion) =
+            standalone.map_or((None, None), |setup| (setup.files, setup.completion));
         let (desktop, registration) = desktop.unzip();
         let mut workers = channel.workers.lock().await;
         ensure!(
@@ -332,6 +344,7 @@ impl ThreadStorageSink {
             changed: channel.changed.clone(),
             channel: channel.clone(),
             history_observer_stop,
+            connector_completion,
         });
         let mut history_updates = channel.subscribe();
         // Report the shared queue only after this incarnation has initialized its durable fence.
@@ -464,7 +477,7 @@ impl ThreadStorageSink {
                 }
             }
         }));
-        if let Some((projection, files)) = standalone {
+        if let Some(projection) = projection {
             workers.push(tokio::spawn(super::projection::run(
                 inner.thread_id.clone(),
                 channel.clone(),
@@ -978,7 +991,9 @@ impl ThreadStorageSink {
                 report(&self.0, &progress);
                 self.0.changed.notify_one();
                 return Err(ColdStoreError {
-                    source: Box::new(pl_core::thread::cold::StorageAdmissionBackpressure(message)),
+                    source: Box::new(any_agent::thread::cold::StorageAdmissionBackpressure(
+                        message,
+                    )),
                 });
             }
             if let Err(error) = self.0.channel.order_index.reserve_boundaries_locked(
@@ -997,7 +1012,7 @@ impl ThreadStorageSink {
                     report(&self.0, &progress);
                     self.0.changed.notify_one();
                     return Err(ColdStoreError {
-                        source: Box::new(pl_core::thread::cold::StorageAdmissionBackpressure(
+                        source: Box::new(any_agent::thread::cold::StorageAdmissionBackpressure(
                             message,
                         )),
                     });
@@ -1040,6 +1055,10 @@ impl ThreadStorageSink {
             progress.admit_saved_at(write.effect.committed_at);
             self.0.channel.commit_residents(&progress, &index);
             drop(index);
+            // Notify before the writer can acknowledge this commit and the owner can release it.
+            if let Some(completion) = &self.0.connector_completion {
+                completion.admitted(&write);
+            }
         }
         progress.pressure_paused = write.state.persistence.pressure_paused;
         report(&self.0, &progress);
@@ -1059,9 +1078,9 @@ fn storage_error(message: &str) -> Arc<ColdStoreError> {
 ///
 /// Both sides are already typed values: this is a rename, not a classification. Core therefore never
 /// sees an error string that it would have to interpret to know what failed.
-fn storage_fault_kind(fault: crate::HistoryFault) -> pl_core::thread::cold::StorageFaultKind {
+fn storage_fault_kind(fault: crate::HistoryFault) -> any_agent::thread::cold::StorageFaultKind {
     use crate::HistoryFault;
-    use pl_core::thread::cold::StorageFaultKind;
+    use any_agent::thread::cold::StorageFaultKind;
     match fault {
         HistoryFault::QueueFull => StorageFaultKind::QueueFull,
         HistoryFault::WriteFailed => StorageFaultKind::WriteFailed,
@@ -1079,10 +1098,14 @@ pub(super) fn cold_error(message: &str) -> ColdStoreError {
     }
 }
 
-impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
-    fn fold_usage(&self, summary: &mut UsageSummary, effect: &pl_core::thread::ThreadEffectBatch) {
-        use pl_core::thread::AttemptOutcome;
-        use pl_core::usage::{UsageOutcome, UsageSource};
+impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
+    fn fold_usage(
+        &self,
+        summary: &mut UsageSummary,
+        effect: &any_agent::thread::ThreadEffectBatch,
+    ) {
+        use any_agent::thread::AttemptOutcome;
+        use any_agent::usage::{UsageOutcome, UsageSource};
 
         if let Some(attempt) = &effect.attempt {
             summary.binding.clone_from(&attempt.usage_binding);
@@ -1147,14 +1170,14 @@ impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
         &self,
         thread: &str,
         id: &str,
-    ) -> Result<Option<pl_core::thread::cold::DurableToolTask>, ColdStoreError> {
+    ) -> Result<Option<any_agent::thread::cold::DurableToolTask>, ColdStoreError> {
         if thread != self.0.thread_id {
             return Err(cold_error("tool task belongs to another Thread"));
         }
         async fn read(
             inner: &Inner,
             id: &str,
-        ) -> Result<Option<pl_core::thread::cold::DurableToolTask>> {
+        ) -> Result<Option<any_agent::thread::cold::DurableToolTask>> {
             let reader = inner.history.reader();
             let result = crate::studio::storage::tool_task::read(&reader, id).await;
             reader.close().await;

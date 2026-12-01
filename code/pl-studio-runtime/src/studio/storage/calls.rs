@@ -26,12 +26,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::{InferenceBillingRecord, RuntimeCostAmount};
+#[cfg(test)]
+use any_agent::model::ModelUsage;
+use any_agent::thread::journal::AttemptUpdate;
+#[cfg(test)]
+use any_agent::thread::{AttemptOutcome, ThreadEffectBatch};
 use anyhow::{Context, Result, bail, ensure};
-#[cfg(test)]
-use pl_core::model::ModelUsage;
-use pl_core::thread::journal::AttemptUpdate;
-#[cfg(test)]
-use pl_core::thread::{AttemptOutcome, ThreadEffectBatch};
 use sea_orm::sqlx::sqlite::{SqliteJournalMode, SqliteSynchronous};
 use sea_orm::{
     ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DatabaseTransaction,
@@ -163,7 +163,7 @@ pub(crate) struct PerformanceSampleRow {
     pub(crate) effort: Option<String>,
     pub(crate) requested_service_tier: Option<String>,
     pub(crate) completion_tokens: Option<u64>,
-    pub(crate) usage_status: pl_core::usage::UsageStatus,
+    pub(crate) usage_status: any_agent::usage::UsageStatus,
     pub(crate) first_output_source: crate::FirstOutputSource,
     pub(crate) ttft_millis: Option<u64>,
     pub(crate) decode_millis: Option<u64>,
@@ -490,9 +490,9 @@ impl CallsStore {
     #[cfg(any(test, feature = "benchmarks"))]
     pub(crate) fn seed_fixture_usage(&self, fixture: SessionUsageProjection) -> Result<()> {
         let usage_status = if fixture.has_incomplete_usage {
-            pl_core::usage::UsageStatus::Partial
+            any_agent::usage::UsageStatus::Partial
         } else {
-            pl_core::usage::UsageStatus::Reported
+            any_agent::usage::UsageStatus::Reported
         };
         let mut purposes = fixture.purpose_costs;
         if purposes.is_empty() {
@@ -632,7 +632,7 @@ impl CallsStore {
             thread_id: sample.thread_id,
             call_id: sample.call_id,
             purpose: Some(performance::ACP_TEXT_ESTIMATE.into()),
-            usage_status: pl_core::usage::UsageStatus::Partial,
+            usage_status: any_agent::usage::UsageStatus::Partial,
             first_output_source: crate::FirstOutputSource::Unobserved,
             throughput_valid: true,
             completed_at: crate::studio::unix_seconds(),
@@ -785,7 +785,7 @@ impl CallsStore {
     pub(crate) async fn legacy_auxiliary_usage(
         &self,
         thread_id: &str,
-    ) -> Result<pl_core::thread::UsageSummary> {
+    ) -> Result<any_agent::thread::UsageSummary> {
         match self
             .writer
             .db

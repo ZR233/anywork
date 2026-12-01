@@ -1147,7 +1147,7 @@ impl crate::thread_assembler::StudioActivationFactory for ColdNativeLeaf {
     ) -> Result<
         (
             Option<crate::DelegationSettings>,
-            Option<pl_core::thread::current::ThreadCurrent>,
+            Option<any_agent::thread::current::ThreadCurrent>,
         ),
         crate::thread_assembler::ThreadAssemblyError,
     > {
@@ -1298,7 +1298,7 @@ async fn cold_native_child_uses_real_acp_root_identity_and_workspace_without_par
     assert!(report.is_empty(), "{report:#?}");
     assert_eq!(
         leaf.snapshot().lifecycle,
-        pl_core::thread::ThreadLifecycle::Closed
+        any_agent::thread::ThreadLifecycle::Closed
     );
     let native_paths = fixture
         .runtime

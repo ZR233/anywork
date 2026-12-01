@@ -37,7 +37,7 @@ fn patch_summary(
             Some(token),
             ThreadStatus::Idle,
             time,
-            &pl_core::thread::ThreadSnapshot {
+            &any_agent::thread::ThreadSnapshot {
                 observation_revision: revision,
                 ..Default::default()
             },

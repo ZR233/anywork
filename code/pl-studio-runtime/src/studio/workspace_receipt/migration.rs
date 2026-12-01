@@ -59,7 +59,7 @@ struct V2Assignment {
     review_target: Option<LegacyReviewTarget>,
 }
 
-pub(crate) fn upgrade(state: &mut pl_core::thread::ThreadSnapshot) -> Result<()> {
+pub(crate) fn upgrade(state: &mut any_agent::thread::ThreadSnapshot) -> Result<()> {
     let Some(record) = state.extensions.get_mut(super::EXTENSION) else {
         return Ok(());
     };
@@ -105,7 +105,7 @@ pub(crate) fn upgrade(state: &mut pl_core::thread::ThreadSnapshot) -> Result<()>
 }
 
 pub(crate) fn relocate_bot_root(
-    state: &mut pl_core::thread::ThreadSnapshot,
+    state: &mut any_agent::thread::ThreadSnapshot,
     mapping: &crate::studio::startup::storage_layout::bot_roots::BotRootMove,
 ) -> Result<()> {
     upgrade(state)?;

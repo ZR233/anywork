@@ -220,7 +220,7 @@ pub(super) async fn apply_billing(
         .transpose()?;
     let billing = native_billing.as_deref().unwrap_or(&record.line);
     let run_id = record.run_id.as_deref();
-    let hash = pl_core::context::content_hash(billing.as_bytes());
+    let hash = any_agent::context::content_hash(billing.as_bytes());
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(

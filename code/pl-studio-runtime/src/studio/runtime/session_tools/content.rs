@@ -110,7 +110,7 @@ impl ReadOwners {
         };
         ensure!(!self.stopping.is_cancelled(), stale_scope());
         let permit = self.permits.clone().try_acquire_owned().map_err(|_| {
-            pl_core::chat::ChatError::Overloaded(
+            crate::chat::ChatError::Overloaded(
                 "close an existing tool read scope before opening another".into(),
             )
         })?;
@@ -277,7 +277,7 @@ pub(super) async fn get(
     runtime: &StudioRuntime,
     owners: &ReadOwners,
     session: &str,
-) -> Result<pl_core::tool::ToolOutput> {
+) -> Result<any_agent::tool::ToolOutput> {
     let (id, resource) = owners.open(runtime, session, demand(16)?).await?;
     let result = async {
         let meta = resource.feed.session_meta_snapshot();
@@ -296,7 +296,7 @@ pub(super) async fn read(
     runtime: &StudioRuntime,
     owners: &ReadOwners,
     args: ReadInput,
-) -> Result<pl_core::tool::ToolOutput> {
+) -> Result<any_agent::tool::ToolOutput> {
     if args.close_read_scope {
         let id = args
             .read_scope
@@ -424,7 +424,7 @@ pub(super) async fn search(
     runtime: &StudioRuntime,
     args: SearchInput,
     cancel: &CancellationToken,
-) -> Result<pl_core::tool::ToolOutput> {
+) -> Result<any_agent::tool::ToolOutput> {
     ensure!(
         !args.query.trim().is_empty() && args.query.chars().count() <= 200,
         "query must contain 1 to 200 characters"

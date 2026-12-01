@@ -11,7 +11,7 @@ use pl_protocol::Result;
 pub trait WorkspaceFileBackend: fmt::Debug + Send + Sync {
     /// Creates an invocation-only access view, preserving physical confinement and write policy.
     /// `None` keeps the original backend. A host grant never requires a backend to relax its boundary.
-    fn for_grant(&self, _grant: &pl_core::tool::execution_policy::ExecutionGrant) -> Option<Self>
+    fn for_grant(&self, _grant: &any_agent::tool::execution_policy::ExecutionGrant) -> Option<Self>
     where
         Self: Sized,
     {

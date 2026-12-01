@@ -18,7 +18,7 @@ pub fn saved_skill_name(data: Option<&serde_json::Value>) -> Result<String, Pure
 
 /// Reads the identity from the separately persisted Skill extension.
 pub fn saved_skill_extension_name(
-    payload: &pl_core::context::OpaquePayload,
+    payload: &any_agent::context::OpaquePayload,
 ) -> Result<String, PureError> {
     if payload.format() != "pl.tool.skill-view" || payload.version() != 1 {
         return Err(PureError::ConfigError(

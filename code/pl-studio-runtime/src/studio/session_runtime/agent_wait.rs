@@ -104,8 +104,8 @@ enum Source {
         history: crate::history::HistoryReader,
         thread_id: String,
         last_cut: Option<crate::history::HistoryCut>,
-        thread: Option<Box<pl_core::thread::ThreadHandle>>,
-        lifecycle: Option<pl_core::thread::ThreadSubscription>,
+        thread: Option<Box<any_agent::thread::AgentHost>>,
+        lifecycle: Option<any_agent::thread::ThreadSubscription>,
     },
     Acp {
         resources: Arc<AcpResources>,
@@ -169,7 +169,7 @@ impl Source {
                     position,
                     gap: false,
                     ended: thread.as_ref().is_none_or(|thread| {
-                        thread.snapshot().lifecycle == pl_core::thread::ThreadLifecycle::Closed
+                        thread.snapshot().lifecycle == any_agent::thread::ThreadLifecycle::Closed
                     }),
                 })
             }
@@ -210,7 +210,7 @@ impl Source {
                     tokio::select! {
                         changed=history.wait_changed(cut.clone())=>{changed.map_err(|error|service(error.into()))?;return Ok(());},
                         snapshot=async {match lifecycle.as_mut() {Some(lifecycle)=>lifecycle.next().await,None=>std::future::pending().await}}=>{
-                            if snapshot.is_none_or(|snapshot|snapshot.lifecycle==pl_core::thread::ThreadLifecycle::Closed){return Ok(());}
+                            if snapshot.is_none_or(|snapshot|snapshot.lifecycle==any_agent::thread::ThreadLifecycle::Closed){return Ok(());}
                         }
                     }
                 }
@@ -277,7 +277,7 @@ fn acp_read(
     Ok(read)
 }
 
-impl super::agents::AgentHost {
+impl super::agents::StudioAgentHost {
     async fn wait_current(
         &self,
         context: &AgentCallContext,

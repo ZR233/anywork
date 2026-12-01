@@ -1,11 +1,11 @@
-use pl_agent_tool::{Tool, typed::TypedTool};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError},
     },
 };
+use pl_agent_tool::{Tool, typed::TypedTool};
 use pl_tool::{
     binding::prepare_native_tool,
     file::WriteFileInput,
@@ -425,7 +425,7 @@ struct GrantProbe {
     grants: Arc<AtomicUsize>,
 }
 impl WorkspaceFileBackend for GrantProbe {
-    fn for_grant(&self, _: &pl_core::tool::execution_policy::ExecutionGrant) -> Option<Self> {
+    fn for_grant(&self, _: &any_agent::tool::execution_policy::ExecutionGrant) -> Option<Self> {
         self.grants.fetch_add(1, Ordering::SeqCst);
         None
     }
@@ -490,7 +490,7 @@ async fn patch_preserves_lock_then_cancel_then_grant_order() {
             .await
             .unwrap_err()
             .source
-            .is::<pl_core::thread::ThreadError>()
+            .is::<any_agent::thread::ThreadError>()
     );
     assert_eq!(grants.load(Ordering::SeqCst), 0);
     assert!(!root.path().join("no").exists());
@@ -523,7 +523,7 @@ async fn patch_preserves_lock_then_cancel_then_grant_order() {
             .await
             .unwrap_err()
             .source
-            .is::<pl_core::thread::ThreadError>()
+            .is::<any_agent::thread::ThreadError>()
     );
     assert_eq!(grants.load(Ordering::SeqCst), 1);
     assert!(!root.path().join("cancelled").exists());

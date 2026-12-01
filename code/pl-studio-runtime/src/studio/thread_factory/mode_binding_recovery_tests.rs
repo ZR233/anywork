@@ -1,7 +1,7 @@
 //! Mode 重新绑定把缺失路由绑定视为未知，而不改写规范初始上下文。
 
+use any_agent::context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource};
 use anyhow::{Context, Result};
-use pl_core::context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource};
 
 /// Mode reconfiguration treats a missing route binding as unknown: canonical initial context may
 /// only bind without an instruction revision, while a restored snapshot must be replaced.
@@ -163,7 +163,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
         turn_id: None,
         source: ContextSource::InstructionSnapshot {
             revision: instruction_record.revision,
-            content_hash: pl_core::context::content_hash(text.as_bytes()),
+            content_hash: any_agent::context::content_hash(text.as_bytes()),
             replaces: None,
         },
         content: vec![ContextContent::Text { text: text.into() }],
@@ -229,7 +229,7 @@ async fn mode_binding_recovery_replaces_unknown_snapshot_and_keeps_initial_conte
     );
     let coordinator_store =
         crate::studio::StudioStore::open(&home.join("data/studio.sqlite")).await?;
-    let epoch = pl_core::thread::current::RuntimeEpoch::new();
+    let epoch = any_agent::thread::current::RuntimeEpoch::new();
     let mut state =
         crate::studio::storage::state::StateStore::new(state_directory.clone(), &thread.id);
     state

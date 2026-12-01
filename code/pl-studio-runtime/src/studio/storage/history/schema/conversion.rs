@@ -24,7 +24,7 @@ pub(super) async fn migrate_context_sources(
     session_dir: &Path,
 ) -> Result<()> {
     use crate::studio::storage::legacy_checkpoint::ThreadCheckpoint;
-    use pl_core::context::content_hash;
+    use any_agent::context::content_hash;
     let Some(row) = tx
         .query_one_raw(statement(
             "SELECT payload,payload_hash FROM session_checkpoint WHERE id=1",
@@ -65,7 +65,7 @@ pub(super) async fn migrate_context_sources(
             "context migration hash mismatch"
         );
         let raw: serde_json::Value = serde_json::from_str(&bytes)?;
-        let record: pl_core::context::ContextRecord = serde_json::from_value(raw.clone())?;
+        let record: any_agent::context::ContextRecord = serde_json::from_value(raw.clone())?;
         ensure!(
             record.id == row.try_get::<String>("", "record_id")?,
             "context migration identity mismatch"
@@ -175,7 +175,7 @@ pub(super) async fn migrate_unconsumed_input_bindings(db: &impl ConnectionTrait)
 /// Legacy v2 rows have no presentation. Only a resolved interaction receipt that names the
 /// continuation and records a hidden product option proves why its timeline row is absent.
 pub(super) async fn backfill_legacy_hidden_inputs(db: &impl ConnectionTrait) -> Result<()> {
-    use pl_core::thread::interactions::{InteractionRecord, InteractionState};
+    use any_agent::thread::interactions::{InteractionRecord, InteractionState};
     let mut cursor = 0_i64;
     loop {
         let rows = db
@@ -273,7 +273,7 @@ pub(super) async fn backfill_tool_user_input(
     use crate::studio::thread_projection::{
         attach_tool_user_input, order, project_tool_user_input,
     };
-    use pl_core::thread::interactions::InteractionRecord;
+    use any_agent::thread::interactions::InteractionRecord;
 
     let mut cursor = 0_i64;
     loop {
@@ -303,7 +303,7 @@ pub(super) async fn backfill_tool_user_input(
             // Receipts are appended per revision, so an identity's newest row is applied last and
             // wins: the settled answer supersedes the pending projection, never the other way round.
             let call_id =
-                pl_core::tool::opaque::interaction_tool_call_id(user_input.interaction_id())
+                any_agent::tool::opaque::interaction_tool_call_id(user_input.interaction_id())
                     .context("user-input interaction names no tool call")?;
             let tool_id = order::tool_id(call_id);
             let row = db

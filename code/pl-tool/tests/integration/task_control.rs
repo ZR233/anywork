@@ -1,8 +1,8 @@
 use crate::binding_host;
-use pl_core::{
+use any_agent::{
     model::DynModelSession,
     thread::{
-        HistoryExport, ModelStepLimit, ThreadEffectBatch, ThreadError, ThreadHandle, ToolDelivery,
+        AgentHost, HistoryExport, ModelStepLimit, ThreadEffectBatch, ThreadError, ToolDelivery,
         ToolOutcome, UsageSummary,
         cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
         current::{RuntimeEpoch, ThreadCurrent},
@@ -125,7 +125,7 @@ async fn query_relocated_task(
             .collect(),
         requests: Default::default(),
     };
-    let thread = ThreadHandle::restore_current(current, Some(DynModelSession::new(model))).unwrap();
+    let thread = AgentHost::restore_current(current, Some(DynModelSession::new(model))).unwrap();
     let reads = Arc::new(AtomicUsize::new(0));
     thread
         .attach_history(HistorySinkHandle::new(SavedOriginal {
@@ -285,8 +285,7 @@ enum WaitPlanScenario {
 }
 
 async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSession>) {
-    use pl_agent_tool::{Tool, ToolDefinition};
-    use pl_core::{
+    use any_agent::{
         context::{ContextContent, ContextSource, OpaquePayload},
         model::{
             ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
@@ -301,6 +300,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
         },
         tool::opaque::{CallContext, RuntimeTool, ToolError},
     };
+    use pl_agent_tool::{Tool, ToolDefinition};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
     use tokio::sync::{Notify, mpsc};
@@ -420,7 +420,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
         let (started, mut starts) = mpsc::unbounded_channel();
         let slow = Arc::new(Notify::new());
         let dependent = Arc::new(Notify::new());
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             "batch-wait".into(),
             DynModelSession::new(PlanModel {
                 requests,
@@ -547,7 +547,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
             assert_eq!(call.tool_id, tool);
             assert_eq!(serde_json::from_str::<Value>(call.arguments.content()).unwrap(), arguments);
         }
-        let content = |record: &pl_core::context::ContextRecord| {
+        let content = |record: &any_agent::context::ContextRecord| {
             serde_json::to_string(&record.content).unwrap()
         };
         for receipt in &suffix[..2] {
@@ -600,7 +600,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
             let effects = thread.effects().await.unwrap();
             let preemptions = effects.iter().flat_map(|effect| effect.step_preemptions.iter()).collect::<Vec<_>>();
             assert_eq!(preemptions.len(), 1);
-            assert_eq!(preemptions[0].phase, pl_core::thread::PreemptedStepPhase::Preparing);
+            assert_eq!(preemptions[0].phase, any_agent::thread::PreemptedStepPhase::Preparing);
             assert_eq!(preemptions[0].trigger_input_ids, ["follow-up"]);
         }
         assert_eq!(
@@ -618,7 +618,7 @@ async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSe
         let turn = effects.iter().filter_map(|effect| effect.turn.as_ref()).next_back().unwrap();
         assert_eq!(
             turn.state,
-            pl_core::thread::TurnState::Finished(pl_core::thread::TurnOutcome::Completed)
+            any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
         );
         if redirect_while_waiting {
             assert!(thread.snapshot().tasks.values().any(|task| {

@@ -3,8 +3,8 @@
 //! Live threads borrow the resident observation owner's prepared source. Cold threads read saved
 //! pause information and history without preparing storage or activating execution.
 
+use any_agent::thread::UsageSummary;
 use anyhow::Result;
-use pl_core::thread::UsageSummary;
 
 use crate::history::{HistoryBusinessRowHead, HistoryDemand, HistoryReader};
 use crate::studio::StudioRuntime;

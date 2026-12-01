@@ -36,7 +36,7 @@ async fn assert_serial_publication(mutation: HotMutation) -> Result<()> {
                             worker_events.begin_native_observation("first").as_ref(),
                             crate::ThreadStatus::Running,
                             10,
-                            &pl_core::thread::ThreadSnapshot::default(),
+                            &any_agent::thread::ThreadSnapshot::default(),
                             None,
                         )?;
                     }

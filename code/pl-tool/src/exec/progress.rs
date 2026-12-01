@@ -6,7 +6,7 @@
 //! canonical result still comes from the archived capture, not from this preview.
 use crate::command::process_manager::{CommandOutputObserver, CommandOutputStream};
 use crate::invocation::CommandTaskAccess;
-use pl_core::model::{ContentBlock, ToolProgressUpdate};
+use any_agent::model::{ContentBlock, ToolProgressUpdate};
 use std::{future::Future, sync::Arc};
 use tokio::sync::watch;
 

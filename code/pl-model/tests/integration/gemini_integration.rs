@@ -624,7 +624,7 @@ async fn malformed_gemini_recovery_respects_retry_budget_and_cancellation() {
                     .recovery
                     .unwrap()
                     .phase,
-                pl_core::model::ModelRecoveryPhase::Exhausted
+                pl_model_types::model::ModelRecoveryPhase::Exhausted
             );
         }
         assert_eq!(
@@ -864,11 +864,11 @@ async fn runtime_rejects_gemini_error_received_after_stop_with_tool_call() {
 
 #[tokio::test]
 async fn thread_gemini_replays_parallel_results_in_part_order_across_steps() {
-    use pl_core::{
+    use pl_model::runtime::{ThreadModel, model_response_receipt};
+    use pl_model_types::{
         context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource},
         model::{ModelFactory, ModelRequest, ModelToolDeclaration, ToolCallMode},
     };
-    use pl_model::runtime::{ThreadModel, model_response_receipt};
     use std::sync::Arc;
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

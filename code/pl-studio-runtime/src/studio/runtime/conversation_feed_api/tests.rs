@@ -2,11 +2,11 @@ use crate::studio::runtime::StudioRuntime;
 use crate::studio::runtime::thread_service::test_support::{configure, options, request};
 use crate::timeline::{ConversationEvent, SessionDetailKind, TimelineItem, TimelinePatch};
 use crate::{StudioErrorCode, ThreadWorkspaceMode};
+use any_agent::context::{OpaquePayload, content_hash};
+use any_agent::model::ToolCallMode;
+use any_agent::thread::current::{CurrentModelCall, SavedModelPhase, ThreadCurrent};
+use any_agent::thread::extensions::ExtensionRecord;
 use anyhow::{Context, Result};
-use pl_core::context::{OpaquePayload, content_hash};
-use pl_core::model::ToolCallMode;
-use pl_core::thread::current::{CurrentModelCall, SavedModelPhase, ThreadCurrent};
-use pl_core::thread::extensions::ExtensionRecord;
 use sea_orm::{ConnectionTrait, DbBackend, EntityTrait, Statement};
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -872,7 +872,7 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
     legacy["schemaVersion"] = 1.into();
     // Schema 1 stores tool declarations as opaque envelopes. Relabeling a current
     // catalog would produce an invalid hybrid before the maintenance path is tested.
-    legacy["state"]["discoveredTools"] = json!([{
+    let legacy_catalog = json!([{
         "toolId": "legacy-probe",
         "declaration": {
             "format": "pl.model.tool-spec",
@@ -883,6 +883,11 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
             }).to_string()
         }
     }]);
+    legacy["state"]["discoveredTools"] = legacy_catalog.clone();
+    if let Some(model_call) = legacy.get_mut("modelCall").filter(|call| call.is_object()) {
+        model_call["tools"] = legacy_catalog;
+        model_call["soloToolIds"] = json!([]);
+    }
     let original = serde_json::to_vec(&legacy)?;
     tokio::fs::write(&saved.current_path, &original).await?;
     let request_count = saved.endpoint.recorded().len();

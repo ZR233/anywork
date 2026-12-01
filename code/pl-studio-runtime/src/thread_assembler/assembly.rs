@@ -1,5 +1,6 @@
 //! Paused Native installation: validate, transfer resources, configure, publish or retain cleanup.
 use super::*;
+use any_agent::Agent;
 
 impl SessionRuntime {
     /// Validates history, opens a fresh model session, binds tools/services and publishes once.
@@ -7,10 +8,7 @@ impl SessionRuntime {
     ///
     /// # Errors
     /// Rejects duplicate identities and corrupt history; failed cleanup keeps its owner registered.
-    pub async fn assemble(
-        &self,
-        spec: StudioThreadSpec,
-    ) -> Result<ThreadHandle, ThreadAssemblyError> {
+    pub async fn assemble(&self, spec: StudioThreadSpec) -> Result<AgentHost, ThreadAssemblyError> {
         let reservation = self.reserve(&spec.id, spec.parent_id.as_deref())?;
         self.assemble_reserved(spec, &reservation).await
     }
@@ -31,7 +29,7 @@ impl SessionRuntime {
         if spec.current.is_some() && !spec.initial_context.is_empty() {
             return Err(ThreadAssemblyError::InitialContextOnRecovery);
         }
-        pl_core::context::ContextSnapshot {
+        any_agent::context::ContextSnapshot {
             revision: 0,
             records: spec.initial_context.clone().into(),
         }
@@ -51,13 +49,15 @@ impl SessionRuntime {
         &self,
         spec: &mut StudioThreadSpec,
         activation: ThreadActivation,
-    ) -> Result<(ThreadHandle, Arc<crate::session::NativeResources>), ThreadAssemblyError> {
+    ) -> Result<(AgentHost, Arc<crate::session::NativeResources>), ThreadAssemblyError> {
         // The paused owner receives the entire physical package before its admission or
         // observation becomes visible. Its retirement path also owns failed candidates.
         let thread = match spec.current.take() {
-            Some(current) => ThreadHandle::restore_current(current, None)?,
-            None => ThreadHandle::start_current(spec.id.clone(), None)?,
-        };
+            Some(current) => Agent::restore_without_model(current.into()),
+            None => Agent::start_without_model(spec.id.clone()),
+        }?
+        .host()
+        .clone();
         let resources = self
             .0
             .state()
@@ -97,7 +97,7 @@ impl SessionRuntime {
     pub(crate) async fn install_initial_bundle(
         &self,
         spec: StudioThreadSpec,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         resources: &Arc<crate::session::NativeResources>,
         mut preparation_guard: Option<ThreadPreparationGuard>,
     ) -> Result<(), ThreadAssemblyError> {
@@ -137,43 +137,43 @@ impl SessionRuntime {
             .as_ref()
             .map(|binding| binding.lifetime.cancellation.clone());
         let runtime_binding = match initial_binding {
-            Some(binding) => pl_core::thread::RuntimeBinding::new(binding),
-            None => pl_core::thread::RuntimeBinding::new(()),
+            Some(binding) => any_agent::thread::RuntimeBinding::new(binding),
+            None => any_agent::thread::RuntimeBinding::new(()),
         };
         let snapshot = thread.snapshot();
         let application = (!spec.initial_extensions.is_empty() || !spec.initial_context.is_empty())
-            .then(|| pl_core::thread::RuntimeApplication {
+            .then(|| any_agent::thread::RuntimeApplication {
                 instruction_binding: None,
-                update: pl_core::thread::extensions::ApplicationUpdate {
+                update: any_agent::thread::extensions::ApplicationUpdate {
                     mutations: spec
                         .initial_extensions
                         .into_iter()
-                        .map(
-                            |(id, payload)| pl_core::thread::extensions::ExtensionMutation::Put {
+                        .map(|(id, payload)| {
+                            any_agent::thread::extensions::ExtensionMutation::Put {
                                 id,
                                 expected_revision: None,
                                 payload,
-                            },
-                        )
+                            }
+                        })
                         .collect(),
                     facts: Vec::new(),
                 },
                 context: (!spec.initial_context.is_empty()).then_some(
-                    pl_core::thread::ReplaceContext {
+                    any_agent::thread::ReplaceContext {
                         expected_revision: snapshot.context.revision,
-                        reason: pl_core::thread::ContextReplacementReason::Rebuild,
+                        reason: any_agent::thread::ContextReplacementReason::Rebuild,
                         records: spec.initial_context,
                     },
                 ),
             });
-        let update = pl_core::thread::RuntimeBundle {
+        let update = any_agent::thread::RuntimeBundle {
             base: thread.runtime_bundle_base(&snapshot),
             desired: format!("initial:{}", spec.id).into(),
             model: spec.model,
             require_idle: false,
             model_context_revision: None,
             wait_for_model_before_input: false,
-            tools: Some(pl_core::thread::RuntimeTools {
+            tools: Some(any_agent::thread::RuntimeTools {
                 registrations,
                 binding: runtime_binding,
                 facts: spec.initial_runtime_facts,
@@ -185,7 +185,7 @@ impl SessionRuntime {
                     .is_none_or(|token| !token.is_cancelled())
             }),
         };
-        let receipt = match thread.install_runtime_bundle(update).await {
+        let receipt = match thread.apply_runtime_update(update).await {
             Ok(receipt) => receipt,
             Err(ThreadError::RejectedTools(tools)) => {
                 let diagnostic = tools.to_string();
@@ -229,7 +229,7 @@ impl SessionRuntime {
         &self,
         mut spec: StudioThreadSpec,
         reservation: &Reservation,
-    ) -> Result<ThreadHandle, ThreadAssemblyError> {
+    ) -> Result<AgentHost, ThreadAssemblyError> {
         tracing::debug!(
             target: "conversation_work",
             thread_id = %spec.id,
@@ -304,7 +304,7 @@ impl SessionRuntime {
         &self,
         spec: StudioThreadSpec,
         caller: &pl_tool::collaboration::control::AgentCallContext,
-    ) -> Result<ThreadHandle, ThreadAssemblyError> {
+    ) -> Result<AgentHost, ThreadAssemblyError> {
         let caller_thread = self
             .0
             .state()

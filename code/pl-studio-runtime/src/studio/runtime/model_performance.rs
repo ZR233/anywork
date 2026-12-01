@@ -806,7 +806,7 @@ fn ttft_availability(row: &PerformanceSampleRow) -> crate::MetricAvailability {
 
 fn throughput_availability(row: &PerformanceSampleRow) -> crate::MetricAvailability {
     use crate::MetricAvailability as Availability;
-    use pl_core::usage::UsageStatus;
+    use any_agent::usage::UsageStatus;
     if row.usage_status == UsageStatus::LegacyUnknown {
         return Availability::LegacyUnknown;
     }

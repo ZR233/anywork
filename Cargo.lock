@@ -214,6 +214,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "any-agent"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures",
+ "hex",
+ "image",
+ "pl-agent-tool",
+ "pl-model",
+ "pl-model-openai",
+ "pl-model-openai-wire",
+ "pl-model-types",
+ "pl-protocol",
+ "pl-provider-fixture",
+ "pretty_assertions",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "anyhow"
 version = "1.0.104"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3944,25 +3972,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pl-agent-loop"
-version = "0.1.0"
-dependencies = [
- "futures",
- "hex",
- "pl-agent-tool",
- "pretty_assertions",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "pl-agent-tool"
 version = "0.1.0"
 dependencies = [
@@ -3983,23 +3992,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
-]
-
-[[package]]
-name = "pl-core"
-version = "0.1.0"
-dependencies = [
- "futures",
- "pl-agent-loop",
- "pl-agent-tool",
- "pretty_assertions",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4058,7 +4050,6 @@ dependencies = [
  "hex",
  "image",
  "pl-agent-tool",
- "pl-core",
  "pl-model-auth",
  "pl-model-gemini",
  "pl-model-openai",
@@ -4068,6 +4059,7 @@ dependencies = [
  "pl-model-openai-wire",
  "pl-model-openai-xai",
  "pl-model-runtime",
+ "pl-model-types",
  "pl-model-wire",
  "pl-protocol",
  "pl-provider-fixture",
@@ -4230,10 +4222,10 @@ dependencies = [
  "hex",
  "image",
  "pl-agent-tool",
- "pl-core",
  "pl-model-auth",
  "pl-model-openai",
  "pl-model-openai-wire",
+ "pl-model-types",
  "pl-model-wire",
  "pl-protocol",
  "pl-provider-fixture",
@@ -4254,13 +4246,18 @@ dependencies = [
 name = "pl-model-types"
 version = "0.1.0"
 dependencies = [
- "pl-core",
+ "futures",
+ "hex",
+ "pl-agent-tool",
  "pl-protocol",
  "reqwest",
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
  "utoipa",
 ]
 
@@ -4273,7 +4270,6 @@ dependencies = [
  "httpdate",
  "hyper",
  "pl-agent-tool",
- "pl-core",
  "pl-model-types",
  "pl-protocol",
  "pretty_assertions",
@@ -4376,11 +4372,11 @@ dependencies = [
 name = "pl-studio-acceptance"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
  "clap",
  "eventsource-stream",
  "futures",
- "pl-core",
  "pl-dev-support",
  "pl-model",
  "pl-provider-fixture",
@@ -4467,6 +4463,7 @@ dependencies = [
 name = "pl-studio-runtime"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
  "axum",
  "base64 0.23.1",
@@ -4486,7 +4483,6 @@ dependencies = [
  "libsqlite3-sys",
  "pl-acp",
  "pl-agent-tool",
- "pl-core",
  "pl-lifecycle",
  "pl-lsp",
  "pl-model",
@@ -4601,6 +4597,7 @@ dependencies = [
 name = "pl-tool"
 version = "0.1.0"
 dependencies = [
+ "any-agent",
  "anyhow",
  "axum",
  "base64 0.23.1",
@@ -4618,7 +4615,6 @@ dependencies = [
  "image",
  "libc",
  "pl-agent-tool",
- "pl-core",
  "pl-lsp",
  "pl-model",
  "pl-model-openai",
@@ -4814,14 +4810,6 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "tokio-util",
-]
-
-[[package]]
-name = "pl-trace"
-version = "0.1.0"
-dependencies = [
- "pl-core",
- "serde",
 ]
 
 [[package]]

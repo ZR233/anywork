@@ -52,7 +52,7 @@ impl<B: WorkspaceFileBackend> pl_tool_filesystem::WriteBackend for FileCapabilit
 
 pub(crate) fn granted_backend<B: WorkspaceFileBackend>(
     backend: &Arc<B>,
-    grant: &pl_core::tool::execution_policy::ExecutionGrant,
+    grant: &any_agent::tool::execution_policy::ExecutionGrant,
 ) -> Arc<B> {
     backend
         .for_grant(grant)

@@ -21,7 +21,7 @@ impl StudioRuntime {
         input_id: &str,
     ) -> Result<(
         ThreadRecord,
-        pl_core::thread::ThreadHandle,
+        any_agent::thread::AgentHost,
         tokio::sync::OwnedMutexGuard<()>,
     )> {
         let started = std::time::Instant::now();
@@ -49,7 +49,7 @@ impl StudioRuntime {
         &self,
         id: &str,
         session: &crate::session::SessionRuntime,
-        thread: &pl_core::thread::ThreadHandle,
+        thread: &any_agent::thread::AgentHost,
     ) -> Result<()> {
         let current = self.require_session(id)?;
         if !std::sync::Arc::ptr_eq(&session.0, &current.0)

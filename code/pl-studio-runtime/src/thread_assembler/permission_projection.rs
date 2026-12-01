@@ -4,7 +4,7 @@ use crate::{
     CancelInteraction, InteractionCommand, InteractionRequest, InteractionScope,
     ResolveToolApproval, ToolApprovalResolution, ToolApprovalResolutionPayload,
 };
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     thread::permissions::{
         PermissionDecision, PermissionRecord, PermissionResolution, PermissionState,
@@ -28,9 +28,9 @@ pub enum PermissionProjectionError {
     #[error("approval projection transition failed")]
     Projection(#[from] crate::InteractionTransitionError),
     #[error("approval resolution was rejected by its Thread")]
-    Thread(#[from] pl_core::thread::ThreadError),
+    Thread(#[from] any_agent::thread::ThreadError),
     #[error("approval response could not be frozen")]
-    Payload(#[from] pl_core::context::PayloadError),
+    Payload(#[from] any_agent::context::PayloadError),
 }
 
 fn require_format(

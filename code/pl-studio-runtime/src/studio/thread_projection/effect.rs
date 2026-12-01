@@ -4,7 +4,7 @@ use crate::{ExecutionItem, ExecutionShape};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ThreadTurnItem;
-use pl_core::thread::{AttemptOutcome, ThreadEffectBatch, ThreadSnapshot, input::InputChange};
+use any_agent::thread::{AttemptOutcome, ThreadEffectBatch, ThreadSnapshot, input::InputChange};
 
 use super::{ProjectionError, order};
 
@@ -231,13 +231,14 @@ pub(crate) fn project_effect_items(
     // An interaction can be the only change after a cold reopen. Its invocation still belongs to
     // Current even when there is no task/delivery in this effect and no History terminal original.
     for user_input in &user_inputs {
-        let call_id = pl_core::tool::opaque::interaction_tool_call_id(user_input.interaction_id())
-            .ok_or_else(|| {
-                ProjectionError::UserInput(format!(
-                    "user-input interaction `{}` names no tool call",
-                    user_input.interaction_id()
-                ))
-            })?;
+        let call_id =
+            any_agent::tool::opaque::interaction_tool_call_id(user_input.interaction_id())
+                .ok_or_else(|| {
+                    ProjectionError::UserInput(format!(
+                        "user-input interaction `{}` names no tool call",
+                        user_input.interaction_id()
+                    ))
+                })?;
         if !existing
             .get(&order::tool_id(call_id))
             .is_some_and(|item| item.tool().is_some())
@@ -256,7 +257,7 @@ pub(crate) fn project_effect_items(
     }
 
     for call_id in call_ids {
-        let repaired: Vec<pl_core::context::ResourceReference> = effect
+        let repaired: Vec<any_agent::context::ResourceReference> = effect
             .delivery_repairs
             .iter()
             .filter(|repair| repair.call_id == call_id)
@@ -391,7 +392,7 @@ pub(crate) fn project_effect_items(
     // durable 正文。
     for user_input in user_inputs {
         let Some(call_id) =
-            pl_core::tool::opaque::interaction_tool_call_id(user_input.interaction_id())
+            any_agent::tool::opaque::interaction_tool_call_id(user_input.interaction_id())
         else {
             return Err(ProjectionError::UserInput(format!(
                 "user-input interaction `{}` names no tool call",
@@ -418,7 +419,7 @@ pub(crate) fn project_effect_items(
     }
 
     for event in effect.context_compactions.iter() {
-        if let pl_core::thread::ContextCompactionEvent::Finished { operation_id, .. } = event {
+        if let any_agent::thread::ContextCompactionEvent::Finished { operation_id, .. } = event {
             let item_id = order::compaction_id(operation_id);
             let (ordinal, created_at) = stamp(existing, reserved, &item_id, effect.committed_at);
             items.push(ExecutionItem::new(
@@ -460,7 +461,7 @@ pub(crate) fn project_effect_items(
         let terminal_stamp = existing.get(&id).filter(|item| {
             matches!(item.state(), ExecutionShape::Turn(_))
                 && item.is_terminal()
-                && record.state != pl_core::thread::TurnState::Running
+                && record.state != any_agent::thread::TurnState::Running
         });
         let turn = super::turns::project_turn(
             thread.id,
@@ -585,7 +586,7 @@ mod tests {
     #[test]
     fn terminal_effect_remains_history_when_current_no_longer_retains_the_turn()
     -> anyhow::Result<()> {
-        use pl_core::thread::{TurnOutcome, TurnRecord, TurnState};
+        use any_agent::thread::{TurnOutcome, TurnRecord, TurnState};
         for terminal in [
             TurnState::Finished(TurnOutcome::WaitingInteraction),
             TurnState::Finished(TurnOutcome::StepLimit),

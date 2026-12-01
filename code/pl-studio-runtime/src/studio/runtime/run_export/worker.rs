@@ -27,7 +27,7 @@ pub struct MemberFinalCut {
     pub through_effect_seq: u64,
     pub history_cut: HistoryCut,
     pub history_seq: u64,
-    pub summary: pl_core::thread::UsageSummary,
+    pub summary: any_agent::thread::UsageSummary,
     pub status: Option<String>,
     pub aborted: bool,
     pub error: Option<String>,
@@ -50,7 +50,7 @@ pub struct MemberSnapshot {
     pub initial_effect_seq: u64,
     pub history: HistoryReader,
     pub initial_history_seq: u64,
-    pub latest_usage: pl_core::thread::UsageSummary,
+    pub latest_usage: any_agent::thread::UsageSummary,
     pub latest_effect_seq: u64,
     pub latest_history_cut: HistoryCut,
     pub latest_history_seq: u64,
@@ -455,7 +455,7 @@ impl WriterWorker {
         &mut self,
         calls: &CallsStore,
         thread_id: &str,
-        summary: &mut pl_core::thread::UsageSummary,
+        summary: &mut any_agent::thread::UsageSummary,
         trace_failure: &mut Option<ExecutionErrorV3>,
     ) -> Result<()> {
         let mut after = None;
@@ -616,7 +616,7 @@ impl WriterWorker {
                 .final_cut
                 .as_ref()
                 .map_or(snap.latest_effect_seq, |cut| cut.through_effect_seq);
-            let mut summary = pl_core::thread::UsageSummary {
+            let mut summary = any_agent::thread::UsageSummary {
                 applied_sequence: through,
                 binding: source.binding.clone(),
                 context: source.context.clone(),

@@ -1,7 +1,7 @@
 //! Stable versioned object storage for bounded Studio working state.
 
+use any_agent::context::content_hash;
 use anyhow::{Context, Result, bail};
-use pl_core::context::content_hash;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,
     QueryFilter,

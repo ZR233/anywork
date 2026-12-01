@@ -1,9 +1,9 @@
 //! Thin adaptation of the model wire report to core's one usage analyzer.
 
 use crate::completion::InferenceTiming;
+use crate::model::ModelUsage;
 use crate::model::UsageReport;
-use pl_core::model::ModelUsage;
-use pl_core::usage::{UsageAnalysis, UsageStatus};
+use crate::usage::{UsageAnalysis, UsageStatus};
 
 /// Preserve all vendor fields, including missing sides and contradictory reported totals.
 pub fn model_usage(report: &UsageReport) -> ModelUsage {
@@ -29,7 +29,7 @@ pub fn usage_report(usage: &ModelUsage) -> UsageReport {
 }
 
 pub fn analyze(report: &UsageReport) -> UsageAnalysis {
-    pl_core::usage::analyze_usage(&model_usage(report))
+    crate::usage::analyze_usage(&model_usage(report))
 }
 
 /// Output tokens / total response time; the independent first-content observation may be unknown.

@@ -19,8 +19,8 @@ use crate::{
         ThreadAssemblyError, spawn_failed_archive_fixture,
     },
 };
-use pl_core::thread::{
-    ThreadHandle,
+use any_agent::thread::{
+    AgentHost,
     current::{RuntimeEpoch, ThreadCurrent},
 };
 use sea_orm::ConnectionTrait;
@@ -346,7 +346,7 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
     // A real older incarnation leaves durable earlier Current before private attachment.
     // This predecessor supplies only complete Current. Its seed has no historical
     // originals or writer obligations; ordinary History is created by the later owner.
-    let previous = ThreadHandle::restore_current(
+    let previous = AgentHost::restore_current(
         ThreadCurrent::new(protocol.id.clone(), RuntimeEpoch::new()),
         None,
     )?;
@@ -363,11 +363,13 @@ async fn seed_private_crash_fixture(base: &Path) -> Result<()> {
         )
         .await?;
     previous
-        .mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-            id: "fixture.private-seed".into(),
-            expected_revision: None,
-            payload: pl_core::context::OpaquePayload::text("durable earlier Current"),
-        }])
+        .mutate_extensions(vec![
+            any_agent::thread::extensions::ExtensionMutation::Put {
+                id: "fixture.private-seed".into(),
+                expected_revision: None,
+                payload: any_agent::context::OpaquePayload::text("durable earlier Current"),
+            },
+        ])
         .await?;
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -472,7 +474,7 @@ async fn produce_private_storage_crash(base: &Path, receipt: bool) -> Result<()>
     spec.history_sink = Some(sink);
     spec.initial_extensions.insert(
         "fixture.private-initialization".into(),
-        pl_core::context::OpaquePayload::text("valid initialization"),
+        any_agent::context::OpaquePayload::text("valid initialization"),
     );
     let session = runtime.session_for_roots(&["required-root".to_owned()])?;
     session.assemble(spec).await?;

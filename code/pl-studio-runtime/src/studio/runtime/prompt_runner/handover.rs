@@ -6,7 +6,7 @@
 use anyhow::Result;
 
 use crate::{ChildInteractionSummary, InteractionKind, InteractionResolution};
-use pl_core::thread::ThreadSnapshot;
+use any_agent::thread::ThreadSnapshot;
 
 use super::super::StudioRuntime;
 
@@ -137,16 +137,16 @@ impl StudioRuntime {
         self.require_session(host_thread_id)?
             .notify_parent(
                 host_thread_id,
-                pl_core::thread::inbox::ThreadMessage {
-                    kind: pl_core::context::AgentMessageKind::Report,
+                any_agent::thread::inbox::ThreadMessage {
+                    kind: any_agent::context::AgentMessageKind::Report,
                     id: message_id,
                     source_id: format!("studio.child-interaction:{child_thread_id}"),
-                    payload: pl_core::context::OpaquePayload::new(
+                    payload: any_agent::context::OpaquePayload::new(
                         "pl.studio.child-interaction-decision",
                         1,
                         content.clone(),
                     )?,
-                    context: vec![pl_core::context::ContextContent::Text {
+                    context: vec![any_agent::context::ContextContent::Text {
                         text: notice_text(child_thread_id, interaction, status, &content).into(),
                     }],
                 },

@@ -1,5 +1,6 @@
 //! 唯一的产品元数据编码：头部与不含流式正文的描述，不接受旧 ExecutionItem 内存外壳。
 
+use crate::chat::ChatError;
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, ThreadAgentState, ThreadContentLifecycle,
     ThreadInferenceState, ThreadToolOutput, ThreadToolState, ThreadToolUserInput,
@@ -7,7 +8,6 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 use anyhow::Result;
-use pl_core::chat::ChatError;
 
 use super::payload::{
     AgentDescriptor, AgentOutcome, AnswerDescriptor, ContentOutcome, InferenceDescriptor,
@@ -64,7 +64,7 @@ pub(super) fn plan_completion(item: &ExecutionItem) -> Result<Option<PlanComplet
         .map(|q| q.question.clone());
     let identity = input.plan_document();
     if let (Some(document), Some(identity)) = (&document, identity)
-        && pl_core::context::content_hash(document.as_bytes()) != identity.content_hash
+        && any_agent::context::content_hash(document.as_bytes()) != identity.content_hash
     {
         return Err(
             ChatError::Conflict("plan document hash does not match confirmation".into()).into(),
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn plan_facts_use_confirmation_and_checked_identity() {
-        let hash = pl_core::context::content_hash(b"# Original");
+        let hash = any_agent::context::content_hash(b"# Original");
         let item = plan(resolved(&["Revise", "  fix this  "]), false, &hash);
         let result = plan_completion(&item).unwrap().unwrap();
         assert_eq!(result.document.as_deref(), Some("# Original"));
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn plan_does_not_guess_or_disclose_sensitive_answers() {
-        let hash = pl_core::context::content_hash(b"# Original");
+        let hash = any_agent::context::content_hash(b"# Original");
         let unknown = plan_completion(&plan(resolved(&["Approve", "Revise"]), false, &hash))
             .unwrap()
             .unwrap();

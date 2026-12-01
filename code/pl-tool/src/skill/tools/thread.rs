@@ -2,12 +2,12 @@
 use super::super::{
     FrozenSkillCatalog, SkillDiscoverySources, SkillLoadInvocation, SkillResourceBase, SkillSummary,
 };
-use pl_agent_tool::typed::{TypedTool, decode_json};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::extensions::ExtensionMutation,
     tool::{ToolOutput, opaque::ToolError},
 };
+use pl_agent_tool::typed::{TypedTool, decode_json};
 use pl_tool_skill::support::{Document, SkillReader};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -108,7 +108,7 @@ impl ThreadSkillTool {
     ) -> Result<ToolOutput, ToolError> {
         if !self.sources.authorization().is_active() {
             return Err(ToolError::new(
-                pl_core::thread::ThreadError::ToolPermissionRevoked,
+                any_agent::thread::ThreadError::ToolPermissionRevoked,
             ));
         }
         if input.format() != "application/json" || input.version() != 1 {
@@ -219,7 +219,7 @@ impl ThreadSkillManageTool {
     ) -> Result<ToolOutput, ToolError> {
         if !self.workspace.authorization().is_active() {
             return Err(ToolError::new(
-                pl_core::thread::ThreadError::ToolPermissionRevoked,
+                any_agent::thread::ThreadError::ToolPermissionRevoked,
             ));
         }
         self.workspace
@@ -311,7 +311,7 @@ fn error(message: &str) -> ToolError {
 
 pub fn native_skill_view_effect(
     output: ToolOutput,
-    extensions: &std::collections::BTreeMap<String, pl_core::thread::extensions::ExtensionRecord>,
+    extensions: &std::collections::BTreeMap<String, any_agent::thread::extensions::ExtensionRecord>,
 ) -> Result<ToolOutput, ToolError> {
     let name = match crate::skill::saved_skill_name(output.data()) {
         Ok(name) => name,

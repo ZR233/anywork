@@ -9,12 +9,12 @@ use std::{
 
 use std::sync::Arc;
 
-use anyhow::{Context, Result, ensure};
-use futures::future::BoxFuture;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ResourceReader, ResourceReference},
     thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent},
 };
+use anyhow::{Context, Result, ensure};
+use futures::future::BoxFuture;
 use tokio_util::sync::CancellationToken;
 
 use crate::resource_store::FileResourceStore;
@@ -378,7 +378,7 @@ async fn verify_recovery_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_core::{
+    use any_agent::{
         context::{ContextRecord, ContextSource, OpaquePayload},
         model::ToolCallMode,
         thread::current::{CurrentModelCall, SavedModelPhase},

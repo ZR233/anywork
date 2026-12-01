@@ -387,7 +387,7 @@ impl ThreadMcpOwner {
     fn start_preparation(
         self: &Arc<Self>,
         servers: BTreeMap<String, pl_tool::mcp::config::EffectiveMcpServerConfig>,
-        authorization: Option<pl_core::tool::opaque::ToolAuthorization>,
+        authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
         events: ProductEventBus,
     ) {
         use futures::FutureExt;
@@ -450,7 +450,7 @@ impl ThreadMcpOwner {
     async fn prepare_required(
         self: &Arc<Self>,
         resolved: BTreeMap<String, ResolvedThreadMcpServer>,
-        authorization: Option<pl_core::tool::opaque::ToolAuthorization>,
+        authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
         remote: Option<Arc<ExecutorCommandBackend>>,
         events: &ProductEventBus,
         cancellation: &CancellationToken,
@@ -458,7 +458,7 @@ impl ThreadMcpOwner {
         let _command = tokio::select! {
             biased;
             () = self.lifetime.cancellation.cancelled() => return Err(ThreadAssemblyError::Closed),
-            () = cancellation.cancelled() => return Err(pl_core::thread::ThreadError::Cancelled.into()),
+            () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
             guard = self.command_lock.lock() => guard,
         };
         // A refresh may have queued behind the initial required gate. Recheck after acquiring
@@ -477,7 +477,7 @@ impl ThreadMcpOwner {
         tokio::select! {
             biased;
             () = self.lifetime.cancellation.cancelled() => return Err(ThreadAssemblyError::Closed),
-            () = cancellation.cancelled() => return Err(pl_core::thread::ThreadError::Cancelled.into()),
+            () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
             result = self.finish_preparation() => result.map_err(|error| resource_error("finish previous Thread MCP preparation", error))?,
         }
         self.update_resolved(resolved.clone(), remote);
@@ -490,7 +490,7 @@ impl ThreadMcpOwner {
         let prepared = tokio::select! {
             biased;
             () = self.lifetime.cancellation.cancelled() => return Err(ThreadAssemblyError::Closed),
-            () = cancellation.cancelled() => return Err(pl_core::thread::ThreadError::Cancelled.into()),
+            () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
             result = async {
                 if let Some(auth) = &authorization {
                     self.runtime.reconcile_authorized(required.clone(), auth.clone()).await
@@ -872,7 +872,7 @@ impl StudioThreadFactory {
                     }
                 };
                 if owner.lifetime.cancellation.is_cancelled() || cancellation.is_cancelled() {
-                    return Err(pl_core::thread::ThreadError::Cancelled.into());
+                    return Err(any_agent::thread::ThreadError::Cancelled.into());
                 }
                 if owner.matches_servers(&resolved.servers) {
                     owner.preparation_error()?;
@@ -1054,7 +1054,7 @@ impl StudioThreadFactory {
     fn ensure_mcp_authorization(
         &self,
         owner: &Arc<ThreadMcpOwner>,
-        authorization: &pl_core::tool::opaque::ToolAuthorization,
+        authorization: &any_agent::tool::opaque::ToolAuthorization,
     ) -> Result<()> {
         self.ensure_current_mcp_owner(owner)?;
         if !authorization.is_active() {
@@ -1539,12 +1539,12 @@ mod refresh_tests {
         use crate::{
             CreateMcpDocumentRequest, DeleteMcpDocumentRequest, McpScope, UpdateMcpDocumentRequest,
         };
-        use pl_agent_tool::Tool;
-        use pl_core::{
+        use any_agent::{
             model::DynModelSession,
-            thread::{ThreadError, ThreadHandle},
+            thread::{AgentHost, ThreadError},
             tool::opaque::ToolError,
         };
+        use pl_agent_tool::Tool;
         use pl_tool::{
             binding::{ToolCallPolicy, prepare_registration},
             mcp::thread::ThreadMcpTool,
@@ -1624,7 +1624,7 @@ mod refresh_tests {
                 serde_json::to_string(&log.display().to_string())?,
             );
             let mut running_refresh = None;
-            let mut thread: Option<ThreadHandle> = None;
+            let mut thread: Option<AgentHost> = None;
             let result = tokio::time::timeout(Duration::from_secs(30), async {
                 let (created, _) =
                     fixture
@@ -1780,7 +1780,7 @@ mod refresh_tests {
                     tool.definition(),
                     ToolCallPolicy::DirectOnly,
                 )?;
-                thread = Some(ThreadHandle::start(
+                thread = Some(AgentHost::start(
                     owner.thread_id.clone(),
                     DynModelSession::new(binding_host::Calls {
                         calls: [(descriptor.exposed_name.clone(), "{}".into())].into(),
@@ -1896,13 +1896,13 @@ mod refresh_tests {
         use crate::studio::StudioStore;
         use crate::test_support::storage::close_factory;
         use crate::{CreateMcpDocumentRequest, McpScope};
-        use anyhow::Context;
-        use pl_core::{
+        use any_agent::{
             context::{ContextContent, ContextSource},
             model::DynModelSession,
-            thread::ThreadHandle,
+            thread::AgentHost,
             tool::opaque::Registration,
         };
+        use anyhow::Context;
         use std::{sync::Arc, time::Duration};
         use tokio_util::sync::CancellationToken;
 
@@ -1924,8 +1924,8 @@ mod refresh_tests {
             registration: Registration,
             raw: &str,
         ) -> anyhow::Result<String> {
+            use any_agent::tool::opaque::ToolExposure;
             use pl_agent_tool::{Tool, ToolHandle};
-            use pl_core::tool::opaque::ToolExposure;
             use pl_tool::binding::{ToolCallPolicy, prepare_registration};
 
             let mut call = pl_provider_fixture::RealtimeToolCall {
@@ -1943,7 +1943,7 @@ mod refresh_tests {
                 call = call.program(tool_id);
             }
             registrations.push(registration);
-            let thread = ThreadHandle::start(
+            let thread = AgentHost::start(
                 id.into(),
                 DynModelSession::new(binding_host::Calls {
                     calls: [(call.name.into(), call.arguments)].into(),
@@ -2195,7 +2195,7 @@ mod refresh_tests {
                 async fn retain(
                     &self,
                     _: ToolMedia,
-                ) -> Result<RetainedToolMedia, pl_core::tool::opaque::ToolError> {
+                ) -> Result<RetainedToolMedia, any_agent::tool::opaque::ToolError> {
                     unreachable!("the peer only returns text")
                 }
             }
@@ -2487,7 +2487,7 @@ pub(crate) mod tests {
             workspace_usage: usage.downgrade(),
             lifetime: lifetime.clone(),
             incarnation: incarnation.clone(),
-            authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
+            authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             catalog: None,
             policy_key: String::new(),
             policies: BTreeMap::new(),

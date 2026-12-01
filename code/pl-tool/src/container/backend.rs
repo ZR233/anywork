@@ -67,7 +67,7 @@ pub struct ContainerCopyToRequest {
 
 /// 容器 workspace 后端。
 ///
-/// `pl-core` 负责解析工具参数、执行通用 file/container 语义和生成模型可见输出；
+/// `any-agent` 负责解析工具参数、执行通用 file/container 语义和生成模型可见输出；
 /// 产品层只实现该 trait，把请求投递到 Docker、远程沙箱或其它 workspace。
 pub trait ContainerBackend: fmt::Debug + Send + Sync {
     type Error: fmt::Display + Send + 'static;

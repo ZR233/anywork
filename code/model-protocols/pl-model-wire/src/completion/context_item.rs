@@ -58,8 +58,8 @@ pub struct ToolMediaContext {
 impl ResponsesContextItem {
     const NATIVE_FORMAT: &str = "pl.model.openai.responses-context-item";
 
-    pub fn to_payload(&self) -> pl_core::context::OpaquePayload {
-        pl_core::context::OpaquePayload::new(
+    pub fn to_payload(&self) -> pl_model_types::context::OpaquePayload {
+        pl_model_types::context::OpaquePayload::new(
             Self::NATIVE_FORMAT,
             1,
             serde_json::to_string(self).expect("Responses context item is JSON"),
@@ -67,7 +67,9 @@ impl ResponsesContextItem {
         .expect("valid Responses context envelope")
     }
 
-    pub fn from_payload(payload: &pl_core::context::OpaquePayload) -> pl_protocol::Result<Self> {
+    pub fn from_payload(
+        payload: &pl_model_types::context::OpaquePayload,
+    ) -> pl_protocol::Result<Self> {
         if payload.format() != Self::NATIVE_FORMAT || payload.version() != 1 {
             return Err(crate::provider_error::invalid_request(
                 "unrecognized Responses context payload",
@@ -130,7 +132,7 @@ pub enum ModelContextItem {
     Native {
         // The stored OpenAI binding keeps the existing Responses history shape.
         #[serde(rename = "item", with = "responses_context_serde")]
-        payload: pl_core::context::OpaquePayload,
+        payload: pl_model_types::context::OpaquePayload,
     },
 }
 
@@ -144,7 +146,7 @@ impl From<ResponsesContextItem> for ModelContextItem {
 
 mod responses_context_serde {
     use super::*;
-    use pl_core::context::OpaquePayload;
+    use pl_model_types::context::OpaquePayload;
     use serde::{Deserializer, Serializer};
 
     pub(super) fn serialize<S: Serializer>(

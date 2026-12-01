@@ -1,8 +1,8 @@
 use crate::completion::CompletionPresentationItem;
 use crate::completion::ModelTextChannel;
 use crate::completion::ToolCallCaller;
+use crate::context::OpaquePayload;
 use crate::model::UsageReport;
-use pl_core::context::OpaquePayload;
 use serde::{Deserialize, Serialize};
 
 /// Provider-neutral Web Search 活动。

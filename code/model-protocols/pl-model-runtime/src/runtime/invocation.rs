@@ -9,7 +9,7 @@ pub(crate) use recovery::InvocationReport;
 use super::{ModelInvocationContext, ModelRuntime};
 use crate::completion::{CompletionFailure, CompletionRequest, CompletionResponse};
 use crate::stream::CompletionEventStream;
-use pl_core::thread::{ApiStatsObservation, ApiTelemetrySink};
+use pl_model_types::model::{ApiStatsObservation, ModelTelemetry};
 use pl_protocol::PureError;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -28,17 +28,20 @@ enum DispatchStage {
 // outside that future so cancellation and opening errors retain the same evidence.
 pub(super) struct AttemptDispatch<'a> {
     stage: AtomicU8,
-    progress: Option<&'a pl_core::model::ModelProgressSender>,
+    progress: Option<&'a pl_model_types::model::ModelProgressSender>,
     telemetry: Option<Arc<TransportTelemetry>>,
 }
 
 impl<'a> AttemptDispatch<'a> {
-    fn new(progress: Option<&'a pl_core::model::ModelProgressSender>, generation: u32) -> Self {
+    fn new(
+        progress: Option<&'a pl_model_types::model::ModelProgressSender>,
+        generation: u32,
+    ) -> Self {
         Self {
             stage: AtomicU8::new(DispatchStage::Unsent as u8),
             progress,
             telemetry: progress
-                .and_then(pl_core::model::ModelProgressSender::api_telemetry)
+                .and_then(pl_model_types::model::ModelProgressSender::api_telemetry)
                 .map(|sink| {
                     Arc::new(TransportTelemetry {
                         sink: sink.clone(),
@@ -91,7 +94,7 @@ impl<'a> AttemptDispatch<'a> {
 }
 
 struct TransportTelemetry {
-    sink: ApiTelemetrySink,
+    sink: Arc<dyn ModelTelemetry>,
     generation: u32,
     connecting: OnceLock<Instant>,
     submitted: OnceLock<Instant>,
@@ -171,7 +174,7 @@ impl ModelRuntime {
         let progress = context
             .progress
             .get_or_insert_with(|| {
-                pl_core::model::ModelProgressSender::detached(
+                pl_model_types::model::ModelProgressSender::detached(
                     crate::stream::MAX_COMPLETION_OUTPUT_BYTES as u64,
                 )
             })
@@ -234,24 +237,24 @@ impl ModelRuntime {
         }
         match &mut result {
             Ok(response) => {
-                progress.finish_recovery(pl_core::model::ModelRecoveryPhase::Recovered);
+                progress.finish_recovery(pl_model_types::model::ModelRecoveryPhase::Recovered);
                 response.observation = progress.latest().observation().clone();
                 response.settlements = std::mem::take(&mut report.settlements);
             }
             Err(error) => {
                 let phase = if error.is_cancelled() {
-                    pl_core::model::ModelRecoveryPhase::Cancelled
+                    pl_model_types::model::ModelRecoveryPhase::Cancelled
                 } else if progress
                     .latest()
                     .observation()
                     .recovery
                     .is_some_and(|status| {
-                        status.phase == pl_core::model::ModelRecoveryPhase::Exhausted
+                        status.phase == pl_model_types::model::ModelRecoveryPhase::Exhausted
                     })
                 {
-                    pl_core::model::ModelRecoveryPhase::Exhausted
+                    pl_model_types::model::ModelRecoveryPhase::Exhausted
                 } else {
-                    pl_core::model::ModelRecoveryPhase::Failed
+                    pl_model_types::model::ModelRecoveryPhase::Failed
                 };
                 progress.finish_recovery(phase);
                 let latest = progress.latest();
@@ -1116,7 +1119,7 @@ pub(in crate::runtime) mod chatgpt_tests {
 
     #[tokio::test]
     async fn siwc_thread_keeps_capacity_metadata_but_does_not_invent_an_output_limit() {
-        use pl_core::{
+        use pl_model_types::{
             context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource},
             model::{Model, ModelRequest, ToolCallMode},
         };

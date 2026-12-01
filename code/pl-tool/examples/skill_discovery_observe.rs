@@ -1,8 +1,8 @@
 //! Explicit public-tool observation, outside the automated test gate.
 //! Run with an owned scratch directory: cargo run -p pl-tool --example skill_discovery_observe -- SCRATCH
+use any_agent::context::OpaquePayload;
 use anyhow::{Context, ensure};
 use pl_agent_tool::Tool;
-use pl_core::context::OpaquePayload;
 use pl_tool::invocation::WorkspaceInvocation;
 use pl_tool::skill::{
     FileSystemSkillProvider, SkillDirectorySource, SkillProviderRegistration, SkillProviderRequest,
@@ -597,8 +597,8 @@ async fn reject(
     tool: &impl Tool<
         Input = OpaquePayload,
         Context = WorkspaceInvocation,
-        Output = pl_core::tool::ToolOutput,
-        Error = pl_core::tool::opaque::ToolError,
+        Output = any_agent::tool::ToolOutput,
+        Error = any_agent::tool::opaque::ToolError,
     >,
     label: &str,
     input: Value,
@@ -619,8 +619,8 @@ async fn invoke(
     tool: &impl Tool<
         Input = OpaquePayload,
         Context = WorkspaceInvocation,
-        Output = pl_core::tool::ToolOutput,
-        Error = pl_core::tool::opaque::ToolError,
+        Output = any_agent::tool::ToolOutput,
+        Error = any_agent::tool::opaque::ToolError,
     >,
     label: &str,
     input: Value,
@@ -632,8 +632,8 @@ async fn invoke_with_cancellation(
     tool: &impl Tool<
         Input = OpaquePayload,
         Context = WorkspaceInvocation,
-        Output = pl_core::tool::ToolOutput,
-        Error = pl_core::tool::opaque::ToolError,
+        Output = any_agent::tool::ToolOutput,
+        Error = any_agent::tool::opaque::ToolError,
     >,
     label: &str,
     input: Value,

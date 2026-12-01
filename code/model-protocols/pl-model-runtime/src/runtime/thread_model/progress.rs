@@ -27,12 +27,12 @@ use crate::stream::ToolStream;
 use crate::stream::event::{
     ModelBlockContent, ModelBlockKind, ModelStreamEvent, ProviderBlockIdentity,
 };
-use pl_core::chat::PresentationPart;
-use pl_core::model::{
+use pl_model_types::model::presentation::PresentationPart;
+use pl_model_types::model::{
     AggregateChannel, ModelParts, ModelProgressSender, ObservedItemKind, ObservedPart,
     ObservedPartIdentity, ObservedPartKind, ProviderPartIdentity,
 };
-use pl_core::usage::UsageStatus;
+use pl_model_types::usage::UsageStatus;
 use pl_protocol::PureError;
 use std::collections::BTreeMap;
 use std::sync::Arc;

@@ -1,11 +1,11 @@
 //! Immutable terminal reports contain submitted conclusions, never later delivery outcomes.
 use crate::Thread;
 use crate::studio::thread_projection::TurnResult;
-use anyhow::Result;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadSnapshot, TurnRecord},
 };
+use anyhow::Result;
 use pl_tool::finish_turn::ReviewDisposition;
 
 #[derive(serde::Serialize)]
@@ -22,7 +22,7 @@ struct TurnReport<'a> {
     last_tool: Option<crate::ThreadToolItem>,
     running_tasks: Vec<&'a str>,
     pending_interactions: Vec<&'a str>,
-    permissions: Vec<&'a pl_core::thread::permissions::PermissionRecord>,
+    permissions: Vec<&'a any_agent::thread::permissions::PermissionRecord>,
     #[serde(skip_serializing_if = "Option::is_none")]
     review: Option<ReviewReport<'a>>,
 }
@@ -72,7 +72,7 @@ pub(super) fn terminal_message(
     turn: &TurnRecord,
     sequence: u64,
     result: &TurnResult,
-) -> Result<pl_core::thread::inbox::ThreadMessage> {
+) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let mut report = report(thread, turn, snapshot, result)?;
     report.commit_sequence = sequence;
     let assignment = crate::studio::workspace_receipt::from_snapshot(snapshot)?;
@@ -102,13 +102,13 @@ pub(super) fn terminal_message(
             || snapshot
                 .permissions
                 .values()
-                .any(|item| item.state == pl_core::thread::permissions::PermissionState::Pending)
+                .any(|item| item.state == any_agent::thread::permissions::PermissionState::Pending)
             || snapshot.continuation.is_some();
         let reason = if !valid_binding {
             Some(ReviewConclusionReason::InvalidFrozenBinding)
         } else if !matches!(
             turn.state,
-            pl_core::thread::TurnState::Finished(pl_core::thread::TurnOutcome::Completed)
+            any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
         ) {
             Some(ReviewConclusionReason::AbnormalTerminal)
         } else if unsettled {
@@ -153,10 +153,10 @@ fn encode_message(
     thread: &Thread,
     sequence: u64,
     report: &TurnReport<'_>,
-) -> Result<pl_core::thread::inbox::ThreadMessage> {
+) -> Result<any_agent::thread::inbox::ThreadMessage> {
     let content = serde_json::to_string(report)?;
-    Ok(pl_core::thread::inbox::ThreadMessage {
-        kind: pl_core::context::AgentMessageKind::Report,
+    Ok(any_agent::thread::inbox::ThreadMessage {
+        kind: any_agent::context::AgentMessageKind::Report,
         id: crate::studio::agent_close::terminal_report_id(&thread.id, sequence),
         source_id: format!("studio.child:{}", thread.id),
         payload: OpaquePayload::new("pl.studio.turn-report", 3, content.clone())?,
@@ -217,13 +217,13 @@ fn report<'a>(
         running_tasks: snapshot
             .tasks
             .values()
-            .filter(|task| task.status == pl_core::thread::task::TaskStatus::Running)
+            .filter(|task| task.status == any_agent::thread::task::TaskStatus::Running)
             .map(|task| task.id.as_str())
             .collect(),
         pending_interactions: snapshot
             .interactions
             .values()
-            .filter(|item| item.state == pl_core::thread::interactions::InteractionState::Pending)
+            .filter(|item| item.state == any_agent::thread::interactions::InteractionState::Pending)
             .map(|item| item.request.id.as_str())
             .collect(),
         permissions: snapshot
@@ -231,7 +231,7 @@ fn report<'a>(
             .values()
             .filter(|item| {
                 item.turn_id == turn.turn_id
-                    || item.state == pl_core::thread::permissions::PermissionState::Pending
+                    || item.state == any_agent::thread::permissions::PermissionState::Pending
             })
             .collect(),
         review: None,

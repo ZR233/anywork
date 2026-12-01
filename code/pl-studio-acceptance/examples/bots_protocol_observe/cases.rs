@@ -1044,7 +1044,7 @@ impl Session {
         .await?;
         let directory =
             connector_sessions::session_directory(self, &bot_id, DIRECT_CHAT_ID).await?;
-        let hash = pl_core::context::content_hash(format!("{bot_id}:om_blank_final").as_bytes());
+        let hash = any_agent::context::content_hash(format!("{bot_id}:om_blank_final").as_bytes());
         let key = format!("connector:turn:{}", hash.trim_start_matches("sha256:"));
         http::wait_until(http::PREDICATE_TIMEOUT, || async {
             let bytes = match tokio::fs::read(directory.join("current.json")).await {

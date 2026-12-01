@@ -17,7 +17,7 @@ use crate::channel_output::{ChannelAdapter, FileCapabilities};
 use crate::connectors::platforms::feishu::protocol::{
     endpoint::EndpointPolicy, files::FeishuFileAdapter, http::FeishuHttp,
 };
-use pl_core::context::ResourceReference;
+use any_agent::context::ResourceReference;
 use pl_provider_fixture::feishu::{
     CallKind, DIRECT_CHAT_ID, FeishuPeer, SendDisposition, TENANT_ACCESS_TOKEN,
 };

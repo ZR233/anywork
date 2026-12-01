@@ -4,13 +4,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::studio::storage::legacy_checkpoint::ThreadCheckpoint;
-use anyhow::{Context, Result};
-use pl_core::{
+use any_agent::{
     context::{
         ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload, content_hash,
     },
     thread::{ThreadLifecycle, ThreadSnapshot, extensions::ExtensionRecord},
 };
+use anyhow::{Context, Result};
 use sea_orm::{ConnectionTrait, Database, DatabaseBackend, Statement};
 
 use crate::config::{ConfigPaths, ConfigStore, StudioConfig};

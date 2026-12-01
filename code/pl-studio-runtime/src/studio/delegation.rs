@@ -1,7 +1,7 @@
 //! Immutable dispatch provenance. The selected child route belongs only to its saved Profile.
 use crate::{DelegationMode, DelegationPreference, DelegationSettings};
+use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Result, ensure};
-use pl_core::{context::OpaquePayload, thread::ThreadSnapshot};
 
 pub(crate) const EXTENSION: &str = "studio.delegation";
 const FORMAT: &str = "pl.studio.delegation";

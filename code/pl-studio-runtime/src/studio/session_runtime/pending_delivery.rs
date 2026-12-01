@@ -9,11 +9,11 @@ use super::{
     owner::StudioSessionOwner,
     review_delivery::{DeliveryObservation, ReviewDeliveryException},
 };
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
-    thread::{ThreadError, ThreadHandle, extensions::ExtensionMutation, inbox::ThreadMessage},
+    thread::{AgentHost, ThreadError, extensions::ExtensionMutation, inbox::ThreadMessage},
 };
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const PENDING_NATIVE_DELIVERY_FORMAT: &str = "pl.studio.pending-native-delivery";
@@ -392,7 +392,7 @@ impl SessionRuntime {
     pub(crate) fn delivery_snapshot(
         &self,
         record: &crate::Thread,
-    ) -> Result<Option<pl_core::thread::ThreadSnapshot>> {
+    ) -> Result<Option<any_agent::thread::ThreadSnapshot>> {
         Ok(self
             .observed_thread(&record.id)
             .map(|thread| thread.snapshot()))
@@ -402,7 +402,7 @@ impl SessionRuntime {
     pub(crate) async fn restore_delivery_snapshot(
         &self,
         record: &crate::Thread,
-    ) -> Result<Option<pl_core::thread::ThreadSnapshot>> {
+    ) -> Result<Option<any_agent::thread::ThreadSnapshot>> {
         if let Some(current) = self.delivery_snapshot(record)? {
             return Ok(Some(current));
         }
@@ -469,7 +469,7 @@ pub(crate) async fn complete_pending_native_delivery(
     services: &StudioSessionOwner,
     owner: &SessionRuntime,
     recipient: &str,
-    thread: &ThreadHandle,
+    thread: &AgentHost,
     pending: PendingNativeDelivery,
     allow_wake: bool,
 ) -> Result<()> {
@@ -554,7 +554,7 @@ pub(crate) async fn complete_pending_native_delivery(
 }
 
 async fn ensure_recipient_marker(
-    thread: &ThreadHandle,
+    thread: &AgentHost,
     pending: &PendingNativeDelivery,
 ) -> Result<(PendingNativeDelivery, u64)> {
     let extension_id = pending.extension_id();
@@ -592,7 +592,7 @@ async fn ensure_recipient_marker(
 }
 
 fn marker_from_snapshot(
-    thread: &ThreadHandle,
+    thread: &AgentHost,
     extension_id: &str,
     pending: &PendingNativeDelivery,
 ) -> Result<Option<(PendingNativeDelivery, u64)>> {
@@ -608,7 +608,7 @@ fn marker_from_snapshot(
 }
 
 async fn ensure_marker(
-    thread: &ThreadHandle,
+    thread: &AgentHost,
     extension_id: &str,
     pending: &PendingNativeDelivery,
 ) -> Result<u64> {
@@ -657,7 +657,7 @@ async fn ensure_marker(
 }
 
 pub(crate) async fn persist_pending_marker(
-    thread: &ThreadHandle,
+    thread: &AgentHost,
     pending: &PendingNativeDelivery,
 ) -> Result<()> {
     ensure!(
@@ -670,7 +670,7 @@ pub(crate) async fn persist_pending_marker(
 }
 
 pub(crate) async fn clear_pending_marker(
-    thread: &ThreadHandle,
+    thread: &AgentHost,
     pending: &PendingNativeDelivery,
 ) -> Result<bool> {
     ensure!(
@@ -698,7 +698,7 @@ pub(crate) async fn clear_pending_marker(
 fn native_execution_options(
     owner: &SessionRuntime,
     recipient: &str,
-) -> Result<pl_core::thread::input::InputDriverOptions> {
+) -> Result<any_agent::thread::input::InputDriverOptions> {
     let state = owner.0.state();
     let native = state
         .members

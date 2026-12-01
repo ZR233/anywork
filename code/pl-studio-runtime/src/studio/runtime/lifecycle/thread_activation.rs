@@ -10,7 +10,7 @@ impl StudioRuntime {
     pub(in crate::studio) async fn ensure_thread_owner(
         &self,
         id: &str,
-    ) -> Result<pl_core::thread::ThreadHandle> {
+    ) -> Result<any_agent::thread::AgentHost> {
         tracing::debug!(
             target: "conversation_work",
             thread_id = id,

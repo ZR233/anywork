@@ -1,5 +1,5 @@
 //! Read-only decoder for historical image cards. No executable legacy tool remains.
-use pl_core::{context::ResourceReference, tool::opaque::ToolError};
+use any_agent::{context::ResourceReference, tool::opaque::ToolError};
 /// Versioned receipt format emitted for one displayed image card.
 pub const IMAGE_CARD_FORMAT: &str = "pl.tool.image-card";
 /// Receipt layout version; changes require an explicit decoder update.

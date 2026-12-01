@@ -38,7 +38,7 @@ async fn write_published_checkpoint(
     db: &impl ConnectionTrait,
     checkpoint: &crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
 ) -> Result<()> {
-    use pl_core::context::content_hash;
+    use any_agent::context::content_hash;
     for (ordinal, record) in checkpoint.state.context.records.iter().enumerate() {
         let payload = serde_json::to_string(record)?;
         db.execute_raw(statement(

@@ -1,7 +1,7 @@
 use crate::thread_assembler::test_support::*;
 use crate::thread_assembler::*;
+use any_agent::thread::{AgentHost, ThreadError};
 use anyhow::Context as _;
-use pl_core::thread::{ThreadError, ThreadHandle};
 // Recovery starts with a genuinely cold parent, not a pre-added executable fixture Entry.
 
 use crate::test_support::storage::{close_factory, save_terminal_report};
@@ -13,7 +13,7 @@ use crate::thread_assembler::observation::ParentReportAcknowledgement;
 
 #[derive(Debug)]
 struct PausedAttachment {
-    epoch: pl_core::thread::current::RuntimeEpoch,
+    epoch: any_agent::thread::current::RuntimeEpoch,
     gate: Mutex<
         Option<(
             tokio::sync::oneshot::Sender<()>,
@@ -24,7 +24,7 @@ struct PausedAttachment {
 impl StorageAttachment for PausedAttachment {
     fn attach(
         &self,
-        thread: ThreadHandle,
+        thread: AgentHost,
         storage: ThreadStorageSink,
         current: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
     ) -> futures::future::BoxFuture<'static, Result<(), Arc<ThreadError>>> {
@@ -83,7 +83,7 @@ impl StudioActivationFactory for ReactivationFactory {
     ) -> Result<
         (
             Option<crate::DelegationSettings>,
-            Option<pl_core::thread::current::ThreadCurrent>,
+            Option<any_agent::thread::current::ThreadCurrent>,
         ),
         ThreadAssemblyError,
     > {
@@ -137,14 +137,14 @@ impl StudioActivationFactory for ReactivationFactory {
             workspace_usage: None,
             preparation_guard: None,
             agent_controls: request.agent_controls,
-            execution: pl_core::thread::input::InputDriverOptions {
-                max_model_steps: pl_core::thread::ModelStepLimit::Unlimited,
+            execution: any_agent::thread::input::InputDriverOptions {
+                max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
             },
             id: id.clone(),
             parent_id: None,
-            model: Some(pl_core::thread::RuntimeModel::new(
+            model: Some(any_agent::thread::RuntimeModel::new(
                 route.model.base.slug.clone(),
-                pl_core::model::ModelFactory::new(model),
+                any_agent::model::ModelFactory::new(model),
                 None,
             )),
             route,
@@ -153,7 +153,7 @@ impl StudioActivationFactory for ReactivationFactory {
             initial_runtime_facts: Vec::new(),
             initial_extensions: BTreeMap::new(),
             tools: Vec::new(),
-            resources: pl_core::context::ResourceAccess::new(
+            resources: any_agent::context::ResourceAccess::new(
                 crate::resource_store::FileResourceStore::new(
                     self.0.session_resources_dir(&id).map_err(storage_error)?,
                 ),
@@ -168,7 +168,7 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
     register_test_thread(store, protocol).await?;
     let sink = ThreadStorageSink::new(store.clone(), protocol.clone()).await?;
     let channel = store.thread_persistence().history_channel(&protocol.id);
-    let thread = ThreadHandle::start_current(protocol.id.clone(), None)?;
+    let thread = AgentHost::start_current(protocol.id.clone(), None)?;
     thread.attach_history(HistorySinkHandle::new(sink)).await?;
     let epoch = thread.runtime_epoch();
     let mut current_store = store.state_for(&protocol.workspace_id, &protocol.id)?;
@@ -190,13 +190,13 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
     };
     thread
         .mutate_extensions(vec![
-            pl_core::thread::extensions::ExtensionMutation::Put {
+            any_agent::thread::extensions::ExtensionMutation::Put {
                 id: crate::studio::workspace_receipt::EXTENSION.into(),
                 expected_revision: None,
                 payload: crate::studio::workspace_receipt::to_payload(&assignment)
                     .map_err(anyhow::Error::msg)?,
             },
-            pl_core::thread::extensions::ExtensionMutation::Put {
+            any_agent::thread::extensions::ExtensionMutation::Put {
                 id: crate::studio::delegation::EXTENSION.into(),
                 expected_revision: None,
                 payload: crate::studio::delegation::encode(Default::default())?,
@@ -242,14 +242,14 @@ async fn save_cold_thread(store: &StudioStore, protocol: &crate::Thread) -> Resu
 async fn save_pending_report(
     store: &StudioStore,
     parent: &crate::Thread,
-    message: &pl_core::thread::inbox::ThreadMessage,
+    message: &any_agent::thread::inbox::ThreadMessage,
 ) -> Result<()> {
     let mut state = store.state_for(&parent.workspace_id, &parent.id)?;
     let saved = state
         .load_current()
         .await?
         .context("saved parent Current")?;
-    let owner = ThreadHandle::restore_current(saved, None)?;
+    let owner = AgentHost::restore_current(saved, None)?;
     let epoch = owner.runtime_epoch();
     state
         .attach_current(
@@ -265,11 +265,13 @@ async fn save_pending_report(
             false,
         )?;
     owner
-        .mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-            id: pending.extension_id(),
-            expected_revision: None,
-            payload: pending.encode()?,
-        }])
+        .mutate_extensions(vec![
+            any_agent::thread::extensions::ExtensionMutation::Put {
+                id: pending.extension_id(),
+                expected_revision: None,
+                payload: pending.encode()?,
+            },
+        ])
         .await?;
     state
         .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
@@ -283,7 +285,7 @@ enum RecoveryPath {
     ActivateParent,
 }
 
-async fn activate_parent(fixture: &Fixture) -> Result<ThreadHandle> {
+async fn activate_parent(fixture: &Fixture) -> Result<AgentHost> {
     Ok(tokio::time::timeout(
         std::time::Duration::from_secs(10),
         fixture.owner.activate(
@@ -416,7 +418,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
             sequence,
             "original terminal body and permission evidence\n\noriginal frozen evidence",
         )?;
-        let message = pl_core::thread::inbox::ThreadMessage {
+        let message = any_agent::thread::inbox::ThreadMessage {
             kind: AgentMessageKind::Report,
             id: crate::studio::agent_close::terminal_report_id("child", sequence),
             source_id: "studio.child:child".into(),
@@ -591,7 +593,7 @@ async fn cold_parent_close_recovery_releases_receiver_and_preserves_original_ack
 
 struct SavedClose {
     child: crate::Thread,
-    message: pl_core::thread::inbox::ThreadMessage,
+    message: any_agent::thread::inbox::ThreadMessage,
     sequence: u64,
 }
 
@@ -606,7 +608,7 @@ async fn save_pending_close(store: &StudioStore) -> Result<SavedClose> {
         sequence,
         "original body before receiver cancellation or detach\n\noriginal permission evidence",
     )?;
-    let message = pl_core::thread::inbox::ThreadMessage {
+    let message = any_agent::thread::inbox::ThreadMessage {
         kind: AgentMessageKind::Report,
         id: crate::studio::agent_close::terminal_report_id("child", sequence),
         source_id: "studio.child:child".into(),
@@ -947,7 +949,7 @@ async fn close_saved_child_handles_resident_closed_core_with_explicit_marker_ide
     installed.close().await?;
     assert_eq!(
         installed.snapshot().lifecycle,
-        pl_core::thread::ThreadLifecycle::Closed
+        any_agent::thread::ThreadLifecycle::Closed
     );
     assert!(
         crate::studio::agent_close::is_explicitly_closed(&installed.snapshot())?,

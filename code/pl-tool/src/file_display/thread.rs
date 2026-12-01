@@ -6,14 +6,14 @@ use crate::{
         WorkspaceFileBackend, WorkspaceFileReadBytesRequest, WorkspaceFileStatRequest,
     },
 };
-use pl_agent_tool::typed::TypedTool;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ResourceReference},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError},
     },
 };
+use pl_agent_tool::typed::TypedTool;
 use pl_model::completion::AttachmentModality;
 use pl_tool_media::show_files as domain;
 use std::sync::Arc;

@@ -10,8 +10,8 @@
 //!   listing, Thread snapshot and interaction reads report only an already-complete
 //!   `current.json`; missing and invalid current stay distinct at their normal error boundaries.
 
+use any_agent::thread::current::ThreadCurrent;
 use anyhow::Result;
-use pl_core::thread::current::ThreadCurrent;
 
 use crate::studio::{StudioStore, producer_migration, session_data_error::SessionDataError};
 

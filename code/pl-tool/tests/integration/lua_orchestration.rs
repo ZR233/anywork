@@ -1,10 +1,9 @@
 use crate::binding_host as host;
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::{DynModelSession, ModelFactory, ModelSession},
     thread::{
-        HistoryExport, ThreadEffectBatch, ThreadHandle, ToolDeliveryTarget, UsageSummary,
+        AgentHost, HistoryExport, ThreadEffectBatch, ToolDeliveryTarget, UsageSummary,
         cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
         history_sink::{HistorySink, HistorySinkHandle},
     },
@@ -13,6 +12,7 @@ use pl_core::{
         opaque::{CallContext, ToolError, ToolExposure},
     },
 };
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::{
     model::{ModelDefinition, ModelTransportProfile},
     protocol::providers::openai::compatible_endpoint,
@@ -38,8 +38,8 @@ struct Child {
     fail: bool,
 }
 
-fn image_reference(id: &str) -> pl_core::context::ResourceReference {
-    pl_core::context::ResourceReference::new(
+fn image_reference(id: &str) -> any_agent::context::ResourceReference {
+    any_agent::context::ResourceReference::new(
         id.into(),
         format!("sha256:{}", "0".repeat(64)),
         0,
@@ -60,12 +60,12 @@ fn declared_image(id: &str) -> ContextContent {
 struct Policy {
     denied: bool,
 }
-impl pl_core::tool::execution_policy::ExecutionPolicy for Policy {
+impl any_agent::tool::execution_policy::ExecutionPolicy for Policy {
     async fn authorize(
         &self,
         _input: &OpaquePayload,
         _context: &CallContext,
-    ) -> Result<pl_core::tool::execution_policy::ExecutionGrant, ToolError> {
+    ) -> Result<any_agent::tool::execution_policy::ExecutionGrant, ToolError> {
         if self.denied {
             Err(ToolError::new(std::io::Error::other("host policy denied")))
         } else {
@@ -78,8 +78,8 @@ struct Projected(host::Calls);
 impl ModelSession for Projected {
     async fn prepare(
         &mut self,
-        request: pl_core::model::ModelRequest,
-    ) -> Result<pl_core::model::PreparedModelCall, pl_core::model::ModelError> {
+        request: any_agent::model::ModelRequest,
+    ) -> Result<any_agent::model::PreparedModelCall, any_agent::model::ModelError> {
         assert!(
             request
                 .solo_tool_ids
@@ -92,7 +92,7 @@ impl ModelSession for Projected {
             .await
             .map(|call| call.with_tool_projection(OpaquePayload::text("frozen image capabilities")))
     }
-    async fn close(&mut self) -> Result<(), pl_core::model::ModelError> {
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
         self.0.close().await
     }
 }
@@ -221,7 +221,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             requests: requests.clone(),
         };
         let thread =
-            ThreadHandle::start("lua-test".into(), DynModelSession::new(Projected(model))).unwrap();
+            AgentHost::start("lua-test".into(), DynModelSession::new(Projected(model))).unwrap();
         thread
             .attach_history(HistorySinkHandle::new(sink.clone()))
             .await
@@ -239,9 +239,9 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
                 calls: calls.clone(),
                 fail,
             }))
-            .with_execution_policy(pl_core::tool::execution_policy::ExecutionPolicyHandle::new(
-                Policy { denied },
-            ))
+            .with_execution_policy(
+                any_agent::tool::execution_policy::ExecutionPolicyHandle::new(Policy { denied }),
+            )
             .with_exposure(ToolExposure::NestedOnly { parallel: true });
         let tool = pl_tool::lua::LuaTool::new();
         let exec = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
@@ -284,7 +284,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
         if denied {
             assert!(child.output.data().is_none());
             assert!(
-                matches!(&child.outcome, pl_core::thread::ToolOutcome::Failed(error)
+                matches!(&child.outcome, any_agent::thread::ToolOutcome::Failed(error)
                 if error.to_string().contains("host policy denied"))
             );
         } else {
@@ -337,7 +337,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             expected_calls,
             "cold reads must not replay tools"
         );
-        let resumed = ThreadHandle::restore_current(current, None).unwrap();
+        let resumed = AgentHost::restore_current(current, None).unwrap();
         resumed
             .register_tools(vec![lua_registration()])
             .await
@@ -352,7 +352,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
     }
 }
 
-fn lua_registration() -> pl_core::tool::opaque::Registration {
+fn lua_registration() -> any_agent::tool::opaque::Registration {
     let tool = pl_tool::lua::LuaTool::new();
     prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
@@ -430,7 +430,7 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         return {ids=ids, revision=details.revision}
     "#;
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "lua-catalog".into(),
         DynModelSession::new(host::Calls {
             calls: [(
@@ -542,7 +542,7 @@ async fn real_thread_admits_more_than_256_children_under_ordinary_owner_governan
         )]),
         requests: Default::default(),
     };
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "lua-many-children".into(),
         DynModelSession::new(Projected(model)),
     )
@@ -590,8 +590,8 @@ impl Tool for DiscoveryProbe {
     }
 }
 
-fn discovery_registration() -> pl_core::tool::opaque::Registration {
-    let discover = pl_tool::discovery::DiscoverTools::prepare().unwrap();
+fn discovery_registration() -> any_agent::tool::opaque::Registration {
+    let discover = pl_tool::discover_tools::DiscoverTools::prepare().unwrap();
     prepare_registration(
         "discover_tools",
         discover.definition(),
@@ -599,7 +599,7 @@ fn discovery_registration() -> pl_core::tool::opaque::Registration {
     )
     .unwrap()
     .attach(ToolHandle::new(
-        discover.attach(pl_tool::discovery::DiscoverTools),
+        discover.attach(pl_tool::discover_tools::DiscoverTools),
     ))
     .with_tool_discovery()
 }
@@ -609,7 +609,7 @@ fn discovery_probe(
     definition: ToolDefinition,
     exposure: ToolExposure,
     calls: &Arc<AtomicUsize>,
-) -> pl_core::tool::opaque::Registration {
+) -> any_agent::tool::opaque::Registration {
     prepare_registration(id, &definition, ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(DiscoveryProbe {
@@ -636,7 +636,7 @@ fn response_call(id: &str, name: &str, input: Value) -> Reply {
     ))
 }
 
-async fn discovery_thread(fixture: &FixtureServer) -> ThreadHandle {
+async fn discovery_thread(fixture: &FixtureServer) -> AgentHost {
     let mut model = ModelDefinition::compatible(FIXTURE_MODEL);
     model
         .extra
@@ -652,7 +652,7 @@ async fn discovery_thread(fixture: &FixtureServer) -> ThreadHandle {
         .open_session()
         .await
         .unwrap();
-    ThreadHandle::start("discovery".into(), session).unwrap()
+    AgentHost::start("discovery".into(), session).unwrap()
 }
 
 #[tokio::test]
@@ -777,7 +777,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         }
         thread.register_tools(registrations).await.unwrap();
         let mut turn = host::turn("discover");
-        turn.max_model_steps = pl_core::thread::ModelStepLimit::Limited(5.try_into().unwrap());
+        turn.max_model_steps = any_agent::thread::ModelStepLimit::Limited(5.try_into().unwrap());
         thread.run_turn(turn).await.unwrap();
         let snapshot = thread.snapshot();
         let effects = thread.effects().await.unwrap();
@@ -886,8 +886,8 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
 
 #[tokio::test]
 async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry_points() {
-    use pl_core::thread::{ContextReplacementReason, ReplaceContext};
-    use pl_core::tool::opaque::ToolAuthorization;
+    use any_agent::thread::{ContextReplacementReason, ReplaceContext};
+    use any_agent::tool::opaque::ToolAuthorization;
 
     let select = |id| response_call(id, "discover_tools", json!({"ids":["edit"]}));
     let done = |id| Reply::Sse(responses_text("checked", id, FIXTURE_MODEL));
@@ -978,11 +978,11 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
 
 #[tokio::test]
 async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
-    use pl_core::model::{ModelError, ModelRequest, PreparedModelCall};
-    use pl_core::thread::context_preparation::{
+    use any_agent::model::{ModelError, ModelRequest, PreparedModelCall};
+    use any_agent::thread::context_preparation::{
         ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
     };
-    use pl_core::tool::opaque::ToolAuthorization;
+    use any_agent::tool::opaque::ToolAuthorization;
     use std::time::Duration;
     use tokio::sync::Notify;
 
@@ -1030,7 +1030,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "discovery-exclusions".into(),
         DynModelSession::new(HoldFirstRequest {
             model: host::Calls {
@@ -1188,7 +1188,7 @@ impl Tool for Gate {
         self.exited.store(true, Ordering::SeqCst);
         if cancelled {
             return Err(
-                ToolError::new(pl_core::thread::ThreadError::Cancelled).with_output(
+                ToolError::new(any_agent::thread::ThreadError::Cancelled).with_output(
                     ToolOutput::from_data(
                         json!({"observed": true}),
                         vec![declared_image("CANCELLED_IMAGE")],
@@ -1202,7 +1202,7 @@ impl Tool for Gate {
 
 #[tokio::test]
 async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
-    use pl_core::thread::{ToolOutcome, task::TaskStatus};
+    use any_agent::thread::{ToolOutcome, task::TaskStatus};
     use std::time::Duration;
 
     let entered = Arc::new(tokio::sync::Notify::new());
@@ -1218,7 +1218,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
         }))
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let code = "local ok, err=pcall(tools.gate, {}); assert(not ok and err.message:find('cancelled',1,true)); assert(err.output.observed); return 'parent continued'";
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "lua-cancelled-media".into(),
         DynModelSession::new(host::Calls {
             calls: [("exec".into(), json!({"code":code}).to_string())].into(),
@@ -1255,7 +1255,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     let task_id = observed.unwrap().unwrap();
     assert_eq!(
         thread.cancel_task(task_id).await.unwrap(),
-        pl_core::tool::task::TaskCancellationReceipt::Requested
+        any_agent::tool::task::TaskCancellationReceipt::Requested
     );
     let finished = tokio::time::timeout(Duration::from_secs(5), runner).await;
     thread.close().await.unwrap();
@@ -1305,7 +1305,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
             )]),
             requests: Default::default(),
         };
-        let thread = ThreadHandle::start("lua-stop".into(), DynModelSession::new(model)).unwrap();
+        let thread = AgentHost::start("lua-stop".into(), DynModelSession::new(model)).unwrap();
         let definition = ToolDefinition::json(
             "gate",
             "Controlled in-flight operation",
@@ -1323,7 +1323,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
             .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let definition =
             ToolDefinition::json("child", "Revocable child", json!({"type":"object"})).unwrap();
-        let authority = pl_core::tool::opaque::ToolAuthorization::unique();
+        let authority = any_agent::tool::opaque::ToolAuthorization::unique();
         let child = prepare_registration("child", &definition, ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(Child {

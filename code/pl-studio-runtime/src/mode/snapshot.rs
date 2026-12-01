@@ -4,7 +4,7 @@ use crate::PureError;
 use crate::instruction::INSTRUCTIONS_EXTENSION;
 use crate::mode::{MODE_EXTENSION, ThreadModeDefinition, ThreadModeId};
 use crate::workflow_tool::{WorkflowBinding, WorkflowRuntimeSnapshot, WorkflowSessionState};
-use pl_core::{context::OpaquePayload, thread::ThreadSnapshot};
+use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

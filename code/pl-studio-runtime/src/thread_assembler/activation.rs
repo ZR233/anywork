@@ -128,7 +128,7 @@ impl SessionRuntime {
         &self,
         identity: ThreadActivation,
         factory: impl StudioActivationFactory,
-    ) -> Result<ThreadHandle, ThreadAssemblyError> {
+    ) -> Result<AgentHost, ThreadAssemblyError> {
         identity.ensure_native()?;
         if &identity.agent.session_id != self.id() {
             return Err(ThreadAssemblyError::Identity(identity.id().to_owned()));
@@ -360,7 +360,7 @@ impl SessionRuntime {
 
 async fn await_result(
     mut result: tokio::sync::watch::Receiver<Option<ActivationOutcome>>,
-) -> Result<ThreadHandle, ThreadAssemblyError> {
+) -> Result<AgentHost, ThreadAssemblyError> {
     loop {
         if let Some(outcome) = result.borrow_and_update().clone() {
             return outcome.map_err(ThreadAssemblyError::ActivationFailed);

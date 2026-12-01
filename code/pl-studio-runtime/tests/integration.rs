@@ -1,4 +1,14 @@
 #![recursion_limit = "256"]
+#[path = "integration/chat_detail.rs"]
+mod chat_detail;
+#[path = "integration/chat_page.rs"]
+mod chat_page;
+#[path = "integration/chat_performance.rs"]
+mod chat_performance;
+#[path = "integration/chat_producer.rs"]
+mod chat_producer;
+#[path = "integration/chat_tail.rs"]
+mod chat_tail;
 #[path = "integration/delegation_models.rs"]
 mod delegation_models;
 #[path = "integration/history_execution_facts.rs"]
@@ -24,6 +34,8 @@ mod runtime_skill_resident_prompt;
 mod runtime_worktree_identity;
 #[expect(dead_code, reason = "shared isolated runtime fixtures")]
 mod support;
+#[path = "support/timeline.rs"]
+mod timeline_support;
 #[path = "integration/workflow_plan_restart_recovery.rs"]
 mod workflow_plan_restart_recovery;
 #[path = "integration/worktree_lifecycle.rs"]

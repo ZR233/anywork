@@ -300,13 +300,13 @@ impl SessionRuntime {
                     "completionSequence": completed.completion_sequence,
                     "result": result, "summary": completed.summary, "truncated": completed.truncated,
                 }))?;
-                let message = pl_core::thread::inbox::ThreadMessage {
-                    kind: pl_core::context::AgentMessageKind::Report,
+                let message = any_agent::thread::inbox::ThreadMessage {
+                    kind: any_agent::context::AgentMessageKind::Report,
                     id: format!("studio.acp.{}:{}:{generation}:{}", child.agent_id.as_str().len(),
                         child.agent_id, completed.completion_sequence),
                     source_id: format!("agent:{}", child.thread_id),
-                    payload: pl_core::context::OpaquePayload::text(text.clone()),
-                    context: vec![pl_core::context::ContextContent::Text { text: text.into() }],
+                    payload: any_agent::context::OpaquePayload::text(text.clone()),
+                    context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
                 };
                 services.redeliver_parent_report(&owner, parent.thread_id.as_str(), message).await
             })

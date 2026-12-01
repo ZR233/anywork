@@ -6,12 +6,12 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use anyhow::{Context, Result, anyhow, ensure};
-use futures::future::BoxFuture;
-use pl_core::thread::{
-    ThreadHandle,
+use any_agent::thread::{
+    AgentHost,
     current::{RuntimeEpoch, ThreadCurrent},
 };
+use anyhow::{Context, Result, anyhow, ensure};
+use futures::future::BoxFuture;
 use tokio::{
     sync::{Notify, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -37,7 +37,7 @@ pub(crate) struct CurrentSource {
     >,
     finish: Arc<dyn Fn(RuntimeEpoch) -> BoxFuture<'static, Result<ThreadCurrent>> + Send + Sync>,
     /// Only the concrete Core binding has observations. The writer owns and joins its subscription.
-    pub(crate) observations: Option<ThreadHandle>,
+    pub(crate) observations: Option<AgentHost>,
 }
 
 impl CurrentSource {
@@ -60,7 +60,7 @@ impl CurrentSource {
 
     /// Binds a `start_current`/`restore_current` owner without attaching a checkpoint store.
     /// Closing reads the owner's final producer handoff only after its real resource close.
-    pub(crate) fn from_thread(handle: ThreadHandle) -> Self {
+    pub(crate) fn from_thread(handle: AgentHost) -> Self {
         let capture = handle.clone();
         let finish = handle.clone();
         let mut source = Self::new(
@@ -80,9 +80,9 @@ impl CurrentSource {
                     validate_owner(&handle, epoch)?;
                     match handle.close().await {
                         Ok(()) => {}
-                        Err(pl_core::thread::ThreadError::Closed)
+                        Err(any_agent::thread::ThreadError::Closed)
                             if handle.snapshot().lifecycle
-                                == pl_core::thread::ThreadLifecycle::Closed => {}
+                                == any_agent::thread::ThreadLifecycle::Closed => {}
                         Err(error) => return Err(error).context("close Core current owner"),
                     }
                     let cancellation = CancellationToken::new();
@@ -102,7 +102,7 @@ impl CurrentSource {
     }
 }
 
-fn validate_owner(handle: &ThreadHandle, epoch: RuntimeEpoch) -> Result<()> {
+fn validate_owner(handle: &AgentHost, epoch: RuntimeEpoch) -> Result<()> {
     ensure!(
         handle.runtime_epoch() == epoch,
         "Core current source belongs to another runtime epoch"
@@ -893,7 +893,7 @@ mod tests {
     use super::*;
     use crate::agent_host::current_file::CURRENT_FILE_NAME;
     use crate::studio::storage::{coordinator::ThreadPersistenceCoordinator, state::StateStore};
-    use pl_core::{
+    use any_agent::{
         context::{ContextContent, OpaquePayload},
         model::{
             CurrentCaptureHandle, DynModelSession, ModelCallExit, ModelError, ModelFailureKind,
@@ -952,7 +952,7 @@ mod tests {
     #[tokio::test]
     async fn already_closed_core_still_saves_its_original_final_current() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let core = ThreadHandle::restore_current(
+        let core = AgentHost::restore_current(
             ThreadCurrent::new("current-test".into(), RuntimeEpoch::new()),
             None,
         )?;
@@ -1124,7 +1124,7 @@ mod tests {
         let (started, running) = oneshot::channel();
         let captures = Arc::new(AtomicUsize::new(0));
         let closes = Arc::new(AtomicUsize::new(0));
-        let handle = ThreadHandle::start_current(
+        let handle = AgentHost::start_current(
             "current-test".into(),
             Some(DynModelSession::new(StreamingModel {
                 changes: Some(changes),
@@ -1239,7 +1239,7 @@ mod tests {
         assert!(store.flush_current(epoch).await.is_err());
         assert_eq!(std::fs::read(&history)?, b"unreadable independent history");
 
-        let restored = ThreadHandle::restore_current(final_current, None)?;
+        let restored = AgentHost::restore_current(final_current, None)?;
         let restored_epoch = restored.runtime_epoch();
         assert_ne!(restored_epoch, epoch);
         assert!(!restored.snapshot().persistence.attached);
@@ -1278,11 +1278,11 @@ mod tests {
     -> Result<()> {
         let directory = tempfile::tempdir()?;
         let coordinator = ThreadPersistenceCoordinator::default();
-        let old = ThreadHandle::restore_current(
+        let old = AgentHost::restore_current(
             ThreadCurrent::new("current-test".into(), RuntimeEpoch::new()),
             None,
         )?;
-        let new = ThreadHandle::restore_current(
+        let new = AgentHost::restore_current(
             ThreadCurrent::new("current-test".into(), RuntimeEpoch::new()),
             None,
         )?;
@@ -1464,7 +1464,7 @@ mod tests {
     #[tokio::test]
     async fn save_acknowledges_only_the_dirty_revision_at_capture_start() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let owner = ThreadHandle::restore_current(
+        let owner = AgentHost::restore_current(
             ThreadCurrent::new("current-test".into(), RuntimeEpoch::new()),
             None,
         )?;

@@ -1,13 +1,13 @@
 use crate::plan_tool::state::AgentSessionPlanOptions;
 use crate::plan_tool::*;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         ModelTurnAction, PreparedModelCall,
     },
     thread::{
-        ModelStepLimit, ThreadHandle, TurnInput, TurnOutcome, extensions::ExtensionMutation,
+        AgentHost, ModelStepLimit, TurnInput, TurnOutcome, extensions::ExtensionMutation,
         interactions::InteractionState,
     },
 };
@@ -74,7 +74,7 @@ impl ModelSession for PlanningModel {
 
 #[tokio::test]
 async fn planning_progress_continues_to_real_plan_confirmation() {
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "planning-thread".into(),
         DynModelSession::new(PlanningModel { requests: 0 }),
     )

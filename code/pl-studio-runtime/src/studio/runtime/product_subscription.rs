@@ -204,13 +204,13 @@ mod tests {
     use std::sync::Arc;
 
     use crate::{MessagePresentation, UserInputAnswer, UserInputResolution, UserQuestion};
-    use anyhow::{Context, Result};
-    use pl_core::context::OpaquePayload;
-    use pl_core::thread::interactions::{
+    use any_agent::context::OpaquePayload;
+    use any_agent::thread::interactions::{
         InteractionRecord, InteractionRequest, InteractionResponse, InteractionState,
     };
-    use pl_core::thread::permissions::{PermissionRecord, PermissionState};
-    use pl_core::thread::{ThreadLifecycle, ThreadSnapshot};
+    use any_agent::thread::permissions::{PermissionRecord, PermissionState};
+    use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
+    use anyhow::{Context, Result};
     use tokio::sync::Barrier;
 
     use super::*;
@@ -685,7 +685,7 @@ mod tests {
                 options: None,
             },
             expected_plan_revision: 1,
-            plan_hash: pl_core::context::content_hash(plan.as_bytes()),
+            plan_hash: any_agent::context::content_hash(plan.as_bytes()),
             document_version: None,
             created_at: 10,
             presentation: MessagePresentation::Hidden,

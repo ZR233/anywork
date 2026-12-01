@@ -1,18 +1,18 @@
 //! Explicit Turn handoff. Ending a Turn does not assert that the assigned task is complete.
-pub use pl_agent_tool::ToolDefinition;
-use pl_core::tool::{
+use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, ToolError},
 };
-pub use pl_core::{
+pub use any_agent::{
     context::OpaquePayload,
     tool::opaque::{Registration, RegistryError},
 };
+pub use pl_agent_tool::ToolDefinition;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use serde_json::Error as ReportDecodeError;
 
-pub const TOOL_FINISH_TURN: &str = "finish_turn";
+pub use any_agent::control::finish_turn::TOOL_FINISH_TURN;
 
 /// Full report, retained without truncation or whitespace normalization.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -25,25 +25,10 @@ pub struct FinishTurnInput {
     pub review: Option<ReviewResult>,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct OrdinaryFinishTurnInput {
-    /// Complete Markdown report; no application length limit.
-    #[schemars(length(min = 1))]
-    message: String,
-}
-
-/// Ordinary roles do not advertise or accept a review parameter, including explicit null.
-pub fn declaration() -> ToolDefinition {
-    ToolDefinition::json(
-        TOOL_FINISH_TURN,
-        "End this Turn with a complete Markdown report. This does not declare the task complete.",
-        pl_agent_tool::typed::input_schema_for::<OrdinaryFinishTurnInput>(),
-    )
-    .expect("valid tool definition")
-    .with_output_schema(crate::binding::program_schema::<String>())
-    .expect("static finish report data schema")
-}
+pub use any_agent::control::finish_turn::declaration;
+use any_agent::control::finish_turn::{
+    FinishTurnInput as OrdinaryFinishTurnInput, validate_report,
+};
 
 pub fn review_declaration() -> ToolDefinition {
     ToolDefinition::json(
@@ -96,10 +81,6 @@ pub struct ReviewAuthority {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("message must contain a non-whitespace character")]
-struct EmptyReport;
-
-#[derive(Debug, thiserror::Error)]
 enum InvalidReview {
     #[error("review results require a valid frozen review workspace and Profile")]
     Unauthorized,
@@ -122,7 +103,7 @@ pub fn saved_report(
 /// Registers explicit Turn-ending authority.
 /// The supplied preparation has already validated the registration identity.
 pub fn registration(
-    prepared: pl_core::tool::opaque::PreparedRegistration,
+    prepared: any_agent::tool::opaque::PreparedRegistration,
     definition: ToolDefinition,
 ) -> Registration {
     registration_with_review(prepared, None, definition)
@@ -131,7 +112,7 @@ pub fn registration(
 /// Registers a host-selected review role alongside explicit Turn-ending authority.
 /// The supplied definition must match the host-selected ordinary or review role.
 pub fn registration_with_review(
-    prepared: pl_core::tool::opaque::PreparedRegistration,
+    prepared: any_agent::tool::opaque::PreparedRegistration,
     review: Option<ReviewAuthority>,
     definition: ToolDefinition,
 ) -> Registration {
@@ -144,10 +125,10 @@ pub fn registration_with_review(
 }
 
 impl pl_agent_tool::Tool for FinishTurnTool {
-    type Input = pl_core::context::OpaquePayload;
-    type Context = pl_core::tool::opaque::CallContext;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Input = any_agent::context::OpaquePayload;
+    type Context = any_agent::tool::opaque::CallContext;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -168,9 +149,7 @@ impl pl_agent_tool::Tool for FinishTurnTool {
                 review: None,
             }
         };
-        if report.message.trim().is_empty() {
-            return Err(ToolError::new(EmptyReport));
-        }
+        validate_report(&report.message)?;
         if let Some(review) = &report.review {
             if self.review.is_none() {
                 return Err(ToolError::new(InvalidReview::Unauthorized));
@@ -206,8 +185,9 @@ impl pl_agent_tool::Tool for FinishTurnTool {
             review: report.review,
         };
         let details = serde_json::to_value(&saved).map_err(ToolError::new)?;
-        Ok(ToolOutput::text(saved.message)
-            .with_details(serde_json::json!({"finishTurn": details}))
-            .ending_turn())
+        Ok(
+            any_agent::control::finish_turn::report_output(saved.message)?
+                .with_details(serde_json::json!({"finishTurn": details})),
+        )
     }
 }

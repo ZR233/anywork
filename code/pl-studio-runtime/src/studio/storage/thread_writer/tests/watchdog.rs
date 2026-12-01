@@ -2,7 +2,7 @@ use super::storage_fault_tests::{
     live_projection, register_test_thread, test_thread, visible_input_ticket,
 };
 use super::*;
-use pl_core::thread::history_sink::HistorySink;
+use any_agent::thread::history_sink::HistorySink;
 
 #[tokio::test]
 async fn unprepared_head_stalls_despite_later_admissions_and_notifications() -> Result<()> {

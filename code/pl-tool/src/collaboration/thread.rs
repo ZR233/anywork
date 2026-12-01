@@ -3,14 +3,14 @@ use super::control::{
     AgentCallContext, AgentCloseOutcome, AgentInterruptResult, AgentSendResult, AgentSpawnResult,
     ControlError,
 };
-pub use pl_agent_tool::ToolDefinition;
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
     },
 };
+pub use pl_agent_tool::ToolDefinition;
 pub use pl_protocol::NewThreadModelRoute;
 pub use pl_protocol::{AgentWorkspaceMode, DelegationMode};
 pub use serde_json::Error as SchemaEncodingError;
@@ -365,7 +365,7 @@ impl<H: AgentControlHost> ThreadAgentControl<H> {
     /// The supplied preparation has already validated the registration identity.
     pub fn registration(
         self,
-        prepared: pl_core::tool::opaque::PreparedRegistration,
+        prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
         let kind = self.kind;
         let contract = match kind {
@@ -376,7 +376,7 @@ impl<H: AgentControlHost> ThreadAgentControl<H> {
         let mut registration = prepared.attach(pl_agent_tool::ToolHandle::new(self));
         if let Some(contract) = contract {
             registration = registration.with_presentation_contract(
-                pl_core::model::ToolPresentationContract::new(contract),
+                any_agent::model::ToolPresentationContract::new(contract),
             );
         }
         match kind {
@@ -390,10 +390,10 @@ impl<H: AgentControlHost> ThreadAgentControl<H> {
 }
 
 impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAgentControl<H, C> {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = C;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -408,7 +408,7 @@ impl<H: AgentControlHost, C: AgentToolContext> pl_agent_tool::Tool for ThreadAge
         let invocation = context.bind(&self.caller).map_err(ToolError::new)?;
         let call = invocation.call;
         if call.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         (self.validate)().map_err(ToolError::new)?;
         match self.kind {

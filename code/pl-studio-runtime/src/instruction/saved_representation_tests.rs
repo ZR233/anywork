@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload},
     thread::{ThreadSnapshot, extensions::ExtensionRecord},
 };
+use anyhow::Result;
 
 use crate::agent::definition::{
     AgentDefinitionOrigin, AgentDefinitionScope, VerifiedAgentIdentity,

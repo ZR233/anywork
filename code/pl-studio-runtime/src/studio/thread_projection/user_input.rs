@@ -11,7 +11,7 @@
 use crate::{ExecutionItem, ExecutionShape};
 use std::collections::HashMap;
 
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     thread::interactions::{InteractionRecord, InteractionState},
 };
@@ -159,7 +159,7 @@ pub(in crate::studio) fn attach(
             item.id
         )));
     };
-    let owns = pl_core::tool::opaque::tool_interaction_id(tool.invocation().tool_call_id())
+    let owns = any_agent::tool::opaque::tool_interaction_id(tool.invocation().tool_call_id())
         == user_input.interaction_id();
     if !owns {
         return Err(ProjectionError::UserInput(format!(

@@ -1,8 +1,8 @@
-use pl_agent_tool::ToolHandle;
-use pl_core::tool::{
+use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, Registration, ToolError},
 };
+use pl_agent_tool::ToolHandle;
 use pl_tool::binding::{
     BindingError, ToolCallPolicy, prepare_json_tool, prepare_native_tool, prepare_registration,
 };

@@ -1,6 +1,6 @@
 use super::*;
-use pl_core::model::{ActiveModelProgress, AggregateChannel, ObservedPartIdentity};
-use pl_core::thread::{
+use any_agent::model::{ActiveModelProgress, AggregateChannel, ObservedPartIdentity};
+use any_agent::thread::{
     ActiveExecution,
     interactions::{InteractionRecord, InteractionRequest},
 };
@@ -225,7 +225,7 @@ fn conflicting_sources() -> ThreadSnapshot {
             request: InteractionRequest {
                 id: "question".into(),
                 turn_id: "question-turn".into(),
-                payload: pl_core::context::OpaquePayload::new("test.question", 1, "{}").unwrap(),
+                payload: any_agent::context::OpaquePayload::new("test.question", 1, "{}").unwrap(),
             },
             revision: 1,
             state: InteractionState::Pending,

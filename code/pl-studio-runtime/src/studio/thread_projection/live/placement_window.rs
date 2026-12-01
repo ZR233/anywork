@@ -6,7 +6,7 @@ use super::{
 };
 use crate::studio::storage::thread_writer::RuntimeOrderIndex;
 use crate::{ExecutionItem, ExecutionShape, ThreadRawItem};
-use pl_core::thread::{ThreadSnapshot, TurnState};
+use any_agent::thread::{ThreadSnapshot, TurnState};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -392,7 +392,7 @@ pub(super) fn retained_identities(state: &ThreadSnapshot) -> (BTreeSet<String>, 
     let mut referenced = state
         .tasks
         .values()
-        .filter(|task| task.status == pl_core::thread::task::TaskStatus::Running)
+        .filter(|task| task.status == any_agent::thread::task::TaskStatus::Running)
         .map(|task| super::super::order::tool_id(&task.call_id))
         .collect::<BTreeSet<_>>();
     referenced.extend(state.inputs.iter().map(|record| record.input.id.clone()));
@@ -405,7 +405,7 @@ pub(super) fn retained_identities(state: &ThreadSnapshot) -> (BTreeSet<String>, 
         .collect::<BTreeSet<_>>();
     referenced.extend(inbox_items.iter().cloned());
     referenced.extend(state.interactions.values().filter_map(|record| {
-        pl_core::tool::opaque::interaction_tool_call_id(&record.request.id)
+        any_agent::tool::opaque::interaction_tool_call_id(&record.request.id)
             .map(super::super::order::tool_id)
     }));
     for attempt in state.attempts.iter() {

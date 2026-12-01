@@ -3,7 +3,7 @@ use super::{ProjectionError, memory_budget::*};
 use crate::history::{HistoryEvent, HistorySourceHead, HistoryTurnHead, HistoryTurnState};
 use crate::studio::runtime::chat_item::{BodyKey, TOOL_RESULT_FIELD};
 use crate::{ExecutionItem, ExecutionShape, ThreadToolState};
-use pl_core::{
+use any_agent::{
     model::ContentBlock,
     thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch},
 };
@@ -36,7 +36,7 @@ pub(in crate::studio) struct PreparedEffect {
     /// Turn ID transitioned to a terminal state by this exact effect (`effect.turn`), if any.
     pub(in crate::studio) terminal_turn_id: Option<String>,
     /// Exact terminal handoff, committed in the same history transaction as its terminal effect.
-    pub(in crate::studio) parent_report: Option<Arc<pl_core::thread::inbox::ThreadMessage>>,
+    pub(in crate::studio) parent_report: Option<Arc<any_agent::thread::inbox::ThreadMessage>>,
     pub(in crate::studio) parent_finish: Option<Arc<pl_tool::finish_turn::SavedFinishTurn>>,
     pub(in crate::studio) terminal_retention:
         Option<std::sync::Arc<crate::thread_assembler::review_dispatch::TerminalMaterialRetention>>,
@@ -129,7 +129,7 @@ pub(crate) fn retained_resources(
 ) -> Result<Vec<RetainedResourceFact>, ProjectionError> {
     let mut facts = BTreeMap::new();
     let mut retain = |call_id: &str,
-                      reference: pl_core::context::ResourceReference|
+                      reference: any_agent::context::ResourceReference|
      -> Result<(), ProjectionError> {
         let key = (call_id.to_owned(), reference.id().to_owned());
         if let Some(old) = facts.get(&key) {
@@ -175,7 +175,7 @@ pub(crate) fn review_delivery_facts(
     use crate::thread_assembler::review_delivery::{EXTENSION_PREFIX, ReviewDeliveryFact};
     let mut facts = Vec::new();
     for change in effect.extensions.iter() {
-        if let pl_core::thread::extensions::ExtensionChange::Put { id, record } = change
+        if let any_agent::thread::extensions::ExtensionChange::Put { id, record } = change
             && id.starts_with(EXTENSION_PREFIX)
         {
             let fact = ReviewDeliveryFact::decode(&record.payload)?;
@@ -303,5 +303,5 @@ impl PreparedEffect {
 pub(crate) struct RetainedResourceFact {
     pub call_id: String,
     pub turn_id: Option<String>,
-    pub reference: pl_core::context::ResourceReference,
+    pub reference: any_agent::context::ResourceReference,
 }

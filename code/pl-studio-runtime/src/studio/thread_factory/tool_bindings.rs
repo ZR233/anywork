@@ -8,7 +8,7 @@ use crate::{
     studio::WorkspaceRecord,
     thread_assembler::{StudioThreadTools, ThreadAssemblyError, WeakCommandProcesses},
 };
-use pl_core::thread::ThreadSnapshot;
+use any_agent::thread::ThreadSnapshot;
 use pl_tool::workspace::ToolWorkspace;
 
 #[derive(Clone)]
@@ -17,11 +17,13 @@ pub(crate) struct ToolBinding {
     pub workspace_usage: crate::studio::worktree::worktree_lease::WeakWorkspaceUsageLease,
     pub lifetime: std::sync::Arc<ThreadToolLifetime>,
     pub incarnation: std::sync::Arc<()>,
-    pub authorization: pl_core::tool::opaque::ToolAuthorization,
+    pub authorization: any_agent::tool::opaque::ToolAuthorization,
     pub catalog: Option<std::sync::Arc<pl_tool::skill::FrozenSkillCatalog>>,
     pub policy_key: String,
-    pub policies:
-        std::collections::BTreeMap<String, pl_core::tool::execution_policy::ExecutionPolicyHandle>,
+    pub policies: std::collections::BTreeMap<
+        String,
+        any_agent::tool::execution_policy::ExecutionPolicyHandle,
+    >,
     pub project: WorkspaceRecord,
     pub workspace: ToolWorkspace,
     pub commands: Option<WeakCommandProcesses>,
@@ -110,7 +112,7 @@ impl StudioThreadFactory {
     ) -> Result<(ToolWorkspace, WorkspaceRecord), ThreadAssemblyError> {
         let binding = self
             .binding_snapshot(id)
-            .ok_or(pl_core::thread::ThreadError::Closed)?;
+            .ok_or(any_agent::thread::ThreadError::Closed)?;
         if binding.lifetime.cancellation.is_cancelled() || !binding.authorization.is_active() {
             return Err(ThreadAssemblyError::Closed);
         }
@@ -129,7 +131,7 @@ impl StudioThreadFactory {
     > {
         let binding = self
             .binding_snapshot(id)
-            .ok_or(pl_core::thread::ThreadError::Closed)?;
+            .ok_or(any_agent::thread::ThreadError::Closed)?;
         Ok((
             binding.lifetime.gate.clone(),
             binding.lifetime.cancellation.clone(),
@@ -152,7 +154,7 @@ impl StudioThreadFactory {
     pub(crate) fn bundle_facts(
         binding: &ToolBinding,
         snapshot: &ThreadSnapshot,
-    ) -> Vec<pl_core::thread::RuntimeFact> {
+    ) -> Vec<any_agent::thread::RuntimeFact> {
         let mut facts = Vec::new();
         if let Some(fact) = crate::agent_host::tools::session_files_fact(&binding.workspace)
             && snapshot
@@ -363,7 +365,7 @@ impl StudioThreadFactory {
                     .open_workspace_binding(server, requested.clone());
                 let host = tokio::select! {
                     biased;
-                    _ = cancellation.cancelled() => return Err(pl_core::thread::ThreadError::Cancelled.into()),
+                    _ = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Cancelled.into()),
                     result = opening => result.map_err(|error| resource_error("reopen Thread remote workspace", error))?,
                 };
                 if host.files().canonical_path() != requested.as_str() {
@@ -399,7 +401,7 @@ impl StudioThreadFactory {
                     workspace_usage: binding
                         .workspace_usage
                         .upgrade()
-                        .ok_or(pl_core::thread::ThreadError::Closed)?,
+                        .ok_or(any_agent::thread::ThreadError::Closed)?,
                     thread_id: id,
                     cancellation: &cancellation,
                     config,
@@ -489,7 +491,7 @@ impl StudioThreadFactory {
             authorization: if binding.authorization.is_active() {
                 binding.authorization.clone()
             } else {
-                pl_core::tool::opaque::ToolAuthorization::unique()
+                any_agent::tool::opaque::ToolAuthorization::unique()
             },
             commands,
             remote: prepared.remote.clone(),
@@ -503,12 +505,12 @@ impl StudioThreadFactory {
 }
 
 fn obsolete_catalog_fact(
-    runtime_facts: &[pl_core::thread::RuntimeFact],
-) -> Option<pl_core::thread::RuntimeFact> {
+    runtime_facts: &[any_agent::thread::RuntimeFact],
+) -> Option<any_agent::thread::RuntimeFact> {
     let previous = runtime_facts
         .iter()
         .find(|fact| fact.source_id == "studio.skills")?;
-    (!previous.content.is_empty()).then(|| pl_core::thread::RuntimeFact {
+    (!previous.content.is_empty()).then(|| any_agent::thread::RuntimeFact {
         source_id: "studio.skills".into(),
         content: Vec::new(),
     })
@@ -550,11 +552,11 @@ fn ensure_same_target(
 #[cfg(test)]
 mod skill_fact_tests {
     use super::*;
-    use pl_core::context::ContextContent;
+    use any_agent::context::ContextContent;
 
     #[test]
     fn removes_only_the_active_legacy_skill_catalog_fact() {
-        let old_fact = pl_core::thread::RuntimeFact {
+        let old_fact = any_agent::thread::RuntimeFact {
             source_id: "studio.skills".into(),
             content: vec![ContextContent::Text {
                 text: "old catalog rows".into(),

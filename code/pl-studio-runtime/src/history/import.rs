@@ -372,7 +372,7 @@ impl V24HistorySource {
         thread_id: &str,
     ) -> Result<Option<Box<crate::studio::storage::legacy_checkpoint::ThreadCheckpoint>>> {
         use crate::studio::storage::legacy_checkpoint::ThreadCheckpoint;
-        use pl_core::context::content_hash;
+        use any_agent::context::content_hash;
         let Some(row) = self
             .query_one(
                 "SELECT revision,context_revision,context_count,payload,payload_hash FROM session_checkpoint WHERE id=1",
@@ -449,7 +449,7 @@ impl V24HistorySource {
                     "schema 24 context order or hash mismatch".into(),
                 ));
             }
-            let record: pl_core::context::ContextRecord = if legacy_result {
+            let record: any_agent::context::ContextRecord = if legacy_result {
                 let mut saved = serde_json::from_str(&context_payload)?;
                 crate::studio::storage::tool_result_upgrade::upgrade_record(&mut saved)?;
                 serde_json::from_value(saved)?

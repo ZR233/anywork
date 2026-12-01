@@ -17,7 +17,7 @@ use crate::{
     resource_store::FileResourceStore,
     thread_assembler::{StudioThreadSpec, ThreadAssemblyError, ThreadPreparation},
 };
-use pl_core::{
+use any_agent::{
     context::{OpaquePayload, ResourceAccess},
     tool::opaque::Registration,
 };
@@ -106,13 +106,13 @@ pub(super) struct NativeSpecParts<'a> {
     pub workspace: &'a ToolWorkspace,
     pub preparation_guard: Option<crate::thread_assembler::ThreadPreparationGuard>,
     pub agent_controls: Vec<Registration>,
-    pub max_model_steps: pl_core::thread::ModelStepLimit,
+    pub max_model_steps: any_agent::thread::ModelStepLimit,
     pub id: String,
     pub parent_id: Option<String>,
     pub route: ResolvedModelRoute,
-    pub model: Option<pl_core::thread::RuntimeModel>,
-    pub current: Option<pl_core::thread::current::ThreadCurrent>,
-    pub initial_context: Vec<pl_core::context::ContextRecord>,
+    pub model: Option<any_agent::thread::RuntimeModel>,
+    pub current: Option<any_agent::thread::current::ThreadCurrent>,
+    pub initial_context: Vec<any_agent::context::ContextRecord>,
     pub initial_extensions: BTreeMap<String, OpaquePayload>,
     pub store: FileResourceStore,
     pub workspace_usage: Option<crate::studio::WorkspaceUsageLease>,
@@ -281,7 +281,7 @@ impl StudioThreadFactory {
         config: &crate::config::StudioConfig,
         hosted: Vec<pl_model::runtime::HostedTool>,
         availability: NativeModelAvailability,
-    ) -> Result<Option<pl_core::thread::RuntimeModel>, ThreadAssemblyError> {
+    ) -> Result<Option<any_agent::thread::RuntimeModel>, ThreadAssemblyError> {
         match availability {
             NativeModelAvailability::LeaveUnbound => {
                 drop(hosted);
@@ -303,7 +303,7 @@ impl StudioThreadFactory {
             workspace_usage: parts.workspace_usage,
             preparation_guard: parts.preparation_guard,
             agent_controls: parts.agent_controls,
-            execution: pl_core::thread::input::InputDriverOptions {
+            execution: any_agent::thread::input::InputDriverOptions {
                 max_model_steps: parts.max_model_steps,
             },
             id: parts.id,

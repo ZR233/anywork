@@ -3,7 +3,7 @@ use super::PLAN_CONTEXT_SECTION_ID;
 use crate::plan_tool::AgentSessionPlanState;
 use crate::plan_tool::state::Plan;
 use crate::{ContextSectionId, ModelContextSectionSnapshot, PureError};
-use pl_core::context::content_hash as canonical_content_hash;
+use any_agent::context::content_hash as canonical_content_hash;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]

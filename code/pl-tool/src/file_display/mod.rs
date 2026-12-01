@@ -3,9 +3,9 @@ mod archive;
 mod thread;
 
 pub use crate::workspace_file::DeferredWorkspaceFile;
+pub use any_agent::context::ResourceReference;
+use any_agent::tool::opaque::ToolError;
 pub use archive::archived_file;
-pub use pl_core::context::ResourceReference;
-use pl_core::tool::opaque::ToolError;
 pub use pl_model::completion::AttachmentModality;
 pub use pl_tool_media::show_files::{Input as ShowFilesInput, Source as ShowFileSource};
 pub use thread::ThreadShowFilesTool;

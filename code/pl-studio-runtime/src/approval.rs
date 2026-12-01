@@ -64,7 +64,7 @@ pub enum ToolApprovalDecision {
 pub struct ToolReviewRequest {
     pub thread_id: String,
     /// Reliable receipt capability of the exact running tool invocation.
-    pub task: pl_core::thread::TaskAccess,
+    pub task: any_agent::thread::TaskAccess,
     pub tool: ToolApprovalRequest,
     pub permission_mode: PermissionMode,
     pub workspace_access: pl_tool::approval::WorkspaceAccess,

@@ -30,7 +30,7 @@ mod schema_admission_tests {
 
     #[tokio::test]
     async fn v2_toml_import_preserves_source_and_recovers_external_context() -> Result<()> {
-        use pl_core::{
+        use any_agent::{
             context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource},
             thread::{ThreadSnapshot, current::ThreadCurrent},
         };

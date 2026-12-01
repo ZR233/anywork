@@ -1,9 +1,9 @@
 use super::{OperationDomain, WorkspaceTools};
 use crate::studio::runtime::acp_host_mcp::{HostBinding, attach_binding, prepare_binding};
 use crate::tool_json::JsonToolInput;
+use any_agent::{context::OpaquePayload, tool::opaque::ToolError};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use pl_agent_tool::{Tool, ToolData, ToolDefinition, ToolResult, typed::input_schema_for};
-use pl_core::{context::OpaquePayload, tool::opaque::ToolError};
 use pl_studio_mcp::{HostContent, HostResult, JsonInput};
 use pl_tool::{
     collaboration::control::AgentCallContext,
@@ -120,13 +120,13 @@ impl Tool for ReadTool {
         let owner = self
             .owner
             .upgrade()
-            .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+            .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
         let authorization = owner.binding.workspace.authorization();
         if !authorization.is_active()
             || owner.closed.is_cancelled()
             || context.cancellation.is_cancelled()
         {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Closed));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Closed));
         }
         let grant = owner
             .authorize(self.definition.name(), &input, OperationDomain::Workspace)

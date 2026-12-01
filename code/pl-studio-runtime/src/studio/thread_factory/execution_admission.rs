@@ -14,9 +14,9 @@ use crate::studio::{
     },
 };
 use crate::thread_assembler::ThreadAssemblyError;
+use any_agent::context::OpaquePayload;
+use any_agent::thread::ThreadSnapshot;
 use anyhow::{Context, Result, ensure};
-use pl_core::context::OpaquePayload;
-use pl_core::thread::ThreadSnapshot;
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

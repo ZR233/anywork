@@ -1,13 +1,13 @@
 //! Host bindings for independent search tools; routing and core context stay here.
 use super::WebSearchClient;
-use pl_agent_tool::typed::TypedTool;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSnapshot, ContextSource},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError},
     },
 };
+use pl_agent_tool::typed::TypedTool;
 use pl_model_openai::search::{SearchRequest, SearchSettings};
 use pl_model_openai_deepseek::tools::{self, Observed, ToolsClient, ToolsError};
 use pl_tool_search::support::{

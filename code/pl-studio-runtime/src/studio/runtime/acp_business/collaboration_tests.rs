@@ -1,7 +1,7 @@
 //! Real collaboration paths; only the external ACP peer is replaced.
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::thread_assembler::agent_wait::{WaitAgentRequest, WaitAgentResult};
-use crate::thread_assembler::{AgentHost, SessionRuntime};
+use crate::thread_assembler::{SessionRuntime, StudioAgentHost};
 use crate::{AcpOpenIntent, OpenAcpSessionRequest};
 use anyhow::{Context, Result};
 use futures::FutureExt;
@@ -98,12 +98,12 @@ async fn native_inbox_report(
         "result": completed.result.as_ref().map_err(|error| anyhow::anyhow!("ACP completion failed: {error}"))?,
         "summary": completed.summary, "truncated": completed.truncated,
     }))?;
-    let expected = pl_core::thread::inbox::ThreadMessage {
-        kind: pl_core::context::AgentMessageKind::Report,
+    let expected = any_agent::thread::inbox::ThreadMessage {
+        kind: any_agent::context::AgentMessageKind::Report,
         id: expected_id.clone(),
         source_id: format!("agent:{}", child.thread_id),
-        payload: pl_core::context::OpaquePayload::text(text.clone()),
-        context: vec![pl_core::context::ContextContent::Text { text: text.into() }],
+        payload: any_agent::context::OpaquePayload::text(text.clone()),
+        context: vec![any_agent::context::ContextContent::Text { text: text.into() }],
     };
     let parent = runtime
         .ensure_thread_owner(caller.thread_id.as_str())
@@ -182,7 +182,11 @@ async fn close_runtime(
     }
 }
 
-fn call(_host: &AgentHost, caller: &crate::AgentThreadIdentity, id: &str) -> AgentCallContext {
+fn call(
+    _host: &StudioAgentHost,
+    caller: &crate::AgentThreadIdentity,
+    id: &str,
+) -> AgentCallContext {
     AgentCallContext {
         caller: caller.agent_id.clone(),
         call_id: id.into(),
@@ -191,7 +195,7 @@ fn call(_host: &AgentHost, caller: &crate::AgentThreadIdentity, id: &str) -> Age
 }
 
 fn wait_report<'a>(
-    host: &'a AgentHost,
+    host: &'a StudioAgentHost,
     caller: &crate::AgentThreadIdentity,
     target: &crate::AgentId,
     call_id: &str,
@@ -235,7 +239,7 @@ fn save_profile(fixture: &Fixture) -> Result<()> {
 async fn host(
     fixture: &Fixture,
     native: bool,
-) -> Result<(SessionRuntime, crate::AgentThreadIdentity, AgentHost)> {
+) -> Result<(SessionRuntime, crate::AgentThreadIdentity, StudioAgentHost)> {
     let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
     if native {
         let current = fixture.runtime.config_runtime.read()?;
@@ -441,7 +445,7 @@ async fn with_mixed_root(
         &'a Fixture,
         SessionRuntime,
         crate::AgentThreadIdentity,
-        AgentHost,
+        StudioAgentHost,
     ) -> futures::future::BoxFuture<'a, Result<()>>,
 ) -> Result<()> {
     let fixture = Fixture::new("replay").await?;
@@ -475,7 +479,7 @@ async fn spawn_child(
     fixture: &Fixture,
     owner: &SessionRuntime,
     caller: &crate::AgentThreadIdentity,
-    host: &AgentHost,
+    host: &StudioAgentHost,
     rename_while_opening: bool,
 ) -> Result<(
     crate::AgentThreadIdentity,
@@ -527,7 +531,7 @@ async fn spawn_child(
 
 #[tokio::test]
 async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled() -> Result<()> {
-    use pl_core::{thread::ThreadError, tool::opaque::RegistryError};
+    use any_agent::{thread::ThreadError, tool::opaque::RegistryError};
 
     with_mixed_root(true, |fixture, owner, caller, host| {
         Box::pin(async move {
@@ -955,7 +959,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
         .await.context("ACP root wait_agent reads Native child's source report")?;
     assert!(!observed.timed_out && !observed.gap);
     assert_eq!(observed.reports.len(), 1);
-    let report: pl_core::thread::inbox::ThreadMessage = serde_json::from_value(observed.reports[0].clone())?;
+    let report: any_agent::thread::inbox::ThreadMessage = serde_json::from_value(observed.reports[0].clone())?;
     let body: serde_json::Value = serde_json::from_str(report.payload.content())?;
     assert_eq!(body["childId"], identity.thread_id.as_str());
     assert_eq!(body["turn"]["state"]["kind"], "failed");
@@ -1022,7 +1026,7 @@ async fn acp_root_reads_native_failed_report_from_child_history_and_closes_witho
     let current = crate::studio::thread_factory::recovery::load_current_for_recovery(
         &fixture.runtime.store, &record.into(),
     ).await?.context("Native child's own final saved current")?;
-    assert_eq!(current.state.lifecycle, pl_core::thread::ThreadLifecycle::Closed);
+    assert_eq!(current.state.lifecycle, any_agent::thread::ThreadLifecycle::Closed);
     let close_record = fixture.runtime.store.agent_close(identity.thread_id.as_str()).await?.context("durable permanent close")?;
     assert!(close_record.execution_closed && close_record.worktree_cleanup.is_terminal());
     assert!(owner.observed_thread(caller.thread_id.as_str()).is_none());

@@ -12,8 +12,8 @@ use super::{
 use crate::studio::runtime::chat_item::{BodyKey, TOOL_RESULT_FIELD, static_state};
 use crate::{ExecutionShape, ThreadContentLifecycle};
 use crate::{ThreadTextChannel, ThreadTextItem};
-use pl_core::{
-    chat::PresentationPart,
+use any_agent::{
+    model::presentation::PresentationPart,
     model::{AggregateChannel, ContentBlock, ObservedPartIdentity},
     thread::ThreadSnapshot,
 };
@@ -65,7 +65,7 @@ pub(super) struct LivePreview {
 
 /// Cheap stable identity of one provider/aggregate streaming observation.
 ///
-/// It carries exactly the facts [`crate::chat::presentation_item_id`] derives the projection id
+/// It carries exactly the facts [`any_agent::model::presentation::presentation_item_id`] derives the projection id
 /// from — the provider item id and the part discriminator, never the late output index or part id —
 /// so two observations of one identity always agree on it, while an observation that only learned
 /// late metadata keeps its key.
@@ -164,7 +164,7 @@ fn preview_fields_bytes(preview: &LivePreview) -> u64 {
 #[derive(Default)]
 pub(super) struct PreviewCache {
     preview_attempt: Option<String>,
-    retired_model_prefix: Option<(u32, pl_core::model::ModelPartsPrefix, usize)>,
+    retired_model_prefix: Option<(u32, any_agent::model::ModelPartsPrefix, usize)>,
     previews: BTreeMap<String, LivePreview>,
     // Short keys keep unchanged observations from rebuilding their presentation IDs.
     observed: HashMap<ObservedKey, ObservedVersion>,
@@ -175,7 +175,7 @@ impl RetainedBytes for PreviewCache {
     fn retained_bytes(&self) -> u64 {
         self.previews_bytes
             .saturating_add(self.retired_model_prefix.as_ref().map_or(0, |_| {
-                std::mem::size_of::<(u32, pl_core::model::ModelPartsPrefix, usize)>() as u64
+                std::mem::size_of::<(u32, any_agent::model::ModelPartsPrefix, usize)>() as u64
                     + RETAINED_ENTRY_OVERHEAD
             }))
     }
@@ -375,9 +375,9 @@ impl PreviewCache {
     fn stage_history_observation_parts(
         &mut self,
         placement: &mut PlacementWindow,
-        attempt: &pl_core::thread::RequestAttempt,
+        attempt: &any_agent::thread::RequestAttempt,
         generation: u32,
-        parts: &pl_core::model::ModelParts,
+        parts: &any_agent::model::ModelParts,
         failure: Option<&Arc<str>>,
         at: i64,
     ) -> Result<(), ProjectionError> {
@@ -524,7 +524,7 @@ impl PreviewCache {
             let Some(task) = state.tasks.get(task_id) else {
                 continue;
             };
-            if task.status != pl_core::thread::task::TaskStatus::Running {
+            if task.status != any_agent::thread::task::TaskStatus::Running {
                 continue;
             }
             // An observation with no body yet is not a displayable preview; wait for its first byte.
@@ -690,7 +690,7 @@ pub(super) fn fields_equal(
 fn task_tool_item(
     thread: super::super::ProjectionSubject<'_>,
     state: &ThreadSnapshot,
-    task: &pl_core::thread::task::TaskRecord,
+    task: &any_agent::thread::task::TaskRecord,
 ) -> Result<Option<crate::ExecutionItem>, ProjectionError> {
     let Some(invocation) = task.invocation.as_ref() else {
         return Ok(None);

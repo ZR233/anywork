@@ -4,7 +4,7 @@ use crate::approval::{
     PermissionMode, ToolApprovalDecision, ToolApprovalRequest, ToolReviewCallback,
     ToolReviewRequest,
 };
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{
         execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
@@ -90,7 +90,7 @@ impl ExecutionPolicy for StudioExecutionPolicy {
         context: &CallContext,
     ) -> Result<ExecutionGrant, ToolError> {
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         if matches!(self.options.host, ApprovalHost::Remote) {
             return authorize_remote_workspace(
@@ -143,7 +143,7 @@ impl ExecutionPolicy for StudioExecutionPolicy {
             let decision = reviewer(ToolReviewRequest {
                 thread_id: context.thread_id.clone(),
                 task: context.tasks.clone().ok_or_else(|| {
-                    ToolError::new(pl_core::thread::ThreadError::TaskAccessDenied)
+                    ToolError::new(any_agent::thread::ThreadError::TaskAccessDenied)
                 })?,
                 tool: ToolApprovalRequest {
                     id: context.call_id.clone(),
@@ -177,14 +177,14 @@ impl ExecutionPolicy for StudioExecutionPolicy {
             let access = context
                 .tasks
                 .as_ref()
-                .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::TaskAccessDenied))?;
+                .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::TaskAccessDenied))?;
             match access
                 .request_execution_permission(payload, context.cancellation.clone())
                 .await
                 .map_err(ToolError::new)?
             {
-                pl_core::thread::permissions::PermissionDecision::Allow => Ok(external_grant()),
-                pl_core::thread::permissions::PermissionDecision::Deny => {
+                any_agent::thread::permissions::PermissionDecision::Allow => Ok(external_grant()),
+                any_agent::thread::permissions::PermissionDecision::Deny => {
                     Err(self.denied("denied by user"))
                 }
             }

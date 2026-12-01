@@ -1,7 +1,7 @@
 //! Preparation settlement and session cancellation ordering.
 use super::*;
 use crate::session::{AgentInstance, NativeResources, NativeThreadRuntime, SessionPhase};
-use pl_core::{
+use any_agent::{
     context::ContextContent,
     model::{DynModelSession, ModelError, ModelRequest, ModelSession, PreparedModelCall},
     thread::{ModelStepLimit, ThreadLifecycle, TurnInput},
@@ -89,7 +89,7 @@ impl StudioActivationFactory for RefusedFactory {
             &self.owner,
             identity.id(),
             None,
-            ThreadHandle::start_current(identity.id().into(), None).unwrap(),
+            AgentHost::start_current(identity.id().into(), None).unwrap(),
         );
         {
             let mut state = self.owner.0.state();
@@ -136,7 +136,7 @@ async fn settlement_blocks_close(panic: bool) {
             .is_some()
     );
     let (started, running) = oneshot::channel();
-    let witness = ThreadHandle::start(
+    let witness = AgentHost::start(
         "broadcast-witness".into(),
         DynModelSession::new(WaitingModel {
             started: Some(started),
@@ -269,7 +269,7 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         assert!(!owner.s2_has_failed_preparation(id));
         assert_eq!(old_core.snapshot().lifecycle, ThreadLifecycle::Closed);
         let (started, running) = oneshot::channel();
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             id.into(),
             DynModelSession::new(WaitingModel {
                 started: Some(started),
@@ -310,7 +310,7 @@ impl ModelSession for WaitingModel {
             Err(ModelError {
                 context_recovery: None,
                 details: None,
-                kind: pl_core::model::ModelFailureKind::Cancelled,
+                kind: any_agent::model::ModelFailureKind::Cancelled,
                 usage: Default::default(),
                 source: None,
             })
@@ -321,7 +321,7 @@ impl ModelSession for WaitingModel {
     }
 }
 
-fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, thread: ThreadHandle) {
+fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, thread: AgentHost) {
     owner.0.state().members.insert_entry(
         id.into(),
         AgentInstance {
@@ -344,7 +344,7 @@ fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, threa
                 published_resources_closed: false,
                 workspace_disposition: None,
                 cleanup: Default::default(),
-                execution: pl_core::thread::input::InputDriverOptions {
+                execution: any_agent::thread::input::InputDriverOptions {
                     max_model_steps: ModelStepLimit::Unlimited,
                 },
                 incarnation: Arc::new(()),
@@ -357,8 +357,8 @@ fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, threa
 }
 
 fn start_turn(
-    thread: ThreadHandle,
-) -> tokio::task::JoinHandle<Result<pl_core::thread::TurnCompletion, ThreadError>> {
+    thread: AgentHost,
+) -> tokio::task::JoinHandle<Result<any_agent::thread::TurnCompletion, ThreadError>> {
     tokio::spawn(async move {
         thread
             .run_turn(TurnInput {
@@ -380,7 +380,7 @@ async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_sessi
         let owner = SessionRuntime::open(crate::SessionId::new("session-a").unwrap());
         let other = SessionRuntime::open(crate::SessionId::new("session-b").unwrap());
         let (started, model_started) = oneshot::channel();
-        let parent = ThreadHandle::start(
+        let parent = AgentHost::start(
             "parent-thread".into(),
             DynModelSession::new(WaitingModel {
                 started: Some(started),
@@ -391,7 +391,7 @@ async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_sessi
         let parent_run = start_turn(parent.clone());
         let parent_cancel = model_started.await.unwrap();
         let (started, model_started) = oneshot::channel();
-        let unrelated = ThreadHandle::start(
+        let unrelated = AgentHost::start(
             "unrelated-thread".into(),
             DynModelSession::new(WaitingModel {
                 started: Some(started),
@@ -401,7 +401,7 @@ async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_sessi
         register_member(&other, "unrelated-thread", None, unrelated.clone());
         let unrelated_run = start_turn(unrelated);
         let unrelated_cancel = model_started.await.unwrap();
-        let child = ThreadHandle::start_current("child-thread".into(), None).unwrap();
+        let child = AgentHost::start_current("child-thread".into(), None).unwrap();
         register_member(&owner, "child-thread", Some("parent-thread"), child);
         let report = owner.close_session().await;
         assert!(
