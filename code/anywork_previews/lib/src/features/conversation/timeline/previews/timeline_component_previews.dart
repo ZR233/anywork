@@ -11,10 +11,14 @@ import 'package:anywork/src/domain/models/timeline_commands.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/live_status/live_status_state.dart';
+import 'package:anywork/src/features/conversation/timeline/live_status/live_status_surface_view.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_payload_reading.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_display_unit.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_file_presentation.dart';
+import 'package:anywork/src/features/conversation/timeline/state/timeline_image_resources.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_outcome_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_ui_controllers.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_view_state.dart';
@@ -938,6 +942,149 @@ Widget timelineTextCopyPreview() => _timelinePreviewHost(
 )
 Widget timelineFollowLatestPreview() =>
     _timelinePreviewHost(const _FollowLatestPreview());
+
+@Preview(name: '文件交付 / 主时间线与实时状态', group: 'Timeline · 文件', size: Size(820, 480))
+Widget timelineFileHandoffPreview() =>
+    _timelinePreviewHost(const _FileHandoffPreview());
+
+class _FileHandoffPreview extends StatefulWidget {
+  const _FileHandoffPreview();
+
+  @override
+  State<_FileHandoffPreview> createState() => _FileHandoffPreviewState();
+}
+
+class _FileHandoffPreviewState extends State<_FileHandoffPreview> {
+  static const _thread = 'file-handoff-preview';
+  final _images = TimelineImageResources(threadId: _thread);
+  final _controls = _PreviewTimelineControls(
+    messages: [
+      timelineFeedMessage(
+        TimelineUserMessage(
+          id: 'msg:1',
+          seq: 1,
+          channel: 'user',
+          text: '请展示核对后的清单、验收记录和预览图。',
+          attachments: const [],
+        ),
+      ),
+    ],
+  );
+  bool _delivered = false;
+
+  Future<void> _showFiles() async {
+    setState(() => _delivered = true);
+    final image = TimelinePreviewFixtures.imageAttachment;
+    final receipt = jsonEncode([
+      {
+        'fileDisplay': {
+          'caption': '核对结果',
+          'files': [
+            for (final (id, name, type, length, modality) in [
+              ('notes', '验收记录.md', 'text/markdown', 2048, 'file'),
+              ('summary', '出库核对清单.csv', 'text/csv', 4096, 'file'),
+              (image.id, '清单预览.png', 'image/png', image.byteSize, 'image'),
+            ])
+              {
+                'status': 'ready',
+                'filename': name,
+                'modality': modality,
+                'resource': {
+                  'id': id,
+                  'contentDigest': 'sha256:${'0' * 64}',
+                  'byteLen': length,
+                  'mediaType': type,
+                },
+                'origin': {'kind': 'archive'},
+              },
+          ],
+        },
+      },
+    ]);
+    final row = TimelinePreviewFixtures.item(
+      'msg:3',
+      'tool',
+      {
+        'invocation': {'toolCallId': 'show-files', 'name': 'show_files'},
+        'state': {'kind': 'succeeded'},
+      },
+      bodies: [TimelinePreviewFixtures.body('tool.output-artifacts', receipt)],
+    );
+    await _controls.controller.insertAllMessages([
+      timelineFeedMessage(
+        TimelineStandaloneTool(
+          id: row.id,
+          seq: 3,
+          callId: 'show-files',
+          toolName: 'show_files',
+          presentationContract: 'builtin.show_files@1',
+          state: 'succeeded',
+          summary: '展示文件',
+          payloadJson: row.raw!,
+          bodies: const [],
+        ),
+      ),
+      timelineFeedMessage(
+        const TimelineAssistantText(
+          id: 'msg:4',
+          seq: 4,
+          text: '清单已核对。验收记录列出了两项待复查的批号。',
+          channel: 'final',
+          isFinalTurnDelivery: true,
+          outcome: 'completed',
+        ),
+      ),
+    ], animated: false);
+  }
+
+  @override
+  void dispose() {
+    _controls.dispose();
+    _images.release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      Expanded(
+        child: TimelineView(
+          threadId: _thread,
+          view: const TimelineSessionViewState(
+            threadId: _thread,
+            generation: 1,
+            mode: TimelineDisplayMode.live,
+            connection: TimelineConnectionPhase.ready,
+          ),
+          controls: _controls,
+          onLoadOlder: () async {},
+          onRetryOlder: () async {},
+          onReturnLive: () async => true,
+          onEnterHistory: () {},
+          onRetryConnection: () {},
+          onLink: (_) {},
+          isSafeLink: (_) => false,
+          remoteImageBuilder: (_, _) => const SizedBox.shrink(),
+          attachmentBuilder: _attachments,
+        ),
+      ),
+      if (!_delivered) ...[
+        LiveStatusSurfaceView(
+          state: LiveStatusWorkingState(threadId: _thread, items: const []),
+        ),
+        TextButton(onPressed: _showFiles, child: const Text('提交文件结果')),
+      ],
+    ],
+  );
+
+  Widget _attachments(ChatItemPresentation item) =>
+      TimelineAttachmentsConnector(
+        item: item,
+        resources: _images,
+        readAttachment: (_) async => TimelinePreviewFixtures.imageBytes,
+        isActive: () => mounted,
+      );
+}
 
 class _FollowLatestPreview extends StatefulWidget {
   const _FollowLatestPreview();

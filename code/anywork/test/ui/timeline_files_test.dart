@@ -10,6 +10,7 @@ import 'package:anywork/src/features/conversation/timeline/connectors/timeline_f
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/chat_item_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_feed_body_connector.dart';
+import 'package:anywork/src/features/conversation/timeline/state/timeline_display_unit.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_feed_projection.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_file_presentation.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_image_resources.dart';
@@ -64,7 +65,12 @@ Map<String, Object?> fileDisplayArtifact(List<Map<String, Object?>> files) => {
 String artifacts(List<Map<String, Object?>> files) =>
     jsonEncode([fileDisplayArtifact(files)]);
 
-ChatItemPresentation fileItem(String receipts, {BodyRef? reference}) {
+ChatItemPresentation fileItem(
+  String receipts, {
+  BodyRef? reference,
+  String arguments = '{"files":[]}',
+  List<int>? inlineBytes,
+}) {
   final item = chatPresentation(
     'files-call',
     type: 'tool',
@@ -80,8 +86,28 @@ ChatItemPresentation fileItem(String receipts, {BodyRef? reference}) {
       },
     },
     bodies: [
-      inlineBody('tool.arguments', '{"files":[]}'),
-      if (reference == null) inlineBody('tool.output-artifacts', receipts),
+      inlineBody('tool.arguments', arguments),
+      if (inlineBytes != null)
+        {
+          'key': 'tool.output-artifacts',
+          'byteLength': inlineBytes.length,
+          'inline': inlineBytes,
+        }
+      else if (reference == null)
+        inlineBody('tool.output-artifacts', receipts)
+      else
+        {
+          'key': 'tool.output-artifacts',
+          'byteLength': reference.byteLength,
+          'reference': {
+            'databaseId': reference.databaseId,
+            'ownerEventId': reference.ownerEventId,
+            'bodyId': reference.bodyId,
+            'bodyKey': reference.bodyKey,
+            'byteStart': 0,
+            'byteLength': reference.byteLength,
+          },
+        },
     ],
   );
   return chatItemPresentationOf(
@@ -100,6 +126,26 @@ ChatItemPresentation fileItem(String receipts, {BodyRef? reference}) {
     ),
   )!;
 }
+
+BodyRef fileReference(
+  String bodyId,
+  String receipt, {
+  String bodyKey = 'tool.output-artifacts',
+}) => BodyRef(
+  databaseId: 'db',
+  ownerEventId: 'files-call',
+  bodyKey: bodyKey,
+  bodyId: bodyId,
+  role: 'attachment',
+  byteLength: utf8.encode(receipt).length,
+);
+
+BodyWindow receiptWindow(String receipt) => BodyWindow(
+  offset: 0,
+  text: receipt,
+  totalBytes: utf8.encode(receipt).length,
+  eof: true,
+);
 
 Widget app(Widget child) => ProviderScope(
   child: MaterialApp(
@@ -365,40 +411,43 @@ void main() {
       });
       final resources = TimelineImageResources(threadId: 'thread');
       addTearDown(resources.release);
-      final item = fileItem(
-        artifacts([
-          readyFile('a', 'first.md', 'archive'),
-          {
-            'status': 'failed',
-            'filename': 'missing.tgz',
-            'message': 'Unavailable',
-          },
-          deferredFile(name, 800),
-        ]),
-      );
+      final receipt = artifacts([
+        readyFile('a', 'first.md', 'archive'),
+        {
+          'status': 'failed',
+          'filename': 'missing.tgz',
+          'message': 'Unavailable',
+        },
+        deferredFile(name, 800),
+      ]);
+      TimelineFileDownload start({
+        required String itemId,
+        required int index,
+        required String destination,
+      }) {
+        expect(
+          (itemId, index, destination),
+          ('call:files-call', 2, '/picked/renamed.tar.gz'),
+        );
+        final download = _Download();
+        downloads.add(download);
+        return download;
+      }
 
-      await tester.pumpWidget(
-        app(
-          TimelineFileDownloadScope(
-            start: ({required itemId, required index, required destination}) {
-              expect(
-                (itemId, index, destination),
-                ('call:files-call', 2, '/picked/renamed.tar.gz'),
-              );
-              final download = _Download();
-              downloads.add(download);
-              return download;
-            },
-            child: TimelineAttachmentsConnector(
-              item: item,
-              resources: resources,
-              readAttachment: (_) async =>
-                  throw StateError('must not read archived bytes'),
-              isActive: () => true,
-            ),
+      Widget scene(ChatItemPresentation item) => app(
+        TimelineFileDownloadScope(
+          start: start,
+          child: TimelineAttachmentsConnector(
+            item: item,
+            resources: resources,
+            readAttachment: (_) async =>
+                throw StateError('must not read archived bytes'),
+            isActive: () => true,
           ),
         ),
       );
+      final item = fileItem(receipt);
+      await tester.pumpWidget(scene(item));
       expect(find.byTooltip(name), findsOneWidget);
       expect(tester.widget<Text>(find.text(name)).maxLines, 1);
       expect(find.text('无内置预览'), findsNothing);
@@ -431,6 +480,12 @@ void main() {
       final progress = find.byType(CircularProgressIndicator);
       expect(tester.widget<CircularProgressIndicator>(progress).value, 0.25);
       expect(find.text('25%'), findsOneWidget);
+      final updated = fileItem(receipt, arguments: '{"files":["unchanged"]}');
+      expect(updated.raw, isNot(item.raw));
+      await tester.pumpWidget(scene(updated));
+      expect(find.text(name), findsOneWidget);
+      expect(find.text('25%'), findsOneWidget);
+      expect(first.stops, 0);
       await tester.tap(find.byTooltip('暂停下载'));
       await tester.pump();
       expect(first.pauses, 1);
@@ -759,20 +814,17 @@ void main() {
   }
 
   testWidgets(
-    'deferred receipt failure retries locally and retired read cannot replace new file',
+    'migrated receipt retries and survives unrelated envelope updates',
     (tester) async {
       final resources = TimelineImageResources(threadId: 'thread');
       addTearDown(resources.release);
-      final receipt = artifacts([readyFile('a', 'old.md', 'archive')]);
-      final reference = BodyRef(
-        databaseId: 'db',
-        ownerEventId: 'files-call',
-        bodyKey: 'tool.output-artifacts',
-        bodyId: 'files-call:tool.output-artifacts',
-        role: 'attachment',
-        byteLength: utf8.encode(receipt).length,
+      final receipt = artifacts([readyFile('a', 'report.md', 'archive')]);
+      final reference = fileReference(
+        'receipt',
+        receipt,
+        bodyKey: 'tool.output-artifacts.v2',
       );
-      final late = Completer<BodyWindow>();
+      final retry = Completer<BodyWindow>();
       var count = 0;
       final identity = Object();
       Widget build(ChatItemPresentation item) => app(
@@ -785,7 +837,7 @@ void main() {
                 expect(offset, 0);
                 count++;
                 if (count == 1) return Future.error(StateError('read denied'));
-                return late.future;
+                return retry.future;
               },
           child: TimelineAttachmentsConnector(
             key: const ValueKey('same-connector'),
@@ -807,23 +859,160 @@ void main() {
       expect(count, 2);
       await tester.pumpWidget(build(fileItem(receipt, reference: reference)));
       expect(count, 2, reason: '相同不可变回执的重建不重启在途读取');
-      await tester.pumpWidget(
-        build(fileItem(artifacts([readyFile('b', 'new.md', 'archive')]))),
-      );
-      late.complete(
-        BodyWindow(
-          offset: 0,
-          text: receipt,
-          totalBytes: utf8.encode(receipt).length,
-          eof: true,
-        ),
-      );
+      retry.complete(receiptWindow(receipt));
       await tester.pump();
-      expect(find.text('new.md'), findsOneWidget);
-      expect(find.text('old.md'), findsNothing);
+      expect(find.text('report.md'), findsOneWidget);
+
+      final updated = fileItem(
+        receipt,
+        reference: fileReference(
+          'receipt',
+          receipt,
+          bodyKey: 'tool.output-artifacts.v2',
+        ),
+        arguments: '{"files":["different argument"]}',
+      );
+      expect(updated.raw, isNot(fileItem(receipt, reference: reference).raw));
+      await tester.pumpWidget(build(updated));
+      expect(find.text('report.md'), findsOneWidget);
+      expect(find.byType(CircularProgressIndicator), findsNothing);
+      expect(count, 2);
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'new receipt and feed qualification retire reads before starting the next',
+    (tester) async {
+      final resources = TimelineImageResources(threadId: 'thread');
+      addTearDown(resources.release);
+      final identity = Object();
+      final receipts = [
+        for (final name in ['old.md', 'retired.md', 'current.md'])
+          artifacts([readyFile('resource', name, 'archive')]),
+      ];
+      final references = [
+        for (final (index, receipt) in receipts.indexed)
+          fileReference('receipt-$index', receipt),
+      ];
+      final windows = [for (final _ in receipts) Completer<BodyWindow>()];
+      final reads = <(int, BodyRef)>[];
+      Widget scene(int index, int generation) => app(
+        TimelineFeedContent(
+          identity: identity,
+          generation: generation,
+          isActive: () => true,
+          readBodyWindow: (reference, {required offset, required maxBytes}) {
+            reads.add((generation, reference));
+            return windows[references.indexOf(reference)].future;
+          },
+          child: TimelineAttachmentsConnector(
+            item: fileItem(receipts[index], reference: references[index]),
+            resources: resources,
+            readAttachment: null,
+            isActive: () => true,
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(scene(0, 1));
+      await tester.pumpWidget(scene(1, 1));
+      windows[0].complete(receiptWindow(receipts[0]));
+      await tester.pump();
+      expect(find.text('old.md'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      await tester.pumpWidget(scene(2, 2));
+      expect(reads, [
+        (1, references[0]),
+        (1, references[1]),
+        (2, references[2]),
+      ]);
+      windows[1].complete(receiptWindow(receipts[1]));
+      await tester.pump();
+      expect(find.text('retired.md'), findsNothing);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      windows[2].complete(receiptWindow(receipts[2]));
+      await tester.pump();
+      expect(find.text('current.md'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a reopened work group reads again and ignores its closed generation',
+    (tester) async {
+      final resources = TimelineImageResources(threadId: 'thread');
+      addTearDown(resources.release);
+      final group = TimelineExpansionIntent();
+      addTearDown(group.dispose);
+      final visible = Object();
+      group.setBodyVisible(visible, true);
+      final receipt = artifacts([readyFile('a', 'report.md', 'archive')]);
+      final reference = fileReference('receipt', receipt);
+      final reads = <Completer<BodyWindow>>[];
+      await tester.pumpWidget(
+        app(
+          TimelineFeedContent(
+            identity: Object(),
+            isActive: () => true,
+            readBodyWindow: (actual, {required offset, required maxBytes}) {
+              expect(actual, reference);
+              final read = Completer<BodyWindow>();
+              reads.add(read);
+              return read.future;
+            },
+            child: TimelineGroupBodyIntent(
+              intent: group,
+              child: TimelineAttachmentsConnector(
+                item: fileItem(receipt, reference: reference),
+                resources: resources,
+                readAttachment: null,
+                isActive: () => true,
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(reads, hasLength(1));
+      group.setBodyVisible(visible, false);
+      reads.first.completeError(StateError('closed group'));
+      await tester.pump();
+      expect(reads, hasLength(1));
+      expect(find.textContaining('closed group'), findsNothing);
+
+      group.setBodyVisible(visible, true);
+      await tester.pump();
+      expect(reads, hasLength(2));
+      reads.last.complete(receiptWindow(receipt));
+      await tester.pump();
+      expect(find.text('report.md'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('malformed inline receipt keeps the attachment error UI', (
+    tester,
+  ) async {
+    final resources = TimelineImageResources(threadId: 'thread');
+    addTearDown(resources.release);
+    Widget scene(ChatItemPresentation item) => app(
+      TimelineAttachmentsConnector(
+        item: item,
+        resources: resources,
+        readAttachment: null,
+        isActive: () => true,
+      ),
+    );
+    final receipt = artifacts([readyFile('a', 'report.md', 'archive')]);
+    await tester.pumpWidget(scene(fileItem(receipt)));
+    expect(find.text('report.md'), findsOneWidget);
+    await tester.pumpWidget(scene(fileItem('', inlineBytes: [0xff])));
+    expect(find.text('report.md'), findsNothing);
+    expect(find.textContaining('附件读取失败'), findsOneWidget);
+    expect(find.text('重试'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('Markdown switch, retry and close isolate late results', (
     tester,

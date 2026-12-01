@@ -173,6 +173,10 @@ final class ChatItemPresentation {
         } else {
           inlineBytes = null;
         }
+        final reference = switch (body['reference']) {
+          {'bodyId': final String id, 'bodyKey': final String key} => (id, key),
+          _ => null,
+        };
         bodies.add(
           ChatBodyPresentation(
             key: body['key'] as String,
@@ -180,6 +184,7 @@ final class ChatItemPresentation {
             mediaType: rawMediaType as String?,
             inline: inlineBytes,
             inlineText: inlineText as String?,
+            storedBodyIdentity: reference,
           ),
         );
       }
@@ -263,6 +268,7 @@ final class ChatBodyPresentation {
     this.inline,
     this.inlineText,
     this.feedReference,
+    this.storedBodyIdentity,
   });
   final String key;
   final int byteLength;
@@ -270,6 +276,7 @@ final class ChatBodyPresentation {
   final Uint8List? inline;
   final String? inlineText;
   final BodyRef? feedReference;
+  final (String, String)? storedBodyIdentity;
   bool get hasInline => inlineText != null || inline != null;
   String? get text =>
       inlineText ?? (inline == null ? null : utf8.decode(inline!));

@@ -7,13 +7,22 @@ use crate::history::{
 };
 use anyhow::Context as _;
 
-fn role(key: &str) -> HistoryBodyRole {
+fn role(key: &str, presentation_contract: Option<&str>) -> HistoryBodyRole {
     match atom_content_role_by_key(key) {
         Some(crate::ChatContentRole::Body) => HistoryBodyRole::Body,
         Some(crate::ChatContentRole::ReasoningSummary) => HistoryBodyRole::ReasoningSummary,
         Some(crate::ChatContentRole::ToolArguments) => HistoryBodyRole::ToolArguments,
         Some(crate::ChatContentRole::ToolOutput) => HistoryBodyRole::ToolOutput,
-        None if key == "tool.output-artifacts" => HistoryBodyRole::Attachment,
+        // The receipt is bounded JSON metadata. Its archive references still
+        // resolve to separately owned file bytes.
+        None if key == TOOL_OUTPUT_ARTIFACTS_FIELD
+            && presentation_contract == Some(pl_tool::file_display::FILE_DISPLAY_PRESENTATION) =>
+        {
+            HistoryBodyRole::Other {
+                name: "file_display_receipt".into(),
+            }
+        }
+        None if key == TOOL_OUTPUT_ARTIFACTS_FIELD => HistoryBodyRole::Attachment,
         None => HistoryBodyRole::Other {
             name: "producer_detail".into(),
         },
@@ -109,6 +118,7 @@ pub(crate) fn build_event_from_draft(
         .get("data")
         .cloned()
         .context("canonical producer data is missing")?;
+    let presentation_contract = extract_presentation_contract(&data);
     let declarations = obj
         .get("bodies")
         .and_then(serde_json::Value::as_array)
@@ -147,14 +157,13 @@ pub(crate) fn build_event_from_draft(
         let key = content.descriptor.key.key.clone();
         pending.push(PendingBody::new(
             key.clone(),
-            role(&key),
+            role(&key, presentation_contract.as_deref()),
             content.descriptor.media_type.clone(),
             content_bytes(&content)?,
         ));
     }
     pending.extend(extra_bodies);
     let manifest = pack_bodies(event, pending, database_id)?;
-    let presentation_contract = extract_presentation_contract(&data);
     let single_visibility = if atom.kind == crate::ChatAtomKind::Text
         && event.timeline_role == HistoryTimelineRole::Boundary
     {
@@ -216,6 +225,7 @@ pub(crate) fn build_active_tool_event(
         }
     }
 
+    let presentation_contract = extract_presentation_contract(&data);
     let mut fields = content_fields(item.state())?;
     fields.retain(|key, _| atom_content_role(key).is_some());
     let mut pending = Vec::with_capacity(fields.len());
@@ -223,13 +233,12 @@ pub(crate) fn build_active_tool_event(
         let key_str = key.as_key();
         pending.push(PendingBody::new(
             key_str.clone(),
-            role(&key_str),
+            role(&key_str, presentation_contract.as_deref()),
             Some("text/plain; charset=utf-8".into()),
             block_bytes(block)?,
         ));
     }
     let manifest = pack_bodies(event, pending, database_id)?;
-    let presentation_contract = extract_presentation_contract(&data);
     let envelope = EventPayloadEnvelope {
         contract: "anywork.event/1".into(),
         item_type,

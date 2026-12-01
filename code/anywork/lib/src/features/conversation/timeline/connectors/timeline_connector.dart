@@ -17,6 +17,8 @@ import '../../../../presentation/view_models/timeline_session_owner.dart';
 import '../../../../shared/studio_driver_keys.dart';
 import '../view_models/timeline_view_model.dart';
 import '../views/timeline_view.dart';
+import '../state/chat_item_presentation.dart';
+import '../state/timeline_display_unit.dart';
 import '../widgets/timeline_markdown.dart';
 import '../widgets/plan_summary_card.dart';
 import 'timeline_media_connector.dart';
@@ -81,6 +83,7 @@ class _TimelineConnectorBodyState
   (TimelineFileDownloadStart Function(String), TimelineDisplayLease)?
   _downloadOwner;
   TimelineFileDownloadStart? _startFileDownload;
+  _TimelineRows? _rows;
 
   void _observeSubmissions(String threadId) {
     _submissionsObservation?.cancel();
@@ -121,6 +124,19 @@ class _TimelineConnectorBodyState
     super.dispose();
   }
 
+  void _openLink(String raw) {
+    final url = safeExternalWebUrl(raw);
+    if (url == null || !mounted) return;
+    unawaited(
+      ref.read(externalUrlLauncherProvider)(url).catchError((Object error) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(error.toString())));
+        }
+      }),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final threadId = widget.threadId;
@@ -139,35 +155,9 @@ class _TimelineConnectorBodyState
       _downloadOwner = downloadOwner;
       _startFileDownload = downloadOwner?.$1(threadId);
     }
-    void link(String raw) {
-      final url = safeExternalWebUrl(raw);
-      if (url == null ||
-          !mounted ||
-          _observedThreadId != threadId ||
-          (lease?.isRetired ?? false) ||
-          !identical(owner.lease(threadId), lease)) {
-        return;
-      }
-      unawaited(
-        ref.read(externalUrlLauncherProvider)(url).catchError((Object error) {
-          if (context.mounted) {
-            ScaffoldMessenger.of(context)
-                .showSnackBar(SnackBar(content: Text(error.toString())));
-          }
-        }),
-      );
-    }
-
-    Widget markdown(String id, String text) => TimelineMarkdown(
-      id: id,
-      text: text,
-      onLink: link,
-      isSafeLink: (raw) => safeExternalWebUrl(raw) != null,
-      imageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
-    );
-
     void retry() => ref.read(timelineSessionOwnerProvider).refresh(threadId);
     if (view == null || lease == null) {
+      _rows = null;
       final failedView =
           lease == null &&
               view?.connection == TimelineConnectionPhase.failed &&
@@ -214,7 +204,14 @@ class _TimelineConnectorBodyState
                           ),
                           submission: submission,
                         ),
-                    bodyBuilder: markdown,
+                    bodyBuilder: (id, text) =>
+                        _timelineMarkdown(id, text, (raw) {
+                          if (_observedThreadId == threadId &&
+                              !(lease?.isRetired ?? false) &&
+                              identical(owner.lease(threadId), lease)) {
+                            _openLink(raw);
+                          }
+                        }),
                   ),
                 ),
               ),
@@ -239,26 +236,24 @@ class _TimelineConnectorBodyState
         ),
       );
     }
+    if (_rows?.lease != lease || _rows?.generation != view.generation) {
+      _rows = _TimelineRows(
+        owner: owner,
+        lease: lease,
+        generation: view.generation,
+        readBytes: ref.read(anyworkClientProvider).readAttachmentBytes,
+        onLink: _openLink,
+      );
+    }
+    final rows = _rows!;
     bool active() =>
         identical(owner.lease(threadId), lease) && !lease.isRetired;
-    // The reader may outlive this row and its WidgetRef when the shell opens
-    // a document. Authority belongs to the original display lease.
-    final readAttachmentBytes = ref
-        .read(anyworkClientProvider)
-        .readAttachmentBytes;
-    Future<Uint8List> readAttachment(String id) async {
-      if (!active()) throw StateError('Timeline display retired');
-      final bytes = await readAttachmentBytes(threadId, id);
-      if (!active()) throw StateError('Timeline display retired');
-      return bytes;
-    }
 
     final plan = widget.planConfirmation;
     final timeline = TimelineFeedContent(
       identity: lease,
       generation: view.generation,
-      isActive: () =>
-          active() && lease.canRead && lease.generation == view.generation,
+      isActive: rows.isActive,
       readBodyWindow: lease.readBodyWindow,
       child: TimelineView(
         key: ObjectKey(lease),
@@ -270,24 +265,10 @@ class _TimelineConnectorBodyState
           submission: submission,
         ),
         controls: lease,
-        groupMembersBuilder: (unit) => CompletionRunConnector(
-          unit: unit,
-          content: lease,
-          images: lease.imageResources,
-          readAttachment: readAttachment,
-          bodyBuilder: markdown,
-          monotonicMicros: () => owner.monotonicMicros,
-          onContentLayout: (itemId, micros) {
-            if (active()) owner.recordContentLayout(lease, itemId, micros);
-          },
-        ),
-        monotonicMicros: () => owner.monotonicMicros,
-        isDisplayActive: active,
-        onContentLayout: (itemId, completedMicros) {
-          if (active()) {
-            owner.recordContentLayout(lease, itemId, completedMicros);
-          }
-        },
+        groupMembersBuilder: rows.group,
+        monotonicMicros: rows.monotonicMicros,
+        isDisplayActive: rows.isActive,
+        onContentLayout: rows.recordLayout,
         onLoadOlder: () => active()
             ? owner.loadOlder(threadId, generation: lease.generation)
             : Future.value(),
@@ -323,16 +304,10 @@ class _TimelineConnectorBodyState
         onRetryConnection: () {
           if (active()) retry();
         },
-        attachmentBuilder: (item) => TimelineAttachmentsConnector(
-          key: ValueKey((lease.generation, item.id)),
-          item: item,
-          resources: lease.imageResources,
-          readAttachment: readAttachment,
-          isActive: active,
-        ),
-        onLink: link,
-        isSafeLink: (url) => safeExternalWebUrl(url) != null,
-        remoteImageBuilder: (_, url) => TimelineRemoteImageConnector(url: url),
+        attachmentBuilder: rows.attachments,
+        onLink: rows.openLink,
+        isSafeLink: _isSafeLink,
+        remoteImageBuilder: _remoteImage,
         planSummary: plan == null
             ? null
             : Padding(
@@ -354,3 +329,78 @@ class _TimelineConnectorBodyState
         : TimelineFileDownloadScope(start: start, child: timeline);
   }
 }
+
+/// A display generation provides stable row builders across list chrome updates.
+final class _TimelineRows {
+  const _TimelineRows({
+    required this.owner,
+    required this.lease,
+    required this.generation,
+    required this.readBytes,
+    required this.onLink,
+  });
+
+  final TimelineSessionOwner owner;
+  final TimelineDisplayLease lease;
+  final int generation;
+  final Future<Uint8List> Function(String, String) readBytes;
+  final ValueChanged<String> onLink;
+
+  bool isActive() =>
+      identical(owner.lease(lease.threadId), lease) &&
+      lease.canRead &&
+      lease.generation == generation;
+
+  // The file panel can keep reading after scrolling disposes the row.
+  Future<Uint8List> readAttachment(String id) async {
+    if (!isActive()) throw StateError('Timeline display retired');
+    final bytes = await readBytes(lease.threadId, id);
+    if (!isActive()) throw StateError('Timeline display retired');
+    return bytes;
+  }
+
+  void openLink(String raw) {
+    if (isActive()) onLink(raw);
+  }
+
+  int monotonicMicros() => owner.monotonicMicros;
+
+  void recordLayout(String itemId, int micros) {
+    if (isActive()) owner.recordContentLayout(lease, itemId, micros);
+  }
+
+  Widget group(TimelineDisplayUnit unit) => CompletionRunConnector(
+    unit: unit,
+    content: lease,
+    images: lease.imageResources,
+    readAttachment: readAttachment,
+    bodyBuilder: markdown,
+    monotonicMicros: monotonicMicros,
+    onContentLayout: recordLayout,
+  );
+
+  Widget markdown(String id, String text) =>
+      _timelineMarkdown(id, text, openLink);
+
+  Widget attachments(ChatItemPresentation item) => TimelineAttachmentsConnector(
+    key: ValueKey(item.id),
+    item: item,
+    resources: lease.imageResources,
+    readAttachment: readAttachment,
+    isActive: isActive,
+  );
+}
+
+bool _isSafeLink(String url) => safeExternalWebUrl(url) != null;
+
+Widget _remoteImage(BuildContext context, String url) =>
+    TimelineRemoteImageConnector(url: url);
+
+Widget _timelineMarkdown(String id, String text, ValueChanged<String> onLink) =>
+    TimelineMarkdown(
+      id: id,
+      text: text,
+      onLink: onLink,
+      isSafeLink: _isSafeLink,
+      imageBuilder: _remoteImage,
+    );
