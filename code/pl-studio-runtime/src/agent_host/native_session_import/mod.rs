@@ -4,6 +4,7 @@ mod facts;
 mod history;
 mod presentation;
 mod resources;
+mod tools;
 
 use std::{fs, path::Path};
 

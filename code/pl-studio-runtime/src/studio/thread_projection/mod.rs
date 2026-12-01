@@ -55,6 +55,7 @@ mod inputs;
 mod observation_parts;
 mod responses;
 pub(in crate::studio) mod tools;
+pub(crate) use tools::project_terminal_call;
 pub(crate) mod turns;
 mod user_input;
 #[cfg(test)]
