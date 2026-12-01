@@ -48,6 +48,8 @@ pub(in crate::thread) enum UserCommand {
         oneshot::Sender<Result<(), ThreadError>>,
     ),
     PauseExecution(oneshot::Sender<()>),
+    HoldExecution(oneshot::Sender<Result<ExecutionHold, ThreadError>>),
+    ReleaseExecutionHold(ExecutionHold, oneshot::Sender<Result<(), ThreadError>>),
     /// Pauses queued work, stops any active execution (including Preparing), and settles once idle.
     DrainExecution(oneshot::Sender<Result<(), ThreadError>>),
     ResolveInteraction(
@@ -103,7 +105,8 @@ impl UserCommand {
             Self::PauseExecution(reply) => {
                 let _ = reply.send(());
             }
-            Self::DrainExecution(reply) => closed(reply),
+            Self::HoldExecution(reply) => closed(reply),
+            Self::ReleaseExecutionHold(_, reply) | Self::DrainExecution(reply) => closed(reply),
             Self::BeginIdleClose { admitted, .. } => {
                 let _ = admitted.send(false);
             }
@@ -136,6 +139,7 @@ pub(in crate::thread) enum LoopEvent {
     },
     InstallRuntimeBundle(
         Box<RuntimeBundle>,
+        Option<ExecutionHold>,
         crate::tool::opaque::RegistrationBatch,
         oneshot::Sender<Result<RuntimeBundleReceipt, ThreadError>>,
     ),
@@ -298,7 +302,7 @@ impl LoopEvent {
             Self::RuntimeAuthorizationChanged => {}
             Self::ReadResume(_, reply) => closed(reply),
             Self::InvokeNested { reply, .. } => closed(reply),
-            Self::InstallRuntimeBundle(_, _, reply) => closed(reply),
+            Self::InstallRuntimeBundle(_, _, _, reply) => closed(reply),
             Self::RegisterTools(_, reply)
             | Self::RetryToolCleanup(reply)
             | Self::RetireTools(_, reply)

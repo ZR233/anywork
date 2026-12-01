@@ -341,6 +341,9 @@ pub struct ThreadSnapshot {
     pub wake_messages_through: u64,
     #[serde(skip)]
     pub input_execution: input::InputExecution,
+    /// A live, owner-confirmed hold on starting execution and admitting queued work.
+    #[serde(skip)]
+    pub execution_hold: Option<ExecutionHoldState>,
     /// Accepted input and its routing receipt; only pending entries stay resident as the
     /// execution queue, while a bounded tail of terminal identities lives in
     /// [`Self::terminal_inputs`].
@@ -1582,6 +1585,10 @@ pub enum ThreadError {
     },
     #[error("runtime resource candidate no longer matches its owner or desired revision")]
     StaleRuntimeBundle,
+    #[error("new Thread execution is held by the host")]
+    ExecutionHeld,
+    #[error("the execution hold no longer belongs to this Thread owner")]
+    StaleExecutionHold,
     #[error("runtime resource installation failed: {0}")]
     RuntimeInstallation(#[source] Arc<ThreadError>),
     #[error("model output does not match the admitted request")]

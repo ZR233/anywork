@@ -191,12 +191,13 @@ impl Owner {
         });
         // Freeze consumption before any awaited preparation. Input arriving while the
         // hook runs belongs to the next step and must not change this preview or its watermark.
-        let (messages, consumed_messages) = if retry_of.is_none() || correcting {
+        let admit_queue = self.execution_hold.is_none() && (retry_of.is_none() || correcting);
+        let (messages, consumed_messages) = if admit_queue {
             self.message_context(&input.turn_id)
         } else {
             (Vec::new(), self.state.consumed_messages)
         };
-        let collect_pending = (retry_of.is_none() || correcting)
+        let collect_pending = admit_queue
             && !matches!(
                 self.active.as_ref().map(|r| &r.reply),
                 Some(super::execution::RunReply::Step(_) | super::execution::RunReply::Compact(_))
@@ -207,6 +208,8 @@ impl Owner {
             (Vec::new(), Vec::new())
         };
         if let Some(run) = self.active.as_mut() {
+            run.froze_queued_work =
+                !pending_input_ids.is_empty() || consumed_messages > self.state.consumed_messages;
             run.current_step_inputs = pending_input_ids.clone();
         }
         let mut frozen_input = messages;
@@ -376,6 +379,11 @@ impl Owner {
         let input_revision = context.revision;
         if input.cancellation.is_cancelled() {
             return Err(ThreadError::Cancelled);
+        }
+        if self.execution_hold.is_some()
+            && (!pending_input_ids.is_empty() || consumed_messages > self.state.consumed_messages)
+        {
+            return Err(ThreadError::ExecutionHeld);
         }
         if self.state.context.revision != step.base_context_revision {
             return Err(ThreadError::ContextConflict {

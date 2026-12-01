@@ -20,6 +20,8 @@ pub use continuation::{
 pub mod current;
 pub mod events;
 mod execution;
+mod execution_hold;
+pub use execution_hold::{ExecutionHold, ExecutionHoldState};
 pub mod extensions;
 mod facts;
 pub mod history_sink;

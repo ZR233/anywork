@@ -234,6 +234,7 @@ impl ThreadHandle {
             } else {
                 input::ExecutionDriver::Idle
             },
+            execution_hold: None,
             pending_step_preemptions: Vec::new(),
             interrupt: interrupt.clone(),
             task_commands: events.downgrade(),
@@ -306,7 +307,7 @@ impl ThreadHandle {
         })
     }
 
-    /// Closes only when the owner atomically observes no active or pending work.
+    /// Closes only when the owner atomically observes no active work, queued work or host hold.
     ///
     /// # Errors
     /// Returns actual resource or persistence failures; a failed close remains retryable.
@@ -605,8 +606,8 @@ impl ThreadHandle {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
-    /// Accepts a parent-authored message and continues immediately.
-    /// Duplicate identities return the original receipt without restarting execution.
+    /// Accepts a parent-authored message and continues immediately, or after release of an
+    /// execution hold. Duplicate identities return the original receipt without restarting execution.
     ///
     /// # Errors
     /// Rejects conflicting identities, pending interactions and unavailable admission.
@@ -849,7 +850,27 @@ impl ThreadHandle {
     /// at installation. An admitted request can keep using the currently installed package.
     pub async fn install_runtime_bundle(
         &self,
+        update: RuntimeBundle,
+    ) -> Result<RuntimeBundleReceipt, ThreadError> {
+        self.transfer_runtime_bundle(update, None).await
+    }
+
+    /// Transfers a candidate that can install only under this hold and with execution quiescent.
+    /// Pending input stays queued even when the bundle contains an idle application transaction.
+    /// The owner checks the hold, idle condition and the candidate's revision at acceptance and
+    /// installation. Use the installation receipt before releasing the hold.
+    pub async fn install_runtime_bundle_held(
+        &self,
+        hold: &ExecutionHold,
+        update: RuntimeBundle,
+    ) -> Result<RuntimeBundleReceipt, ThreadError> {
+        self.transfer_runtime_bundle(update, Some(*hold)).await
+    }
+
+    async fn transfer_runtime_bundle(
+        &self,
         mut update: RuntimeBundle,
+        hold: Option<ExecutionHold>,
     ) -> Result<RuntimeBundleReceipt, ThreadError> {
         let registrations = update
             .tools
@@ -862,6 +883,7 @@ impl ThreadHandle {
             .events
             .send(LoopEvent::InstallRuntimeBundle(
                 Box::new(update),
+                hold,
                 batch.clone(),
                 reply,
             ))

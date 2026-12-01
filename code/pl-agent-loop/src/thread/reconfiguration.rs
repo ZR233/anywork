@@ -1,8 +1,33 @@
 //! Idle qualification and staging for host-owned application changes.
 use super::*;
 
+enum QueuedInput {
+    RequireEmpty,
+    Preserve,
+}
+
 impl Owner {
     pub(super) fn ensure_idle(&self) -> Result<(), ThreadError> {
+        self.ensure_idle_with_queue(QueuedInput::RequireEmpty)
+    }
+
+    pub(super) fn ensure_held_runtime_idle(&self) -> Result<(), ThreadError> {
+        if self.primary.is_some()
+            || self.active.is_some()
+            || self.state.execution.is_some()
+            || self.suspending_wait.is_some()
+            || !self.auxiliary_model_calls.is_empty()
+            || self.state.tasks.values().any(|task| {
+                task.status == task::TaskStatus::Running
+                    && self.executions.token(&task.id).is_some()
+            })
+        {
+            return Err(ThreadError::InputRequiresIdle);
+        }
+        self.ensure_idle_with_queue(QueuedInput::Preserve)
+    }
+
+    fn ensure_idle_with_queue(&self, queued: QueuedInput) -> Result<(), ThreadError> {
         if self.current_model_running {
             return Err(ThreadError::InputRequiresIdle);
         }
@@ -17,11 +42,12 @@ impl Owner {
                 .turns
                 .iter()
                 .any(|turn| turn.state == TurnState::Running)
-            || self
-                .state
-                .inputs
-                .iter()
-                .any(|input| input.state == input::InputState::Pending)
+            || (matches!(queued, QueuedInput::RequireEmpty)
+                && self
+                    .state
+                    .inputs
+                    .iter()
+                    .any(|input| input.state == input::InputState::Pending))
             || self
                 .state
                 .tasks
