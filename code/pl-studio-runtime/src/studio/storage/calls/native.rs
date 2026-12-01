@@ -76,6 +76,9 @@ enum LedgerPage<'a> {
     Thread {
         before: Option<&'a (i64, String)>,
     },
+    ThreadForward {
+        after: Option<&'a (i64, String)>,
+    },
 }
 
 impl CallsStore {
@@ -136,6 +139,44 @@ impl CallsStore {
         read_thread_usage(&self.writer.db, thread_id).await
     }
 
+    pub(crate) async fn turn_usage(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<pl_core::thread::UsageSummary> {
+        let mut summary = pl_core::thread::UsageSummary::default();
+        let mut after = None;
+        loop {
+            let page = self
+                .list_native_ledger(
+                    thread_id,
+                    LedgerPage::ThreadForward {
+                        after: after.as_ref(),
+                    },
+                )
+                .await?;
+            let Some(last) = page.last() else {
+                return Ok(summary);
+            };
+            after = Some(last.position.clone());
+            for entry in page {
+                if entry.receipt.turn_id.as_deref() == Some(turn_id) {
+                    let billing = &entry.receipt.billing;
+                    if let Some(model) = &billing.model_id {
+                        summary.binding = Some(pl_core::model::ModelUsageBinding {
+                            route_identity: None,
+                            model: model.clone(),
+                            context_window: billing.context_window,
+                            max_context_window: None,
+                            auto_compact_limit: None,
+                        });
+                    }
+                    fold_receipt(&mut summary, thread_id, &entry.receipt);
+                }
+            }
+        }
+    }
+
     pub(crate) async fn list_run_ledger(
         &self,
         thread_id: &str,
@@ -176,6 +217,10 @@ impl CallsStore {
             LedgerPage::Thread { before } => (
                 before.map(|value| (" < ", value)),
                 " ORDER BY recorded_at DESC,inference_id DESC LIMIT 64",
+            ),
+            LedgerPage::ThreadForward { after } => (
+                after.map(|value| (" > ", value)),
+                " ORDER BY recorded_at,inference_id LIMIT 64",
             ),
         };
         if let Some((operator, (recorded_at, inference_id))) = boundary {

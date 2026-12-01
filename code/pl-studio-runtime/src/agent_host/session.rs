@@ -76,6 +76,21 @@ impl NativeSessionHost {
         self.calls.thread_usage(thread_id).await
     }
 
+    /// 汇总账本中精确归属于该 Turn 的供应商请求。冷会话也可查阅。
+    ///
+    /// 归档方应在 Turn 终止后等待 `flush_call_ledger`，并保留其返回的覆盖状态。
+    pub async fn turn_usage(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+    ) -> Result<pl_core::thread::UsageSummary> {
+        ensure!(
+            !thread_id.is_empty() && !turn_id.is_empty(),
+            "用量查询身份为空"
+        );
+        self.calls.turn_usage(thread_id, turn_id).await
+    }
+
     /// 等待调用库 writer 停止，并释放账本连接。
     pub async fn close(&self) -> Result<()> {
         self.calls.close().await
