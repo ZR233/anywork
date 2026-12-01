@@ -151,27 +151,82 @@ pub(crate) async fn serve(
         owner.abandon().await;
         return;
     };
-    let operation: io::Result<()> = async {
-        let descriptor = stream::encode_descriptor(&response_body.head)?;
-        stream::send(&mut output, descriptor.into(), false, &closing).await?;
+    enum StreamOutcome {
+        Complete,
+        UpstreamError(ExecutionError),
+        Reset,
+    }
+    let outcome = async {
+        let descriptor = match stream::encode_descriptor(&response_body.head) {
+            Ok(descriptor) => descriptor,
+            Err(error) => {
+                return StreamOutcome::UpstreamError(ExecutionError::io(
+                    "HTTP response descriptor",
+                    error,
+                ));
+            }
+        };
+        if stream::send(&mut output, descriptor.into(), false, &closing)
+            .await
+            .is_err()
+        {
+            return StreamOutcome::Reset;
+        }
         let mut bytes = vec![0; stream::WINDOW as usize];
         loop {
             let count = tokio::select! {
-                result = response_body.body.read(&mut bytes) => result?,
-                _ = closing.cancelled() => return Err(io::ErrorKind::Interrupted.into()),
-                _ = futures::future::poll_fn(|cx| output.poll_reset(cx)) => return Err(io::ErrorKind::Interrupted.into()),
+                result = response_body.body.read(&mut bytes) => match result {
+                    Ok(count) => count,
+                    Err(error) => {
+                        return StreamOutcome::UpstreamError(ExecutionError::io(
+                            "HTTP response body",
+                            error,
+                        ));
+                    }
+                },
+                _ = closing.cancelled() => return StreamOutcome::Reset,
+                _ = futures::future::poll_fn(|cx| output.poll_reset(cx)) => return StreamOutcome::Reset,
             };
-            if count == 0 { return Ok(()); }
-            stream::send(&mut output, Bytes::copy_from_slice(&bytes[..count]), false, &closing).await?;
+            if count == 0 {
+                return StreamOutcome::Complete;
+            }
+            if stream::send(&mut output, Bytes::copy_from_slice(&bytes[..count]), false, &closing)
+                .await
+                .is_err()
+            {
+                return StreamOutcome::Reset;
+            }
         }
-    }.await;
+    }
+    .await;
     drop(response_body);
     // Only the exchange owner abandons the input half. It joins the receive pump
     // and returns polled-but-unconsumed credit without cancelling the response.
     owner.abandon().await;
-    if operation.is_ok() {
-        let _ = output.send_data(Bytes::new(), true);
-    } else {
-        output.send_reset(h2::Reason::CANCEL);
+    match outcome {
+        StreamOutcome::Complete => {
+            let _ = output.send_data(Bytes::new(), true);
+        }
+        StreamOutcome::UpstreamError(error) => {
+            // Propagate mid-body upstream failures in-order via trailers instead of
+            // RST_STREAM(CANCEL), because h2::SendStream::send_reset clears queued
+            // HEADERS/DATA frames and would fail the client before it reads the response head.
+            let bytes = serde_json::to_vec(&crate::wire::Failure::from(&error))
+                .expect("failure serializes");
+            if bytes.len() <= crate::wire::RESULT_LIMIT
+                && let Ok(value) = ::http::HeaderValue::from_bytes(&bytes)
+            {
+                let mut trailers = ::http::HeaderMap::new();
+                trailers.insert("x-executor-error", value);
+                if output.send_trailers(trailers).is_err() {
+                    output.send_reset(h2::Reason::INTERNAL_ERROR);
+                }
+            } else {
+                output.send_reset(h2::Reason::INTERNAL_ERROR);
+            }
+        }
+        StreamOutcome::Reset => {
+            output.send_reset(h2::Reason::CANCEL);
+        }
     }
 }

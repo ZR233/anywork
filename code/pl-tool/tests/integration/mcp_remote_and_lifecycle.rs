@@ -521,7 +521,7 @@ async fn handle_mcp_delete(State(state): State<MockMcpHttpState>, headers: Heade
 /// T12 & T13:
 /// - T12: Remote Streamable HTTP MCP full round-trip (POST JSON, POST SSE, GET SSE, DELETE session,
 ///   401/403 WWW-Authenticate, 404 session expiration re-init, multi-value headers, no redirect,
-///   mid-body disconnect propagating h2 RST_STREAM error).
+///   mid-body disconnect propagating an in-order stream error).
 /// - T13: physical resource release to baseline and fatal oversized SSE event without retry loop.
 #[tokio::test]
 async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
@@ -603,7 +603,7 @@ async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
         let _ = axum::serve(listener, app).await;
     });
 
-    // 1. Multi-value request/response headers preserved, redirects not followed, mid-body abort RST_STREAM.
+    // 1. Multi-value request/response headers preserved, redirects not followed, mid-body abort stream error.
     let mut multi_resp = helper_instance
         .executor
         .http()
@@ -670,6 +670,8 @@ async fn t12_t13_remote_streamable_http_and_cleanup() -> anyhow::Result<()> {
     let mut aborted = Vec::new();
     let abort_collect =
         tokio::io::AsyncReadExt::read_to_end(&mut abort_resp.body, &mut aborted).await;
+    assert_eq!(abort_resp.head.status, StatusCode::OK.as_u16());
+    assert_eq!(&aborted[..], b"partial-chunk");
     assert!(
         abort_collect.is_err(),
         "upstream mid-body failure must surface as a stream error, not clean EOF"

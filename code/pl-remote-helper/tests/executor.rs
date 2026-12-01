@@ -577,6 +577,73 @@ async fn http_early_response_survives_infinite_upload_and_returns_stream_credit(
 }
 
 #[tokio::test]
+async fn http_mid_body_upstream_abort_preserves_response_head_and_errors_body() {
+    both(|executor| async move {
+        use pl_remote_helper::http::HttpRequest;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let iterations = 32;
+        let peer = tokio::spawn(async move {
+            for _ in 0..iterations {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut header = Vec::new();
+                while !header.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                    let mut bytes = [0; 1024];
+                    let count = socket.read(&mut bytes).await.unwrap();
+                    assert_ne!(count, 0);
+                    header.extend_from_slice(&bytes[..count]);
+                }
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\nd\r\npartial-chunk\r\n",
+                    )
+                    .await
+                    .unwrap();
+                // Drop without the terminating 0-length chunk so upstream aborts mid-body
+                // immediately after headers and the first chunk.
+                drop(socket);
+            }
+        });
+        let http = executor.http();
+        for _ in 0..iterations {
+            let mut response = http
+                .execute(
+                    HttpRequest {
+                        method: "GET".into(),
+                        url: format!("http://{address}/mid-body-abort"),
+                        headers: vec![],
+                        bearer_token_env_var: None,
+                    },
+                    Box::pin(tokio::io::empty()),
+                )
+                .await
+                .expect("mid-body upstream abort must still deliver response head");
+            assert_eq!(response.head.status, 200);
+            let mut body = Vec::new();
+            let error = response
+                .body
+                .read_to_end(&mut body)
+                .await
+                .expect_err("mid-body upstream abort must fail body read rather than return clean EOF");
+            assert_eq!(body, b"partial-chunk");
+            assert!(
+                !error.to_string().is_empty(),
+                "stream error should carry diagnostic detail"
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(2), peer)
+            .await
+            .expect("HTTP peer cleanup timed out")
+            .unwrap();
+        assert_eq!(
+            executor.command("/bin/true").status().await.unwrap(),
+            ProcessExit::Code(0)
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn filesystem_mutations_run_on_target_and_closed_handles_are_terminal() {
     both(|executor| async move {
         let directory = tempfile::tempdir().unwrap();
