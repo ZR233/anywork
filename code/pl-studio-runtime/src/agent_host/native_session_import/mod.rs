@@ -2,6 +2,7 @@
 
 mod facts;
 mod history;
+mod presentation;
 mod resources;
 
 use std::{fs, path::Path};
@@ -123,7 +124,11 @@ impl NativeSessionImport<'_> {
             pending_input_count: restored.state.inputs.len(),
             resource_count: assets.len(),
             turn_count: source.turns.len(),
-            billing: source.billing,
+            billing: source
+                .billing
+                .into_iter()
+                .map(|entry| entry.billing)
+                .collect(),
             attempts_without_billing: source.attempts_without_billing,
         })
     }
