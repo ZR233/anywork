@@ -95,20 +95,20 @@ impl CompactionHook {
         {
             return Ok(ContextPreparation::Unchanged);
         }
-        let inference_id = format!("any-agent.compaction:{}", request.model.attempt_id);
-        let members = request
-            .enter_model_compacting(inference_id.clone())
-            .await
-            .map_err(|source| ModelError {
-                context_recovery: None,
-                kind: match source {
-                    ThreadError::Cancelled | ThreadError::Closed => ModelFailureKind::Cancelled,
-                    _ => ModelFailureKind::Unavailable,
-                },
-                details: None,
-                usage: Box::default(),
-                source: Some(Box::new(source)),
-            })?;
+        let (inference_id, members) =
+            request
+                .enter_model_compacting()
+                .await
+                .map_err(|source| ModelError {
+                    context_recovery: None,
+                    kind: match source {
+                        ThreadError::Cancelled | ThreadError::Closed => ModelFailureKind::Cancelled,
+                        _ => ModelFailureKind::Unavailable,
+                    },
+                    details: None,
+                    usage: Box::default(),
+                    source: Some(Box::new(source)),
+                })?;
         let mut model_request = request.model;
         model_request.context = request.committed_context;
         model_request.attempt_id = inference_id;

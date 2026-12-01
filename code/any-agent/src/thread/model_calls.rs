@@ -1,4 +1,6 @@
 //! A provider-owned call receipt and the lifetime of auxiliary model work.
+use std::collections::{BTreeMap, btree_map::Entry};
+
 use super::*;
 use crate::model::{ApiCallEvent, ModelMemberError};
 
@@ -28,17 +30,42 @@ impl AuxiliarySettlements {
 struct AuxiliaryCallSink {
     pending: Arc<AuxiliarySettlements>,
     host_sink: CallEvents,
-    published: std::sync::Mutex<std::collections::BTreeSet<u32>>,
+    published: std::sync::Mutex<BTreeMap<u32, OpaquePayload>>,
 }
 
 impl ApiCallEventSink for AuxiliaryCallSink {
     fn publish(&self, event: ApiCallEvent) {
-        if !self
-            .published
-            .lock()
-            .expect("auxiliary call generations are not poisoned")
-            .insert(event.generation)
-        {
+        // The port stamps the outer identity. Validate the frozen body before claiming a generation.
+        if let Err(error) = pl_model::runtime::model_sub_attempt_receipt(&event) {
+            tracing::warn!(
+                attempt_id = %event.attempt_id,
+                generation = event.generation,
+                %error,
+                "rejected auxiliary settlement"
+            );
+            return;
+        }
+        let previous = {
+            let mut published = self
+                .published
+                .lock()
+                .expect("auxiliary call generations are not poisoned");
+            match published.entry(event.generation) {
+                Entry::Occupied(entry) => Some(entry.get().clone()),
+                Entry::Vacant(entry) => {
+                    entry.insert(event.payload.clone());
+                    None
+                }
+            }
+        };
+        if let Some(previous) = previous {
+            if previous != event.payload {
+                tracing::warn!(
+                    attempt_id = %event.attempt_id,
+                    generation = event.generation,
+                    "conflicting auxiliary settlement for a published generation"
+                );
+            }
             return;
         }
         if let Some(host) = self.host_sink.get() {

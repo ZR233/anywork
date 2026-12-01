@@ -872,7 +872,7 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
     legacy["schemaVersion"] = 1.into();
     // Schema 1 stores tool declarations as opaque envelopes. Relabeling a current
     // catalog would produce an invalid hybrid before the maintenance path is tested.
-    legacy["state"]["discoveredTools"] = json!([{
+    let legacy_catalog = json!([{
         "toolId": "legacy-probe",
         "declaration": {
             "format": "pl.model.tool-spec",
@@ -883,6 +883,11 @@ async fn cold_feed_maintenance_upgrades_current_with_already_current_history() -
             }).to_string()
         }
     }]);
+    legacy["state"]["discoveredTools"] = legacy_catalog.clone();
+    if let Some(model_call) = legacy.get_mut("modelCall").filter(|call| call.is_object()) {
+        model_call["tools"] = legacy_catalog;
+        model_call["soloToolIds"] = json!([]);
+    }
     let original = serde_json::to_vec(&legacy)?;
     tokio::fs::write(&saved.current_path, &original).await?;
     let request_count = saved.endpoint.recorded().len();

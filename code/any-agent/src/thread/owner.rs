@@ -820,12 +820,12 @@ impl Owner {
                     self.fail_owner_work(error);
                 }
             }
-            LoopEvent::RegisterTools(tools, reply) => {
-                let tools = tools.take().unwrap_or_default();
-                self.tools.retain_candidates(&tools);
+            LoopEvent::RegisterTools(batch, reply) => {
                 let result = if self.state.lifecycle == ThreadLifecycle::Open
                     && !self.interrupt.is_closing()
                 {
+                    let tools = batch.take().unwrap_or_default();
+                    self.tools.retain_candidates(&tools);
                     let result = self
                         .tools
                         .replace(tools)
@@ -835,7 +835,6 @@ impl Owner {
                         self.publish()
                     })
                 } else {
-                    drop(tools);
                     Err(ThreadError::Closed)
                 };
                 if result.is_err() {
@@ -850,11 +849,18 @@ impl Owner {
                 let _ = reply.send(Ok(()));
             }
             LoopEvent::RetireTools(batch, reply) => {
-                let tools = batch.take().unwrap_or_default();
-                self.tools.retain_candidates(&tools);
-                drop(tools);
-                self.publish_snapshot();
-                let _ = reply.send(Ok(()));
+                let result = if self.state.lifecycle == ThreadLifecycle::Open
+                    && !self.interrupt.is_closing()
+                {
+                    let tools = batch.take().unwrap_or_default();
+                    self.tools.retain_candidates(&tools);
+                    drop(tools);
+                    self.publish_snapshot();
+                    Ok(())
+                } else {
+                    Err(ThreadError::Closed)
+                };
+                let _ = reply.send(result);
             }
             LoopEvent::QueueRuntimeFacts(facts, reply) => {
                 let _ = reply.send(self.queue_runtime_facts(facts));

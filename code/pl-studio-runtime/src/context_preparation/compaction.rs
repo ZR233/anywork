@@ -216,11 +216,12 @@ impl StudioCompaction {
                 self.context_window,
             ),
         };
+        let (inference_id, members) = request
+            .enter_model_compacting()
+            .await
+            .map_err(compaction_admission_error)?;
         let call = CompactionCall {
-            inference_id: format!(
-                "studio.compaction:{}:{}",
-                request.model.attempt_id, request.extension_sequence
-            ),
+            inference_id,
             turn_id: request.model.turn_id.clone(),
             context_window,
             reasoning_effort,
@@ -241,10 +242,6 @@ impl StudioCompaction {
         // preparation keeps its activation set, and historical Skill Items stay durable.
         inputs.include_format(&frozen, SKILL_VIEW_FORMAT);
         let skill_clears = skill_activation_clears(&request.extensions);
-        let members = request
-            .enter_model_compacting(call.inference_id.clone())
-            .await
-            .map_err(compaction_admission_error)?;
         let mut model_request = request.model.clone();
         model_request.context = if handoff.is_some() {
             source_context

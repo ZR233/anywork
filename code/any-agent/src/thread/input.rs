@@ -281,7 +281,9 @@ impl ExecutionDriver {
     }
 
     pub(super) fn fail(&mut self, error: Arc<ThreadError>) {
-        *self = Self::Failed(error);
+        if !matches!(self, Self::Failed(_)) {
+            *self = Self::Failed(error);
+        }
     }
 }
 
@@ -302,10 +304,11 @@ impl Owner {
     }
 
     pub(super) fn has_pending_immediate_inputs(&self) -> bool {
-        self.state
-            .inputs
-            .iter()
-            .any(|record| self.driveable(record) && record.input.purpose == InputPurpose::Message)
+        self.state.inputs.iter().any(|record| {
+            self.driveable(record)
+                && record.input.purpose == InputPurpose::Message
+                && !self.input_waits_for_runtime_candidate(&record.input.id)
+        })
     }
 
     pub(super) fn first_pending_input_id(&self) -> Option<String> {
@@ -384,6 +387,7 @@ impl Owner {
             return Err(ThreadError::Storage(error.clone()));
         }
         let record = stage_input(&mut self.state, input)?;
+        let waiting_for_runtime = self.bind_input_to_runtime_candidate(&record.input.id);
         if let Some(options) = drive {
             self.driver.enable(options);
         }
@@ -408,7 +412,7 @@ impl Owner {
                 {
                     self.change_input(&id, InputState::Discarded, false)?;
                 }
-            } else if purpose == InputPurpose::Message {
+            } else if purpose == InputPurpose::Message && !waiting_for_runtime {
                 self.preempt_or_wake_active_run(&record.input.id, true);
             }
         }
@@ -443,11 +447,10 @@ impl Owner {
             InputState::Consumed { .. } => return Err(ThreadError::InputConsumed),
             InputState::Pending => {}
         }
-        if self
-            .active
-            .as_ref()
-            .is_some_and(|run| run.current_step_inputs.iter().any(|active| active == id))
-        {
+        if self.active.as_ref().is_some_and(|run| {
+            run.primary_input_id.as_deref() == Some(id)
+                || run.current_step_inputs.iter().any(|active| active == id)
+        }) {
             return Err(ThreadError::InputInUse);
         }
         let record = self.change_input(id, InputState::Discarded, false)?;
@@ -471,8 +474,10 @@ impl Owner {
             .iter()
             .filter(|record| {
                 self.driveable(record)
-                    && (record.input.purpose == InputPurpose::Message
-                        || primary_input_id == Some(record.input.id.as_str()))
+                    && (primary_input_id == Some(record.input.id.as_str())
+                        || (record.input.purpose == InputPurpose::Message
+                            && !matches!(self.driver, ExecutionDriver::Failed(_))
+                            && !self.input_waits_for_runtime_candidate(&record.input.id)))
             })
             .collect();
         pending.sort_by_key(|record| record.ordinal);
@@ -551,6 +556,7 @@ impl Owner {
         record.state = state;
         let record = record.clone();
         self.state.inputs = inputs.into();
+        self.forget_runtime_candidate_input(id);
         let replaced_turn_id = self
             .active
             .as_ref()

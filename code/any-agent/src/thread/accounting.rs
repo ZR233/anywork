@@ -47,13 +47,13 @@ pub fn model_committed_sub_attempt_billing(
     model_attempt_billing(attempt).map(|mut records| records.pop())
 }
 
-/// Adds earlier physical generations when the ordinary attempt fold covers the last one.
-pub(super) fn fold_prior_model_usage(
+/// Folds earlier generations and returns the last sample's original terminal flag.
+pub(super) fn fold_model_generations(
     summary: &mut UsageSummary,
     effect: &ThreadEffectBatch,
     attempt: &AttemptUpdate,
     terminal_usage: &ModelUsage,
-) {
+) -> Option<bool> {
     let mut records = match model_attempt_billing(attempt) {
         Ok(records) => records,
         Err(error) => {
@@ -64,13 +64,10 @@ pub(super) fn fold_prior_model_usage(
                 %error,
                 "could not fold original model settlements"
             );
-            return;
+            return None;
         }
     };
-    let Some(last) = records.pop() else { return };
-    if records.is_empty() {
-        return;
-    }
+    let last = records.pop()?;
     if model_usage(&last.accounting.usage) != *terminal_usage {
         tracing::warn!(
             thread_id = %effect.thread_id,
@@ -78,11 +75,12 @@ pub(super) fn fold_prior_model_usage(
             inference_id = %last.inference_id,
             "terminal usage cannot be reconciled with the final model settlement"
         );
-        return;
+        return None;
     }
     for record in records {
         fold_settlement_usage(summary, effect, Some(attempt.turn_id.clone()), record);
     }
+    last.attempt.map(|settlement| settlement.usage_is_terminal)
 }
 
 /// Folds only original auxiliary receipts delivered by this commit, including after restore.

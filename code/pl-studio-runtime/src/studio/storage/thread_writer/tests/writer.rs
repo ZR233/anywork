@@ -1098,18 +1098,13 @@ async fn manual_compaction_records_a_call_without_a_turn() -> Result<()> {
 
     const INSTRUCTIONS: &str = "Compress the conversation";
     const REQUIREMENT: &str = "Summarize the committed history";
-    const ATTEMPT: &str = "manual-compaction-request";
-
     #[derive(Debug)]
     struct ManualCompactor(ThreadModel);
     impl ContextPreparationHook for ManualCompactor {
         async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
-            let members = request
-                .enter_model_compacting(ATTEMPT.into())
-                .await
-                .unwrap();
+            let (attempt, members) = request.enter_model_compacting().await.unwrap();
             let mut model = request.model;
-            model.attempt_id = ATTEMPT.into();
+            model.attempt_id = attempt;
             model.members = Some(members);
             let result = self
                 .0

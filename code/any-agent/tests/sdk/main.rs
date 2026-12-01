@@ -14,6 +14,8 @@ use any_agent::{
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
 
+mod runtime_admission;
+
 const MODEL: &str = "fixture-model";
 const DEADLINE: Duration = Duration::from_secs(10);
 
@@ -647,6 +649,13 @@ async fn prompt_stream_distinguishes_replaced_turn_from_unassigned_discard() {
     .await
     .unwrap();
 
+    assert!(matches!(
+        agent
+            .host()
+            .discard_input(first_input.input.id.clone())
+            .await,
+        Err(any_agent::ThreadError::InputInUse)
+    ));
     let mut unassigned = agent.prompt("still in the queue").stream().await.unwrap();
     let Some(Ok(TurnStreamItem::InputAccepted(unassigned_input))) = unassigned.next().await else {
         panic!("expected the queued input receipt");

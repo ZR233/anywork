@@ -211,6 +211,7 @@ pub(super) struct PendingBundle {
     model: Option<DynModelSession>,
     cancel_open: CancellationToken,
     result: watch::Sender<InstallState>,
+    waiting_inputs: std::collections::BTreeSet<String>,
 }
 
 impl Owner {
@@ -230,6 +231,30 @@ impl Owner {
         let pending = self.pending_bundle.as_ref()?;
         (pending.update.wait_for_model_before_input && pending.update.model.is_some())
             .then_some(pending.generation)
+    }
+
+    pub(super) fn bind_input_to_runtime_candidate(&mut self, input_id: &str) -> bool {
+        if self.pending_input_model_generation().is_none() {
+            return false;
+        }
+        self.pending_bundle
+            .as_mut()
+            .expect("input is waiting for the pending candidate")
+            .waiting_inputs
+            .insert(input_id.to_owned());
+        true
+    }
+
+    pub(super) fn input_waits_for_runtime_candidate(&self, input_id: &str) -> bool {
+        self.pending_bundle
+            .as_ref()
+            .is_some_and(|pending| pending.waiting_inputs.contains(input_id))
+    }
+
+    pub(super) fn forget_runtime_candidate_input(&mut self, input_id: &str) {
+        if let Some(pending) = &mut self.pending_bundle {
+            pending.waiting_inputs.remove(input_id);
+        }
     }
 
     pub(super) fn queue_runtime_bundle(
@@ -325,6 +350,7 @@ impl Owner {
             model: None,
             cancel_open,
             result,
+            waiting_inputs: Default::default(),
         });
         Ok(RuntimeBundleReceipt(receiver))
     }
@@ -396,6 +422,18 @@ impl Owner {
             }
             self.state.runtime_bundle.preparing = None;
             self.state.runtime_bundle.preparing_model_identity = None;
+            let assigned = self
+                .active
+                .as_ref()
+                .and_then(|run| run.primary_input_id.as_deref());
+            if !self.interrupt.is_closing()
+                && pending
+                    .waiting_inputs
+                    .iter()
+                    .any(|id| Some(id.as_str()) != assigned)
+            {
+                self.driver.fail(error.clone());
+            }
             if let Some(run) = self.active.as_mut()
                 && run.waiting_for_runtime == Some(pending.generation)
                 && matches!(run.phase, super::execution::RunPhase::Starting)

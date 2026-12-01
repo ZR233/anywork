@@ -1,5 +1,6 @@
 //! Optional host-owned context transformation before an ordinary model request is admitted.
 use super::*;
+use crate::model::ModelMemberSender;
 use extensions::{ExtensionMutation, ExtensionRecord};
 use std::{collections::BTreeMap, fmt, future::Future};
 
@@ -35,20 +36,18 @@ impl ContextPreparationRequest {
         self.admit_compacting(None).await.map(|_| ())
     }
 
-    /// Starts this preparation's independently identified model settlement stream.
-    pub async fn enter_model_compacting(
-        &self,
-        inference_id: String,
-    ) -> Result<crate::model::ModelMemberSender, ThreadError> {
-        self.admit_compacting(Some((inference_id, self.model.cancellation.clone())))
+    /// Starts this preparation's model settlement stream with an owner-assigned attempt ID.
+    /// Reentering the same preparation returns the original ID and sender.
+    pub async fn enter_model_compacting(&self) -> Result<(String, ModelMemberSender), ThreadError> {
+        self.admit_compacting(Some(self.model.cancellation.clone()))
             .await?
             .ok_or(ThreadError::InvalidIdentity)
     }
 
     async fn admit_compacting(
         &self,
-        model: Option<(String, CancellationToken)>,
-    ) -> Result<Option<crate::model::ModelMemberSender>, ThreadError> {
+        model: Option<CancellationToken>,
+    ) -> Result<Option<AdmittedCompactionModel>, ThreadError> {
         if self.compaction_applied {
             return Err(ThreadError::InvalidContext);
         }
@@ -63,9 +62,11 @@ impl ContextPreparationRequest {
     }
 }
 
+type AdmittedCompactionModel = (String, ModelMemberSender);
+
 pub(super) struct CompactionAdmission {
-    model: Option<(String, CancellationToken)>,
-    reply: oneshot::Sender<Result<Option<crate::model::ModelMemberSender>, ThreadError>>,
+    model: Option<CancellationToken>,
+    reply: oneshot::Sender<Result<Option<AdmittedCompactionModel>, ThreadError>>,
 }
 
 pub(super) struct CompactionCall {
@@ -73,7 +74,7 @@ pub(super) struct CompactionCall {
     operation_id: Option<String>,
     turn_id: Option<String>,
     attempt_id: Option<String>,
-    model: Option<(String, crate::model::ModelMemberSender)>,
+    model: Option<AdmittedCompactionModel>,
 }
 
 /// Candidate observation; validate the final input with [`Self::matches_input`] and its route.
@@ -515,32 +516,23 @@ impl Owner {
         self.enter_model_execution(ModelExecutionPhase::CompactingContext);
         let result = match model {
             None => Ok(None),
-            Some((inference_id, cancellation)) => self
-                .admit_compaction_model(inference_id, cancellation)
-                .map(Some),
+            Some(cancellation) => self.admit_compaction_model(cancellation).map(Some),
         };
         let _ = reply.send(result);
     }
 
     fn admit_compaction_model(
         &mut self,
-        inference_id: String,
         cancellation: CancellationToken,
-    ) -> Result<crate::model::ModelMemberSender, ThreadError> {
+    ) -> Result<AdmittedCompactionModel, ThreadError> {
         let compaction = self.compaction_call.as_ref().ok_or(ThreadError::Closed)?;
-        if let Some((id, sender)) = &compaction.model {
-            return if id == &inference_id {
-                Ok(sender.clone())
-            } else {
-                Err(ThreadError::InvalidIdentity)
-            };
+        if let Some(model) = &compaction.model {
+            return Ok(model.clone());
         }
-        if inference_id.is_empty()
-            || self.model_members.is_some()
-            || self.operation_budgets.contains_key(&inference_id)
-        {
+        if self.model_members.is_some() {
             return Err(ThreadError::InvalidIdentity);
         }
+        let inference_id = format!("compaction:{}", uuid::Uuid::new_v4());
         let source_turn = compaction.turn_id.clone();
         let input = StepInput {
             turn_id: source_turn.clone().unwrap_or_else(|| inference_id.clone()),
@@ -558,11 +550,12 @@ impl Owner {
             self.auxiliary_call_port(source_turn, input.attempt_id.clone()),
         );
         self.model_members = Some(call);
+        let model = (inference_id, sender);
         self.compaction_call
             .as_mut()
             .expect("admitted compaction owner")
-            .model = Some((inference_id, sender.clone()));
-        Ok(sender)
+            .model = Some(model.clone());
+        Ok(model)
     }
     fn commit_preparation_accounting(
         &mut self,

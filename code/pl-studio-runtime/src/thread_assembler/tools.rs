@@ -109,7 +109,7 @@ impl StudioThreadTools {
     }
     /// Transfers an explicitly selected catalog, without constructing standard capabilities.
     /// Optional capability builders remain disabled for this restricted catalog.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(test)]
     pub fn selected(store: FileResourceStore, registrations: Vec<Registration>) -> Self {
         Self {
             command_processes: None,

@@ -1320,48 +1320,48 @@ async fn finish_tool_transfer<T>(
 mod tool_transfer_tests {
     use super::*;
     use crate::binding::{ToolCallPolicy, TypedTool, prepare_registration, prepare_tool};
-    use crate::tool::opaque::RuntimeTool;
+    use crate::tool::opaque::{Registration, RuntimeTool};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    use tokio::sync::Notify;
 
-    #[tokio::test(start_paused = true)]
-    async fn cancelled_runtime_update_retires_the_original_candidate_before_admission() {
-        struct Candidate {
-            count: AtomicUsize,
-            closes: mpsc::UnboundedSender<usize>,
-        }
-        impl TypedTool for Candidate {
-            const NAME: &'static str = "update_candidate";
-            const DESCRIPTION: &'static str = "Untransferred candidate";
-            type Args = std::collections::BTreeMap<String, serde_json::Value>;
-            type Context = ();
-            type Output = ();
-            type Error = std::io::Error;
+    struct Candidate {
+        count: AtomicUsize,
+        closes: mpsc::UnboundedSender<usize>,
+        failures: usize,
+        release: Option<Arc<Notify>>,
+    }
 
-            async fn execute(&self, _: Self::Args, _: ()) -> Result<(), Self::Error> {
-                unreachable!("candidate is never installed")
-            }
+    impl TypedTool for Candidate {
+        const NAME: &'static str = "update_candidate";
+        const DESCRIPTION: &'static str = "Candidate cleanup probe";
+        type Args = std::collections::BTreeMap<String, serde_json::Value>;
+        type Context = ();
+        type Output = ();
+        type Error = std::io::Error;
 
-            async fn close(&self) -> Result<(), Self::Error> {
-                let attempt = self.count.fetch_add(1, Ordering::Relaxed) + 1;
-                self.closes.send(attempt).unwrap();
-                if attempt < 3 {
-                    return Err(std::io::Error::other("retry close"));
-                }
-                Ok(())
-            }
+        async fn execute(&self, _: Self::Args, _: ()) -> Result<(), Self::Error> {
+            unreachable!("candidate is never executed")
         }
 
-        let mut host = AgentHost::start_current("queued-transfer".into(), None).unwrap();
-        let (sender, mut mailbox) = mpsc::channel(1);
-        let (reply, _response) = oneshot::channel();
-        assert!(
-            sender
-                .try_send(LoopEvent::Reveal(Vec::new(), reply))
-                .is_ok()
-        );
-        host.events = sender;
+        async fn close(&self) -> Result<(), Self::Error> {
+            let attempt = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+            self.closes.send(attempt).unwrap();
+            if let Some(release) = &self.release {
+                release.notified().await;
+            }
+            if attempt <= self.failures {
+                return Err(std::io::Error::other("retry close"));
+            }
+            Ok(())
+        }
+    }
 
-        let (closes, mut attempts) = mpsc::unbounded_channel();
+    fn candidate(
+        failures: usize,
+        release: Option<Arc<Notify>>,
+    ) -> (Registration, mpsc::UnboundedReceiver<usize>) {
+        let (closes, attempts) = mpsc::unbounded_channel();
         let binding = prepare_tool::<Candidate>().unwrap();
         let tool = prepare_registration(
             Candidate::NAME,
@@ -1372,7 +1372,25 @@ mod tool_transfer_tests {
         .attach(RuntimeTool::new(binding.attach(Candidate {
             count: AtomicUsize::new(0),
             closes,
+            failures,
+            release,
         })));
+        (tool, attempts)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_runtime_update_retires_the_original_candidate_before_admission() {
+        let mut host = AgentHost::start_current("queued-transfer".into(), None).unwrap();
+        let (sender, mut mailbox) = mpsc::channel(1);
+        let (reply, _response) = oneshot::channel();
+        assert!(
+            sender
+                .try_send(LoopEvent::Reveal(Vec::new(), reply))
+                .is_ok()
+        );
+        host.events = sender;
+
+        let (tool, mut attempts) = candidate(2, None);
         let mut transfer = Box::pin(host.apply_runtime_update(RuntimeBundle {
             base: host.runtime_bundle_base(&host.snapshot()),
             desired: Arc::from("candidate"),
@@ -1392,7 +1410,7 @@ mod tool_transfer_tests {
         tokio::task::yield_now().await;
         drop(transfer);
 
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             for expected in 1..=3 {
                 assert_eq!(attempts.recv().await, Some(expected));
             }
@@ -1402,6 +1420,38 @@ mod tool_transfer_tests {
         assert!(matches!(mailbox.try_recv(), Ok(LoopEvent::Reveal(..))));
         assert!(mailbox.try_recv().is_err());
         host.close().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_late_candidate_keeps_its_cleanup_when_the_registry_is_closing() {
+        let host = AgentHost::start_current("closing-transfer".into(), None).unwrap();
+        let release = Arc::new(Notify::new());
+        let (installed, mut installed_closes) = candidate(0, Some(release.clone()));
+        host.register_tools(vec![installed]).await.unwrap();
+        let closing = host.clone();
+        let closing = tokio::spawn(async move { closing.close().await });
+        tokio::time::timeout(Duration::from_secs(5), async {
+            assert_eq!(installed_closes.recv().await, Some(1));
+            for register in [false, true] {
+                let (tool, mut attempts) = candidate(1, None);
+                let result = if register {
+                    host.register_tools(vec![tool]).await
+                } else {
+                    host.retire_tools(vec![tool]).await
+                };
+                let Err(ThreadError::RejectedTools(mut cleanup)) = result else {
+                    panic!("closing must return the original candidate for retry: {result:?}");
+                };
+                assert!(matches!(cleanup.rejection(), Some(ThreadError::Closed)));
+                cleanup.retry_close().await.unwrap();
+                assert_eq!(attempts.try_recv().unwrap(), 1);
+                assert_eq!(attempts.try_recv().unwrap(), 2);
+            }
+            release.notify_one();
+            closing.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap();
     }
 }
 

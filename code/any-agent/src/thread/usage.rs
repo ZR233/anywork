@@ -29,8 +29,9 @@ pub(crate) fn fold_effect(summary: &mut UsageSummary, effect: &ThreadEffectBatch
             )),
         };
         if let Some((usage, outcome)) = terminal {
-            super::accounting::fold_prior_model_usage(summary, effect, attempt, usage);
-            summary.add_usage(
+            let terminal =
+                super::accounting::fold_model_generations(summary, effect, attempt, usage);
+            summary.add_usage_sample(
                 usage,
                 UsageSource {
                     thread_id: effect.thread_id.clone(),
@@ -43,6 +44,7 @@ pub(crate) fn fold_effect(summary: &mut UsageSummary, effect: &ThreadEffectBatch
                 },
                 true,
                 None, // Keep the last valid paired sample when timing is unavailable.
+                terminal,
             );
             summary.pricing.incomplete = true;
         }
@@ -58,6 +60,105 @@ mod tests {
     use crate::thread::{ModelOutputViolation, journal::AttemptUpdate};
     use crate::usage::UsageThroughputSummary;
     use std::sync::Arc;
+
+    #[test]
+    fn cancelled_final_generation_preserves_a_complete_looking_nonterminal_sample() {
+        use crate::context::OpaquePayload;
+        use crate::usage::UsageIssueReason;
+        use pl_model::model::{
+            InferenceAccounting, PricingOutcome, UsageReport, usage::model_usage,
+        };
+
+        let accounting = InferenceAccounting {
+            usage: UsageReport {
+                input_tokens: Some(4),
+                output_tokens: Some(2),
+                total_tokens: Some(6),
+                cache_read_tokens: Some(0),
+                cache_write_tokens: Some(0),
+                ..Default::default()
+            },
+            pricing: PricingOutcome::NoCharge,
+            ..Default::default()
+        };
+        let settlement = serde_json::json!({
+            "turnId": "turn",
+            "attemptId": "attempt",
+            "logicalRequestId": "logical",
+            "generation": 0,
+            "retry": 0,
+            "billing": {
+                "inferenceId": pl_model::runtime::model_sub_attempt_id("attempt", 0),
+                "attempt": {
+                    "logicalRequestId": "logical",
+                    "coreAttemptId": "attempt",
+                    "generation": 0,
+                    "stage": "stream",
+                    "outcome": "cancelled",
+                    "usageIsTerminal": false,
+                },
+                "accountId": "fixture",
+                "accounting": &accounting,
+                "recordedAt": 1,
+            }
+        });
+        let settlement =
+            OpaquePayload::new("pl.model.sub-attempt-settlement", 2, settlement.to_string())
+                .unwrap();
+        let failure = serde_json::json!({
+            "binding": {
+                "accountId": "fixture",
+                "modelId": "model",
+                "protocol": "open_ai",
+                "wireApi": "responses",
+                "isolation": "fixture",
+                "purpose": "turn",
+            },
+            "accounting": &accounting,
+            "settlements": [settlement],
+        });
+        let effect = ThreadEffectBatch {
+            thread_id: "thread".into(),
+            sequence: 1,
+            attempt: Some(AttemptUpdate {
+                turn_id: "turn".into(),
+                attempt_id: "attempt".into(),
+                retry_of: None,
+                input_revision: 0,
+                tools: Default::default(),
+                request_metadata: None,
+                tool_projection: None,
+                usage_binding: None,
+                input_estimate: None,
+                outcome: AttemptOutcome::Cancelled {
+                    result: Err(Arc::new(ModelError {
+                        context_recovery: None,
+                        kind: ModelFailureKind::Cancelled,
+                        usage: Box::new(model_usage(&accounting.usage)),
+                        details: Some(Box::new(
+                            OpaquePayload::new("pl.model.failure", 7, failure.to_string()).unwrap(),
+                        )),
+                        source: None,
+                    })),
+                },
+            }),
+            ..Default::default()
+        };
+        let mut summary = UsageSummary::default();
+        fold_effect(&mut summary, &effect);
+        fold_effect(&mut summary, &effect);
+        assert_eq!(summary.totals.inference_count, 1);
+        assert_eq!(summary.totals.total_tokens, 6);
+        let encoded = serde_json::to_vec(&summary).unwrap();
+        let restored: UsageSummary = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(restored.diagnostics.partial_calls, 1);
+        assert!(
+            restored.diagnostics.recent_gaps[0]
+                .issues
+                .iter()
+                .any(|issue| issue.reason == UsageIssueReason::NonTerminalSample)
+        );
+    }
 
     #[test]
     fn terminal_mapping_retains_identity_while_running_only_replaces_binding() {
