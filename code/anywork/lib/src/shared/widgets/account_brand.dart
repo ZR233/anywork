@@ -3,19 +3,46 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../app/theme/studio_tokens.dart';
 
-// Except for Zhipu, provider glyphs under lib/assets/provider-logos/ originate from
-// cc-switch (https://github.com/farion1231/cc-switch, MIT). The Zhipu Z symbol
-// comes from https://www.zhipuai.cn/logo.svg. All brand marks remain trademarks
-// of their respective owners and are bundled for account identification only.
+// Provider glyphs under lib/assets/provider-logos/ come from cc-switch
+// (https://github.com/farion1231/cc-switch, MIT), with two exceptions.
+// Zhipu comes from https://www.zhipuai.cn/logo.svg and Antigravity from
+// https://antigravity.google/assets/image/antigravity-logo.png (trimmed and
+// resized). Brand marks remain trademarks of their respective owners and are
+// bundled for account identification only.
 
 final class _AccountBrandAsset {
-  const _AccountBrandAsset({required this.path, required this.color});
+  const _AccountBrandAsset({required this.path, this.color});
 
   final String path;
-  final Color color;
+  final Color? color;
+
+  Widget buildGlyph(double size) {
+    if (path.endsWith('.png')) {
+      return Image.asset(
+        path,
+        package: 'anywork',
+        width: size,
+        height: size,
+        excludeFromSemantics: true,
+      );
+    }
+    final tint = color;
+    return SvgPicture.asset(
+      path,
+      package: 'anywork',
+      width: size,
+      height: size,
+      colorFilter: tint == null
+          ? null
+          : ColorFilter.mode(tint, BlendMode.srcIn),
+    );
+  }
 }
 
 const _accountBrandAssets = <String, _AccountBrandAsset>{
+  'antigravity': _AccountBrandAsset(
+    path: 'assets/provider-logos/antigravity.png',
+  ),
   'openai': _AccountBrandAsset(
     path: 'assets/provider-logos/openai.svg',
     color: Color(0xFF000000),
@@ -46,7 +73,7 @@ const _accountBrandAssets = <String, _AccountBrandAsset>{
   ),
 };
 
-/// Brand mark for a account, keyed by the catalog `iconKey`.
+/// Brand mark for an account, keyed by the catalog `iconKey`.
 ///
 /// Known brand keys render their bundled glyph inside a fixed white rounded
 /// tile so brand colors stay legible in both themes; unknown or missing keys
@@ -69,7 +96,7 @@ class AccountBrandMark extends StatelessWidget {
   final double size;
 
   /// Highlights the initials fallback the way a default account row does;
-  /// brand tiles always stay white so their tinted glyph remains legible.
+  /// brand tiles always stay white so their glyph remains legible.
   final bool active;
 
   @override
@@ -92,15 +119,7 @@ class AccountBrandMark extends StatelessWidget {
             color: Theme.of(context).colorScheme.outlineVariant,
           ),
         ),
-        child: Center(
-          child: SvgPicture.asset(
-            brand.path,
-            package: 'anywork',
-            width: size * 0.6,
-            height: size * 0.6,
-            colorFilter: ColorFilter.mode(brand.color, BlendMode.srcIn),
-          ),
-        ),
+        child: Center(child: brand.buildGlyph(size * 0.6)),
       ),
     );
   }
