@@ -13,6 +13,19 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.64.0](https://github.com/ZR233/anywork/compare/v6.63.0...v6.64.0) (2026-12-01)
+
+
+### Features
+
+* **studio:** 接入 Antigravity ACP 实测词元速度 ([#668](https://github.com/ZR233/anywork/issues/668)) ([1dc7110](https://github.com/ZR233/anywork/commit/1dc7110a6785cd3669f2628bbc0df93e0aa1f671))
+
+
+### Bug Fixes
+
+* **studio:** 修复实时状态栏展开后不显示读图结果 ([#671](https://github.com/ZR233/anywork/issues/671)) ([13e0438](https://github.com/ZR233/anywork/commit/13e0438efa0738f755169de323e3aa0c191a68a5))
+* **studio:** 对齐 Antigravity 账号卡片并添加品牌标识 ([#669](https://github.com/ZR233/anywork/issues/669)) ([d31f8a0](https://github.com/ZR233/anywork/commit/d31f8a02aacb5c3f6629314e1473e4246be69ca9))
+
 ## [6.63.0](https://github.com/ZR233/anywork/compare/v6.62.0...v6.63.0) (2026-12-01)
 
 
