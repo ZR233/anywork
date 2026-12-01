@@ -1343,6 +1343,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_tool_approval_interaction_state(dynamic raw);
 
   @protected
+  BridgeToolExecutionMetadata
+  dco_decode_box_autoadd_bridge_tool_execution_metadata(dynamic raw);
+
+  @protected
   BridgeTurn dco_decode_box_autoadd_bridge_turn(dynamic raw);
 
   @protected
@@ -1554,6 +1558,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeTimelineItem dco_decode_box_bridge_timeline_item(dynamic raw);
+
+  @protected
+  BridgeToolExecutionMetadata dco_decode_box_bridge_tool_execution_metadata(
+    dynamic raw,
+  );
 
   @protected
   BridgeTurnFailureDto dco_decode_box_bridge_turn_failure_dto(dynamic raw);
@@ -3437,6 +3446,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeToolExecutionMetadata dco_decode_bridge_tool_execution_metadata(
+    dynamic raw,
+  );
+
+  @protected
   BridgeTurn dco_decode_bridge_turn(dynamic raw);
 
   @protected
@@ -4622,6 +4636,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeToolExecutionMetadata?
+  dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(dynamic raw);
+
+  @protected
   BridgeTurn? dco_decode_opt_box_autoadd_bridge_turn(dynamic raw);
 
   @protected
@@ -4710,6 +4728,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeModelRecoveryNotice? dco_decode_opt_box_bridge_model_recovery_notice(
     dynamic raw,
   );
+
+  @protected
+  BridgeToolExecutionMetadata?
+  dco_decode_opt_box_bridge_tool_execution_metadata(dynamic raw);
 
   @protected
   BridgeTurnFailureDto? dco_decode_opt_box_bridge_turn_failure_dto(dynamic raw);
@@ -6310,6 +6332,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeToolExecutionMetadata
+  sse_decode_box_autoadd_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeTurn sse_decode_box_autoadd_bridge_turn(SseDeserializer deserializer);
 
   @protected
@@ -6573,6 +6601,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeTimelineItem sse_decode_box_bridge_timeline_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeToolExecutionMetadata sse_decode_box_bridge_tool_execution_metadata(
     SseDeserializer deserializer,
   );
 
@@ -8980,6 +9013,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeToolExecutionMetadata sse_decode_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeTurn sse_decode_bridge_turn(SseDeserializer deserializer);
 
   @protected
@@ -10467,6 +10505,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeToolExecutionMetadata?
+  sse_decode_opt_box_autoadd_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeTurn? sse_decode_opt_box_autoadd_bridge_turn(
     SseDeserializer deserializer,
   );
@@ -10569,6 +10613,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeModelRecoveryNotice? sse_decode_opt_box_bridge_model_recovery_notice(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeToolExecutionMetadata?
+  sse_decode_opt_box_bridge_tool_execution_metadata(
     SseDeserializer deserializer,
   );
 
@@ -12379,6 +12429,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_turn(
     BridgeTurn self,
     SseSerializer serializer,
@@ -12678,6 +12734,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_bridge_timeline_item(
     BridgeTimelineItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata self,
     SseSerializer serializer,
   );
 
@@ -15604,6 +15666,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_turn(BridgeTurn self, SseSerializer serializer);
 
   @protected
@@ -17312,6 +17380,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_turn(
     BridgeTurn? self,
     SseSerializer serializer,
@@ -17425,6 +17499,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_bridge_model_recovery_notice(
     BridgeModelRecoveryNotice? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata? self,
     SseSerializer serializer,
   );
 

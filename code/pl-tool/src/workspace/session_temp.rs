@@ -103,6 +103,9 @@ impl SessionTempBackend {
     /// Converts only this explicitly bound Thread. A durable intent precedes every move.
     /// Old virtual environments remain at their original path; new ones are created on demand.
     pub async fn migrate(&self, files: &SessionFiles) -> Result<()> {
+        if files.is_flat() {
+            return Ok(());
+        }
         let journal = files.root().join(".temp-layout-migration.json");
         let mut migration = if self.exists(&journal).await? {
             let value: Migration =
@@ -196,7 +199,12 @@ impl SessionTempBackend {
         &self,
         files: &SessionFiles,
     ) -> std::result::Result<(), SessionRemovalError> {
-        self.remove_dedicated(&files.root()).await
+        if files.is_flat() {
+            self.remove_dedicated(Path::new(self.files.canonical_path()))
+                .await
+        } else {
+            self.remove_dedicated(&files.root()).await
+        }
     }
 
     /// Inspects this bound SessionFiles root without following links. An I/O or transport error

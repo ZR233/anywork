@@ -33,6 +33,9 @@ struct Args {
     /// Generate POSIX commands for the tool-scroll workspace on remote Linux.
     #[arg(long)]
     posix_exec: bool,
+    /// Use the isolated SSH execution-domain script in place of the tool-scroll script.
+    #[arg(long, requires = "posix_exec", conflicts_with = "resource_lifecycle")]
+    execution_domains: bool,
     /// Observe idle Mode changes and a subsequent real root input.
     #[arg(long)]
     resource_lifecycle: bool,
@@ -227,6 +230,10 @@ async fn main() -> Result<()> {
         !(args.posix_exec || args.resource_lifecycle) || scenario == "tool-scroll",
         "--posix-exec and --resource-lifecycle require --scenario tool-scroll"
     );
+    ensure!(
+        !args.execution_domains || cfg!(target_os = "linux"),
+        "--execution-domains is supported only on Linux"
+    );
     // The realtime host-cwd command runs in a directory the fixture owns for the
     // whole run: it is created inside the scenario isolation environment, next to
     // the coordination files, so it is never the repository root, the session
@@ -248,6 +255,9 @@ async fn main() -> Result<()> {
         "markdown-layout" => pl_provider_fixture::markdown_layout::script(),
         "skill-activity" => pl_provider_fixture::skill_activity_script(),
         "storage-compaction" => pl_provider_fixture::gui_storage_compaction_script(),
+        "tool-scroll" if args.execution_domains => {
+            pl_provider_fixture::gui_execution_domains_script()
+        }
         "tool-scroll" => {
             gui_tool_scroll_script(cfg!(windows) && !args.posix_exec, args.resource_lifecycle)
         }

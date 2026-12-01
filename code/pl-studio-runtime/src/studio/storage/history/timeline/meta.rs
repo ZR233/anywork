@@ -240,6 +240,7 @@ fn descriptor(state: &ExecutionShape, thread_id: &str) -> Result<TimelineDescrip
         ExecutionShape::Tool(tool) => {
             let invocation = tool.invocation();
             TimelineDescriptor::Tool(TimelineToolDescriptor {
+                execution: tool.execution().cloned(),
                 invocation: TimelineToolInvocation {
                     tool_call_id: invocation.tool_call_id().to_owned(),
                     call_id: invocation.call_id().map(str::to_owned),

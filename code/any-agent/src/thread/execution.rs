@@ -254,6 +254,7 @@ fn clone_close_error(error: &ThreadError) -> ThreadError {
         ThreadError::StaleRuntimeBundle => ThreadError::StaleRuntimeBundle,
         ThreadError::RuntimeInstallation(inner) => ThreadError::RuntimeInstallation(inner.clone()),
         ThreadError::InvalidOutput => ThreadError::InvalidOutput,
+        ThreadError::InvalidToolExecutionMetadata => ThreadError::InvalidToolExecutionMetadata,
         ThreadError::TaskNotFound { task_id } => ThreadError::TaskNotFound {
             task_id: task_id.clone(),
         },

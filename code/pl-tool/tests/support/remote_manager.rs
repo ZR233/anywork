@@ -57,7 +57,7 @@ pub async fn cancellation_joins_connect(
     let release = ReleaseGate(assets.clone());
     let manager = SshManager::with_helper_assets(assets).with_ssh_config(SshConfigFile::at(config));
     let alias = profile.alias.clone();
-    manager.save_server(profile).await?;
+    manager.save_server(profile, |_| {}).await?.into_result()?;
     let connecting_manager = manager.clone();
     let connecting_alias = alias.clone();
     let mut connecting =

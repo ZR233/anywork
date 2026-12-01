@@ -346,6 +346,18 @@ fn timeline_item(value: protocol::TimelineItem) -> Result<BridgeTimelineItem> {
     })
 }
 
+pub(crate) fn tool_execution(
+    value: protocol::ToolExecutionMetadata,
+) -> BridgeToolExecutionMetadata {
+    BridgeToolExecutionMetadata {
+        requested_domain: value.requested_domain,
+        domain: value.domain,
+        target_label: value.target_label,
+        transport: value.transport,
+        cwd: value.resolved_cwd,
+    }
+}
+
 pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkGroupMember {
     match value {
         protocol::WorkGroupMember::Reasoning {
@@ -374,6 +386,7 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             turn_id,
             tool_name,
             presentation_contract,
+            execution,
             status,
             summary,
             arguments,
@@ -390,6 +403,7 @@ pub(crate) fn work_group_member(value: protocol::WorkGroupMember) -> BridgeWorkG
             turn_id,
             tool_name,
             presentation_contract,
+            execution: execution.map(|value| Box::new(tool_execution(*value))),
             status,
             summary,
             arguments,

@@ -124,6 +124,9 @@ pub struct ThreadActivityToolEntry {
     /// Typed wait/sleep presentation when this call is a wait or sleep.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<crate::ThreadWaitPresentation>,
+    /// Confirmed target for an acknowledged task that remains active in the background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_execution: Option<any_agent::model::ToolExecutionMetadata>,
 }
 
 /// 当前并行执行的工具集合。

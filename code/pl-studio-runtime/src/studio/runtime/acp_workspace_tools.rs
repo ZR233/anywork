@@ -63,6 +63,8 @@ struct Retention {
 pub(super) struct WorkspaceTools {
     thread_id: String,
     pub(super) binding: PreparedAcpWorkspace,
+    commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
+    workspace_authorization: any_agent::tool::opaque::ToolAuthorization,
     capabilities: pl_tool::workspace::ToolCapabilityConfig,
     permission_mode: crate::approval::PermissionMode,
     tasks: ExecutionTasks<Completion>,
@@ -112,6 +114,8 @@ impl WorkspaceTools {
         Arc::new(Self {
             thread_id,
             binding,
+            commands: Arc::new(pl_tool::command::CommandProcessManager::unbound()),
+            workspace_authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             capabilities: config.runtime.tool_capabilities.clone(),
             permission_mode: config.runtime.permission_mode,
             tasks: ExecutionTasks::default(),
@@ -125,6 +129,7 @@ impl WorkspaceTools {
 
     pub(super) fn stop(&self) {
         self.tasks.stop_admission();
+        self.workspace_authorization.revoke();
         self.closed.cancel();
         self.tasks.cancel_all();
     }
@@ -157,6 +162,7 @@ impl WorkspaceTools {
     pub(super) async fn close(&self) -> Result<()> {
         self.stop();
         self.tasks.join().await;
+        self.commands.close().await;
         let lsp_closed = match &self.binding.lsp {
             Some(lsp) => lsp.lease.close().await,
             None => Ok(()),
@@ -218,33 +224,52 @@ impl WorkspaceTools {
         use crate::thread_assembler::{
             StudioCommandBinding, StudioGitBinding, host_workspace_tools as family,
         };
-        use pl_tool::exec::CommandAccess;
+        use pl_tool::execution_domain::{ExecutionDomainLease, ThreadExecutionDomains};
         let workspace = &self.binding.workspace;
         let mut sink = McpWorkspaceSink {
             owner: self.clone(),
             tools,
         };
-        let access = if self.binding.remote.is_none()
-            && workspace.workspace().boundary().allows_host_paths()
-        {
-            CommandAccess::HostApproval
-        } else {
-            CommandAccess::WorkspaceOnly
-        };
+        let execution = self.binding.execution.clone();
+        let remote = self.binding.remote.as_ref();
+        let endpoint = crate::studio::worktree::worktree_lease::WorkspaceEndpoint::from_profile(
+            remote.map(|binding| binding.profile.as_ref()),
+        );
+        let mut lease = ExecutionDomainLease::new(
+            execution.clone(),
+            crate::hash::canonical_json_hash(&serde_json::json!(endpoint)),
+            workspace.workspace().session_files().cloned(),
+        )
+        .with_authorization(self.workspace_authorization.clone())
+        .with_patch_capability(
+            self.capabilities
+                .workspace_files
+                .then(|| workspace.workspace().mutability()),
+        );
+        if self.capabilities.exec {
+            lease = lease.with_executor_commands(
+                self.binding.environment.clone(),
+                Default::default(),
+                Arc::new(self.binding.store.command_archive(
+                    Arc::new(execution.files()),
+                    self.binding.host_scratch.clone(),
+                )),
+            );
+        }
+        let domains = ThreadExecutionDomains::single(
+            workspace.clone(),
+            lease,
+            "Workspace",
+            Some(if remote.is_some() { "ssh" } else { "local" }.into()),
+        );
         let resources = family::workspace(
             &mut sink,
             StudioCommandBinding {
-                commands: self
-                    .binding
-                    .execution
-                    .commands(self.binding.environment.clone()),
-                workspace: workspace.clone(),
-                access,
+                execution,
+                domains: Arc::new(domains),
             },
-            &self.binding.store,
-            self.binding.host_scratch.clone(),
             &self.capabilities,
-            None,
+            Some(self.commands.clone()),
         )?;
         family::git(
             &mut sink,
@@ -312,18 +337,9 @@ impl WorkspaceTools {
             )
             .await;
         }
-        let exec = if name == pl_tool::exec::TOOL_EXEC {
-            Some(
-                pl_tool::exec::parse_and_validate_exec_input(input.content())
-                    .map_err(pl_tool::exec::ExecInputError::into_tool_error)?,
-            )
-        } else {
-            if name == pl_tool::exec::TOOL_WRITE_STDIN {
-                pl_tool::exec::parse_and_validate_stdin_input(input.content())
-                    .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
-            }
-            None
-        };
+        if crate::thread_assembler::execution_routes_authorize(name, input)? {
+            return Ok(ExecutionGrant::default());
+        }
         let may_escape = self
             .binding
             .workspace
@@ -340,12 +356,10 @@ impl WorkspaceTools {
         let root = self.binding.workspace.root().to_owned();
         let tool_name = name.to_owned();
         let raw = input.content().to_owned();
-        let assessment = tokio::task::spawn_blocking(move || match exec {
-            Some(input) => pl_tool::approval::assess_exec(&input, &root),
-            None => pl_tool::approval::assess(&tool_name, &raw, &root),
-        })
-        .await
-        .map_err(ToolError::new)?;
+        let assessment =
+            tokio::task::spawn_blocking(move || pl_tool::approval::assess(&tool_name, &raw, &root))
+                .await
+                .map_err(ToolError::new)?;
         if !assessment.requested_access.allows_external() {
             return Ok(ExecutionGrant::default());
         }
@@ -354,11 +368,7 @@ impl WorkspaceTools {
         } else {
             "the assigned workspace is confined"
         });
-        Err(if name == pl_tool::exec::TOOL_EXEC {
-            pl_tool::exec::permission_denied(error)
-        } else {
-            ToolError::new(error)
-        })
+        Err(ToolError::new(error))
     }
 
     async fn invoke(

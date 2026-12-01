@@ -6,6 +6,63 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[tokio::test]
+async fn target_info_reports_architecture_for_local_and_helper_executors() {
+    both(|executor| async move {
+        assert_eq!(executor.target_info().arch, std::env::consts::ARCH);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn single_target_patch_rejects_routing_headers_without_writing() {
+    both(|executor| async move {
+        let directory = tempfile::tempdir().unwrap();
+        let root = executor.path(directory.path().to_str().unwrap()).unwrap();
+        for (header, diagnostic) in [
+            ("*** Domain: host", "single-target"),
+            ("*** Domain: ", "single-target"),
+            ("*** Environment ID: old", "obsolete"),
+        ] {
+            let patch = format!(
+                "<<'EOF'\n*** Begin Patch\n{header}\n*** Add File: document\n+ready\n*** End Patch\nEOF"
+            );
+            let error = executor.fs().apply_patch(&root, &patch).await.unwrap_err();
+            let pl_remote_helper::PatchExecutionError::Patch(failure) = error else {
+                panic!("expected a structured input failure, got {error}");
+            };
+            assert!(failure.diagnostic.contains(diagnostic), "{failure}");
+            assert!(failure.applied_changes.is_empty());
+            assert!(!failure.changes_may_be_incomplete);
+            assert!(!directory.path().join("document").exists());
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn patch_move_with_parent_components_keeps_the_same_file() {
+    both(|executor| async move {
+        let directory = tempfile::tempdir().unwrap();
+        tokio::fs::create_dir(directory.path().join("nested"))
+            .await
+            .unwrap();
+        let document = directory.path().join("document");
+        tokio::fs::write(&document, "original\n").await.unwrap();
+        let root = executor.path(directory.path().to_str().unwrap()).unwrap();
+        let patch = "*** Begin Patch\n*** Update File: document\n*** Move to: nested/../document\n@@\n-original\n+edited\n*** End Patch";
+        let report = executor.fs().apply_patch(&root, patch).await.unwrap();
+        assert_eq!(
+            report.changes,
+            [pl_patch::PatchChange::Update {
+                path: "document".into(),
+            }]
+        );
+        assert_eq!(tokio::fs::read_to_string(document).await.unwrap(), "edited\n");
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn literal_arguments_and_concurrent_environment_and_directories() {
     both(|executor| async move {
         let left = tempfile::tempdir().unwrap();

@@ -10,10 +10,33 @@ use pl_agent_tool::{Tool, ToolHandle};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     command::{CommandCaptureStream, CommandOutputSnapshot},
-    exec::{CommandAccess, CommandOutputArchive, ThreadExecTool},
+    exec::{CommandOutputArchive, ThreadExecTool},
 };
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, sync::Arc, time::Duration};
+
+fn command_domains(
+    backend: pl_tool::command::ExecutorCommandBackend,
+    archive: PathBuf,
+) -> Arc<pl_tool::execution_domain::ThreadExecutionDomains> {
+    use pl_tool::{
+        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
+        workspace::{AgentWorkspace, ToolWorkspace},
+    };
+    let binding = backend.binding();
+    let workspace = ToolWorkspace::new(AgentWorkspace::local(binding.root()));
+    let shell = backend.environment().shell;
+    Arc::new(ThreadExecutionDomains::single(
+        workspace,
+        ExecutionDomainLease::new(binding, "local", None).with_commands(
+            Arc::new(backend),
+            shell,
+            Arc::new(Archive(archive)),
+        ),
+        "Workspace",
+        Some("local".into()),
+    ))
+}
 
 /// Explicit provider call identities keep scripted receipt queries reproducible, while all
 /// scheduling, task queries, waits, cancellation and commands remain production.
@@ -212,9 +235,10 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
         let root = tempfile::tempdir().unwrap();
         let definition = pl_tool::exec::exec_definition();
         let command = ThreadExecTool::new(
-            Arc::new(pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap()),
-            Arc::new(Archive(root.path().join("archive"))),
-            CommandAccess::WorkspaceOnly,
+            command_domains(
+                pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap(),
+                root.path().join("archive"),
+            ),
             definition.clone(),
         )
         .registration(
@@ -359,13 +383,11 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     .unwrap();
     let definition = pl_tool::exec::exec_definition();
     let backend = pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap();
-    let processes = Arc::new(pl_tool::command::CommandProcessManager::new(Arc::new(
-        backend,
-    )));
+    let domains = command_domains(backend, root.path().join("archive"));
+    let processes = Arc::new(pl_tool::command::CommandProcessManager::unbound());
     let command = ThreadExecTool::from_process_manager(
         processes.clone(),
-        Arc::new(Archive(root.path().join("archive"))),
-        CommandAccess::WorkspaceOnly,
+        domains.clone(),
         definition.clone(),
     )
     .registration(
@@ -374,8 +396,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     // A refreshed catalog retires borrowed tool instances without retiring the Thread's controller.
     let retired = ThreadExecTool::from_process_manager(
         processes.clone(),
-        Arc::new(Archive(root.path().join("archive"))),
-        CommandAccess::WorkspaceOnly,
+        domains.clone(),
         definition.clone(),
     );
     pl_agent_tool::Tool::close(&retired).await.unwrap();
@@ -646,7 +667,8 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     let capture = &terminal.output.details().unwrap()["command"];
     let terminal = terminal.output.data().unwrap();
     assert_eq!(terminal["exitCode"], 0);
-    assert_eq!(terminal.as_object().unwrap().len(), 4);
+    assert_eq!(terminal["execution"]["domain"], "workspace");
+    assert_eq!(terminal.as_object().unwrap().len(), 5);
     tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             let snapshot = snapshots
@@ -822,9 +844,7 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
         let prepared =
             prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap();
         let command = ThreadExecTool::new(
-            Arc::new(backend),
-            Arc::new(Archive(root.path().join("archive"))),
-            CommandAccess::WorkspaceOnly,
+            command_domains(backend, root.path().join("archive")),
             definition,
         )
         .registration(prepared)
@@ -904,9 +924,10 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
     let prepared =
         prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap();
     let command = ThreadExecTool::new(
-        Arc::new(pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap()),
-        Arc::new(Archive(root.path().join("archive"))),
-        CommandAccess::WorkspaceOnly,
+        command_domains(
+            pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap(),
+            root.path().join("archive"),
+        ),
         definition,
     )
     .registration(prepared)
@@ -1050,9 +1071,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
         let backend = pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap();
         let definition = pl_tool::exec::exec_definition();
         let command = ThreadExecTool::new(
-            Arc::new(backend),
-            Arc::new(Archive(root.path().join("archive"))),
-            CommandAccess::WorkspaceOnly,
+            command_domains(backend, root.path().join("archive")),
             definition.clone(),
         )
         .registration(
@@ -1144,7 +1163,12 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
         assert_eq!(raw["stderr"], diagnostic);
         assert!(raw.get("stderrWasTruncated").is_none());
         if signal.is_none() {
-            assert_eq!(raw.as_object().unwrap().len(), 4);
+            assert_eq!(raw.as_object().unwrap().len(), 5);
+            assert_eq!(
+                raw["execution"],
+                original.output.details().unwrap()["execution"]
+            );
+            assert_eq!(raw["execution"]["domain"], "workspace");
             assert_eq!(raw["exitCode"], 7);
             assert!(original.output.details().unwrap()["command"]["capture"].is_object());
         }
@@ -1188,9 +1212,10 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
     std::fs::write(&archive, "occupied").unwrap();
     let definition = pl_tool::exec::exec_definition();
     let command = ThreadExecTool::new(
-        Arc::new(pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap()),
-        Arc::new(Archive(archive)),
-        CommandAccess::WorkspaceOnly,
+        command_domains(
+            pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap(),
+            archive,
+        ),
         definition.clone(),
     )
     .registration(
@@ -1267,16 +1292,54 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
     use serde_json::{Value, json};
 
     let root = tempfile::tempdir().unwrap();
-    let exec_definition = pl_tool::exec::exec_definition();
     let stdin_definition = pl_tool::exec::write_stdin_definition();
     let backend = pl_tool::command::ExecutorCommandBackend::local(root.path()).unwrap();
-    let processes = Arc::new(pl_tool::command::CommandProcessManager::new(Arc::new(
-        backend,
-    )));
+    use pl_tool::execution_domain::{
+        ExecutionDomainId, ExecutionDomainStatus, ExecutionDomainSummary,
+    };
+    let binding = backend.binding();
+    let assignment = pl_tool::workspace::ToolWorkspace::new(
+        pl_tool::workspace::AgentWorkspace::local(binding.root()),
+    );
+    let domain = pl_tool::execution_domain::ExecutionDomainLease::new(binding, "local", None)
+        .with_executor_commands(
+            backend.environment().clone(),
+            Default::default(),
+            Arc::new(Archive(root.path().join("archive"))),
+        );
+    let domains = Arc::new(
+        pl_tool::execution_domain::ThreadExecutionDomains::single(
+            assignment,
+            domain,
+            "Workspace",
+            None,
+        )
+        .with_unavailable(ExecutionDomainSummary {
+            id: ExecutionDomainId::new("unavailable").unwrap(),
+            display_label: "Offline".into(),
+            transport: None,
+            os: None,
+            arch: None,
+            shell: None,
+            default_cwd: None,
+            commands: true,
+            patch: None,
+            status: ExecutionDomainStatus::Unavailable("fixture offline".into()),
+        })
+        .unwrap(),
+    );
+    let exec_definition = domains.exec_definition();
+    let pl_agent_tool::InputFormat::JsonSchema(exec_schema) = exec_definition.input() else {
+        panic!("expected JSON arguments");
+    };
+    assert_eq!(
+        exec_schema["properties"]["domain"]["enum"],
+        json!(["workspace", "unavailable", null])
+    );
+    let processes = Arc::new(pl_tool::command::CommandProcessManager::unbound());
     let command = ThreadExecTool::from_process_manager(
         processes.clone(),
-        Arc::new(Archive(root.path().join("archive"))),
-        CommandAccess::WorkspaceOnly,
+        domains.clone(),
         exec_definition.clone(),
     );
     let stdin = pl_tool::exec::ThreadWriteStdinTool::new(processes, stdin_definition.clone());
@@ -1301,6 +1364,17 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
     let code = r#"
         local started, launch=pcall(tools.exec_command, {command='exit 0',cwd='missing-directory'})
         assert(not started and launch.output.processStarted==false and launch.output.exitCode==nil)
+        for id, code in pairs({host='exec.invalid_arguments', unavailable='exec.target_unavailable'}) do
+            local ok, err = pcall(tools.exec_command, {command='exit 0', domain=id})
+            assert(not ok and err.output.processStarted==false)
+            assert(err.output.diagnostic.code==code)
+        end
+        local ok, err = pcall(tools.exec_command, {command='exit 0', domain=' '})
+        assert(not ok and err.output.processStarted==false and err.output.diagnostic.code=='exec.invalid_arguments')
+        for _, cwd in ipairs({'C:/Windows', [=[\\windows\share]=]}) do
+            local ok, err = pcall(tools.exec_command, {command='exit 0', cwd=cwd})
+            assert(not ok and err.output.processStarted==false and err.output.diagnostic.detail:find('Windows drive or UNC',1,true))
+        end
         local done=tools.exec_command({command='exit 0'})
         local sent, write=pcall(tools.write_stdin, {taskId=done.taskId,chars='never sent'})
         assert(not sent and write.output.targetTaskId==done.taskId)
@@ -1413,4 +1487,142 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
         exec_schema["oneOf"][0]["required"],
         json!(["taskId", "exitCode", "stdout", "stderr"])
     );
+}
+
+#[tokio::test]
+async fn lua_parallel_routes_three_domains_and_pairs_capture_paths_with_their_domain()
+-> anyhow::Result<()> {
+    use any_agent::context::OpaquePayload;
+    use pl_tool::{
+        command::{CommandProcessManager, ExecutorCommandBackend},
+        execution_domain::{ExecutionDomainId, ExecutionDomainLease, ThreadExecutionDomains},
+        workspace::{AgentWorkspace, SessionFiles, ToolWorkspace},
+        workspace_file::{ThreadWorkspaceFileTool, WorkspaceFileToolKind},
+    };
+    use serde_json::json;
+
+    let helper = crate::helper::remote_helper_executable();
+    let project = crate::remote_support::Helper::start(helper).await?;
+    let cloud = crate::remote_support::Helper::start(helper).await?;
+    let host_root = tempfile::tempdir()?;
+    let result: anyhow::Result<()> = async {
+        let roots = [
+            ("workspace", project.root.path()),
+            ("host", host_root.path()),
+            ("cloud-gpu", cloud.root.path()),
+        ];
+        for (id, root) in roots {
+            std::fs::write(root.join("same.txt"), format!("{id}\n"))?;
+        }
+        let archive_root = tempfile::tempdir()?;
+        let archive = |id: &str| Arc::new(Archive(archive_root.path().join(id)));
+        let project_commands = project.commands()?;
+        let project_lease = ExecutionDomainLease::new(project.files.binding(), "project-machine", None)
+            .with_executor_commands(project_commands.environment().clone(), Default::default(), archive("workspace"));
+        let host = ExecutorCommandBackend::local(host_root.path())?;
+        let host_lease = ExecutionDomainLease::new(host.binding(), "local", Some(SessionFiles::flat("multi-domain")))
+            .with_executor_commands(host.environment().clone(), Default::default(), archive("host"));
+        let cloud_commands = cloud.commands()?;
+        let cloud_lease = ExecutionDomainLease::new(cloud.files.binding(), "gpu-machine", None)
+            .with_executor_commands(cloud_commands.environment().clone(), Default::default(), archive("cloud-gpu"));
+        let assignment = ToolWorkspace::new(AgentWorkspace::local(project.root.path()));
+        let domains = Arc::new(ThreadExecutionDomains::single(assignment, project_lease,
+            "Project", Some("ssh:project".into()))
+            .with_domain(ExecutionDomainId::new("host")?, host_lease, "Studio", Some("local".into()), None)?
+            .with_domain(ExecutionDomainId::new("cloud-gpu")?, cloud_lease, "GPU", Some("ssh:gpu".into()), None)?);
+        assert!(domains.summaries().all(|domain| domain.arch.as_deref() == Some(std::env::consts::ARCH)));
+        let manager = Arc::new(CommandProcessManager::unbound());
+        let def = domains.exec_definition();
+        let pl_agent_tool::InputFormat::JsonSchema(exec_schema) = def.input() else {
+            panic!("expected JSON arguments");
+        };
+        assert_eq!(exec_schema["properties"]["domain"]["enum"], json!(["workspace", "cloud-gpu", "host", null]));
+        let command = ThreadExecTool::from_process_manager(manager.clone(), domains.clone(), def.clone())
+            .registration(prepare_registration("exec_command", &def, ToolCallPolicy::DirectOnly)?)
+            .with_exposure(ToolExposure::NestedOnly { parallel: true });
+        let def = WorkspaceFileToolKind::ApplyPatch.definition();
+        let patch = prepare_registration("apply_patch", &def, ToolCallPolicy::DirectOnly)?
+            .attach(ToolHandle::new(pl_tool::binding::NativeWorkspaceTool::new(
+                ThreadWorkspaceFileTool::new(domains, def),
+            )))
+            .with_exposure(ToolExposure::NestedOnly { parallel: false });
+        let tool = pl_tool::lua::LuaTool::new();
+        let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)?
+            .attach(ToolHandle::new(tool)).with_nested_calls().foreground();
+        let script = r#"
+local names = {'workspace', 'host', 'cloud-gpu'}
+local jobs = {}
+for i, name in ipairs(names) do
+  jobs[i] = function()
+    local args = {command = 'cat same.txt'}
+    if name ~= 'workspace' then args.domain = name end
+    return tools.exec_command(args)
+  end
+end
+for i, r in ipairs(parallel(jobs)) do
+  assert(r.execution.domain == names[i] and r.stdout == names[i] .. '\n')
+  assert(r.execution.cwd:sub(1, 1) == '/')
+end
+for i, name in ipairs(names) do
+  jobs[i] = function()
+    local header = name == 'workspace' and '' or '*** Domain: ' .. name .. '\n'
+    local body = '*** Update File: same.txt\n@@\n-' .. name .. '\n+' .. name .. '-patched\n*** End Patch'
+    return tools.apply_patch('*** Begin Patch\n' .. header .. body)
+  end
+end
+for i, r in ipairs(parallel(jobs)) do
+  assert(r.execution.domain == names[i] and r.updated[1] == 'same.txt')
+  assert(r.cwd == '.' and r.execution.cwd:sub(1, 1) == '/')
+end
+return tools.exec_command({domain='host', cwd='temp', command='printf 1234567890xx; printf abcdefghijkl >&2', maxOutputChars=8})
+"#;
+        let model = LifecycleModel {
+            calls: [any_agent::model::ModelToolCall {
+                call_id: "multi-domain".into(),
+                tool_id: "exec".into(),
+                arguments: OpaquePayload::new("application/json", 1, json!({"code":script,"maxOutputBytes":4096}).to_string())?,
+                rejection: None,
+                presentation_contract: None,
+            }].into(),
+            requests: Default::default(),
+            message_wakes: 0,
+            interactive_ready: None,
+        };
+        let thread = AgentHost::start("multi-domain".into(), DynModelSession::new(model))?;
+        let observed = async {
+            thread.register_tools(vec![command, patch, lua]).await?;
+            thread.run_turn(host::turn("route commands and patches")).await?;
+            let terminal = thread.wait_task("task:multi-domain", Default::default()).await?;
+            anyhow::ensure!(matches!(terminal.outcome, any_agent::thread::ToolOutcome::Succeeded), "{:?}", terminal.output);
+            let any_agent::context::ContextContent::Text { text } = &terminal.output.content()[0] else { panic!("expected compact text"); };
+            assert!(text.contains(&format!("domain=host cwd={}", host_root.path().join("temp").display())), "{text}");
+            for stream in ["stdout", "stderr"] {
+                assert!(text.lines().any(|line| line.contains("file=temp/commands/")
+                    && line.contains(&format!("/{stream}.log domain=host outputRoot={}", host_root.path().display()))), "{text}");
+            }
+            for (id, root) in roots {
+                assert_eq!(std::fs::read_to_string(root.join("same.txt"))?, format!("{id}-patched\n"));
+                let stdout = format!("{id}\n");
+                let digest = hex::encode(Sha256::digest(stdout.as_bytes()));
+                assert_eq!(std::fs::read(archive_root.path().join(id).join(&digest))?, stdout.as_bytes());
+                for other in ["workspace", "host", "cloud-gpu"].into_iter().filter(|other| *other != id) {
+                    assert!(!archive_root.path().join(other).join(&digest).exists());
+                }
+            }
+            assert!(!host_root.path().join(".anywork").exists());
+            assert!(!host_root.path().join("temp/uploads").exists());
+            assert!(!host_root.path().join("temp/.venv").exists());
+            anyhow::Ok(())
+        }.await;
+        let closed = thread.close().await;
+        manager.close().await;
+        observed?;
+        closed?;
+        Ok(())
+    }.await;
+    let (project_closed, cloud_closed) = tokio::join!(project.close(), cloud.close());
+    result?;
+    project_closed?;
+    cloud_closed?;
+    Ok(())
 }

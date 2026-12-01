@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:anywork_client/models.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,7 +12,7 @@ import 'support/tool_detail_values.dart';
 import '../widgets/timeline_activity_clock.dart';
 import '../widgets/timeline_activity_row.dart';
 import '../widgets/timeline_content_range_view.dart'
-    show TimelineBodyReadQualification;
+    show TimelineBodyReadQualification, timelineBodyWindowMaxBytes;
 import 'support/tool_detail_panel.dart';
 import 'support/tool_status_labels.dart';
 import 'tool_item_adapter.dart';
@@ -104,6 +106,12 @@ Widget timelineToolWindowBody(
   ToolAcceptanceProjection? acceptance,
   TimelineToolItemRegistry? registry,
 }) {
+  if (item.argumentsReference case final reference?
+      when input &&
+          (reference.byteLength > timelineBodyWindowMaxBytes ||
+              utf8.encode(windowText).length != reference.byteLength)) {
+    return Text(context.l10n.timelineToolArgumentsIncompleteDetail);
+  }
   final activeRegistry = registry ?? timelineToolItemRegistry;
   final adapter = activeRegistry.resolveForPresentation(item);
   final controller = adapter.createController(item);
@@ -366,13 +374,17 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
                       : TimelineToolDetailPanel(children: panelChildren),
                 );
 
-          final expandedChildren = _adapter.buildExpandedChildren(
-            toolContext,
-            TimelineToolExpandedSlots(
-              declaredContents: declaredContents,
-              standardPanel: standardPanel,
+          final expandedChildren = <Widget>[
+            ..._adapter.buildExpandedChildren(
+              toolContext,
+              TimelineToolExpandedSlots(
+                declaredContents: declaredContents,
+                standardPanel: standardPanel,
+              ),
             ),
-          );
+            if (item.execution?.cwd case final cwd?)
+              SelectableText(cwd, style: context.text.bodySmall),
+          ];
           final expandable = expandedChildren.isNotEmpty;
 
           Widget body = TimelineActivityTileTheme(
@@ -426,6 +438,14 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
     required bool expandable,
   }) {
     final active = summary.active && !_isStaticObservation;
+    final execution = widget.item.execution;
+    final label = execution == null
+        ? summary.label
+        : [
+            execution.domain,
+            summary.label,
+            if (!expanded && execution.cwd != null) execution.cwd!,
+          ].join(' · ');
     Widget buildActivityRow(String? meta) {
       final rowMeta = !expanded && summary.essentialMeta != null
           ? [summary.essentialMeta!, ?meta].join(' · ')
@@ -443,7 +463,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           return TimelineActivityRow(
             icon: fallbackIcon,
             leading: Builder(builder: (ctx) => builder(ctx, iconState)),
-            label: summary.label,
+            label: label,
             active: active,
             isIssue: summary.isIssue,
             expanded: expanded,
@@ -474,7 +494,7 @@ class _TimelineToolItemViewState extends State<TimelineToolItemView> {
           return TimelineActivityRow(
             icon: resolvedIcon,
             iconColor: color,
-            label: summary.label,
+            label: label,
             active: active,
             indicatorStyle: active ? runningStyle : idleIndicatorStyle,
             isIssue: summary.isIssue,

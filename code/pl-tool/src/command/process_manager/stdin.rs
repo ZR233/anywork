@@ -29,7 +29,7 @@ impl<B: CommandBackend> CommandProcessManager<B> {
     /// Readiness transfers a lease, so terminal-map eviction cannot erase this input's receipt.
     pub(crate) async fn write_stdin_entry(
         &self,
-        entry: Arc<CommandProcessEntry>,
+        entry: Arc<CommandProcessEntry<B>>,
         request: CommandWriteRequest,
     ) -> Result<CommandOutputSnapshot, PureError> {
         use crate::command::StdinCloseState;

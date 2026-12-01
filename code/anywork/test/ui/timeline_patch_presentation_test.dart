@@ -10,7 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 const _multiFilePatch =
     '*** Begin Patch\n'
-    '*** Environment ID: env-1\n'
+    '*** Domain: host\n'
     '*** Add File: lib/new.dart\n'
     '+class New {\n'
     '+  final int value = 1;\n'
@@ -205,6 +205,37 @@ void main() {
       );
     });
 
+    test('routing header is metadata and a prefixed hunk line is content', () {
+      const patch =
+          '*** Begin Patch\r\n*** Domain: host\r\n*** Add File: a\r\n'
+          '+*** Domain: workspace\r\n*** End Patch';
+      for (final source in [
+        patch,
+        for (final header in ['<<EOF', "<<'EOF'", '<<"EOF"'])
+          '$header\r\n$patch\r\nEOF',
+        "apply_patch <<'EOF'\r\n$patch\r\nEOF",
+      ]) {
+        expect(_kinds(parseTimelinePatch(source)!.files.single.chunks.single), [
+          (kind: TimelinePatchLineKind.addition, text: '*** Domain: workspace'),
+        ]);
+      }
+      expect(parseTimelinePatch("<<'EOF'\n$patch"), isNull);
+      expect(parseTimelinePatch("<<'EOF'\n$patch\nextra\nEOF"), isNull);
+      for (final header in [
+        '*** Environment ID: old',
+        '*** Domain: ',
+        '*** Domain: host\n*** Domain: host',
+        '*** Delete File: b\n*** Domain: host',
+      ]) {
+        expect(
+          parseTimelinePatch(
+            '*** Begin Patch\n$header\n*** Delete File: a\n*** End Patch',
+          ),
+          isNull,
+        );
+      }
+    });
+
     test('rejects truncated, empty and unsupported shapes', () {
       expect(parseTimelinePatch(''), isNull);
       expect(parseTimelinePatch('*** Begin Patch\n'), isNull);
@@ -221,13 +252,6 @@ void main() {
         isNull,
       );
       expect(parseTimelinePatch('*** Begin Patch\n*** End Patch'), isNull);
-      expect(
-        parseTimelinePatch(
-          '*** Begin Patch\n*** Environment ID: \n'
-          '*** Delete File: a\n*** End Patch',
-        ),
-        isNull,
-      );
     });
 
     test('accepts move-only update and empty add content', () {

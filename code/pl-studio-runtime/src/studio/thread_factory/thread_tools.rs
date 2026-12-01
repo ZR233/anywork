@@ -8,7 +8,12 @@ use crate::thread_assembler::{
     StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools,
     ThreadAssemblyError,
 };
-use pl_tool::workspace::ToolWorkspace;
+use pl_tool::{
+    execution_domain::{
+        ExecutionDomainId, ExecutionDomainLease, ExecutionDomainStatus, ThreadExecutionDomains,
+    },
+    workspace::{SessionFiles, ToolWorkspace},
+};
 use std::sync::Arc;
 
 pub(super) struct ThreadToolAssembly<'a> {
@@ -28,7 +33,6 @@ pub(super) struct PreparedThreadTools {
     pub catalog: Option<Arc<pl_tool::skill::FrozenSkillCatalog>>,
     pub tools: StudioThreadTools,
     pub hosted: Vec<pl_model::runtime::HostedTool>,
-    pub environment: pl_tool::environment::ExecutionEnvironment,
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
     pub workspace: ToolWorkspace,
     pub lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
@@ -39,8 +43,8 @@ pub(super) enum CatalogPreparation {
     Refresh {
         bot_tools_enabled: Option<bool>,
         lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
-        commands: Option<crate::thread_assembler::StudioCommandProcesses>,
         remote: Option<Box<pl_tool::remote::SshWorkspaceBinding>>,
+        workspace_unavailable: Option<String>,
         policy_key: String,
         policies: std::collections::BTreeMap<
             String,
@@ -93,7 +97,9 @@ impl StudioThreadFactory {
             policies: Default::default(),
             project: assembly.project.clone(),
             workspace: assembly.workspace.clone(),
-            commands: None,
+            execution_facts: Vec::new(),
+            workspace_authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
+            workspace_unavailable: false,
             remote: None,
             lsp_lease: None,
             lsp_binding_id: None,
@@ -111,7 +117,12 @@ impl StudioThreadFactory {
         };
         let id = assembly.thread_id.to_owned();
         let mut tools = match self
-            .prepare_thread_tools_with(assembly, &binding.lifetime, CatalogPreparation::Initial)
+            .prepare_thread_tools_with(
+                assembly,
+                &binding.lifetime,
+                binding.workspace_authorization.clone(),
+                CatalogPreparation::Initial,
+            )
             .await
         {
             Ok(tools) => tools,
@@ -136,11 +147,8 @@ impl StudioThreadFactory {
             remote: tools.remote.clone(),
             catalog: tools.catalog.clone(),
             policies: tools.tools.approval_policies.clone(),
-            commands: tools
-                .tools
-                .command_processes
-                .as_ref()
-                .map(|commands| commands.downgrade()),
+            execution_facts: tools.tools.execution_facts.clone(),
+            workspace: tools.workspace.clone(),
             ..binding
         };
         let factory = self.clone();
@@ -162,6 +170,7 @@ impl StudioThreadFactory {
         &self,
         assembly: ThreadToolAssembly<'_>,
         lifetime: &Arc<super::tool_bindings::ThreadToolLifetime>,
+        workspace_authorization: any_agent::tool::opaque::ToolAuthorization,
         preparation: CatalogPreparation,
     ) -> Result<PreparedThreadTools, ThreadAssemblyError> {
         let ThreadToolAssembly {
@@ -195,6 +204,13 @@ impl StudioThreadFactory {
                 .map_err(|error| {
                     super::errors::workspace_error("open child remote workspace", error)
                 })?,
+        };
+        let workspace_unavailable = match &preparation {
+            CatalogPreparation::Refresh {
+                workspace_unavailable,
+                ..
+            } => workspace_unavailable.as_deref(),
+            CatalogPreparation::Initial => None,
         };
         if cancellation.is_cancelled() {
             return Err(any_agent::thread::ThreadError::Cancelled.into());
@@ -235,23 +251,27 @@ impl StudioThreadFactory {
             .map_err(Self::workspace_usage_error)?;
         self.services
             .worktrees
-            .preserve_workspace_resources(thread_id, identity);
+            .preserve_workspace_resources(thread_id, identity.clone());
         let executor = remote
             .as_ref()
             .map(|host| host.execution.executor().clone())
             .unwrap_or_else(|| self.services.local_executor.clone());
-        let execution = pl_tool::command::WorkspaceExecutionBinding::new(
-            executor.clone(),
-            root.to_str()
-                .ok_or_else(|| ThreadAssemblyError::Workspace {
-                    thread_id: thread_id.into(),
-                    reason: "workspace path is not UTF-8".into(),
-                })?,
-        )
-        .map_err(|error| {
-            super::errors::workspace_error("bind Thread execution workspace", error)
-        })?;
-        super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
+        let execution =
+            pl_tool::command::WorkspaceExecutionBinding::new(executor.clone(), &identity.root)
+                .map_err(|error| {
+                    super::errors::workspace_error("bind Thread execution workspace", error)
+                })?;
+        let project_fact = if workspace_unavailable.is_none() {
+            super::session_files::prepare_bound_session_files(&workspace, &execution).await?;
+            match &remote {
+                Some(remote) => Some(
+                    super::thread_seed::remote_project_fact(remote, &config.instructions).await?,
+                ),
+                None => None,
+            }
+        } else {
+            None
+        };
         let shell_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_shell", "starting");
         let environment = remote
@@ -259,31 +279,119 @@ impl StudioThreadFactory {
             .map(|host| host.execution_environment.clone())
             .unwrap_or_else(pl_tool::environment::ExecutionEnvironment::detect_local);
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_shell", elapsed_ms = shell_started.elapsed().as_millis() as u64, "completed");
+        let transfer_scratch = self
+            .services
+            .store
+            .session_scratch_dir_for(&project.id, thread_id)
+            .map_err(|error| resource_error("resolve host session transfer scratch", error))?;
+        let mut capabilities = config.runtime.tool_capabilities.clone();
+        capabilities.ask_user &= thread_id == root_thread_id;
+        let mut workspace_lease = ExecutionDomainLease::new(
+            execution.clone(),
+            crate::hash::canonical_json_hash(&serde_json::json!(identity.endpoint)),
+            workspace.workspace().session_files().cloned(),
+        )
+        .with_authorization(workspace_authorization)
+        .with_patch_capability(
+            capabilities
+                .workspace_files
+                .then(|| workspace.workspace().mutability()),
+        );
+        if capabilities.exec {
+            workspace_lease = workspace_lease.with_executor_commands(
+                environment,
+                Default::default(),
+                Arc::new(
+                    store.command_archive(Arc::new(execution.files()), transfer_scratch.clone()),
+                ),
+            );
+        }
+        let mut domains = ThreadExecutionDomains::single(
+            workspace,
+            workspace_lease,
+            project.name.clone(),
+            Some(if remote.is_some() { "ssh" } else { "local" }.into()),
+        );
+        if let Some(reason) = workspace_unavailable {
+            let mut summary = domains.summaries().next().expect("workspace route").clone();
+            summary.status = ExecutionDomainStatus::Unavailable(reason.into());
+            domains =
+                ThreadExecutionDomains::unavailable_workspace(domains.workspace().clone(), summary)
+                    .map_err(|error| {
+                        resource_error("describe unavailable workspace domain", error)
+                    })?;
+        }
+        if remote.is_none() {
+            domains = domains
+                .with_local_host_alias()
+                .map_err(|error| resource_error("bind local host alias", error))?;
+        } else if capabilities.exec
+            || (capabilities.workspace_files
+                && domains.workspace().ensure_workspace_writable().is_ok())
+        {
+            let preparation = self
+                .services
+                .store
+                .thread_preparation(thread_id)
+                .await
+                .map_err(|error| resource_error("read host allocation preparation owner", error))?
+                .ok_or_else(|| {
+                    ThreadAssemblyError::Identity("host allocation has no preparation owner".into())
+                })?;
+            if preparation.identity.workspace_id != project.id {
+                return Err(ThreadAssemblyError::Identity(
+                    "host allocation workspace owner changed".into(),
+                ));
+            }
+            let host_root = self
+                .services
+                .store
+                .prepare_host_execution_workspace(&preparation.identity, cancellation)
+                .await
+                .map_err(|error| {
+                    resource_error("allocate owned host execution workspace", error)
+                })?;
+            let canonical = dunce::canonicalize(&host_root)
+                .map_err(|error| resource_error("canonicalize host execution workspace", error))?;
+            let host_execution = pl_tool::command::WorkspaceExecutionBinding::new(
+                self.services.local_executor.clone(),
+                canonical.to_str().ok_or_else(|| {
+                    ThreadAssemblyError::Identity("host workspace path is not UTF-8".into())
+                })?,
+            )
+            .map_err(|error| resource_error("bind host execution workspace", error))?;
+            let host_files = host_execution.files();
+            let files = SessionFiles::flat(thread_id);
+            pl_tool::workspace::prepare_session_files(&host_files, &files)
+                .await
+                .map_err(|error| resource_error("prepare host domain session files", error))?;
+            let mut lease = ExecutionDomainLease::new(host_execution, "local", Some(files))
+                .with_patch_capability(
+                    capabilities
+                        .workspace_files
+                        .then(|| domains.workspace().workspace().mutability()),
+                );
+            if capabilities.exec {
+                lease = lease.with_executor_commands(
+                    pl_tool::environment::ExecutionEnvironment::detect_local(),
+                    Default::default(),
+                    Arc::new(store.command_archive(Arc::new(host_files), transfer_scratch)),
+                );
+            }
+            domains = domains
+                .with_domain(
+                    ExecutionDomainId::new("host").expect("valid built-in domain ID"),
+                    lease,
+                    "Studio host",
+                    Some("local".into()),
+                    None,
+                )
+                .map_err(|error| resource_error("bind independent host domain", error))?;
+        }
+        let workspace = domains.workspace().clone();
         let binding = StudioCommandBinding {
-            commands: execution.commands(environment.clone()),
-            workspace: workspace.clone(),
-            access: match config.runtime.permission_mode {
-                crate::approval::PermissionMode::FullAccess
-                    if workspace.workspace().boundary().allows_host_paths() =>
-                {
-                    pl_tool::exec::CommandAccess::HostGranted
-                }
-                crate::approval::PermissionMode::AutoReview
-                | crate::approval::PermissionMode::RequestApproval
-                    if workspace.workspace().boundary().allows_host_paths() =>
-                {
-                    pl_tool::exec::CommandAccess::HostApproval
-                }
-                crate::approval::PermissionMode::FullAccess
-                | crate::approval::PermissionMode::AutoReview
-                | crate::approval::PermissionMode::RequestApproval => {
-                    pl_tool::exec::CommandAccess::WorkspaceOnly
-                }
-            },
-        };
-        let commands = match &preparation {
-            CatalogPreparation::Initial => None,
-            CatalogPreparation::Refresh { commands, .. } => commands.clone(),
+            execution: execution.clone(),
+            domains: Arc::new(domains),
         };
         let bindings_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_bindings", "starting");
@@ -291,23 +399,13 @@ impl StudioThreadFactory {
             StudioWorkspaceTools {
                 binding,
                 store: store.clone(),
-                host_scratch: self
-                    .services
-                    .store
-                    .session_scratch_dir_for(&project.id, thread_id)
-                    .map_err(|error| {
-                        resource_error("resolve host session transfer scratch", error)
-                    })?,
-                capabilities: {
-                    let mut capabilities = config.runtime.tool_capabilities.clone();
-                    capabilities.ask_user &= thread_id == root_thread_id;
-                    capabilities
-                },
+                capabilities,
             },
-            commands,
+            Some(lifetime.commands.clone()),
         )
         .await?;
         tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_bindings", elapsed_ms = bindings_started.elapsed().as_millis() as u64, "completed");
+        tools.execution_facts.extend(project_fact);
         let plan_options = crate::plan_tool::state::AgentSessionPlanOptions::default()
             .with_confirmation_interaction(
                 config.runtime.tool_capabilities.ask_user && thread_id == root_thread_id,
@@ -325,7 +423,7 @@ impl StudioThreadFactory {
                 authorization: workspace.authorization(),
             })?;
         }
-        if config.runtime.tool_capabilities.mcp {
+        if config.runtime.tool_capabilities.mcp && workspace_unavailable.is_none() {
             let mcp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_mcp", "starting");
             tools = tools.with_mcp(
@@ -350,7 +448,10 @@ impl StudioThreadFactory {
             ]);
         }
         let mut skill_catalog = None;
-        if config.runtime.tool_capabilities.skills && config.skills.enabled {
+        if config.runtime.tool_capabilities.skills
+            && config.skills.enabled
+            && workspace_unavailable.is_none()
+        {
             let skills_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_skills", "starting");
             let catalog = if matches!(preparation, CatalogPreparation::Refresh { .. }) {
@@ -406,7 +507,7 @@ impl StudioThreadFactory {
             reviewer,
         };
         let mut lsp_lease = None;
-        if config.runtime.tool_capabilities.lsp {
+        if config.runtime.tool_capabilities.lsp && workspace_unavailable.is_none() {
             let lsp_started = std::time::Instant::now();
             tracing::debug!(target: "thread_preparation", thread_id, stage = "tools_lsp", "starting");
             let previous = match &preparation {
@@ -475,7 +576,6 @@ impl StudioThreadFactory {
             catalog: skill_catalog,
             tools: tools.with_approval(approval, &policies),
             hosted: search.hosted,
-            environment,
             remote,
             workspace,
             lsp_lease,

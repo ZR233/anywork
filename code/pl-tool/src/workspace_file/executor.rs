@@ -4,6 +4,7 @@ mod directory;
 pub use deferred::DeferredWorkspaceFile;
 mod download;
 mod patch;
+pub(super) use patch::WorkspacePatchError;
 mod policy;
 use super::*;
 use crate::workspace::{WorkspaceInstructionDocument, WorkspaceInstructions};
@@ -91,6 +92,12 @@ impl ExecutorWorkspaceFileBackend {
         self.workspace = Some(workspace);
         self
     }
+    pub fn binding(&self) -> crate::command::WorkspaceExecutionBinding {
+        crate::command::WorkspaceExecutionBinding::from_target(
+            self.executor.clone(),
+            self.root.clone(),
+        )
+    }
     pub fn executor(&self) -> &Executor {
         &self.executor
     }
@@ -128,16 +135,16 @@ impl ExecutorWorkspaceFileBackend {
         }
     }
     async fn notify_changed(&self, path: &TargetPath) {
-        if let Some(workspace) = &self.workspace {
-            workspace
-                .notify_changed(std::path::Path::new(path.as_str()))
+        if let Some(runtime) = self.workspace.as_ref().and_then(ToolWorkspace::lsp_runtime) {
+            runtime
+                .notify_executor_file_changed(&self.executor, path)
                 .await;
         }
     }
     async fn notify_deleted(&self, path: &TargetPath) {
-        if let Some(workspace) = &self.workspace {
-            workspace
-                .notify_deleted(std::path::Path::new(path.as_str()))
+        if let Some(runtime) = self.workspace.as_ref().and_then(ToolWorkspace::lsp_runtime) {
+            runtime
+                .notify_executor_file_deleted(&self.executor, path)
                 .await;
         }
     }
@@ -313,7 +320,17 @@ impl WorkspaceFileBackend for ExecutorWorkspaceFileBackend {
         cwd: String,
         patch: &str,
     ) -> std::result::Result<pl_patch::PatchReport, pl_patch::PatchFailure> {
-        self.execute_patch(cwd, patch).await
+        self.execute_patch(
+            cwd,
+            patch,
+            &tokio_util::sync::CancellationToken::new(),
+            None,
+        )
+        .await
+        .map_err(|error| match error {
+            WorkspacePatchError::Patch(failure) => failure,
+            WorkspacePatchError::Target(_) => unreachable!("patch used no execution lease"),
+        })
     }
     fn for_grant(&self, grant: &any_agent::tool::execution_policy::ExecutionGrant) -> Option<Self> {
         if !grant.contains(crate::approval::HOST_WORKSPACE_ACCESS)

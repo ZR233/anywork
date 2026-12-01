@@ -147,6 +147,20 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         "single-repair".into(),
         ModelFactory::new(model.clone()).open_session().await?,
     )?;
+    let dynamic_facts = [
+        (
+            crate::instruction::PROJECT_INSTRUCTIONS_SOURCE,
+            "CURRENT_PROJECT_RULE",
+        ),
+        (
+            crate::agent_host::tools::PLATFORM_SOURCE,
+            "CURRENT_PLATFORM",
+        ),
+        (
+            crate::agent_host::tools::SESSION_FILES_SOURCE,
+            "CURRENT_SESSION_FILES",
+        ),
+    ];
     let modes = crate::mode::ThreadModeManager::default();
     if with_mode {
         let mode = crate::studio::thread::register_builtins(&modes)?
@@ -188,6 +202,16 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 tool_calls: vec![],
             }],
         })
+        .await?;
+    thread
+        .patch_runtime_facts(
+            dynamic_facts
+                .iter()
+                .map(|&(source, text)| {
+                    crate::agent_host::tools::runtime_text_fact(source, text.to_owned())
+                })
+                .collect(),
+        )
         .await?;
     let run = tokio::spawn({
         let thread = thread.clone();
@@ -232,6 +256,13 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     );
     assert!(sent[0].contains("ORIGINAL_LEDGER") && sent[0].contains("KEEP_ORIGINAL_USER_INPUT"));
     assert!(sent[1].contains(&policy(OpenAiCompactionMode::Local).requirement));
+    for (_, text) in dynamic_facts {
+        assert!(sent[0].contains(text));
+        assert!(!sent[1].contains(text));
+        if let Some(next) = sent.get(2) {
+            assert!(next.contains(text));
+        }
+    }
     if change_skill {
         use any_agent::thread::ThreadError;
         let ThreadError::ModelRepair { primary, repair } = result.unwrap_err() else {

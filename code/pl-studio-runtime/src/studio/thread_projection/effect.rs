@@ -339,6 +339,10 @@ pub(crate) fn project_effect_items(
                         revision: effect.sequence,
                         updated_at: effect.committed_at,
                     },
+                    existing
+                        .get(&tool_id)
+                        .and_then(ExecutionItem::tool)
+                        .and_then(|tool| tool.execution()),
                 )?,
             )
         } else if let Some(saved) = existing.get(&tool_id).filter(|item| item.tool().is_some()) {

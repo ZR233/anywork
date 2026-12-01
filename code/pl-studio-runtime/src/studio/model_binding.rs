@@ -175,7 +175,7 @@ impl NativeModelConfiguration {
             .into_registrations()
             .into_iter()
             .chain(controls)
-            .map(|registration| registration.guard_authorization(&binding.authorization))
+            .filter_map(|registration| binding.guard_registration(registration))
             .collect();
         let config_owner = config_owner.clone();
         let revision = self.revision;
@@ -183,6 +183,25 @@ impl NativeModelConfiguration {
         let wait_for_model_before_input = snapshot.runtime_bundle.model_identity.as_deref()
             != Some(self.model.identity())
             || !snapshot.model_available;
+        let workspace_endpoint = binding
+            .remote
+            .as_ref()
+            .map(|remote| remote.execution.executor().clone());
+        let workspace_unavailable = binding.workspace_unavailable;
+        let workspace_lifetime = binding.lifetime.clone();
+        let workspace_authorization = binding.workspace_authorization.clone();
+        let desired = match &workspace_endpoint {
+            Some(executor) => {
+                let facts = serde_json::to_value(&binding.execution_facts)?;
+                let facts_hash = crate::hash::canonical_json_hash(&facts);
+                format!(
+                    "{desired}:ssh:{}:{workspace_unavailable}:{facts_hash}",
+                    executor.id()
+                )
+                .into()
+            }
+            None => desired,
+        };
         Ok(RuntimeBundle {
             base: bundle_base(thread, snapshot),
             desired,
@@ -199,6 +218,12 @@ impl NativeModelConfiguration {
             application: None,
             is_current: Arc::new(move || {
                 !cancellation.is_cancelled()
+                    && (workspace_unavailable
+                        || (!workspace_lifetime.target_invalidated()
+                            && workspace_authorization.is_active()
+                            && workspace_endpoint
+                                .as_ref()
+                                .is_none_or(|executor| !executor.is_closed())))
                     && config_owner
                         .native_runtime_revision()
                         .is_ok_and(|current| current == revision)

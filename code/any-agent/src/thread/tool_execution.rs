@@ -414,20 +414,7 @@ impl Owner {
         executor: crate::tool::opaque::ExecutionAuthority,
         update: crate::model::ToolProgressUpdate,
     ) -> Result<(), ThreadError> {
-        if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
-            return Err(ThreadError::Closed);
-        }
-        if !self
-            .state
-            .tasks
-            .get(&caller)
-            .is_some_and(|task| task.status == task::TaskStatus::Running)
-        {
-            return Err(ThreadError::TaskAccessExpired);
-        }
-        if !executor.remains_authorized(&self.tools) {
-            return Err(ThreadError::ToolPermissionRevoked);
-        }
+        self.ensure_tool_observer(&caller, &executor)?;
         let accepted = match self.state.tool_progress.get(&caller) {
             Some(current) => current.bytes_after(&update),
             None => crate::model::ToolProgress::default().bytes_after(&update),
@@ -491,6 +478,37 @@ impl Owner {
             Some(current) => current.applied(&update),
             None => crate::model::ToolProgress::default().applied(&update),
         };
+        self.publish_tool_progress(caller, next);
+        Ok(())
+    }
+
+    pub(super) fn report_tool_execution_metadata(
+        &mut self,
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        execution: crate::model::ToolExecutionMetadata,
+    ) -> Result<(), ThreadError> {
+        self.ensure_tool_observer(&caller, &executor)?;
+        if execution.domain.trim().is_empty() {
+            return Err(ThreadError::InvalidToolExecutionMetadata);
+        }
+        let current = self.state.tool_progress.get(&caller);
+        if let Some(previous) = current.and_then(|progress| progress.execution()) {
+            return if previous == &execution {
+                Ok(())
+            } else {
+                Err(ThreadError::InvalidToolExecutionMetadata)
+            };
+        }
+        let next = match current {
+            Some(current) => current.with_execution(execution),
+            None => crate::model::ToolProgress::default().with_execution(execution),
+        };
+        self.publish_tool_progress(caller, next);
+        Ok(())
+    }
+
+    fn publish_tool_progress(&mut self, caller: String, next: crate::model::ToolProgress) {
         if let Some(task) = self.state.tasks.get(&caller) {
             self.event_bus.emit(events::CoreEvent::Live(
                 events::CoreLiveEvent::ToolProgress {
@@ -503,7 +521,6 @@ impl Owner {
         }
         self.state.tool_progress.insert(caller, next);
         self.publish_snapshot();
-        Ok(())
     }
 
     /// Latches a producer's typed reliable-output failure the moment the tool reports it.
@@ -521,13 +538,23 @@ impl Owner {
         executor: crate::tool::opaque::ExecutionAuthority,
         fault: Arc<cold::OutputStorageFault>,
     ) -> Result<(), ThreadError> {
+        self.ensure_tool_observer(&caller, &executor)?;
+        self.latch_storage_fault(fault.kind, fault.source.clone(), fault.obligation.clone());
+        Ok(())
+    }
+
+    fn ensure_tool_observer(
+        &self,
+        caller: &str,
+        executor: &crate::tool::opaque::ExecutionAuthority,
+    ) -> Result<(), ThreadError> {
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
             return Err(ThreadError::Closed);
         }
         if !self
             .state
             .tasks
-            .get(&caller)
+            .get(caller)
             .is_some_and(|task| task.status == task::TaskStatus::Running)
         {
             return Err(ThreadError::TaskAccessExpired);
@@ -535,7 +562,6 @@ impl Owner {
         if !executor.remains_authorized(&self.tools) {
             return Err(ThreadError::ToolPermissionRevoked);
         }
-        self.latch_storage_fault(fault.kind, fault.source.clone(), fault.obligation.clone());
         Ok(())
     }
 

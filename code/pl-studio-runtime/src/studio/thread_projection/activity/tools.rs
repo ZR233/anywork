@@ -118,6 +118,12 @@ fn tool_entry(state: &ThreadSnapshot, task: &TaskRecord) -> ThreadActivityToolEn
         ordinal: task.started_sequence,
         started_at: None,
         wait: wait_presentation(state, task),
+        background_execution: task
+            .acknowledgement
+            .as_ref()
+            .and_then(|_| state.tool_progress.get(&task.id))
+            .and_then(|progress| progress.execution())
+            .cloned(),
     }
 }
 

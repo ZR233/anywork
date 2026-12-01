@@ -341,18 +341,22 @@ async fn ssh_real_rust_dart_directory_leases() -> anyhow::Result<()> {
     let mut evidence = Vec::new();
     let observed: anyhow::Result<()> = async {
         manager
-            .save_server(SshServerProfile {
-                alias: "real-lsp-acceptance".into(),
-                host_name: required("PURE_SSH_TEST_SERVER")?,
-                port: std::env::var("PURE_SSH_TEST_PORT")
-                    .ok()
-                    .map(|p| p.parse())
-                    .transpose()?
-                    .unwrap_or(22),
-                username: required("PURE_SSH_TEST_USERNAME")?,
-                identity_file: std::env::var("PURE_SSH_TEST_IDENTITY").ok(),
-            })
-            .await?;
+            .save_server(
+                SshServerProfile {
+                    alias: "real-lsp-acceptance".into(),
+                    host_name: required("PURE_SSH_TEST_SERVER")?,
+                    port: std::env::var("PURE_SSH_TEST_PORT")
+                        .ok()
+                        .map(|p| p.parse())
+                        .transpose()?
+                        .unwrap_or(22),
+                    username: required("PURE_SSH_TEST_USERNAME")?,
+                    identity_file: std::env::var("PURE_SSH_TEST_IDENTITY").ok(),
+                },
+                |_| {},
+            )
+            .await?
+            .into_result()?;
         let base = manager
             .open_workspace_binding("real-lsp-acceptance", required("PURE_SSH_LSP_ROOT")?)
             .await?;

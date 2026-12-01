@@ -44,10 +44,25 @@ impl NativePatch {
 impl PatchBackend for NativePatch {
     async fn resolve_existing(&self, path: &str) -> PatchResult<PathBuf> {
         self.cancelled()?;
-        self.executor
+        let target = self
+            .executor
             .join_path(&self.cwd, path)
-            .map(|path| PathBuf::from(path.as_str()))
-            .map_err(PatchError::new)
+            .map_err(PatchError::new)?;
+        let fs = self.executor.fs();
+        // Compare existing entries in their target-side canonical spelling so
+        // a move to another spelling of its source can update it in place.
+        // Leave a final link intact for reject_symlink_write to reject.
+        let target = match fs
+            .symlink_metadata(&target)
+            .await
+            .map_err(PatchError::new)?
+        {
+            Some(metadata) if !metadata.is_symlink => {
+                fs.canonicalize(&target).await.map_err(PatchError::new)?
+            }
+            _ => target,
+        };
+        Ok(PathBuf::from(target.as_str()))
     }
     async fn resolve_for_write(&self, path: &str) -> PatchResult<PathBuf> {
         self.resolve_existing(path).await
@@ -148,6 +163,8 @@ pub(super) async fn apply(
     if patch.len() > PATCH_LIMIT {
         return Err(failure("patch exceeds 16 MiB".into()));
     }
+    // Single-target parsing rejects routing headers before target I/O, for
+    // both local requests and requests arriving through the helper protocol.
     let paths = pl_patch::affected_paths(patch).map_err(|error| failure(error.to_string()))?;
     let mut budget = DIAGNOSTIC_LIMIT + 256;
     for path in paths {

@@ -165,6 +165,11 @@ fn decode_reasoning_member(
     }
 }
 
+pub(crate) fn decode_execution(value: &serde_json::Value) -> Option<crate::ToolExecutionMetadata> {
+    let metadata: crate::ToolExecutionMetadata = serde_json::from_value(value.clone()).ok()?;
+    (!metadata.domain.trim().is_empty()).then_some(metadata)
+}
+
 fn decode_tool_call_member(
     record: &HistoryEventRecord,
     envelope: &EventPayloadEnvelope,
@@ -216,6 +221,11 @@ fn decode_tool_call_member(
         turn_id: record.turn_id.clone(),
         tool_name: tool_name.clone(),
         presentation_contract: envelope.meta.presentation_contract.clone(),
+        execution: envelope
+            .data
+            .get("execution")
+            .and_then(decode_execution)
+            .map(Box::new),
         status,
         summary: tool_name,
         arguments,
@@ -409,6 +419,7 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
                 seq,
                 turn_id,
                 presentation_contract,
+                execution,
                 status,
                 summary,
                 arguments,
@@ -424,6 +435,7 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
                 seq: new_seq,
                 turn_id: new_turn_id,
                 presentation_contract: new_contract,
+                execution: new_execution,
                 status: new_status,
                 summary: new_summary,
                 arguments: new_args,
@@ -442,6 +454,9 @@ pub fn merge_work_group_member(existing: &mut WorkGroupMember, incoming: WorkGro
             }
             if new_contract.is_some() {
                 *presentation_contract = new_contract;
+            }
+            if execution.is_none() {
+                *execution = new_execution;
             }
             *status = new_status;
             if !new_summary.is_empty() {

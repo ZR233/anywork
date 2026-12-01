@@ -271,30 +271,66 @@ impl ConnectorManager {
         }
         let tool_workspace =
             ToolWorkspace::new(AgentWorkspace::local(&workspace).with_session_id(&id));
-        let commands = pl_tool::command::ExecutorCommandBackend::local(&workspace)?;
-        let execution = commands.binding();
-        let binding = StudioCommandBinding {
-            commands: commands.with_child_environment(std::collections::BTreeMap::from([(
-                "UV_PROJECT_ENVIRONMENT".into(),
-                workspace
-                    .join(paths.python_environment())
-                    .to_string_lossy()
-                    .into_owned(),
-            )])),
-            workspace: tool_workspace.clone(),
-            access: pl_tool::exec::CommandAccess::HostGranted,
-        };
+        let execution = pl_tool::command::ExecutorCommandBackend::local(&workspace)?.binding();
         let host = self.studio_host().context("connector host is closed")?;
         let mut capabilities = config.runtime.tool_capabilities.clone();
         capabilities.ask_user = false;
+        let mut lease = pl_tool::execution_domain::ExecutionDomainLease::new(
+            execution.clone(),
+            "local",
+            Some(paths.clone()),
+        )
+        .with_patch_capability(
+            capabilities
+                .workspace_files
+                .then(|| tool_workspace.workspace().mutability()),
+        );
+        if capabilities.exec {
+            lease = lease.with_executor_commands(
+                pl_tool::environment::ExecutionEnvironment::detect_local(),
+                std::collections::BTreeMap::from([(
+                    "UV_PROJECT_ENVIRONMENT".into(),
+                    workspace
+                        .join(paths.python_environment())
+                        .to_string_lossy()
+                        .into_owned(),
+                )]),
+                Arc::new(
+                    resources
+                        .command_archive(Arc::new(execution.files()), directory.join("transfers")),
+                ),
+            );
+        }
+        let domains = pl_tool::execution_domain::ThreadExecutionDomains::single(
+            tool_workspace.clone(),
+            lease,
+            "Workspace",
+            Some("local".into()),
+        )
+        .with_local_host_alias()?;
+        let binding = StudioCommandBinding {
+            execution: execution.clone(),
+            domains: Arc::new(domains),
+        };
+        if lane
+            .resident
+            .as_ref()
+            .is_some_and(|resident| resident.agent.id() != id)
+        {
+            lane.retire().await?;
+        }
+        let commands = lane
+            .resident
+            .as_ref()
+            .map(|resident| resident.agent.commands.clone())
+            .unwrap_or_else(|| Arc::new(pl_tool::command::CommandProcessManager::unbound()));
         let mut tools = StudioThreadTools::with_command_processes(
             StudioWorkspaceTools {
                 binding,
                 store: resources.clone(),
-                host_scratch: directory.join("transfers"),
                 capabilities: capabilities.clone(),
             },
-            None,
+            Some(commands.clone()),
         )
         .await?;
         tools = crate::agent_host::tools::image_generation(
@@ -319,13 +355,6 @@ impl ConnectorManager {
             tools = tools
                 .with_skills(catalog.discovery_sources())?
                 .with_local_skill_management(catalog, tool_workspace.clone())?;
-        }
-        if lane
-            .resident
-            .as_ref()
-            .is_some_and(|resident| resident.agent.id() != id)
-        {
-            lane.retire().await?;
         }
         if capabilities.mcp {
             let resolved = self
@@ -364,15 +393,12 @@ impl ConnectorManager {
                 tools = tools.with_mcp(runtime.acquire_turn_lease().await?)?;
             }
         }
-        let mut facts = crate::agent_host::tools::session_files_fact(&tool_workspace)
-            .into_iter()
-            .collect::<Vec<_>>();
-        facts.push(any_agent::thread::RuntimeFact {
+        let facts = vec![any_agent::thread::RuntimeFact {
             source_id: "connector.reply".into(),
             content: vec![ContextContent::Text {
                 text: platform.instructions().into(),
             }],
-        });
+        }];
         let tools = tools.with_tools(
             crate::studio::runtime::session_tools::connector_registrations(
                 self.clone(),
@@ -395,6 +421,7 @@ impl ConnectorManager {
                 &calls,
                 resources.clone(),
                 file_tx,
+                commands,
             )
             .await?;
             lane.resident = Some(ResidentSession { agent, files });

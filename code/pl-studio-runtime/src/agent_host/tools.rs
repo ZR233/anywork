@@ -60,36 +60,97 @@ pub(crate) fn session_notes(
     Ok(())
 }
 
-use pl_tool::workspace::ToolWorkspace;
+use any_agent::{context::ContextContent, thread::RuntimeFact};
+use pl_tool::execution_domain::{ExecutionDomainStatus, ThreadExecutionDomains};
 
-/// Latest `studio.session-files` fact from the bound layout, not a second string source.
-pub(crate) fn session_files_fact(
-    workspace: &ToolWorkspace,
-) -> Option<any_agent::thread::RuntimeFact> {
-    let files = workspace.workspace().session_files()?;
-    let posix = |path: std::path::PathBuf| path.to_string_lossy().replace('\\', "/");
-    let text = format!(
-        "Current execution workspace root: {}. Use this current root even if older history refers to a previous workspace.\n\
-         Execution-side session files for this Thread (workspace-relative):\n\
-         scratch: {}\n\
-         artifacts: {}\n\
-         commands: {}\n\
-         uploads: {}\n\
-         Python environment: {} (create on demand with `uv venv <path>`, then use `uv pip --python <path>`; never install into global Python).\n\
-         These paths belong to the current workspace root and execution target. \
-         They are not the host's internal session database, transfer cache, or \
-         another Thread's directories.",
-        posix(workspace.root().to_owned()),
-        posix(files.scratch()),
-        posix(files.artifacts()),
-        posix(files.commands()),
-        posix(files.uploads()),
-        posix(files.python_environment()),
+pub(crate) fn execution_facts(domains: &ThreadExecutionDomains) -> Vec<RuntimeFact> {
+    use std::fmt::Write;
+
+    let mut platform = String::from(
+        "Platform\nThe default execution domain is workspace (the project). exec_command and apply_patch select a domain per call; ordinary file, Git, LSP and image tools stay on workspace. Use host for Studio host files and skills. Files do not synchronize across domains.\n",
     );
-    Some(any_agent::thread::RuntimeFact {
-        source_id: "studio.session-files".into(),
-        content: vec![any_agent::context::ContextContent::Text { text: text.into() }],
-    })
+    let mut files = String::from(
+        "Execution-side session paths are absolute on the listed target. Read command captures on their original domain or through the original task receipt. Create uploads only when needed; create the Python environment with `uv venv <path>`, then install with `uv pip --python <path>`. Never install into global Python.\n",
+    );
+    for summary in domains.summaries() {
+        let domain = summary.id.as_str();
+        let state = match &summary.status {
+            ExecutionDomainStatus::Ready => "Ready".to_owned(),
+            ExecutionDomainStatus::Unavailable(reason) => format!("Unavailable ({reason})"),
+        };
+        let canonical = domains
+            .canonical_domain_id(domain)
+            .ok()
+            .map(|id| id.as_str());
+        let alias = canonical.filter(|id| *id != domain);
+        let _ = writeln!(
+            platform,
+            "- {domain}: {} · {state} · os={} · arch={} · shell={} · default_cwd={} · transport={} · exec_command={} · apply_patch={}{}",
+            summary.display_label,
+            summary.os.as_deref().unwrap_or("unknown"),
+            summary.arch.as_deref().unwrap_or("unknown"),
+            summary
+                .shell
+                .map(|shell| shell.as_str())
+                .unwrap_or("unavailable"),
+            summary.default_cwd.as_deref().unwrap_or("unknown"),
+            summary.transport.as_deref().unwrap_or("unknown"),
+            summary.commands,
+            matches!(
+                summary.patch,
+                Some(pl_tool::workspace::WorkspaceMutability::ReadWrite)
+            ),
+            alias
+                .map(|id| format!(" · alias of {id}"))
+                .unwrap_or_default(),
+        );
+        if alias.is_some() {
+            continue;
+        }
+        let layout = domains
+            .lease(domain)
+            .ok()
+            .and_then(|lease| lease.session_files())
+            .or_else(|| {
+                (domain == "workspace")
+                    .then(|| domains.workspace().workspace().session_files())
+                    .flatten()
+            });
+        if let (Some(root), Some(layout)) = (summary.default_cwd.as_deref(), layout) {
+            let _ = writeln!(files, "- {domain}");
+            for (label, relative) in [
+                ("scratch", layout.scratch()),
+                ("artifacts", layout.artifacts()),
+                ("commands", layout.commands()),
+                ("uploads", layout.uploads()),
+                ("Python environment", layout.python_environment()),
+            ] {
+                let path = if summary.os.as_deref() == Some("windows") {
+                    std::path::Path::new(root)
+                        .join(relative)
+                        .display()
+                        .to_string()
+                } else {
+                    format!("{}/{}", root.trim_end_matches('/'), relative.display())
+                };
+                let _ = writeln!(files, "  {label}: {path}");
+            }
+        }
+    }
+    vec![
+        runtime_text_fact(PLATFORM_SOURCE, platform),
+        runtime_text_fact(SESSION_FILES_SOURCE, files),
+    ]
+}
+
+pub(crate) const PLATFORM_SOURCE: &str = "studio.platform";
+pub(crate) const SESSION_FILES_SOURCE: &str = "studio.session-files";
+
+pub(crate) fn runtime_text_fact(source: &str, text: String) -> RuntimeFact {
+    RuntimeFact {
+        source_id: source.into(),
+        content: vec![ContextContent::Text { text: text.into() }],
+    }
 }
 
 /// The provider route and registered search functions share the same resolved plan.
@@ -134,4 +195,88 @@ pub(crate) fn image_generation(
         )?);
     }
     Ok(tools)
+}
+
+#[cfg(test)]
+mod execution_fact_tests {
+    use super::*;
+    use pl_tool::{
+        command::WorkspaceExecutionBinding,
+        execution_domain::{ExecutionDomainId, ExecutionDomainLease},
+        workspace::{AgentWorkspace, SessionFiles, ToolWorkspace},
+    };
+
+    #[test]
+    fn execution_facts_keep_domain_layouts_and_semantics_across_executor_generations()
+    -> anyhow::Result<()> {
+        let project = tempfile::tempdir()?;
+        let host = tempfile::tempdir()?;
+        let facts = || -> anyhow::Result<Vec<RuntimeFact>> {
+            let binding = WorkspaceExecutionBinding::new(
+                pl_remote_helper::Executor::local()?,
+                project.path().to_str().unwrap(),
+            )?;
+            let domains = ThreadExecutionDomains::single(
+                ToolWorkspace::new(AgentWorkspace::local(project.path())),
+                ExecutionDomainLease::new(binding, "local", Some(SessionFiles::new("facts"))),
+                "Project",
+                Some("local".into()),
+            )
+            .with_domain(
+                ExecutionDomainId::new("host")?,
+                ExecutionDomainLease::new(
+                    WorkspaceExecutionBinding::new(
+                        pl_remote_helper::Executor::local()?,
+                        host.path().to_str().unwrap(),
+                    )?,
+                    "local",
+                    Some(SessionFiles::flat("facts")),
+                ),
+                "Studio host",
+                Some("local".into()),
+                None,
+            )?;
+            Ok(execution_facts(&domains))
+        };
+        let first = facts()?;
+        assert_eq!(
+            first,
+            facts()?,
+            "executor generation is not model-visible semantics"
+        );
+        assert_eq!(
+            first
+                .iter()
+                .map(|fact| fact.source_id.as_str())
+                .collect::<Vec<_>>(),
+            ["studio.platform", "studio.session-files"]
+        );
+        let text = |fact: &RuntimeFact| {
+            fact.content
+                .iter()
+                .map(|part| match part {
+                    ContextContent::Text { text } => text.to_string(),
+                    _ => panic!("execution facts contain text only"),
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let platform = text(&first[0]);
+        assert!(platform.contains("- workspace: Project"));
+        assert!(platform.contains("- host: Studio host"));
+        assert!(platform.contains("exec_command=false"));
+        let files = text(&first[1]).replace('\\', "/");
+        assert!(
+            files.contains(&format!("{}/temp/commands", host.path().display()).replace('\\', "/"))
+        );
+        assert!(!files.contains(&format!("{}/.anywork", host.path().display()).replace('\\', "/")));
+        assert!(files.contains(
+            &format!("{}/.anywork/sessions/", project.path().display()).replace('\\', "/")
+        ));
+        assert!(
+            !host.path().join("temp").exists(),
+            "fact projection created host directories"
+        );
+        Ok(())
+    }
 }

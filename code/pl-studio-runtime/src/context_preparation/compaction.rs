@@ -139,7 +139,7 @@ impl StudioCompaction {
             exclude_workflow_tools(&mut request.model, &excluded_tool_ids);
         }
         // Source summarization must see the committed source instructions, not the target repair.
-        let source_context = request.committed_context.clone();
+        let mut source_context = request.committed_context.clone();
         let mut instruction_repair = restore_current_instructions(
             &mut request,
             &self.base_instructions,
@@ -152,6 +152,11 @@ impl StudioCompaction {
         {
             instruction_repair.mutations.push(mutation);
         }
+        super::facts::reconcile_project_document(
+            &mut request,
+            &mut instruction_repair.replacement,
+            &mut source_context,
+        );
         let facts = current_facts(&request, mode.as_deref())?;
         let unchanged = |inputs| ContextPreparation::Prepared {
             excluded_tool_ids: excluded_tool_ids.clone(),
@@ -248,6 +253,23 @@ impl StudioCompaction {
         } else {
             request.committed_context.clone()
         };
+        let retained = model_request
+            .context
+            .records
+            .iter()
+            .filter(|record| {
+                use crate::agent_host::tools::{PLATFORM_SOURCE, SESSION_FILES_SOURCE};
+                use crate::instruction::PROJECT_INSTRUCTIONS_SOURCE;
+                use any_agent::context::ContextSource;
+
+                // These facts are restored from their current owners after replacement.
+                // Their text cannot be reliably removed once paraphrased into a summary.
+                !matches!(&record.source, ContextSource::RuntimeFact { source_id }
+                    if matches!(source_id.as_str(), PROJECT_INSTRUCTIONS_SOURCE | PLATFORM_SOURCE | SESSION_FILES_SOURCE))
+            })
+            .cloned()
+            .collect();
+        model_request.context.records = retained;
         model_request.attempt_id = call.inference_id.clone();
         model_request.members = Some(members);
         let mut options = self.options.clone();

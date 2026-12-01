@@ -102,8 +102,7 @@ pub(super) struct NativeToolBinding<'a> {
 }
 
 /// Spec fields that remain role-owned after the shared finish has bound the model.
-pub(super) struct NativeSpecParts<'a> {
-    pub workspace: &'a ToolWorkspace,
+pub(super) struct NativeSpecParts {
     pub preparation_guard: Option<crate::thread_assembler::ThreadPreparationGuard>,
     pub agent_controls: Vec<Registration>,
     pub max_model_steps: any_agent::thread::ModelStepLimit,
@@ -298,7 +297,7 @@ impl StudioThreadFactory {
         }
     }
 
-    pub(super) fn compose_native_spec(parts: NativeSpecParts<'_>) -> StudioThreadSpec {
+    pub(super) fn compose_native_spec(parts: NativeSpecParts) -> StudioThreadSpec {
         StudioThreadSpec {
             workspace_usage: parts.workspace_usage,
             preparation_guard: parts.preparation_guard,
@@ -312,9 +311,7 @@ impl StudioThreadFactory {
             model: parts.model,
             current: parts.current,
             initial_context: parts.initial_context,
-            initial_runtime_facts: crate::agent_host::tools::session_files_fact(parts.workspace)
-                .into_iter()
-                .collect(),
+            initial_runtime_facts: Vec::new(),
             initial_extensions: parts.initial_extensions,
             tools: Vec::new(),
             resources: ResourceAccess::new(parts.store),

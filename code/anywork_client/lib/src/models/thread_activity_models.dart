@@ -48,6 +48,36 @@ enum ThreadActivityArgumentsKind { commandLine, opaque, streaming, unavailable }
 /// 一条活跃工具调用的执行状态；活动条目不会是 [finished]。
 enum ThreadActivityToolState { running, awaitingApproval, cancelling, finished }
 
+/// Target confirmed by the original tool, including local domain aliases.
+final class ToolExecutionMetadata {
+  const ToolExecutionMetadata({
+    required this.domain,
+    this.requestedDomain,
+    this.targetLabel,
+    this.transport,
+    this.cwd,
+  });
+
+  final String domain;
+  final String? requestedDomain;
+  final String? targetLabel;
+  final String? transport;
+  final String? cwd;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ToolExecutionMetadata &&
+      domain == other.domain &&
+      requestedDomain == other.requestedDomain &&
+      targetLabel == other.targetLabel &&
+      transport == other.transport &&
+      cwd == other.cwd;
+
+  @override
+  int get hashCode =>
+      Object.hash(domain, requestedDomain, targetLabel, transport, cwd);
+}
+
 /// 活动里的活跃工具条目；`summary` 是命令行摘要或工具名称。
 final class ThreadActivityToolEntry {
   const ThreadActivityToolEntry({
@@ -60,6 +90,7 @@ final class ThreadActivityToolEntry {
     this.ordinal,
     this.startedAt,
     this.wait,
+    this.backgroundExecution,
   });
 
   final String callId;
@@ -71,6 +102,7 @@ final class ThreadActivityToolEntry {
   final int? ordinal;
   final int? startedAt;
   final ThreadWaitPresentationView? wait;
+  final ToolExecutionMetadata? backgroundExecution;
 
   /// 单行工具预览：命令行摘要优先，缺完整参数时为工具名称。
   String get singleLineLabel {
@@ -90,7 +122,8 @@ final class ThreadActivityToolEntry {
             state == other.state &&
             ordinal == other.ordinal &&
             startedAt == other.startedAt &&
-            wait == other.wait;
+            wait == other.wait &&
+            backgroundExecution == other.backgroundExecution;
   }
 
   @override
@@ -104,6 +137,7 @@ final class ThreadActivityToolEntry {
     ordinal,
     startedAt,
     wait,
+    backgroundExecution,
   );
 }
 

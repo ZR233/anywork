@@ -41,9 +41,9 @@ Studio 的普通桌面根智能体（`root`）、外部机器人根智能体、�
    - **`local`（默认）**：直接使用项目的规范根目录。
    - **`worktree`（独立工作树）**：在创建会话时从项目 Git 仓库的当前 `HEAD` 派生出独立的 Git 工作树（checkout）作为该会话的工作区根目录。
 2. **子智能体预设工作区模式（`Profile Workspace Mode`）**：定义子智能体相对于所属根会话工作区根（下称“会话根”）的隔离方式，共四种模式：
-   - **`unrestricted`（无额外限制）**：子智能体直接使用会话根（若根会话本身为 `worktree` 模式，则子智能体同样严格受限于该会话工作树内）。
+   - **`unrestricted`（无额外限制）**：子智能体直接使用会话根，专用工作区文件工具继承根会话的真实工作区边界。
    - **`directory`（受限目录写）**：子智能体仍以会话根为工作区根目录，但通过 `writablePaths` 限制内置文件写工具仅能修改指定的相对子目录前缀（外加该线程自身的 `scratch/` 与 `artifacts/` 临时目录许可，见 [04](./04-security.md)）。这属于合作式工具边界而非操作系统沙箱，终端命令、Git 与 MCP 仍需依靠提示词纪律遵守边界。
-   - **`worktree`（独立子工作树）**：为该子智能体创建独立的 Git 工作树，路径边界强制设为严格受限（`Confined`），工作树内部全部可写。派发前检查调用方主智能体实际执行目录的 Git 状态，存在已暂存、未暂存或未跟踪的待提交文件时明确拒绝并提示先完成 commit；无有效 `HEAD` 时要求先创建初始 commit。干净后固定该实际目录准入时的 `HEAD` 为基线，不改用项目主仓库另一分支的提交。主智能体自身位于工作树时采用相同规则；不自动提交、stash、复制脏改动、拉取远端或修改忽略规则。
+   - **`worktree`（独立子工作树）**：为该子智能体创建独立的 Git 工作树，专用文件工具使用 `Confined` 工作树根，域选择和命令、补丁权限遵循 [04](./04-security.md)。派发前检查调用方主智能体实际执行目录的 Git 状态，存在已暂存、未暂存或未跟踪的待提交文件时明确拒绝并提示先完成 commit；无有效 `HEAD` 时要求先创建初始 commit。干净后固定该实际目录准入时的 `HEAD` 为基线，不改用项目主仓库另一分支的提交。主智能体自身位于工作树时采用相同规则；不自动提交、stash、复制脏改动、拉取远端或修改忽略规则。
    - **`review`（同境只读审查）**：在派发时指定被审查子智能体（`reviewTargetAgentId`），直接绑定其已冻结且经核验的实际工作区 assignment，不按租约有无重新猜测目录。审查智能体不选择独立工作树模式，不创建、不持有被审工作树所有权，也不继承被审查者的 `writablePaths`；“只审查、不改业务代码”由审查预设提示词保障。允许审查未提交改动，不套用独立工作树创建前的干净要求。
 
 会话目录中的继承路径表达所属根会话关系，不等同于子智能体的实际执行根。创建、恢复和最终关闭分别核验该目录关系、冻结的工作区 assignment、实际物理身份，以及所属工作树或借用收据；独立子工作树与其 reviewer 的 assignment 可以不同于继承路径。不得要求二者相等，也不得为通过退休校验改写既有目录身份。
@@ -95,7 +95,7 @@ effort = "high"
 
 ACP子任务可在 `spawn_agent.acpConfig` 中显式提供有序的 `{ id, value }` 数组；值为对端声明的选项值ID或布尔值，不是Native模型路由。该参数仅在ACP Profile分支暴露，Native目标拒绝非空ACP配置。省略时使用服务端新会话默认值，不隐式继承父会话。宿主在首条消息前逐项通过原ACP配置端口校验、设置并回读，并在全部设置后再次核对最终请求值；动态选项改变、非法值或服务端失败均阻止首消息，不静默回退模型。配置失败保留已创建成员和真实 `messageAccepted=false` 回执供检查或关闭，不伪造未创建、接受成功或Native模型身份。会话配置不写入Profile、账号定义或Native冻结路由。
 
-Native 与 ACP 适配共用同一协作所有者。ACP 的宿主 MCP 工具使用 `anywork_` 前缀，工具集合、HTTP/stdio 传输选择、实例与提示词边界见 [28.12](./28-acp.md#2812-host-mcp-与宿主指令)。同一 Host MCP 还按原能力提供普通会话的工作区工具；SSH child 的 ACP 仍在宿主运行，业务工具冻结其原工作区执行绑定，不在远程启动第二代理。Profile 与模型选择查询从同一已发布目录派生；自动选模仅适用于 Native child，ACP Profile 始终校验当前用户级定义。ACP 不接受 Native 模型覆盖、`writablePaths`、structured review 或 Native workflow，ACP 父也不主持依赖 Native 父执行上下文的 review/自动返修。ACP v1 的基础 stdio MCP 不要求公告 HTTP 能力，普通 child 也不获得递归派发权限。创建回执的 `model` 和发送回执的 `sequence` 对 ACP 省略，不能伪造 Native 路由或持久接受序号。
+Native 与 ACP 适配共用同一协作所有者。ACP 的宿主 MCP 工具使用 `anywork_` 前缀，工具集合、HTTP/stdio 传输选择、实例与提示词边界见 [28.12](./28-acp.md#2812-host-mcp-与宿主指令)。同一 Host MCP 还按原能力提供普通会话的工作区工具；SSH child 的 ACP 仍在宿主运行，业务工具冻结其原工作区执行绑定，并在本基线中显式仅装配业务 `workspace` 域集合（不因共用工具注册表而隐式向外部 ACP 代理开放 `host` 域），不在远程启动第二代理。Profile 与模型选择查询从同一已发布目录派生；自动选模仅适用于 Native child，ACP Profile 始终校验当前用户级定义。ACP 不接受 Native 模型覆盖、`writablePaths`、structured review 或 Native workflow，ACP 父也不主持依赖 Native 父执行上下文的 review/自动返修。ACP v1 的基础 stdio MCP 不要求公告 HTTP 能力，普通 child 也不获得递归派发权限。创建回执的 `model` 和发送回执的 `sequence` 对 ACP 省略，不能伪造 Native 路由或持久接受序号。
 
 - **可信调用上下文**：`AgentCallContext` 是不支持反序列化的进程内值，只携带调用成员 `AgentId`、宿主可信 `call_id` 与本次调用的取消令牌。会话由已绑定的所有者确定，默认 `ThreadId` 从 `AgentThreadIdentity` 解析，不接受模型指定调用者身份。Native 适配器先核验冻结工具绑定、本次成员实例及实际 `CallContext`，再转换为业务上下文；同名成员重新物化不能使旧工具绑定重新取得资格。调用取消不成为已发布 child 的生命周期令牌。
 - **成员关系与操作资格分开**：根成员、直接 child、后代与同会话判定只使用目录提交的 `session_id / agent_id / parent_agent_id / thread_id`；驻留实例引用这些冻结事实，冷成员沿原目录读取，不启动执行或扫描历史。Native `parent_id` 或快照不能作为公共关系算法的回退。准备期预约仍由原所有者登记并计入容量；已发布、关闭中、永久显式关闭及实例代次资格沿原准入边界裁决，不能以“正在执行”证明成员归属。

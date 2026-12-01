@@ -92,9 +92,39 @@ pub fn permission_denied(source: impl std::error::Error + Send + Sync + 'static)
     }
 }
 
+pub(super) fn domain_error(
+    error: crate::execution_domain::ExecutionDomainError,
+    context: &crate::invocation::WorkspaceInvocation,
+) -> ToolError {
+    use crate::execution_domain::ExecutionDomainError;
+    if matches!(
+        error,
+        ExecutionDomainError::InvalidId(_) | ExecutionDomainError::Unknown(_)
+    ) {
+        return super::ExecInputError(pl_tool_command::process::input::ExecInputError {
+            code: "exec.invalid_arguments",
+            field: Some("domain".into()),
+            detail: error.to_string(),
+            source: None,
+        })
+        .into_tool_error();
+    }
+    let output = ToolOutput::json(serde_json::json!({
+        "taskId": current_receipt(context),
+        "processStarted": false,
+        "diagnostic": {
+            "code": "exec.target_unavailable",
+            "detail": error.to_string(),
+            "nextAction": "select_available_domain_from_platform",
+        },
+    }));
+    ToolError::new(error).with_output(output)
+}
+
 pub(super) fn start_error(
     error: crate::command::CommandRunError,
     context: &crate::invocation::WorkspaceInvocation,
+    execution: Option<&any_agent::model::ToolExecutionMetadata>,
 ) -> ToolError {
     #[derive(Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -117,17 +147,29 @@ pub(super) fn start_error(
         diagnostic: StartDiagnostic {
             code: error.failure,
             detail: prefix(&detail, 4096),
-            next_action: if matches!(
-                error.failure,
-                crate::command::CommandRunFailure::ArgumentOutOfRange
-            ) {
-                "correct_arguments"
-            } else {
-                "inspect_original_task_do_not_reexecute"
+            next_action: match error.failure {
+                crate::command::CommandRunFailure::ArgumentOutOfRange => "correct_arguments",
+                crate::command::CommandRunFailure::TargetUnavailable => {
+                    "select_available_domain_from_platform"
+                }
+                _ => "inspect_original_task_do_not_reexecute",
             },
         },
     };
-    let output = serde_json::to_value(&receipt).map(ToolOutput::json);
+    let output = serde_json::to_value(&receipt).and_then(|mut data| {
+        let Some(execution) = execution else {
+            return Ok(ToolOutput::json(data));
+        };
+        let execution = serde_json::to_value(execution)?;
+        data["execution"] = execution.clone();
+        let content = any_agent::context::ContextContent::Text {
+            text: data.to_string().into(),
+        };
+        Ok(ToolOutput::new(
+            pl_agent_tool::ToolResult::from_data(data, vec![content])
+                .with_details(serde_json::json!({ "execution": execution })),
+        ))
+    });
     let error = ToolError::new(error);
     match output {
         Ok(output) => error.with_output(output),

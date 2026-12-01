@@ -225,6 +225,8 @@ pub struct SavedToolProgress {
     pub source_run_id: RuntimeEpoch,
     pub version: u64,
     pub parts: Vec<SavedToolProgressPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<crate::model::ToolExecutionMetadata>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +242,7 @@ impl SavedToolProgress {
         Self {
             source_run_id,
             version: progress.version(),
+            execution: progress.execution().cloned(),
             parts: progress
                 .parts()
                 .iter()
@@ -255,7 +258,7 @@ impl SavedToolProgress {
     /// Rebuilds a complete observation baseline, not an executable task or an append lineage.
     pub fn restore(&self) -> Result<crate::model::ToolProgress, CurrentError> {
         self.validate()?;
-        Ok(crate::model::ToolProgress::new(
+        Ok(crate::model::ToolProgress::from_current(
             self.version,
             self.parts
                 .iter()
@@ -267,6 +270,7 @@ impl SavedToolProgress {
                     )
                 })
                 .collect(),
+            self.execution.clone(),
         ))
     }
 
@@ -282,6 +286,10 @@ impl SavedToolProgress {
         })?;
         if bytes > crate::model::MAX_TOOL_PROGRESS_BYTES
             || self.parts.len() > crate::model::MAX_TOOL_PROGRESS_PARTS
+            || self
+                .execution
+                .as_ref()
+                .is_some_and(|execution| execution.domain.trim().is_empty())
         {
             return Err(CurrentError::InvalidToolPreview);
         }

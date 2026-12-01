@@ -167,11 +167,7 @@ pub(in crate::studio) fn attach(
             item.id
         )));
     }
-    let state = ExecutionShape::Tool(
-        tool.clone()
-            .with_user_input(Some(user_input))
-            .with_wait(tool.wait().cloned()),
-    );
+    let state = ExecutionShape::Tool(tool.clone().with_user_input(Some(user_input)));
     *item = item.clone().with_state(state);
     Ok(())
 }

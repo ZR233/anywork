@@ -168,6 +168,10 @@ impl StudioRuntime {
                     original.association_only == member.association_only,
                     "delete backend changed"
                 );
+                super::archive_freeze::merge_host_execution(
+                    &mut original.host_execution,
+                    &member.host_execution,
+                )?;
                 if original.execution == PreparationBinding::Unbound {
                     original.execution = member.execution;
                 } else {
@@ -176,6 +180,8 @@ impl StudioRuntime {
                         "delete member rebound its execution endpoint"
                     );
                 }
+                original.execution_removal_started |= member.execution_removal_started;
+                original.execution_deleted |= member.execution_deleted;
             }
             operation.changed()?;
             self.store
@@ -205,13 +211,12 @@ impl StudioRuntime {
             // as a whole; archive temp migration/cleanup would only traverse them twice.
             // Worktrees may contain this member's entire execution SessionFiles root.
             for member in &mut operation.members {
-                member.execution_removal_started = false;
                 member.host_removal_started = false;
                 if member.association_only {
                     member.execution_deleted = true;
                     member.host_deleted = true;
                 } else if let PreparationBinding::Bound { identity } = &member.execution {
-                    member.execution_deleted = archive
+                    member.execution_deleted |= archive
                         .worktrees
                         .iter()
                         .any(|worktree| worktree.cleaned && identity.within(&worktree.identity));
@@ -332,6 +337,17 @@ impl StudioRuntime {
                             .await,
                         );
                     }
+                }
+                if member.host_execution.is_some() {
+                    failures.record(
+                        "删除宿主执行域目录",
+                        deletion_step(
+                            &member.identity.thread_id,
+                            "删除宿主执行域目录",
+                            self.delete_host_execution(&mut operation, index),
+                        )
+                        .await,
+                    );
                 }
                 if !member.host_deleted {
                     failures.record(
@@ -556,6 +572,183 @@ impl StudioRuntime {
                 self.store.save_thread_delete(operation).await?;
             }
             return Err(error.into());
+        }
+        Ok(())
+    }
+
+    async fn delete_host_execution(
+        &self,
+        operation: &mut ThreadDeleteOperation,
+        index: usize,
+    ) -> Result<()> {
+        use crate::studio::store::host_execution::{
+            directory_exists, removal_may_have_started, remove_directory,
+        };
+        let member = operation.members[index].clone();
+        let entry = member
+            .host_execution
+            .as_ref()
+            .context("missing host execution cleanup entry")?
+            .clone();
+        let paths = self.store.paths();
+        entry.require_root(&paths.host_execution_workspace(
+            &member.identity.workspace_id,
+            &member.identity.thread_id,
+        )?)?;
+        let allocation_id = entry.allocation_id.clone();
+        if entry.cleaned
+            && let Some(id) = &allocation_id
+            && let Some(owner) = self
+                .store
+                .host_execution_allocation(&member.identity.thread_id)
+                .await?
+            && owner.identity == member.identity
+            && owner.allocation_id == *id
+            && owner.removed
+        {
+            return Ok(());
+        }
+        let exists = self
+            .store
+            .verify_host_execution_allocation(
+                &member.identity,
+                &entry.root,
+                entry.allocation_id.as_deref(),
+            )
+            .await?;
+        let mut operation_id = entry.temp_operation_id.clone();
+        if entry
+            .archive_temp_intent
+            .as_ref()
+            .is_some_and(|intent| intent.removal_started && !intent.cleaned)
+            && let Some(id) = &allocation_id
+        {
+            if operation_id.is_none() {
+                let new_id = crate::studio::new_id("host-temp-removal");
+                let mut retained = operation.clone();
+                retained.members[index]
+                    .host_execution
+                    .as_mut()
+                    .expect("host duty")
+                    .temp_operation_id = Some(new_id.clone());
+                retained.changed()?;
+                self.store.save_thread_delete(&retained).await?;
+                *operation = retained;
+                operation_id = Some(new_id);
+            }
+            self.store
+                .retain_host_temp_removal(
+                    &member.identity.thread_id,
+                    id,
+                    operation_id
+                        .as_deref()
+                        .expect("retained operation identity"),
+                )
+                .await?;
+        }
+        if let Some(id) = &allocation_id {
+            self.store
+                .reconcile_absent_host_temp(&member.identity.thread_id, id)
+                .await?;
+        }
+        let settled = if let (Some(id), Some(operation_id)) = (&allocation_id, &operation_id) {
+            self.store
+                .host_temp_removals(&member.identity.thread_id, id)
+                .await?
+                .get(operation_id)
+                == Some(&crate::studio::store::host_execution::HostTempRemovalState::Settled)
+        } else {
+            false
+        };
+        if exists {
+            // A legacy/undecodable predecessor cannot prove that a smaller removal settled.
+            // Keep the strict read local to the independent domain that needs this evidence.
+            self.store
+                .thread_archive(&ArchiveScope::Thread(member.identity.root_id.clone()))
+                .await?;
+            self.store
+                .thread_archive(&ArchiveScope::Workspace(
+                    member.identity.workspace_id.clone(),
+                ))
+                .await?;
+            ensure!(
+                entry.archive_temp_intent.is_some(),
+                "host deletion lacks original archive temp progress; existing root preserved"
+            );
+        }
+        if entry
+            .archive_temp_intent
+            .as_ref()
+            .is_some_and(|intent| intent.removal_started && !intent.cleaned)
+        {
+            let temp = entry
+                .root
+                .join(SessionFiles::flat(&member.identity.thread_id).temp());
+            ensure!(
+                settled || !exists || !directory_exists(paths.home(), &temp).await?,
+                "original archive temp removal is unresolved; host root and replacement preserved"
+            );
+            // The original temp is absent. Persist its reconciliation before a larger effect.
+            let mut reconciled = operation.clone();
+            reconciled.members[index]
+                .host_execution
+                .as_mut()
+                .expect("frozen host duty")
+                .archive_temp_intent
+                .as_mut()
+                .expect("original archive intent")
+                .cleaned = true;
+            reconciled.changed()?;
+            self.store.save_thread_delete(&reconciled).await?;
+            *operation = reconciled;
+        }
+        if exists {
+            ensure!(!entry.removal_started, unresolved_removal("宿主执行域目录"));
+            let mut intent = operation.clone();
+            intent.members[index]
+                .host_execution
+                .as_mut()
+                .expect("frozen journal entry")
+                .removal_started = true;
+            intent.changed()?;
+            self.store.save_thread_delete(&intent).await?;
+            *operation = intent;
+            self.store
+                .begin_host_root_removal(
+                    &member.identity.thread_id,
+                    allocation_id
+                        .as_deref()
+                        .context("host root removal has no allocation identity")?,
+                )
+                .await?;
+            if let Err(error) = remove_directory(paths.home(), &entry.root).await {
+                if !removal_may_have_started(&error) {
+                    let mut refused = operation.clone();
+                    refused.members[index]
+                        .host_execution
+                        .as_mut()
+                        .expect("frozen journal entry")
+                        .removal_started = false;
+                    refused.changed()?;
+                    self.store.save_thread_delete(&refused).await?;
+                    *operation = refused;
+                }
+                return Err(error.into());
+            }
+        }
+        let mut completed = operation.clone();
+        completed.members[index]
+            .host_execution
+            .as_mut()
+            .expect("frozen journal entry")
+            .cleaned = true;
+        completed.changed()?;
+        self.store.save_thread_delete(&completed).await?;
+        *operation = completed;
+        if let Some(id) = &allocation_id {
+            self.store
+                .confirm_host_root_removal(&member.identity.thread_id, id)
+                .await?;
         }
         Ok(())
     }
@@ -808,18 +1001,32 @@ fn delete_members(archive: &ThreadArchiveOperation) -> Vec<DeleteMember> {
             },
             execution_deleted: false,
             host_deleted: false,
+            host_execution: member
+                .host_execution
+                .as_ref()
+                .map(|entry| entry.for_delete()),
             execution_removal_started: false,
             host_removal_started: false,
         })
-        .chain(archive.private_members.iter().map(|member| DeleteMember {
-            association_only: false,
-            identity: member.identity.clone(),
-            host_session: member.host_session.clone(),
-            execution: member.binding.clone(),
-            execution_deleted: false,
-            host_deleted: false,
-            execution_removal_started: false,
-            host_removal_started: false,
+        .chain(archive.private_members.iter().map(|member| {
+            DeleteMember {
+                association_only: false,
+                identity: member.identity.clone(),
+                host_session: member.host_session.clone(),
+                execution: member.binding.clone(),
+                execution_deleted: member
+                    .workspace_cleanup
+                    .is_some_and(|progress| progress.cleaned),
+                host_deleted: false,
+                host_execution: member
+                    .host_execution
+                    .as_ref()
+                    .map(|entry| entry.for_delete()),
+                execution_removal_started: member
+                    .workspace_cleanup
+                    .is_none_or(|progress| progress.removal_started),
+                host_removal_started: false,
+            }
         }))
         .collect()
 }

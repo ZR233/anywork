@@ -53,7 +53,7 @@ pub(super) async fn connect(
         McpExecutionContext::Remote { commands } => {
             let cwd =
                 commands.resolve_protocol_cwd(config.cwd.as_deref().map(std::path::Path::new))?;
-            commands.validate_cwd(&cwd).await?;
+            let cwd = commands.validate_workspace_cwd(&cwd).await?;
             (command_name.clone(), config.args.clone(), Some(cwd))
         }
     };

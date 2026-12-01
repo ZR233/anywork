@@ -18,6 +18,8 @@ final class TimelineToolPresentation {
     this.error,
     this.taskId,
     this.workingDirectory,
+    this.execution,
+    this.argumentsReference,
     this.exitCode,
     this.timedOut = false,
     this.attachments = const [],
@@ -41,6 +43,8 @@ final class TimelineToolPresentation {
   final String? error;
   final String? taskId;
   final String? workingDirectory;
+  final ToolExecutionMetadata? execution;
+  final BodyRef? argumentsReference;
   final int? exitCode;
   final bool timedOut;
   final List<ThreadAttachmentView> attachments;

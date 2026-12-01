@@ -34,7 +34,9 @@ pub async fn prepare_session_files<B>(backend: &B, files: &SessionFiles) -> Resu
 where
     B: WorkspaceFileBackend,
 {
-    ensure_pool_gitignore(backend, SESSIONS_POOL).await?;
+    if !files.is_flat() {
+        ensure_pool_gitignore(backend, SESSIONS_POOL).await?;
+    }
     create_directory(backend, files.scratch()).await?;
     create_directory(backend, files.artifacts()).await?;
     create_directory(backend, files.commands()).await?;
@@ -56,11 +58,17 @@ where
 ///
 /// # Errors
 /// Returns backend I/O or workspace-escape errors from the underlying file backend.
-pub async fn prepare_command_capture<B>(backend: &B, capture_file: &Path) -> Result<()>
+pub async fn prepare_command_capture<B>(
+    backend: &B,
+    capture_file: &Path,
+    files: Option<&SessionFiles>,
+) -> Result<()>
 where
     B: WorkspaceFileBackend,
 {
-    ensure_pool_gitignore(backend, SESSIONS_POOL).await?;
+    if !files.is_some_and(SessionFiles::is_flat) {
+        ensure_pool_gitignore(backend, SESSIONS_POOL).await?;
+    }
     let Some(parent) = capture_file.parent() else {
         return Ok(());
     };

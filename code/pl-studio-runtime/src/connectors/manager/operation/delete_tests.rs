@@ -89,6 +89,7 @@ async fn delete_bot_retries_the_original_lane_without_discarding_failed_history(
         &host.connector_calls(),
         FileResourceStore::new(session_dir.join("resources")),
         file_tx,
+        Arc::new(pl_tool::command::CommandProcessManager::unbound()),
     )
     .await?;
     let (thread, channel) = agent.storage_test_handles();

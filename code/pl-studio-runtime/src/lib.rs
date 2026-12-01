@@ -160,6 +160,9 @@ mod tool_review;
 
 mod startup_timing;
 
+/// Physical execution target confirmed by the original tool invocation.
+pub use any_agent::model::ToolExecutionMetadata;
+
 #[cfg(all(test, target_os = "linux"))]
 #[path = "../tests/support/acp_transport_fixture.rs"]
 mod acp_transport_fixture;

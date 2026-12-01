@@ -74,7 +74,7 @@ impl ProcessExecutor for PipeOwner {
     async fn run(&self, request: ProcessRequest) -> io::Result<CommandOutputSnapshot> {
         assert_eq!(request.timeout.as_secs(), 17);
         assert_eq!(request.max_output_bytes, 65536);
-        assert!(!request.allow_workspace_escape);
+        assert_eq!(request.domain.as_deref(), Some("cloud-gpu"));
         assert!(!request.cancellation.is_cancelled());
         let mut child = tokio::process::Command::new("sh")
             .arg("-c")
@@ -149,11 +149,11 @@ async fn exec_and_stdin_use_one_actual_pipe_and_preserve_domain_output() {
     let exec_owner = owner.clone();
     let running = tokio::spawn(async move {
         exec.execute(
-            r#"{"command":"cat; printf err >&2","interactive":true,"timeoutSeconds":17,"maxOutputChars":100000}"#
+            r#"{"command":"cat; printf err >&2","domain":"cloud-gpu","interactive":true,"timeoutSeconds":17,"maxOutputChars":100000}"#
                 .into(),
             ExecContext {
                 process: exec_owner,
-                allow_workspace_escape: false,
+
                 cancellation: CancellationToken::new(),
             },
         )
@@ -222,7 +222,7 @@ async fn invalid_exec_never_admits_a_process() {
                 raw.into(),
                 ExecContext {
                     process: owner.clone(),
-                    allow_workspace_escape: false,
+
                     cancellation: CancellationToken::new(),
                 },
             )

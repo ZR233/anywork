@@ -18,11 +18,12 @@ pub use catalog::build_skill_suggestions_from_catalog;
 pub use catalog::{SKILLS_USAGE_INSTRUCTION, resolve_local_readonly_skill_sources};
 pub use provider::{
     ExecutorSkillProvider, FileSystemSkillProvider, FrozenSkillCatalog, SkillCandidate,
-    SkillDefinition, SkillDirectorySource, SkillDiscoveryReport, SkillDiscoverySourceSummary,
-    SkillDiscoverySources, SkillInvocationPolicy, SkillLoadInvocation, SkillProvider,
-    SkillProviderId, SkillProviderInvalidator, SkillProviderObservation, SkillProviderRegistration,
-    SkillProviderRequest, SkillRegistry, SkillResourceBase, SkillSummary, SkillUserInvocationLoad,
-    SkillWinnerSummary, discover_local_skills, local_skill_registry,
+    SkillDefinition, SkillDirectorySource, SkillDirectoryTarget, SkillDiscoveryReport,
+    SkillDiscoverySourceSummary, SkillDiscoverySources, SkillInvocationPolicy, SkillLoadInvocation,
+    SkillProvider, SkillProviderId, SkillProviderInvalidator, SkillProviderObservation,
+    SkillProviderRegistration, SkillProviderRequest, SkillRegistry, SkillResourceBase,
+    SkillSummary, SkillUserInvocationLoad, SkillWinnerSummary, discover_local_skills,
+    local_skill_registry,
 };
 pub use scanning::{
     list_support_files, project_skill_dir_for_create, read_skill_file, support_file_path,

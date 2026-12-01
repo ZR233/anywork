@@ -28,13 +28,13 @@ SSH EOF、SSH 退出、h2 致命错误或 Disconnect 使 owner 一次进入 Clos
 
 write 必须显式 finish 才校验长度、flush 和发布；flush 不发布，shutdown 返回 Unsupported。ReplaceAtomic 与 CreateNew 使用同目录临时文件，分别原子替换或排他发布；取消或不完整传输保留旧目标。Append 允许留下已写前缀。响应丢失可能发生在发布之后，只报告未知。单执行器复制一次在目标端完成，递归复制不跟随符号链接，复制链接项本身；其他重解析点明确拒绝；跨执行器由产品泵送 reader 到 writer。Overwrite 合并目录并保留无关目标项；FailIfExists 在目标 OS 发布时排他拒绝已有目标，rename 跨设备明确失败，不降级为复制再删除。排他重命名复用目标系统能力：[Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)、[Apple RENAME_EXCL](https://developer.apple.com/documentation/foundation/urlresourcekey/volumesupportsexclusiverenamingkey)、[Windows MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)，底层不支持时保留原始错误。
 
-补丁文本一次送至目标，由共享 `pl-patch` 算法按顺序执行。16 MiB 请求和 1 MiB 报告分别预检；不提供跨文件事务。产品在同一写锁内预检 Add/Delete/Update 和 Move 两端的冻结授权及可写目录，返回有序报告或结构化部分失败，按实际已知变更通知 LSP，不重放。已经开始的 native I/O 由登记任务持有并等待，取消观察不丢弃在途系统操作。
+补丁文本由工具层在单一入口提取可选 `*** Domain: <domain>` 路由头并剥离后，将不含路由头的干净补丁一次送至目标执行器，由共享 `pl-patch` 算法按顺序执行；`pl-remote-helper` 等单目标执行后端收到任何 `*** Domain:` 路由头必须显式拒绝（不升级 helper 线协议版本，不静默忽略或二次路由）。16 MiB 请求和 1 MiB 报告分别预检；不提供跨文件事务。产品按 `(stable_endpoint_identity, canonical_target_path)` 持有协同写锁（并观察取消），预检 Add/Delete/Update 和 Move 两端的只读约束及显式 `writablePaths`（不因路径位于工作区外而跳过 `writablePaths` 检查），返回有序报告或结构化部分失败，并仅向绑定同一物理执行器且匹配订阅根目录的 LSP 监听器发送变更通知，不重放。已经开始的 native I/O 由登记任务持有并等待，取消观察不丢弃在途系统操作。
 
 HTTP 在选择的执行侧由 reqwest 发起，使用该侧 DNS、代理、TLS 和 token 环境。状态码、多值原始头和响应体交给 MCP；显式 Authorization 优先。Host 默认仅同源 307/308，SSH 默认不重定向。JSON 可复用有限字节，流式请求不整份缓存。合法提前响应可停止未完成上传并保留完整响应；取消本次交换不关闭共享连接。
 
 ## 22.3 工具装配与 SSH 配置
 
-模型使用相同工具名称与结构。普通 exec、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child；server 不解析 MCP/LSP。文件工具与临时目录通过同一个 `ExecutorWorkspaceFileBackend` 操作两种执行位置，命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
+模型使用相同工具名称与结构。SSH 原生会话同时装配默认 `workspace`（远端目标机）与 `host`（Studio 宿主机）两个执行域，并经 `TargetInfo.arch` 透传远端真实架构；`exec_command`（`domain` 字段）与 `apply_patch`（`*** Domain:` 头）共享同一多域能力，且都不附加“禁止越出工作区”的范围封锁。普通 exec、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child；server 不解析 MCP/LSP。文件工具与临时目录通过同一个 `ExecutorWorkspaceFileBackend` 操作各执行域（SSH 远端工作区与 `<Studio home>/host-workspaces/<ws-key>/<thread-key>/` 彼此独立），命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
 
 Windows 本地 `TargetPath` 的相对路径投影按完整组件比较，并识别同一盘符或 UNC 卷的常规与 verbatim 前缀。长文件的 canonical 结果可能必须保留 `\\?\`，即使工作区根可以简化；比较不改变实际 I/O 路径、不折叠文件名大小写或 `..`，仍须先执行原有物理路径与链接边界校验。
 
@@ -60,14 +60,15 @@ Host <alias>
 
 SSH 项目支持 local 与 worktree；后者在远端仓库的 `.anywork/worktrees/<root-thread-id>/session` 中建立受管 Git 工作树。租约与生命周期按 [12.5](./12-collaboration.md#125-git-工作树worktree生命周期与故障恢复)，归档清理按 [17.16](./17-studio-storage.md#1716-会话归档与临时数据清理)。离线不表示目录不存在，失败保留原责任；不以递归目录删除兜底 Git 移除，也不清理未知目录或用户原件。
 
-持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。权限由真实工作区边界、调用授权和 writablePaths 决定；仅因为执行位置为 SSH 不强加 WorkspaceOnly。Host 授权仅能放宽 HostPermitted，不能放宽只读或真实 confined 边界。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。
+持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给所选执行域绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。执行域（`domain`）仅选择目标机器，不再保留 `CommandAccess`（`WorkspaceOnly` / `HostGranted` / `HostApproval`）或 `allow_workspace_escape`；专用工作区文件工具继续遵守真实 `Confined` 边界，`apply_patch` 与 `exec_command` 不设越出工作区限制但仍严格执行只读约束、显式 `writablePaths` 写纪律与存在目录校验。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。
 
 SSH 固定使用 `-T/-x` 与建连超时，不注入 ServerAliveInterval/ServerAliveCountMax，用户 OpenSSH 配置继续生效。应用关闭先等待依赖 SSH 的工具、MCP/LSP 和生产者，再关闭 SSH owner。顶栏外部终端是用户独立启动的交互会话，不承载本协议、不随 Studio 退出终止。SSH 项目技能与桌面只读用户／系统来源的合并规则见 [10](./10-skills.md)。
 
 ## 22.4 凭据、路径与持久化
 
 系统直接调用 `PATH` 中的系统 OpenSSH，完整复用用户的 `ssh_config`、`known_hosts`、`ProxyJump`、`ssh-agent` 与显式配置的代理转发（agent forwarding）：
-- **密码凭据存储与 `SSH_ASKPASS` 非交互注入**：认证支持 `ssh-agent`、公钥文件及可选的 SSH 密码。SSH 密码与模型供应商 API 密钥共用同一套操作系统凭据库（`CredentialStore`，账户键名为 `ssh:<alias>`，编辑语义支持 `Preserve`、`Replace` 与 `Clear`）或当前进程内存会话租约，严禁写入 `~/.ssh/config`、SQLite、DTO、日志、辅助进程参数、环境变量或远端协议；删除受管主机时同步清除对应系统凭据。当存在可用密码时，本地 OpenSSH 子进程通过受控临时 `SSH_ASKPASS` 脚本（配合 `SSH_ASKPASS_REQUIRE=force`）从本地子进程专属环境变量完成非交互密码注入。
+- **密码凭据存储与 `SSH_ASKPASS` 非交互注入**。认证支持 `ssh-agent`、公钥文件及可选的 SSH 密码。持久密码使用与模型供应商 API 密钥共用的操作系统凭据库 `CredentialStore`，账户键名为 `ssh:<alias>`。会话密码保存在 Studio 进程内存。编辑支持 `Preserve`、`Replace` 和 `Clear`。有可用密码时，OpenSSH 通过受控临时 `SSH_ASKPASS` 脚本和该子进程专属的环境变量取得密码。
+- **凭据撤销顺序**。删除受管主机时，Studio 在别名锁内先校验管理归属，再清除系统凭据，最后提交配置删除。清除失败时保留原配置与授权以便重试。凭据已清除且配置写入失败时，Studio 撤销旧工作区域的授权、退休原连接并返回文件错误。认证结果只在发起尝试仍持有当前缓存身份时更新凭据，失败时恢复该尝试之前已确认的值。
 - **免密优先探测与服务端认证方式判据**：每次建立连接固定遵循“免密优先”顺序——先以 `BatchMode=yes` 非交互探测 `ssh-agent` 与公钥文件（含默认私钥、`IdentityFile` 与 `ProxyJump`）；若免密探测成功则直接完成连接，不弹出密码输入框。仅当免密探测以认证失败结束，且 OpenSSH 失败诊断 `Permission denied (<methods>)` 表明服务端接受密码类认证（方法列表包含 `password` 或 `keyboard-interactive`，或方法列表缺失）时，才通过 `StudioError` 的 `details` 字段（`sshErrorKind: "authenticationFailed"` 与布尔值 `sshPasswordOffered`）通知 GUI 弹出密码输入框；若服务端仅公布 `publickey` 等非密码认证方式（`sshPasswordOffered: false`），GUI 不弹出密码框，而是就地提示需配置密钥或 `ssh-agent`。前端与 SDK 仅消费这两个类型化字段，不解析 OpenSSH `stderr` 原始文本。
 - **打开远程项目窗口契约**：Studio 的「打开远程项目」窗口绑定 `~/.ssh/config` 中的一个 `Host` 别名，仅接受该服务器上的绝对 POSIX 目录路径（不解析 `~`、相对路径、`ssh://` URI 或 `user@host:path`）。目录导航与手动输入路径均须先经 `browseRemoteDirectories` 获取权威目录列表；仅当路径已验证且与当前输入一致时才允许提交给 `openRemoteProject`，并在目录刷新及显式选中意图采纳该权威项目后才关闭窗口。浏览与打开操作严格串行化，失败时保留窗口与用户输入供原地修正重试。
 - **产品数据库结构与历史迁移**：Studio 数据库不设独立的 SSH 服务器表，远端项目通过 `projects.ssh_alias` 可空列直接引用 `~/.ssh/config` 中的 `Host` 别名（本地项目按 `path` 唯一，远端项目按 `(ssh_alias, path)` 唯一且保存权威 POSIX 路径）。在数据库版本 `v20 → v21` 升级时，启动协调器先备份产品库，再将旧 `ssh_servers` 表中的记录幂等迁移为 `~/.ssh/config` 管理块，并在同一事务内将 `projects.ssh_server_id` 重写为最终别名后删除旧表。

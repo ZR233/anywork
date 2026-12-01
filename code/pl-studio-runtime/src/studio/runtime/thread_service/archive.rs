@@ -5,12 +5,18 @@ use anyhow::{Context, Result, ensure};
 use pl_tool::workspace::{SessionFiles, SessionTempBackend, path_safety};
 
 use super::super::StudioRuntime;
+use crate::studio::store::host_execution::{
+    directory_exists, removal_may_have_started, remove_directory,
+};
 use crate::studio::{
     records::DirectoryMember,
     store::thread_archive::{
-        ArchiveMember, ArchivePhase, ArchiveScope, PrivateArchiveMember, ThreadArchiveOperation,
+        ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, PrivateArchiveMember,
+        ThreadArchiveOperation,
     },
-    store::thread_preparation::{PreparationBinding, PreparationIdentity, PreparationSave},
+    store::thread_preparation::{
+        PreparationBinding, PreparationIdentity, PreparationRemovalProgress, PreparationSave,
+    },
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
 };
 
@@ -20,6 +26,7 @@ pub(super) enum ArchivePurpose {
     Delete,
 }
 
+#[derive(Clone, Copy)]
 enum ArchiveTempTarget {
     Public(usize),
     Private(usize),
@@ -123,6 +130,14 @@ impl StudioRuntime {
                     );
                     member.binding = frozen.execution.clone();
                 }
+                let progress = member
+                    .workspace_cleanup
+                    .get_or_insert(PreparationRemovalProgress {
+                        removal_started: false,
+                        cleaned: false,
+                    });
+                progress.removal_started |= frozen.execution_removal_started;
+                progress.cleaned |= frozen.execution_deleted;
                 continue;
             }
             let binding = if frozen.execution == PreparationBinding::Unbound {
@@ -148,6 +163,7 @@ impl StudioRuntime {
                     execution: identity.clone(),
                     host_cleaned: false,
                     execution_cleaned: false,
+                    host_execution: frozen.host_execution.as_ref().cloned(),
                 });
             } else {
                 archive.private_members.push(PrivateArchiveMember {
@@ -155,6 +171,10 @@ impl StudioRuntime {
                     host_session: frozen.host_session.clone(),
                     host_temp,
                     binding,
+                    workspace_cleanup: Some(PreparationRemovalProgress {
+                        removal_started: frozen.execution_removal_started,
+                        cleaned: frozen.execution_deleted,
+                    }),
                     stopped: record.as_ref().is_some_and(|record| record.stopped),
                     save: record
                         .as_ref()
@@ -162,6 +182,7 @@ impl StudioRuntime {
                     retired: record.as_ref().is_some_and(|record| record.retired),
                     host_cleaned: false,
                     execution_cleaned: false,
+                    host_execution: frozen.host_execution.as_ref().cloned(),
                 });
             }
         }
@@ -261,13 +282,175 @@ impl StudioRuntime {
             .map(ArchiveTempTarget::Public)
             .chain((0..operation.private_members.len()).map(ArchiveTempTarget::Private))
             .collect::<Vec<_>>();
+        for &target in &targets {
+            self.clean_archive_host_execution(operation, target).await?;
+        }
+        self.clean_archive_worktrees(operation).await?;
         for target in targets {
             self.clean_archive_temp_target(operation, target).await?;
         }
-        self.clean_archive_worktrees(operation).await?;
         operation.phase = ArchivePhase::Cleaned;
         operation.changed()?;
         self.store.save_thread_archive(operation).await
+    }
+
+    async fn clean_archive_host_execution(
+        &self,
+        operation: &mut ThreadArchiveOperation,
+        target: ArchiveTempTarget,
+    ) -> Result<()> {
+        fn journal(
+            operation: &mut ThreadArchiveOperation,
+            target: ArchiveTempTarget,
+        ) -> &mut Option<HostExecutionCleanup> {
+            match target {
+                ArchiveTempTarget::Public(index) => &mut operation.members[index].host_execution,
+                ArchiveTempTarget::Private(index) => {
+                    &mut operation.private_members[index].host_execution
+                }
+            }
+        }
+        let identity = match target {
+            ArchiveTempTarget::Public(index) => {
+                let member = &operation.members[index];
+                PreparationIdentity {
+                    workspace_id: member.workspace_id.clone(),
+                    thread_id: member.thread_id.clone(),
+                    parent_id: member.parent_id.clone(),
+                    root_id: member.root_id.clone(),
+                }
+            }
+            ArchiveTempTarget::Private(index) => {
+                let member = &operation.private_members[index];
+                ensure!(
+                    member.stopped && member.retired && member.save != PreparationSave::Required,
+                    "private producer/save ACK is pending"
+                );
+                member.identity.clone()
+            }
+        };
+        use crate::studio::store::host_execution::HostTempRemovalState;
+        let Some(mut entry) = journal(operation, target).clone() else {
+            return Ok(());
+        };
+        let paths = self.store.paths();
+        entry.require_root(
+            &paths.host_execution_workspace(&identity.workspace_id, &identity.thread_id)?,
+        )?;
+        let owned_root = self
+            .store
+            .verify_host_execution_allocation(
+                &identity,
+                &entry.root,
+                entry.allocation_id.as_deref(),
+            )
+            .await?;
+        let temp = entry
+            .root
+            .join(SessionFiles::flat(&identity.thread_id).temp());
+        let exists = owned_root && directory_exists(paths.home(), &temp).await?;
+        let allocation_id = entry.allocation_id.clone();
+        let mut ledger = match &allocation_id {
+            Some(id) => {
+                self.store
+                    .host_temp_removals(&identity.thread_id, id)
+                    .await?
+            }
+            None => Default::default(),
+        };
+        // A journal may predate the independent ledger. Import its pending fence,
+        // never another operation's completion, before considering a side effect.
+        if entry.removal_started
+            && !entry.cleaned
+            && let Some(id) = &allocation_id
+        {
+            let operation_id = match entry.temp_operation_id.clone() {
+                Some(id) => id,
+                None => {
+                    let id = crate::studio::new_id("host-temp-removal");
+                    let mut retained = operation.clone();
+                    journal(&mut retained, target)
+                        .as_mut()
+                        .expect("host duty")
+                        .temp_operation_id = Some(id.clone());
+                    retained.changed()?;
+                    self.store.save_thread_archive(&retained).await?;
+                    *operation = retained;
+                    entry.temp_operation_id = Some(id.clone());
+                    id
+                }
+            };
+            self.store
+                .retain_host_temp_removal(&identity.thread_id, id, &operation_id)
+                .await?;
+            ledger = self
+                .store
+                .host_temp_removals(&identity.thread_id, id)
+                .await?;
+        }
+        let pending = ledger
+            .values()
+            .any(|state| *state == HostTempRemovalState::Pending);
+        ensure!(
+            !pending || !exists,
+            "original host temp operation is unresolved; same-name target preserved"
+        );
+        if entry.cleaned && !pending {
+            return Ok(());
+        }
+        let settled = entry
+            .temp_operation_id
+            .as_ref()
+            .is_some_and(|id| ledger.get(id) == Some(&HostTempRemovalState::Settled));
+        if exists && !settled {
+            let id = allocation_id
+                .as_deref()
+                .context("host removal has no allocation identity")?;
+            let operation_id = crate::studio::new_id("host-temp-removal");
+            let mut intent = operation.clone();
+            let value = journal(&mut intent, target).as_mut().expect("host duty");
+            value.removal_started = true;
+            value.cleaned = false;
+            value.temp_operation_id = Some(operation_id.clone());
+            intent.changed()?;
+            self.store.save_thread_archive(&intent).await?;
+            *operation = intent;
+            self.store
+                .begin_host_temp_removal(&identity.thread_id, id, &operation_id)
+                .await?;
+            if let Err(error) = remove_directory(paths.home(), &temp).await {
+                if !removal_may_have_started(&error) {
+                    let mut refused = operation.clone();
+                    let entry = journal(&mut refused, target).as_mut().expect("host duty");
+                    entry.removal_started = false;
+                    // This attempt had no effects. A retry must acquire a new operation,
+                    // rather than treating its settled no-op as successful temp removal.
+                    entry.temp_operation_id = None;
+                    refused.changed()?;
+                    self.store.save_thread_archive(&refused).await?;
+                    *operation = refused;
+                    self.store
+                        .finish_host_temp_removal(&identity.thread_id, id, &operation_id)
+                        .await?;
+                }
+                return Err(error.into());
+            }
+        }
+        let mut completed = operation.clone();
+        journal(&mut completed, target)
+            .as_mut()
+            .expect("host duty")
+            .cleaned = true;
+        completed.changed()?;
+        self.store.save_thread_archive(&completed).await?;
+        *operation = completed;
+        if let Some(id) = &allocation_id {
+            // The allocation fence is settled only after the original journal ACK.
+            self.store
+                .reconcile_absent_host_temp(&identity.thread_id, id)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn clean_archive_temp_target(
@@ -330,6 +513,7 @@ impl StudioRuntime {
                                 execution: identity.clone(),
                                 host_cleaned: member.host_cleaned,
                                 execution_cleaned: false,
+                                host_execution: None,
                             },
                         )
                         .await?;
@@ -503,13 +687,14 @@ mod ssh_tests {
             )?,
             host_cleaned: false,
             execution_cleaned: false,
+            host_execution: None,
         };
         let mut changed = profile.clone();
         changed.username = "different-identity".into();
-        ssh.save_server(changed).await?;
+        ssh.save_server(changed, |_| {}).await?.into_result()?;
         let mismatch = clean_execution_temp(&ssh, &member).await.unwrap_err();
         assert!(mismatch.to_string().contains("frozen SSH endpoint"));
-        ssh.save_server(profile).await?;
+        ssh.save_server(profile, |_| {}).await?.into_result()?;
         let mut peer = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
             drop(stream); // Real SSH transport loss before a helper can report any path fact.

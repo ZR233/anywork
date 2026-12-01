@@ -60,6 +60,136 @@ String _showFilesEnvelope() => jsonEncode({
 
 void main() {
   testWidgets(
+    'execution summary precedes large argument reads and survives a failed window',
+    (tester) async {
+      const reference = BodyRef(
+        databaseId: 'db',
+        bodyId: 'args',
+        ownerEventId: 'command',
+        bodyKey: 'tool.arguments',
+        role: 'toolArguments',
+        byteLength: 70000,
+      );
+      final call = WorkGroupToolCall(
+        id: 'call:command',
+        seq: 1,
+        callId: 'command',
+        toolName: 'exec_command',
+        status: 'succeeded',
+        summary: 'exec_command',
+        presentationContract: 'builtin.exec@2',
+        bodies: const [reference],
+        payloadJson: jsonEncode({
+          'contract': 'anywork.event/1',
+          'type': 'tool',
+          'data': {
+            'invocation': {
+              'toolCallId': 'command',
+              'name': 'exec_command',
+              'presentationContract': 'builtin.exec@2',
+            },
+            'state': {'kind': 'succeeded'},
+            'execution': {'domain': 'host', 'cwd': '/host/probe'},
+          },
+        }),
+      );
+      var reads = 0;
+      await tester.pumpWidget(
+        _host(
+          TimelineFeedContent(
+            identity: call,
+            isActive: () => true,
+            readBodyWindow: (ref, {required offset, required maxBytes}) async {
+              reads++;
+              expect(ref, reference);
+              throw StateError('argument storage offline');
+            },
+            child: WorkGroupMemberView(member: call),
+          ),
+        ),
+      );
+      expect(reads, 0);
+      expect(find.textContaining('/host/probe'), findsOneWidget);
+      await tester.tap(find.textContaining('host · '));
+      await tester.pumpAndSettle();
+      expect(reads, 1);
+      expect(find.textContaining('argument storage offline'), findsOneWidget);
+      expect(find.text('/host/probe'), findsOneWidget);
+      expect(find.textContaining('host · '), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'execution target arrives on a quiet call and survives history decoding',
+    (tester) async {
+      const requested = '{"command":"pwd","domain":"host","cwd":"sub"}';
+      const actual = ToolExecutionMetadata(
+        requestedDomain: 'host',
+        domain: 'workspace',
+        cwd: '/repo/sub',
+      );
+      Future<void> show(
+        String status, {
+        ToolExecutionMetadata? execution,
+        Map<String, Object?>? saved,
+      }) => tester.pumpWidget(
+        _host(
+          WorkGroupMemberView(
+            member: WorkGroupToolCall(
+              id: 'call:pwd',
+              seq: 1,
+              callId: 'pwd',
+              toolName: 'exec_command',
+              presentationContract: 'builtin.exec@2',
+              status: status,
+              summary: 'pwd',
+              arguments: requested,
+              execution: execution,
+              bodies: const [],
+              payloadJson: jsonEncode({
+                'contract': 'anywork.event/1',
+                'type': 'tool',
+                'data': {
+                  'invocation': {
+                    'toolCallId': 'pwd',
+                    'name': 'exec_command',
+                    'presentationContract': 'builtin.exec@2',
+                  },
+                  'state': {'kind': status},
+                  'execution': ?saved,
+                },
+                'bodies': [inlineBody('tool.arguments', requested)],
+              }),
+            ),
+          ),
+        ),
+      );
+      await show('succeeded');
+      expect(find.textContaining('host'), findsNothing);
+      expect(find.textContaining('workspace'), findsNothing);
+      for (final state in ['running', 'backgroundStarted']) {
+        await show(state, execution: actual);
+        expect(find.textContaining('workspace · '), findsOneWidget);
+        expect(find.textContaining('/repo/sub'), findsOneWidget);
+        expect(find.textContaining('host'), findsNothing);
+      }
+      await show(
+        'succeeded',
+        saved: {
+          'requestedDomain': 'host',
+          'domain': 'workspace',
+          'cwd': '/repo/sub',
+        },
+      );
+      expect(find.textContaining('workspace · '), findsOneWidget);
+      expect(find.textContaining('/repo/sub'), findsOneWidget);
+      await tester.tap(find.textContaining('workspace · '));
+      await tester.pumpAndSettle();
+      expect(find.text('/repo/sub'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
     'stopped work-group tool keeps authored result, reason, and BodyRef data',
     (tester) async {
       const data = {'messageAccepted': false};

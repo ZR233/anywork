@@ -154,7 +154,9 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
             .context("original execution")?
             .id()
             .to_owned();
-        let expected_output = format!("Skill: {SKILL}\nResource: SKILL.md\n\n{document}");
+        let directory = dunce::canonicalize(&skill)?;
+        let directory = directory.to_str().context("UTF-8 skill directory")?;
+        let expected_output = format!("Skill: {SKILL}\nResource: SKILL.md\nSource: Directory {directory:?} on execution domain \"workspace\". Read support files through this skill view using `filePath` relative to the skill. Run bundled scripts in that domain using paths under this directory.\n\n{document}");
         ensure!(
             support::tool_output(&env.root_provider, CALL)? == expected_output,
             "model did not receive the complete native skill preview"

@@ -9,7 +9,6 @@ mod container;
 mod container_path;
 mod executor;
 mod independent;
-mod ops;
 mod patch;
 mod schema;
 

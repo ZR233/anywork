@@ -18,6 +18,8 @@ pub(in crate::studio) struct DeleteMember {
     pub execution: PreparationBinding,
     pub execution_deleted: bool,
     pub host_deleted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_execution: Option<super::thread_archive::HostExecutionCleanup>,
     // A record written before these fences existed cannot prove non-execution. Sealed records
     // can establish Unstarted before Removing commits; already-Removing records stay unknown.
     #[serde(default = "unresolved_removal")]
@@ -199,6 +201,18 @@ impl StudioStore {
     ) -> Result<()> {
         use super::thread_archive::ArchiveScope;
         use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+        ensure!(
+            operation
+                .members
+                .iter()
+                .all(|member| member.execution_deleted
+                    && member.host_deleted
+                    && member
+                        .host_execution
+                        .as_ref()
+                        .is_none_or(|entry| entry.cleaned)),
+            "delete phase precedes independent execution cleanup"
+        );
         let tx = self.database().begin().await?;
         // A deletion already in Removing when this build starts may predate the
         // transfer transaction. Its published project projection still needs retirement.

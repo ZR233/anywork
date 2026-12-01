@@ -93,6 +93,13 @@ impl StudioThreadFactory {
                 saved.extensions.contains_key("studio.mode"),
                 "saved Mode migration preserved its identity"
             );
+            if project.ssh_alias.is_some() {
+                crate::instruction::discard_frozen_remote_project_documents(&mut saved).map_err(
+                    |error| resource_error("migrate remote project instructions", error),
+                )?;
+            }
+            current.state.context = saved.context.clone();
+            current.state.runtime_facts = saved.runtime_facts.clone();
             current.state.extensions = saved.extensions.clone();
             current.state.extension_sequence = saved.extension_sequence;
         }
@@ -306,7 +313,6 @@ impl StudioThreadFactory {
             },
         )?;
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
-            workspace: &prepared.workspace,
             preparation_guard: prepared.binding_guard.take(),
             agent_controls,
             max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,

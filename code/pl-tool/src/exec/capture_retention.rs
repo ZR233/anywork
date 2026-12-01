@@ -1,9 +1,9 @@
 //! Archive only a target-confirmed prefix. Unknown output cannot be recovered by replay.
-use super::{CommandOutputArchive, ExecFailure};
+use super::{ExecFailure, FrozenCommandOutputArchive};
 use crate::command::CommandOutputSnapshot;
 use any_agent::{context::ResourceReference, tool::opaque::ToolError};
-pub(super) async fn retain<A: CommandOutputArchive>(
-    archive: &A,
+pub(super) async fn retain(
+    archive: &dyn FrozenCommandOutputArchive,
     thread_id: &str,
     snapshot: &CommandOutputSnapshot,
     stream: crate::command::CommandCaptureStream,
@@ -13,7 +13,7 @@ pub(super) async fn retain<A: CommandOutputArchive>(
             "capture length is unknown; output was not archived".into(),
         ))
     })?;
-    let reference = archive.retain(thread_id, snapshot, stream).await?;
+    let reference = archive.retain_capture(thread_id, snapshot, stream).await?;
     reference.validate().map_err(ToolError::new)?;
     Ok(reference)
 }

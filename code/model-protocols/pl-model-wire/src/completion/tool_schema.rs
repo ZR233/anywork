@@ -13,9 +13,11 @@ pub use hosted_output_schema::{
     HOSTED_OUTPUT_SCHEMA_DIALECT, HostedOutputSchemaError, HostedOutputSchemaResources,
 };
 
-const APPLY_PATCH_FUNCTION_DESCRIPTION: &str = "Apply a Codex-style patch to workspace files. Pass the complete patch text, beginning with *** Begin Patch and ending with *** End Patch, in the required `input` string. Every file operation uses one of *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path> (optionally followed by *** Move to: <path>). Do not use ---/+++ unified diff, *** File: metadata, or natural-language edit instructions such as Insert after. Update hunk lines start with a control prefix: space for context, `-` for deletion, `+` for addition; preserve a leading `-` or `+` in the file content after that prefix. If a previous patch failed, read the target file again and retry with a smaller patch based on current content.";
+const APPLY_PATCH_FUNCTION_DESCRIPTION: &str = "Apply a Codex-style patch. Pass the complete patch text in the required `input` string. Optionally put *** Domain: <domain> immediately after *** Begin Patch. The default is workspace. In an SSH session, use host for the Studio machine or another domain listed in Platform.";
 
-const APPLY_PATCH_FUNCTION_FALLBACK_DESCRIPTION: &str = "Complete Codex-style apply_patch text beginning with *** Begin Patch and ending with *** End Patch. Each file operation must use one of these hunk headers: *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path>. Do not use ---/+++ unified diff, *** File: metadata, or natural-language edit instructions such as Insert after. If a previous patch failed, read the target file again and retry with a smaller patch based on current content; do not repeat the same failed patch. Minimal update example:\n*** Begin Patch\n*** Update File: notes.txt\n@@\n-old line\n+new line\n*** End Patch";
+const APPLY_PATCH_FUNCTION_FALLBACK_DESCRIPTION: &str = r#"Supply one complete patch from *** Begin Patch through *** End Patch. An optional *** Domain: <domain> line goes immediately after *** Begin Patch. Omit it for workspace, or choose an available domain from Platform (host selects the Studio machine in an SSH session). Each file operation uses *** Add File: <path>, *** Delete File: <path>, or *** Update File: <path> (optionally followed by *** Move to: <path>). In update hunks, prefix context with a space, deleted lines with `-`, and added lines with `+`. Use this format instead of unified diff, *** File: metadata, or natural-language edit instructions. If a patch fails, read the target file again and build a smaller patch from the current content.
+Example function arguments
+{"input":"*** Begin Patch\n*** Domain: host\n*** Add File: temp/probe.txt\n+ready\n*** End Patch"}"#;
 
 /// Host-selected model calling eligibility, independent of execution authorization.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -181,5 +183,55 @@ pub fn project_function_schema(schema: &mut serde_json::Value) {
         object
             .entry("type")
             .or_insert_with(|| serde_json::Value::String("object".into()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn apply_patch_function_fallback_documents_routing_in_the_single_input_field() {
+        for projection in [
+            ToolProjection::ToFunction,
+            ToolProjection::Native {
+                apply_patch_freeform: false,
+            },
+        ] {
+            let tool = ToolSpec::Custom {
+                name: "apply_patch".into(),
+                description: "Author description".into(),
+                format: ToolFormat::Text,
+                allowed_callers: Vec::new(),
+                output_schema: None,
+            };
+            let ToolSpec::Function {
+                description,
+                input_schema,
+                ..
+            } = provider_compatible_tool(tool, projection)
+            else {
+                panic!("expected a function fallback");
+            };
+            assert!(description.contains("*** Domain: <domain>"));
+            assert_eq!(input_schema["required"], json!(["input"]));
+            assert_eq!(input_schema["additionalProperties"], false);
+            assert_eq!(input_schema["properties"].as_object().unwrap().len(), 1);
+            assert_eq!(input_schema["properties"]["input"]["type"], "string");
+
+            let input_description = input_schema["properties"]["input"]["description"]
+                .as_str()
+                .unwrap();
+            assert!(input_description.contains("*** Domain: <domain>"));
+            let example: serde_json::Value = input_description
+                .lines()
+                .find_map(|line| serde_json::from_str(line).ok())
+                .expect("a copyable JSON example on its own line");
+            assert_eq!(
+                example,
+                json!({"input": "*** Begin Patch\n*** Domain: host\n*** Add File: temp/probe.txt\n+ready\n*** End Patch"})
+            );
+        }
     }
 }

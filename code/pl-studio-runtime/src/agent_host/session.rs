@@ -39,6 +39,7 @@ pub(crate) struct ComposedAgentSession {
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
     completion: Arc<ConnectorCompletion>,
+    pub(crate) commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     history_close: Option<std::result::Result<(), Arc<crate::history::HistoryError>>>,
 }
 
@@ -97,6 +98,7 @@ impl ComposedAgentSession {
         calls: &CallsStore,
         resources: FileResourceStore,
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
+        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<Self> {
         let current_file = CurrentFile::new(directory.clone(), id.clone());
         let checkpoint = current_file.read(CurrentRead::Strict).await?;
@@ -144,6 +146,7 @@ impl ComposedAgentSession {
             history,
             channel,
             completion,
+            commands,
             history_close: None,
         };
         if let Err(error) = session
@@ -165,8 +168,9 @@ impl ComposedAgentSession {
         &self,
         model: RuntimeModel,
         tools: StudioThreadTools,
-        facts: Vec<any_agent::thread::RuntimeFact>,
+        mut facts: Vec<any_agent::thread::RuntimeFact>,
     ) -> Result<()> {
+        facts.extend(tools.execution_facts.iter().cloned());
         let registrations = tools
             .into_registrations()
             .into_iter()
@@ -330,6 +334,7 @@ impl ComposedAgentSession {
             }
             Err(error) => return Err(error).context("close isolated Core owner"),
         }
+        self.commands.close().await;
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
@@ -458,6 +463,7 @@ mod tests {
             &calls,
             resources.clone(),
             file_tx,
+            Arc::new(pl_tool::command::CommandProcessManager::unbound()),
         )
         .await?;
         let model = HeldModel::default();

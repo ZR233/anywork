@@ -156,6 +156,12 @@ pub(in crate::thread) enum LoopEvent {
         update: crate::model::ToolProgressUpdate,
         reply: oneshot::Sender<Result<(), ThreadError>>,
     },
+    ToolExecutionMetadata {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        execution: crate::model::ToolExecutionMetadata,
+        reply: oneshot::Sender<Result<(), ThreadError>>,
+    },
     ToolOutputStorageFault {
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
@@ -304,6 +310,7 @@ impl LoopEvent {
             | Self::RetireTools(_, reply)
             | Self::QueueRuntimeFacts(_, reply)
             | Self::ToolProgress { reply, .. }
+            | Self::ToolExecutionMetadata { reply, .. }
             | Self::ToolOutputStorageFault { reply, .. }
             | Self::RecordTaskObservation { reply, .. }
             | Self::RetryHistoryAdmission(reply)

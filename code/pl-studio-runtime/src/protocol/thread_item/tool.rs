@@ -1,3 +1,4 @@
+use any_agent::model::ToolExecutionMetadata;
 use serde::{Deserialize, Serialize};
 
 use crate::UserQuestion;
@@ -9,6 +10,8 @@ use super::ThreadWaitPresentation;
 pub struct ThreadToolItem {
     invocation: ThreadToolInvocation,
     state: ThreadToolState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution: Option<ToolExecutionMetadata>,
     /// Typed history of the user-input interaction this call raised, when it raised one.
     ///
     /// The projection is derived from the canonical interaction fact of the same commit, so it
@@ -26,6 +29,7 @@ impl ThreadToolItem {
         Self {
             invocation,
             state,
+            execution: None,
             user_input: None,
             wait: None,
         }
@@ -41,6 +45,16 @@ impl ThreadToolItem {
     pub fn with_wait(mut self, wait: Option<ThreadWaitPresentation>) -> Self {
         self.wait = wait.map(Box::new);
         self
+    }
+
+    pub fn with_execution(mut self, execution: Option<ToolExecutionMetadata>) -> Self {
+        self.execution = execution;
+        self
+    }
+
+    /// Confirmed physical target, when the original tool reported one.
+    pub fn execution(&self) -> Option<&ToolExecutionMetadata> {
+        self.execution.as_ref()
     }
 
     pub fn invocation(&self) -> &ThreadToolInvocation {

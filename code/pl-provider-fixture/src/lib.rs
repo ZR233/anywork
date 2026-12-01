@@ -362,6 +362,105 @@ pub fn gui_websocket_recovery_script() -> Vec<Step> {
     script.finish()
 }
 
+/// Exact GUI input for the opt-in SSH execution-domain observation.
+pub const GUI_EXECUTION_DOMAINS_PROMPT: &str = "Probe SSH workspace and host execution domains";
+
+/// Read the prepared SSH marker, apply one patch in each physical domain, and
+/// read both files back. Every step waits for its own real tool result.
+pub fn gui_execution_domains_script() -> Vec<Step> {
+    let mut script = RealtimeScript::new();
+    let title = session_title_prompt(GUI_EXECUTION_DOMAINS_PROMPT);
+    let protocol = Protocol::ResponsesHttp;
+    script.optional_title(&title);
+
+    let calls = [
+        (
+            "domains-workspace-probe",
+            TOOL_EXEC_NAME,
+            json!({"command":"pwd -P && test ! -e issue-228-workspace.txt && cat -- domain-probe.txt"}),
+            "workspace-only",
+        ),
+        (
+            "domains-host-probe",
+            TOOL_EXEC_NAME,
+            json!({
+                "domain":"host",
+                "command":"pwd -P && test ! -e domain-probe.txt && test ! -e temp/issue-228-host.txt && printf '%s\\n' host-root-isolated"
+            }),
+            "host-root-isolated",
+        ),
+        (
+            "domains-workspace-patch",
+            "apply_patch",
+            json!(
+                "*** Begin Patch\n*** Add File: issue-228-workspace.txt\n+issue-228-workspace-patch\n*** End Patch"
+            ),
+            r#""added":["issue-228-workspace.txt"]"#,
+        ),
+        (
+            "domains-host-patch",
+            "apply_patch",
+            json!(
+                "*** Begin Patch\n*** Domain: host\n*** Add File: temp/issue-228-host.txt\n+issue-228-host-patch\n*** End Patch"
+            ),
+            r#""added":["temp/issue-228-host.txt"]"#,
+        ),
+        (
+            "domains-workspace-readback",
+            TOOL_EXEC_NAME,
+            json!({
+                "domain":"workspace",
+                "command":"pwd -P && test ! -e temp/issue-228-host.txt && cat -- issue-228-workspace.txt"
+            }),
+            "issue-228-workspace-patch",
+        ),
+        (
+            "domains-host-readback",
+            TOOL_EXEC_NAME,
+            json!({
+                "domain":"host",
+                "cwd":"temp",
+                "command":"pwd -P && test ! -e ../issue-228-workspace.txt && cat -- issue-228-host.txt"
+            }),
+            "issue-228-host-patch",
+        ),
+    ];
+    let mut previous = None;
+    for (id, name, input, expected) in calls {
+        let reply = Reply::Sse(responses_tool_calls(
+            id,
+            "fixture-model",
+            &[RealtimeToolCall {
+                item_id: id,
+                call_id: id,
+                name,
+                arguments: input.to_string(),
+            }],
+        ));
+        script.add(|step| match previous {
+            None => Step::prompt(protocol, GUI_EXECUTION_DOMAINS_PROMPT, step, reply),
+            Some((call_id, marker)) => Step::tool_output(protocol, call_id, marker, step, reply),
+        });
+        previous = Some((id, expected));
+    }
+    let (call_id, expected) = previous.expect("execution-domain script has tool calls");
+    script.add(|step| {
+        Step::tool_output(
+            protocol,
+            call_id,
+            expected,
+            step,
+            Reply::Sse(responses_text(
+                "The workspace and host patch files were read back from their respective domains.",
+                "domains-complete",
+                "fixture-model",
+            )),
+        )
+    });
+    script.optional_title(&title);
+    script.finish()
+}
+
 /// Original tool arguments shared by the scripted replies and the native Driver's independent
 /// input manifest. The dialect describes the execution workspace, not the Driver host.
 pub fn gui_tool_scroll_expected_arguments(

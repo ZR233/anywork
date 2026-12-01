@@ -350,7 +350,7 @@ fn request(command: String, key: &str) -> CommandStartRequest {
         interactive: false,
         command,
         cwd: None,
-        allow_workspace_escape: false,
+
         timeout: Duration::from_secs(30),
         yield_time: Duration::ZERO,
         max_output_chars: 4096,

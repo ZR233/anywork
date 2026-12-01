@@ -26,7 +26,7 @@ pub(super) fn bind_thread_session_files(
 ///
 /// ReadOnly workspaces keep the bound layout but do not create directories.
 /// Infrastructure preparation uses a confined backend so directory write policy
-/// cannot refuse pool ignore files, and HostGranted never opens an arbitrary host path.
+/// cannot refuse the managed runtime pool layout.
 pub(super) async fn prepare_bound_session_files(
     workspace: &ToolWorkspace,
     execution: &pl_tool::command::WorkspaceExecutionBinding,

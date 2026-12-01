@@ -61,7 +61,8 @@ pub struct AffectedPath {
     pub role: PatchPathRole,
 }
 
-/// Uses the same parser as execution. Does not resolve, read or modify any file.
+/// Uses the same single-target parser as execution and rejects routing headers.
+/// Does not resolve, read or modify any file.
 pub fn affected_paths(patch: &str) -> crate::PatchResult<Vec<AffectedPath>> {
     use crate::parse::Hunk;
     let mut paths = Vec::new();

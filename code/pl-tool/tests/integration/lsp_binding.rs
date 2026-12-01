@@ -1259,3 +1259,83 @@ async fn diagnostic_maps_are_generation_owned_and_late_old_notifications_are_not
     shutdown?;
     Ok(())
 }
+
+#[tokio::test]
+async fn patches_notify_only_the_lsp_executor_and_subscribed_root() -> anyhow::Result<()> {
+    use pl_tool::{
+        execution_domain::{ExecutionDomainId, ExecutionDomainLease, ThreadExecutionDomains},
+        workspace_file::{ThreadWorkspaceFileTool, WorkspaceFileToolKind},
+    };
+    let parent = tempfile::tempdir()?;
+    let root = parent.path().join("project");
+    tokio::fs::create_dir(&root).await?;
+    let source = root.join("source.fixture");
+    let barrier = root.join("barrier.fixture");
+    let outside = parent.path().join("outside.fixture");
+    for path in [&source, &barrier, &outside] {
+        tokio::fs::write(path, "old\n").await?;
+    }
+    let editor = Executor::local()?;
+    let other = Executor::local()?;
+    let log = root.join("notify.jsonl");
+    let mut config = fixture_config("fixture", "notify.jsonl");
+    config.env.insert(
+        "LSP_FIXTURE_SYNC".into(),
+        r#"{"openClose":true,"change":1}"#.into(),
+    );
+    write_config(&root, "fixture", config).await?;
+    let registry = LspRuntimeRegistry::new();
+    let _lease = registry
+        .acquire_workspace(
+            &root,
+            Some(Arc::new(ExecutorLspHost::new(
+                editor.clone(),
+                root.to_str().unwrap(),
+            )?)),
+            None,
+        )
+        .await?;
+    let observed = async {
+        wait_ready(&registry, &root, "fixture").await?;
+        let hover = |path: &Path| {
+            let mut query = fixture_query(&root, LspQueryOperation::Hover);
+            query.file_path = Some(path.into());
+            registry.query_in_workspace(&root, query)
+        };
+        hover(&source).await?;
+        hover(&outside).await?;
+        let assignment = ToolWorkspace::new(AgentWorkspace::local(&root)).with_lsp_runtime(Some(registry.clone()));
+        let binding = |executor| pl_tool::command::WorkspaceExecutionBinding::new(executor, root.to_str().unwrap());
+        let domains: ThreadExecutionDomains = ThreadExecutionDomains::single(assignment,
+            ExecutionDomainLease::new(binding(editor.clone())?, "local", None), "Workspace", None)
+            .with_domain(ExecutionDomainId::new("host")?,
+                ExecutionDomainLease::new(binding(other.clone())?, "local", None),
+                "Host", None, Some(registry.clone()))?;
+        let patch = ThreadWorkspaceFileTool::new(Arc::new(domains), WorkspaceFileToolKind::ApplyPatch.definition());
+        for body in [
+            "*** Domain: host\n*** Update File: source.fixture\n@@\n-old\n+from-host",
+            "*** Update File: ../outside.fixture\n@@\n-old\n+outside",
+            "*** Delete File: ../outside.fixture",
+        ] {
+            patch.execute(OpaquePayload::text(format!("*** Begin Patch\n{body}\n*** End Patch")), context()).await?;
+        }
+        hover(&barrier).await?;
+        assert!(log_messages(&log).await?.iter().all(|m| m["method"] != "textDocument/didChange" && m["method"] != "textDocument/didClose"));
+        patch.execute(OpaquePayload::text("*** Begin Patch\n*** Update File: source.fixture\n@@\n-from-host\n+from-workspace\n*** End Patch"), context()).await?;
+        patch.execute(OpaquePayload::text("*** Begin Patch\n*** Delete File: source.fixture\n*** End Patch"), context()).await?;
+        hover(&barrier).await?;
+        let messages = log_messages(&log).await?;
+        for method in ["textDocument/didChange", "textDocument/didClose"] {
+            let matching: Vec<_> = messages.iter().filter(|m| m["method"] == method).collect();
+            assert_eq!(matching.len(), 1, "{messages:?}");
+            assert!(matching[0]["params"]["textDocument"]["uri"].as_str().unwrap().ends_with("/source.fixture"));
+        }
+        anyhow::Ok(())
+    }.await;
+    let closed = registry.shutdown().await;
+    editor.close().await?;
+    other.close().await?;
+    observed?;
+    closed?;
+    Ok(())
+}

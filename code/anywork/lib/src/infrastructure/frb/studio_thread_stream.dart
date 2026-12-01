@@ -76,6 +76,7 @@ ThreadActivityToolEntry _activityToolFromFrb(
     ordinal: _exactNullableTimelineInt(value.ordinal, 'state counter'),
     startedAt: value.startedAt?.toInt(),
     wait: value.wait == null ? null : _waitFromFrb(value.wait!),
+    backgroundExecution: _toolExecutionFromFrb(value.backgroundExecution),
   );
 }
 

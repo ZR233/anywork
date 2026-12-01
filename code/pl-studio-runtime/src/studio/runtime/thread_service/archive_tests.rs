@@ -410,7 +410,10 @@ async fn archive_temp_failure_survives_restart_and_cold_reads_do_not_recreate_te
 mod worktree_settlement {
     use super::*;
     use crate::studio::{
-        store::{directory::DirectoryDelta, thread_preparation::PreparationIdentity},
+        store::{
+            directory::DirectoryDelta,
+            thread_preparation::{PreparationBinding, PreparationIdentity},
+        },
         worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
     };
     #[tokio::test]
@@ -610,6 +613,37 @@ mod worktree_settlement {
                 .thread_archive(&ArchiveScope::Thread(root.id.clone()))
                 .await?
                 .unwrap();
+            // Simulate the old Cleaned cut: it acknowledged temp cleanup but did not
+            // yet carry worktree responsibility. The borrower failure above occurred
+            // before temp cleanup, so establish those real fixture effects first.
+            for member in &mut legacy.members {
+                for path in [
+                    member.host_temp.clone(),
+                    Path::new(&member.execution.root)
+                        .join(pl_tool::workspace::SessionFiles::new(&member.thread_id).temp()),
+                ] {
+                    if path.exists() {
+                        tokio::fs::remove_dir_all(path).await?;
+                    }
+                }
+                member.host_cleaned = true;
+                member.execution_cleaned = true;
+            }
+            for member in &mut legacy.private_members {
+                if member.host_temp.exists() {
+                    tokio::fs::remove_dir_all(&member.host_temp).await?;
+                }
+                if let PreparationBinding::Bound { identity } = &member.binding {
+                    let path = Path::new(&identity.root).join(
+                        pl_tool::workspace::SessionFiles::new(&member.identity.thread_id).temp(),
+                    );
+                    if path.exists() {
+                        tokio::fs::remove_dir_all(path).await?;
+                    }
+                }
+                member.host_cleaned = true;
+                member.execution_cleaned = true;
+            }
             legacy.worktrees.clear();
             legacy.phase = ArchivePhase::Cleaned;
             legacy.changed()?;

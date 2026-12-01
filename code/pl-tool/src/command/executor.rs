@@ -1,6 +1,6 @@
 use crate::command::{
     CommandBackend, CommandCaptureStream, CommandOutputSizes, CommandOutputTarget,
-    CommandSpawnRequest, CommandStartControl, ManagedCommand, command_output_model_path,
+    CommandSpawnRequest, CommandStartControl, ManagedCommand,
 };
 use pl_protocol::{PureError, Result};
 use pl_remote_helper::{Executor, TargetPath};
@@ -23,6 +23,9 @@ impl WorkspaceExecutionBinding {
             executor,
         })
     }
+    pub(crate) fn from_target(executor: Executor, root: TargetPath) -> Self {
+        Self { executor, root }
+    }
     pub fn executor(&self) -> &Executor {
         &self.executor
     }
@@ -42,12 +45,7 @@ impl WorkspaceExecutionBinding {
         &self,
         environment: crate::environment::ExecutionEnvironment,
     ) -> ExecutorCommandBackend {
-        ExecutorCommandBackend {
-            executor: self.executor.clone(),
-            root: self.root.clone(),
-            environment,
-            child_environment: BTreeMap::new(),
-        }
+        ExecutorCommandBackend::from_target(self.executor.clone(), self.root.clone(), environment)
     }
     pub fn git(&self) -> crate::execution::ExecutorExecutionBackend {
         crate::execution::ExecutorExecutionBackend::new(self.executor.clone())
@@ -60,6 +58,7 @@ pub struct ExecutorCommandBackend {
     root: TargetPath,
     environment: crate::environment::ExecutionEnvironment,
     child_environment: BTreeMap<String, String>,
+    session_files: Option<crate::workspace::SessionFiles>,
 }
 impl ExecutorCommandBackend {
     pub fn new(
@@ -67,13 +66,25 @@ impl ExecutorCommandBackend {
         root: &str,
         environment: crate::environment::ExecutionEnvironment,
     ) -> std::result::Result<Self, pl_remote_helper::ExecutionError> {
-        Ok(Self {
-            root: executor.path(root)?,
+        let root = executor.path(root)?;
+        Ok(Self::from_target(executor, root, environment))
+    }
+
+    fn from_target(
+        executor: Executor,
+        root: TargetPath,
+        mut environment: crate::environment::ExecutionEnvironment,
+    ) -> Self {
+        environment.arch = Some(executor.target_info().arch.clone());
+        Self {
+            root,
             executor,
             environment,
             child_environment: BTreeMap::new(),
-        })
+            session_files: None,
+        }
     }
+
     pub fn local(root: impl Into<std::path::PathBuf>) -> Result<Self> {
         let executor = Executor::local().map_err(exec_error)?;
         let root = root.into();
@@ -85,14 +96,24 @@ impl ExecutorCommandBackend {
         )
         .map_err(exec_error)
     }
+    pub fn with_session_files(mut self, files: crate::workspace::SessionFiles) -> Self {
+        self.session_files = Some(files);
+        self
+    }
+
+    pub fn environment(&self) -> &crate::environment::ExecutionEnvironment {
+        &self.environment
+    }
+
     pub fn with_child_environment(mut self, environment: BTreeMap<String, String>) -> Self {
         self.child_environment = environment;
         self
     }
     pub fn with_execution_environment(
         mut self,
-        environment: crate::environment::ExecutionEnvironment,
+        mut environment: crate::environment::ExecutionEnvironment,
     ) -> Self {
+        environment.arch = Some(self.executor.target_info().arch.clone());
         self.environment = environment;
         self
     }
@@ -116,12 +137,17 @@ impl ExecutorCommandBackend {
             .map(|cwd| cwd.to_str().ok_or_else(|| exec_error("cwd is not UTF-8")))
             .transpose()?
             .unwrap_or(".");
+        if self.executor.target_info().os != "windows" && windows_cwd(path) {
+            return Err(exec_error(
+                "cwd uses a Windows drive or UNC path on a POSIX execution target",
+            ));
+        }
         self.executor
             .join_path(&self.root, path)
             .map(|path| path.as_str().into())
             .map_err(exec_error)
     }
-    pub(crate) async fn validate_cwd(&self, cwd: &str) -> Result<()> {
+    pub(crate) async fn validate_cwd(&self, cwd: &str) -> Result<String> {
         let path = self.executor.path(cwd).map_err(exec_error)?;
         let path = self
             .executor
@@ -129,11 +155,6 @@ impl ExecutorCommandBackend {
             .canonicalize(&path)
             .await
             .map_err(exec_error)?;
-        if !path_within(self.executor(), &path, &self.root) {
-            return Err(exec_error(
-                "working directory resolves outside the workspace",
-            ));
-        }
         if !self
             .executor
             .fs()
@@ -144,7 +165,22 @@ impl ExecutorCommandBackend {
         {
             return Err(exec_error("working directory is not a directory"));
         }
-        Ok(())
+        Ok(path.as_str().into())
+    }
+    pub(crate) async fn validate_workspace_cwd(&self, cwd: &str) -> Result<String> {
+        let cwd = self.validate_cwd(cwd).await?;
+        let path = self.executor.path(&cwd).map_err(exec_error)?;
+        if self
+            .executor
+            .relative_path(&self.root, &path)
+            .map_err(exec_error)?
+            .is_none()
+        {
+            return Err(exec_error(
+                "working directory resolves outside the workspace",
+            ));
+        }
+        Ok(cwd)
     }
     fn workspace_files(&self) -> crate::workspace_file::ExecutorWorkspaceFileBackend {
         crate::workspace_file::ExecutorWorkspaceFileBackend::new(
@@ -163,7 +199,14 @@ impl ExecutorCommandBackend {
             start.mark_start_attempted();
             tokio::select! {
                 _ = start.stopped() => Err(exec_error("command startup cancelled")),
-                result = tokio::time::timeout_at(start.deadline(),command.spawn()) => result.map_err(|_|exec_error("command startup timed out"))?.map_err(exec_error),
+                result = tokio::time::timeout_at(start.deadline(),command.spawn()) => {
+                    result.map_err(|_| exec_error("command startup timed out"))?.map_err(|error| {
+                        if matches!(error.knowledge, pl_remote_helper::StartKnowledge::NotStarted) {
+                            start.confirm_not_started();
+                        }
+                        exec_error(error)
+                    })
+                },
             }
         } else {
             command.spawn().await.map_err(exec_error)
@@ -208,16 +251,8 @@ fn exec_error(error: impl std::fmt::Display) -> PureError {
 impl CommandBackend for ExecutorCommandBackend {
     type Error = PureError;
 
-    async fn resolve_cwd(
-        &self,
-        cwd: Option<&Path>,
-        allow_workspace_escape: bool,
-    ) -> Result<String> {
-        let cwd = self.resolve_protocol_cwd(cwd)?;
-        if !allow_workspace_escape {
-            self.validate_cwd(&cwd).await?;
-        }
-        Ok(cwd)
+    async fn resolve_cwd(&self, cwd: Option<&Path>) -> Result<String> {
+        self.validate_cwd(&self.resolve_protocol_cwd(cwd)?).await
     }
 
     async fn output_target(
@@ -227,7 +262,11 @@ impl CommandBackend for ExecutorCommandBackend {
         _call_id: &str,
         _command: &str,
     ) -> Result<CommandOutputTarget> {
-        let model_file = command_output_model_path(session_id, tool_id);
+        let files = self
+            .session_files
+            .clone()
+            .unwrap_or_else(|| crate::workspace::SessionFiles::new(session_id));
+        let model_file = files.command_output(tool_id);
         let target = self
             .executor
             .join_path(
@@ -237,8 +276,7 @@ impl CommandBackend for ExecutorCommandBackend {
                     .ok_or_else(|| exec_error("output path is not UTF-8"))?,
             )
             .map_err(exec_error)?;
-        let stderr_model =
-            crate::workspace::SessionFiles::new(session_id).command_stderr_output(tool_id);
+        let stderr_model = files.command_stderr_output(tool_id);
         let stderr = self
             .executor
             .join_path(
@@ -303,8 +341,12 @@ impl CommandBackend for ExecutorCommandBackend {
         _working_directory: &str,
         _capture_limit_bytes: u64,
     ) -> Result<()> {
-        crate::workspace::prepare_command_capture(&self.workspace_files(), target.model_file())
-            .await?;
+        crate::workspace::prepare_command_capture(
+            &self.workspace_files(),
+            target.model_file(),
+            self.session_files.as_ref(),
+        )
+        .await?;
         // The remote helper owns the capture beside the remote workspace and streams it to the live
         // observer; there is no local fragment, so the local committed length starts at zero.
         Ok(())
@@ -323,11 +365,7 @@ impl CommandBackend for ExecutorCommandBackend {
     }
 }
 
-fn path_within(executor: &Executor, path: &TargetPath, root: &TargetPath) -> bool {
-    if executor.target_info().os == "windows" {
-        std::path::Path::new(path.as_str()).starts_with(root.as_str())
-    } else {
-        let root = root.as_str().trim_end_matches('/');
-        root.is_empty() || path.as_str() == root || path.as_str().starts_with(&format!("{root}/"))
-    }
+fn windows_cwd(path: &str) -> bool {
+    matches!(path.as_bytes(), [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic())
+        || path.starts_with(r"\\")
 }

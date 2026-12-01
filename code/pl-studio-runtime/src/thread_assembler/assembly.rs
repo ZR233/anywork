@@ -106,7 +106,7 @@ impl SessionRuntime {
             Some(binding) => spec
                 .tools
                 .into_iter()
-                .map(|registration| registration.guard_authorization(&binding.authorization))
+                .filter_map(|registration| binding.guard_registration(registration))
                 .collect(),
             None => spec.tools,
         };
@@ -136,11 +136,17 @@ impl SessionRuntime {
         let cancellation = initial_binding
             .as_ref()
             .map(|binding| binding.lifetime.cancellation.clone());
+        let snapshot = thread.snapshot();
+        let mut facts = spec.initial_runtime_facts;
+        if let Some(binding) = &initial_binding {
+            facts.extend(crate::studio::StudioThreadFactory::bundle_facts(
+                binding, &snapshot,
+            ));
+        }
         let runtime_binding = match initial_binding {
             Some(binding) => any_agent::thread::RuntimeBinding::new(binding),
             None => any_agent::thread::RuntimeBinding::new(()),
         };
-        let snapshot = thread.snapshot();
         let application = (!spec.initial_extensions.is_empty() || !spec.initial_context.is_empty())
             .then(|| any_agent::thread::RuntimeApplication {
                 instruction_binding: None,
@@ -176,7 +182,7 @@ impl SessionRuntime {
             tools: Some(any_agent::thread::RuntimeTools {
                 registrations,
                 binding: runtime_binding,
-                facts: spec.initial_runtime_facts,
+                facts,
             }),
             application,
             is_current: Arc::new(move || {

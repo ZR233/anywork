@@ -101,7 +101,11 @@ impl RuntimeModel {
 #[derive(Debug)]
 pub struct RuntimeTools {
     pub registrations: Vec<Registration>,
+    /// Physical resources, including any connection generation or endpoint leases.
     pub binding: RuntimeBinding,
+    /// Updates keyed by stable source ID, atomically installed with the catalog and binding.
+    /// Omission keeps a source and empty content invalidates it. Supply only model-visible
+    /// content here. Equal content preserves the existing prompt prefix across rebinding.
     pub facts: Vec<RuntimeFact>,
 }
 
@@ -117,6 +121,8 @@ pub struct RuntimeApplication {
 /// checked at installation and must be a synchronous, nonblocking revision check.
 pub struct RuntimeBundle {
     pub base: RuntimeBundleBase,
+    /// Host identity for coalescing equivalent pending candidates. Include physical generation
+    /// changes here when they can supersede a pending candidate with the same model-visible facts.
     pub desired: Arc<str>,
     pub model: Option<RuntimeModel>,
     pub require_idle: bool,
@@ -495,8 +501,10 @@ impl Owner {
             if self.revoked_runtime_tools && self.tools.cleanup_state().pending != 0 {
                 return;
             }
-            // The very same authority test protects progress, output faults and terminal
-            // control. An ordinary refresh leaves the old package usable until these leases end.
+            // The same authority test protects progress, output faults and terminal control.
+            // Compatible replacements can install while frozen calls retain their old executors.
+            // Shared tools that route to several endpoints must keep endpoint revocation in their
+            // own leases, since a registration authorization covers all calls to that tool.
             if self
                 .executing_authorities
                 .values()

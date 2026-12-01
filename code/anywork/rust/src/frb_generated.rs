@@ -8111,6 +8111,17 @@ impl SseDecode for Box<crate::api::studio::types::presentation::BridgeTimelineIt
     }
 }
 
+impl SseDecode for Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        return Box::new(
+            <crate::api::studio::types::presentation::BridgeToolExecutionMetadata>::sse_decode(
+                deserializer,
+            ),
+        );
+    }
+}
+
 impl SseDecode for Box<crate::api::studio::types::thread_stream::BridgeTurnFailureDto> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -19212,6 +19223,9 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         let mut var_wait = <Option<
             crate::api::studio::types::thread_stream::item::BridgeThreadWaitPresentation,
         >>::sse_decode(deserializer);
+        let mut var_backgroundExecution = <Option<
+            crate::api::studio::types::presentation::BridgeToolExecutionMetadata,
+        >>::sse_decode(deserializer);
         return crate::api::studio::types::thread_activity::BridgeThreadActivityToolEntry {
             call_id: var_callId,
             task_id: var_taskId,
@@ -19222,6 +19236,7 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
             ordinal: var_ordinal,
             started_at: var_startedAt,
             wait: var_wait,
+            background_execution: var_backgroundExecution,
         };
     }
 }
@@ -20603,6 +20618,24 @@ impl SseDecode for crate::api::studio::types::thread_stream::BridgeToolApprovalR
     }
 }
 
+impl SseDecode for crate::api::studio::types::presentation::BridgeToolExecutionMetadata {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_requestedDomain = <Option<String>>::sse_decode(deserializer);
+        let mut var_domain = <String>::sse_decode(deserializer);
+        let mut var_targetLabel = <Option<String>>::sse_decode(deserializer);
+        let mut var_transport = <Option<String>>::sse_decode(deserializer);
+        let mut var_cwd = <Option<String>>::sse_decode(deserializer);
+        return crate::api::studio::types::presentation::BridgeToolExecutionMetadata {
+            requested_domain: var_requestedDomain,
+            domain: var_domain,
+            target_label: var_targetLabel,
+            transport: var_transport,
+            cwd: var_cwd,
+        };
+    }
+}
+
 impl SseDecode for crate::api::studio::types::thread_stream::BridgeTurn {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -21734,6 +21767,9 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 let mut var_turnId = <Option<String>>::sse_decode(deserializer);
                 let mut var_toolName = <String>::sse_decode(deserializer);
                 let mut var_presentationContract = <Option<String>>::sse_decode(deserializer);
+                let mut var_execution = <Option<
+                    Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata>,
+                >>::sse_decode(deserializer);
                 let mut var_status = <String>::sse_decode(deserializer);
                 let mut var_summary = <String>::sse_decode(deserializer);
                 let mut var_arguments = <Option<String>>::sse_decode(deserializer);
@@ -21753,6 +21789,7 @@ impl SseDecode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                     turn_id: var_turnId,
                     tool_name: var_toolName,
                     presentation_contract: var_presentationContract,
+                    execution: var_execution,
                     status: var_status,
                     summary: var_summary,
                     arguments: var_arguments,
@@ -25426,6 +25463,21 @@ impl SseDecode for Option<crate::api::studio::types::thread_stream::BridgeTodoLi
     }
 }
 
+impl SseDecode for Option<crate::api::studio::types::presentation::BridgeToolExecutionMetadata> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(
+                <crate::api::studio::types::presentation::BridgeToolExecutionMetadata>::sse_decode(
+                    deserializer,
+                ),
+            );
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::studio::types::thread_stream::BridgeTurn> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -25720,6 +25772,21 @@ impl SseDecode for Option<Box<crate::api::studio::types::presentation::BridgeMod
         if (<bool>::sse_decode(deserializer)) {
             return Some(<Box<
                 crate::api::studio::types::presentation::BridgeModelRecoveryNotice,
+            >>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode
+    for Option<Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata>>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<Box<
+                crate::api::studio::types::presentation::BridgeToolExecutionMetadata,
             >>::sse_decode(deserializer));
         } else {
             return None;
@@ -40186,6 +40253,7 @@ impl flutter_rust_bridge::IntoDart
             self.ordinal.into_into_dart().into_dart(),
             self.started_at.into_into_dart().into_dart(),
             self.wait.into_into_dart().into_dart(),
+            self.background_execution.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -42004,6 +42072,36 @@ impl
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::presentation::BridgeToolExecutionMetadata
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.requested_domain.into_into_dart().into_dart(),
+            self.domain.into_into_dart().into_dart(),
+            self.target_label.into_into_dart().into_dart(),
+            self.transport.into_into_dart().into_dart(),
+            self.cwd.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::presentation::BridgeToolExecutionMetadata
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::presentation::BridgeToolExecutionMetadata,
+    > for crate::api::studio::types::presentation::BridgeToolExecutionMetadata
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::types::presentation::BridgeToolExecutionMetadata {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::api::studio::types::thread_stream::BridgeTurn {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -43419,6 +43517,7 @@ impl flutter_rust_bridge::IntoDart
                 turn_id,
                 tool_name,
                 presentation_contract,
+                execution,
                 status,
                 summary,
                 arguments,
@@ -43436,6 +43535,7 @@ impl flutter_rust_bridge::IntoDart
                 turn_id.into_into_dart().into_dart(),
                 tool_name.into_into_dart().into_dart(),
                 presentation_contract.into_into_dart().into_dart(),
+                execution.into_into_dart().into_dart(),
                 status.into_into_dart().into_dart(),
                 summary.into_into_dart().into_dart(),
                 arguments.into_into_dart().into_dart(),
@@ -45167,6 +45267,15 @@ impl SseEncode for Box<crate::api::studio::types::presentation::BridgeTimelineIt
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <crate::api::studio::types::presentation::BridgeTimelineItem>::sse_encode(
+            *self, serializer,
+        );
+    }
+}
+
+impl SseEncode for Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <crate::api::studio::types::presentation::BridgeToolExecutionMetadata>::sse_encode(
             *self, serializer,
         );
     }
@@ -53729,6 +53838,10 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         <Option<u64>>::sse_encode(self.ordinal, serializer);
         <Option<i64>>::sse_encode(self.started_at, serializer);
         <Option<crate::api::studio::types::thread_stream::item::BridgeThreadWaitPresentation>>::sse_encode(self.wait, serializer);
+        <Option<crate::api::studio::types::presentation::BridgeToolExecutionMetadata>>::sse_encode(
+            self.background_execution,
+            serializer,
+        );
     }
 }
 
@@ -54831,6 +54944,17 @@ crate::api::studio::types::thread_stream::BridgeToolApprovalResolution::Denied =
     }
 }
 
+impl SseEncode for crate::api::studio::types::presentation::BridgeToolExecutionMetadata {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <Option<String>>::sse_encode(self.requested_domain, serializer);
+        <String>::sse_encode(self.domain, serializer);
+        <Option<String>>::sse_encode(self.target_label, serializer);
+        <Option<String>>::sse_encode(self.transport, serializer);
+        <Option<String>>::sse_encode(self.cwd, serializer);
+    }
+}
+
 impl SseEncode for crate::api::studio::types::thread_stream::BridgeTurn {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -55675,6 +55799,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 turn_id,
                 tool_name,
                 presentation_contract,
+                execution,
                 status,
                 summary,
                 arguments,
@@ -55692,6 +55817,7 @@ impl SseEncode for crate::api::studio::types::presentation::BridgeWorkGroupMembe
                 <Option<String>>::sse_encode(turn_id, serializer);
                 <String>::sse_encode(tool_name, serializer);
                 <Option<String>>::sse_encode(presentation_contract, serializer);
+                <Option<Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata>>>::sse_encode(execution, serializer);
                 <String>::sse_encode(status, serializer);
                 <String>::sse_encode(summary, serializer);
                 <Option<String>>::sse_encode(arguments, serializer);
@@ -58678,6 +58804,18 @@ impl SseEncode for Option<crate::api::studio::types::thread_stream::BridgeTodoLi
     }
 }
 
+impl SseEncode for Option<crate::api::studio::types::presentation::BridgeToolExecutionMetadata> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::presentation::BridgeToolExecutionMetadata>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
 impl SseEncode for Option<crate::api::studio::types::thread_stream::BridgeTurn> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -58928,6 +59066,20 @@ impl SseEncode for Option<Box<crate::api::studio::types::presentation::BridgeMod
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <Box<crate::api::studio::types::presentation::BridgeModelRecoveryNotice>>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode
+    for Option<Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata>>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <Box<crate::api::studio::types::presentation::BridgeToolExecutionMetadata>>::sse_encode(
                 value, serializer,
             );
         }

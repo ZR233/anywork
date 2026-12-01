@@ -593,17 +593,25 @@ impl LiveStatusDataLayer {
             } => {
                 state.turn_active = true;
                 let tail = tool_progress_tail(progress);
-                if let Some(WorkGroupMember::ToolCall { result_preview, .. }) =
-                    state.working_items.iter_mut().find(|member| {
-                        matches!(
-                            member,
-                            WorkGroupMember::ToolCall {
-                                call_id: existing_call_id,
-                                ..
-                            } if existing_call_id == call_id
-                        )
-                    })
-                {
+                let observed_execution = progress.execution();
+                if let Some(WorkGroupMember::ToolCall {
+                    result_preview,
+                    execution,
+                    ..
+                }) = state.working_items.iter_mut().find(|member| {
+                    matches!(
+                        member,
+                        WorkGroupMember::ToolCall {
+                            call_id: existing_call_id,
+                            ..
+                        } if existing_call_id == call_id
+                    )
+                }) {
+                    if execution.is_none()
+                        && let Some(observed_execution) = observed_execution
+                    {
+                        *execution = Some(Box::new(observed_execution.clone()));
+                    }
                     if let Some(tail) = tail {
                         *result_preview = Some(tail);
                     }
@@ -615,6 +623,7 @@ impl LiveStatusDataLayer {
                         turn_id: None,
                         tool_name: tool_id.clone(),
                         presentation_contract: None,
+                        execution: observed_execution.cloned().map(Box::new),
                         status: "running".into(),
                         summary: tool_id.clone(),
                         arguments: None,

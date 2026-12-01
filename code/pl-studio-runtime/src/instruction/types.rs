@@ -5,13 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::agent::definition::{AgentDefinitionIdentity, ResolvedAgentDefinition};
 use crate::config::InstructionsConfig;
-use pl_tool::environment::ExecutionEnvironment;
 use pl_tool::skill::SkillsConfig;
 use pl_tool::workspace::WorkspaceInstructions;
 
 /// 当前 instruction snapshot 的载荷格式与版本。
 pub(crate) const SNAPSHOT_FORMAT: &str = "pl.studio.instructions";
-pub(crate) const SNAPSHOT_VERSION: u32 = 3;
+pub(crate) const SNAPSHOT_VERSION: u32 = 4;
 
 /// 统一指令装配的输入。
 ///
@@ -35,9 +34,6 @@ pub struct InstructionAssemblyRequest<'a> {
     /// 宿主若已完成读取，应通过此字段传入 canonical 文档集合。
     pub workspace_documents: Option<&'a WorkspaceInstructions>,
     pub delegation_preference: Option<&'a str>,
-    /// Runtime facts for the command execution target. When absent, the local
-    /// resolver is used; no login-shell environment variable is consulted.
-    pub execution_environment: Option<&'a ExecutionEnvironment>,
     pub non_interactive: bool,
     pub delegation_available: bool,
 }
@@ -211,6 +207,7 @@ pub enum InstructionSourceKind {
     ModeDefinition,
     DelegationPreference,
     Platform,
+    SessionInteractivity,
     ConfigDeveloper,
     /// 历史快照中的 Profile 上下文档来源；当前没有生产者。
     ProfileDeveloper,
@@ -303,10 +300,6 @@ impl InstructionSnapshot {
     ) -> Vec<any_agent::context::ContextRecord> {
         use any_agent::context::{ContextContent, ContextRecord, ContextSource};
         use std::sync::Arc;
-        // 受信正文只有一个 Instruction record，内容就是 `trusted_text()`，保证首轮与持久化
-        // InstructionSnapshot 正文逐字节一致。user/runtime fact 继续用稳定 source id：以旧
-        // base+developer 数量为 offset，避免只把系统块折叠成一条导致 user fact id 漂移。
-        let trusted_blocks = 1 + self.developer.len();
         let mut records = Vec::with_capacity(1 + self.user.len());
         records.push(ContextRecord {
             tool_data: Default::default(),
@@ -319,13 +312,18 @@ impl InstructionSnapshot {
             tool_calls: Vec::new(),
         });
         for (offset, block) in self.user.iter().enumerate() {
-            let index = trusted_blocks + offset;
+            let source = if block.source.kind == InstructionSourceKind::ProjectDoc {
+                "project"
+            } else {
+                "user"
+            };
+            let index = offset + 1;
             records.push(ContextRecord {
                 tool_data: Default::default(),
                 id: format!("instruction:{thread_id}:{index}"),
                 turn_id: None,
                 source: ContextSource::RuntimeFact {
-                    source_id: format!("studio.instructions:{index}"),
+                    source_id: format!("studio.instructions:{source}:{offset}"),
                 },
                 content: vec![ContextContent::Text {
                     text: Arc::from(format_block(block)),
@@ -346,6 +344,14 @@ impl InstructionSnapshot {
 }
 
 fn format_block(block: &InstructionBlock) -> String {
+    if block.source.kind == InstructionSourceKind::ProjectDoc
+        && let Some(path) = &block.source.path
+    {
+        return format!(
+            "# Project instructions · domain=workspace · {path}\n{}",
+            block.content
+        );
+    }
     match &block.source.path {
         Some(path) => format!("# {} ({path})\n{}", block.source.label, block.content),
         None => format!("# {}\n{}", block.source.label, block.content),

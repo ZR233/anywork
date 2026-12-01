@@ -55,18 +55,20 @@ fn patch_output_schema() -> serde_json::Value {
     let paths = json!({"type":"array","items":text});
     json!({"oneOf":[
         {"type":"object","properties":{
-            "cwd":text,"added":paths,"updated":paths,"deleted":paths,"changedFiles":paths,
+            "execution":{"$ref":"#/$defs/Execution"},"cwd":text,"added":paths,"updated":paths,"deleted":paths,"changedFiles":paths,
             "moved":{"type":"array","items":{"type":"object","properties":{"from":text,"to":text},"required":["from","to"],"additionalProperties":false}},
             "stdout":text,"stderr":text,"summary":text,
         },"required":["cwd","added","updated","deleted","moved","changedFiles","stdout","stderr"],"additionalProperties":false},
         {"type":"object","properties":{
-            "cwd":text,"diagnostic":text,"changes_may_be_incomplete":{"type":"boolean"},
+            "execution":{"$ref":"#/$defs/Execution"},"cwd":text,"diagnostic":text,"code":{"const":"apply_patch.target_unavailable"},"changes_may_be_incomplete":{"type":"boolean"},
             "applied_changes":{"type":"array","items":{"oneOf":[
                 {"type":"object","properties":{"Add":{"$ref":"#/$defs/PathChange"}},"required":["Add"],"additionalProperties":false},
                 {"type":"object","properties":{"Update":{"$ref":"#/$defs/PathChange"}},"required":["Update"],"additionalProperties":false},
                 {"type":"object","properties":{"Delete":{"$ref":"#/$defs/PathChange"}},"required":["Delete"],"additionalProperties":false},
                 {"type":"object","properties":{"Move":{"type":"object","properties":{"source":text,"target":text},"required":["source","target"],"additionalProperties":false}},"required":["Move"],"additionalProperties":false},
             ]}},
-        },"required":["cwd","diagnostic","changes_may_be_incomplete","applied_changes"],"additionalProperties":false},
-    ],"$defs":{"PathChange":{"type":"object","properties":{"path":text},"required":["path"],"additionalProperties":false}}})
+        },"required":["diagnostic","changes_may_be_incomplete","applied_changes"],"additionalProperties":false},
+    ],"$defs":{"Execution":{"type":"object","properties":{
+        "domain":text,"requestedDomain":text,"targetLabel":text,"transport":text,"cwd":text
+    },"required":["domain","cwd"],"additionalProperties":false},"PathChange":{"type":"object","properties":{"path":text},"required":["path"],"additionalProperties":false}}})
 }

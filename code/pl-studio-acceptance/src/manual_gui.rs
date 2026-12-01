@@ -65,8 +65,8 @@ pub(crate) struct ManualGuiOptions {
     /// suites directly; see design/28-acp.md.
     #[arg(long, default_value = "gui", value_parser = parse_manual_gui_scenario)]
     pub(crate) preset: String,
-    /// Enable official Flutter MCP/Driver interaction for the manual gui or
-    /// plan-recovery or history-fault preset.
+    /// Enable official Flutter MCP/Driver interaction for gui, plan-recovery,
+    /// history-fault, or tool-scroll with --execution-domains.
     /// The gui preset uses debug native launch with an exit report, not a
     /// resident hot-reload session.
     #[arg(long)]
@@ -88,6 +88,9 @@ pub(crate) struct ManualGuiOptions {
     /// Run tool-scroll against an explicitly supplied SSH test host (user@host).
     #[arg(long, value_name = "USER@HOST")]
     pub(crate) ssh_target: Option<String>,
+    /// Replace the scroll script with command and patch probes on an isolated SSH project.
+    #[arg(long, requires = "ssh_target", conflicts_with = "ssh_workspace_parent")]
+    pub(crate) execution_domains: bool,
     /// Parent directory for synthetic remote fixtures; must already exist.
     #[arg(long, value_name = "PATH", requires = "ssh_target")]
     pub(crate) ssh_workspace_parent: Option<String>,
@@ -141,11 +144,13 @@ pub(crate) struct ManualGuiOptions {
 fn validate_inspect_options(options: &ManualGuiOptions) -> Result<()> {
     ensure!(
         !options.inspect
-            || (matches!(
-                options.preset.as_str(),
-                "gui" | "plan-recovery" | "history-fault"
-            ) && !options.bots_fixture),
-        "--inspect requires --preset gui, plan-recovery or history-fault without --bots-fixture"
+            || (!options.bots_fixture
+                && (matches!(
+                    options.preset.as_str(),
+                    "gui" | "plan-recovery" | "history-fault"
+                ) || (options.preset == "tool-scroll" && options.execution_domains))),
+        "--inspect requires gui, plan-recovery, history-fault or tool-scroll --execution-domains \
+         without --bots-fixture"
     );
     Ok(())
 }
@@ -869,6 +874,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         "--ssh-target is supported only by --preset tool-scroll"
     );
     ensure!(
+        !options.execution_domains || cfg!(target_os = "linux"),
+        "--execution-domains is supported only on Linux"
+    );
+    ensure!(
         options.web_search_fault.is_none() || options.preset == "web-search",
         "--web-search-fault requires --preset web-search"
     );
@@ -1115,6 +1124,9 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         .stderr(Stdio::from(fixture_log));
     if options.ssh_target.is_some() {
         fixture_command.arg("--posix-exec");
+    }
+    if options.execution_domains {
+        fixture_command.arg("--execution-domains");
     }
     if options.ssh_workspace_parent.is_some() {
         fixture_command.arg("--resource-lifecycle");
@@ -1737,7 +1749,18 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
                 &mut fixture,
             );
         }
-        if options.preset == "tool-scroll" {
+        if options.execution_domains {
+            println!(
+                "Execution-domain runbook: open the isolated SSH project on {}, start a fresh \
+                 Native session with the Local GUI fixture model, and send this exact prompt:\n{}\n\
+                 Expand the command and patch results, then type done on stdin. VM service: {vm_url}",
+                options
+                    .ssh_target
+                    .as_deref()
+                    .context("missing SSH target")?,
+                pl_provider_fixture::GUI_EXECUTION_DOMAINS_PROMPT,
+            );
+        } else if options.preset == "tool-scroll" {
             fs::write(
                 output.join("tool-arguments-fixture.json"),
                 serde_json::to_vec_pretty(
@@ -1992,6 +2015,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
                 keep_isolated_environment(working, &home, &output, None)?;
             }
             session?;
+            ensure!(
+                !options.execution_domains,
+                "execution-domain prompt was not exercised"
+            );
             println!("Fixture main step was not exercised; review remains pending.");
             return Ok(());
         }
@@ -2000,7 +2027,7 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
             fixture_state == "completed",
             "fixture {fixture_state}; verdict remains pending"
         );
-        if options.preset == "tool-scroll" {
+        if options.preset == "tool-scroll" && !options.execution_domains {
             let counts: Vec<_> = requests
                 .as_ref()
                 .into_iter()
@@ -2039,8 +2066,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
             );
         }
         if options.retain_environment {
-            let project = if options.preset == "tool-scroll" {
+            if options.preset == "tool-scroll" {
                 require_manual_shutdown(&output)?;
+            }
+            let project = if options.preset == "tool-scroll" && !options.execution_domains {
                 Some(working.path().join("tool-scroll-project"))
             } else {
                 None
@@ -2126,11 +2155,16 @@ fn configure_manual_gui_launch(
     if options.preset == "gui" {
         command.args(["--log-level", "info"]);
     }
-    let profile = matches!(options.preset.as_str(), "stress" | "tool-scroll");
+    let profile =
+        matches!(options.preset.as_str(), "stress" | "tool-scroll") && !options.execution_domains;
     if profile {
         command.arg("--profile");
     }
-    if options.preset == "gui" || options.seed_home_copy.is_some() || profile {
+    if options.preset == "gui"
+        || options.seed_home_copy.is_some()
+        || options.execution_domains
+        || profile
+    {
         // The Flutter resident wrapper can mask abnormal native exits. Reuse
         // the direct native launcher (including inspect_main when requested).
         let report = output.join("native-exit.json");
@@ -7623,11 +7657,38 @@ mod credit_wait_capture_tests {
 mod manual_control_tests {
     use super::{
         ManualGuiOptions, bots_fixture, configure_manual_gui_launch, record_session_line,
-        require_native_exit,
+        require_native_exit, validate_inspect_options,
     };
     use clap::Parser;
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn execution_domain_fixture_supports_native_driver() -> anyhow::Result<()> {
+        let mut options = ManualGuiOptions::try_parse_from([
+            "manual-gui",
+            "--preset",
+            "tool-scroll",
+            "--ssh-target",
+            "root@ssh-fixture",
+            "--execution-domains",
+            "--inspect",
+        ])?;
+        validate_inspect_options(&options)?;
+
+        let mut command = Command::new("cargo");
+        let output = Path::new("evidence");
+        assert_eq!(
+            configure_manual_gui_launch(&mut command, &options, output),
+            Some(output.join("native-exit.json"))
+        );
+        assert!(command.get_args().any(|arg| arg == "--inspect"));
+        assert!(!command.get_args().any(|arg| arg == "--profile"));
+
+        options.execution_domains = false;
+        assert!(validate_inspect_options(&options).is_err());
+        Ok(())
+    }
 
     #[test]
     fn gui_launch_uses_one_native_report_without_changing_specialized_modes() {

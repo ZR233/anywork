@@ -11,7 +11,7 @@ use any_agent::{
     },
     thread::{
         AgentHost, RuntimeBinding, RuntimeBindingReader, RuntimeBundle, RuntimeBundleReceipt,
-        RuntimeFact, RuntimeModel, RuntimeTools, ThreadError,
+        RuntimeFact, RuntimeModel, RuntimeTools, ThreadError, ToolOutcome,
         context_preparation::{
             ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
         },
@@ -21,8 +21,12 @@ use any_agent::{
         opaque::{CallContext, Registration, RuntimeTool, ToolAuthorization, ToolError},
     },
 };
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tokio::sync::{Notify, mpsc};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
 struct Binding(&'static str);
@@ -57,7 +61,7 @@ fn binding(reader: &RuntimeBindingReader) -> Option<&'static str> {
 }
 
 async fn installed(receipt: RuntimeBundleReceipt) {
-    tokio::time::timeout(std::time::Duration::from_secs(5), receipt.installed())
+    tokio::time::timeout(Duration::from_secs(5), receipt.installed())
         .await
         .expect("candidate installation timed out")
         .unwrap();
@@ -230,6 +234,107 @@ async fn requests_see_whole_installed_bundles_and_stale_opening_is_retired() {
     assert_eq!(
         *original.requests.lock().unwrap(),
         ["original", "newest", "newest"]
+    );
+    thread.close().await.unwrap();
+}
+
+#[derive(Debug)]
+struct CompactRetainingFacts;
+
+impl ContextPreparationHook for CompactRetainingFacts {
+    async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+        if !request.force_compaction {
+            return ContextPreparation::Unchanged;
+        }
+        ContextPreparation::Prepared {
+            inputs: Default::default(),
+            instruction_binding: None,
+            rejected_mutations: Vec::new(),
+            replacement: Some(any_agent::thread::ReplaceContext {
+                expected_revision: request.committed_context.revision,
+                reason: any_agent::thread::ContextReplacementReason::Compaction,
+                records: Vec::new(),
+            }),
+            facts: request.current_facts.to_vec(),
+            mutations: Vec::new(),
+            excluded_tool_ids: Vec::new(),
+        }
+    }
+}
+
+#[tokio::test]
+async fn physical_refresh_preserves_the_prompt_prefix_and_compaction_replays_latest_facts() {
+    let (model, requests) = support::ScriptedModel::new(&[]);
+    let thread = AgentHost::start("runtime-facts".into(), DynModelSession::new(model)).unwrap();
+    let reader = thread.runtime_binding();
+    let platform = |body| RuntimeFact {
+        source_id: "studio.platform".into(),
+        content: vec![support::text(body)],
+    };
+    let session_files = RuntimeFact {
+        source_id: "studio.session-files".into(),
+        content: vec![support::text("host scratch: /host/temp")],
+    };
+    let first_facts = vec![platform("workspace ready"), session_files.clone()];
+    for generation in ["ssh-1", "ssh-2"] {
+        let before = thread.snapshot();
+        let mut update = bundle(&thread, generation, Vec::new());
+        update.tools.as_mut().unwrap().facts = first_facts.clone();
+        installed(thread.apply_runtime_update(update).await.unwrap()).await;
+        assert_eq!(binding(&reader), Some(generation));
+        let after = thread.snapshot();
+        assert_eq!(after.runtime_facts.as_ref(), first_facts);
+        if generation == "ssh-2" {
+            assert!(Arc::ptr_eq(&after.context.records, &before.context.records));
+            assert_eq!(after.context.revision, before.context.revision);
+            assert_eq!(
+                after.runtime_bundle.revision,
+                before.runtime_bundle.revision + 1
+            );
+        }
+    }
+    let mut update = bundle(&thread, "ssh-offline", Vec::new());
+    let offline = platform("workspace unavailable");
+    update.tools.as_mut().unwrap().facts = vec![offline.clone()];
+    installed(thread.apply_runtime_update(update).await.unwrap()).await;
+    assert_eq!(binding(&reader), Some("ssh-offline"));
+    let current = thread.snapshot();
+    assert_eq!(current.runtime_facts.as_ref(), &[offline, session_files]);
+
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(CompactRetainingFacts)))
+        .await
+        .unwrap();
+    thread
+        .compact_context(current.context.revision, CancellationToken::new())
+        .await
+        .unwrap();
+    thread
+        .run_turn(support::turn("after-compaction"))
+        .await
+        .unwrap();
+    let facts = requests.lock().unwrap()[0]
+        .records
+        .iter()
+        .filter_map(|record| match &record.source {
+            ContextSource::RuntimeFact { source_id } => {
+                Some((source_id.clone(), record.content.clone()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        facts,
+        [
+            (
+                "studio.platform".to_owned(),
+                vec![support::text("workspace unavailable")]
+            ),
+            (
+                "studio.session-files".to_owned(),
+                vec![support::text("host scratch: /host/temp")]
+            ),
+        ]
     );
     thread.close().await.unwrap();
 }
@@ -584,7 +689,7 @@ struct TaskModel;
 impl ModelSession for TaskModel {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let tool = match request.turn_id.as_str() {
-            "start" => Some("command"),
+            "start" | "start-host" | "start-workspace" => Some("command"),
             "send" => Some("write_stdin"),
             _ => None,
         };
@@ -599,7 +704,7 @@ impl ModelSession for TaskModel {
             .map(|tool| ModelToolCall {
                 call_id: format!("{}:{tool}", request.turn_id),
                 tool_id: tool.into(),
-                arguments: OpaquePayload::text("fixture input"),
+                arguments: OpaquePayload::text(request.turn_id.clone()),
                 rejection: None,
                 presentation_contract: None,
             })
@@ -619,6 +724,11 @@ enum CommandTool {
     Wait {
         input: Arc<Notify>,
         cancelled: Option<Arc<Notify>>,
+    },
+    MultiDomain {
+        workspace: CancellationToken,
+        host_eof: Arc<Notify>,
+        generation: &'static str,
     },
     Write(Arc<Notify>),
 }
@@ -650,6 +760,33 @@ impl pl_agent_tool::Tool for CommandTool {
                 }
                 input.notified().await;
             }
+            Self::MultiDomain { workspace, .. } if input.content() == "start-workspace" => {
+                workspace.cancelled().await;
+                return Err(ToolError::new(std::io::Error::other(
+                    "workspace disconnected",
+                )));
+            }
+            Self::MultiDomain {
+                host_eof,
+                generation,
+                ..
+            } => {
+                host_eof.notified().await;
+                context
+                    .tasks
+                    .as_ref()
+                    .unwrap()
+                    .report_output(any_agent::model::ToolProgressUpdate::append(
+                        "stdout",
+                        *generation,
+                    ))
+                    .await
+                    .map_err(ToolError::new)?;
+                return Ok(ToolOutput::from_data(
+                    serde_json::json!({ "archivedFrom": generation }),
+                    vec![support::text(generation)],
+                ));
+            }
             Self::Write(target) => target.notify_one(),
         }
         Ok(ToolOutput::from_data(
@@ -660,13 +797,95 @@ impl pl_agent_tool::Tool for CommandTool {
 }
 
 fn command(id: &str, tool: CommandTool) -> Registration {
-    let background = matches!(&tool, CommandTool::Wait { .. });
+    let background = matches!(
+        &tool,
+        CommandTool::Wait { .. } | CommandTool::MultiDomain { .. }
+    );
     let tool = prepare_text(id, id).unwrap().attach(RuntimeTool::new(tool));
     if background {
         tool.with_background_request(|_| true)
     } else {
         tool
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn workspace_endpoint_revocation_and_refresh_preserve_an_in_flight_host_call() {
+    let thread =
+        AgentHost::start("endpoint-leases".into(), DynModelSession::new(TaskModel)).unwrap();
+    let reader = thread.runtime_binding();
+    let workspace = CancellationToken::new();
+    let host_eof = Arc::new(Notify::new());
+    let authority = ToolAuthorization::unique();
+    let registration = |workspace, generation| {
+        vec![
+            command(
+                "command",
+                CommandTool::MultiDomain {
+                    workspace,
+                    generation,
+                    host_eof: host_eof.clone(),
+                },
+            )
+            .guard_authorization(&authority),
+            command("write_stdin", CommandTool::Write(host_eof.clone()))
+                .guard_authorization(&authority),
+        ]
+    };
+    let first = bundle(
+        &thread,
+        "first",
+        registration(workspace.clone(), "original-host"),
+    );
+    installed(thread.apply_runtime_update(first).await.unwrap()).await;
+    for turn_id in ["start-host", "start-workspace"] {
+        thread.run_turn(support::turn(turn_id)).await.unwrap();
+    }
+    let task_id = |turn_id: &str| {
+        thread
+            .snapshot()
+            .tasks
+            .values()
+            .find(|task| task.call_id == format!("{turn_id}:command"))
+            .unwrap()
+            .id
+            .clone()
+    };
+    let host = task_id("start-host");
+    let remote = task_id("start-workspace");
+
+    // The endpoint lease belongs to the tool. The registration continues to authorize both
+    // the old host call and new invocations through the replacement registration.
+    workspace.cancel();
+    let next = bundle(
+        &thread,
+        "next",
+        registration(CancellationToken::new(), "new-host"),
+    );
+    installed(thread.apply_runtime_update(next).await.unwrap()).await;
+    assert_eq!(binding(&reader), Some("next"));
+    assert_eq!(
+        thread.snapshot().tasks[&host].status,
+        any_agent::thread::task::TaskStatus::Running
+    );
+
+    let wait = |task_id| {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            thread.wait_task(task_id, CancellationToken::new()),
+        )
+    };
+    let disconnected = wait(&remote).await.unwrap().unwrap();
+    assert!(
+        matches!(disconnected.outcome, ToolOutcome::Failed(ref error)
+        if error.to_string().contains("workspace disconnected"))
+    );
+    thread.run_turn(support::turn("send")).await.unwrap();
+    let host = wait(&host).await.unwrap().unwrap();
+    assert!(matches!(host.outcome, ToolOutcome::Succeeded));
+    assert_eq!(host.output.content(), &[support::text("original-host")]);
+    assert_eq!(host.output.data().unwrap()["archivedFrom"], "original-host");
+    thread.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]

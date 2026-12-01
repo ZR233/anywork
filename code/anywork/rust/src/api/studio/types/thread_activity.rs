@@ -61,6 +61,7 @@ pub struct BridgeThreadActivityToolEntry {
     pub ordinal: Option<u64>,
     pub started_at: Option<i64>,
     pub wait: Option<super::BridgeThreadWaitPresentation>,
+    pub background_execution: Option<super::BridgeToolExecutionMetadata>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

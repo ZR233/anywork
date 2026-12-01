@@ -12,6 +12,7 @@ pub(crate) mod attachment;
 pub(in crate::studio) mod catalog;
 pub(in crate::studio) mod directory;
 mod error;
+pub(in crate::studio) mod host_execution;
 mod lifecycle;
 pub(in crate::studio) mod object;
 mod project;

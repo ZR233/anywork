@@ -289,6 +289,14 @@ impl ThreadMcpOwner {
             .clone()
     }
 
+    fn matches_remote(&self, remote: Option<&ExecutorCommandBackend>) -> bool {
+        match (self.remote_commands().as_deref(), remote) {
+            (None, None) => true,
+            (Some(previous), Some(current)) => previous.is_same_binding(current),
+            _ => false,
+        }
+    }
+
     fn update_resolved(
         &self,
         servers: BTreeMap<String, ResolvedThreadMcpServer>,
@@ -463,7 +471,7 @@ impl ThreadMcpOwner {
         };
         // A refresh may have queued behind the initial required gate. Recheck after acquiring
         // the lock so it cannot turn into a second waiter for the optional background batch.
-        if self.matches_servers(&resolved) {
+        if self.matches_servers(&resolved) && self.matches_remote(remote.as_deref()) {
             self.preparation_error()?;
             return self
                 .runtime
@@ -874,7 +882,9 @@ impl StudioThreadFactory {
                 if owner.lifetime.cancellation.is_cancelled() || cancellation.is_cancelled() {
                     return Err(any_agent::thread::ThreadError::Cancelled.into());
                 }
-                if owner.matches_servers(&resolved.servers) {
+                if owner.matches_servers(&resolved.servers)
+                    && owner.matches_remote(remote_commands.as_deref())
+                {
                     owner.preparation_error()?;
                     let lease = self
                         .acquire_mcp_owner_lease(&owner)
@@ -2500,7 +2510,9 @@ pub(crate) mod tests {
                 updated_at: 0,
             },
             workspace: ToolWorkspace::new(pl_tool::workspace::AgentWorkspace::local(root)),
-            commands: None,
+            execution_facts: Vec::new(),
+            workspace_unavailable: false,
+            workspace_authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             remote: None,
             ssh_profile: None,
             lsp_lease: None,

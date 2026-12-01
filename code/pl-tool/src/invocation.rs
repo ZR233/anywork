@@ -39,6 +39,12 @@ pub trait CommandTaskAccess: std::fmt::Debug + Send + Sync {
         &'a self,
         receipt: &'a str,
     ) -> BoxFuture<'a, Result<CommandTask, ToolError>>;
+    fn report_execution_metadata(
+        &self,
+        _execution: any_agent::model::ToolExecutionMetadata,
+    ) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async { Ok(()) })
+    }
     fn report_output(
         &self,
         update: any_agent::model::ToolProgressUpdate,
@@ -47,6 +53,18 @@ pub trait CommandTaskAccess: std::fmt::Debug + Send + Sync {
         &self,
         fault: Arc<OutputStorageFault>,
     ) -> BoxFuture<'_, Result<(), ToolError>>;
+}
+
+impl WorkspaceInvocation {
+    pub(crate) async fn report_execution_metadata(
+        &self,
+        execution: any_agent::model::ToolExecutionMetadata,
+    ) -> Result<(), ToolError> {
+        if let Some(tasks) = &self.tasks {
+            tasks.report_execution_metadata(execution).await?;
+        }
+        Ok(())
+    }
 }
 
 impl From<any_agent::tool::opaque::CallContext> for WorkspaceInvocation {
@@ -100,6 +118,16 @@ impl CommandTaskAccess for any_agent::thread::TaskAccess {
             tool_id: task.tool_id,
             status: task.status,
             cancel_requested: task.cancel_requested,
+        })
+    }
+    fn report_execution_metadata(
+        &self,
+        execution: any_agent::model::ToolExecutionMetadata,
+    ) -> BoxFuture<'_, Result<(), ToolError>> {
+        Box::pin(async move {
+            any_agent::thread::TaskAccess::report_execution_metadata(self, execution)
+                .await
+                .map_err(ToolError::new)
         })
     }
     fn report_output(

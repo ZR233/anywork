@@ -136,6 +136,13 @@ pub struct SkillProviderRequest {
     pub cancellation: CancellationToken,
 }
 
+/// Trusted physical location of a provider's native directory resources.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillDirectoryTarget {
+    Workspace { remote: bool },
+    Host,
+}
+
 /// Dynamically registered source of Skill summaries, documents and resources.
 pub trait SkillProvider: Send + Sync + fmt::Debug {
     /// Returns the unique process-level Provider identity.
@@ -149,6 +156,18 @@ pub trait SkillProvider: Send + Sync + fmt::Debug {
     /// is unchanged. File contents, candidates, cancellation and invalidation generations are
     /// not capability changes. Fixed request fields are included separately by the registry.
     fn discovery_identity(&self) -> String;
+
+    fn directory_target(&self) -> Option<SkillDirectoryTarget> {
+        None
+    }
+
+    /// Returns a native directory from this provider's verified locator and resource base.
+    fn directory_path(&self, candidate: &SkillCandidate) -> Option<PathBuf> {
+        match &candidate.summary.resource_base {
+            SkillResourceBase::Directory { path } => Some(path.clone()),
+            _ => None,
+        }
+    }
 
     /// Optional project-directory fact owned by a concrete execution binding.
     fn project_directory(&self, _config: &SkillsConfig) -> Result<Option<PathBuf>> {
@@ -411,6 +430,22 @@ impl PartialEq for FrozenSkillCatalog {
 impl Eq for FrozenSkillCatalog {}
 
 impl FrozenSkillCatalog {
+    pub(crate) fn directory_resource_location(
+        &self,
+        summary: &SkillSummary,
+    ) -> Option<(&'static str, PathBuf)> {
+        let entry = self.entries.get(&summary.name.to_ascii_lowercase())?;
+        if entry.provider.id() != &summary.provider_id {
+            return None;
+        }
+        let domain = match entry.provider.directory_target()? {
+            SkillDirectoryTarget::Workspace { .. } => "workspace",
+            SkillDirectoryTarget::Host if self.sources.has_remote_workspace() => "host",
+            SkillDirectoryTarget::Host => "workspace",
+        };
+        Some((domain, entry.provider.directory_path(&entry.candidate)?))
+    }
+
     /// Returns the complete fixed source capability without scanning, including zero-candidate Providers.
     pub fn discovery_sources(&self) -> SkillDiscoverySources {
         self.sources.clone()

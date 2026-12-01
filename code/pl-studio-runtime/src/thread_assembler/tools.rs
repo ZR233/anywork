@@ -9,41 +9,14 @@ use any_agent::{
 };
 use pl_agent_tool::ToolHandle;
 use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
-use pl_tool::{exec::CommandAccess, thread_catalog::ThreadBuiltin};
+use pl_tool::thread_catalog::ThreadBuiltin;
 use std::sync::Arc;
 
-/// Explicit physical command binding chosen from the current product configuration.
+/// Frozen physical routes and the dedicated workspace file binding.
 #[derive(Debug)]
 pub struct StudioCommandBinding {
-    pub commands: pl_tool::command::ExecutorCommandBackend,
-    pub workspace: pl_tool::workspace::ToolWorkspace,
-    pub access: CommandAccess,
-}
-
-/// Physical command controllers remain unique per Thread across catalog refreshes.
-#[derive(Debug, Clone)]
-pub(crate) struct StudioCommandProcesses(
-    Arc<pl_tool::command::CommandProcessManager<pl_tool::command::ExecutorCommandBackend>>,
-);
-#[derive(Debug, Clone)]
-pub(crate) struct WeakCommandProcesses(
-    std::sync::Weak<
-        pl_tool::command::CommandProcessManager<pl_tool::command::ExecutorCommandBackend>,
-    >,
-);
-impl StudioCommandProcesses {
-    pub(crate) async fn close(&self) {
-        self.0.close().await;
-    }
-
-    pub(crate) fn downgrade(&self) -> WeakCommandProcesses {
-        WeakCommandProcesses(Arc::downgrade(&self.0))
-    }
-}
-impl WeakCommandProcesses {
-    pub(crate) fn upgrade(&self) -> Option<StudioCommandProcesses> {
-        self.0.upgrade().map(StudioCommandProcesses)
-    }
+    pub execution: pl_tool::command::WorkspaceExecutionBinding,
+    pub domains: Arc<pl_tool::execution_domain::ThreadExecutionDomains>,
 }
 
 /// Explicit Git resources and allowed operation kinds selected by the product host.
@@ -61,8 +34,6 @@ pub struct StudioGitBinding<B, P> {
 pub struct StudioWorkspaceTools {
     pub binding: StudioCommandBinding,
     pub store: FileResourceStore,
-    /// Host-owned transfer scratch for this Thread. Never exposed as model-writable workspace.
-    pub host_scratch: std::path::PathBuf,
     pub capabilities: pl_tool::workspace::ToolCapabilityConfig,
 }
 
@@ -70,7 +41,7 @@ pub struct StudioWorkspaceTools {
 #[derive(Debug)]
 pub struct StudioThreadTools {
     pub(crate) registrations: Vec<Registration>,
-    pub(crate) command_processes: Option<StudioCommandProcesses>,
+    pub(crate) execution_facts: Vec<any_agent::thread::RuntimeFact>,
     pub(crate) approval_policies: std::collections::BTreeMap<
         String,
         any_agent::tool::execution_policy::ExecutionPolicyHandle,
@@ -112,7 +83,7 @@ impl StudioThreadTools {
     #[cfg(test)]
     pub fn selected(store: FileResourceStore, registrations: Vec<Registration>) -> Self {
         Self {
-            command_processes: None,
+            execution_facts: Vec::new(),
             approval_policies: Default::default(),
             store,
             registrations,
@@ -130,26 +101,23 @@ impl StudioThreadTools {
 
     pub(crate) async fn with_command_processes(
         options: StudioWorkspaceTools,
-        mut commands: Option<StudioCommandProcesses>,
+        commands: Option<host_workspace_tools::CommandProcesses>,
     ) -> Result<Self, ThreadAssemblyError> {
         let StudioWorkspaceTools {
             binding,
             store,
-            host_scratch,
             capabilities,
             ..
         } = options;
         let mut registrations = Vec::new();
-        let workspace = binding.workspace.clone();
+        let workspace = binding.domains.workspace().clone();
+        let execution_facts = crate::agent_host::tools::execution_facts(&binding.domains);
         let resources = host_workspace_tools::workspace(
             &mut NativeWorkspaceSink(&mut registrations),
             binding,
-            &store,
-            host_scratch,
             &capabilities,
-            commands.map(|commands| commands.0),
+            commands,
         )?;
-        commands = resources.commands.map(StudioCommandProcesses);
         if capabilities.workspace_files {
             registrations.extend(media_tools(
                 resources.files,
@@ -187,7 +155,7 @@ impl StudioThreadTools {
         ))?;
         crate::agent_host::tools::session_notes(&mut registrations)?;
         Ok(Self {
-            command_processes: commands,
+            execution_facts,
             approval_policies: Default::default(),
             registrations,
             store,
@@ -541,7 +509,290 @@ mod tests {
         },
         thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome, task::TaskCancellationReceipt},
     };
+    #[cfg(target_os = "linux")]
+    use anyhow::Context as _;
     use tokio_util::sync::CancellationToken;
+
+    #[cfg(target_os = "linux")]
+    struct HostProcessModel;
+
+    #[cfg(target_os = "linux")]
+    impl ModelSession for HostProcessModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let (call_id, tool_id, arguments) = match request.attempt_id.as_str() {
+                "start" => (
+                    "host-command",
+                    "exec_command",
+                    serde_json::json!({
+                        "domain": "host", "command": "cat; printf host-done",
+                        "interactive": true, "background": true, "timeoutSeconds": 30
+                    }),
+                ),
+                "eof" => (
+                    "host-eof",
+                    "write_stdin",
+                    serde_json::json!({
+                        "taskId": "task:host-command", "chars": "host-input\n", "closeStdin": true
+                    }),
+                ),
+                "denied" => (
+                    "revoked-workspace",
+                    "exec_command",
+                    serde_json::json!({
+                        "command": "printf forbidden > denied",
+                        "background": true, "timeoutSeconds": 10
+                    }),
+                ),
+                other => panic!("unexpected attempt {other}"),
+            };
+            Ok(PreparedModelCall::new(async move {
+                Ok(ModelStepOutput {
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    tool_calls: vec![ModelToolCall {
+                        call_id: call_id.into(),
+                        tool_id: tool_id.into(),
+                        arguments: OpaquePayload::new("application/json", 1, arguments.to_string())
+                            .unwrap(),
+                        presentation_contract: None,
+                        rejection: None,
+                    }],
+                    content: vec![],
+                    turn_action: Default::default(),
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn host_process_survives_rejected_catalog_offline_workspace_and_reconnect()
+    -> anyhow::Result<()> {
+        use any_agent::thread::{RuntimeBinding, RuntimeBundle, RuntimeTools};
+        use pl_tool::{
+            execution_domain::{
+                ExecutionDomainId, ExecutionDomainLease, ExecutionDomainStatus,
+                ThreadExecutionDomains,
+            },
+            workspace::{AgentWorkspace, SessionFiles, ToolCapabilityConfig, ToolWorkspace},
+        };
+
+        let root = tempfile::tempdir()?;
+        let host_root = tempfile::tempdir()?;
+        let store = FileResourceStore::new(root.path().join("resources"));
+        let manager = Arc::new(pl_tool::command::CommandProcessManager::unbound());
+        let workspace_authorization = any_agent::tool::opaque::ToolAuthorization::unique();
+        let thread = AgentHost::start(
+            "host-process-refresh".into(),
+            DynModelSession::new(HostProcessModel),
+        )?;
+        let result: anyhow::Result<()> = async {
+            for (generation, offline, current) in [
+                ("initial", false, true),
+                ("rejected", false, false),
+                ("offline", true, true),
+                ("reconnected", false, true),
+            ] {
+                if generation == "rejected" {
+                    workspace_authorization.revoke();
+                    thread
+                        .step(StepInput {
+                            turn_id: "turn".into(),
+                            attempt_id: "denied".into(),
+                            content: vec![],
+                            cancellation: CancellationToken::new(),
+                        })
+                        .await?;
+                    let _ = thread
+                        .execute_tool("revoked-workspace".into(), CancellationToken::new())
+                        .await;
+                    let denied = tokio::time::timeout(
+                        std::time::Duration::from_secs(10),
+                        thread.wait_task("task:revoked-workspace", CancellationToken::new()),
+                    )
+                    .await??;
+                    anyhow::ensure!(
+                        matches!(denied.outcome, ToolOutcome::Failed(_)),
+                        "the already-frozen workspace route accepted a revoked lease"
+                    );
+                    anyhow::ensure!(
+                        !root.path().join("denied").exists(),
+                        "revoked workspace command started"
+                    );
+                }
+                // Each candidate has a different workspace executor generation.
+                let execution = pl_tool::command::WorkspaceExecutionBinding::new(
+                    pl_remote_helper::Executor::local()?,
+                    root.path().to_str().unwrap(),
+                )?;
+                let host = pl_tool::command::WorkspaceExecutionBinding::new(
+                    pl_remote_helper::Executor::local()?,
+                    host_root.path().to_str().unwrap(),
+                )?;
+                let workspace = ToolWorkspace::new(AgentWorkspace::local(root.path()));
+                let mut domains = ThreadExecutionDomains::single(
+                    workspace,
+                    ExecutionDomainLease::new(
+                        execution.clone(),
+                        "local",
+                        Some(SessionFiles::new("workspace-process-refresh")),
+                    )
+                    .with_authorization(if generation == "initial" || generation == "rejected" {
+                        workspace_authorization.clone()
+                    } else {
+                        any_agent::tool::opaque::ToolAuthorization::unique()
+                    })
+                    .with_executor_commands(
+                        pl_tool::environment::ExecutionEnvironment::detect_local(),
+                        Default::default(),
+                        Arc::new(store.command_archive(
+                            Arc::new(execution.files()),
+                            root.path().join("transfer"),
+                        )),
+                    ),
+                    "Workspace",
+                    Some("local".into()),
+                );
+                if offline {
+                    let mut summary = domains.summaries().next().unwrap().clone();
+                    summary.status =
+                        ExecutionDomainStatus::Unavailable("fixture disconnect".into());
+                    domains = ThreadExecutionDomains::unavailable_workspace(
+                        domains.workspace().clone(),
+                        summary,
+                    )?;
+                }
+                let host_files = host.files();
+                domains =
+                    domains.with_domain(
+                        ExecutionDomainId::new("host")?,
+                        ExecutionDomainLease::new(
+                            host,
+                            "local",
+                            Some(SessionFiles::flat("host-process-refresh")),
+                        )
+                        .with_executor_commands(
+                            pl_tool::environment::ExecutionEnvironment::detect_local(),
+                            Default::default(),
+                            Arc::new(store.command_archive(
+                                Arc::new(host_files),
+                                root.path().join("transfer"),
+                            )),
+                        ),
+                        "Studio host",
+                        Some("local".into()),
+                        None,
+                    )?;
+                let tools = StudioThreadTools::with_command_processes(
+                    StudioWorkspaceTools {
+                        binding: StudioCommandBinding {
+                            execution,
+                            domains: Arc::new(domains),
+                        },
+                        store: store.clone(),
+                        capabilities: ToolCapabilityConfig {
+                            exec: true,
+                            workspace_files: false,
+                            skills: false,
+                            mcp: false,
+                            lsp: false,
+                            ask_user: false,
+                            git: false,
+                        },
+                    },
+                    Some(manager.clone()),
+                )
+                .await?;
+                let facts = tools.execution_facts.clone();
+                let snapshot = thread.snapshot();
+                let receipt = thread
+                    .apply_runtime_update(RuntimeBundle {
+                        base: thread.runtime_bundle_base(&snapshot),
+                        desired: generation.into(),
+                        model: None,
+                        require_idle: false,
+                        wait_for_model_before_input: false,
+                        model_context_revision: None,
+                        tools: Some(RuntimeTools {
+                            registrations: tools.into_registrations(),
+                            binding: RuntimeBinding::new(()),
+                            facts,
+                        }),
+                        application: None,
+                        is_current: Arc::new(move || current),
+                    })
+                    .await;
+                if !current {
+                    let rejected = match receipt {
+                        Ok(receipt) => receipt.installed().await.is_err(),
+                        Err(_) => true,
+                    };
+                    anyhow::ensure!(rejected, "obsolete candidate installed");
+                    continue;
+                }
+                receipt?.installed().await?;
+                if generation == "initial" {
+                    thread
+                        .step(StepInput {
+                            turn_id: "turn".into(),
+                            attempt_id: "start".into(),
+                            content: vec![],
+                            cancellation: CancellationToken::new(),
+                        })
+                        .await?;
+                    anyhow::ensure!(
+                        matches!(
+                            thread
+                                .execute_tool("host-command".into(), CancellationToken::new())
+                                .await?,
+                            ToolDispatch::Running(_)
+                        ),
+                        "host command did not retain a background task"
+                    );
+                }
+            }
+            thread
+                .step(StepInput {
+                    turn_id: "turn".into(),
+                    attempt_id: "eof".into(),
+                    content: vec![],
+                    cancellation: CancellationToken::new(),
+                })
+                .await?;
+            thread
+                .execute_tool("host-eof".into(), CancellationToken::new())
+                .await?;
+            let delivery = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                thread.wait_task("task:host-command", CancellationToken::new()),
+            )
+            .await??;
+            anyhow::ensure!(
+                matches!(delivery.outcome, ToolOutcome::Succeeded),
+                "host task failed after workspace replacement: {:?}",
+                delivery.outcome
+            );
+            let output = delivery.output.data().context("host command result")?;
+            anyhow::ensure!(output["stdout"] == "host-input\nhost-done", "{output}");
+            anyhow::ensure!(output["execution"]["domain"] == "host", "{output}");
+            Ok(())
+        }
+        .await;
+        manager.close().await;
+        let closed = thread.close().await;
+        result?;
+        closed?;
+        Ok(())
+    }
 
     struct ObserveCatalog {
         after_discovery: bool,
@@ -763,17 +1014,25 @@ mod tests {
                 let mut tools = StudioThreadTools::with_command_processes(
                     StudioWorkspaceTools {
                         binding: StudioCommandBinding {
-                            commands: execution.commands(
-                                pl_tool::environment::ExecutionEnvironment::detect_local(),
+                            execution: execution.clone(),
+                            domains: Arc::new(
+                                pl_tool::execution_domain::ThreadExecutionDomains::single(
+                                    ToolWorkspace::new(AgentWorkspace::confined(
+                                        root.path(),
+                                        WorkspaceMutability::ReadWrite,
+                                    )),
+                                    pl_tool::execution_domain::ExecutionDomainLease::new(
+                                        execution.clone(),
+                                        "local",
+                                        None,
+                                    ),
+                                    "Workspace",
+                                    Some("local".into()),
+                                )
+                                .with_local_host_alias()?,
                             ),
-                            workspace: ToolWorkspace::new(AgentWorkspace::confined(
-                                root.path(),
-                                WorkspaceMutability::ReadWrite,
-                            )),
-                            access: CommandAccess::WorkspaceOnly,
                         },
                         store: FileResourceStore::new(root.path().join("resources")),
-                        host_scratch: root.path().join("scratch"),
                         capabilities: ToolCapabilityConfig {
                             exec: false,
                             workspace_files,

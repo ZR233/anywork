@@ -170,7 +170,8 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     ToolAcceptanceProjection? acceptance,
   }) {
     final values = [
-      ...decodeInput(context.l10n, context.item.arguments),
+      if (context.item.argumentsReference == null)
+        ...decodeInput(context.l10n, context.item.arguments),
       if (readsOutput(
         context.item.statusString,
         toolData: context.controller.toolData,

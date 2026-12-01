@@ -11,6 +11,6 @@ pub(crate) use member::{
 };
 pub(crate) use output::{ModelOutputPort, OutputBudget, OutputRefusal, OutputRefusalNotice};
 pub use tool_progress::{
-    MAX_TOOL_PROGRESS_BYTES, MAX_TOOL_PROGRESS_PARTS, ToolProgress, ToolProgressPart,
-    ToolProgressUpdate,
+    MAX_TOOL_PROGRESS_BYTES, MAX_TOOL_PROGRESS_PARTS, ToolExecutionMetadata, ToolProgress,
+    ToolProgressPart, ToolProgressUpdate,
 };

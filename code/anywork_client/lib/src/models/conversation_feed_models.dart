@@ -742,6 +742,7 @@ final class WorkGroupToolCall extends WorkGroupMember {
     this.turnId,
     required this.toolName,
     this.presentationContract,
+    this.execution,
     required this.status,
     required this.summary,
     this.arguments,
@@ -756,6 +757,7 @@ final class WorkGroupToolCall extends WorkGroupMember {
   final String? turnId;
   final String toolName;
   final String? presentationContract;
+  final ToolExecutionMetadata? execution;
   final String status;
   final String summary;
   final String? arguments;
@@ -775,6 +777,7 @@ final class WorkGroupToolCall extends WorkGroupMember {
           turnId == other.turnId &&
           toolName == other.toolName &&
           presentationContract == other.presentationContract &&
+          execution == other.execution &&
           status == other.status &&
           summary == other.summary &&
           arguments == other.arguments &&
@@ -793,6 +796,7 @@ final class WorkGroupToolCall extends WorkGroupMember {
     turnId,
     toolName,
     presentationContract,
+    execution,
     status,
     summary,
     arguments,

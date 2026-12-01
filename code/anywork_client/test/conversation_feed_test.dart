@@ -115,6 +115,42 @@ final class _Fixture {
 }
 
 void main() {
+  test('a silent work member changes when its execution target arrives', () {
+    WorkGroupToolCall member(ToolExecutionMetadata? execution) =>
+        WorkGroupToolCall(
+          id: 'call:pwd',
+          seq: 1,
+          callId: 'pwd',
+          toolName: 'exec_command',
+          status: 'running',
+          summary: 'pwd',
+          payloadJson: '{}',
+          bodies: const [],
+          execution: execution,
+        );
+
+    final pending = member(null);
+    final remote = member(
+      const ToolExecutionMetadata(domain: 'workspace', cwd: '/app'),
+    );
+    final local = member(
+      const ToolExecutionMetadata(domain: 'host', cwd: '/app'),
+    );
+    expect({pending, remote, local}, hasLength(3));
+    expect(
+      remote,
+      member(const ToolExecutionMetadata(domain: 'workspace', cwd: '/app')),
+    );
+    expect(
+      remote,
+      isNot(
+        member(
+          const ToolExecutionMetadata(domain: 'workspace', cwd: '/app/sub'),
+        ),
+      ),
+    );
+  });
+
   test(
     'DTO collections capture immutable values including nested attachment JSON',
     () {

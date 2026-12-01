@@ -68,19 +68,27 @@ pub(crate) struct CloseFactoryFixture {
 }
 
 impl CloseFactoryFixture {
+    pub(crate) fn local_workspace_identity(
+        &self,
+        root: &std::path::Path,
+    ) -> Result<crate::studio::worktree::worktree_lease::WorkspaceIdentity> {
+        use crate::studio::worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity};
+        WorkspaceIdentity::canonical(
+            WorkspaceEndpoint::Local,
+            dunce::canonicalize(root)?.to_string_lossy().into_owned(),
+        )
+    }
+
     pub(crate) async fn unpublished_workspace(
         &self,
         id: &str,
         root: &std::path::Path,
     ) -> Result<crate::thread_assembler::WorkspacePreparationOwner> {
-        use crate::studio::worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity};
+        use crate::studio::worktree::worktree_lease::WorkspaceEndpoint;
         let usage = self
             .worktrees
             .reserve_workspace(id, WorkspaceEndpoint::Local)?;
-        let identity = WorkspaceIdentity::canonical(
-            WorkspaceEndpoint::Local,
-            dunce::canonicalize(root)?.to_string_lossy().into_owned(),
-        )?;
+        let identity = self.local_workspace_identity(root)?;
         self.worktrees.assign_workspace(&usage, identity.clone())?;
         self.store.bind_workspace_identity(id, &identity).await?;
         self.worktrees.preserve_workspace_resources(id, identity);

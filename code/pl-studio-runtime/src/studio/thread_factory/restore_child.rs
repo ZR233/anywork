@@ -108,6 +108,12 @@ impl StudioThreadFactory {
         // current state intact instead of round-tripping it through a legacy checkpoint.
         crate::instruction::migrate_saved_representation(&mut restored, &saved_identity)
             .map_err(|error| resource_error("migrate saved child instructions", error))?;
+        if project.ssh_alias.is_some() {
+            crate::instruction::discard_frozen_remote_project_documents(&mut restored)
+                .map_err(|error| resource_error("migrate remote project instructions", error))?;
+        }
+        current.state.context = restored.context.clone();
+        current.state.runtime_facts = restored.runtime_facts.clone();
         current.state.extensions = restored.extensions.clone();
         current.state.extension_sequence = restored.extension_sequence;
         let route_selector = crate::studio::model_route::profile_route(&profile)
@@ -265,7 +271,6 @@ impl StudioThreadFactory {
             },
         )?;
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
-            workspace: &prepared.workspace,
             preparation_guard: prepared.binding_guard.take(),
             agent_controls: Vec::new(),
             max_model_steps: Self::CHILD_MODEL_STEP_LIMIT,

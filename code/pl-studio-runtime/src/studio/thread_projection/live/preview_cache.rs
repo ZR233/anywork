@@ -527,8 +527,7 @@ impl PreviewCache {
             if task.status != any_agent::thread::task::TaskStatus::Running {
                 continue;
             }
-            // An observation with no body yet is not a displayable preview; wait for its first byte.
-            if progress.bytes() == 0 {
+            if progress.bytes() == 0 && progress.execution().is_none() {
                 continue;
             }
             let id = super::super::order::tool_id(&task.call_id);
@@ -590,6 +589,12 @@ impl PreviewCache {
                 );
             }
             entry.observed_version = progress.version();
+            if let ExecutionShape::Tool(tool) = &mut entry.shape
+                && tool.execution().is_none()
+                && let Some(execution) = progress.execution()
+            {
+                *tool = tool.clone().with_execution(Some(execution.clone()));
+            }
             entry.fields.insert(result_field, block);
             self.store_preview(id, entry);
         }
@@ -711,6 +716,7 @@ fn task_tool_item(
             revision: task.revision.max(1),
             updated_at: 0,
         },
+        None,
     )?;
     Ok(items
         .into_iter()
