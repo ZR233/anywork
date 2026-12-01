@@ -213,6 +213,13 @@ typedef AcpTextPerformanceView = ({
   int responseMillis,
 });
 
+typedef AcpMeasuredThroughputView = ({
+  AcpRunIdView run,
+  BigInt outputTokens,
+  BigInt responseMillis,
+  BigInt calls,
+});
+
 final class AcpUsageSnapshotView {
   const AcpUsageSnapshotView({
     required this.used,
@@ -335,6 +342,8 @@ final class AcpSessionInfoSnapshotView {
     this.usage,
     this.cost,
     this.textPerformance,
+    this.textPerformanceRun,
+    this.measuredThroughput,
     this.lastStopReason,
     this.serverInfo,
     Iterable<AcpConfigItemSnapshotView> activeConfig = const [],
@@ -345,6 +354,8 @@ final class AcpSessionInfoSnapshotView {
   final AcpUsageSnapshotView? usage;
   final AcpCostSnapshotView? cost;
   final AcpTextPerformanceSnapshotView? textPerformance;
+  final AcpRunIdView? textPerformanceRun;
+  final AcpMeasuredThroughputView? measuredThroughput;
   final String? lastStopReason;
   final AcpServerInfoView? serverInfo;
   final List<AcpConfigItemSnapshotView> activeConfig;
@@ -358,6 +369,8 @@ final class AcpSessionInfoSnapshotView {
     if (usage != other.usage ||
         cost != other.cost ||
         textPerformance != other.textPerformance ||
+        textPerformanceRun != other.textPerformanceRun ||
+        measuredThroughput != other.measuredThroughput ||
         lastStopReason != other.lastStopReason ||
         serverInfo != other.serverInfo ||
         completedTurns != other.completedTurns ||
@@ -376,6 +389,8 @@ final class AcpSessionInfoSnapshotView {
     usage,
     cost,
     textPerformance,
+    textPerformanceRun,
+    measuredThroughput,
     lastStopReason,
     serverInfo,
     Object.hashAll(activeConfig),
@@ -434,8 +449,13 @@ final class AcpInitializedEventView extends AcpSessionEventView {
 }
 
 final class AcpUpdateEventView extends AcpSessionEventView {
-  const AcpUpdateEventView(this.update, {this.textPerformance});
+  const AcpUpdateEventView(
+    this.update, {
+    this.textPerformance,
+    this.textPerformanceRun,
+  });
   final AcpTextPerformanceView? textPerformance;
+  final AcpRunIdView? textPerformanceRun;
   final AcpSessionNotificationView update;
 }
 
@@ -503,6 +523,11 @@ final class AcpPendingPlanConfirmationView extends AcpPendingInteractionView {
 final class AcpCompletedEventView extends AcpSessionEventView {
   const AcpCompletedEventView(this.completed);
   final AcpCompletedRunView completed;
+}
+
+final class AcpMeasuredThroughputUpdatedEventView extends AcpSessionEventView {
+  const AcpMeasuredThroughputUpdatedEventView(this.throughput);
+  final AcpMeasuredThroughputView throughput;
 }
 
 final class AcpWorkflowStateUpdatedEventView extends AcpSessionEventView {

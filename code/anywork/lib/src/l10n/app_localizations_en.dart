@@ -1644,8 +1644,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get statisticsAcpTextEstimate => 'ACP text estimate';
 
   @override
-  String get acpEstimatedOutputSpeed =>
-      'Estimated ACP text speed (includes the first-chunk wait)';
+  String acpTokenSpeedSemantics(String speed) {
+    return 'Token speed: $speed';
+  }
 
   @override
   String get statusLastConfirmedAgentTokenSpeed =>
@@ -7983,14 +7984,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get acpMetricSpeedTitle => 'Est. output speed';
-
-  @override
-  String acpMetricSpeedDetail(String tokens, String duration) {
-    return '≈ $tokens tokens · $duration';
-  }
-
-  @override
   String get acpMetricCostTitle => 'Session cost';
 
   @override
@@ -8030,19 +8023,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get acpContextDeltaLabel => 'Delta vs previous';
-
-  @override
-  String get acpThroughputDetailSection => 'Latest sample';
-
-  @override
-  String get acpThroughputFormulaNote =>
-      'Estimated at ~1 token per 4 chars, including initial wait';
-
-  @override
-  String get acpThroughputTokensLabel => 'Est. output tokens';
-
-  @override
-  String get acpThroughputDurationLabel => 'Response time';
 
   @override
   String get acpCostDetailSection => 'Cost breakdown';

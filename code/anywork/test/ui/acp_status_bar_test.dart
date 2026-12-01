@@ -2,7 +2,6 @@ import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_status_bar_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_external_history_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
-import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
@@ -188,7 +187,7 @@ void main() {
       tester.widget(find.byType(AcpContextUsageView)),
       tester.widget(find.byType(AcpCostReadoutView)),
       tester.widget(find.byType(AcpExternalHistoryButtonView)),
-      tester.widget(find.byType(TokenThroughputReadout)),
+      tester.widget(find.byType(AcpThroughputReadoutView)),
     ];
     var before = readouts();
     final layout = tester.widget(find.byType(AcpStatusBarView));
@@ -215,7 +214,6 @@ void main() {
     await tester.pumpAndSettle();
     expectChanges([0, 0, 0, 0, 0]);
     expect(find.byType(AcpContextDetailView), findsNothing);
-    expect(find.byType(AcpThroughputDetailView), findsNothing);
     expect(find.byType(AcpCostDetailView), findsNothing);
     expect(find.byType(AcpSessionDetailView), findsNothing);
     h.update(_usage(25, 100, amount: 2));
@@ -275,7 +273,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsOneWidget);
     expectChanges([0, 0, 0, 0, 1]);
     h.emit(
       const AcpUpdateEventView(
@@ -306,7 +304,7 @@ void main() {
     await tester.pumpAndSettle();
     // Completing without a textPerformance override retains last valid speed.
     expectChanges([1, 0, 0, 0, 0]);
-    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsOneWidget);
     expect(
       tester
           .widget<AcpConnectionStatusView>(find.byType(AcpConnectionStatusView))
@@ -323,7 +321,7 @@ void main() {
       0.5,
     );
     expect(find.text('2.0 USD'), findsOneWidget);
-    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsOneWidget);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
   });
 
@@ -353,7 +351,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(ContextUsageRing), findsOneWidget);
       expect(find.text('1.0 USD'), findsOneWidget);
-      expect(find.text('≈ 60 词元/秒'), findsOneWidget);
+      expect(find.text('60 词元/秒'), findsOneWidget);
       if (end == 'eof') {
         h.source.read!.complete(null);
       } else {
@@ -366,7 +364,7 @@ void main() {
         0.25,
       );
       expect(find.text('1.0 USD'), findsOneWidget);
-      expect(find.text('≈ 60 词元/秒'), findsOneWidget);
+      expect(find.text('60 词元/秒'), findsOneWidget);
     });
   }
 
@@ -611,7 +609,6 @@ void main() {
       );
       expect(detailFinder, findsOneWidget);
       expect(find.byType(AcpContextDetailView), findsOneWidget);
-      expect(find.byType(AcpThroughputDetailView), findsNothing);
       expect(find.byType(AcpCostDetailView), findsNothing);
       expect(find.byType(AcpSessionDetailView), findsNothing);
 
@@ -626,7 +623,7 @@ void main() {
 
       // Context popover must stay strictly scoped to context metrics.
       expect(
-        find.descendant(of: detailFinder, matching: find.text('≈ 80 词元/秒')),
+        find.descendant(of: detailFinder, matching: find.text('80 词元/秒')),
         findsNothing,
       );
       expect(find.text(r'$0.42'), findsNothing);
@@ -644,14 +641,13 @@ void main() {
   );
 
   testWidgets(
-    'hovering ACP throughput readout mounts speed detail popover and updates badge on disconnect',
+    'ACP throughput stays visible and accessible without a hover popover',
     (tester) async {
       final h = await AcpComponentHarness.create();
       addTearDown(() => h.close(tester));
       await tester.pumpWidget(
         h.scope(const AcpStatusBarConnector(threadId: 'thread')),
       );
-      h.update(_usage(64500, 200000, amount: 0.42));
       final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
       h.port.run = run;
       await h.owner.send(const [AcpTextContentView(text: 'hi')]);
@@ -670,51 +666,43 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(AcpThroughputDetailView), findsNothing);
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
       await mouse.addPointer(location: Offset.zero);
-      await mouse.moveTo(
-        tester.getCenter(
-          find.byKey(ValueKey(AcpViewKeyValues.throughput('thread'))),
-        ),
+      final speedItem = find.byKey(
+        ValueKey(AcpViewKeyValues.throughput('thread')),
       );
-      await tester.pump(const Duration(milliseconds: 160));
+      Future<void> expectSpeedWithoutPopover(String speed) async {
+        expect(find.text(speed), findsOneWidget);
+        expect(find.bySemanticsLabel('词元速度: $speed'), findsOneWidget);
+        await mouse.moveTo(tester.getCenter(speedItem));
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+
+        expect(find.textContaining(speed, findRichText: true), findsOneWidget);
+        expect(find.text('实时'), findsNothing);
+        expect(find.text('≈ 320'), findsNothing);
+        await mouse.moveTo(Offset.zero);
+        await tester.pumpAndSettle();
+      }
+
+      await expectSpeedWithoutPopover('80 词元/秒');
+      h.emit(
+        AcpMeasuredThroughputUpdatedEventView((
+          run: run,
+          outputTokens: BigInt.from(90),
+          responseMillis: BigInt.from(600),
+          calls: BigInt.one,
+        )),
+      );
       await tester.pumpAndSettle();
-
-      final throughputDetailFinder = find.byKey(
-        ValueKey(AcpViewKeyValues.throughputDetail('thread')),
-      );
-      expect(throughputDetailFinder, findsOneWidget);
-      expect(find.byType(AcpThroughputDetailView), findsOneWidget);
-      expect(find.byType(AcpContextDetailView), findsNothing);
-      expect(find.byType(AcpCostDetailView), findsNothing);
-      expect(find.byType(AcpSessionDetailView), findsNothing);
-
-      expect(find.text('实时'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: throughputDetailFinder,
-          matching: find.text('≈ 80 词元/秒'),
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('≈ 320'), findsOneWidget);
-      expect(find.text('4.0s'), findsOneWidget);
-      expect(find.text('64.5k / 200k'), findsNothing);
-      expect(find.text(r'$0.42'), findsNothing);
+      expect(find.text('80 词元/秒'), findsNothing);
+      await expectSpeedWithoutPopover('150 词元/秒');
 
       h.emit(const AcpGapEventView(AcpObservationGapView.disconnected));
       await tester.pumpAndSettle();
-      expect(find.text('上次快照'), findsOneWidget);
-      expect(
-        find.descendant(
-          of: throughputDetailFinder,
-          matching: find.text('≈ 80 词元/秒'),
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('150 词元/秒'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -746,7 +734,6 @@ void main() {
       expect(costDetailFinder, findsOneWidget);
       expect(find.byType(AcpCostDetailView), findsOneWidget);
       expect(find.byType(AcpContextDetailView), findsNothing);
-      expect(find.byType(AcpThroughputDetailView), findsNothing);
       expect(find.byType(AcpSessionDetailView), findsNothing);
 
       expect(find.text('实时'), findsOneWidget);
@@ -848,7 +835,6 @@ void main() {
       );
       expect(find.byType(AcpSessionDetailView), findsOneWidget);
       expect(find.byType(AcpContextDetailView), findsNothing);
-      expect(find.byType(AcpThroughputDetailView), findsNothing);
       expect(find.byType(AcpCostDetailView), findsNothing);
 
       expect(find.text('Codex CLI'), findsOneWidget);
@@ -885,16 +871,6 @@ void main() {
                             used: BigInt.from(215000),
                             size: BigInt.from(200000),
                             previousUsed: BigInt.from(220000),
-                            isLive: false,
-                            updatedAt: DateTime.utc(2026, 11, 23, 8, 15, 30),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        AcpThroughputDetailView(
-                          state: AcpThroughputDetailViewState(
-                            tokensPerSecond: 62.5,
-                            estimatedOutputTokens: 250,
-                            responseMillis: 4000,
                             isLive: false,
                             updatedAt: DateTime.utc(2026, 11, 23, 8, 15, 30),
                           ),
@@ -946,10 +922,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('上次快照'), findsNWidgets(3));
+      expect(find.text('上次快照'), findsNWidgets(2));
       expect(find.text('-5k'), findsOneWidget);
       expect(find.text('超出容量 15k'), findsOneWidget);
-      expect(find.text('≈ 63 词元/秒'), findsOneWidget);
       expect(find.text('￥12.85'), findsOneWidget);
       expect(find.text('6 轮'), findsOneWidget);
       expect(tester.takeException(), isNull);

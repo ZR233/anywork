@@ -1,4 +1,5 @@
 mod close;
+mod throughput;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -49,6 +50,7 @@ struct Owned {
     activity_join: Option<JoinHandle<()>>,
     title_join: Option<JoinHandle<()>>,
     report_join: Option<JoinHandle<()>>,
+    throughput_join: Option<JoinHandle<()>>,
     workspace_closed: bool,
 }
 
@@ -75,6 +77,7 @@ pub(crate) struct AcpResources {
     initial_configuration: AtomicBool,
     cleanup: pl_acp::auth::CleanupBudget,
     owned: Mutex<Owned>,
+    measured_throughput: watch::Sender<Option<crate::AcpMeasuredThroughput>>,
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
@@ -130,8 +133,10 @@ impl AcpResources {
                 activity_join: None,
                 title_join: None,
                 report_join: None,
+                throughput_join: None,
                 workspace_closed: false,
             }),
+            measured_throughput: watch::channel(None).0,
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),

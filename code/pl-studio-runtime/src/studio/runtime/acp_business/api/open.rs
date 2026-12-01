@@ -68,6 +68,7 @@ impl PendingOpen {
                 self.resources.completion.clone(),
                 workflow_updates,
                 skill_updates,
+                self.resources.subscribe_throughput(),
             )),
             completion: self.resources.completion.clone(),
             info_snapshot: None,
@@ -358,6 +359,11 @@ impl AcpBusinessOwner {
                             session.opened().await.map_err(projection::failure)?
                         },
                     };
+                    if let Some(source) = prepared.throughput_source {
+                        resources
+                            .start_throughput_projection(source, session, &remote_id.0)
+                            .await;
+                    }
                     let reference = AcpSessionReference {
                         account_id: definition.id,
                         acp_session_id: remote_id.to_string(),

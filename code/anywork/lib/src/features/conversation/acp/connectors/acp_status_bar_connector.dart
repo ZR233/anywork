@@ -249,24 +249,9 @@ class _AcpThroughputConnector extends ConsumerWidget {
   final String threadId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => TokenThroughputReadout(
-    estimated: true,
+  Widget build(BuildContext context, WidgetRef ref) => AcpThroughputReadoutView(
     tokensPerSecond: ref.watch(acpThroughputViewModelProvider(threadId)),
     triggerKey: ValueKey(AcpViewKeyValues.throughput(threadId)),
-    detailKey: ValueKey(AcpViewKeyValues.throughputDetail(threadId)),
-    detailMaxWidth: 328,
-    detailBuilder: (_) => _AcpThroughputDetailConnector(threadId: threadId),
-  );
-}
-
-class _AcpThroughputDetailConnector extends ConsumerWidget {
-  const _AcpThroughputDetailConnector({required this.threadId});
-
-  final String threadId;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) => AcpThroughputDetailView(
-    state: ref.watch(acpThroughputDetailViewModelProvider(threadId)),
   );
 }
 

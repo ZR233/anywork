@@ -17,6 +17,7 @@ use super::mapping::{prepare_failure, prepare_probe_dir};
 use super::registry::AcpAccountInner;
 use crate::config::AcpServiceDefinition;
 use crate::studio::runtime::acp_business::AcpResources;
+use crate::studio::runtime::acp_launch::AcpThroughputSource;
 use crate::studio::runtime::acp_worker::{
     AcpSpawnError, AcpSpawnRequest, AcpWorker, PROCESS_CLEANUP_LIMIT, Reclaim,
 };
@@ -27,6 +28,7 @@ pub(crate) struct PreparedConnection {
     pub(crate) protocol: pl_acp::connection::Connection,
     pub(crate) probe_dir: PathBuf,
     pub(crate) expected_version: Option<String>,
+    pub(in crate::studio::runtime) throughput_source: Option<AcpThroughputSource>,
 }
 
 pub(crate) struct AccountConnection {
@@ -491,13 +493,13 @@ async fn supervise(
     }
     inner.connection_state(&account, AcpConnectionState::Starting);
     let launched = spawn_process(&inner, &account.account_id, &definition, &account.cancel).await;
-    let (mut worker, probe_dir, expected_version) = match launched {
-        Ok((worker, probe_dir, expected_version)) => {
+    let (mut worker, probe_dir, expected_version, throughput_source) = match launched {
+        Ok((worker, probe_dir, expected_version, throughput_source)) => {
             *account
                 .installed_version
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner) = expected_version.clone();
-            (worker, probe_dir, expected_version)
+            (worker, probe_dir, expected_version, throughput_source)
         }
         Err(error) => {
             *account
@@ -528,6 +530,7 @@ async fn supervise(
             protocol: protocol.clone(),
             probe_dir,
             expected_version,
+            throughput_source,
         })));
         let mut initialized = false;
         let sdk_result = loop {
@@ -695,7 +698,15 @@ pub(super) async fn spawn_process(
     account_id: &str,
     definition: &crate::config::AcpServiceDefinition,
     cancellation: &tokio_util::sync::CancellationToken,
-) -> Result<(AcpWorker, PathBuf, Option<String>), AcpFailure> {
+) -> Result<
+    (
+        AcpWorker,
+        PathBuf,
+        Option<String>,
+        Option<AcpThroughputSource>,
+    ),
+    AcpFailure,
+> {
     let probe_dir = prepare_probe_dir(inner, account_id)
         .await
         .map_err(|_error| AcpFailure {
@@ -737,6 +748,7 @@ pub(super) async fn spawn_process(
         managed_template = resolved.template.is_some(),
         "ACP launch prepared"
     );
+    let throughput_source = resolved.throughput_source();
     let request = AcpSpawnRequest {
         program: resolved.program,
         args: resolved.args,
@@ -744,7 +756,12 @@ pub(super) async fn spawn_process(
         cwd: probe_dir.clone(),
     };
     match AcpWorker::spawn(request, &inner.workers, cancellation).await {
-        Ok(worker) => Ok((worker, probe_dir, resolved.expected_server_version)),
+        Ok(worker) => Ok((
+            worker,
+            probe_dir,
+            resolved.expected_server_version,
+            throughput_source,
+        )),
         Err(error) => Err(spawn_failure(error)),
     }
 }

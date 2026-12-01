@@ -35,6 +35,7 @@ pub struct AcpSessionObservation {
     completion: AcpSessionCompletion,
     workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
     skill_updates: Option<watch::Receiver<Vec<String>>>,
+    throughput_updates: Option<watch::Receiver<Option<AcpMeasuredThroughput>>>,
     ended: bool,
 }
 
@@ -44,12 +45,14 @@ impl AcpSessionObservation {
         completion: AcpSessionCompletion,
         workflow_updates: Option<watch::Receiver<Option<AcpWorkflowStateSnapshot>>>,
         skill_updates: Option<watch::Receiver<Vec<String>>>,
+        throughput_updates: watch::Receiver<Option<AcpMeasuredThroughput>>,
     ) -> Self {
         Self {
             observer,
             completion,
             workflow_updates,
             skill_updates,
+            throughput_updates: Some(throughput_updates),
             ended: false,
         }
     }
@@ -76,6 +79,12 @@ impl AcpSessionObservation {
                     continue;
                 }
                 event = self.observer.recv() => event,
+                throughput = watch_change(&mut self.throughput_updates) => {
+                    if let Some(Some(throughput)) = throughput {
+                        return Some(AcpSessionEvent::MeasuredThroughputUpdated { throughput });
+                    }
+                    continue;
+                }
             };
             return Some(match event {
                 Some(Event::Initialized {
@@ -104,7 +113,9 @@ impl AcpSessionObservation {
                 }
                 Some(Event::Update(update, performance)) => AcpSessionEvent::Update {
                     update,
-                    text_performance: performance.map(projection::text_performance),
+                    text_performance: performance
+                        .map(|sample| projection::text_performance(sample.performance)),
+                    text_performance_run: performance.map(|sample| projection::run(sample.run)),
                 },
                 Some(Event::Permission { id, request }) => AcpSessionEvent::Permission {
                     id: AcpPermissionId {

@@ -128,6 +128,7 @@ mod tests {
             AcpSessionEvent::Update {
                 update,
                 text_performance: None,
+                text_performance_run: None,
             },
             AcpSessionEvent::Ready {
                 response: serde_json::from_value(serde_json::json!({

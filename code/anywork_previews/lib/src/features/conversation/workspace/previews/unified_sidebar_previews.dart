@@ -712,8 +712,7 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                     isLive: true,
                   ),
                 ),
-                throughput: const TokenThroughputReadout(
-                  estimated: true,
+                throughput: const AcpThroughputReadoutView(
                   tokensPerSecond: 64.0,
                 ),
                 cost: const AcpCostReadoutView(
