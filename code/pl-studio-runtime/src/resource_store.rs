@@ -335,7 +335,18 @@ fn prepare_resource_directory(root: &Path) -> Result<(), ResourceStoreError> {
         }
     }
     #[cfg(unix)]
-    sync_resource_directory_parent(existing)?;
+    if let Err(error) = sync_resource_directory_parent(existing) {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 只允许跳过由部署侧管理的既有目录。当前发布者无法写入的祖先
+        // 不会承载本轮创建的目录项，也不要求宿主拥有该祖先的读取权限。
+        if !matches!(&error, ResourceStoreError::Io { path, source }
+            if source.kind() == std::io::ErrorKind::PermissionDenied
+                && std::fs::metadata(path).is_ok_and(|info| info.permissions().mode() & 0o222 == 0))
+        {
+            return Err(error);
+        }
+    }
     for directory in missing.into_iter().rev() {
         match std::fs::create_dir(directory) {
             Ok(()) => {}
