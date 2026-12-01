@@ -3,6 +3,8 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::Stdio;
 
+use crate::Stdio as StreamMode;
+
 use crate::process_worker_protocol::ProcessWorkerEvent;
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::OwnedReadHalf;
@@ -51,6 +53,7 @@ impl EventReader {
 
 pub(super) fn spawn(
     executable: &Path,
+    stdio: [StreamMode; 3],
 ) -> Result<(Child, EventReader, WorkerControl), WorkerClientError> {
     let (parent, child_socket) =
         UnixStream::pair().map_err(|source| WorkerClientError::io("createControl", source))?;
@@ -66,10 +69,11 @@ pub(super) fn spawn(
     let fd = child_socket.as_raw_fd();
     let mut command = Command::new(executable);
     command.arg("--process-worker").arg(fd.to_string());
-    command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let [stdin, stdout, stderr] = stdio.map(|stream| match stream {
+        StreamMode::Piped => Stdio::piped(),
+        StreamMode::Null => Stdio::null(),
+    });
+    command.stdin(stdin).stdout(stdout).stderr(stderr);
     command.kill_on_drop(false).process_group(0);
     // SAFETY: child_socket owns fd until spawn returns and command is dropped. The hook
     // only invokes async-signal-safe fcntl on the child's copied descriptor table. It

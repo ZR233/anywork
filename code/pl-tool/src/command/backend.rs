@@ -143,6 +143,31 @@ impl ManagedCommand {
         }
     }
 
+    /// Captures business output to already-open host files using one shared byte budget.
+    /// The process owner continues to observe the command cancellation capability and joins
+    /// the actual process before delivering an exit receipt.
+    pub fn capture_to_host_files(
+        mut self,
+        files: pl_remote_helper::CaptureFiles,
+        limit: u64,
+    ) -> std::result::Result<Self, &'static str> {
+        if self.has_capture_completion() {
+            return Err("command already has a capture owner");
+        }
+        let stdout = self.take_stdout().ok_or("command stdout is not piped")?;
+        let stderr = self.take_stderr().ok_or("command stderr is not piped")?;
+        let (stdout, stderr, done) = pl_remote_helper::capture_to_files(
+            files,
+            stdout,
+            stderr,
+            limit,
+            self.cancellation.0.clone(),
+        );
+        self.stdout = Some(stdout);
+        self.stderr = Some(stderr);
+        Ok(self.with_capture_completion(async move { Ok(Some(done.await)) }))
+    }
+
     pub(crate) fn with_capture_completion(
         mut self,
         completion: impl Future<

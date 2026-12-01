@@ -1,25 +1,21 @@
 mod pipes;
+#[cfg(target_os = "linux")]
+mod supervised;
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc, Weak,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Weak, atomic::AtomicU64},
 };
 
 use process_wrap::tokio::ChildWrapper;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::{Notify, mpsc, watch},
-};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CaptureState, CapturedStream, Child, ChildStdin, ChildStdout, Command, ExecutionError,
-    ProcessExit, SpawnError, StartKnowledge, Stdio,
+    Child, ChildStdin, ChildStdout, Command, ExecutionError, ProcessExit, SpawnError,
+    StartKnowledge, Stdio,
 };
 use crate::{
-    capture::CaptureCompletion,
+    capture::capture_pipe,
     child::{KillRequest, PipeLifetime},
     process::{BackgroundSpawnError, spawn_background_command, wrap_background_command},
 };
@@ -68,8 +64,52 @@ async fn spawn_owned(
     } else {
         command.program.clone().into()
     };
+    let capture = if let Some(spec) = &command.capture {
+        let stdout = tokio::fs::File::create(resolve_capture(command, &spec.stdout_path))
+            .await
+            .map_err(not_started)?;
+        check()?;
+        let stderr = tokio::fs::File::create(resolve_capture(command, &spec.stderr_path))
+            .await
+            .map_err(not_started)?;
+        Some((stdout, stderr, Arc::new(AtomicU64::new(spec.max_bytes))))
+    } else {
+        None
+    };
+    check()?;
+    #[cfg(target_os = "linux")]
+    let Some(worker) = command.executor.inner.worker_executable.as_deref() else {
+        let launched = spawn_native(command, program, &directory)?;
+        return Ok(attach(command, capture, launched));
+    };
+    #[cfg(target_os = "linux")]
+    let launched = supervised::spawn(worker, command, program, directory, cancelled).await?;
+    #[cfg(not(target_os = "linux"))]
+    let launched = spawn_native(command, program, &directory)?;
+    Ok(attach(command, capture, launched))
+}
+
+struct Launched {
+    owner: ProcessOwner,
+    pid: Option<u32>,
+    stdin: Option<crate::process::BackgroundStdin>,
+    stdout: Option<crate::process::BackgroundStdout>,
+    stderr: Option<crate::process::BackgroundStderr>,
+}
+
+enum ProcessOwner {
+    Native(Box<dyn ChildWrapper>),
+    #[cfg(target_os = "linux")]
+    Supervised(crate::client::ManagedWorker),
+}
+
+fn spawn_native(
+    command: &Command,
+    program: std::ffi::OsString,
+    directory: &Path,
+) -> Result<Launched, SpawnError> {
     let mut native = tokio::process::Command::new(program);
-    native.args(&command.arguments).current_dir(&directory);
+    native.args(&command.arguments).current_dir(directory);
     native.env_clear();
     if !command.clear_environment {
         native.envs(&command.executor.inner.environment);
@@ -88,19 +128,6 @@ async fn spawn_owned(
         .stdin(stdio(command.stdin))
         .stdout(stdio(command.stdout))
         .stderr(stdio(command.stderr));
-    let capture = if let Some(spec) = &command.capture {
-        let stdout = tokio::fs::File::create(resolve_capture(command, &spec.stdout_path))
-            .await
-            .map_err(not_started)?;
-        check()?;
-        let stderr = tokio::fs::File::create(resolve_capture(command, &spec.stderr_path))
-            .await
-            .map_err(not_started)?;
-        Some((stdout, stderr, Arc::new(AtomicU64::new(spec.max_bytes))))
-    } else {
-        None
-    };
-    check()?;
     let spawned =
         spawn_background_command(&mut wrap_background_command(native)).map_err(|error| {
             let knowledge = match &error {
@@ -112,7 +139,20 @@ async fn spawn_owned(
                 cause: ExecutionError::io("spawn process", error.into()),
             }
         })?;
-    let pid = spawned.process.id();
+    Ok(Launched {
+        pid: spawned.process.id(),
+        owner: ProcessOwner::Native(spawned.process),
+        stdin: spawned.stdin,
+        stdout: spawned.stdout,
+        stderr: spawned.stderr,
+    })
+}
+
+fn attach(
+    command: &Command,
+    capture: Option<(tokio::fs::File, tokio::fs::File, Arc<AtomicU64>)>,
+    spawned: Launched,
+) -> Child {
     let notify = Arc::new(Notify::new());
     let mut lifetimes = Vec::new();
     let mut lifetime = || {
@@ -154,8 +194,10 @@ async fn spawn_owned(
     let cancellation = CancellationToken::new();
     let capture = capture.map(|(out_file, err_file, budget)| {
         let capture_fault = CancellationToken::new();
+        let out = stdout.take().expect("validated piped stdout");
+        let out_lifetime = out.lifetime.clone();
         let (out, out_done) = capture_pipe(
-            stdout.take().expect("validated piped stdout"),
+            Box::pin(out),
             out_file,
             budget.clone(),
             cancellation.clone(),
@@ -163,8 +205,10 @@ async fn spawn_owned(
             command.executor.inner.closing.clone(),
             capture_fault.clone(),
         );
+        let err = stderr.take().expect("validated piped stderr");
+        let err_lifetime = err.lifetime.clone();
         let (err, err_done) = capture_pipe(
-            stderr.take().expect("validated piped stderr"),
+            Box::pin(err),
             err_file,
             budget,
             cancellation.clone(),
@@ -172,36 +216,61 @@ async fn spawn_owned(
             command.executor.inner.closing.clone(),
             capture_fault,
         );
-        stdout = Some(out);
-        stderr = Some(err);
+        stdout = Some(ChildStdout {
+            io: out,
+            lifetime: out_lifetime,
+            cancel: None,
+        });
+        stderr = Some(ChildStdout {
+            io: err,
+            lifetime: err_lifetime,
+            cancel: None,
+        });
         (out_done, err_done)
     });
     let (exit_send, exit) = watch::channel(None);
     let (kill, requests) = mpsc::channel(8);
     let closing = command.executor.inner.closing.clone();
-    command.executor.inner.tasks.spawn(own_process(
-        spawned.process,
-        requests,
-        cancellation.clone(),
-        closing,
-        exit_send,
-        PipeOwners {
-            lifetimes,
-            notify,
-            controls,
-        },
-    ));
-    Ok(Child {
+    let pipes = PipeOwners {
+        lifetimes,
+        notify,
+        controls,
+    };
+    match spawned.owner {
+        ProcessOwner::Native(process) => {
+            command.executor.inner.tasks.spawn(own_process(
+                process,
+                requests,
+                cancellation.clone(),
+                closing,
+                exit_send,
+                pipes,
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        ProcessOwner::Supervised(worker) => {
+            command.executor.inner.tasks.spawn(supervised::own(
+                worker,
+                command.executor.inner.clone(),
+                requests,
+                cancellation.clone(),
+                closing,
+                exit_send,
+                pipes,
+            ));
+        }
+    }
+    Child {
         stdin,
         stdout,
         stderr,
-        pid,
+        pid: spawned.pid,
         exit,
         kill,
         cancellation,
         capture,
         executor: command.executor.clone(),
-    })
+    }
 }
 
 fn not_started(error: std::io::Error) -> SpawnError {
@@ -346,97 +415,4 @@ fn exit_status(status: std::process::ExitStatus) -> ProcessExit {
     {
         unreachable!("non-Unix exit status always has a code")
     }
-}
-
-fn capture_pipe(
-    input: ChildStdout,
-    mut file: tokio::fs::File,
-    budget: Arc<AtomicU64>,
-    cancellation: CancellationToken,
-    tasks: &tokio_util::task::TaskTracker,
-    closing: CancellationToken,
-    capture_fault: CancellationToken,
-) -> (ChildStdout, CaptureCompletion) {
-    let (writer, reader) = tokio::io::duplex(64 * 1024);
-    let (done, completion) = watch::channel(None);
-    let cancelled = CancellationToken::new();
-    let stop = cancelled.clone();
-    let lifetime = input.lifetime.clone();
-    tasks.spawn(async move {
-        let mut input = input;
-        let mut writer = writer;
-        let mut count = 0;
-        let mut state = CaptureState::Complete;
-        let result: std::io::Result<()> = async {
-            let mut bytes = vec![0; 64 * 1024];
-            loop {
-                let length = tokio::select! {
-                    biased;
-                    _ = stop.cancelled() => { state = CaptureState::Incomplete; break; }
-                    _ = closing.cancelled() => { state = CaptureState::Incomplete; break; }
-                    _ = capture_fault.cancelled() => { state = CaptureState::Incomplete; break; }
-                    result = input.read(&mut bytes) => result?,
-                };
-                if length == 0 {
-                    break;
-                }
-                let mut available = budget.load(Ordering::Relaxed);
-                let accepted = loop {
-                    let accepted = available.min(length as u64);
-                    match budget.compare_exchange_weak(
-                        available,
-                        available - accepted,
-                        Ordering::Relaxed,
-                        Ordering::Relaxed,
-                    ) {
-                        Ok(_) => break accepted as usize,
-                        Err(current) => available = current,
-                    }
-                };
-                file.write_all(&bytes[..accepted]).await?;
-                count += accepted as u64;
-                if accepted < length {
-                    state = CaptureState::LimitExceeded;
-                    cancellation.cancel();
-                }
-                tokio::select! {
-                    _ = stop.cancelled() => { state = CaptureState::Incomplete; break; }
-                    _ = closing.cancelled() => { state = CaptureState::Incomplete; break; }
-                    result = writer.write_all(&bytes[..accepted]) => result?,
-                }
-                if accepted < length {
-                    capture_fault.cancel();
-                    break;
-                }
-            }
-            file.flush().await
-        }
-        .await;
-        let error = result.err().map(Arc::new);
-        if error.is_some() {
-            state = CaptureState::IoFailed;
-            cancellation.cancel();
-            capture_fault.cancel();
-        }
-        done.send_replace(Some(CapturedStream {
-            state,
-            confirmed_bytes: if error.is_some() { None } else { Some(count) },
-            error,
-        }));
-    });
-    let (reader, observed) = crate::capture::observe(Box::pin(reader), move || {
-        completion.borrow().clone().unwrap_or(CapturedStream {
-            state: CaptureState::Incomplete,
-            confirmed_bytes: None,
-            error: None,
-        })
-    });
-    (
-        ChildStdout {
-            io: reader,
-            lifetime,
-            cancel: Some(cancelled),
-        },
-        observed,
-    )
 }

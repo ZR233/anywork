@@ -40,6 +40,12 @@ fn run_connection() -> Result<(), Box<dyn std::error::Error>> {
         .enable_all()
         .build()?;
     let io = tokio::io::join(tokio::io::stdin(), tokio::io::stdout());
+    #[cfg(target_os = "linux")]
+    let result = runtime.block_on(pl_remote_helper::serve_supervised_connection(
+        io,
+        std::env::current_exe()?,
+    ));
+    #[cfg(not(target_os = "linux"))]
     let result = runtime.block_on(pl_remote_helper::serve_connection(io));
     runtime.shutdown_timeout(std::time::Duration::ZERO);
     if matches!(result, Err(pl_remote_helper::ServerError::CleanupTimedOut)) {
