@@ -10,6 +10,8 @@ use super::{
 };
 use crate::NativeSessionImportedBilling;
 
+mod usage;
+
 const ATTEMPT: &str = "legacy_attempt_accounting";
 const COVERAGE: &str = "legacy_attempt_coverage";
 const INPUT: &str = "legacy_input_head";

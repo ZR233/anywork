@@ -226,6 +226,22 @@ async fn native_session_import_reopens_real_legacy_current_and_history() -> Resu
         HistoryLegacyAttemptOutcome::Committed
     );
     assert!(paid.next.is_none());
+    let mut prior_usage = pl_core::thread::UsageSummary::default();
+    prior_usage.totals.inference_count = 2;
+    prior_usage.totals.prompt_tokens = 1;
+    let usage = reader
+        .include_legacy_turn_usage(ID, "completed-turn", prior_usage)
+        .await?;
+    assert_eq!(usage.totals.inference_count, 2);
+    assert_eq!(
+        usage.totals.prompt_tokens,
+        1 + receipt.billing[0].accounting.usage.input_tokens.unwrap()
+    );
+    assert_eq!(
+        usage.pricing.estimated_costs[0].amount,
+        receipt.billing[0].accounting.estimated_costs()[0].amount
+    );
+    assert!(usage.has_incomplete_usage());
     assert!(
         reader
             .legacy_attempt_accounting_page(
