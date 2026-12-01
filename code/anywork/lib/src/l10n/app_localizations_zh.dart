@@ -1556,7 +1556,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get statisticsAcpTextEstimate => 'ACP 正文估算';
 
   @override
-  String get acpEstimatedOutputSpeed => 'ACP 正文估算速度（含首段等待）';
+  String acpTokenSpeedSemantics(String speed) {
+    return '词元速度: $speed';
+  }
 
   @override
   String get statusLastConfirmedAgentTokenSpeed => '最近已确认输出速度（含首字等待）';
@@ -7516,14 +7518,6 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get acpMetricSpeedTitle => '正文估算速度';
-
-  @override
-  String acpMetricSpeedDetail(String tokens, String duration) {
-    return '≈ $tokens 词元 · $duration';
-  }
-
-  @override
   String get acpMetricCostTitle => '累计费用';
 
   @override
@@ -7563,18 +7557,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get acpContextDeltaLabel => '较上次变化';
-
-  @override
-  String get acpThroughputDetailSection => '最近样本';
-
-  @override
-  String get acpThroughputFormulaNote => '按每 4 个字符约计 1 词元估算，含首段等待耗时';
-
-  @override
-  String get acpThroughputTokensLabel => '估算输出词元';
-
-  @override
-  String get acpThroughputDurationLabel => '响应耗时';
 
   @override
   String get acpCostDetailSection => '费用明细';

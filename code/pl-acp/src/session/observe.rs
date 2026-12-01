@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
-use super::{Completed, Error, PermissionId, TextPerformance, schema::*};
+use super::{Completed, Error, PermissionId, TimedTextPerformance, schema::*};
 
 const EVENTS: usize = 64;
 const BYTES: usize = 8 * 1024 * 1024;
@@ -21,7 +21,7 @@ pub enum Event {
         capabilities: Box<AgentCapabilities>,
         server_info: Option<Implementation>,
     },
-    Update(SessionNotification, Option<TextPerformance>),
+    Update(SessionNotification, Option<TimedTextPerformance>),
     Ready(NewSessionResponse),
     Failed(Error),
     Permission {

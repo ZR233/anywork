@@ -167,11 +167,13 @@ final acpThroughputViewModelProvider = Provider.autoDispose
     .family<double?, String>((ref, threadId) {
       return ref.watch(
         acpConversationStateProvider(threadId).select((asyncState) {
-          final sample = asyncState.value?.textPerformance;
-          return tokenThroughput(
-            sample?.estimatedOutputTokens,
-            sample?.responseMillis,
-          );
+          final state = asyncState.value;
+          final sample = state?.textPerformance;
+          return state?.measuredTokensPerSecond ??
+              tokenThroughput(
+                sample?.estimatedOutputTokens,
+                sample?.responseMillis,
+              );
         }),
       );
     });
@@ -195,34 +197,6 @@ AcpContextDetailViewState acpContextDetailViewModel(Ref ref, String threadId) {
     used: selected.used,
     size: selected.size,
     previousUsed: selected.previousUsed,
-    isLive: selected.isLive,
-    updatedAt: selected.updatedAt,
-  );
-}
-
-@riverpod
-AcpThroughputDetailViewState acpThroughputDetailViewModel(
-  Ref ref,
-  String threadId,
-) {
-  final selected = ref.watch(
-    acpConversationStateProvider(threadId).select((asyncState) {
-      final state = asyncState.value;
-      return (
-        sample: state?.textPerformance,
-        isLive: state?.metricsLive ?? false,
-        updatedAt: state?.textPerformanceUpdatedAt,
-      );
-    }),
-  );
-  final sample = selected.sample;
-  return AcpThroughputDetailViewState(
-    tokensPerSecond: tokenThroughput(
-      sample?.estimatedOutputTokens,
-      sample?.responseMillis,
-    ),
-    estimatedOutputTokens: sample?.estimatedOutputTokens,
-    responseMillis: sample?.responseMillis,
     isLive: selected.isLive,
     updatedAt: selected.updatedAt,
   );

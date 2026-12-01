@@ -1,7 +1,6 @@
 import 'package:anywork/src/app/theme/material3_theme.dart';
 import 'package:anywork/src/app/theme/studio_tokens.dart';
 import 'package:anywork/src/features/conversation/acp/acp_views.dart';
-import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:flutter/widget_previews.dart';
 import 'package:material_ui/material_ui.dart';
@@ -45,14 +44,6 @@ final _liveContextDetail = AcpContextDetailViewState(
   used: BigInt.from(64500),
   size: BigInt.from(200000),
   previousUsed: BigInt.from(50000),
-  isLive: true,
-  updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
-);
-
-final _liveThroughputDetail = AcpThroughputDetailViewState(
-  tokensPerSecond: 82.0,
-  estimatedOutputTokens: 410,
-  responseMillis: 5000,
   isLive: true,
   updatedAt: DateTime(2026, 11, 23, 10, 42, 18),
 );
@@ -126,12 +117,7 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
             detailBuilder: (_) =>
                 AcpContextDetailView(state: _liveContextDetail),
           ),
-          throughput: TokenThroughputReadout(
-            estimated: true,
-            tokensPerSecond: 82.0,
-            detailBuilder: (_) =>
-                AcpThroughputDetailView(state: _liveThroughputDetail),
-          ),
+          throughput: const AcpThroughputReadoutView(tokensPerSecond: 82),
           cost: AcpCostReadoutView(
             state: const (amount: 0.42, currency: 'USD'),
             detailBuilder: (_) => AcpCostDetailView(state: _retainedCostDetail),
@@ -155,24 +141,13 @@ Widget acpStatusBarContextPopoverPreview() => _acpStatusPreviewShell(
   ),
 );
 
-@Preview(name: 'ACP 速度与费用独立弹层', group: 'ACP 状态栏', size: Size(720, 380))
-Widget acpSpeedAndCostPopoversPreview() => _acpStatusPreviewShell(
+@Preview(name: 'ACP 费用独立弹层', group: 'ACP 状态栏', size: Size(380, 380))
+Widget acpCostPopoverPreview() => _acpStatusPreviewShell(
   Builder(
-    builder: (context) => Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _popoverCardFrame(
-          context,
-          width: 320,
-          child: AcpThroughputDetailView(state: _liveThroughputDetail),
-        ),
-        const SizedBox(width: 16),
-        _popoverCardFrame(
-          context,
-          width: 312,
-          child: AcpCostDetailView(state: _retainedCostDetail),
-        ),
-      ],
+    builder: (context) => _popoverCardFrame(
+      context,
+      width: 312,
+      child: AcpCostDetailView(state: _retainedCostDetail),
     ),
   ),
 );

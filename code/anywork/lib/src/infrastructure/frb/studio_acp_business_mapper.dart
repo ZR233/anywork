@@ -479,6 +479,15 @@ AcpTextPerformanceView? _textPerformance(b.BridgeAcpTextPerformance? value) =>
         responseMillis: value.responseMillis.toInt(),
       );
 
+AcpMeasuredThroughputView _measuredThroughput(
+  b.BridgeAcpMeasuredThroughput v,
+) => (
+  run: acpRunFromFrb(v.run),
+  outputTokens: v.outputTokens,
+  responseMillis: v.responseMillis,
+  calls: v.calls,
+);
+
 AcpCompletedRunView _completed(b.BridgeAcpCompletedRun v) =>
     AcpCompletedRunView(
       run: acpRunFromFrb(v.run),
@@ -515,6 +524,12 @@ AcpSessionInfoSnapshotView _infoSnapshot(b.BridgeAcpSessionInfoSnapshot v) =>
               responseMillis: v.textPerformance!.responseMillis.toInt(),
               updatedAt: v.textPerformance!.updatedAt.toInt(),
             ),
+      textPerformanceRun: v.textPerformanceRun == null
+          ? null
+          : acpRunFromFrb(v.textPerformanceRun!),
+      measuredThroughput: v.measuredThroughput == null
+          ? null
+          : _measuredThroughput(v.measuredThroughput!),
       lastStopReason: v.lastStopReason,
       serverInfo: v.serverInfo == null ? null : _serverInfo(v.serverInfo!),
       activeConfig: [
@@ -648,7 +663,11 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
           ),
           serverInfo: serverInfo == null ? null : _serverInfo(serverInfo),
         ),
-      b.BridgeAcpSessionEvent_Update(:final update, :final textPerformance) =>
+      b.BridgeAcpSessionEvent_Update(
+        :final update,
+        :final textPerformance,
+        :final textPerformanceRun,
+      ) =>
         AcpUpdateEventView(
           AcpSessionNotificationView(
             sessionId: AcpRemoteSessionId(update.sessionId.value),
@@ -656,6 +675,9 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
             meta: acpMetaFromFrb(update.meta),
           ),
           textPerformance: _textPerformance(textPerformance),
+          textPerformanceRun: textPerformanceRun == null
+              ? null
+              : acpRunFromFrb(textPerformanceRun),
         ),
       b.BridgeAcpSessionEvent_Ready(:final response) => AcpReadyEventView(
         _ready(response),
@@ -701,6 +723,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       ),
       b.BridgeAcpSessionEvent_Completed(:final completed) =>
         AcpCompletedEventView(_completed(completed)),
+      b.BridgeAcpSessionEvent_MeasuredThroughputUpdated(:final throughput) =>
+        AcpMeasuredThroughputUpdatedEventView(_measuredThroughput(throughput)),
       b.BridgeAcpSessionEvent_WorkflowStateUpdated(:final state) =>
         AcpWorkflowStateUpdatedEventView(acpWorkflowStateFromFrb(state)),
       b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>

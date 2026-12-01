@@ -237,9 +237,13 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 正式 `usage_update` 表达对端报告的当前上下文已用词元 `used`、窗口容量 `size` 及可选会话累计 `cost`；对端可以不发送，客户端不得根据初始化成功推断其可用或推送频率。每条 `usage_update` 自身报告当前上下文用量而非增量，但当新通知省略 `cost` 时会沿用本会话最近一次收到的有效累计费用。`size` 不是 Native 自动压缩阈值，未知 `_meta` 不自动获得通用语义。观察缺口与页面状态消费见 [25](./25-frontend-state.md#2521-acp-协议内容与目录消费)。
 
-ACP 会话状态只在进程内存中维护最近一次会话信息快照（`AcpSessionInfoSnapshot`）：由 `pl-acp` 在运行期记录最新 `usage`、`cost`、最近有效纯文本 `text_performance`、最近 `stop_reason`、`server_info`、已完成轮次与更新时间，并在运行期附着驻留会话时通过 `Accepted.infoSnapshot` 与 `AcpBusinessSnapshot`（以及新建会话的 `Initialized.server_info`）交付前端。该快照不落盘持久化，产品冷启动重启或外部会话冷恢复允许初始无历史快照数据。
+ACP 会话状态在运行期维护最近一次会话信息快照（`AcpSessionInfoSnapshot`）。`pl-acp` 记录最新上下文用量、费用、正文计时、结束原因、对端身份和已完成轮次。Studio 的原会话所有者还可从已识别的服务读取实测输出速度。重新附着驻留会话时，`Accepted.infoSnapshot` 和 `AcpBusinessSnapshot` 交付当前读数。会话快照仅驻留内存，冷启动或冷恢复从当前实例重新采集。
 
-ACP 状态栏实时显示「正文估算速度」，单位为约计词元/秒。每四个 Unicode 标量约计一个词元，按当前轮向用户展示的正文累计字符数向上取整；实时响应耗时从发出 prompt 计至最近正文块，成功终态以收到 prompt 响应为终点（均含首段等待）。正文到达时刷新，工具/权限交互、后续无新正文轮次或观察断开后状态栏UI继续保留最近一次有效估算速度读数；而写往全局性能基准统计存储（`calls.sqlite`）的 `on_text_performance` 回调仍严格维持原纯文本 `EndTurn` 有效终态口径（取消、失败、断连及非纯文本轮次不形成有效基准样本），估算统计同样不参与费用、调用量或配额计费。持久化边界见 [存储契约](./17-studio-storage.md#174-对话历史调用统计与实时流协调)。
+ACP 状态栏以相同样式显示词元速度数字和单位。流式正文继续按每四个 Unicode 标量约计一个词元，向上取整。响应时间从发出 prompt 算到最近正文块，成功终态以收到 prompt 响应为终点。工具和权限交互以及观察断开时保留最近的有效读数。
+
+Studio 按实际解析的启动程序、参数和协议握手身份启用 Antigravity 测量适配。`agy acp` 的标准会话库位于 `~/.gemini/antigravity-cli/conversations/`，已验证的独立 `agy_acp_server` 使用 `~/.gemini/antigravity-acp/conversations/`。适配器仅打开能从启动环境和正式 ACP 会话 ID 确认的会话库，用 SQLite 只读事务和 Protobuf 核对本轮输入指纹、生成步骤及词元用量。连续两次读取取得一致配对时采纳。读取有独立时限和数据量上限，由当前会话所有者管理。ACP 协议和轮次结算照常推进。
+
+成功结束的当前轮可采用窗口内、身份一致的有效调用。会话速度为当前实例已采纳调用的输出词元数之和除以这些调用的生成总耗时，包含首词元等待，推理词元只计一次。当前轮取不到可信配对时沿用正文估算。取消、失败、换代、来源不匹配和过期结果不能发布新的实测读数。这个会话指标在产品内存中更新，`calls.sqlite` 的既有纯文本 `EndTurn` 正文估算样本仍按原口径独立入库。持久化边界见 [存储契约](./17-studio-storage.md#174-对话历史调用统计与实时流协调)。
 
 ### 会话标题
 

@@ -249,6 +249,14 @@ fn server_info(v: p::AcpServerInfoSnapshot) -> BridgeAcpServerInfoSnapshot {
         title: v.title,
     }
 }
+fn measured_throughput(v: p::AcpMeasuredThroughput) -> BridgeAcpMeasuredThroughput {
+    BridgeAcpMeasuredThroughput {
+        run: v.run.into(),
+        output_tokens: v.output_tokens,
+        response_millis: v.response_millis,
+        calls: v.calls,
+    }
+}
 fn info_snapshot(v: p::AcpSessionInfoSnapshot) -> BridgeAcpSessionInfoSnapshot {
     BridgeAcpSessionInfoSnapshot {
         usage: v.usage.map(|u| BridgeAcpUsageSnapshot {
@@ -268,6 +276,8 @@ fn info_snapshot(v: p::AcpSessionInfoSnapshot) -> BridgeAcpSessionInfoSnapshot {
                 response_millis: p.response_millis,
                 updated_at: p.updated_at,
             }),
+        text_performance_run: v.text_performance_run.map(Into::into),
+        measured_throughput: v.measured_throughput.map(measured_throughput),
         last_stop_reason: v.last_stop_reason,
         server_info: v.server_info.map(server_info),
         active_config: v
@@ -414,9 +424,11 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                 p::AcpSessionEvent::Update {
                     update,
                     text_performance: performance,
+                    text_performance_run,
                 } => BridgeAcpSessionEvent::Update {
                     update: notification::notification(update)?,
                     text_performance: performance.map(text_performance),
+                    text_performance_run: text_performance_run.map(Into::into),
                 },
                 p::AcpSessionEvent::Ready { response: v } => BridgeAcpSessionEvent::Ready {
                     response: BridgeAcpNewSessionResponse {
@@ -455,6 +467,11 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                 p::AcpSessionEvent::Completed { completed: v } => {
                     BridgeAcpSessionEvent::Completed {
                         completed: completed(v)?,
+                    }
+                }
+                p::AcpSessionEvent::MeasuredThroughputUpdated { throughput } => {
+                    BridgeAcpSessionEvent::MeasuredThroughputUpdated {
+                        throughput: measured_throughput(throughput),
                     }
                 }
                 p::AcpSessionEvent::WorkflowStateUpdated { state } => {
@@ -1083,6 +1100,19 @@ mod tests {
                 response_millis: 1_000,
                 updated_at: 1_700_000_012,
             }),
+            text_performance_run: Some(p::AcpRunId {
+                instance: 1,
+                sequence: 3,
+            }),
+            measured_throughput: Some(p::AcpMeasuredThroughput {
+                run: p::AcpRunId {
+                    instance: 1,
+                    sequence: 3,
+                },
+                output_tokens: 100,
+                response_millis: 750,
+                calls: 1,
+            }),
             last_stop_reason: Some("endTurn".into()),
             server_info: Some(p::AcpServerInfoSnapshot {
                 name: "claude-code".into(),
@@ -1119,6 +1149,17 @@ mod tests {
         assert_eq!(mapped.usage.unwrap().used, 48_000);
         assert_eq!(mapped.cost.unwrap().currency, "USD");
         assert_eq!(mapped.text_performance.unwrap().estimated_output_tokens, 40);
+        assert_eq!(mapped.text_performance_run.unwrap().sequence, 3);
+        let throughput = mapped.measured_throughput.unwrap();
+        assert_eq!(throughput.run.sequence, 3);
+        assert_eq!(
+            (
+                throughput.output_tokens,
+                throughput.response_millis,
+                throughput.calls
+            ),
+            (100, 750, 1)
+        );
         assert_eq!(mapped.last_stop_reason.as_deref(), Some("endTurn"));
         assert_eq!(mapped.server_info.unwrap().version, "1.4.5");
         assert_eq!(mapped.active_config[0].value_label, "Claude Sonnet");

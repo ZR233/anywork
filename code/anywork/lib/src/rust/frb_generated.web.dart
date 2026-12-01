@@ -575,6 +575,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_acp_local_detection_snapshot(dynamic raw);
 
   @protected
+  BridgeAcpMeasuredThroughput
+  dco_decode_box_autoadd_bridge_acp_measured_throughput(dynamic raw);
+
+  @protected
   BridgeAcpMetaField dco_decode_box_autoadd_bridge_acp_meta_field(dynamic raw);
 
   @protected
@@ -1888,6 +1892,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpLocalDetectionState dco_decode_bridge_acp_local_detection_state(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAcpMeasuredThroughput dco_decode_bridge_acp_measured_throughput(
     dynamic raw,
   );
 
@@ -4267,6 +4276,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpMeasuredThroughput?
+  dco_decode_opt_box_autoadd_bridge_acp_measured_throughput(dynamic raw);
+
+  @protected
   BridgeAcpModeState? dco_decode_opt_box_autoadd_bridge_acp_mode_state(
     dynamic raw,
   );
@@ -5291,6 +5304,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   BridgeAcpLocalDetectionSnapshot
   sse_decode_box_autoadd_bridge_acp_local_detection_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpMeasuredThroughput
+  sse_decode_box_autoadd_bridge_acp_measured_throughput(
     SseDeserializer deserializer,
   );
 
@@ -7006,6 +7025,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpLocalDetectionState sse_decode_bridge_acp_local_detection_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpMeasuredThroughput sse_decode_bridge_acp_measured_throughput(
     SseDeserializer deserializer,
   );
 
@@ -9981,6 +10005,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpMeasuredThroughput?
+  sse_decode_opt_box_autoadd_bridge_acp_measured_throughput(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpModeState? sse_decode_opt_box_autoadd_bridge_acp_mode_state(
     SseDeserializer deserializer,
   );
@@ -11231,6 +11261,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_local_detection_snapshot(
     BridgeAcpLocalDetectionSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_measured_throughput(
+    BridgeAcpMeasuredThroughput self,
     SseSerializer serializer,
   );
 
@@ -13175,6 +13211,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_local_detection_state(
     BridgeAcpLocalDetectionState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_measured_throughput(
+    BridgeAcpMeasuredThroughput self,
     SseSerializer serializer,
   );
 
@@ -16763,6 +16805,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_json_value(
     BridgeAcpJsonValue? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_measured_throughput(
+    BridgeAcpMeasuredThroughput? self,
     SseSerializer serializer,
   );
 

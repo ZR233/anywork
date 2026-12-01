@@ -9,12 +9,14 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{Agent, JsonRpcMessage, JsonRpcResponse};
 #[cfg(test)]
 use agent_client_protocol::{ByteStreams, Client};
+use sha2::{Digest, Sha256};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 #[cfg(test)]
 use tokio_util::compat::{TokioAsyncReadCompatExt, TokioAsyncWriteCompatExt};
@@ -155,6 +157,42 @@ pub struct Completed {
     pub summary: String,
     pub truncated: bool,
     pub text_performance: Option<TextPerformance>,
+    /// Local wall-clock bounds for matching a successful turn to a host-local
+    /// external record. Elapsed ACP time continues to use the monotonic clock.
+    pub successful_prompt_window: Option<SuccessfulPromptWindow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SuccessfulPromptWindow {
+    pub started_at: SystemTime,
+    pub finished_at: SystemTime,
+    pub text: PromptTextFingerprint,
+}
+
+/// Identifies the last user-visible text block without retaining prompt text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptTextFingerprint {
+    pub bytes: usize,
+    pub sha256: [u8; 32],
+}
+
+impl PromptTextFingerprint {
+    fn from_content(content: &[ContentBlock]) -> Option<Self> {
+        let text = content.iter().rev().find_map(|block| {
+            let ContentBlock::Text(text) = block else {
+                return None;
+            };
+            let audience = text.annotations.as_ref().and_then(|a| a.audience.as_ref());
+            if audience.is_some_and(|roles| !roles.contains(&Role::User)) {
+                return None;
+            }
+            Some(text.text.trim())
+        })?;
+        (!text.is_empty() && text.len() <= 64 * 1024).then(|| Self {
+            bytes: text.len(),
+            sha256: Sha256::digest(text).into(),
+        })
+    }
 }
 
 /// Client-observed visible text and elapsed time from prompt dispatch.
@@ -180,6 +218,7 @@ pub struct CostSnapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TimedTextPerformance {
+    pub run: RunId,
     pub performance: TextPerformance,
     pub updated_at: i64,
 }
@@ -400,6 +439,22 @@ impl Session {
         Ok(lock(&self.state).snapshot())
     }
 
+    /// Publish a derived result only while this completion is still current.
+    /// The callback must be nonblocking and must not reenter the session.
+    pub fn with_idle_completion(&self, run: RunId, publish: impl FnOnce()) {
+        let state = lock(&self.state);
+        if state.ready().is_ok()
+            && !state.finished
+            && state.active.is_none()
+            && state
+                .last_completed
+                .as_ref()
+                .is_some_and(|done| done.run == run)
+        {
+            publish();
+        }
+    }
+
     /// Qualifies host input against the active prompt and its original observation.
     /// The token ends on interruption, completion, observation loss, or close.
     pub fn active_prompt_input(&self) -> Result<PromptInput, Error> {
@@ -559,6 +614,8 @@ struct Active {
     truncated: bool,
     cancelling: bool,
     started: tokio::time::Instant,
+    started_at: SystemTime,
+    prompt_text: Option<PromptTextFingerprint>,
     text_characters: Option<u64>,
     model: Option<String>,
     effort: Option<String>,
@@ -859,13 +916,15 @@ impl State {
                             run.text_characters = run.text_characters.and_then(|count| {
                                 count.checked_add(text.text.chars().count() as u64)
                             });
-                            text_performance = run.text_performance();
-                            if let Some(performance) = text_performance {
+                            if let Some(performance) = run.text_performance() {
                                 let now = unix_seconds();
-                                self.latest_text_performance = Some(TimedTextPerformance {
+                                let evidence = TimedTextPerformance {
+                                    run: run.id,
                                     performance,
                                     updated_at: now,
-                                });
+                                };
+                                self.latest_text_performance = Some(evidence);
+                                text_performance = Some(evidence);
                                 self.updated_at = Some(now);
                             }
                         }
@@ -1604,6 +1663,7 @@ fn start_prompt(
             }
         })
     };
+    let prompt_text = PromptTextFingerprint::from_content(&content);
     owner.active = Some(Active {
         id,
         input_lifetime: CancellationToken::new(),
@@ -1612,6 +1672,8 @@ fn start_prompt(
         truncated: false,
         cancelling: false,
         started: tokio::time::Instant::now(),
+        started_at: SystemTime::now(),
+        prompt_text,
         text_characters: Some(0),
         model: selected(SessionConfigOptionCategory::Model),
         effort: selected(SessionConfigOptionCategory::ThoughtLevel),
@@ -1628,11 +1690,21 @@ fn start_prompt(
                 let active = owner.active.take().expect("matched run");
                 active.input_lifetime.cancel();
                 owner.cancel_permissions();
-                let text_performance = result
+                let success = result
                     .as_ref()
                     .ok()
-                    .filter(|response| response.stop_reason == StopReason::EndTurn)
-                    .and_then(|_| active.text_performance());
+                    .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
+                    && !active.cancelling;
+                let successful_prompt_window =
+                    active
+                        .prompt_text
+                        .filter(|_| success)
+                        .map(|text| SuccessfulPromptWindow {
+                            started_at: active.started_at,
+                            finished_at: SystemTime::now(),
+                            text,
+                        });
+                let text_performance = success.then(|| active.text_performance()).flatten();
                 if let (Some(report), Some(performance)) =
                     (&owner.on_text_performance, text_performance)
                 {
@@ -1641,6 +1713,7 @@ fn start_prompt(
                 let now = unix_seconds();
                 if let Some(performance) = text_performance {
                     owner.latest_text_performance = Some(TimedTextPerformance {
+                        run: id,
                         performance,
                         updated_at: now,
                     });
@@ -1659,6 +1732,7 @@ fn start_prompt(
                     summary: active.summary,
                     truncated: active.truncated,
                     text_performance,
+                    successful_prompt_window,
                 };
                 let size = completed
                     .result
@@ -3053,8 +3127,14 @@ mod tests {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
 
+        let mut previous = None;
         for (index, disqualify) in [false, true].into_iter().enumerate() {
             let run = harness.session.submit(input("text")).await.unwrap();
+            if let Some(previous) = previous {
+                harness.session.with_idle_completion(previous, || {
+                    panic!("an older completion must not publish while a newer turn is active");
+                });
+            }
             harness
                 .wait(|state| state.prompt_requests.len() == index + 1)
                 .await;
@@ -3064,7 +3144,7 @@ mod tests {
                 panic!("expected live sample before the prompt response");
             };
             assert_eq!(
-                live,
+                live.performance,
                 TextPerformance {
                     characters: 2,
                     response_millis: 300
@@ -3086,7 +3166,7 @@ mod tests {
                 panic!("expected a text update");
             };
             assert_eq!(
-                later,
+                later.map(|sample| sample.performance),
                 (!disqualify).then_some(TextPerformance {
                     characters: 5,
                     response_millis: 500,
@@ -3098,6 +3178,17 @@ mod tests {
                 panic!("expected the real prompt response");
             };
             assert_eq!(completed.run, run);
+            let window = completed
+                .successful_prompt_window
+                .expect("successful text prompt window");
+            assert_eq!(window.text.bytes, 4);
+            assert!(window.started_at <= window.finished_at);
+            let mut published = false;
+            harness
+                .session
+                .with_idle_completion(run, || published = true);
+            assert!(published);
+            previous = Some(run);
             assert_eq!(
                 completed.text_performance,
                 (!disqualify).then_some(TextPerformance {
@@ -5086,6 +5177,8 @@ mod tests {
             truncated: false,
             cancelling: false,
             started: tokio::time::Instant::now(),
+            started_at: SystemTime::now(),
+            prompt_text: None,
             text_characters: None,
             model: None,
             effort: None,

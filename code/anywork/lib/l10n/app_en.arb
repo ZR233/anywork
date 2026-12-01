@@ -691,7 +691,14 @@
   "sessionTerminalOpenFailed": "Failed to open terminal",
   "sessionOpenServerMissing": "The SSH alias for this project is no longer in ~/.ssh/config",
   "statisticsAcpTextEstimate": "ACP text estimate",
-  "acpEstimatedOutputSpeed": "Estimated ACP text speed (includes the first-chunk wait)",
+  "acpTokenSpeedSemantics": "Token speed: {speed}",
+  "@acpTokenSpeedSemantics": {
+    "placeholders": {
+      "speed": {
+        "type": "String"
+      }
+    }
+  },
   "statusLastConfirmedAgentTokenSpeed": "Last confirmed output speed (includes the first-token wait)",
   "settingsStatisticsTitle": "Statistics",
   "settingsStatisticsSummaryTitle": "Model summary",
@@ -3788,18 +3795,6 @@
       }
     }
   },
-  "acpMetricSpeedTitle": "Est. output speed",
-  "acpMetricSpeedDetail": "≈ {tokens} tokens · {duration}",
-  "@acpMetricSpeedDetail": {
-    "placeholders": {
-      "tokens": {
-        "type": "String"
-      },
-      "duration": {
-        "type": "String"
-      }
-    }
-  },
   "acpMetricCostTitle": "Session cost",
   "acpMetricCostSubtitle": "Reported by agent",
   "acpMetricTurnsTitle": "Completed turns",
@@ -3820,10 +3815,6 @@
   "acpContextUsedLabel": "Used tokens",
   "acpContextCapacityLabel": "Window capacity",
   "acpContextDeltaLabel": "Delta vs previous",
-  "acpThroughputDetailSection": "Latest sample",
-  "acpThroughputFormulaNote": "Estimated at ~1 token per 4 chars, including initial wait",
-  "acpThroughputTokensLabel": "Est. output tokens",
-  "acpThroughputDurationLabel": "Response time",
   "acpCostDetailSection": "Cost breakdown",
   "acpCostCurrencyLabel": "Currency",
   "acpCostRawLabel": "Raw reading",

@@ -9235,6 +9235,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpMeasuredThroughput
+  dco_decode_box_autoadd_bridge_acp_measured_throughput(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_acp_measured_throughput(raw);
+  }
+
+  @protected
   BridgeAcpMetaField dco_decode_box_autoadd_bridge_acp_meta_field(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_bridge_acp_meta_field(raw);
@@ -12586,6 +12593,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpMeasuredThroughput dco_decode_bridge_acp_measured_throughput(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
+    return BridgeAcpMeasuredThroughput(
+      run: dco_decode_bridge_acp_run_id(arr[0]),
+      outputTokens: dco_decode_u_64(arr[1]),
+      responseMillis: dco_decode_u_64(arr[2]),
+      calls: dco_decode_u_64(arr[3]),
+    );
+  }
+
+  @protected
   BridgeAcpMemberCloseFailure dco_decode_bridge_acp_member_close_failure(
     dynamic raw,
   ) {
@@ -13074,6 +13097,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           ),
           textPerformance:
               dco_decode_opt_box_autoadd_bridge_acp_text_performance(raw[2]),
+          textPerformanceRun: dco_decode_opt_box_autoadd_bridge_acp_run_id(
+            raw[3],
+          ),
         );
       case 2:
         return BridgeAcpSessionEvent_Ready(
@@ -13104,14 +13130,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           completed: dco_decode_box_autoadd_bridge_acp_completed_run(raw[1]),
         );
       case 8:
+        return BridgeAcpSessionEvent_MeasuredThroughputUpdated(
+          throughput: dco_decode_box_autoadd_bridge_acp_measured_throughput(
+            raw[1],
+          ),
+        );
+      case 9:
         return BridgeAcpSessionEvent_WorkflowStateUpdated(
           state: dco_decode_box_bridge_acp_workflow_state_snapshot(raw[1]),
         );
-      case 9:
+      case 10:
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
           activeSkills: dco_decode_list_String(raw[1]),
         );
-      case 10:
+      case 11:
         return BridgeAcpSessionEvent_Gap(
           gap: dco_decode_bridge_acp_observation_gap(raw[1]),
         );
@@ -13171,8 +13203,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 8)
-      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return BridgeAcpSessionInfoSnapshot(
       usage: dco_decode_opt_box_autoadd_bridge_acp_usage_snapshot(arr[0]),
       cost: dco_decode_opt_box_autoadd_bridge_acp_cost_snapshot(arr[1]),
@@ -13180,13 +13212,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           dco_decode_opt_box_autoadd_bridge_acp_text_performance_snapshot(
             arr[2],
           ),
-      lastStopReason: dco_decode_opt_String(arr[3]),
+      textPerformanceRun: dco_decode_opt_box_autoadd_bridge_acp_run_id(arr[3]),
+      measuredThroughput:
+          dco_decode_opt_box_autoadd_bridge_acp_measured_throughput(arr[4]),
+      lastStopReason: dco_decode_opt_String(arr[5]),
       serverInfo: dco_decode_opt_box_autoadd_bridge_acp_server_info_snapshot(
-        arr[4],
+        arr[6],
       ),
-      activeConfig: dco_decode_list_bridge_acp_config_item_snapshot(arr[5]),
-      completedTurns: dco_decode_opt_box_autoadd_u_64(arr[6]),
-      updatedAt: dco_decode_i_64(arr[7]),
+      activeConfig: dco_decode_list_bridge_acp_config_item_snapshot(arr[7]),
+      completedTurns: dco_decode_opt_box_autoadd_u_64(arr[8]),
+      updatedAt: dco_decode_i_64(arr[9]),
     );
   }
 
@@ -21705,6 +21740,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpMeasuredThroughput?
+  dco_decode_opt_box_autoadd_bridge_acp_measured_throughput(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_bridge_acp_measured_throughput(raw);
+  }
+
+  @protected
   BridgeAcpModeState? dco_decode_opt_box_autoadd_bridge_acp_mode_state(
     dynamic raw,
   ) {
@@ -24046,6 +24090,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_acp_local_detection_snapshot(deserializer));
+  }
+
+  @protected
+  BridgeAcpMeasuredThroughput
+  sse_decode_box_autoadd_bridge_acp_measured_throughput(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_acp_measured_throughput(deserializer));
   }
 
   @protected
@@ -28197,6 +28250,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpMeasuredThroughput sse_decode_bridge_acp_measured_throughput(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_run = sse_decode_bridge_acp_run_id(deserializer);
+    var var_outputTokens = sse_decode_u_64(deserializer);
+    var var_responseMillis = sse_decode_u_64(deserializer);
+    var var_calls = sse_decode_u_64(deserializer);
+    return BridgeAcpMeasuredThroughput(
+      run: var_run,
+      outputTokens: var_outputTokens,
+      responseMillis: var_responseMillis,
+      calls: var_calls,
+    );
+  }
+
+  @protected
   BridgeAcpMemberCloseFailure sse_decode_bridge_acp_member_close_failure(
     SseDeserializer deserializer,
   ) {
@@ -28775,9 +28845,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             sse_decode_opt_box_autoadd_bridge_acp_text_performance(
               deserializer,
             );
+        var var_textPerformanceRun =
+            sse_decode_opt_box_autoadd_bridge_acp_run_id(deserializer);
         return BridgeAcpSessionEvent_Update(
           update: var_update,
           textPerformance: var_textPerformance,
+          textPerformanceRun: var_textPerformanceRun,
         );
       case 2:
         var var_response =
@@ -28823,16 +28896,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
         return BridgeAcpSessionEvent_Completed(completed: var_completed);
       case 8:
+        var var_throughput =
+            sse_decode_box_autoadd_bridge_acp_measured_throughput(deserializer);
+        return BridgeAcpSessionEvent_MeasuredThroughputUpdated(
+          throughput: var_throughput,
+        );
+      case 9:
         var var_state = sse_decode_box_bridge_acp_workflow_state_snapshot(
           deserializer,
         );
         return BridgeAcpSessionEvent_WorkflowStateUpdated(state: var_state);
-      case 9:
+      case 10:
         var var_activeSkills = sse_decode_list_String(deserializer);
         return BridgeAcpSessionEvent_ActiveSkillsUpdated(
           activeSkills: var_activeSkills,
         );
-      case 10:
+      case 11:
         var var_gap = sse_decode_bridge_acp_observation_gap(deserializer);
         return BridgeAcpSessionEvent_Gap(gap: var_gap);
       default:
@@ -28916,6 +28995,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_decode_opt_box_autoadd_bridge_acp_text_performance_snapshot(
           deserializer,
         );
+    var var_textPerformanceRun = sse_decode_opt_box_autoadd_bridge_acp_run_id(
+      deserializer,
+    );
+    var var_measuredThroughput =
+        sse_decode_opt_box_autoadd_bridge_acp_measured_throughput(deserializer);
     var var_lastStopReason = sse_decode_opt_String(deserializer);
     var var_serverInfo =
         sse_decode_opt_box_autoadd_bridge_acp_server_info_snapshot(
@@ -28930,6 +29014,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       usage: var_usage,
       cost: var_cost,
       textPerformance: var_textPerformance,
+      textPerformanceRun: var_textPerformanceRun,
+      measuredThroughput: var_measuredThroughput,
       lastStopReason: var_lastStopReason,
       serverInfo: var_serverInfo,
       activeConfig: var_activeConfig,
@@ -40338,6 +40424,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeAcpMeasuredThroughput?
+  sse_decode_opt_box_autoadd_bridge_acp_measured_throughput(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_acp_measured_throughput(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   BridgeAcpModeState? sse_decode_opt_box_autoadd_bridge_acp_mode_state(
     SseDeserializer deserializer,
   ) {
@@ -43375,6 +43477,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_acp_local_detection_snapshot(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_measured_throughput(
+    BridgeAcpMeasuredThroughput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_acp_measured_throughput(self, serializer);
   }
 
   @protected
@@ -47207,6 +47318,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_acp_measured_throughput(
+    BridgeAcpMeasuredThroughput self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_acp_run_id(self.run, serializer);
+    sse_encode_u_64(self.outputTokens, serializer);
+    sse_encode_u_64(self.responseMillis, serializer);
+    sse_encode_u_64(self.calls, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_acp_member_close_failure(
     BridgeAcpMemberCloseFailure self,
     SseSerializer serializer,
@@ -47675,6 +47798,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionEvent_Update(
         update: final update,
         textPerformance: final textPerformance,
+        textPerformanceRun: final textPerformanceRun,
       ):
         sse_encode_i_32(1, serializer);
         sse_encode_box_autoadd_bridge_acp_session_notification(
@@ -47683,6 +47807,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         );
         sse_encode_opt_box_autoadd_bridge_acp_text_performance(
           textPerformance,
+          serializer,
+        );
+        sse_encode_opt_box_autoadd_bridge_acp_run_id(
+          textPerformanceRun,
           serializer,
         );
       case BridgeAcpSessionEvent_Ready(response: final response):
@@ -47717,16 +47845,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionEvent_Completed(completed: final completed):
         sse_encode_i_32(7, serializer);
         sse_encode_box_autoadd_bridge_acp_completed_run(completed, serializer);
-      case BridgeAcpSessionEvent_WorkflowStateUpdated(state: final state):
+      case BridgeAcpSessionEvent_MeasuredThroughputUpdated(
+        throughput: final throughput,
+      ):
         sse_encode_i_32(8, serializer);
+        sse_encode_box_autoadd_bridge_acp_measured_throughput(
+          throughput,
+          serializer,
+        );
+      case BridgeAcpSessionEvent_WorkflowStateUpdated(state: final state):
+        sse_encode_i_32(9, serializer);
         sse_encode_box_bridge_acp_workflow_state_snapshot(state, serializer);
       case BridgeAcpSessionEvent_ActiveSkillsUpdated(
         activeSkills: final activeSkills,
       ):
-        sse_encode_i_32(9, serializer);
+        sse_encode_i_32(10, serializer);
         sse_encode_list_String(activeSkills, serializer);
       case BridgeAcpSessionEvent_Gap(gap: final gap):
-        sse_encode_i_32(10, serializer);
+        sse_encode_i_32(11, serializer);
         sse_encode_bridge_acp_observation_gap(gap, serializer);
     }
   }
@@ -47793,6 +47929,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_bridge_acp_cost_snapshot(self.cost, serializer);
     sse_encode_opt_box_autoadd_bridge_acp_text_performance_snapshot(
       self.textPerformance,
+      serializer,
+    );
+    sse_encode_opt_box_autoadd_bridge_acp_run_id(
+      self.textPerformanceRun,
+      serializer,
+    );
+    sse_encode_opt_box_autoadd_bridge_acp_measured_throughput(
+      self.measuredThroughput,
       serializer,
     );
     sse_encode_opt_String(self.lastStopReason, serializer);
@@ -56812,6 +56956,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_bridge_acp_json_value(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_measured_throughput(
+    BridgeAcpMeasuredThroughput? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_acp_measured_throughput(self, serializer);
     }
   }
 

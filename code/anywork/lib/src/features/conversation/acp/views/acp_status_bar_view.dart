@@ -423,86 +423,25 @@ class AcpContextDetailView extends StatelessWidget {
   }
 }
 
-class AcpThroughputDetailView extends StatelessWidget {
-  const AcpThroughputDetailView({super.key, required this.state});
+class AcpThroughputReadoutView extends StatelessWidget {
+  const AcpThroughputReadoutView({
+    super.key,
+    required this.tokensPerSecond,
+    this.triggerKey,
+  });
 
-  final AcpThroughputDetailViewState state;
+  final double? tokensPerSecond;
+  final Key? triggerKey;
 
   @override
   Widget build(BuildContext context) {
-    final l10n = context.l10n;
-    final speed = state.tokensPerSecond;
-    final hasSpeed = speed != null;
-    final hasSample =
-        state.estimatedOutputTokens != null &&
-        state.responseMillis != null &&
-        state.responseMillis! > 0;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _DetailHeaderRow(
-          title: l10n.acpMetricSpeedTitle,
-          badgeLabel: state.isLive
-              ? l10n.acpSnapshotLiveBadge
-              : l10n.acpSnapshotRetainedBadge,
-          badgeTone: state.isLive ? StudioTone.success : StudioTone.neutral,
-        ),
-        const SizedBox(height: 8),
-        FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.centerLeft,
-          child: Text(
-            hasSpeed
-                ? '≈ ${context.tokenThroughputLabel(speed)}'
-                : tokenCountUnknown,
-            maxLines: 1,
-            style: context.text.titleLarge?.copyWith(
-              fontSize: 22,
-              height: 1.15,
-              fontWeight: FontWeight.w600,
-              color: hasSpeed
-                  ? context.colors.onSurface
-                  : context.colors.onSurfaceVariant,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          l10n.acpThroughputFormulaNote,
-          style: context.text.bodySmall?.copyWith(
-            color: context.colors.onSurfaceVariant,
-            height: 1.3,
-          ),
-        ),
-        const StatusDetailDivider(),
-        StatusDetailPanel(
-          title: l10n.acpThroughputDetailSection,
-          children: [
-            StatusDetailRow(
-              label: l10n.acpThroughputTokensLabel,
-              value: hasSample
-                  ? '≈ ${_formatGroupedInt(state.estimatedOutputTokens!)}'
-                  : tokenCountUnknown,
-              valueMaxLines: 1,
-            ),
-            StatusDetailRow(
-              label: l10n.acpThroughputDurationLabel,
-              value: hasSample
-                  ? _formatDuration(state.responseMillis!)
-                  : tokenCountUnknown,
-              valueMaxLines: 1,
-            ),
-            if (state.updatedAt != null)
-              StatusDetailRow(
-                label: l10n.acpDetailUpdatedAt,
-                value: _formatLocalTime(state.updatedAt!),
-                valueMaxLines: 1,
-              ),
-          ],
-        ),
-      ],
+    final text = context.tokenThroughputLabel(tokensPerSecond);
+    return StatusBarItem(
+      icon: Icons.speed_outlined,
+      label: context.l10n.acpTokenSpeedSemantics(text),
+      text: text,
+      triggerKey: triggerKey,
+      showTooltip: false,
     );
   }
 }
@@ -922,8 +861,6 @@ String _formatCompactBigInt(BigInt? value) {
   return '$sign$whole.${frac.toString().padLeft(2, '0')}b';
 }
 
-String _formatGroupedInt(int value) => _formatGroupedBigInt(BigInt.from(value));
-
 String _formatGroupedBigInt(BigInt value) {
   final sign = value.isNegative ? '-' : '';
   final digits = value.abs().toString();
@@ -939,16 +876,6 @@ String _formatGroupedBigInt(BigInt value) {
     index += 3;
   }
   return buffer.toString();
-}
-
-String _formatDuration(int ms) {
-  if (ms < 1000) return '${ms}ms';
-  if (ms < 10000) return '${(ms / 1000).toStringAsFixed(1)}s';
-  final seconds = (ms / 1000).round();
-  if (seconds < 60) return '${seconds}s';
-  final mins = seconds ~/ 60;
-  final rem = seconds % 60;
-  return rem == 0 ? '${mins}m' : '${mins}m ${rem}s';
 }
 
 String _formatLocalTime(DateTime timestamp) {
