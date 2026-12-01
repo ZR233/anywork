@@ -13,6 +13,24 @@ anywork release notes are generated from Conventional Commits by Release Please.
 - 用户输入与公开外部收件在首次可靠接纳时即成为不可变完成记录，后续消费/恢复不重复发布；旧会话中仅保存在执行历史的材料不猜测回填完成顺序。Plan/交互资源引用改随原 State 的必填 `businessRefs` 与专用变化通知交付，Thread State schema 升至17；删除 `ChatBatch.current` 及旧展示投影 DTO，调用方使用原内容范围/集合查询，不从历史回放重建可操作业务状态。
 - 工具作者接口迁至独立 `pl-agent-tool`；移除 `pl_core::tool::opaque::Tool`、旧工具声明构造器及重复参数 helper。普通 JSON 作者改用可选 typed/宏与 `pl_tool::binding`，raw/dynamic 工具直接实现新消费契约。注册先准备身份和声明，再附着 `RuntimeTool`；控制权限仍显式配置在注册值上。现有模型 wire、会话历史与用户数据格式保持。升级示例见 [工具接口说明](code/pl-agent-tool/README.md)。
 
+## [6.65.0](https://github.com/ZR233/anywork/compare/v6.64.0...v6.65.0) (2026-12-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **agent:** Replace pl-core, pl-agent-loop, and pl-trace with any-agent for Rust execution. Model protocol contracts move to pl-model-types. Studio owns its timeline and retains its explicit legacy import.
+
+### Features
+
+* **agent:** 提供空白 Agent SDK 并统一原生执行入口 ([#667](https://github.com/ZR233/anywork/issues/667)) ([67a900e](https://github.com/ZR233/anywork/commit/67a900ef26cf7ea5ed60aaf9d467dc14f8607a2c))
+* **studio:** 支持 SSH 会话的宿主与工作区执行域 ([#675](https://github.com/ZR233/anywork/issues/675)) ([53a0610](https://github.com/ZR233/anywork/commit/53a0610ff520ec811cb1c4c0448e5250d50419f2))
+* **studio:** 支持删除本地机器人配置 ([#673](https://github.com/ZR233/anywork/issues/673)) ([20a6084](https://github.com/ZR233/anywork/commit/20a608448481f79e4fe1536821f8730d3b0c1f62))
+
+
+### Bug Fixes
+
+* **studio:** 恢复 ACP 会话并按需加载历史 ([#676](https://github.com/ZR233/anywork/issues/676)) ([157f095](https://github.com/ZR233/anywork/commit/157f0950b8bd673987072e0157ef1e0b8c72a911))
+
 ## [6.64.0](https://github.com/ZR233/anywork/compare/v6.63.0...v6.64.0) (2026-12-01)
 
 
