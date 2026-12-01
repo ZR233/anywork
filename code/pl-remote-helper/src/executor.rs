@@ -30,7 +30,7 @@ pub struct TargetInfo {
 }
 
 /// The amount known about a failed launch; transport loss is never a spawn rejection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum StartKnowledge {
     NotStarted,
     Started,
@@ -150,6 +150,10 @@ pub(crate) struct ExecutorInner {
     pub closing: CancellationToken,
     pub backend: ExecutorBackend,
     pub helper_build: Option<String>,
+    pub supervised: bool,
+    #[cfg(target_os = "linux")]
+    pub worker_executable: Option<std::path::PathBuf>,
+    pub process_cleanup_failed: std::sync::atomic::AtomicBool,
     pub environment: std::collections::BTreeMap<std::ffi::OsString, std::ffi::OsString>,
 }
 
@@ -190,6 +194,10 @@ impl Executor {
                 closing: connection.closing.clone(),
                 backend: ExecutorBackend::Remote(connection),
                 helper_build: Some(hello.build),
+                supervised: hello.supervised,
+                process_cleanup_failed: Default::default(),
+                #[cfg(target_os = "linux")]
+                worker_executable: None,
                 environment: Default::default(),
             }),
         })
@@ -216,6 +224,10 @@ impl Executor {
                 tasks: TaskTracker::new(),
                 closing: CancellationToken::new(),
                 helper_build: None,
+                supervised: false,
+                process_cleanup_failed: Default::default(),
+                #[cfg(target_os = "linux")]
+                worker_executable: None,
                 environment: std::env::vars_os().collect(),
             }),
         })
@@ -233,6 +245,11 @@ impl Executor {
     }
     pub fn command(&self, program: impl Into<String>) -> Command {
         Command::new(self.clone(), program.into())
+    }
+
+    /// Reports whether successful process waits include the physical descendant drain.
+    pub fn supervises_process_tree(&self) -> bool {
+        self.inner.supervised
     }
 
     pub fn helper_build(&self) -> Option<&str> {

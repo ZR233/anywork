@@ -6,13 +6,16 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(crate) const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 3;
 pub(crate) const RESULT_LIMIT: usize = 8 * 1024;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Hello {
     pub wire: u32,
     pub build: String,
+    // Decode earlier hellos far enough to report their exact incompatible wire version.
+    #[serde(default)]
+    pub supervised: bool,
     pub target: TargetInfo,
 }
 
@@ -91,6 +94,30 @@ impl From<Failure> for ExecutionError {
             }),
             Failure::Protocol(message) => Self::Protocol(message),
             Failure::Cancelled => Self::Cancelled,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct SpawnFailure {
+    pub knowledge: crate::StartKnowledge,
+    pub failure: Failure,
+}
+
+impl From<ExecutionError> for SpawnFailure {
+    fn from(error: ExecutionError) -> Self {
+        Self {
+            knowledge: crate::StartKnowledge::NotStarted,
+            failure: Failure::from(&error),
+        }
+    }
+}
+
+impl From<crate::SpawnError> for SpawnFailure {
+    fn from(error: crate::SpawnError) -> Self {
+        Self {
+            knowledge: error.knowledge,
+            failure: Failure::from(&error.cause),
         }
     }
 }

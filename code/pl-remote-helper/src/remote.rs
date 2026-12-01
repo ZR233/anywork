@@ -416,10 +416,9 @@ impl RemoteConnection {
             let bytes = stream::collect(response.into_body(), wire::RESULT_LIMIT)
                 .await
                 .map_err(disconnected)?;
-            *knowledge = StartKnowledge::NotStarted;
-            return Err(serde_json::from_slice::<wire::Failure>(&bytes)
-                .map(ExecutionError::from)
-                .map_err(protocol)?);
+            let error = serde_json::from_slice::<wire::SpawnFailure>(&bytes).map_err(protocol)?;
+            *knowledge = error.knowledge;
+            return Err(error.failure.into());
         }
         *knowledge = StartKnowledge::Started;
         let pid = response

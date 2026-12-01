@@ -12,6 +12,7 @@ use super::{
     ChildStderr, ChildStdin, ChildStdout, CleanupFailure, ProcessCommand, WorkerClientError,
     WorkerControl,
 };
+use crate::Stdio;
 
 /// Actual business termination, never inferred from the supervisor's success code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,9 +80,18 @@ impl ManagedWorker {
         command: ProcessCommand,
         control: &crate::start_control::CommandStartControl,
     ) -> Result<Self, WorkerClientError> {
+        Self::spawn_with_stdio(executable, command, control, [Stdio::Piped; 3]).await
+    }
+
+    pub(crate) async fn spawn_with_stdio(
+        executable: &Path,
+        command: ProcessCommand,
+        control: &crate::start_control::CommandStartControl,
+        stdio: [Stdio; 3],
+    ) -> Result<Self, WorkerClientError> {
         control.check()?;
         let configuration = command.encode()?;
-        let mut worker = Self::ready_controlled(executable, control).await?;
+        let mut worker = Self::ready_controlled(executable, control, stdio).await?;
         if let Err(error) = control
             .bootstrap(worker.control.configure(&configuration))
             .await
@@ -152,16 +162,17 @@ impl ManagedWorker {
             tokio_util::sync::CancellationToken::new(),
             tokio_util::sync::CancellationToken::new(),
         );
-        Self::ready_controlled(executable, &control).await
+        Self::ready_controlled(executable, &control, [Stdio::Piped; 3]).await
     }
 
     async fn ready_controlled(
         executable: &Path,
         start: &crate::start_control::CommandStartControl,
+        stdio: [Stdio; 3],
     ) -> Result<Self, WorkerClientError> {
         start.check()?;
         let (child, events, control) =
-            transport::spawn(executable).map_err(|source| WorkerClientError::Bootstrap {
+            transport::spawn(executable, stdio).map_err(|source| WorkerClientError::Bootstrap {
                 executable: executable.into(),
                 stderr: String::new(),
                 source: Box::new(source),
@@ -232,6 +243,23 @@ impl ManagedWorker {
             executable: executable.into(),
             stderr: String::from_utf8_lossy(&stderr).into_owned(),
             source: Box::new(source),
+        }
+    }
+
+    /// Observes the business start before exposing its pipes to an executor client.
+    pub(crate) async fn wait_started(&mut self) -> Result<u32, WorkerClientError> {
+        match self.events.next().await? {
+            Some(event @ ProcessWorkerEvent::Started { pid }) if pid > 0 => {
+                self.observe(event);
+                Ok(pid)
+            }
+            Some(ProcessWorkerEvent::StartFailed { os_error }) => {
+                self.observe(ProcessWorkerEvent::StartFailed { os_error });
+                Err(WorkerClientError::StartFailed { os_error })
+            }
+            _ => Err(WorkerClientError::Protocol(
+                "expected business start result",
+            )),
         }
     }
 

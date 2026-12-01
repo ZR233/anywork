@@ -18,6 +18,8 @@ mod wire;
 /// Exact foreground execution wire version used by bundled-asset verification.
 pub const EXECUTOR_WIRE_VERSION: u32 = wire::VERSION;
 pub use stdio_server::serve as serve_connection;
+#[cfg(target_os = "linux")]
+pub use stdio_server::serve_supervised as serve_supervised_connection;
 pub use target_path::TargetPath;
 
 #[derive(Debug, thiserror::Error)]
@@ -28,7 +30,9 @@ pub enum PatchExecutionError {
     Patch(#[from] pl_patch::PatchFailure),
 }
 
-pub use capture::{CaptureResult, CaptureSpec, CaptureState, CapturedStream};
+pub use capture::{
+    CaptureFiles, CaptureResult, CaptureSpec, CaptureState, CapturedStream, capture_to_files,
+};
 pub use child::{Child, ChildStderr, ChildStdin, ChildStdout, Output, PartialOutput, ProcessExit};
 pub use command::{Command, Stdio};
 pub use executor::{
@@ -46,8 +50,10 @@ pub mod client;
 /// Failure of the physical SSH helper service.
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
-    #[error("foreground server cleanup exceeded two seconds")]
+    #[error("foreground server cleanup exceeded its deadline")]
     CleanupTimedOut,
+    #[error("foreground server could not confirm a supervised process drain")]
+    ProcessCleanupUnconfirmed,
     #[error("remote helper stdio failed: {0}")]
     Io(#[from] std::io::Error),
     #[error("the SSH helper executable requires Linux")]

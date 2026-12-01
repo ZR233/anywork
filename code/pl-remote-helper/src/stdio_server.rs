@@ -32,6 +32,29 @@ where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let executor = Executor::local().map_err(std::io::Error::other)?;
+    serve_with_executor(io, executor).await
+}
+
+/// Runs the connection with a trusted Linux worker for each business process.
+#[cfg(target_os = "linux")]
+pub async fn serve_supervised<T>(
+    io: T,
+    worker_executable: std::path::PathBuf,
+) -> Result<(), crate::ServerError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let mut executor = Executor::local().map_err(std::io::Error::other)?;
+    let inner = Arc::get_mut(&mut executor.inner).expect("new executor is uniquely owned");
+    inner.supervised = true;
+    inner.worker_executable = Some(worker_executable);
+    serve_with_executor(io, executor).await
+}
+
+async fn serve_with_executor<T>(io: T, executor: Executor) -> Result<(), crate::ServerError>
+where
+    T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let tasks = TaskTracker::new();
     let closing = CancellationToken::new();
     let processes: Processes = Default::default();
@@ -58,6 +81,7 @@ where
             let hello = wire::Hello {
                 wire: wire::VERSION,
                 build: env!("CARGO_PKG_VERSION").into(),
+                supervised: executor.supervises_process_tree(),
                 target: executor.target_info().clone(),
             };
             tasks.spawn(reply(
@@ -202,11 +226,24 @@ where
     let cleanup = async {
         tokio::join!(tasks.wait(), executor.inner.tasks.wait());
     };
-    if tokio::time::timeout(std::time::Duration::from_secs(2), cleanup)
+    // The worker allows two seconds for graceful termination before sending SIGKILL.
+    let grace = if executor.supervises_process_tree() {
+        4
+    } else {
+        2
+    };
+    if tokio::time::timeout(std::time::Duration::from_secs(grace), cleanup)
         .await
         .is_err()
     {
         return Err(crate::ServerError::CleanupTimedOut);
+    }
+    if executor
+        .inner
+        .process_cleanup_failed
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return Err(crate::ServerError::ProcessCleanupUnconfirmed);
     }
     result.map_err(Into::into)
 }
@@ -500,15 +537,13 @@ async fn run_process(
                 "stdout" if spec.stdout == Stdio::Piped => &mut streams.stdout,
                 "stderr" if spec.stderr == Stdio::Piped => &mut streams.stderr,
                 _ => {
-                    return Err(ExecutionError::InvalidInput(
-                        "unexpected process pipe".into(),
-                    ));
+                    return Err(
+                        ExecutionError::InvalidInput("unexpected process pipe".into()).into(),
+                    );
                 }
             };
             if slot.replace(pipe).is_some() {
-                return Err(ExecutionError::InvalidInput(
-                    "duplicate process pipe".into(),
-                ));
+                return Err(ExecutionError::InvalidInput("duplicate process pipe".into()).into());
             }
         }
         let mut command = executor.command(spec.program);
@@ -533,8 +568,8 @@ async fn run_process(
         if let Some(capture) = spec.capture {
             command.capture(capture);
         }
-        let child = command.spawn().await.map_err(|error| error.cause)?;
-        Ok::<_, ExecutionError>((child, streams))
+        let child = command.spawn().await?;
+        Ok::<_, wire::SpawnFailure>((child, streams))
     };
     let result = tokio::select! {
         biased;
@@ -548,7 +583,7 @@ async fn run_process(
             reply(
                 response,
                 http::StatusCode::BAD_REQUEST,
-                serde_json::to_vec(&wire::Failure::from(&error)).expect("Failure serializes"),
+                serde_json::to_vec(&error).expect("SpawnFailure serializes"),
                 closing,
             )
             .await;
