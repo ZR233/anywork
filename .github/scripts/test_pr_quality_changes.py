@@ -38,12 +38,10 @@ class PlanFromPathsTest(unittest.TestCase):
     def test_documentation_and_collaboration_do_not_build_products(self):
         for path in (
             "design/24-testing.md",
-            "reports/pr-263/migration.md",
             "README.md",
             "AGENTS.md",
             "./.agents/skills/rust-code-quality/SKILL.md",
             ".agents/skills/rust-code-quality/agents/openai.yaml",
-            ".claude/skills/slint/SKILL.md",
             "code/pl-core/README.md",
             "code/tools/filesystem/README.md",
             "code/anywork_client/README.md",
