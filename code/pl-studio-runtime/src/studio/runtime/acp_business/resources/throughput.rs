@@ -8,7 +8,7 @@ use tokio::sync::watch;
 use super::super::{agy_telemetry, projection};
 use super::AcpResources;
 use crate::AcpMeasuredThroughput;
-use crate::studio::runtime::acp_launch::AcpThroughputSource;
+use crate::studio::runtime::acp_launch::{AcpThroughputSource, AntigravityArchive};
 
 impl AcpResources {
     pub(in crate::studio::runtime::acp_business) fn subscribe_throughput(
@@ -42,7 +42,7 @@ impl AcpResources {
         let Ok(snapshot) = session.snapshot().await else {
             return;
         };
-        let Some(database) = database_for(source, &snapshot, session_id) else {
+        let Some(database) = database_for(&source, &snapshot, session_id) else {
             return;
         };
         let mut owned = self.owned.lock().await;
@@ -74,7 +74,8 @@ impl AcpResources {
                         if cancellation.is_cancelled() {
                             break;
                         }
-                        let result = read_usage(&database, window, &cancellation).await;
+                        let result =
+                            read_usage(&database, source.archive, window, &cancellation).await;
                         if let Some(usage) = result {
                             session.with_idle_completion(done.run, || {
                                 if cancellation.is_cancelled() {
@@ -105,25 +106,30 @@ impl AcpResources {
     }
 }
 
-fn database_for(source: AcpThroughputSource, snapshot: &Snapshot, id: &str) -> Option<PathBuf> {
+fn database_for(source: &AcpThroughputSource, snapshot: &Snapshot, id: &str) -> Option<PathBuf> {
     let server = snapshot.server_info.as_ref()?;
     let version = semver::Version::parse(&server.version).ok()?;
-    let AcpThroughputSource::AntigravitySqlite {
-        conversations,
-        peer_name,
-    } = source;
-    if server.name != peer_name || version.major != 1 {
+    if server.name != source.archive.peer_name() || version.major != 1 {
         return None;
     }
     let id = uuid::Uuid::parse_str(id).ok()?;
-    Some(conversations.join(format!("{id}.db")))
+    Some(source.conversations.join(format!("{id}.db")))
 }
 
 async fn read_usage(
     database: &Path,
+    archive: AntigravityArchive,
     window: SuccessfulPromptWindow,
     cancellation: &tokio_util::sync::CancellationToken,
 ) -> Option<agy_telemetry::TurnUsage> {
+    use agy_telemetry::PromptMatch;
+
+    let prompt = match archive {
+        AntigravityArchive::Cli => PromptMatch::LastUserText(window.text.last_user_text),
+        AntigravityArchive::Standalone => {
+            PromptMatch::SpaceJoinedText(window.text.space_joined_text?)
+        }
+    };
     // Some releases commit the trajectory just after the protocol response.
     // Keep the opposite bound fixed across attempts so a new turn cannot enter
     // this lookup when the writer makes another commit.
@@ -135,8 +141,7 @@ async fn read_usage(
             () = tokio::time::sleep(Duration::from_millis(delay)) => {},
         }
         let current =
-            agy_telemetry::read_turn(database, window.started_at, window.finished_at, window.text)
-                .await;
+            agy_telemetry::read_turn(database, window.started_at, window.finished_at, prompt).await;
         if current.is_some() && current == previous {
             return current;
         }

@@ -1,4 +1,4 @@
-//! Best-effort reader for the private Antigravity CLI conversation format.
+//! Best-effort reader for the private Antigravity conversation formats.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -35,12 +35,27 @@ pub(super) struct TurnUsage {
     pub(super) calls: u64,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum PromptMatch {
+    LastUserText(PromptTextFingerprint),
+    SpaceJoinedText(PromptTextFingerprint),
+}
+
+impl PromptMatch {
+    fn fingerprint(self) -> PromptTextFingerprint {
+        match self {
+            Self::LastUserText(fingerprint) | Self::SpaceJoinedText(fingerprint) => fingerprint,
+        }
+    }
+}
+
 pub(super) async fn read_turn(
     database: &Path,
     started_at: SystemTime,
     finished_at: SystemTime,
-    fingerprint: PromptTextFingerprint,
+    prompt: PromptMatch,
 ) -> Option<TurnUsage> {
+    let fingerprint = prompt.fingerprint();
     if started_at >= finished_at
         || fingerprint.bytes == 0
         || fingerprint.bytes > PROMPT_BLOB_BYTES as usize
@@ -63,7 +78,7 @@ pub(super) async fn read_turn(
         conversation,
         started_at,
         finished_at,
-        fingerprint,
+        prompt,
     )
     .await;
     connection.close().await.ok()?;
@@ -92,7 +107,7 @@ async fn read_turn_snapshot(
     conversation: Uuid,
     started_at: SystemTime,
     finished_at: SystemTime,
-    fingerprint: PromptTextFingerprint,
+    prompt: PromptMatch,
 ) -> Option<TurnUsage> {
     let deadline = Instant::now() + QUERY_TIMEOUT;
     connection
@@ -104,14 +119,7 @@ async fn read_turn_snapshot(
     // The trajectory identity, steps, and generation records must come from the same
     // SQLite snapshot. The separate writer may commit as soon as ACP returns.
     let mut snapshot = connection.begin().await.ok()?;
-    let usage = read_snapshot(
-        &mut snapshot,
-        conversation,
-        started_at,
-        finished_at,
-        fingerprint,
-    )
-    .await;
+    let usage = read_snapshot(&mut snapshot, conversation, started_at, finished_at, prompt).await;
     snapshot.rollback().await.ok()?;
     usage.filter(|_| Instant::now() < deadline)
 }
@@ -121,7 +129,7 @@ async fn read_snapshot(
     conversation: Uuid,
     started_at: SystemTime,
     finished_at: SystemTime,
-    fingerprint: PromptTextFingerprint,
+    prompt: PromptMatch,
 ) -> Option<TurnUsage> {
     let identities = query(
         "SELECT CASE WHEN typeof(cascade_id) = 'text' AND length(cascade_id) = 36
@@ -140,7 +148,7 @@ async fn read_snapshot(
     }
 
     let mut turn = current_steps(snapshot, conversation, started_at, finished_at).await?;
-    verify_prompt(snapshot, turn.prompt_index, fingerprint).await?;
+    verify_prompt(snapshot, turn.prompt_index, prompt).await?;
     pair_generations(snapshot, conversation, &mut turn).await
 }
 
@@ -286,7 +294,7 @@ async fn current_steps(
 async fn verify_prompt(
     snapshot: &mut SqliteConnection,
     idx: i64,
-    fingerprint: PromptTextFingerprint,
+    prompt: PromptMatch,
 ) -> Option<()> {
     // Fetch exactly the identified user's payload. Other prompts and model replies
     // are irrelevant to this check and their payloads never leave SQLite.
@@ -303,7 +311,11 @@ async fn verify_prompt(
     .ok()?;
     let data: Option<&[u8]> = row.try_get("payload").ok()?;
     let input = PromptPayload::decode(data?).ok()?.input?;
-    let text = input.prompt_text()?;
+    let text = match prompt {
+        PromptMatch::LastUserText(_) => input.last_user_text()?,
+        PromptMatch::SpaceJoinedText(_) => input.space_joined_text()?,
+    };
+    let fingerprint = prompt.fingerprint();
     if text.len() != fingerprint.bytes {
         return None;
     }
@@ -421,7 +433,7 @@ struct UserInput {
 }
 
 impl UserInput {
-    fn prompt_text(&self) -> Option<&str> {
+    fn last_user_text(&self) -> Option<&str> {
         let response = [self.user_response.as_deref(), self.query.as_deref()]
             .into_iter()
             .flatten()
@@ -448,6 +460,16 @@ impl UserInput {
             (Some(_), Some(_)) => None,
             (text, None) | (None, text) => text,
         }
+    }
+
+    fn space_joined_text(&self) -> Option<&str> {
+        // The standalone server joins adjacent text blocks with one ASCII space
+        // in _parse_prompt and persists the result as one item and a response.
+        let [item] = self.items.as_slice() else {
+            return None;
+        };
+        let response = self.user_response.as_deref()?;
+        (item.text.as_deref()? == response).then_some(response)
     }
 }
 

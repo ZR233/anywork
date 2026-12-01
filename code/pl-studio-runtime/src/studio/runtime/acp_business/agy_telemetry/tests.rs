@@ -7,7 +7,7 @@ use sea_orm::sqlx::{Connection, query};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use super::{TurnUsage, read_turn};
+use super::{PromptMatch, TurnUsage, read_turn};
 
 const CONVERSATION_ID: &str = "9d42a54b-f216-4ca3-bea2-11c23345f678";
 const START: u64 = 100;
@@ -157,7 +157,12 @@ impl Fixture {
     }
 
     async fn read(&self) -> Option<TurnUsage> {
-        read_turn(&self.database, at(START), at(FINISH), fingerprint(TEXT)).await
+        self.read_prompt(PromptMatch::LastUserText(fingerprint(TEXT)))
+            .await
+    }
+
+    async fn read_prompt(&self, prompt: PromptMatch) -> Option<TurnUsage> {
+        read_turn(&self.database, at(START), at(FINISH), prompt).await
     }
 }
 
@@ -271,13 +276,9 @@ async fn verifies_the_terminal_text_item_without_an_arbitrary_suffix_match() {
     fixture.model(1, 101, 105, 40).await;
     fixture.generation(0, &[1], 40).await;
 
-    let mismatched = read_turn(
-        &fixture.database,
-        at(START),
-        at(FINISH),
-        fingerprint("另一个合成问"),
-    )
-    .await;
+    let mismatched = fixture
+        .read_prompt(PromptMatch::LastUserText(fingerprint("另一个合成问")))
+        .await;
     assert_eq!(mismatched, None);
 
     let joined = format!("Synthetic context\n\n{TEXT}");
@@ -299,6 +300,35 @@ async fn verifies_the_terminal_text_item_without_an_arbitrary_suffix_match() {
             calls: 1,
         }),
     );
+}
+
+#[tokio::test]
+async fn standalone_archive_requires_the_complete_space_joined_request() {
+    let mut fixture = Fixture::new().await;
+    fixture.prompt(0, 100).await;
+    fixture.model(1, 101, 105, 40).await;
+    fixture.generation(0, &[1], 40).await;
+
+    let joined = format!("Host context\n {TEXT}");
+    let prompt = PromptMatch::SpaceJoinedText(fingerprint(&joined));
+    fixture.set_prompt_payload(0, &joined, &[&joined]).await;
+    assert_eq!(
+        fixture.read_prompt(prompt).await,
+        Some(TurnUsage {
+            output_tokens: 40,
+            response_millis: 4_000,
+            calls: 1,
+        }),
+    );
+    assert_eq!(fixture.read().await, None);
+
+    let different = format!("Peer context\n {TEXT}");
+    fixture
+        .set_prompt_payload(0, &different, &[&different])
+        .await;
+    assert_eq!(fixture.read_prompt(prompt).await, None);
+    fixture.set_prompt_payload(0, &joined, &[&different]).await;
+    assert_eq!(fixture.read_prompt(prompt).await, None);
 }
 
 #[tokio::test]
@@ -343,7 +373,13 @@ async fn preserves_missing_and_unsupported_databases() {
         .path()
         .join("72b35c74-5fc4-4985-9a4c-2aa45db9ac81.db");
     assert_eq!(
-        read_turn(&missing, at(START), at(FINISH), fingerprint(TEXT)).await,
+        read_turn(
+            &missing,
+            at(START),
+            at(FINISH),
+            PromptMatch::LastUserText(fingerprint(TEXT)),
+        )
+        .await,
         None,
     );
     assert!(!missing.exists());

@@ -20,11 +20,24 @@ pub(super) struct ResolvedAcpLaunch {
 /// Data layout candidates derived from the actual spawned command. A candidate
 /// still needs the ACP peer's identity and a matching session archive.
 #[derive(Clone)]
-pub(super) enum AcpThroughputSource {
-    AntigravitySqlite {
-        conversations: PathBuf,
-        peer_name: &'static str,
-    },
+pub(super) struct AcpThroughputSource {
+    pub(super) conversations: PathBuf,
+    pub(super) archive: AntigravityArchive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AntigravityArchive {
+    Cli,
+    Standalone,
+}
+
+impl AntigravityArchive {
+    pub(super) fn peer_name(self) -> &'static str {
+        match self {
+            Self::Cli => "Antigravity ACP Server",
+            Self::Standalone => "antigravity-acp",
+        }
+    }
 }
 
 impl ResolvedAcpLaunch {
@@ -42,10 +55,13 @@ impl ResolvedAcpLaunch {
         // Only support deterministic store selection. Unknown flags could select
         // another process or store, so they leave the existing estimate in use.
         let mut gemini_dir = OsStr::new(".gemini");
-        let (mut app_dir, peer_name) = if cli {
-            (OsStr::new("antigravity-cli"), "Antigravity ACP Server")
+        let (mut app_dir, archive) = if cli {
+            (OsStr::new("antigravity-cli"), AntigravityArchive::Cli)
         } else {
-            (OsStr::new("antigravity-acp"), "antigravity-acp")
+            (
+                OsStr::new("antigravity-acp"),
+                AntigravityArchive::Standalone,
+            )
         };
         let mut args = args.iter();
         while let Some(arg) = args.next() {
@@ -86,9 +102,9 @@ impl ResolvedAcpLaunch {
         if !home.is_absolute() || !is_directory_name(gemini_dir) || !is_directory_name(app_dir) {
             return None;
         }
-        Some(AcpThroughputSource::AntigravitySqlite {
+        Some(AcpThroughputSource {
             conversations: home.join(gemini_dir).join(app_dir).join("conversations"),
-            peer_name,
+            archive,
         })
     }
 }
@@ -113,25 +129,22 @@ fn throughput_source_requires_a_known_program_and_explicit_store_layout() {
             expected_server_version: None,
             template: None,
         };
-        launch.throughput_source().map(|source| match source {
-            AcpThroughputSource::AntigravitySqlite {
-                conversations,
-                peer_name,
-            } => (conversations, peer_name),
-        })
+        launch
+            .throughput_source()
+            .map(|source| (source.conversations, source.archive))
     };
     assert_eq!(
         resolve("agy", &["acp"]),
         Some((
             home.join(".gemini/antigravity-cli/conversations"),
-            "Antigravity ACP Server"
+            AntigravityArchive::Cli
         ))
     );
     assert_eq!(
         resolve("agy_acp_server.par", &["--uid="]),
         Some((
             home.join(".gemini/antigravity-acp/conversations"),
-            "antigravity-acp"
+            AntigravityArchive::Standalone
         ))
     );
     for (program, args) in [

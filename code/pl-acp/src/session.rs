@@ -166,17 +166,26 @@ pub struct Completed {
 pub struct SuccessfulPromptWindow {
     pub started_at: SystemTime,
     pub finished_at: SystemTime,
-    pub text: PromptTextFingerprint,
+    pub text: PromptTextFingerprints,
 }
 
-/// Identifies the last user-visible text block without retaining prompt text.
+/// Text representations of the dispatched request, without retaining its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptTextFingerprints {
+    pub last_user_text: PromptTextFingerprint,
+    /// All blocks in wire order joined with one ASCII space, for text-only requests.
+    pub space_joined_text: Option<PromptTextFingerprint>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PromptTextFingerprint {
     pub bytes: usize,
     pub sha256: [u8; 32],
 }
 
-impl PromptTextFingerprint {
+impl PromptTextFingerprints {
+    const MAX_BYTES: usize = 64 * 1024;
+
     fn from_content(content: &[ContentBlock]) -> Option<Self> {
         let text = content.iter().rev().find_map(|block| {
             let ContentBlock::Text(text) = block else {
@@ -188,9 +197,34 @@ impl PromptTextFingerprint {
             }
             Some(text.text.trim())
         })?;
-        (!text.is_empty() && text.len() <= 64 * 1024).then(|| Self {
-            bytes: text.len(),
-            sha256: Sha256::digest(text).into(),
+        (!text.is_empty() && text.len() <= Self::MAX_BYTES).then(|| Self {
+            last_user_text: PromptTextFingerprint {
+                bytes: text.len(),
+                sha256: Sha256::digest(text).into(),
+            },
+            space_joined_text: Self::space_joined(content),
+        })
+    }
+
+    fn space_joined(content: &[ContentBlock]) -> Option<PromptTextFingerprint> {
+        let mut bytes = 0;
+        let mut hash = Sha256::new();
+        for (index, block) in content.iter().enumerate() {
+            let ContentBlock::Text(text) = block else {
+                return None;
+            };
+            bytes += text.text.len() + usize::from(index > 0);
+            if bytes > Self::MAX_BYTES {
+                return None;
+            }
+            if index > 0 {
+                hash.update(b" ");
+            }
+            hash.update(text.text.as_bytes());
+        }
+        Some(PromptTextFingerprint {
+            bytes,
+            sha256: hash.finalize().into(),
         })
     }
 }
@@ -615,7 +649,7 @@ struct Active {
     cancelling: bool,
     started: tokio::time::Instant,
     started_at: SystemTime,
-    prompt_text: Option<PromptTextFingerprint>,
+    prompt_text: Option<PromptTextFingerprints>,
     text_characters: Option<u64>,
     model: Option<String>,
     effort: Option<String>,
@@ -1663,7 +1697,7 @@ fn start_prompt(
             }
         })
     };
-    let prompt_text = PromptTextFingerprint::from_content(&content);
+    let prompt_text = PromptTextFingerprints::from_content(&content);
     owner.active = Some(Active {
         id,
         input_lifetime: CancellationToken::new(),
@@ -3181,7 +3215,7 @@ mod tests {
             let window = completed
                 .successful_prompt_window
                 .expect("successful text prompt window");
-            assert_eq!(window.text.bytes, 4);
+            assert_eq!(window.text.last_user_text.bytes, 4);
             assert!(window.started_at <= window.finished_at);
             let mut published = false;
             harness
@@ -3198,6 +3232,32 @@ mod tests {
             );
         }
         harness.finish().await;
+    }
+
+    #[test]
+    fn prompt_fingerprints_cover_the_terminal_text_and_complete_wire_text() {
+        let host = ContentBlock::Text(
+            TextContent::new("Host context\n")
+                .annotations(Annotations::new().audience(vec![Role::Assistant])),
+        );
+        let mut content = vec![host, ContentBlock::Text(TextContent::new(" 用户输入 "))];
+        let fingerprint = |text: &str| PromptTextFingerprint {
+            bytes: text.len(),
+            sha256: Sha256::digest(text).into(),
+        };
+        let text = PromptTextFingerprints::from_content(&content).unwrap();
+        assert_eq!(text.last_user_text, fingerprint("用户输入"));
+        assert_eq!(
+            text.space_joined_text,
+            Some(fingerprint("Host context\n  用户输入 "))
+        );
+        content.insert(
+            1,
+            ContentBlock::ResourceLink(schema::ResourceLink::new("asset", "file:///asset")),
+        );
+        let text = PromptTextFingerprints::from_content(&content).unwrap();
+        assert_eq!(text.last_user_text, fingerprint("用户输入"));
+        assert_eq!(text.space_joined_text, None);
     }
 
     #[tokio::test]
