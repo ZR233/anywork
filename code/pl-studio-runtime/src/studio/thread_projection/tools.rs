@@ -15,8 +15,29 @@ pub(in crate::studio) fn project_tool_call(
     call: &pl_core::model::ModelToolCall,
     stamp: crate::ItemStamp<'_>,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
+    project_invocation(snapshot, invocation_for_call(call), stamp)
+}
+
+/// 以原调用和已提交交付构造工具终态，用于离线历史导入。
+pub(crate) fn project_terminal_call(
+    call: &pl_core::model::ModelToolCall,
+    delivery: &ToolDelivery,
+    stamp: crate::ItemStamp<'_>,
+) -> Result<ExecutionItem, ProjectionError> {
+    if call.call_id != delivery.call_id || call.tool_id != delivery.tool_id {
+        return Err(ProjectionError::DuplicateCall(call.call_id.clone()));
+    }
+    let state = terminal(delivery, stamp.updated_at)?;
+    Ok(ExecutionItem::new(
+        super::order::tool_id(&call.call_id),
+        stamp,
+        ExecutionShape::Tool(ThreadToolItem::new(invocation_for_call(call), state)),
+    ))
+}
+
+fn invocation_for_call(call: &pl_core::model::ModelToolCall) -> ThreadToolInvocation {
     let id = call.call_id.as_str();
-    let invocation = ThreadToolInvocation::new(
+    ThreadToolInvocation::new(
         id.into(),
         call.tool_id.clone(),
         call.arguments.content().into(),
@@ -26,8 +47,7 @@ pub(in crate::studio) fn project_tool_call(
         call.presentation_contract
             .as_ref()
             .map(|contract| contract.as_str().to_owned()),
-    );
-    project_invocation(snapshot, invocation, stamp)
+    )
 }
 
 pub(super) fn project_saved_tool_call(

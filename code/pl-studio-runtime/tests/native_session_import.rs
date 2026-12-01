@@ -6,9 +6,10 @@ use pl_core::{
 use pl_studio_runtime::{
     NativeSessionHost, NativeSessionImport, NativeSessionOptions, NativeSessionStart,
     history::{
-        HistoryBodyRole, HistoryBusinessRowHead, HistoryDemand, HistoryEventsQuery,
-        HistoryLegacyAttemptCoverage, HistoryLegacyAttemptOutcome, HistoryTimelineRole,
-        HistoryTurnState, decode_event_envelope, read_event_body_bytes,
+        HistoryBodyRole, HistoryBusinessRowHead, HistoryDemand, HistoryEventKind,
+        HistoryEventsQuery, HistoryLegacyAttemptCoverage, HistoryLegacyAttemptOutcome,
+        HistoryLimits, HistoryStore, HistoryTimelineRole, HistoryTurnState, decode_event_envelope,
+        read_event_body_bytes,
     },
 };
 use serde_json::Value;
@@ -371,6 +372,152 @@ async fn native_session_import_rejects_wrong_resource_and_effect_order() -> Resu
         };
         assert!(malformed.run().await.is_err());
         assert!(!path.exists());
+    }
+    Ok(())
+}
+
+// 旧 PL 8fd235ac 的 ThreadHandle 使用夹具模型与工具，正文经旧 SQLite typed API 导出。
+#[tokio::test]
+async fn native_session_import_projects_only_paired_legacy_tool_delivery() -> Result<()> {
+    const TOOL_CHECKPOINT: &[u8] =
+        include_bytes!("fixtures/native-session-import-tool/checkpoint.json");
+    const TOOL_RESOURCE: &[u8] = b"retained stdout\0fixture\xff";
+    const TURN: &str = "legacy-tool-turn";
+    const CALL: &str = "legacy-original-call";
+    let original: Vec<Value> = serde_json::from_slice(include_bytes!(
+        "fixtures/native-session-import-tool/effects.json"
+    ))?;
+    let command: Value = serde_json::from_str(
+        original[4]["deliveries"][0]["output"]["payload"]["content"]
+            .as_str()
+            .unwrap(),
+    )?;
+    let reference: ResourceReference = serde_json::from_value(command["stdoutResource"].clone())?;
+    assert_eq!(original[4]["deliveries"][0]["callId"], CALL);
+
+    let temp = tempfile::tempdir()?;
+    let mut unmatched = original.clone();
+    unmatched[4]["deliveries"][0]["callId"] = Value::from("unmatched-call");
+    for (source, name) in [(&original, "paired"), (&unmatched, "unmatched")] {
+        let effects = source
+            .iter()
+            .map(serde_json::to_vec)
+            .collect::<Result<Vec<_>, _>>()?;
+        let directory = temp.path().join(name);
+        let resources = ResourceAccess::new(ResourceFixture(TOOL_RESOURCE));
+        let receipt = NativeSessionImport {
+            directory: &directory,
+            thread_id: ID,
+            source_sha256: SHA256,
+            checkpoint: TOOL_CHECKPOINT,
+            effects: &effects,
+            resources: Some(resources.clone()),
+        }
+        .run()
+        .await?;
+        assert_eq!(receipt.resource_count, 1);
+        let reader = HistoryStore::open_reader(
+            directory.join("history.sqlite"),
+            ID,
+            HistoryLimits::default(),
+        )
+        .await?;
+        let raw = reader
+            .read_event("legacy:schema12:effect:5".into(), HistoryDemand::default())
+            .await?;
+        assert_eq!(raw.kind, HistoryEventKind::LegacyObserved);
+        assert_eq!(
+            read_event_body_bytes(&reader, &raw, "canonical_payload", None).await?,
+            Some(effects[4].clone())
+        );
+
+        let events = reader
+            .events_page(
+                HistoryEventsQuery::Turn {
+                    turn_id: TURN.into(),
+                },
+                None,
+                None,
+                HistoryDemand::default(),
+            )
+            .await?;
+        let visible: Vec<_> = events
+            .entries
+            .iter()
+            .rev()
+            .filter(|event| event.timeline_role == HistoryTimelineRole::Boundary)
+            .collect();
+        let tools: Vec<_> = visible
+            .iter()
+            .copied()
+            .filter(|event| event.kind == HistoryEventKind::ToolCompleted)
+            .collect();
+        if name == "unmatched" {
+            assert!(tools.is_empty());
+            reader.close().await;
+            continue;
+        }
+        let [event] = tools.as_slice() else {
+            panic!("缺少已配对的旧工具终态")
+        };
+        assert_eq!(
+            (
+                event.call_id.as_deref(),
+                event.tool_name.as_deref(),
+                event.turn_id.as_deref()
+            ),
+            (Some(CALL), Some("exec"), Some(TURN)),
+        );
+        assert_eq!(
+            event.occurred_at,
+            original[4]["committedAt"].as_i64().map(|at| at * 1000)
+        );
+        let kinds: Vec<_> = visible.iter().map(|event| &event.kind).collect();
+        let tool_at = kinds
+            .iter()
+            .position(|kind| **kind == HistoryEventKind::ToolCompleted)
+            .unwrap();
+        assert!(kinds[..tool_at].contains(&&HistoryEventKind::ItemRecorded));
+        assert!(kinds[tool_at + 1..].contains(&&HistoryEventKind::TextCompleted));
+
+        assert!(matches!(
+            pl_studio_runtime::timeline::decode_boundary_item(event),
+            pl_studio_runtime::timeline::TimelineItem::StandaloneTool {
+                call_id, tool_name, state, ..
+            } if call_id == CALL && tool_name == "exec" && state == "succeeded"
+        ));
+        let envelope = decode_event_envelope(event)?;
+        assert_eq!(envelope.data["state"]["kind"], "succeeded");
+        assert_eq!(envelope.data["state"]["output"]["exitCode"], 17);
+        for (role, expected) in [
+            (HistoryBodyRole::ToolArguments, r#"{"operation":"fixture"}"#),
+            (HistoryBodyRole::ToolOutput, "旧工具保存的正文"),
+        ] {
+            let body = envelope
+                .bodies
+                .iter()
+                .find(|body| body.role == role.as_str())
+                .unwrap();
+            assert_eq!(
+                read_event_body_bytes(&reader, event, &body.key, None)
+                    .await?
+                    .as_deref(),
+                Some(expected.as_bytes())
+            );
+        }
+        let artifacts = read_event_body_bytes(&reader, event, "tool.output-artifacts", None)
+            .await?
+            .unwrap();
+        let artifacts: Vec<ResourceReference> = serde_json::from_slice(&artifacts)?;
+        assert_eq!(artifacts, [reference.clone()]);
+        assert_eq!(
+            resources
+                .read(&artifacts[0], CancellationToken::new())
+                .await?
+                .as_ref(),
+            TOOL_RESOURCE
+        );
+        reader.close().await;
     }
     Ok(())
 }

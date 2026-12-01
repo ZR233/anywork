@@ -98,15 +98,29 @@ async fn append(
         )?;
         history.accept_batch(&[event]).await?;
     }
-    for (index, text) in facts.text.iter().enumerate() {
-        history
-            .accept_batch(&[text_event(
-                history.thread_id(),
-                text,
-                u64::try_from(index)? + 1,
-                database_id,
-            )?])
-            .await?;
+    enum Visible<'a> {
+        Text(&'a super::presentation::SavedText),
+        Tool(super::tools::SavedTool<'a>),
+    }
+    let mut visible: Vec<_> = facts
+        .text
+        .iter()
+        .map(|text| ((text.sequence, 0), Visible::Text(text)))
+        .chain(
+            facts
+                .tools
+                .completed()
+                .map(|tool| (tool.position(), Visible::Tool(tool))),
+        )
+        .collect();
+    visible.sort_by_key(|(position, _)| *position);
+    for (index, (_, fact)) in visible.into_iter().enumerate() {
+        let ordinal = u64::try_from(index)? + 1;
+        let event = match fact {
+            Visible::Text(text) => text_event(history.thread_id(), text, ordinal, database_id)?,
+            Visible::Tool(tool) => tool.event(history.thread_id(), ordinal, database_id)?,
+        };
+        history.accept_batch(&[event]).await?;
     }
     for (record, at) in &facts.inbox {
         history
