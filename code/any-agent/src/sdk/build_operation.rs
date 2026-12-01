@@ -1,15 +1,17 @@
-use std::future::Future;
+use std::{fmt::Display, future::Future};
 
+use futures::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use tokio::{runtime::Handle, task::JoinHandle};
 
 use super::{Agent, AgentBuildError};
-use crate::thread::ThreadError;
+use crate::{thread::ThreadError, tool::opaque::retry_abandoned_close};
 
 /// Owns an in-flight initialization and its result independently of a wait.
 ///
 /// Keep the operation to receive failures and their retryable cleanup handles. Dropping it
-/// leaves initialization running, then attempts to close unclaimed resources and logs any
-/// remaining failures.
+/// leaves initialization running on its Tokio runtime. The cleanup task keeps unclaimed
+/// resources and retries the same failed closes with backoff until they succeed or that
+/// runtime shuts down. Tracing identifies the operation and reports unsuccessful retries.
 #[must_use = "wait for the build result or drop the operation to close its resources"]
 pub struct AgentBuildOperation {
     task: Option<JoinHandle<BuildCompletion>>,
@@ -24,7 +26,10 @@ impl AgentBuildOperation {
         let task = tokio::spawn(async move {
             let result = install.await;
             BuildCompletion {
-                agent_id,
+                cleanup: CleanupIdentity {
+                    agent_id,
+                    build_id: uuid::Uuid::new_v4(),
+                },
                 runtime,
                 result: Some(result),
             }
@@ -50,7 +55,7 @@ impl AgentBuildOperation {
 // The join output can be dropped even after the worker succeeds. Keep the disposal rule on
 // that output so a waiter withdrawing between task completion and receipt follows it as well.
 struct BuildCompletion {
-    agent_id: String,
+    cleanup: CleanupIdentity,
     runtime: Handle,
     result: Option<Result<Agent, AgentBuildError>>,
 }
@@ -60,23 +65,30 @@ impl Drop for BuildCompletion {
         let Some(result) = self.result.take() else {
             return;
         };
-        let agent_id = std::mem::take(&mut self.agent_id);
-        self.runtime.spawn(async move {
-            match result {
-                Ok(agent) => close_unclaimed_agent(&agent_id, &agent).await,
-                Err(error) => close_unclaimed_build_resources(&agent_id, error).await,
-            }
-        });
+        let cleanup = self.cleanup.clone();
+        self.runtime
+            .spawn(close_unclaimed_build_resources(cleanup, result));
     }
 }
 
-async fn close_unclaimed_agent(agent_id: &str, agent: &Agent) {
-    if let Err(error) = agent.close().await {
-        tracing::error!(%agent_id, %error, "unclaimed agent close failed");
-    }
+#[derive(Clone)]
+struct CleanupIdentity {
+    agent_id: String,
+    build_id: uuid::Uuid,
 }
 
-async fn close_unclaimed_build_resources(agent_id: &str, mut error: AgentBuildError) {
+async fn close_unclaimed_build_resources(
+    cleanup: CleanupIdentity,
+    result: Result<Agent, AgentBuildError>,
+) {
+    let mut error = match result {
+        Ok(agent) => {
+            retry_close(&cleanup, "agent", agent, |agent| Box::pin(agent.close())).await;
+            return;
+        }
+        Err(error) => error,
+    };
+    let mut closes = FuturesUnordered::<BoxFuture<'_, ()>>::new();
     loop {
         error = match error {
             AgentBuildError::Cleanup {
@@ -84,38 +96,63 @@ async fn close_unclaimed_build_resources(agent_id: &str, mut error: AgentBuildEr
                 initialization,
                 ..
             } => {
-                close_unclaimed_agent(agent_id, &agent).await;
+                closes.push(Box::pin(retry_close(&cleanup, "agent", *agent, |agent| {
+                    Box::pin(agent.close())
+                })));
                 AgentBuildError::Owner(*initialization)
             }
             AgentBuildError::ToolCleanup {
-                mut cleanup,
+                cleanup: tools,
                 initialization,
             } => {
-                if let Err(error) = cleanup.retry_close().await {
-                    tracing::error!(%agent_id, %error, "unclaimed tool cleanup failed");
-                }
+                closes.push(Box::pin(retry_close(
+                    &cleanup,
+                    "tool registrations",
+                    *tools,
+                    |tools| Box::pin(tools.retry_close()),
+                )));
                 *initialization
             }
             AgentBuildError::UnregisteredToolCleanup {
-                mut failures,
+                failures,
                 initialization,
             } => {
-                for cleanup in &mut failures {
-                    if cleanup.retry_close().await.is_err() {
-                        tracing::error!(%agent_id, %cleanup, "unclaimed tool cleanup failed");
-                    }
+                for tool in failures {
+                    closes.push(Box::pin(retry_close(
+                        &cleanup,
+                        "unregistered tool",
+                        tool,
+                        |tool| Box::pin(tool.retry_close()),
+                    )));
                 }
                 *initialization
             }
-            AgentBuildError::Owner(ThreadError::RejectedTools(mut cleanup)) => {
-                if let Err(error) = cleanup.retry_close().await {
-                    tracing::error!(%agent_id, %error, "unclaimed candidate cleanup failed");
-                }
-                return;
+            AgentBuildError::Owner(ThreadError::RejectedTools(tools)) => {
+                closes.push(Box::pin(retry_close(
+                    &cleanup,
+                    "untransferred candidates",
+                    *tools,
+                    |tools| Box::pin(tools.retry_close()),
+                )));
+                break;
             }
-            _ => return,
+            _ => break,
         };
     }
+    while closes.next().await.is_some() {}
+}
+
+async fn retry_close<T: Send, E: Display + Send>(
+    cleanup: &CleanupIdentity,
+    resource: &'static str,
+    mut owner: T,
+    close: impl for<'a> FnMut(&'a mut T) -> BoxFuture<'a, Result<(), E>> + Send,
+) {
+    let resource = format!(
+        "build {} for agent {} ({resource})",
+        cleanup.build_id, cleanup.agent_id
+    );
+    retry_abandoned_close(&resource, &mut owner, close).await;
 }
 
 #[cfg(test)]

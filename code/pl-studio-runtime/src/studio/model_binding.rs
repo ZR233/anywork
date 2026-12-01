@@ -180,15 +180,15 @@ impl NativeModelConfiguration {
         let config_owner = config_owner.clone();
         let revision = self.revision;
         let profile_revision = profiles.revision;
-        let apply_model = snapshot.runtime_bundle.model_identity.as_deref()
+        let wait_for_model_before_input = snapshot.runtime_bundle.model_identity.as_deref()
             != Some(self.model.identity())
             || !snapshot.model_available;
         Ok(RuntimeBundle {
             base: bundle_base(thread, snapshot),
             desired,
-            model: apply_model.then_some(self.model),
+            model: Some(self.model),
             require_idle: false,
-            wait_for_model_before_input: true,
+            wait_for_model_before_input,
             // Validate replay in the turn's context preparation, after any old turn settles.
             model_context_revision: None,
             tools: Some(RuntimeTools {

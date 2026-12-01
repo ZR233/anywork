@@ -877,6 +877,7 @@ impl AgentHost {
 
     /// Transfers a candidate and its cleanup obligations to this owner. The receipt resolves
     /// at installation. An admitted request can keep using the currently installed package.
+    /// Cancelling while awaiting mailbox admission retires the untransferred candidate.
     pub async fn apply_runtime_update(
         &self,
         mut update: RuntimeBundle,
@@ -886,21 +887,10 @@ impl AgentHost {
             .as_mut()
             .map(|tools| std::mem::take(&mut tools.registrations))
             .unwrap_or_default();
-        let batch = crate::tool::opaque::RegistrationBatch::new(registrations);
-        let (reply, response) = oneshot::channel();
-        let result = match self
-            .events
-            .send(LoopEvent::InstallRuntimeBundle(
-                Box::new(update),
-                batch.clone(),
-                reply,
-            ))
-            .await
-        {
-            Ok(()) => response.await.unwrap_or(Err(ThreadError::Closed)),
-            Err(_) => Err(ThreadError::Closed),
-        };
-        finish_tool_transfer(batch, result).await
+        self.transfer_tools(registrations, |batch, reply| {
+            LoopEvent::InstallRuntimeBundle(Box::new(update), batch, reply)
+        })
+        .await
     }
 
     /// Replaces this Thread's registry atomically. Pending calls keep their frozen executors.
@@ -911,17 +901,7 @@ impl AgentHost {
         &self,
         tools: Vec<crate::tool::opaque::Registration>,
     ) -> Result<(), ThreadError> {
-        let batch = crate::tool::opaque::RegistrationBatch::new(tools);
-        let (reply, response) = oneshot::channel();
-        let result = match self
-            .events
-            .send(LoopEvent::RegisterTools(batch.clone(), reply))
-            .await
-        {
-            Ok(()) => response.await.unwrap_or(Err(ThreadError::Closed)),
-            Err(_) => Err(ThreadError::Closed),
-        };
-        finish_tool_transfer(batch, result).await
+        self.transfer_tools(tools, LoopEvent::RegisterTools).await
     }
 
     /// Retries retained tool cleanup failures without replacing the current catalog.
@@ -946,17 +926,43 @@ impl AgentHost {
         &self,
         tools: Vec<crate::tool::opaque::Registration>,
     ) -> Result<(), ThreadError> {
+        self.transfer_tools(tools, LoopEvent::RetireTools).await
+    }
+
+    async fn transfer_tools<T: Send + 'static>(
+        &self,
+        tools: Vec<crate::tool::opaque::Registration>,
+        command: impl FnOnce(
+            crate::tool::opaque::RegistrationBatch,
+            oneshot::Sender<Result<T, ThreadError>>,
+        ) -> LoopEvent,
+    ) -> Result<T, ThreadError> {
         let batch = crate::tool::opaque::RegistrationBatch::new(tools);
         let (reply, response) = oneshot::channel();
-        let result = match self
-            .events
-            .send(LoopEvent::RetireTools(batch.clone(), reply))
-            .await
-        {
-            Ok(()) => response.await.unwrap_or(Err(ThreadError::Closed)),
-            Err(_) => Err(ThreadError::Closed),
-        };
-        finish_tool_transfer(batch, result).await
+        let command = command(batch.clone(), reply);
+        let (mut completion, wait) = oneshot::channel();
+        let events = self.events.clone();
+        let runtime = tokio::runtime::Handle::current();
+        tokio::spawn(async move {
+            let result = tokio::select! {
+                biased;
+                () = completion.closed() => Err(ThreadError::Cancelled),
+                sent = events.send(command) => match sent {
+                    Ok(()) => response.await.unwrap_or(Err(ThreadError::Closed)),
+                    Err(_) => Err(ThreadError::Closed),
+                },
+            };
+            let result = finish_tool_transfer(batch, result).await;
+            let _ = completion.send(ToolTransferCompletion {
+                result: Some(result),
+                runtime,
+            });
+        });
+        wait.await
+            .map_err(|_| ThreadError::Closed)?
+            .result
+            .take()
+            .expect("tool transfer delivers its receipt once")
     }
 
     /// Executes one admitted call, attaching its result to the original call and tool role.
@@ -1274,6 +1280,26 @@ impl AgentHost {
     }
 }
 
+struct ToolTransferCompletion<T> {
+    result: Option<Result<T, ThreadError>>,
+    runtime: tokio::runtime::Handle,
+}
+
+impl<T> Drop for ToolTransferCompletion<T> {
+    fn drop(&mut self) {
+        if let Some(Err(ThreadError::RejectedTools(mut cleanup))) = self.result.take() {
+            self.runtime.spawn(async move {
+                crate::tool::opaque::retry_abandoned_close(
+                    "tool transfer",
+                    &mut cleanup,
+                    |tools| Box::pin(tools.retry_close()),
+                )
+                .await;
+            });
+        }
+    }
+}
+
 async fn finish_tool_transfer<T>(
     batch: crate::tool::opaque::RegistrationBatch,
     result: Result<T, ThreadError>,
@@ -1288,6 +1314,95 @@ async fn finish_tool_transfer<T>(
         };
     }
     result
+}
+
+#[cfg(test)]
+mod tool_transfer_tests {
+    use super::*;
+    use crate::binding::{ToolCallPolicy, TypedTool, prepare_registration, prepare_tool};
+    use crate::tool::opaque::RuntimeTool;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[tokio::test(start_paused = true)]
+    async fn cancelled_runtime_update_retires_the_original_candidate_before_admission() {
+        struct Candidate {
+            count: AtomicUsize,
+            closes: mpsc::UnboundedSender<usize>,
+        }
+        impl TypedTool for Candidate {
+            const NAME: &'static str = "update_candidate";
+            const DESCRIPTION: &'static str = "Untransferred candidate";
+            type Args = std::collections::BTreeMap<String, serde_json::Value>;
+            type Context = ();
+            type Output = ();
+            type Error = std::io::Error;
+
+            async fn execute(&self, _: Self::Args, _: ()) -> Result<(), Self::Error> {
+                unreachable!("candidate is never installed")
+            }
+
+            async fn close(&self) -> Result<(), Self::Error> {
+                let attempt = self.count.fetch_add(1, Ordering::Relaxed) + 1;
+                self.closes.send(attempt).unwrap();
+                if attempt < 3 {
+                    return Err(std::io::Error::other("retry close"));
+                }
+                Ok(())
+            }
+        }
+
+        let mut host = AgentHost::start_current("queued-transfer".into(), None).unwrap();
+        let (sender, mut mailbox) = mpsc::channel(1);
+        let (reply, _response) = oneshot::channel();
+        assert!(
+            sender
+                .try_send(LoopEvent::Reveal(Vec::new(), reply))
+                .is_ok()
+        );
+        host.events = sender;
+
+        let (closes, mut attempts) = mpsc::unbounded_channel();
+        let binding = prepare_tool::<Candidate>().unwrap();
+        let tool = prepare_registration(
+            Candidate::NAME,
+            binding.definition(),
+            ToolCallPolicy::DirectOnly,
+        )
+        .unwrap()
+        .attach(RuntimeTool::new(binding.attach(Candidate {
+            count: AtomicUsize::new(0),
+            closes,
+        })));
+        let mut transfer = Box::pin(host.apply_runtime_update(RuntimeBundle {
+            base: host.runtime_bundle_base(&host.snapshot()),
+            desired: Arc::from("candidate"),
+            model: None,
+            require_idle: false,
+            wait_for_model_before_input: false,
+            model_context_revision: None,
+            tools: Some(RuntimeTools {
+                registrations: vec![tool],
+                binding: RuntimeBinding::new(()),
+                facts: Vec::new(),
+            }),
+            application: None,
+            is_current: Arc::new(|| true),
+        }));
+        assert!(futures::poll!(&mut transfer).is_pending());
+        tokio::task::yield_now().await;
+        drop(transfer);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            for expected in 1..=3 {
+                assert_eq!(attempts.recv().await, Some(expected));
+            }
+        })
+        .await
+        .unwrap();
+        assert!(matches!(mailbox.try_recv(), Ok(LoopEvent::Reveal(..))));
+        assert!(mailbox.try_recv().is_err());
+        host.close().await.unwrap();
+    }
 }
 
 #[cfg(test)]

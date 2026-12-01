@@ -312,16 +312,26 @@ impl TurnObserver {
                     .push_back(TurnStreamItem::TurnStarted(turn.clone()));
             }
         }
-        let Some(turn_id) = &self.turn_id else {
-            if effect.inputs.iter().any(|change| {
-                matches!(change, InputChange::Transition {
-                id, state: InputState::Discarded, ..
-            } if id == &self.input_id)
-            }) {
+        if self.turn_id.is_none()
+            && let Some(replaced_turn_id) = effect.inputs.iter().find_map(|change| match change {
+                InputChange::Transition {
+                    id,
+                    state: InputState::Discarded,
+                    replaced_turn_id,
+                    ..
+                } if id == &self.input_id => Some(replaced_turn_id),
+                _ => None,
+            })
+        {
+            // A replacement can discard model input before its assigned Turn has published Running.
+            let Some(turn_id) = replaced_turn_id else {
                 return Err(TurnStreamError::Discarded {
                     input_id: self.input_id.clone(),
                 });
-            }
+            };
+            self.turn_id = Some(turn_id.clone());
+        }
+        let Some(turn_id) = &self.turn_id else {
             return Ok(());
         };
         for permission in effect.permissions.iter().filter(|permission| {

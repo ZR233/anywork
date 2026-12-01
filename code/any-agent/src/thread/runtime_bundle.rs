@@ -226,6 +226,12 @@ impl Owner {
             .is_some_and(|model| self.state.runtime_bundle.model_identity.as_ref() != Some(&model))
     }
 
+    pub(super) fn pending_input_model_generation(&self) -> Option<u64> {
+        let pending = self.pending_bundle.as_ref()?;
+        (pending.update.wait_for_model_before_input && pending.update.model.is_some())
+            .then_some(pending.generation)
+    }
+
     pub(super) fn queue_runtime_bundle(
         &mut self,
         update: RuntimeBundle,
@@ -248,14 +254,6 @@ impl Owner {
         self.check_runtime_base(&update)?;
         if update.desired.is_empty() || update.tools.is_none() && update.model.is_none() {
             return Err(ThreadError::InvalidIdentity);
-        }
-        if let Some(pending) = &self.pending_bundle
-            && pending.update.desired == update.desired
-            && self.check_runtime_base(&pending.update).is_ok()
-        {
-            let receipt = RuntimeBundleReceipt(pending.result.subscribe());
-            self.tools.retain_candidates(registrations);
-            return Ok(receipt);
         }
         let tools = update
             .tools
@@ -388,6 +386,7 @@ impl Owner {
 
     pub(super) fn reject_pending_bundle(&mut self, error: ThreadError) {
         if let Some(mut pending) = self.pending_bundle.take() {
+            let error = Arc::new(error);
             pending.cancel_open.cancel();
             if let Some(tools) = pending.tools.take() {
                 tools.retire(&mut self.tools);
@@ -397,10 +396,19 @@ impl Owner {
             }
             self.state.runtime_bundle.preparing = None;
             self.state.runtime_bundle.preparing_model_identity = None;
+            if let Some(run) = self.active.as_mut()
+                && run.waiting_for_runtime == Some(pending.generation)
+                && matches!(run.phase, super::execution::RunPhase::Starting)
+                && !run.is_turn_cancelled(self.interrupt.is_closing())
+            {
+                run.phase = super::execution::RunPhase::Settling(Err(
+                    ThreadError::RuntimeInstallation(error.clone()),
+                ));
+            }
             self.publish_snapshot();
             pending
                 .result
-                .send_replace(InstallState::Finished(Err(Arc::new(error))));
+                .send_replace(InstallState::Finished(Err(error)));
         }
     }
 
@@ -512,6 +520,16 @@ impl Owner {
         let result = committed
             .map(|()| Arc::new(self.state.clone()))
             .map_err(Arc::new);
+        if let Some(run) = self.active.as_mut()
+            && run.waiting_for_runtime == Some(pending.generation)
+        {
+            run.waiting_for_runtime = None;
+            if let Err(error) = &result {
+                run.phase = super::execution::RunPhase::Settling(Err(
+                    ThreadError::RuntimeInstallation(error.clone()),
+                ));
+            }
+        }
         pending.result.send_replace(InstallState::Finished(result));
     }
 

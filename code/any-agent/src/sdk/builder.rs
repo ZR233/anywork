@@ -251,8 +251,9 @@ impl AgentBuilder {
         self
     }
 
-    /// Builds an agent. If this wait is dropped, unclaimed resources are closed on a best-effort
-    /// basis. Use [`Self::start_build`] to keep the build result across cancellation of a wait.
+    /// Builds an agent. After this wait is dropped, the runtime keeps unclaimed resources
+    /// through cleanup, retrying failed closes with backoff. Use [`Self::start_build`] to keep
+    /// the build result across cancellation of a wait.
     pub async fn build(self) -> Result<Agent, AgentBuildError> {
         self.start_build().wait().await
     }

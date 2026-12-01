@@ -526,8 +526,7 @@ async fn cancellation_during_completed_member_handoff_preserves_full_item_in_ori
         );
         let terminal = writes
             .iter()
-            .filter(|write| write.effect.attempt.is_some())
-            .next_back()
+            .rfind(|write| write.effect.attempt.is_some())
             .unwrap();
         let AttemptOutcome::Cancelled { result: Err(error) } =
             &terminal.effect.attempt.as_ref().unwrap().outcome

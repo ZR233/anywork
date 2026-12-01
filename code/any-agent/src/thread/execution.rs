@@ -94,6 +94,7 @@ pub(super) struct ActiveRun {
     pub(super) primary_input_id: Option<String>,
     pub(super) turn_cancel: CancellationToken,
     pub(super) step_preempt: CancellationToken,
+    pub(super) waiting_for_runtime: Option<u64>,
     pub(super) preempt_triggers: Vec<String>,
     pub(super) current_step_inputs: Vec<String>,
     pub(super) reply: RunReply,
@@ -1124,11 +1125,17 @@ impl Owner {
             cancellation: step_preempt.clone(),
         };
         self.begin_current_step(&first, &self.tools.freeze());
+        let waiting_for_runtime = if matches!(reply, RunReply::Driver) {
+            self.pending_input_model_generation()
+        } else {
+            None
+        };
         self.active = Some(ActiveRun {
             input,
             primary_input_id,
             turn_cancel,
             step_preempt,
+            waiting_for_runtime,
             preempt_triggers: Vec::new(),
             current_step_inputs: Vec::new(),
             reply,
@@ -1154,7 +1161,14 @@ impl Owner {
     /// Only bounded, local transitions run here. Returning true requests another fair loop tick.
     pub(super) fn start_ready_work(&mut self) -> Result<bool, ThreadError> {
         self.retire_revoked_runtime_tools()?;
-        let pending_input_model = self.pending_input_model();
+        let pending_runtime = self.pending_input_model_generation();
+        if let Some(run) = self.active.as_mut()
+            && matches!(run.reply, RunReply::Driver)
+            && matches!(run.phase, RunPhase::Starting)
+            && run.waiting_for_runtime.is_none()
+        {
+            run.waiting_for_runtime = pending_runtime;
+        }
         self.install_ready_bundle();
         if self.primary.is_some() || self.suspending_wait.is_some() {
             return Ok(false);
@@ -1184,18 +1198,10 @@ impl Owner {
             RunPhase::Starting => {
                 // A model replacement can wait for open or old tool leases while the mailbox
                 // accepts the next input. Keep that input at the turn boundary until installation.
-                if matches!(run.reply, RunReply::Driver)
-                    && let Some(model) = pending_input_model
-                    && self.state.runtime_bundle.model_identity.as_ref() != Some(&model)
-                {
-                    if self.pending_input_model().is_some() {
-                        run.phase = RunPhase::Starting;
-                        self.active = Some(run);
-                        return Ok(false);
-                    }
+                if run.waiting_for_runtime.is_some() {
+                    run.phase = RunPhase::Starting;
                     self.active = Some(run);
-                    self.settle_run(Err(ThreadError::StaleRuntimeBundle));
-                    return Ok(true);
+                    return Ok(false);
                 }
                 if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
                     let mut turns = self.state.turns.to_vec();

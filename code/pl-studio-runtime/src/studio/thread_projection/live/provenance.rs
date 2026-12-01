@@ -243,6 +243,7 @@ fn lifecycle_audit_events(
             state: input_state,
             context_record_id,
             injected_mid_turn,
+            ..
         } = change
         else {
             continue;

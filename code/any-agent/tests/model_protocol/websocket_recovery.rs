@@ -281,7 +281,36 @@ async fn native_websocket_retry_publishes_two_attempts_for_one_domain_request() 
     assert_eq!(commits.len(), 1);
     assert_eq!(commits[0].response.content.as_deref(), Some("recovered"));
     assert_eq!(commits[0].response.accounting.usage.total_tokens, Some(8));
+
+    let mut summary = thread.snapshot().usage_summary.clone();
+    assert_eq!(summary.totals.inference_count, 2);
+    assert_eq!(summary.totals.prompt_tokens, 16);
+    assert_eq!(summary.totals.completion_tokens, 6);
+    assert_eq!(summary.totals.total_tokens, 22);
+    assert_eq!(summary.context.tokens, 8);
+    assert_eq!(
+        summary.context.latest_call.as_ref().unwrap().source.call_id,
+        "billed:0"
+    );
+    let failed = summary
+        .diagnostics
+        .recent_gaps
+        .iter()
+        .find(|entry| entry.source.outcome == any_agent::usage::UsageOutcome::Failed)
+        .unwrap();
+    assert_eq!(
+        failed.source.call_id,
+        pl_model::runtime::model_sub_attempt_id("billed:0", 0)
+    );
+    assert_eq!(failed.usage.total_tokens, Some(14));
+    let state = thread.export_state().await.unwrap();
+    let state =
+        any_agent::AgentState::from_json(&serde_json::to_vec(&state).unwrap(), state.id()).unwrap();
     thread.close().await.unwrap();
+    let restored = any_agent::Agent::restore_without_model(state).unwrap();
+    summary.applied_sequence = 0;
+    assert_eq!(restored.host().snapshot().usage_summary, summary);
+    restored.close().await.unwrap();
     assert_eq!(fixture.finish().await.unwrap().len(), 2);
 }
 

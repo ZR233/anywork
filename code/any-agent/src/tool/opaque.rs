@@ -219,6 +219,21 @@ impl RejectedTools {
     }
 }
 
+/// Cleans up original resources for a caller that has relinquished its result.
+/// The task retains ownership until close succeeds or its runtime shuts down.
+pub(crate) async fn retry_abandoned_close<T: Send, E: std::fmt::Display + Send>(
+    resource: &str,
+    owner: &mut T,
+    mut close: impl for<'a> FnMut(&'a mut T) -> futures::future::BoxFuture<'a, Result<(), E>> + Send,
+) {
+    let mut delay = std::time::Duration::from_millis(100);
+    while let Err(error) = close(owner).await {
+        tracing::error!(%resource, %error, ?delay, "abandoned resource close failed, retrying");
+        tokio::time::sleep(delay).await;
+        delay = (delay * 2).min(std::time::Duration::from_secs(30));
+    }
+}
+
 pub(crate) async fn close_rejected(tools: Vec<Registration>) -> Result<(), RejectedTools> {
     let mut resources = ToolManager::default();
     resources.retain_candidates(&tools);

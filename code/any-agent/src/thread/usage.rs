@@ -1,4 +1,4 @@
-//! Portable cumulative accounting for the plain SQLite Thread store.
+//! Default cumulative accounting for Agent owners without a host reducer.
 
 use super::{AttemptOutcome, ThreadEffectBatch, UsageSummary};
 use crate::model::ModelUsage;
@@ -29,6 +29,7 @@ pub(crate) fn fold_effect(summary: &mut UsageSummary, effect: &ThreadEffectBatch
             )),
         };
         if let Some((usage, outcome)) = terminal {
+            super::accounting::fold_prior_model_usage(summary, effect, attempt, usage);
             summary.add_usage(
                 usage,
                 UsageSource {
@@ -41,11 +42,12 @@ pub(crate) fn fold_effect(summary: &mut UsageSummary, effect: &ThreadEffectBatch
                     outcome,
                 },
                 true,
-                None, // Plain storage has no timing: retain the last valid paired sample.
+                None, // Keep the last valid paired sample when timing is unavailable.
             );
             summary.pricing.incomplete = true;
         }
     }
+    super::accounting::fold_auxiliary_model_usage(summary, effect);
     summary.applied_sequence = effect.sequence;
 }
 

@@ -180,7 +180,8 @@ async fn requests_see_whole_installed_bundles_and_stale_opening_is_retired() {
         label: "newest",
         ..original.clone()
     };
-    let candidate = probe_bundle(&thread, &newest);
+    let mut candidate = probe_bundle(&thread, &newest);
+    candidate.desired = Arc::from("slow");
     thread
         .mutate_extensions(vec![
             any_agent::thread::extensions::ExtensionMutation::Put {
@@ -316,6 +317,106 @@ async fn replacing_input_waiting_for_model_installation_commits_its_terminal_tur
     assert_eq!(turns[1].input_id.as_deref(), Some("replacement"));
     assert_eq!(turns[1].state, TurnState::Finished(TurnOutcome::Completed));
     assert_eq!(*model.requests.lock().unwrap(), ["model"]);
+    host.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn opening_failure_stops_the_waiting_input_without_sending_it_to_the_old_model() {
+    use any_agent::thread::{
+        TurnState,
+        input::{InputDriverOptions, InputExecution, InputPurpose, ThreadInput},
+    };
+    use std::time::Duration;
+
+    let host = AgentHost::start_current("model-open-failure".into(), None).unwrap();
+    let (closed, _closes) = mpsc::unbounded_channel();
+    let original = ProbeModel {
+        label: "original",
+        reader: host.runtime_binding(),
+        requests: Default::default(),
+        closed,
+        open: None,
+        fails: false,
+    };
+    installed(
+        host.apply_runtime_update(probe_bundle(&host, &original))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let failed = ProbeModel {
+        label: "failed",
+        open: Some((entered.clone(), release.clone())),
+        fails: true,
+        ..original.clone()
+    };
+    let mut candidate = probe_bundle(&host, &failed);
+    candidate.wait_for_model_before_input = true;
+    let receipt = host.apply_runtime_update(candidate).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+
+    let mut snapshots = host.subscribe();
+    let (_, mut events) = host.observe();
+    host.submit_input(
+        ThreadInput {
+            id: "waiting".into(),
+            purpose: InputPurpose::Message,
+            payload: OpaquePayload::text("waiting"),
+            context: vec![support::text("waiting")],
+        },
+        Some(InputDriverOptions {
+            max_model_steps: support::turn("waiting").max_model_steps,
+        }),
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = snapshots.next().await.unwrap();
+            if snapshot.execution.is_some() {
+                assert!(snapshot.turns.is_empty());
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    release.notify_one();
+    let rejected = receipt.installed().await.unwrap_err();
+    assert!(matches!(rejected.as_ref(), ThreadError::Model(_)));
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = snapshots.next().await.unwrap();
+            if let InputExecution::Failed { error } = snapshot.input_execution {
+                assert!(
+                    matches!(error.as_ref(), ThreadError::RuntimeInstallation(cause)
+                    if Arc::ptr_eq(cause, &rejected))
+                );
+                assert_eq!(
+                    snapshot.runtime_bundle.model_identity.as_deref(),
+                    Some("original")
+                );
+                break;
+            }
+        }
+        loop {
+            let event = events.next().await.unwrap().unwrap();
+            if let Some(turn) = &event.effect.turn {
+                assert_eq!(turn.input_id.as_deref(), Some("waiting"));
+                assert_ne!(turn.state, TurnState::Running);
+                assert_eq!(turn.model_steps, 0);
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(original.requests.lock().unwrap().is_empty());
     host.close().await.unwrap();
 }
 

@@ -208,6 +208,9 @@ pub enum InputChange {
         state: InputState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         context_record_id: Option<String>,
+        /// If a replacement discarded an initiating input after its Turn was allocated.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaced_turn_id: Option<String>,
         #[serde(default)]
         injected_mid_turn: bool,
     },
@@ -548,12 +551,22 @@ impl Owner {
         record.state = state;
         let record = record.clone();
         self.state.inputs = inputs.into();
+        let replaced_turn_id = self
+            .active
+            .as_ref()
+            .filter(|run| {
+                record.state == InputState::Discarded
+                    && run.primary_input_id.as_deref() == Some(id)
+                    && self.stopping_turn.as_ref() == Some(&run.input.turn_id)
+            })
+            .map(|run| run.input.turn_id.clone());
         self.append_input_change(InputChange::Transition {
             id: record.input.id.clone(),
             ordinal: record.ordinal,
             revision: record.revision,
             state: record.state.clone(),
             context_record_id: record.context_record_id(),
+            replaced_turn_id,
             injected_mid_turn: matches!(record.state, InputState::Consumed { .. })
                 && injected_mid_turn,
         });

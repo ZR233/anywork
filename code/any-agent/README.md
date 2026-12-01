@@ -27,7 +27,7 @@ async fn answer(api_key: String) -> Result<(), Box<dyn std::error::Error>> {
 
 `#[any_agent::tool]` 和 `#[any_agent::tool_args]` 提供 typed 工具入口。`AgentBuilder::tool` 注册一个普通工具，`tool_with_options` 可声明审批策略。控制工具各有显式注册入口。`prompt().stream()` 可读文本增量、工具状态、交互与最终结果。丢弃流会结束读取，`interrupt` 会请求停止对应轮次。
 
-`start_build` 和 `start_restore` 适用于需要取消等待的宿主。保留操作句柄即可再次 `wait` 并接收同一个构建结果。失败回执可能携带待关闭资源，可用它重试清理。
+`start_build` 和 `start_restore` 适用于需要取消等待的宿主。保留操作句柄即可再次 `wait` 并接收同一个构建结果。失败回执可能携带待关闭资源，可用它重试清理。已启动的构建被弃置时，清理任务在原 Tokio runtime 上重试关闭未领取的资源。
 
 `Agent.host()` 使用同一个执行所有者。`apply_runtime_update` 返回安装回执。`observe` 获取同一次发布的快照与游标，后续提交按原顺序读取。出现 `EventGap` 时，有可靠存储的宿主可以补读历史，再从新的游标继续。内存中的历史窗口会移除老记录。每次提交的 `billing()` 保留原始计费身份和未知用量，`Turn.billing` 汇总轮次结束前已经提交且归属于该轮的结算。
 

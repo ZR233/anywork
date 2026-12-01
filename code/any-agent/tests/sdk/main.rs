@@ -221,6 +221,12 @@ async fn configured_compaction_reduces_committed_history_before_the_next_prompt(
     .await
     .unwrap();
     agent.close().await.unwrap();
+    let state = agent.export_state().await.unwrap();
+    let saved = AgentState::from_json(&serde_json::to_vec(&state).unwrap(), state.id()).unwrap();
+    let restored = Agent::restore_without_model(saved).unwrap();
+    let view = restored.host().snapshot();
+    assert_eq!(view.usage_summary.totals.inference_count, 3);
+    restored.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
     assert!(matches!(
         compaction,
@@ -434,6 +440,7 @@ struct GatedInvalidTool {
     closes: Arc<AtomicUsize>,
     entered: any_agent::model::CancellationToken,
     release: any_agent::model::CancellationToken,
+    failed_twice: any_agent::model::CancellationToken,
     closed: any_agent::model::CancellationToken,
 }
 
@@ -453,8 +460,11 @@ impl TypedTool for GatedInvalidTool {
         let calls = self.closes.fetch_add(1, Ordering::Relaxed);
         self.entered.cancel();
         self.release.cancelled().await;
-        if calls == 0 {
-            Err(std::io::Error::other("first close failed"))
+        if calls < 2 {
+            if calls == 1 {
+                self.failed_twice.cancel();
+            }
+            Err(std::io::Error::other("close failed"))
         } else {
             self.closed.cancel();
             Ok(())
@@ -462,7 +472,7 @@ impl TypedTool for GatedInvalidTool {
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn cancelling_convenience_build_finishes_and_retries_inflight_cleanup() {
     let tool = GatedInvalidTool::default();
     let mut build = Box::pin(
@@ -476,10 +486,35 @@ async fn cancelling_convenience_build_finishes_and_retries_inflight_cleanup() {
         .unwrap();
     drop(build);
     tool.release.cancel();
-    tokio::time::timeout(DEADLINE, tool.closed.cancelled())
+    assert_retries_after_two_failed_closes(&tool).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_explicit_build_operation_retries_after_two_failed_closes() {
+    let tool = GatedInvalidTool::default();
+    let operation = Agent::builder(ModelTarget::openai("fixture-token", MODEL))
+        .tool(tool.clone())
+        .start_build();
+    tokio::time::timeout(DEADLINE, tool.entered.cancelled())
+        .await
+        .unwrap();
+    drop(operation);
+    tool.release.cancel();
+    assert_retries_after_two_failed_closes(&tool).await;
+}
+
+async fn assert_retries_after_two_failed_closes(tool: &GatedInvalidTool) {
+    tokio::time::timeout(DEADLINE, tool.failed_twice.cancelled())
         .await
         .unwrap();
     assert_eq!(tool.closes.load(Ordering::Relaxed), 2);
+    assert!(!tool.closed.is_cancelled());
+    let failed_at = tokio::time::Instant::now();
+    tokio::time::timeout(DEADLINE, tool.closed.cancelled())
+        .await
+        .unwrap();
+    assert!(tokio::time::Instant::now() > failed_at);
+    assert_eq!(tool.closes.load(Ordering::Relaxed), 3);
 }
 
 #[tokio::test]
@@ -509,7 +544,157 @@ async fn explicit_build_wait_can_withdraw_and_recover_the_failed_cleanup() {
     assert!(matches!(*initialization, AgentBuildError::Tool(_)));
     assert_eq!(tool.closes.load(Ordering::Relaxed), 1);
     assert!(!tool.closed.is_cancelled());
+    assert!(failures[0].retry_close().await.is_err());
+    assert_eq!(tool.closes.load(Ordering::Relaxed), 2);
+    assert!(!tool.closed.is_cancelled());
     failures[0].retry_close().await.unwrap();
     assert!(tool.closed.is_cancelled());
-    assert_eq!(tool.closes.load(Ordering::Relaxed), 2);
+    assert_eq!(tool.closes.load(Ordering::Relaxed), 3);
+}
+
+#[tokio::test]
+async fn prompt_stream_distinguishes_replaced_turn_from_unassigned_discard() {
+    use any_agent::{
+        TurnStreamError,
+        context::{ContextContent, ContextSource},
+        model::{
+            CancellationToken, DynModelSession, Model, ModelError, ModelFactory, ModelRequest,
+            ModelSession, ModelStepOutput, PreparedModelCall,
+        },
+        thread::{RuntimeBundle, RuntimeModel},
+    };
+
+    const REPLACEMENT: &str = "continue with the replacement";
+    #[derive(Clone, Default)]
+    struct GatedModel {
+        entered: CancellationToken,
+        release: CancellationToken,
+        requests: Arc<AtomicUsize>,
+    }
+    impl Model for GatedModel {
+        async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+            self.entered.cancel();
+            self.release.cancelled().await;
+            Ok(DynModelSession::new(self.clone()))
+        }
+    }
+    impl ModelSession for GatedModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            self.requests.fetch_add(1, Ordering::Relaxed);
+            let user_text: Vec<_> = request
+                .context
+                .records
+                .iter()
+                .filter(|record| record.source == ContextSource::User)
+                .flat_map(|record| &record.content)
+                .filter_map(|content| match content {
+                    ContextContent::Text { text } => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(user_text, [REPLACEMENT]);
+            Ok(PreparedModelCall::new(async move {
+                Ok(ModelStepOutput {
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    turn_action: Default::default(),
+                    content: Vec::new(),
+                    tool_calls: Vec::new(),
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    let agent = Agent::start_without_model("sdk-opening-model".into()).unwrap();
+    let model = GatedModel::default();
+    let mut candidate = RuntimeBundle::model_only(
+        agent.host(),
+        &agent.host().snapshot(),
+        RuntimeModel::new("new-model".into(), ModelFactory::new(model.clone()), None),
+    );
+    candidate.wait_for_model_before_input = true;
+    let installation = agent.host().apply_runtime_update(candidate).await.unwrap();
+    tokio::time::timeout(DEADLINE, model.entered.cancelled())
+        .await
+        .unwrap();
+    let mut snapshots = agent.host().subscribe();
+    let mut first = agent
+        .prompt("selected before the model opens")
+        .stream()
+        .await
+        .unwrap();
+    let Some(Ok(TurnStreamItem::InputAccepted(first_input))) = first.next().await else {
+        panic!("expected the accepted input receipt");
+    };
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            let snapshot = snapshots.next().await.expect("owner still open");
+            if snapshot.execution.is_some() {
+                assert!(snapshot.turns.is_empty());
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let mut unassigned = agent.prompt("still in the queue").stream().await.unwrap();
+    let Some(Ok(TurnStreamItem::InputAccepted(unassigned_input))) = unassigned.next().await else {
+        panic!("expected the queued input receipt");
+    };
+    agent
+        .host()
+        .discard_input(unassigned_input.input.id.clone())
+        .await
+        .unwrap();
+    let discarded = tokio::time::timeout(DEADLINE, unassigned.next())
+        .await
+        .unwrap();
+    assert!(
+        matches!(discarded, Some(Err(TurnStreamError::Discarded { input_id }))
+        if input_id == unassigned_input.input.id)
+    );
+    assert!(unassigned.next().await.is_none());
+
+    let (_, mut events) = agent.host().observe();
+    let replacement = agent.interrupt_and_prompt(REPLACEMENT).await.unwrap();
+    model.release.cancel();
+    tokio::time::timeout(DEADLINE, installation.installed())
+        .await
+        .unwrap()
+        .unwrap();
+    let got = tokio::time::timeout(DEADLINE, first.next()).await.unwrap();
+    let Some(Ok(TurnStreamItem::Completed(turn))) = got else {
+        panic!("expected the assigned Turn to settle once: {got:?}");
+    };
+    assert_eq!(turn.input_id, first_input.input.id);
+    assert_eq!(turn.state, TurnState::Interrupted);
+    assert_eq!(turn.model_steps, 0);
+    assert!(first.next().await.is_none());
+
+    tokio::time::timeout(DEADLINE, async {
+        loop {
+            let commit = events.next().await.unwrap().expect("owner still open");
+            if let Some(turn) = &commit.effect.turn
+                && turn.input_id.as_deref() == Some(replacement.input.id.as_str())
+                && turn.state != TurnState::Running
+            {
+                assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(model.requests.load(Ordering::Relaxed), 1);
+    agent.close().await.unwrap();
 }
