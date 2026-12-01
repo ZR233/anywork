@@ -4,7 +4,7 @@ use pl_studio_runtime::{
     ThreadStorageExecution, ThreadStorageState,
 };
 
-use super::super::presentation::current_state_field;
+use super::super::presentation::{current_state_field, tool_execution};
 use crate::api::studio::types::{
     BridgeHistoryFault, BridgeThreadActivity, BridgeThreadActivityArguments,
     BridgeThreadActivityKind, BridgeThreadActivityToolEntry, BridgeThreadActivityToolState,
@@ -87,6 +87,7 @@ fn activity_tool(
         ordinal: value.ordinal,
         started_at: value.started_at,
         wait: value.wait.map(super::wait_presentation),
+        background_execution: value.background_execution.map(tool_execution),
     }
 }
 

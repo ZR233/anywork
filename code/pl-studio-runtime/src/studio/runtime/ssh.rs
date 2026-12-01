@@ -26,10 +26,25 @@ pub struct SshServerRuntimeEntry {
 
 impl StudioRuntime {
     pub(super) async fn hydrate_ssh_servers(&self) -> Result<()> {
-        self.ssh_manager
+        let reload = self
+            .ssh_manager
             .reload_servers()
             .await
             .map_err(|error| anyhow::anyhow!(error))?;
+        if !reload.changed_aliases.is_empty() {
+            for alias in &reload.changed_aliases {
+                self.thread_factory.invalidate_ssh_bindings(alias);
+            }
+            self.tool_catalog_updates.notify_one();
+        }
+        for (alias, error) in &reload.disconnect_errors {
+            tracing::error!(%alias, %error, "reloaded SSH profile has pending connection cleanup");
+        }
+        if let Some((alias, error)) = reload.disconnect_errors.into_iter().next() {
+            return Err(
+                anyhow::anyhow!(error).context(format!("retire reloaded SSH profile {alias}"))
+            );
+        }
         for entry in self.ssh_manager.list_servers().await {
             self.ensure_ssh_password_hydrated(&entry.profile.alias)
                 .await;
@@ -103,7 +118,6 @@ impl StudioRuntime {
                 self.ssh_manager
                     .set_server_password(&profile.alias, Some(value))
                     .await;
-                let _ = self.ssh_manager.disconnect_server(&profile.alias).await;
                 true
             }
             SshPasswordUpdate::Clear => {
@@ -113,13 +127,20 @@ impl StudioRuntime {
                 self.ssh_manager
                     .set_server_password(&profile.alias, None)
                     .await;
-                let _ = self.ssh_manager.disconnect_server(&profile.alias).await;
                 true
             }
         };
         if previous.as_ref() != Some(&profile) || password_changed {
             self.thread_factory.invalidate_ssh_bindings(&profile.alias);
             self.tool_catalog_updates.notify_one();
+        }
+        if password_changed {
+            self.ssh_manager
+                .disconnect_server(&profile.alias)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(error).context("retire previous SSH connection")
+                })?;
         }
         let has_password = self.ssh_manager.has_server_password(&profile.alias).await;
         Ok(SshServerRuntimeEntry {

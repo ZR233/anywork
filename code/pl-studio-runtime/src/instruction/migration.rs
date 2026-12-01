@@ -22,6 +22,8 @@ use super::{
     InstructionSourceKind, SNAPSHOT_FORMAT, SNAPSHOT_VERSION, snapshot,
 };
 
+/// First generic identity version with a frozen Platform and positional user facts.
+const PLATFORM_SNAPSHOT_VERSION: u32 = 3;
 /// Previous generic identity version; its root Agent block count depended on a hard-coded ID.
 const PREVIOUS_SNAPSHOT_VERSION: u32 = 2;
 /// Instruction snapshot version that mixed Mode and child Profile role text.
@@ -47,24 +49,97 @@ pub(crate) fn migrate_saved_representation(
             record.payload.format()
         );
     }
-    match record.payload.version() {
+    let mut snapshot = match record.payload.version() {
         SNAPSHOT_VERSION => {
             let snapshot = super::decode_snapshot(&record.payload)?;
             identity.validate(&snapshot.agent)?;
-            Ok(())
+            return Ok(());
         }
-        PREVIOUS_SNAPSHOT_VERSION => {
-            let snapshot = upgrade_previous_snapshot(&record.payload, identity)?;
-            record.payload = super::encode_snapshot(&snapshot)?;
-            Ok(())
+        PLATFORM_SNAPSHOT_VERSION => {
+            let snapshot: InstructionSnapshot = serde_json::from_str(record.payload.content())
+                .context("decode version-3 instruction snapshot")?;
+            snapshot::validate(&snapshot)?;
+            identity.validate(&snapshot.agent)?;
+            snapshot
         }
-        LEGACY_SNAPSHOT_VERSION => {
-            let snapshot = upgrade_legacy_snapshot(&record.payload, identity)?;
-            record.payload = super::encode_snapshot(&snapshot)?;
-            Ok(())
-        }
+        PREVIOUS_SNAPSHOT_VERSION => upgrade_previous_snapshot(&record.payload, identity)?,
+        LEGACY_SNAPSHOT_VERSION => upgrade_legacy_snapshot(&record.payload, identity)?,
         version => bail!("unsupported saved instruction snapshot version {version}"),
+    };
+    let interactivity = snapshot.developer.iter().find_map(|block| {
+        (block.source.kind == InstructionSourceKind::Platform)
+            .then(|| {
+                block
+                    .content
+                    .lines()
+                    .find(|line| line.starts_with("Session interactivity:"))
+            })
+            .flatten()
+            .map(str::to_owned)
+    });
+    snapshot
+        .developer
+        .retain(|block| block.source.kind != InstructionSourceKind::Platform);
+    if let Some(text) = interactivity {
+        snapshot.push_developer(
+            InstructionSource::new(InstructionSourceKind::SessionInteractivity, "interactivity"),
+            &text,
+        );
     }
+    record.payload = super::encode_snapshot(&snapshot)?;
+    migrate_context_sources(state, &snapshot);
+    Ok(())
+}
+
+/// The current context is a replay input. Historical requests and Core's saved in-flight state
+/// remain intact. Positional sources must be replaced as a set because their ordinal can move.
+fn migrate_context_sources(state: &mut ThreadSnapshot, snapshot: &InstructionSnapshot) {
+    use any_agent::context::ContextSource;
+    let is_instruction_fact = |source: &str| source.starts_with("studio.instructions:");
+    let mut installed = false;
+    let mut records = Vec::new();
+    for record in state.context.records.iter() {
+        let replace = match &record.source {
+            ContextSource::Instruction | ContextSource::InstructionSnapshot { .. } => true,
+            ContextSource::RuntimeFact { source_id } | ContextSource::Runtime { source_id } => {
+                is_instruction_fact(source_id)
+            }
+            _ => false,
+        };
+        if replace {
+            if !installed {
+                records.extend(snapshot.context_records("upgraded"));
+                installed = true;
+            }
+        } else {
+            records.push(record.clone());
+        }
+    }
+    state.context.records = records.into();
+    state.runtime_facts = state
+        .runtime_facts
+        .iter()
+        .filter(|fact| !is_instruction_fact(&fact.source_id))
+        .cloned()
+        .collect();
+}
+
+/// Remote project documents are supplied by the physical binding even for pre-upgrade Threads.
+pub(crate) fn discard_frozen_remote_project_documents(state: &mut ThreadSnapshot) -> Result<()> {
+    let record = state
+        .extensions
+        .get_mut(super::INSTRUCTIONS_EXTENSION)
+        .context("missing saved instruction snapshot")?;
+    let mut snapshot = super::decode_snapshot(&record.payload)?;
+    let old_len = snapshot.user.len();
+    snapshot
+        .user
+        .retain(|block| block.source.kind != InstructionSourceKind::ProjectDoc);
+    if snapshot.user.len() != old_len {
+        record.payload = super::encode_snapshot(&snapshot)?;
+        migrate_context_sources(state, &snapshot);
+    }
+    Ok(())
 }
 
 /// Returns the saved Mode instruction text of a v1, v2 or current snapshot.
@@ -80,8 +155,15 @@ pub(crate) fn saved_mode_instruction(payload: &OpaquePayload) -> Result<Option<(
         );
     }
     match payload.version() {
-        SNAPSHOT_VERSION => {
-            let snapshot = super::decode_snapshot(payload)?;
+        SNAPSHOT_VERSION | PLATFORM_SNAPSHOT_VERSION => {
+            let snapshot = if payload.version() == SNAPSHOT_VERSION {
+                super::decode_snapshot(payload)?
+            } else {
+                let snapshot = serde_json::from_str(payload.content())
+                    .context("decode version-3 instruction snapshot")?;
+                snapshot::validate(&snapshot)?;
+                snapshot
+            };
             Ok(snapshot
                 .developer
                 .iter()

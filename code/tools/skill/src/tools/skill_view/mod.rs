@@ -1,5 +1,5 @@
 //! Document/resource reading; activation is committed by the consuming host.
-use crate::support::{SkillReader, ViewedSkill, is_main_skill_path};
+use crate::support::{SkillReader, SkillResourceLocation, ViewedSkill, is_main_skill_path};
 use pl_agent_tool::typed::TypedTool;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -56,6 +56,15 @@ impl<S: SkillReader> TypedTool for SkillView<S> {
             .load(&input.name, cancellation.clone())
             .await
             .map_err(ViewError::Read)?;
+        let read_hint =
+            "Read support files through this skill view using `filePath` relative to the skill.";
+        let resource_hint = match self.reader.resource_location(&document) {
+            SkillResourceLocation::Directory { domain, path } => format!(
+                "Directory {path:?} on execution domain {domain:?}. {read_hint} Run bundled scripts in that domain using paths under this directory."
+            ),
+            SkillResourceLocation::Url { url } => format!("Provider URL {url:?}. {read_hint}"),
+            SkillResourceLocation::Provider => format!("Skill provider. {read_hint}"),
+        };
         let resource = input
             .file_path
             .as_deref()
@@ -78,7 +87,7 @@ impl<S: SkillReader> TypedTool for SkillView<S> {
             None => (pl_skill_core::SKILL_FILE_NAME.into(), document.content),
         };
         let preview = format!(
-            "Skill: {}\nResource: {file_path}\n\n{content}",
+            "Skill: {}\nResource: {file_path}\nSource: {resource_hint}\n\n{content}",
             document.name
         );
         let viewed = ViewedSkill {
@@ -86,7 +95,7 @@ impl<S: SkillReader> TypedTool for SkillView<S> {
             skill: document.summary,
             file_path,
             resource_base: document.resource_base,
-            resource_hint: "Use filePath to read support resources on demand.".into(),
+            resource_hint,
             content,
         };
         let output = Output { viewed, preview };
@@ -97,5 +106,128 @@ impl<S: SkillReader> TypedTool for SkillView<S> {
             });
         }
         Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::Document;
+    use std::{
+        future::Future,
+        io,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    struct Reader {
+        location: SkillResourceLocation<'static>,
+    }
+
+    impl SkillReader for Reader {
+        type Error = io::Error;
+        type Summary = ();
+        type ResourceBase = &'static str;
+
+        async fn load(
+            &self,
+            name: &str,
+            _: CancellationToken,
+        ) -> Result<Document<(), Self::ResourceBase>, io::Error> {
+            let resource_base = match self.location {
+                SkillResourceLocation::Directory { path, .. } => path,
+                SkillResourceLocation::Url { url } => url,
+                SkillResourceLocation::Provider => "/looks/like/a/path",
+            };
+            Ok(Document {
+                name: name.into(),
+                summary: (),
+                resource_base,
+                content: "main document".into(),
+            })
+        }
+
+        fn resource_location<'a>(
+            &'a self,
+            _: &'a Document<(), Self::ResourceBase>,
+        ) -> SkillResourceLocation<'a> {
+            self.location
+        }
+
+        async fn read_resource(
+            &self,
+            name: &str,
+            path: &str,
+            _: CancellationToken,
+        ) -> Result<String, io::Error> {
+            assert_eq!(name, "sample");
+            assert_eq!(path, "references/guide.md");
+            Ok("guide contents".into())
+        }
+
+        async fn record_view(&self, _: &str, _: CancellationToken) -> Result<(), io::Error> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn skill_view_reports_verified_locations_and_provider_only_sources() {
+        for (location, source, path) in [
+            (
+                SkillResourceLocation::Directory {
+                    domain: "host",
+                    path: "/home/user/.agents/skills/sample",
+                },
+                "Directory \"/home/user/.agents/skills/sample\" on execution domain \"host\".",
+                None,
+            ),
+            (
+                SkillResourceLocation::Directory {
+                    domain: "workspace",
+                    path: "/repo/.agents/skills/sample",
+                },
+                "Directory \"/repo/.agents/skills/sample\" on execution domain \"workspace\".",
+                Some("references/guide.md"),
+            ),
+            (
+                SkillResourceLocation::Url {
+                    url: "https://example.com/sample",
+                },
+                "Provider URL \"https://example.com/sample\".",
+                None,
+            ),
+            (SkillResourceLocation::Provider, "Skill provider.", None),
+        ] {
+            let tool = SkillView::new(Reader { location });
+            let input = Args {
+                name: "sample".into(),
+                file_path: path.map(str::to_owned),
+            };
+            let mut execution = pin!(tool.execute(input, CancellationToken::new()));
+            let Poll::Ready(result) = execution
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            else {
+                panic!("test skill reader completes synchronously");
+            };
+            let output = result.unwrap();
+            let hint = &output.viewed.resource_hint;
+            assert!(hint.starts_with(source), "{hint}");
+            assert!(hint.contains("`filePath`"));
+            assert_eq!(
+                hint.contains("Run bundled scripts"),
+                matches!(location, SkillResourceLocation::Directory { .. })
+            );
+            assert!(!hint.contains("/looks/like/a/path"));
+            let (file, body) = match path {
+                Some(path) => (path, "guide contents"),
+                None => ("SKILL.md", "main document"),
+            };
+            assert_eq!(output.viewed.content, body);
+            assert_eq!(
+                output.preview,
+                format!("Skill: sample\nResource: {file}\nSource: {hint}\n\n{body}")
+            );
+        }
     }
 }

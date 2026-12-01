@@ -539,15 +539,39 @@ impl StudioStore {
     }
 
     pub(crate) async fn confirm_preparation_retirement(&self, id: &str) -> Result<()> {
-        self.change_preparation(id, |value| {
+        // Check both owners under the same transaction as retirement. A first allocation
+        // intent cannot race a successful retirement and appear afterwards.
+        let tx = self.database().begin().await.map_err(preparation_storage)?;
+        let mut record = load_preparation(&tx, id)
+            .await?
+            .context("missing preparation owner")
+            .map_err(preparation_storage)?;
+        if !record.published
+            && !record.deletion_stopped
+            && matches!(
+                record.disposition,
+                PreparationDisposition::Pending | PreparationDisposition::Remove
+            )
+        {
+            let allocation: Option<super::host_execution::HostExecutionAllocation> =
+                load_object(&tx, id).await.map_err(preparation_storage)?;
             ensure!(
-                value.stopped,
-                "private producers have not acknowledged stop"
+                allocation.is_none_or(|allocation| allocation.removed),
+                "host allocation cleanup is unfinished; preparation cannot retire"
             );
-            value.retired = true;
-            Ok(())
-        })
-        .await
+        }
+        ensure!(
+            record.stopped,
+            "private producers have not acknowledged stop"
+        );
+        record.retired = true;
+        checked_bump_revision(&mut record.revision, "preparation").map_err(preparation_storage)?;
+        record.validate_owner(id).map_err(preparation_storage)?;
+        put_object(&tx, id, &record, crate::studio::unix_seconds())
+            .await
+            .map_err(preparation_storage)?;
+        tx.commit().await.map_err(preparation_storage)?;
+        Ok(())
     }
 
     pub(crate) async fn publish_preparation(&self, id: &str) -> Result<()> {

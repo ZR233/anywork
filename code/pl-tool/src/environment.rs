@@ -69,6 +69,7 @@ impl ShellDialect {
 pub struct ExecutionEnvironment {
     pub transport: ExecutionTransport,
     pub os: ExecutionOs,
+    pub arch: Option<String>,
     pub shell: ShellDialect,
     pub shell_path: PathBuf,
 }
@@ -81,6 +82,7 @@ impl ExecutionEnvironment {
         Self {
             transport: ExecutionTransport::Local,
             os,
+            arch: Some(std::env::consts::ARCH.into()),
             shell,
             shell_path,
         }
@@ -90,6 +92,7 @@ impl ExecutionEnvironment {
         Self {
             transport: ExecutionTransport::Ssh,
             os,
+            arch: None,
             shell,
             shell_path: shell_path.into(),
         }

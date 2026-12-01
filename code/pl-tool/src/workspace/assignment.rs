@@ -28,7 +28,7 @@ pub enum WorkspaceMutability {
 
 /// 单个 Agent 的 canonical workspace 边界。
 ///
-/// 宿主负责根据 durable owner 构造该值；所有内置路径工具、命令 cwd、Git、LSP 与项目
+/// 宿主负责根据 durable owner 构造该值；所有内置路径工具、Git、LSP 与项目
 /// skills 必须消费同一个 root。`Confined` 不会被 turn 的 `full-access` 权限放宽。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentWorkspace {
@@ -151,6 +151,15 @@ impl AgentWorkspace {
         self.writable_paths.as_deref()
     }
 
+    /// Carries the role's mutability and directory restriction to an independent target.
+    /// Only the issuing target may interpret its business path prefixes.
+    pub(crate) fn for_execution_domain(&self, root: PathBuf, files: Option<SessionFiles>) -> Self {
+        let mut assignment = Self::confined(root, self.mutability);
+        assignment.writable_paths = self.writable_paths.as_ref().map(|_| Vec::new());
+        assignment.session_files = files;
+        assignment
+    }
+
     /// Validates a resolved write target against the assigned workspace boundary.
     pub fn ensure_path_writable(&self, path: &std::path::Path) -> pl_protocol::Result<()> {
         if self.mutability == WorkspaceMutability::ReadOnly {
@@ -164,7 +173,13 @@ impl AgentWorkspace {
         };
         let policy = ToolPathPolicy::new(self.root.clone(), false, "workspace")?;
         if !path_is_inside_workspace(path, policy.root()) {
-            return Ok(());
+            return Err(pl_protocol::PureError::ToolExecutionFailed {
+                tool: "workspace".into(),
+                error: format!(
+                    "workspace path '{}' is outside the directory Agent writablePaths boundary",
+                    path.display()
+                ),
+            });
         }
         for allowed in writable_paths
             .iter()

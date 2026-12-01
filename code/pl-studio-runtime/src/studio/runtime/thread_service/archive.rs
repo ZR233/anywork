@@ -5,10 +5,14 @@ use anyhow::{Context, Result, ensure};
 use pl_tool::workspace::{SessionFiles, SessionTempBackend, path_safety};
 
 use super::super::StudioRuntime;
+use crate::studio::store::host_execution::{
+    directory_exists, removal_may_have_started, remove_directory,
+};
 use crate::studio::{
     records::DirectoryMember,
     store::thread_archive::{
-        ArchiveMember, ArchivePhase, ArchiveScope, PrivateArchiveMember, ThreadArchiveOperation,
+        ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, PrivateArchiveMember,
+        ThreadArchiveOperation,
     },
     store::thread_preparation::{PreparationBinding, PreparationIdentity, PreparationSave},
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
@@ -20,6 +24,7 @@ pub(super) enum ArchivePurpose {
     Delete,
 }
 
+#[derive(Clone, Copy)]
 enum ArchiveTempTarget {
     Public(usize),
     Private(usize),
@@ -148,6 +153,7 @@ impl StudioRuntime {
                     execution: identity.clone(),
                     host_cleaned: false,
                     execution_cleaned: false,
+                    host_execution: frozen.host_execution.as_ref().cloned(),
                 });
             } else {
                 archive.private_members.push(PrivateArchiveMember {
@@ -162,6 +168,7 @@ impl StudioRuntime {
                     retired: record.as_ref().is_some_and(|record| record.retired),
                     host_cleaned: false,
                     execution_cleaned: false,
+                    host_execution: frozen.host_execution.as_ref().cloned(),
                 });
             }
         }
@@ -261,13 +268,111 @@ impl StudioRuntime {
             .map(ArchiveTempTarget::Public)
             .chain((0..operation.private_members.len()).map(ArchiveTempTarget::Private))
             .collect::<Vec<_>>();
+        for &target in &targets {
+            self.clean_archive_host_execution(operation, target).await?;
+        }
+        self.clean_archive_worktrees(operation).await?;
         for target in targets {
             self.clean_archive_temp_target(operation, target).await?;
         }
-        self.clean_archive_worktrees(operation).await?;
         operation.phase = ArchivePhase::Cleaned;
         operation.changed()?;
         self.store.save_thread_archive(operation).await
+    }
+
+    async fn clean_archive_host_execution(
+        &self,
+        operation: &mut ThreadArchiveOperation,
+        target: ArchiveTempTarget,
+    ) -> Result<()> {
+        fn journal(
+            operation: &mut ThreadArchiveOperation,
+            target: ArchiveTempTarget,
+        ) -> &mut Option<HostExecutionCleanup> {
+            match target {
+                ArchiveTempTarget::Public(index) => &mut operation.members[index].host_execution,
+                ArchiveTempTarget::Private(index) => {
+                    &mut operation.private_members[index].host_execution
+                }
+            }
+        }
+        let identity = match target {
+            ArchiveTempTarget::Public(index) => {
+                let member = &operation.members[index];
+                PreparationIdentity {
+                    workspace_id: member.workspace_id.clone(),
+                    thread_id: member.thread_id.clone(),
+                    parent_id: member.parent_id.clone(),
+                    root_id: member.root_id.clone(),
+                }
+            }
+            ArchiveTempTarget::Private(index) => {
+                let member = &operation.private_members[index];
+                ensure!(
+                    member.stopped && member.retired && member.save != PreparationSave::Required,
+                    "private producer/save ACK is pending"
+                );
+                member.identity.clone()
+            }
+        };
+        let Some(entry) = journal(operation, target)
+            .clone()
+            .filter(|entry| !entry.cleaned)
+        else {
+            return Ok(());
+        };
+        let paths = self.store.paths();
+        entry.require_root(
+            &paths.host_execution_workspace(&identity.workspace_id, &identity.thread_id)?,
+        )?;
+        let owned_root = self
+            .store
+            .verify_host_execution_allocation(
+                &identity,
+                &entry.root,
+                entry.allocation_id.as_deref(),
+            )
+            .await?;
+        let temp = entry
+            .root
+            .join(SessionFiles::flat(&identity.thread_id).temp());
+        let exists = owned_root && directory_exists(paths.home(), &temp).await?;
+        if exists {
+            ensure!(
+                !entry.removal_started,
+                "previous host execution temp removal is unresolved"
+            );
+            let mut intent = operation.clone();
+            journal(&mut intent, target)
+                .as_mut()
+                .expect("frozen journal entry")
+                .removal_started = true;
+            intent.changed()?;
+            self.store.save_thread_archive(&intent).await?;
+            *operation = intent;
+            if let Err(error) = remove_directory(paths.home(), &temp).await {
+                if !removal_may_have_started(&error) {
+                    let mut refused = operation.clone();
+                    journal(&mut refused, target)
+                        .as_mut()
+                        .expect("frozen journal entry")
+                        .removal_started = false;
+                    refused.changed()?;
+                    self.store.save_thread_archive(&refused).await?;
+                    *operation = refused;
+                }
+                return Err(error.into());
+            }
+        }
+        let mut completed = operation.clone();
+        journal(&mut completed, target)
+            .as_mut()
+            .expect("frozen journal entry")
+            .cleaned = true;
+        completed.changed()?;
+        self.store.save_thread_archive(&completed).await?;
+        *operation = completed;
+        Ok(())
     }
 
     async fn clean_archive_temp_target(
@@ -330,6 +435,7 @@ impl StudioRuntime {
                                 execution: identity.clone(),
                                 host_cleaned: member.host_cleaned,
                                 execution_cleaned: false,
+                                host_execution: None,
                             },
                         )
                         .await?;
@@ -503,6 +609,7 @@ mod ssh_tests {
             )?,
             host_cleaned: false,
             execution_cleaned: false,
+            host_execution: None,
         };
         let mut changed = profile.clone();
         changed.username = "different-identity".into();

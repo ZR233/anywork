@@ -37,11 +37,15 @@ TimelineToolPresentation workGroupToolPresentationFromMember(
   bool isLive = false,
 }) {
   final item = presentation ?? timelineFeedMember(member);
-  final reading = argumentsOverride == null
+  final reading = argumentsOverride == null && member.execution == null
       ? item.toolCard
-      : readToolCard(item, arguments: argumentsOverride);
+      : readToolCard(
+          item,
+          arguments: argumentsOverride,
+          execution: member.execution,
+        );
   if (reading is DecodedToolCard) {
-    return _enrichToolTimestamps(reading.value, member);
+    return _enrichToolPresentation(reading.value, member);
   }
 
   final statusString = _normalizeToolStatus(member.status);
@@ -62,6 +66,7 @@ TimelineToolPresentation workGroupToolPresentationFromMember(
     toolCallId: member.callId,
     name: member.toolName,
     presentationContract: member.presentationContract ?? '',
+    execution: member.execution,
     statusString: statusString,
     arguments: effectiveArgs,
     output: activeTailOnly ? '' : (member.resultPreview ?? ''),
@@ -98,6 +103,8 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
     final argumentBody = item.body('tool.arguments');
     if (argumentBody?.feedReference case final reference?
         when argumentsOverride == null &&
+            member.execution == null &&
+            item.data['execution'] == null &&
             argumentBody!.hasInline == false &&
             reference.byteLength <= timelineBodyWindowMaxBytes) {
       return TimelineFeedBodyConnector(
@@ -118,9 +125,13 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
       );
     }
 
-    final reading = argumentsOverride == null
+    final reading = argumentsOverride == null && member.execution == null
         ? item.toolCard
-        : readToolCard(item, arguments: argumentsOverride);
+        : readToolCard(
+            item,
+            arguments: argumentsOverride,
+            execution: member.execution,
+          );
 
     if (reading is UnavailableToolCard &&
         _hasToolEnvelope(member.payloadJson)) {
@@ -161,7 +172,9 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
           body.feedReference != null &&
           !body.hasInline &&
           switch (body.key) {
-            'tool.arguments' => adapter.bodyPolicy.readsArgumentsWindow,
+            'tool.arguments' =>
+              tool.argumentsReference != null ||
+                  adapter.bodyPolicy.readsArgumentsWindow,
             'tool.result' => adapter.readsOutput(
               tool.statusString,
               output: tool.output,
@@ -219,6 +232,7 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
       declaredContentIdentity: feedContents.isEmpty
           ? null
           : (
+              tool.argumentsReference,
               outputReference,
               item.body('tool.output-artifacts')?.feedReference,
               true,
@@ -312,14 +326,17 @@ class ToolMemberItem extends WorkGroupMemberAdapter {
       );
 }
 
-TimelineToolPresentation _enrichToolTimestamps(
+TimelineToolPresentation _enrichToolPresentation(
   TimelineToolPresentation base,
   WorkGroupToolCall member,
 ) {
   final createdAt = base.createdAt ?? _millisToDateTime(member.startedAtMs);
   final completedAt =
       base.completedAt ?? _millisToDateTime(member.finishedAtMs);
-  if (createdAt == base.createdAt && completedAt == base.completedAt) {
+  final execution = member.execution ?? base.execution;
+  if (createdAt == base.createdAt &&
+      completedAt == base.completedAt &&
+      execution == base.execution) {
     return base;
   }
   return TimelineToolPresentation(
@@ -335,6 +352,8 @@ TimelineToolPresentation _enrichToolTimestamps(
     error: base.error,
     taskId: base.taskId,
     workingDirectory: base.workingDirectory,
+    execution: execution,
+    argumentsReference: base.argumentsReference,
     exitCode: base.exitCode,
     timedOut: base.timedOut,
     attachments: base.attachments,

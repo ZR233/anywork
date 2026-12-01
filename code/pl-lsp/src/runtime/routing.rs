@@ -207,19 +207,6 @@ impl LspRuntimeRegistry {
             })),
         }
     }
-
-    pub(crate) async fn open_clients_for_path(&self, path: &Path) -> Vec<Arc<LspClient>> {
-        self.state
-            .lock()
-            .await
-            .workspaces
-            .iter()
-            .filter(|(root, _)| path.starts_with(root) || root.starts_with(path))
-            .flat_map(|(_, workspace)| workspace.servers.values())
-            .filter(|server| server.healthy())
-            .filter_map(|server| server.client.clone())
-            .collect()
-    }
 }
 
 fn available_language_ids(workspace: &super::LspWorkspaceState) -> String {

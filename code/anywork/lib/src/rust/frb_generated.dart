@@ -10558,6 +10558,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeToolExecutionMetadata
+  dco_decode_box_autoadd_bridge_tool_execution_metadata(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_tool_execution_metadata(raw);
+  }
+
+  @protected
   BridgeTurn dco_decode_box_autoadd_bridge_turn(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_bridge_turn(raw);
@@ -10932,6 +10939,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BridgeTimelineItem dco_decode_box_bridge_timeline_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_bridge_timeline_item(raw);
+  }
+
+  @protected
+  BridgeToolExecutionMetadata dco_decode_box_bridge_tool_execution_metadata(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_bridge_tool_execution_metadata(raw);
   }
 
   @protected
@@ -18392,8 +18407,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 9)
-      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
     return BridgeThreadActivityToolEntry(
       callId: dco_decode_String(arr[0]),
       taskId: dco_decode_opt_String(arr[1]),
@@ -18404,6 +18419,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ordinal: dco_decode_opt_box_autoadd_u_64(arr[6]),
       startedAt: dco_decode_opt_box_autoadd_i_64(arr[7]),
       wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[8]),
+      backgroundExecution:
+          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[9]),
     );
   }
 
@@ -19377,6 +19394,23 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeToolExecutionMetadata dco_decode_bridge_tool_execution_metadata(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return BridgeToolExecutionMetadata(
+      requestedDomain: dco_decode_opt_String(arr[0]),
+      domain: dco_decode_String(arr[1]),
+      targetLabel: dco_decode_opt_String(arr[2]),
+      transport: dco_decode_opt_String(arr[3]),
+      cwd: dco_decode_opt_String(arr[4]),
+    );
+  }
+
+  @protected
   BridgeTurn dco_decode_bridge_turn(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -20158,15 +20192,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           turnId: dco_decode_opt_String(raw[4]),
           toolName: dco_decode_String(raw[5]),
           presentationContract: dco_decode_opt_String(raw[6]),
-          status: dco_decode_String(raw[7]),
-          summary: dco_decode_String(raw[8]),
-          arguments: dco_decode_opt_String(raw[9]),
-          resultPreview: dco_decode_opt_String(raw[10]),
-          payloadJson: dco_decode_String(raw[11]),
-          bodies: dco_decode_list_bridge_body_ref(raw[12]),
-          waitJson: dco_decode_opt_String(raw[13]),
-          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[14]),
-          finishedAtMs: dco_decode_opt_box_autoadd_i_64(raw[15]),
+          execution: dco_decode_opt_box_bridge_tool_execution_metadata(raw[7]),
+          status: dco_decode_String(raw[8]),
+          summary: dco_decode_String(raw[9]),
+          arguments: dco_decode_opt_String(raw[10]),
+          resultPreview: dco_decode_opt_String(raw[11]),
+          payloadJson: dco_decode_String(raw[12]),
+          bodies: dco_decode_list_bridge_body_ref(raw[13]),
+          waitJson: dco_decode_opt_String(raw[14]),
+          startedAtMs: dco_decode_opt_box_autoadd_i_64(raw[15]),
+          finishedAtMs: dco_decode_opt_box_autoadd_i_64(raw[16]),
         );
       case 2:
         return BridgeWorkGroupMember_Agent(
@@ -22463,6 +22498,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeToolExecutionMetadata?
+  dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_bridge_tool_execution_metadata(raw);
+  }
+
+  @protected
   BridgeTurn? dco_decode_opt_box_autoadd_bridge_turn(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_bridge_turn(raw);
@@ -22643,6 +22687,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return raw == null
         ? null
         : dco_decode_box_bridge_model_recovery_notice(raw);
+  }
+
+  @protected
+  BridgeToolExecutionMetadata?
+  dco_decode_opt_box_bridge_tool_execution_metadata(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_bridge_tool_execution_metadata(raw);
   }
 
   @protected
@@ -25634,6 +25687,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeToolExecutionMetadata
+  sse_decode_box_autoadd_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_tool_execution_metadata(deserializer));
+  }
+
+  @protected
   BridgeTurn sse_decode_box_autoadd_bridge_turn(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_turn(deserializer));
@@ -26060,6 +26122,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_bridge_timeline_item(deserializer));
+  }
+
+  @protected
+  BridgeToolExecutionMetadata sse_decode_box_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bridge_tool_execution_metadata(deserializer));
   }
 
   @protected
@@ -35723,6 +35793,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_wait = sse_decode_opt_box_autoadd_bridge_thread_wait_presentation(
       deserializer,
     );
+    var var_backgroundExecution =
+        sse_decode_opt_box_autoadd_bridge_tool_execution_metadata(deserializer);
     return BridgeThreadActivityToolEntry(
       callId: var_callId,
       taskId: var_taskId,
@@ -35733,6 +35805,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       ordinal: var_ordinal,
       startedAt: var_startedAt,
       wait: var_wait,
+      backgroundExecution: var_backgroundExecution,
     );
   }
 
@@ -37040,6 +37113,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeToolExecutionMetadata sse_decode_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_requestedDomain = sse_decode_opt_String(deserializer);
+    var var_domain = sse_decode_String(deserializer);
+    var var_targetLabel = sse_decode_opt_String(deserializer);
+    var var_transport = sse_decode_opt_String(deserializer);
+    var var_cwd = sse_decode_opt_String(deserializer);
+    return BridgeToolExecutionMetadata(
+      requestedDomain: var_requestedDomain,
+      domain: var_domain,
+      targetLabel: var_targetLabel,
+      transport: var_transport,
+      cwd: var_cwd,
+    );
+  }
+
+  @protected
   BridgeTurn sse_decode_bridge_turn(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_inputId = sse_decode_opt_String(deserializer);
@@ -38014,6 +38106,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         var var_turnId = sse_decode_opt_String(deserializer);
         var var_toolName = sse_decode_String(deserializer);
         var var_presentationContract = sse_decode_opt_String(deserializer);
+        var var_execution = sse_decode_opt_box_bridge_tool_execution_metadata(
+          deserializer,
+        );
         var var_status = sse_decode_String(deserializer);
         var var_summary = sse_decode_String(deserializer);
         var var_arguments = sse_decode_opt_String(deserializer);
@@ -38030,6 +38125,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           turnId: var_turnId,
           toolName: var_toolName,
           presentationContract: var_presentationContract,
+          execution: var_execution,
           status: var_status,
           summary: var_summary,
           arguments: var_arguments,
@@ -41588,6 +41684,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeToolExecutionMetadata?
+  sse_decode_opt_box_autoadd_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bridge_tool_execution_metadata(
+        deserializer,
+      ));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   BridgeTurn? sse_decode_opt_box_autoadd_bridge_turn(
     SseDeserializer deserializer,
   ) {
@@ -41878,6 +41990,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_bridge_model_recovery_notice(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  BridgeToolExecutionMetadata?
+  sse_decode_opt_box_bridge_tool_execution_metadata(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_bridge_tool_execution_metadata(deserializer));
     } else {
       return null;
     }
@@ -45118,6 +45244,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_tool_execution_metadata(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_bridge_turn(
     BridgeTurn self,
     SseSerializer serializer,
@@ -45580,6 +45715,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_bridge_timeline_item(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bridge_tool_execution_metadata(self, serializer);
   }
 
   @protected
@@ -53106,6 +53250,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.wait,
       serializer,
     );
+    sse_encode_opt_box_autoadd_bridge_tool_execution_metadata(
+      self.backgroundExecution,
+      serializer,
+    );
   }
 
   @protected
@@ -54132,6 +54280,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_opt_String(self.requestedDomain, serializer);
+    sse_encode_String(self.domain, serializer);
+    sse_encode_opt_String(self.targetLabel, serializer);
+    sse_encode_opt_String(self.transport, serializer);
+    sse_encode_opt_String(self.cwd, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_turn(BridgeTurn self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_opt_String(self.inputId, serializer);
@@ -54914,6 +55075,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         turnId: final turnId,
         toolName: final toolName,
         presentationContract: final presentationContract,
+        execution: final execution,
         status: final status,
         summary: final summary,
         arguments: final arguments,
@@ -54931,6 +55093,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_opt_String(turnId, serializer);
         sse_encode_String(toolName, serializer);
         sse_encode_opt_String(presentationContract, serializer);
+        sse_encode_opt_box_bridge_tool_execution_metadata(
+          execution,
+          serializer,
+        );
         sse_encode_String(status, serializer);
         sse_encode_String(summary, serializer);
         sse_encode_opt_String(arguments, serializer);
@@ -58027,6 +58193,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bridge_tool_execution_metadata(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_turn(
     BridgeTurn? self,
     SseSerializer serializer,
@@ -58307,6 +58486,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_bridge_model_recovery_notice(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_bridge_tool_execution_metadata(
+    BridgeToolExecutionMetadata? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_bridge_tool_execution_metadata(self, serializer);
     }
   }
 

@@ -3,22 +3,17 @@ mod definition;
 mod input;
 mod output;
 pub use crate::process::input::ExecInputError;
-pub use definition::exec_definition;
-pub use input::{ExecInput, ValidatedExecInput, parse_and_validate_exec_input};
+pub use definition::{exec_definition, exec_definition_for_domains};
+pub use input::{ExecInput, ValidatedExecInput, parse_and_validate_exec_input, valid_domain_id};
 pub use output::ExecOutcome;
 
-use crate::process::{
-    CancellationToken, CommandOutputSnapshot, MAX_MODEL_BODY_BYTES, ProcessExecutor, ProcessRequest,
-};
+use crate::process::{CancellationToken, CommandOutputSnapshot, ProcessExecutor};
 use pl_agent_tool::{Tool, ToolDefinition};
-use std::{marker::PhantomData, time::Duration};
+use std::marker::PhantomData;
 
-const DEFAULT_TIMEOUT_SECS: u64 = 60;
-
-/// Frozen access decision plus the capability for this invocation's process owner.
+/// Capability for this invocation's process owner.
 pub struct ExecContext<P> {
     pub process: P,
-    pub allow_workspace_escape: bool,
     pub cancellation: CancellationToken,
 }
 
@@ -67,19 +62,11 @@ impl<P: ProcessExecutor> Tool for ExecTool<P> {
         raw: String,
         context: ExecContext<P>,
     ) -> Result<ExecResult, Self::Error> {
-        let input = parse_and_validate_exec_input(&raw)?.into_input();
-        let requested_body_bytes = input.max_output_chars.unwrap_or(MAX_MODEL_BODY_BYTES);
+        let (request, requested_body_bytes) =
+            parse_and_validate_exec_input(&raw)?.into_process_request(context.cancellation);
         let snapshot = context
             .process
-            .run(ProcessRequest {
-                command: input.command,
-                interactive: input.interactive,
-                cwd: input.cwd,
-                timeout: Duration::from_secs(input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECS)),
-                max_output_bytes: requested_body_bytes.min(MAX_MODEL_BODY_BYTES),
-                allow_workspace_escape: context.allow_workspace_escape,
-                cancellation: context.cancellation,
-            })
+            .run(request)
             .await
             .map_err(ExecError::Process)?;
         Ok(ExecResult {

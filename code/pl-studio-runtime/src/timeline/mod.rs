@@ -4,6 +4,7 @@ pub mod conversation_feed;
 pub mod decoder;
 pub mod live_status_layer;
 pub mod member_decoder;
+pub(crate) use member_decoder::decode_execution;
 pub mod meta_bus;
 pub mod models;
 mod session_detail;

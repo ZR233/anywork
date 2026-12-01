@@ -118,6 +118,10 @@ impl FileSystemSkillProvider {
 }
 
 impl SkillProvider for FileSystemSkillProvider {
+    fn directory_target(&self) -> Option<super::SkillDirectoryTarget> {
+        Some(super::SkillDirectoryTarget::Host)
+    }
+
     fn id(&self) -> &SkillProviderId {
         &self.id
     }

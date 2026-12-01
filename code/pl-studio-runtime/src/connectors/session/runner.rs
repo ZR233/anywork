@@ -249,6 +249,7 @@ mod tests {
                 &calls,
                 store.clone(),
                 file_tx,
+                Arc::new(pl_tool::command::CommandProcessManager::unbound()),
             )
             .await?;
             let mut resident = ResidentSession { agent, files };

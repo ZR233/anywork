@@ -70,11 +70,12 @@ runtime. Do not hand-author or overwrite these files. App Secrets use protected
 authorized bot operation separately from a successful settings save.
 
 Use the latest `studio.session-files` host fact for the current Thread's execution
-`scratch`, `artifacts` and command-output paths. SSH paths belong to its remote
-workspace, and each child has its own directory. Do not derive these paths from
-another Thread or a previous run. Temporary auxiliary files belong in scratch;
-deliverables belong in artifacts or the user's requested location. Tool-owned
-output directories retain their defined locations.
+`scratch`, `artifacts` and command-output paths. Select the matching domain in
+`studio.platform`. Native SSH Threads have a remote `workspace` and a local
+`host` session root. Local Threads use the same paths for both names. Temporary
+files belong in the selected domain's scratch. Deliverables belong in its
+artifacts or the user's requested location. Tool-owned output directories retain
+their defined locations.
 
 Host transfer staging, attachment drafts, helper caches, credential transaction
 journals, migration backups and startup recovery records are not general-purpose

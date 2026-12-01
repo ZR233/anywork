@@ -1982,17 +1982,41 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
     called.seq = 5;
     let _ = layer.on_history_record(&called.to_record()).unwrap();
 
+    let progress = any_agent::thread::current::SavedToolProgress {
+        source_run_id: Default::default(),
+        version: 1,
+        parts: vec![],
+        execution: Some(crate::ToolExecutionMetadata {
+            requested_domain: None,
+            domain: "workspace".into(),
+            target_label: None,
+            transport: Some("ssh".into()),
+            resolved_cwd: Some("/remote/repo".into()),
+        }),
+    }
+    .restore()?;
+    let quiet = layer
+        .on_live_event(&CoreLiveEvent::ToolProgress {
+            task_id: "task-sed".into(),
+            call_id: "call-sed".into(),
+            tool_id: "exec".into(),
+            progress: progress.clone(),
+        })
+        .unwrap();
+    assert!(
+        matches!(quiet.phase, LiveStatusPhase::Working { ref items, .. }
+        if matches!(&items[0], WorkGroupMember::ToolCall { execution: Some(target), result_preview: None, .. }
+            if target.domain == "workspace" && target.resolved_cwd.as_deref() == Some("/remote/repo")))
+    );
     let snap_progress = layer
         .on_live_event(&CoreLiveEvent::ToolProgress {
             task_id: "task-sed".into(),
             call_id: "call-sed".into(),
             tool_id: "exec".into(),
-            progress: any_agent::model::ToolProgress::default().applied(
-                &any_agent::model::ToolProgressUpdate::replace(
-                    "stderr",
-                    "[stderr] sed: missing.txt: No such file or directory",
-                ),
-            ),
+            progress: progress.applied(&any_agent::model::ToolProgressUpdate::replace(
+                "stderr",
+                "[stderr] sed: missing.txt: No such file or directory",
+            )),
         })
         .unwrap();
     match snap_progress.phase {
@@ -2038,10 +2062,12 @@ fn live_status_tool_progress_preserves_arguments_across_failed_completion() -> R
                 &items[0],
                 WorkGroupMember::ToolCall {
                     status,
+                    execution: Some(target),
                     arguments: Some(args),
                     result_preview: Some(res),
                     ..
                 } if status == "failed"
+                    && target.resolved_cwd.as_deref() == Some("/remote/repo")
                     && args == r#"{"command":"sed -n '1,10p' missing.txt"}"#
                     && res == "exit code 1"
             ));

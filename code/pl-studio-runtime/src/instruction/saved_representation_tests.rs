@@ -65,7 +65,6 @@ fn custom_role_and_project_instructions_keep_their_sources_without_skills() -> R
         current_dir: dir.path(),
         workspace_documents: None,
         delegation_preference: None,
-        execution_environment: None,
         non_interactive: true,
         delegation_available: false,
     })?;
@@ -551,5 +550,112 @@ fn missing_instruction_snapshot_fails_without_rewriting_or_defaulting() -> Resul
         state.context.records[0].id.as_str(),
         "preserved-user-history"
     );
+    Ok(())
+}
+
+#[test]
+fn platform_upgrade_replaces_positional_facts_and_remote_project_snapshot() -> Result<()> {
+    use crate::instruction::InstructionSourceKind as Kind;
+
+    let mut snapshot = compliant_snapshot(agent_identity(
+        "root:main",
+        AgentDefinitionScope::Root,
+        "1",
+        AgentDefinitionOrigin::Builtin,
+    ));
+    snapshot.developer.push(instruction_block(
+        Kind::Platform,
+        "platform",
+        "Execution target: old SSH\nSession interactivity: non-interactive CLI",
+    ));
+    snapshot.user = vec![
+        instruction_block(Kind::ConfigUser, "config user", "user preference"),
+        instruction_block(Kind::ProjectDoc, "AGENTS.md", "obsolete remote rules"),
+    ];
+    let payload = OpaquePayload::new(
+        "pl.studio.instructions",
+        3,
+        serde_json::to_string(&snapshot)?,
+    )?;
+    let mut state = instruction_state(payload);
+    let mut records = state.context.records.to_vec();
+    for (index, mut record) in snapshot.context_records("legacy").into_iter().enumerate() {
+        if let ContextSource::RuntimeFact { source_id } = &mut record.source {
+            *source_id = format!("studio.instructions:{}", snapshot.developer.len() + index);
+        }
+        records.push(record);
+    }
+    state.context.records = records.into();
+    state.runtime_facts = vec![
+        any_agent::thread::RuntimeFact {
+            source_id: "studio.instructions:99".into(),
+            content: vec![ContextContent::Text {
+                text: "stale positional document".into(),
+            }],
+        },
+        any_agent::thread::RuntimeFact {
+            source_id: "unrelated".into(),
+            content: vec![ContextContent::Text {
+                text: "keep this fact".into(),
+            }],
+        },
+    ]
+    .into();
+    crate::instruction::migrate_saved_representation(
+        &mut state,
+        &VerifiedAgentIdentity::GenericRoot,
+    )?;
+    crate::instruction::discard_frozen_remote_project_documents(&mut state)?;
+
+    let migrated =
+        crate::instruction::decode_snapshot(&state.extensions["studio.instructions"].payload)?;
+    assert!(
+        !migrated
+            .developer
+            .iter()
+            .any(|block| block.source.kind == Kind::Platform)
+    );
+    assert!(migrated.developer.iter().any(|block| {
+        block.source.kind == Kind::SessionInteractivity
+            && block.content == "Session interactivity: non-interactive CLI"
+    }));
+    assert_eq!(migrated.user.len(), 1);
+    assert_eq!(migrated.user[0].content, "user preference");
+    assert_eq!(state.runtime_facts.len(), 1);
+    assert_eq!(state.runtime_facts[0].source_id, "unrelated");
+    assert_eq!(state.context.records[0].id, "preserved-user-history");
+    assert_eq!(
+        state
+            .context
+            .records
+            .iter()
+            .filter(|record| matches!(
+                record.source,
+                ContextSource::Instruction | ContextSource::InstructionSnapshot { .. }
+            ))
+            .count(),
+        1
+    );
+    let texts = state
+        .context
+        .records
+        .iter()
+        .flat_map(|record| &record.content)
+        .filter_map(|part| match part {
+            ContextContent::Text { text } => Some(text.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(texts.contains("user preference"));
+    assert!(!texts.contains("old SSH"));
+    assert!(!texts.contains("obsolete remote rules"));
+    let before = serde_json::to_vec(&state)?;
+    crate::instruction::migrate_saved_representation(
+        &mut state,
+        &VerifiedAgentIdentity::GenericRoot,
+    )?;
+    crate::instruction::discard_frozen_remote_project_documents(&mut state)?;
+    assert_eq!(serde_json::to_vec(&state)?, before);
     Ok(())
 }

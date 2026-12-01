@@ -406,6 +406,7 @@ class _ChatItemViewState extends State<ChatItemView> {
     final argumentBody = item.body('tool.arguments');
     if (argumentBody?.feedReference case final reference?
         when arguments == null &&
+            item.data['execution'] == null &&
             argumentBody!.hasInline == false &&
             reference.byteLength <= 64 * 1024) {
       return TimelineFeedBodyConnector(
@@ -435,7 +436,9 @@ class _ChatItemViewState extends State<ChatItemView> {
             body.feedReference != null &&
             !body.hasInline &&
             switch (body.key) {
-              'tool.arguments' => adapter.bodyPolicy.readsArgumentsWindow,
+              'tool.arguments' =>
+                tool.argumentsReference != null ||
+                    adapter.bodyPolicy.readsArgumentsWindow,
               'tool.result' => adapter.readsOutput(
                 tool.statusString,
                 output: tool.output,
@@ -456,6 +459,7 @@ class _ChatItemViewState extends State<ChatItemView> {
         declaredContentIdentity: feedContents.isEmpty
             ? null
             : (
+                tool.argumentsReference,
                 outputReference,
                 item.body('tool.output-artifacts')?.feedReference,
                 true,

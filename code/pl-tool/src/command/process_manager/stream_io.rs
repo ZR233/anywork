@@ -5,14 +5,14 @@ use super::{
 use crate::command::CommandReader;
 use std::sync::Arc;
 use tokio::io::AsyncReadExt;
-pub(super) async fn read_stdout(entry: Arc<CommandProcessEntry>, reader: CommandReader) {
+pub(super) async fn read_stdout<B>(entry: Arc<CommandProcessEntry<B>>, reader: CommandReader) {
     read_stream(entry, reader, StreamKind::Stdout).await;
 }
-pub(super) async fn read_stderr(entry: Arc<CommandProcessEntry>, reader: CommandReader) {
+pub(super) async fn read_stderr<B>(entry: Arc<CommandProcessEntry<B>>, reader: CommandReader) {
     read_stream(entry, reader, StreamKind::Stderr).await;
 }
-async fn read_stream(
-    entry: Arc<CommandProcessEntry>,
+async fn read_stream<B>(
+    entry: Arc<CommandProcessEntry<B>>,
     mut reader: CommandReader,
     stream: StreamKind,
 ) {
@@ -53,7 +53,10 @@ async fn read_stream(
 /// The reason is recorded and its terminating transition applied under one state lock, so a process
 /// that exits on its own at the same moment still reports the typed output failure instead of a
 /// healthy exit, and the bytes already written stay readable.
-pub(super) async fn fail_capture(entry: &CommandProcessEntry, failure: CommandCaptureFailure) {
+pub(super) async fn fail_capture<B>(
+    entry: &CommandProcessEntry<B>,
+    failure: CommandCaptureFailure,
+) {
     {
         let mut state = entry.state.lock().await;
         state.record_capture_failure(failure.clone());

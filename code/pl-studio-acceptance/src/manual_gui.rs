@@ -88,6 +88,9 @@ pub(crate) struct ManualGuiOptions {
     /// Run tool-scroll against an explicitly supplied SSH test host (user@host).
     #[arg(long, value_name = "USER@HOST")]
     pub(crate) ssh_target: Option<String>,
+    /// Replace the scroll script with command and patch probes on an isolated SSH project.
+    #[arg(long, requires = "ssh_target", conflicts_with = "ssh_workspace_parent")]
+    pub(crate) execution_domains: bool,
     /// Parent directory for synthetic remote fixtures; must already exist.
     #[arg(long, value_name = "PATH", requires = "ssh_target")]
     pub(crate) ssh_workspace_parent: Option<String>,
@@ -869,6 +872,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         "--ssh-target is supported only by --preset tool-scroll"
     );
     ensure!(
+        !options.execution_domains || cfg!(target_os = "linux"),
+        "--execution-domains is supported only on Linux"
+    );
+    ensure!(
         options.web_search_fault.is_none() || options.preset == "web-search",
         "--web-search-fault requires --preset web-search"
     );
@@ -1115,6 +1122,9 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
         .stderr(Stdio::from(fixture_log));
     if options.ssh_target.is_some() {
         fixture_command.arg("--posix-exec");
+    }
+    if options.execution_domains {
+        fixture_command.arg("--execution-domains");
     }
     if options.ssh_workspace_parent.is_some() {
         fixture_command.arg("--resource-lifecycle");
@@ -1737,7 +1747,18 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
                 &mut fixture,
             );
         }
-        if options.preset == "tool-scroll" {
+        if options.execution_domains {
+            println!(
+                "Execution-domain runbook: open the isolated SSH project on {}, start a fresh \
+                 Native session with the Local GUI fixture model, and send this exact prompt:\n{}\n\
+                 Expand the command and patch results, then type done on stdin. VM service: {vm_url}",
+                options
+                    .ssh_target
+                    .as_deref()
+                    .context("missing SSH target")?,
+                pl_provider_fixture::GUI_EXECUTION_DOMAINS_PROMPT,
+            );
+        } else if options.preset == "tool-scroll" {
             fs::write(
                 output.join("tool-arguments-fixture.json"),
                 serde_json::to_vec_pretty(
@@ -1992,6 +2013,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
                 keep_isolated_environment(working, &home, &output, None)?;
             }
             session?;
+            ensure!(
+                !options.execution_domains,
+                "execution-domain prompt was not exercised"
+            );
             println!("Fixture main step was not exercised; review remains pending.");
             return Ok(());
         }
@@ -2000,7 +2025,7 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
             fixture_state == "completed",
             "fixture {fixture_state}; verdict remains pending"
         );
-        if options.preset == "tool-scroll" {
+        if options.preset == "tool-scroll" && !options.execution_domains {
             let counts: Vec<_> = requests
                 .as_ref()
                 .into_iter()
@@ -2039,8 +2064,10 @@ pub(crate) fn run(options: ManualGuiOptions) -> Result<()> {
             );
         }
         if options.retain_environment {
-            let project = if options.preset == "tool-scroll" {
+            if options.preset == "tool-scroll" {
                 require_manual_shutdown(&output)?;
+            }
+            let project = if options.preset == "tool-scroll" && !options.execution_domains {
                 Some(working.path().join("tool-scroll-project"))
             } else {
                 None

@@ -95,13 +95,13 @@ const _addFile = '*** Add File: ';
 const _updateFile = '*** Update File: ';
 const _deleteFile = '*** Delete File: ';
 const _moveTo = '*** Move to: ';
-const _environmentId = '*** Environment ID: ';
+const _domainHeader = '*** Domain: ';
 const _eofMarker = '*** End of File';
 
 /// 解析 Codex 风格补丁为片段展示模型。
 ///
-/// 协议边界：`*** Begin Patch` 必须是首行、`*** End Patch` 必须是末行
-///（仅整体信封空白可省略）；控制标记一律顶格，缩进的标记行按源码内容
+/// 补丁块可以使用工具支持的 EOF heredoc 外壳。块首尾必须是
+/// `*** Begin Patch` 和 `*** End Patch`；控制标记一律顶格，缩进的标记行按源码内容
 /// 处理，不做全局扫描或吞掉块外文本。结构不完整或含不支持语法时返回
 /// null，由调用方提示不可用，不回退原始文本。
 TimelinePatchDocument? parseTimelinePatch(String raw) {
@@ -111,12 +111,30 @@ TimelinePatchDocument? parseTimelinePatch(String raw) {
     for (final line in text.split('\n'))
       line.endsWith('\r') ? line.substring(0, line.length - 1) : line,
   ];
-  if (lines.first.trimRight() != _beginPatch) return null;
-  if (lines.last.trimRight() != _endPatch) return null;
-  final body = lines.sublist(1, lines.length - 1);
+  var begin = 0;
+  var end = lines.length - 1;
+  var wrapper = lines.first.trim();
+  if (wrapper.startsWith('apply_patch ')) {
+    wrapper = wrapper.substring('apply_patch '.length).trimLeft();
+  }
+  if (const {'<<EOF', "<<'EOF'", '<<"EOF"'}.contains(wrapper)) {
+    if (lines.last.trimRight() != 'EOF') return null;
+    begin++;
+    end--;
+    while (begin < end && lines[begin].trim().isEmpty) {
+      begin++;
+    }
+  }
+  if (begin >= end ||
+      lines[begin].trimRight() != _beginPatch ||
+      lines[end].trimRight() != _endPatch) {
+    return null;
+  }
+  final body = lines.sublist(begin + 1, end);
   var index = 0;
-  if (body.isNotEmpty && body[index].startsWith(_environmentId)) {
-    if (body[index].substring(_environmentId.length).trim().isEmpty) {
+  if (body.isNotEmpty && body[index].startsWith(_domainHeader)) {
+    final domain = body[index].substring(_domainHeader.length);
+    if (!RegExp(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$').hasMatch(domain)) {
       return null;
     }
     index++;

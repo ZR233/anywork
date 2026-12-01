@@ -168,6 +168,25 @@ impl StudioRuntime {
                     original.association_only == member.association_only,
                     "delete backend changed"
                 );
+                if let Some(entry) = member.host_execution {
+                    if let Some(existing) = &mut original.host_execution {
+                        existing.require_root(&entry.root)?;
+                        ensure!(
+                            existing.allocation_id == entry.allocation_id,
+                            "delete host allocation owner changed"
+                        );
+                        if let Some(next) = entry.archive_temp_intent {
+                            if let Some(old) = &mut existing.archive_temp_intent {
+                                old.removal_started |= next.removal_started;
+                                old.cleaned |= next.cleaned;
+                            } else {
+                                existing.archive_temp_intent = Some(next);
+                            }
+                        }
+                    } else {
+                        original.host_execution = Some(entry);
+                    }
+                }
                 if original.execution == PreparationBinding::Unbound {
                     original.execution = member.execution;
                 } else {
@@ -332,6 +351,21 @@ impl StudioRuntime {
                             .await,
                         );
                     }
+                }
+                if member
+                    .host_execution
+                    .as_ref()
+                    .is_some_and(|entry| !entry.cleaned)
+                {
+                    failures.record(
+                        "删除宿主执行域目录",
+                        deletion_step(
+                            &member.identity.thread_id,
+                            "删除宿主执行域目录",
+                            self.delete_host_execution(&mut operation, index),
+                        )
+                        .await,
+                    );
                 }
                 if !member.host_deleted {
                     failures.record(
@@ -557,6 +591,113 @@ impl StudioRuntime {
             }
             return Err(error.into());
         }
+        Ok(())
+    }
+
+    async fn delete_host_execution(
+        &self,
+        operation: &mut ThreadDeleteOperation,
+        index: usize,
+    ) -> Result<()> {
+        use crate::studio::store::host_execution::{
+            directory_exists, removal_may_have_started, remove_directory,
+        };
+        let member = &operation.members[index];
+        let entry = member
+            .host_execution
+            .as_ref()
+            .context("missing host execution cleanup entry")?
+            .clone();
+        let paths = self.store.paths();
+        entry.require_root(&paths.host_execution_workspace(
+            &member.identity.workspace_id,
+            &member.identity.thread_id,
+        )?)?;
+        let exists = self
+            .store
+            .verify_host_execution_allocation(
+                &member.identity,
+                &entry.root,
+                entry.allocation_id.as_deref(),
+            )
+            .await?;
+        if exists {
+            // A legacy/undecodable predecessor cannot prove that a smaller removal settled.
+            // Keep the strict read local to the independent domain that needs this evidence.
+            self.store
+                .thread_archive(&ArchiveScope::Thread(member.identity.root_id.clone()))
+                .await?;
+            self.store
+                .thread_archive(&ArchiveScope::Workspace(
+                    member.identity.workspace_id.clone(),
+                ))
+                .await?;
+            ensure!(
+                entry.archive_temp_intent.is_some(),
+                "host deletion lacks original archive temp progress; existing root preserved"
+            );
+        }
+        if entry
+            .archive_temp_intent
+            .as_ref()
+            .is_some_and(|intent| intent.removal_started && !intent.cleaned)
+        {
+            let temp = entry
+                .root
+                .join(SessionFiles::flat(&member.identity.thread_id).temp());
+            ensure!(
+                !exists || !directory_exists(paths.home(), &temp).await?,
+                "original archive temp removal is unresolved; host root and replacement preserved"
+            );
+            // The original temp is absent. Persist its reconciliation before a larger effect.
+            let mut reconciled = operation.clone();
+            reconciled.members[index]
+                .host_execution
+                .as_mut()
+                .expect("frozen host duty")
+                .archive_temp_intent
+                .as_mut()
+                .expect("original archive intent")
+                .cleaned = true;
+            reconciled.changed()?;
+            self.store.save_thread_delete(&reconciled).await?;
+            *operation = reconciled;
+        }
+        if exists {
+            ensure!(!entry.removal_started, unresolved_removal("宿主执行域目录"));
+            let mut intent = operation.clone();
+            intent.members[index]
+                .host_execution
+                .as_mut()
+                .expect("frozen journal entry")
+                .removal_started = true;
+            intent.changed()?;
+            self.store.save_thread_delete(&intent).await?;
+            *operation = intent;
+            if let Err(error) = remove_directory(paths.home(), &entry.root).await {
+                if !removal_may_have_started(&error) {
+                    let mut refused = operation.clone();
+                    refused.members[index]
+                        .host_execution
+                        .as_mut()
+                        .expect("frozen journal entry")
+                        .removal_started = false;
+                    refused.changed()?;
+                    self.store.save_thread_delete(&refused).await?;
+                    *operation = refused;
+                }
+                return Err(error.into());
+            }
+        }
+        let mut completed = operation.clone();
+        completed.members[index]
+            .host_execution
+            .as_mut()
+            .expect("frozen journal entry")
+            .cleaned = true;
+        completed.changed()?;
+        self.store.save_thread_delete(&completed).await?;
+        *operation = completed;
         Ok(())
     }
 
@@ -808,18 +949,28 @@ fn delete_members(archive: &ThreadArchiveOperation) -> Vec<DeleteMember> {
             },
             execution_deleted: false,
             host_deleted: false,
+            host_execution: member
+                .host_execution
+                .as_ref()
+                .map(|entry| entry.for_delete()),
             execution_removal_started: false,
             host_removal_started: false,
         })
-        .chain(archive.private_members.iter().map(|member| DeleteMember {
-            association_only: false,
-            identity: member.identity.clone(),
-            host_session: member.host_session.clone(),
-            execution: member.binding.clone(),
-            execution_deleted: false,
-            host_deleted: false,
-            execution_removal_started: false,
-            host_removal_started: false,
+        .chain(archive.private_members.iter().map(|member| {
+            DeleteMember {
+                association_only: false,
+                identity: member.identity.clone(),
+                host_session: member.host_session.clone(),
+                execution: member.binding.clone(),
+                execution_deleted: false,
+                host_deleted: false,
+                host_execution: member
+                    .host_execution
+                    .as_ref()
+                    .map(|entry| entry.for_delete()),
+                execution_removal_started: false,
+                host_removal_started: false,
+            }
         }))
         .collect()
 }

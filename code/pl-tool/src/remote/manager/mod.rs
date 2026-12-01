@@ -11,7 +11,7 @@ use pl_remote_helper::{Executor, ExecutorId};
 use serde::{Deserialize, Serialize};
 use ssh::validate_profile;
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::Arc,
 };
@@ -34,6 +34,15 @@ pub struct SshServerProfile {
 pub struct SshConnectionSnapshot {
     pub alias: String,
     pub state: SshConnectionState,
+}
+
+/// Changes that invalidate bindings to an earlier SSH profile.
+#[derive(Debug, Default)]
+pub struct SshReloadReport {
+    /// Aliases whose existing profile changed or was removed, in sorted order.
+    pub changed_aliases: Vec<String>,
+    /// Failed closure observations, keyed by alias. These aliases still need invalidation.
+    pub disconnect_errors: BTreeMap<String, SshError>,
 }
 
 /// SSH transport 与 helper bootstrap 的穷尽状态。
@@ -184,15 +193,72 @@ impl SshManager {
             .is_some_and(|secret| !secret.is_empty())
     }
 
-    /// 从 ssh config 文件重新加载服务器集合；文件是该数据的唯一事实源。
-    pub async fn reload_servers(&self) -> Result<(), SshError> {
-        let entries = self.ssh_config.read().await?;
-        let mut servers = self.servers.write().await;
-        servers.clear();
-        for entry in entries {
-            servers.insert(entry.profile.alias.clone(), entry);
+    /// Reloads SSH config and retires connections to profiles that changed or disappeared.
+    /// Read errors leave the config untouched. Closure errors accompany the applied changes.
+    pub async fn reload_servers(&self) -> Result<SshReloadReport, SshError> {
+        let observed = self.read_server_entries().await?;
+        let candidates: BTreeSet<_> = {
+            let current = self.servers.read().await;
+            current
+                .keys()
+                .chain(observed.keys())
+                .filter(|alias| current.get(*alias) != observed.get(*alias))
+                .cloned()
+                .collect()
+        };
+        let mut report = SshReloadReport::default();
+        if candidates.is_empty() {
+            return Ok(report);
         }
-        Ok(())
+        // Acquire multiple alias locks in stable order. Save and delete hold only their own lock.
+        let mut controls = Vec::with_capacity(candidates.len());
+        for alias in candidates {
+            let control = self.control(&alias).await.lock_owned().await;
+            controls.push((alias, control));
+        }
+        // A concurrent save or delete may have advanced the first snapshot. Re-read under the
+        // affected locks and publish only those aliases, leaving concurrent updates elsewhere intact.
+        let mut observed = self.read_server_entries().await?;
+        let mut updates = Vec::new();
+        for (alias, _control) in &controls {
+            let previous = self.servers.read().await.get(alias).cloned();
+            let next = observed.remove(alias);
+            if previous == next {
+                continue;
+            }
+            if let Some(previous) = &previous
+                && next.as_ref().map(|entry| &entry.profile) != Some(&previous.profile)
+            {
+                // Until publication the selected connection still belongs to the old profile.
+                if let Err(error) = self.disconnect_server_inner(alias, None).await {
+                    report.disconnect_errors.insert(alias.clone(), error);
+                }
+                report.changed_aliases.push(alias.clone());
+            }
+            updates.push((alias.clone(), next));
+        }
+        let mut current = self.servers.write().await;
+        for (alias, next) in updates {
+            match next {
+                Some(entry) => {
+                    current.insert(alias, entry);
+                }
+                None => {
+                    current.remove(&alias);
+                }
+            }
+        }
+        Ok(report)
+    }
+
+    async fn read_server_entries(&self) -> Result<HashMap<String, SshConfigEntry>, SshError> {
+        Ok(self
+            .ssh_config
+            .read()
+            .await?
+            .into_iter()
+            .map(|entry| (entry.profile.alias.clone(), entry))
+            .collect())
     }
 
     /// 返回按别名稳定排序的服务器条目（含是否为 anywork 管理块）。
@@ -227,7 +293,7 @@ impl SshManager {
             .upsert_managed(std::slice::from_ref(&profile))
             .await?;
         if previous.as_ref() != Some(&profile) {
-            self.disconnect_server_inner(&profile.alias).await?;
+            self.disconnect_server_inner(&profile.alias, None).await?;
         }
         self.ensure_state(&profile.alias).await;
         self.servers.write().await.insert(
@@ -244,7 +310,7 @@ impl SshManager {
     pub async fn delete_server(&self, server_id: &str) -> Result<(), SshError> {
         let _guard = self.control(server_id).await.lock_owned().await;
         self.ssh_config.remove_managed(server_id).await?;
-        self.disconnect_server_inner(server_id).await?;
+        self.disconnect_server_inner(server_id, None).await?;
         self.passwords.0.write().await.remove(server_id);
         self.servers.write().await.remove(server_id);
         self.states.write().await.remove(server_id);
@@ -359,10 +425,40 @@ impl SshManager {
     }
     pub async fn disconnect_server(&self, alias: &str) -> Result<(), SshError> {
         let _guard = self.control(alias).await.lock_owned().await;
-        self.disconnect_server_inner(alias).await
+        self.disconnect_server_inner(alias, None).await
     }
-    async fn disconnect_server_inner(&self, alias: &str) -> Result<(), SshError> {
-        if let Some(intent) = self.desired_connections.write().await.remove(alias) {
+
+    /// Disconnects only the current connection with this executor ID.
+    /// An absent connection or a different generation leaves the alias untouched.
+    pub async fn disconnect_server_if_executor(
+        &self,
+        alias: &str,
+        executor: ExecutorId,
+    ) -> Result<(), SshError> {
+        let _guard = self.control(alias).await.lock_owned().await;
+        self.disconnect_server_inner(alias, Some(executor)).await
+    }
+
+    async fn disconnect_server_inner(
+        &self,
+        alias: &str,
+        expected: Option<ExecutorId>,
+    ) -> Result<(), SshError> {
+        let (intent, connection) = {
+            // Connection publication holds a read lock on the intent through insertion.
+            // Compare the generation and remove the intent before releasing the write lock.
+            let mut desired = self.desired_connections.write().await;
+            let connection = self.connections.lock().await.get(alias).cloned();
+            if let Some(expected) = expected
+                && connection
+                    .as_ref()
+                    .is_none_or(|connection| connection.executor.id() != expected)
+            {
+                return Ok(());
+            }
+            (desired.remove(alias), connection)
+        };
+        if let Some(intent) = intent {
             intent.cancelled.cancel();
         }
         let attempt = self.connecting.lock().await.get(alias).cloned();
@@ -383,7 +479,6 @@ impl SshManager {
         for key in cursors {
             self.close_directory(alias, key).await?;
         }
-        let connection = self.connections.lock().await.get(alias).cloned();
         if let Some(connection) = connection {
             self.close_owned_connection(alias, connection).await?;
         }
@@ -634,9 +729,7 @@ fn execution_environment(
             ));
         }
     };
-    Ok(ExecutionEnvironment::for_ssh(
-        ExecutionOs::Linux,
-        dialect,
-        shell,
-    ))
+    let mut environment = ExecutionEnvironment::for_ssh(ExecutionOs::Linux, dialect, shell);
+    environment.arch = Some(info.arch.clone());
+    Ok(environment)
 }

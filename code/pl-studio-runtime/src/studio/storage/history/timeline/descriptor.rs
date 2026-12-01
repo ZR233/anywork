@@ -165,6 +165,8 @@ pub(in crate::studio::storage::history) struct TimelineRawPayloadDescriptor {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::studio::storage::history) struct TimelineToolDescriptor {
     pub invocation: TimelineToolInvocation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<crate::ToolExecutionMetadata>,
     pub state: TimelineToolState,
     pub user_input: Option<TimelineUserInputDescriptor>,
     pub wait: Option<Box<ThreadWaitPresentation>>,

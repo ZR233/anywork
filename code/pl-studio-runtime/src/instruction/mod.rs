@@ -12,7 +12,9 @@ mod snapshot;
 mod types;
 
 pub use assembler::InstructionAssembler;
-pub(crate) use migration::{migrate_saved_representation, saved_mode_instruction};
+pub(crate) use migration::{
+    discard_frozen_remote_project_documents, migrate_saved_representation, saved_mode_instruction,
+};
 pub(crate) use snapshot::{decode_snapshot, encode_snapshot};
 pub(crate) use types::current_instruction_context;
 pub use types::{
@@ -22,3 +24,5 @@ pub use types::{
 pub(crate) use types::{SNAPSHOT_FORMAT, SNAPSHOT_VERSION};
 
 pub(crate) const INSTRUCTIONS_EXTENSION: &str = "studio.instructions";
+
+pub(crate) const PROJECT_INSTRUCTIONS_SOURCE: &str = "studio.project-instructions";

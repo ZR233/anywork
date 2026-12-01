@@ -42,6 +42,7 @@ pub enum CoreLiveEvent {
         replace: bool,
         is_summary: bool,
     },
+    /// Observation of a tool's confirmed execution target or text output.
     ToolProgress {
         task_id: String,
         call_id: String,

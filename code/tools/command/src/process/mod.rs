@@ -23,7 +23,7 @@ pub struct ProcessRequest {
     /// False selects null-device stdin; true retains a writable pipe for ProcessInput.
     pub interactive: bool,
     pub cwd: Option<PathBuf>,
-    pub allow_workspace_escape: bool,
+    pub domain: Option<String>,
     pub timeout: Duration,
     pub max_output_bytes: usize,
     pub cancellation: CancellationToken,

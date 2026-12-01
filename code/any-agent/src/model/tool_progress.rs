@@ -167,7 +167,25 @@ impl ToolProgressUpdate {
     }
 }
 
-/// Bounded authoritative live output of one running operation.
+/// Target confirmed by the tool for this invocation.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolExecutionMetadata {
+    /// Explicit domain in the tool input, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_domain: Option<String>,
+    /// Actual execution domain ID after alias resolution.
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    /// Working directory resolved by the selected target, when applicable.
+    #[serde(rename = "cwd", default, skip_serializing_if = "Option::is_none")]
+    pub resolved_cwd: Option<String>,
+}
+
+/// Confirmed execution target and bounded live output of one running operation.
 ///
 /// The snapshot holds at most one current entry per output identity, and every entry shares its
 /// immutable content block with the observations before it. A slow consumer therefore recovers the
@@ -180,14 +198,37 @@ impl ToolProgressUpdate {
 pub struct ToolProgress {
     version: u64,
     parts: Arc<[ToolProgressPart]>,
+    execution: Option<Arc<ToolExecutionMetadata>>,
 }
 
 impl ToolProgress {
     /// Snapshot of the current parts at one monotonic version.
     pub fn new(version: u64, parts: Vec<ToolProgressPart>) -> Self {
+        Self::from_current(version, parts, None)
+    }
+
+    pub(crate) fn from_current(
+        version: u64,
+        parts: Vec<ToolProgressPart>,
+        execution: Option<ToolExecutionMetadata>,
+    ) -> Self {
         Self {
             version,
             parts: parts.into(),
+            execution: execution.map(Arc::new),
+        }
+    }
+
+    /// Confirmed target, available before any output is produced.
+    pub fn execution(&self) -> Option<&ToolExecutionMetadata> {
+        self.execution.as_deref()
+    }
+
+    pub(crate) fn with_execution(&self, execution: ToolExecutionMetadata) -> Self {
+        Self {
+            version: self.version.saturating_add(1),
+            parts: self.parts.clone(),
+            execution: Some(Arc::new(execution)),
         }
     }
 
@@ -280,6 +321,7 @@ impl ToolProgress {
         Self {
             version: self.version.saturating_add(1),
             parts: parts.into(),
+            execution: self.execution.clone(),
         }
     }
 

@@ -15,7 +15,8 @@ use crate::studio::store::object::{list_deletion_aux, load_deletion_aux};
 use crate::studio::{
     records::DirectoryMember,
     store::thread_archive::{
-        ArchiveMember, ArchivePhase, ArchiveScope, PrivateArchiveMember, ThreadArchiveOperation,
+        ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, PrivateArchiveMember,
+        ThreadArchiveOperation,
     },
     store::thread_delete::ThreadDeleteOperation,
     store::thread_preparation::{PreparationBinding, PreparationDisposition, PreparationIdentity},
@@ -48,6 +49,7 @@ fn merge_removal_root(
             );
             original.host_cleaned |= member.host_cleaned;
             original.execution_cleaned |= member.execution_cleaned;
+            merge_host_execution(&mut original.host_execution, &member.host_execution)?;
         } else {
             target.members.push(member.clone());
         }
@@ -75,6 +77,7 @@ fn merge_removal_root(
                     "归档与删除的原准备绑定不一致"
                 );
             }
+            merge_host_execution(&mut original.host_execution, &member.host_execution)?;
         } else {
             target.private_members.push(member.clone());
         }
@@ -104,6 +107,110 @@ fn merge_removal_root(
             original.cleaned |= entry.cleaned;
         } else {
             target.worktrees.push(entry.clone());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod host_allocation_tests {
+    use super::*;
+    use crate::studio::runtime::thread_service::test_support::{configure, options};
+
+    #[tokio::test]
+    async fn ssh_members_without_allocations_do_not_grant_cleanup_of_same_name_host_roots()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let _endpoint = configure(&home).await?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let owner = PreparationIdentity {
+            thread_id: "ssh-without-host-allocation".into(),
+            workspace_id: "fixture-workspace".into(),
+            parent_id: None,
+            root_id: "ssh-without-host-allocation".into(),
+        };
+        let host = runtime
+            .store
+            .paths()
+            .host_execution_workspace(&owner.workspace_id, &owner.thread_id)?;
+        tokio::fs::create_dir_all(host.join("temp")).await?;
+        tokio::fs::write(host.join("temp/sentinel"), b"not allocated by Studio").await?;
+        let session = runtime
+            .store
+            .session_paths(&owner.workspace_id, &owner.thread_id)?;
+        let member = ArchiveMember {
+            association_only: false,
+            thread_id: owner.thread_id.clone(),
+            workspace_id: owner.workspace_id.clone(),
+            parent_id: None,
+            root_id: owner.root_id.clone(),
+            host_session: session.root().to_owned(),
+            host_temp: session.temp_dir(),
+            execution: WorkspaceIdentity::canonical(
+                WorkspaceEndpoint::Ssh {
+                    host: "offline.fixture.invalid".into(),
+                    port: 22,
+                    username: "fixture".into(),
+                },
+                "/fixture/workspace".into(),
+            )?,
+            host_cleaned: false,
+            execution_cleaned: false,
+            host_execution: None,
+        };
+        let frozen = runtime
+            .assemble_frozen_archive(
+                ArchiveScope::Thread(owner.thread_id.clone()),
+                None,
+                false,
+                vec![member],
+                vec![],
+            )
+            .await?;
+        assert!(
+            frozen.members[0].host_execution.is_none(),
+            "SSH membership and a matching root hash fabricated deletion authority"
+        );
+        assert_eq!(
+            tokio::fs::read(host.join("temp/sentinel")).await?,
+            b"not allocated by Studio"
+        );
+        assert!(
+            runtime
+                .store
+                .host_execution_allocation(&owner.thread_id)
+                .await?
+                .is_none()
+        );
+        runtime.shutdown_runtime().await?;
+        Ok(())
+    }
+}
+
+fn merge_host_execution(
+    original: &mut Option<HostExecutionCleanup>,
+    next: &Option<HostExecutionCleanup>,
+) -> Result<()> {
+    if let Some(next) = next {
+        if let Some(original) = original {
+            original.require_root(&next.root)?;
+            ensure!(
+                original.allocation_id == next.allocation_id,
+                "host cleanup allocation owner changed"
+            );
+            original.removal_started |= next.removal_started;
+            original.cleaned |= next.cleaned;
+            if let Some(next) = &next.archive_temp_intent {
+                if let Some(original) = &mut original.archive_temp_intent {
+                    original.removal_started |= next.removal_started;
+                    original.cleaned |= next.cleaned;
+                } else {
+                    original.archive_temp_intent = Some(next.clone());
+                }
+            }
+        } else {
+            *original = Some(next.clone());
         }
     }
     Ok(())
@@ -571,6 +678,7 @@ impl StudioRuntime {
                 execution,
                 host_cleaned: false,
                 execution_cleaned: false,
+                host_execution: None,
             });
         }
         Ok(members)
@@ -710,6 +818,7 @@ impl StudioRuntime {
                     retired: record.retired,
                     host_cleaned: false,
                     execution_cleaned: false,
+                    host_execution: None,
                 });
             }
         }
@@ -721,8 +830,8 @@ impl StudioRuntime {
         scope: ArchiveScope,
         previous: Option<ThreadArchiveOperation>,
         missing_delete_progress: bool,
-        members: Vec<ArchiveMember>,
-        private_members: Vec<PrivateArchiveMember>,
+        mut members: Vec<ArchiveMember>,
+        mut private_members: Vec<PrivateArchiveMember>,
     ) -> Result<ThreadArchiveOperation> {
         let mut phase = previous
             .as_ref()
@@ -792,6 +901,72 @@ impl StudioRuntime {
         // Before worktree cleanup was part of this operation, Cleaned acknowledged temp only.
         // Keep its original save ACK while completing the newly recorded lease responsibility.
         if phase == ArchivePhase::Cleaned && worktrees.iter().any(|worktree| !worktree.cleaned) {
+            phase = ArchivePhase::Saved;
+        }
+        for member in &mut members {
+            if let Some(allocation) = self
+                .store
+                .host_execution_allocation(&member.thread_id)
+                .await?
+                && !allocation.removed
+            {
+                ensure!(
+                    allocation.identity.workspace_id == member.workspace_id
+                        && allocation.identity.root_id == member.root_id
+                        && allocation.identity.parent_id == member.parent_id,
+                    "archive host allocation owner changed"
+                );
+                if let Some(entry) = &member.host_execution {
+                    entry.require_root(&allocation.root)?;
+                    // Missing evidence in old journals is not upgraded into a grant.
+                    if let Some(id) = &entry.allocation_id {
+                        ensure!(
+                            id == &allocation.allocation_id,
+                            "archive allocation ID changed"
+                        );
+                    }
+                } else {
+                    member.host_execution =
+                        Some(HostExecutionCleanup::from_allocation(&allocation));
+                }
+            }
+        }
+        for member in &mut private_members {
+            if let Some(allocation) = self
+                .store
+                .host_execution_allocation(&member.identity.thread_id)
+                .await?
+                && !allocation.removed
+            {
+                ensure!(
+                    allocation.identity == member.identity,
+                    "private archive allocation owner changed"
+                );
+                if let Some(entry) = &member.host_execution {
+                    entry.require_root(&allocation.root)?;
+                    if let Some(id) = &entry.allocation_id {
+                        ensure!(
+                            id == &allocation.allocation_id,
+                            "private archive allocation ID changed"
+                        );
+                    }
+                } else {
+                    member.host_execution =
+                        Some(HostExecutionCleanup::from_allocation(&allocation));
+                }
+            }
+        }
+        if phase == ArchivePhase::Cleaned
+            && members
+                .iter()
+                .filter_map(|member| member.host_execution.as_ref())
+                .chain(
+                    private_members
+                        .iter()
+                        .filter_map(|member| member.host_execution.as_ref()),
+                )
+                .any(|entry| !entry.cleaned)
+        {
             phase = ArchivePhase::Saved;
         }
         let operation = ThreadArchiveOperation {

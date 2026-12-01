@@ -1,23 +1,28 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use pl_protocol::PureError;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, Notify};
-use tokio_util::{sync::CancellationToken, task::TaskTracker};
+use tokio_util::{
+    sync::CancellationToken,
+    task::{TaskTracker, task_tracker::TaskTrackerToken},
+};
 
 use super::backend::{
     CommandBackend, CommandOutputSizes, CommandOutputTarget, CommandSpawnRequest, CommandWriter,
 };
 use super::head_tail_buffer::HeadTailBuffer;
-use crate::tool_error;
+use crate::{execution_domain::CommandTarget, invocation::WorkspaceInvocation, tool_error};
+use any_agent::model::ToolExecutionMetadata;
 
 mod lifecycle;
 mod snapshot;
 mod start_error;
+use start_error::CommandAdmissionError;
 pub use start_error::{CommandRunError, CommandRunFailure};
 mod state;
 mod stdin;
@@ -53,8 +58,9 @@ pub struct CommandProcessManager<B>
 where
     B: CommandBackend,
 {
-    state: Arc<std::sync::Mutex<CommandProcessManagerState>>,
-    backend: Arc<B>,
+    state: Arc<std::sync::Mutex<CommandProcessManagerState<B>>>,
+    backend: Option<Arc<B>>,
+    limits: Arc<CommandProcessLimits>,
     lifetime: Arc<ManagerLifetime>,
     tasks: TaskTracker,
     admitted: Arc<Notify>,
@@ -68,6 +74,7 @@ where
         Self {
             state: self.state.clone(),
             backend: self.backend.clone(),
+            limits: self.limits.clone(),
             lifetime: self.lifetime.clone(),
             tasks: self.tasks.clone(),
             admitted: self.admitted.clone(),
@@ -75,32 +82,71 @@ where
     }
 }
 
-#[derive(Debug)]
-struct CommandProcessManagerState {
-    lifecycle: ProcessManagerLifecycle,
-    entries: HashMap<String, Arc<CommandProcessEntry>>,
-    task_reservations: HashSet<String>,
+/// Optional limits on simultaneous admissions. Per-endpoint keys are stable endpoint identities.
+/// An absent limit leaves the existing underlying Executor transport limits in effect.
+#[derive(Debug, Clone, Default)]
+pub struct CommandProcessLimits {
+    pub total: Option<usize>,
+    pub per_endpoint: BTreeMap<String, usize>,
 }
 
-struct StartReservation {
-    state: Arc<std::sync::Mutex<CommandProcessManagerState>>,
-    id: String,
-    active: bool,
+#[derive(Debug)]
+struct CommandProcessManagerState<B> {
+    lifecycle: ProcessManagerLifecycle,
+    entries: HashMap<String, Arc<CommandProcessEntry<B>>>,
+    occupied: HashMap<String, String>,
 }
-impl Drop for StartReservation {
+
+struct StartReservation<B> {
+    state: Weak<std::sync::Mutex<CommandProcessManagerState<B>>>,
+    id: String,
+}
+
+impl<B> Drop for StartReservation<B> {
     fn drop(&mut self) {
-        if self.active {
-            let mut state = self
-                .state
+        if let Some(state) = self.state.upgrade() {
+            state
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.task_reservations.remove(&self.id);
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .occupied
+                .remove(&self.id);
         }
     }
 }
 
-pub(crate) struct CommandProcessEntry {
+pub(crate) struct CommandInvocation<'a> {
+    context: &'a WorkspaceInvocation,
+    execution: OnceLock<ToolExecutionMetadata>,
+}
+
+impl<'a> CommandInvocation<'a> {
+    pub(crate) fn new(context: &'a WorkspaceInvocation) -> Self {
+        Self {
+            context,
+            execution: OnceLock::new(),
+        }
+    }
+
+    async fn report(&self, execution: ToolExecutionMetadata) -> Result<(), PureError> {
+        self.execution
+            .set(execution.clone())
+            .expect("one frozen target per invocation");
+        self.context
+            .report_execution_metadata(execution)
+            .await
+            .map_err(|error| tool_error("exec_command", error))
+    }
+
+    pub(crate) fn execution(&self) -> Option<&ToolExecutionMetadata> {
+        self.execution.get()
+    }
+}
+
+pub(crate) struct CommandProcessEntry<B> {
     process_id: String,
+    target: Arc<CommandTarget<B>>,
+    execution: ToolExecutionMetadata,
+    capacity: std::sync::Mutex<Option<StartReservation<B>>>,
     output_target: CommandOutputTarget,
     stdin: Mutex<CommandInput>,
     input_stopped: CancellationToken,
@@ -116,10 +162,11 @@ pub(crate) struct CommandProcessEntry {
     output_failure: CancellationToken,
 }
 
-impl std::fmt::Debug for CommandProcessEntry {
+impl<B> std::fmt::Debug for CommandProcessEntry<B> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CommandProcessEntry")
             .field("process_id", &self.process_id)
+            .field("execution", &self.execution)
             .field("output_file", &self.output_target.model_file())
             .field("state", &self.state)
             .finish_non_exhaustive()
@@ -151,7 +198,6 @@ pub struct CommandStartRequest {
     pub command: String,
     pub interactive: bool,
     pub cwd: Option<PathBuf>,
-    pub allow_workspace_escape: bool,
     pub timeout: Duration,
     pub yield_time: Duration,
     pub max_output_chars: usize,
@@ -167,7 +213,6 @@ impl std::fmt::Debug for CommandStartRequest {
         f.debug_struct("CommandStartRequest")
             .field("interactive", &self.interactive)
             .field("cwd", &self.cwd)
-            .field("allow_workspace_escape", &self.allow_workspace_escape)
             .field("timeout", &self.timeout)
             .field("yield_time", &self.yield_time)
             .field("max_output_chars", &self.max_output_chars)
@@ -226,14 +271,28 @@ impl<B> CommandProcessManager<B>
 where
     B: CommandBackend,
 {
+    /// Single-backend process owner for direct callers of `start` or `run_task`.
     pub fn new(backend: Arc<B>) -> Self {
+        Self {
+            backend: Some(backend),
+            ..Self::unbound()
+        }
+    }
+
+    /// Thread activation owner. Each command supplies its own frozen target at admission.
+    pub fn unbound() -> Self {
+        Self::with_limits(CommandProcessLimits::default())
+    }
+
+    pub fn with_limits(limits: CommandProcessLimits) -> Self {
         Self {
             state: Arc::new(std::sync::Mutex::new(CommandProcessManagerState {
                 lifecycle: ProcessManagerLifecycle::Open,
                 entries: HashMap::new(),
-                task_reservations: HashSet::new(),
+                occupied: HashMap::new(),
             })),
-            backend,
+            backend: None,
+            limits: Arc::new(limits),
             lifetime: Arc::new(ManagerLifetime::default()),
             tasks: TaskTracker::new(),
             admitted: Arc::new(Notify::new()),
@@ -263,30 +322,65 @@ where
         self.lifetime.0.cancel();
         self.tasks.close();
         self.tasks.wait().await;
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.entries.clear();
-        state.task_reservations.clear();
-        state.lifecycle = ProcessManagerLifecycle::Closed;
+        let entries = {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.occupied.clear();
+            state.lifecycle = ProcessManagerLifecycle::Closed;
+            std::mem::take(&mut state.entries)
+        };
+        // An entry can still own its reservation if a backend worker panicked.
+        // Releasing that last owner may reenter the manager's state lock.
+        drop(entries);
     }
 
-    /// The immutable execution binding used by this product task table.
-    pub fn backend(&self) -> Arc<B> {
-        self.backend.clone()
+    fn standalone(&self) -> Result<Arc<CommandTarget<B>>, PureError> {
+        self.backend
+            .as_ref()
+            .map(|backend| Arc::new(CommandTarget::standalone(backend.clone())))
+            .ok_or_else(|| {
+                tool_error(
+                    "exec_command",
+                    "this command process manager requires a bound execution domain",
+                )
+            })
     }
 
     pub async fn start(
         &self,
         request: CommandStartRequest,
     ) -> Result<CommandOutputSnapshot, PureError> {
+        self.start_on(self.standalone()?, request).await
+    }
+
+    /// Starts a process through the same frozen route and capacity checks as a Thread task.
+    pub async fn start_in_domain(
+        &self,
+        domains: &crate::execution_domain::ThreadExecutionDomains<B>,
+        domain: Option<&str>,
+        request: CommandStartRequest,
+    ) -> Result<CommandOutputSnapshot, PureError> {
+        let target = domains
+            .command(domain)
+            .map_err(|error| tool_error("exec_command", error))?;
+        self.start_on(Arc::new(target), request).await
+    }
+
+    async fn start_on(
+        &self,
+        target: Arc<CommandTarget<B>>,
+        request: CommandStartRequest,
+    ) -> Result<CommandOutputSnapshot, PureError> {
         let yield_time = request.yield_time;
         let max_output_chars = request.max_output_chars;
         let control = self.start_control(&request)?;
-        let entry = self.start_entry(request, None, control).await?;
-        self.snapshot_after_wait(&entry.process_id, yield_time, max_output_chars)
-            .await
+        let entry = self
+            .start_entry(target, request, None, control, None)
+            .await?;
+        wait_for_process_activity(&entry, yield_time).await;
+        self.snapshot_entry(&entry, max_output_chars).await
     }
 
     /// Runs a command under its session task ID until process exit and output drain.
@@ -299,6 +393,21 @@ where
         task_id: &str,
         request: CommandStartRequest,
     ) -> Result<CommandOutputSnapshot, CommandRunError> {
+        let target = self.standalone().map_err(|source| CommandRunError {
+            failure: CommandRunFailure::StartFailed,
+            process_started: Some(false),
+            source,
+        })?;
+        self.run_bound_task(target, task_id, request, None).await
+    }
+
+    pub(crate) async fn run_bound_task(
+        &self,
+        target: Arc<CommandTarget<B>>,
+        task_id: &str,
+        request: CommandStartRequest,
+        invocation: Option<&CommandInvocation<'_>>,
+    ) -> Result<CommandOutputSnapshot, CommandRunError> {
         let max_output_chars = request.max_output_chars;
         let control = self
             .start_control(&request)
@@ -308,12 +417,14 @@ where
                 source,
             })?;
         let entry = self
-            .start_entry(request, Some(task_id), control.clone())
+            .start_entry(target, request, Some(task_id), control.clone(), invocation)
             .await
             .map_err(|source| {
                 let stopped = control.check();
                 let failure = if control.start_attempted() {
                     CommandRunFailure::StartUncertain
+                } else if matches!(source, CommandAdmissionError::Target(_)) {
+                    CommandRunFailure::TargetUnavailable
                 } else {
                     match stopped {
                         Err(super::backend::CommandStartError::Cancelled) => {
@@ -328,7 +439,7 @@ where
                 CommandRunError {
                     failure,
                     process_started: (!control.start_attempted()).then_some(false),
-                    source,
+                    source: source.into(),
                 }
             })?;
         loop {
@@ -370,32 +481,36 @@ where
 
     async fn start_entry(
         &self,
+        target: Arc<CommandTarget<B>>,
         request: CommandStartRequest,
         task_id: Option<&str>,
         start_control: super::backend::CommandStartControl,
-    ) -> Result<Arc<CommandProcessEntry>, PureError> {
-        let admitted_at = tokio::time::Instant::now();
+        invocation: Option<&CommandInvocation<'_>>,
+    ) -> Result<Arc<CommandProcessEntry<B>>, CommandAdmissionError> {
         if request
             .cancellation_token
             .as_ref()
             .is_some_and(CancellationToken::is_cancelled)
             || self.lifetime.0.is_cancelled()
         {
-            return Err(tool_error(
-                "exec_command",
-                "Task cancelled before admission",
-            ));
+            return Err(tool_error("exec_command", "Task cancelled before admission").into());
         }
-        // Only preparation is safe to abandon: business Start still belongs to the backend
-        // and must settle through the same control rather than being dropped and replayed.
+        target.check_available()?;
+        // The reservation and tracker token protect startup until it either registers the entry or
+        // settles a rejected child. Closing the manager waits for both startup and active processes.
+        let (reservation, _startup) = self.reserve_start(task_id, &target.stable_endpoint)?;
+        let backend = &target.backend;
         let preparation = async {
-            let working_directory = self
-                .backend
-                .resolve_cwd(request.cwd.as_deref(), request.allow_workspace_escape)
+            let working_directory = backend
+                .resolve_cwd(request.cwd.as_deref())
                 .await
                 .map_err(|error| tool_error("exec_command", error))?;
-            let output_target = self
-                .backend
+            let mut execution = target.metadata.clone();
+            execution.resolved_cwd = Some(working_directory.clone());
+            if let Some(invocation) = invocation {
+                invocation.report(execution.clone()).await?;
+            }
+            let output_target = backend
                 .output_target(
                     &request.session_id,
                     &request.tool_id,
@@ -404,24 +519,12 @@ where
                 )
                 .await
                 .map_err(|error| tool_error("exec_command", error))?;
-            let reservation = self.reserve_start(task_id)?;
-            let capture_limit_bytes = self
-                .backend
-                .capture_limit_bytes()
-                .unwrap_or(MAX_CAPTURE_BYTES);
-            if request
-                .cancellation_token
-                .as_ref()
-                .is_some_and(CancellationToken::is_cancelled)
-                || self.lifetime.0.is_cancelled()
-                || admitted_at.elapsed() >= request.timeout
-            {
-                return Err(tool_error(
-                    "exec_command",
-                    "Task cancelled or expired before capture preparation",
-                ));
-            }
-            self.backend
+            let capture_limit_bytes = backend.capture_limit_bytes().unwrap_or(MAX_CAPTURE_BYTES);
+            start_control
+                .check()
+                .map_err(|error| tool_error("exec_command", error))?;
+            target.check_available()?;
+            backend
                 .prepare_output(
                     &output_target,
                     &request.command,
@@ -430,36 +533,35 @@ where
                 )
                 .await
                 .map_err(|error| tool_error("exec_command", error))?;
-            // 模型可见字节上限同样在启动时定一次；backend 没声明就是 `None`（既有语义）。
-            let model_output_bytes_cap = self.backend.model_output_bytes_cap();
-            Ok::<_, PureError>((
+            Ok::<_, CommandAdmissionError>((
                 working_directory,
                 output_target,
-                reservation,
                 capture_limit_bytes,
-                model_output_bytes_cap,
+                backend.model_output_bytes_cap(),
+                execution,
             ))
         };
-        let (
-            working_directory,
-            output_target,
-            mut reservation,
-            capture_limit_bytes,
-            model_output_bytes_cap,
-        ) = tokio::select! {
+        let prepared = tokio::select! {
             biased;
             _ = start_control.stopped() => {
-                return Err(tool_error("exec_command", start_control.check().expect_err("stopped startup has a cancellation or expired deadline")));
+                return Err(tool_error("exec_command", start_control.check().expect_err("stopped startup has a cancellation or expired deadline")).into());
             }
-            result = preparation => result?,
+            result = preparation => result,
         };
         let process_id = reservation.id.clone();
 
         start_control
             .check()
             .map_err(|error| tool_error("exec_command", error))?;
-        let child = self
-            .backend
+        target.check_available()?;
+        let (
+            working_directory,
+            output_target,
+            capture_limit_bytes,
+            model_output_bytes_cap,
+            execution,
+        ) = prepared?;
+        let child = backend
             .spawn(CommandSpawnRequest {
                 start_control: start_control.clone(),
                 process_id: process_id.clone(),
@@ -470,7 +572,15 @@ where
                 capture_limit_bytes,
             })
             .await;
-        let mut child = child.map_err(|error| tool_error("exec_command", error))?;
+        let mut child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                if !start_control.start_attempted() {
+                    target.check_available()?;
+                }
+                return Err(tool_error("exec_command", error).into());
+            }
+        };
         let stdout = child.take_stdout();
         let stderr = child.take_stderr();
         let stdout_open = stdout.is_some();
@@ -484,6 +594,9 @@ where
         let output_failure = CancellationToken::new();
         let entry = Arc::new(CommandProcessEntry {
             process_id: process_id.clone(),
+            execution,
+            target,
+            capacity: std::sync::Mutex::new(Some(reservation)),
             output_target,
             stdin: Mutex::new(CommandInput {
                 writer: stdin,
@@ -507,8 +620,6 @@ where
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.task_reservations.remove(&process_id);
-            reservation.active = false;
             if state.lifecycle == ProcessManagerLifecycle::Open {
                 state.entries.insert(process_id.clone(), entry.clone());
                 self.admitted.notify_waiters();
@@ -542,16 +653,23 @@ where
             drop(stdout);
             drop(stderr);
             child.cancellation().cancel();
-            let _ = child.wait().await;
+            if child.wait().await.is_ok() {
+                let _ = child.finish_capture().await;
+            }
             return Err(tool_error(
                 "exec_command",
                 "Command process manager closed before admission",
-            ));
+            )
+            .into());
         }
         Ok(entry)
     }
 
-    fn reserve_start(&self, task_id: Option<&str>) -> Result<StartReservation, PureError> {
+    fn reserve_start(
+        &self,
+        task_id: Option<&str>,
+        endpoint: &str,
+    ) -> Result<(StartReservation<B>, TaskTrackerToken), PureError> {
         let mut state = self
             .state
             .lock()
@@ -567,13 +685,12 @@ where
                 if !id.starts_with("task-") || id.len() > 256 {
                     return Err(tool_error("exec_command", "invalid session task ID"));
                 }
-                if state.entries.contains_key(id) || state.task_reservations.contains(id) {
+                if state.entries.contains_key(id) || state.occupied.contains_key(id) {
                     return Err(tool_error(
                         "exec_command",
                         "session task already owns a process",
                     ));
                 }
-                state.task_reservations.insert(id.to_owned());
                 id.to_owned()
             }
             None => {
@@ -583,14 +700,35 @@ where
                 format!("proc-{id}")
             }
         };
-        Ok(StartReservation {
-            state: self.state.clone(),
-            id,
-            active: true,
-        })
+        if self
+            .limits
+            .total
+            .is_some_and(|limit| state.occupied.len() >= limit)
+            || self.limits.per_endpoint.get(endpoint).is_some_and(|limit| {
+                state
+                    .occupied
+                    .values()
+                    .filter(|occupied| occupied.as_str() == endpoint)
+                    .count()
+                    >= *limit
+            })
+        {
+            return Err(tool_error(
+                "exec_command",
+                "command process capacity is exhausted",
+            ));
+        }
+        state.occupied.insert(id.clone(), endpoint.to_owned());
+        Ok((
+            StartReservation {
+                state: Arc::downgrade(&self.state),
+                id,
+            },
+            self.tasks.token(),
+        ))
     }
 
-    async fn entry(&self, process_id: &str) -> Option<Arc<CommandProcessEntry>> {
+    async fn entry(&self, process_id: &str) -> Option<Arc<CommandProcessEntry<B>>> {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -601,7 +739,7 @@ where
 
     /// Waits only for registration. The caller must also observe the owning task's
     /// terminal/cancelled state, since startup can fail before registration.
-    pub(crate) async fn wait_for_entry(&self, process_id: &str) -> Arc<CommandProcessEntry> {
+    pub(crate) async fn wait_for_entry(&self, process_id: &str) -> Arc<CommandProcessEntry<B>> {
         loop {
             let notified = self.admitted.notified();
             tokio::pin!(notified);
@@ -623,49 +761,50 @@ where
         self.snapshot_entry(&entry, max_output_chars).await.ok()
     }
 
-    async fn snapshot_after_wait(
-        &self,
-        process_id: &str,
-        yield_time: Duration,
-        max_output_chars: usize,
-    ) -> Result<CommandOutputSnapshot, PureError> {
-        let Some(entry) = self.entry(process_id).await else {
-            return Err(tool_error(
-                "write_stdin",
-                format!("processId '{process_id}' is not a live process"),
-            ));
-        };
-        wait_for_process_activity(&entry, yield_time).await;
-        self.snapshot_entry(&entry, max_output_chars).await
-    }
-
     async fn snapshot_entry(
         &self,
-        entry: &CommandProcessEntry,
+        entry: &CommandProcessEntry<B>,
         max_output_chars: usize,
     ) -> Result<CommandOutputSnapshot, PureError> {
-        self.backend
-            .publish_output(&entry.output_target)
-            .await
-            .map_err(|error| tool_error("exec_command", error))?;
+        let backend = &entry.target.backend;
         let (mut snapshot, sizes) = entry.snapshot(max_output_chars).await;
-        if snapshot.process_id.is_none() {
-            snapshot.output_artifacts = self
-                .backend
-                .collect_output_artifacts(&entry.output_target, sizes)
-                .await
-                .map_err(|error| tool_error("exec_command", error))?;
-            self.state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entries
-                .remove(&entry.process_id);
+        let final_result = snapshot.process_id.is_none();
+        let publication = async {
+            backend.publish_output(&entry.output_target).await?;
+            if final_result {
+                snapshot.output_artifacts = backend
+                    .collect_output_artifacts(&entry.output_target, sizes)
+                    .await?;
+            }
+            Ok::<_, B::Error>(())
         }
+        .await;
+        if final_result {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if state
+                .entries
+                .get(&entry.process_id)
+                .is_some_and(|current| std::ptr::eq(&**current, entry))
+            {
+                state.entries.remove(&entry.process_id);
+            }
+        }
+        publication.map_err(|error| tool_error("exec_command", error))?;
         Ok(snapshot)
     }
 }
 
-impl CommandProcessEntry {
+impl<B> CommandProcessEntry<B> {
+    fn release_capacity(&self) {
+        self.capacity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+    }
+
     async fn can_accept_input(&self) -> bool {
         let state = self.state.lock().await;
         state.can_accept_input()
@@ -762,4 +901,37 @@ impl CommandProcessEntry {
 enum StreamKind {
     Stdout,
     Stderr,
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+    use crate::command::ExecutorCommandBackend;
+
+    #[tokio::test]
+    async fn proc_and_task_starts_share_endpoint_and_thread_capacity() {
+        let manager =
+            CommandProcessManager::<ExecutorCommandBackend>::with_limits(CommandProcessLimits {
+                total: Some(2),
+                per_endpoint: BTreeMap::from([("endpoint-a".into(), 1)]),
+            });
+        let proc = manager.reserve_start(None, "endpoint-a").unwrap();
+        assert!(proc.0.id.starts_with("proc-"));
+        assert!(manager.reserve_start(Some("task-a"), "endpoint-a").is_err());
+        let task = manager.reserve_start(Some("task-b"), "endpoint-b").unwrap();
+        assert!(manager.reserve_start(None, "endpoint-c").is_err());
+        drop(proc);
+        let task_a = manager.reserve_start(Some("task-a"), "endpoint-a").unwrap();
+        assert!(manager.reserve_start(None, "endpoint-a").is_err());
+        let mut close = Box::pin(manager.close());
+        assert!(
+            futures::poll!(close.as_mut()).is_pending(),
+            "close waits for admitted starts"
+        );
+        assert!(manager.reserve_start(None, "endpoint-c").is_err());
+        drop(task_a);
+        drop(task);
+        close.await;
+        assert_eq!(manager.lifecycle(), ProcessManagerLifecycle::Closed);
+    }
 }

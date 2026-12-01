@@ -274,6 +274,58 @@ fn running_turn_keeps_ownership_with_unrelated_tool_and_question() {
 }
 
 #[test]
+fn acknowledged_silent_task_keeps_its_target_after_foreground_ends() {
+    let mut state = conflicting_sources();
+    state.interactions.clear();
+    let task = state.tasks.get_mut("background").unwrap();
+    task.turn_id = "turn".into();
+    task.tool_id = "exec_command".into();
+    task.cancel_requested = false;
+    task.acknowledgement = Some(any_agent::thread::task::TaskAcknowledgement {
+        record_id: "scheduled".into(),
+        context_revision: 1,
+    });
+    let scheduled = project_activity("thread", &state, None).unwrap();
+    assert!(scheduled.tools.active[0].background_execution.is_none());
+
+    let target = crate::ToolExecutionMetadata {
+        requested_domain: Some("host".into()),
+        domain: "host".into(),
+        transport: None,
+        target_label: None,
+        resolved_cwd: Some("/host/probe".into()),
+    };
+    let progress = any_agent::thread::current::SavedToolProgress {
+        source_run_id: Default::default(),
+        version: 1,
+        parts: Vec::new(),
+        execution: Some(target.clone()),
+    }
+    .restore()
+    .unwrap();
+    state.tool_progress.insert("background".into(), progress);
+    let streaming = project_activity("thread", &state, Some(&scheduled)).unwrap();
+    assert_eq!(streaming.kind, ThreadActivityKind::Responding);
+    assert_eq!(
+        streaming.tools.active[0].background_execution.as_ref(),
+        Some(&target)
+    );
+    assert!(streaming.revision > scheduled.revision);
+
+    state.execution = None;
+    state.turns = Arc::from([]);
+    state.model_progress = None;
+    state.attempts = Arc::from([]);
+    let background = project_activity("thread", &state, Some(&streaming)).unwrap();
+    assert_eq!(
+        background.tools.active[0].background_execution.as_ref(),
+        Some(&target)
+    );
+    state.tasks.get_mut("background").unwrap().status = TaskStatus::Succeeded;
+    assert!(project_activity("thread", &state, Some(&background)).is_none());
+}
+
+#[test]
 fn background_tool_and_question_keep_their_own_activity_without_a_running_turn() {
     let mut state = conflicting_sources();
     state.execution = None;

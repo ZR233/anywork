@@ -64,8 +64,8 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         &ssh_config_path,
         format!("UserKnownHostsFile {known_hosts}\nIdentitiesOnly yes\n"),
     )?;
-    let manager = SshManager::new(aarch64, x86_64)
-        .with_ssh_config(pl_tool::remote::SshConfigFile::at(ssh_config_path));
+    let ssh_config = pl_tool::remote::SshConfigFile::at(ssh_config_path);
+    let manager = SshManager::new(aarch64, x86_64).with_ssh_config(ssh_config.clone());
     let identity_file = std::env::var("PURE_SSH_TEST_IDENTITY").ok();
     let profile = SshServerProfile {
         alias: "validation".to_string(),
@@ -193,7 +193,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             interactive: true,
             command: "printf 'stdout-one\\n'; printf 'stderr-one\\n' >&2; read line; printf 'stdin:%s\\n' \"$line\"".to_string(),
             cwd: None,
-            allow_workspace_escape: false,
+
             timeout: Duration::from_secs(20),
             yield_time: Duration::from_millis(500),
             max_output_chars: 64 * 1024,
@@ -246,7 +246,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             interactive: true,
             command: "cat > ssh-stdin-eof.txt".into(),
             cwd: None,
-            allow_workspace_escape: false,
+
             timeout: Duration::from_secs(20),
             yield_time: Duration::ZERO,
             max_output_chars: 1024,
@@ -299,7 +299,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
                 interactive: false,
                 command: format!("sleep 5; touch {marker}"),
                 cwd: None,
-                allow_workspace_escape: false,
+
                 timeout: if cancelled {
                     Duration::from_secs(20)
                 } else {
@@ -359,7 +359,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             interactive: false,
             command: "printf '%s' \"$PATH\"".to_string(),
             cwd: None,
-            allow_workspace_escape: false,
+
             timeout: Duration::from_secs(10),
             yield_time: Duration::from_secs(5),
             max_output_chars: 64 * 1024,
@@ -398,7 +398,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
                 interactive: false,
                 command: "head -c 20000000 /dev/zero".into(),
                 cwd: None,
-                allow_workspace_escape: false,
+
                 timeout: Duration::from_secs(30),
                 yield_time: Duration::ZERO,
                 max_output_chars: 256,
@@ -471,6 +471,17 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         !host.files().is_same_binding(&reconnected.files()),
         "a new connection must have a new immutable executor identity"
     );
+    manager
+        .disconnect_server_if_executor("validation", host.execution.executor().id())
+        .await?;
+    anyhow::ensure!(
+        reconnected
+            .files()
+            .inspect_path(".".into(), None)
+            .await?
+            .is_some(),
+        "a conditional disconnect for the old executor must leave the new connection usable"
+    );
     anyhow::ensure!(
         files.inspect_path(".".into(), None).await.is_err(),
         "old file handles must not discover a new connection"
@@ -526,8 +537,48 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         result = &mut upload => { anyhow::bail!("upload completed before the disconnect gate: {result:?}"); }
     }
     remote_manager::verify_single_business_channel("file-transfer-active")?;
+    let original = reconnected.profile.as_ref().clone();
+    let retained = SshServerProfile {
+        alias: "reload-retained".into(),
+        ..original.clone()
+    };
+    let removed = SshServerProfile {
+        alias: "reload-removed".into(),
+        ..original.clone()
+    };
+    manager.save_server(retained.clone()).await?;
+    manager.save_server(removed.clone()).await?;
+    let unchanged = manager.reload_servers().await?;
+    anyhow::ensure!(unchanged.changed_aliases.is_empty() && unchanged.disconnect_errors.is_empty());
+    anyhow::ensure!(!reconnected_files.executor().is_closed());
+
+    let changed = SshServerProfile {
+        port: if original.port == 22 { 23 } else { 22 },
+        ..original.clone()
+    };
+    ssh_config
+        .upsert_managed(std::slice::from_ref(&changed))
+        .await?;
+    ssh_config.remove_managed(&removed.alias).await?;
     let restoring = std::time::Instant::now();
-    manager.reconnect_server("validation").await?;
+    let report = manager.reload_servers().await?;
+    anyhow::ensure!(report.changed_aliases == ["reload-removed", "validation"]);
+    anyhow::ensure!(
+        report.disconnect_errors.is_empty(),
+        "{:?}",
+        report.disconnect_errors
+    );
+    anyhow::ensure!(reconnected_files.executor().is_closed());
+    let profiles: Vec<_> = manager
+        .list_servers()
+        .await
+        .into_iter()
+        .map(|entry| entry.profile)
+        .collect();
+    anyhow::ensure!(profiles == [retained, changed]);
+    ssh_config.upsert_managed(&[original]).await?;
+    manager.reload_servers().await?;
+    manager.connect_server("validation").await?;
     let new_connection_seconds = restoring.elapsed().as_secs_f64();
     remote_manager::verify_single_business_channel("new-connection-ready")?;
     resume
@@ -612,7 +663,23 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         }
     }
 
-    manager.disconnect_server("validation").await?;
+    let current_executor = reconnected_files.executor();
+    manager
+        .disconnect_server_if_executor("validation", current_executor.id())
+        .await?;
+    anyhow::ensure!(current_executor.is_closed());
+    let disconnected = manager.subscribe_state("validation").await;
+    anyhow::ensure!(matches!(
+        &*disconnected.borrow(),
+        SshConnectionState::Disconnected
+    ));
+    manager
+        .disconnect_server_if_executor("validation", current_executor.id())
+        .await?;
+    anyhow::ensure!(
+        !disconnected.has_changed()?,
+        "an absent connection must not change alias state"
+    );
     println!("remote SSH validation passed");
     Ok(())
 }

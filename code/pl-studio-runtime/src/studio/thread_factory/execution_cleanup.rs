@@ -19,7 +19,22 @@ impl StudioThreadFactory {
             self.services.store.agent_close(id).await?.is_none(),
             "explicitly closed resources belong to the child close owner"
         );
-        let result = self.discard_prepared_workspace_inner(id, usage).await;
+        // The original preparation owns both independent allocations. Attempt both so an
+        // offline workspace cannot orphan an otherwise cleanable host root.
+        let workspace = self.discard_prepared_workspace_inner(id, usage).await;
+        let host = self
+            .services
+            .store
+            .remove_unpublished_host_execution(id)
+            .await;
+        let result = match (workspace, host) {
+            (Ok(()), Ok(())) => Ok(()),
+            (Err(workspace), Ok(())) => Err(workspace),
+            (Ok(()), Err(host)) => Err(host),
+            (Err(workspace), Err(host)) => Err(workspace.context(format!(
+                "independent host allocation cleanup also failed: {host:#}"
+            ))),
+        };
         if let Err(error) = result {
             if let Some(mut lease) = self.services.worktrees.get(id)
                 && lease.state != WorktreeLeaseState::Cleaned
@@ -113,6 +128,15 @@ impl StudioThreadFactory {
             WorkspaceEndpoint::Local => {
                 pl_tool::workspace::path_safety::validate_path_for_write_async(container, &source)
                     .await?;
+                match tokio::fs::symlink_metadata(&source).await {
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                    Err(error) => return Err(error.into()),
+                    Ok(metadata) => ensure!(
+                        metadata.is_dir()
+                            && !pl_tool::workspace::path_safety::is_link_or_reparse(&metadata),
+                        "execution cleanup target is not an original real directory"
+                    ),
+                }
                 pl_tool::workspace::path_safety::remove_dir_all_no_follow_async(container, &source)
                     .await?;
                 ensure!(

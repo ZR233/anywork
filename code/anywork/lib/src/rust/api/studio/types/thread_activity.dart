@@ -123,6 +123,7 @@ class BridgeThreadActivityToolEntry {
   final BigInt? ordinal;
   final PlatformInt64? startedAt;
   final BridgeThreadWaitPresentation? wait;
+  final BridgeToolExecutionMetadata? backgroundExecution;
 
   const BridgeThreadActivityToolEntry({
     required this.callId,
@@ -134,6 +135,7 @@ class BridgeThreadActivityToolEntry {
     this.ordinal,
     this.startedAt,
     this.wait,
+    this.backgroundExecution,
   });
 
   @override
@@ -146,7 +148,8 @@ class BridgeThreadActivityToolEntry {
       state.hashCode ^
       ordinal.hashCode ^
       startedAt.hashCode ^
-      wait.hashCode;
+      wait.hashCode ^
+      backgroundExecution.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -161,7 +164,8 @@ class BridgeThreadActivityToolEntry {
           state == other.state &&
           ordinal == other.ordinal &&
           startedAt == other.startedAt &&
-          wait == other.wait;
+          wait == other.wait &&
+          backgroundExecution == other.backgroundExecution;
 }
 
 /// 一条工具调用的执行状态；活动条目只会取到前三个变体，终态调用是 `finished`。

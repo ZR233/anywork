@@ -2,9 +2,24 @@ use crate::{exec::ExecInput, process::input::input_rejection_schema};
 use serde_json::json;
 
 pub fn exec_definition() -> pl_agent_tool::ToolDefinition {
+    build_definition(pl_agent_tool::typed::input_schema_for::<ExecInput>())
+}
+
+/// Declares the command routes offered by a frozen host installation.
+pub fn exec_definition_for_domains<'a>(
+    domains: impl IntoIterator<Item = &'a str>,
+) -> pl_agent_tool::ToolDefinition {
+    let mut schema = pl_agent_tool::typed::input_schema_for::<ExecInput>();
+    let mut values: Vec<_> = domains.into_iter().map(serde_json::Value::from).collect();
+    values.push(serde_json::Value::Null);
+    schema["properties"]["domain"]["enum"] = values.into();
+    build_definition(schema)
+}
+
+fn build_definition(input_schema: serde_json::Value) -> pl_agent_tool::ToolDefinition {
     pl_agent_tool::ToolDefinition::json("exec_command",
-        "Run a shell command. Top-level background returns the original taskId; immediately use that same ID for stdin, EOF, wait, cancellation and result retrieval. Startup may still be pending. Independent commands may run concurrently; Lua children wait for completion and reject background=true. Process results return taskId, exitCode, stdout and stderr. Shell pipelines and later commands determine the final exit status. Check stdoutWasTruncated/stderrWasTruncated and read the corresponding stdoutFile/stderrFile from the workspace root (cwd omitted or '.'). Failures before capture preserve processStarted and diagnostic. Other execution failures preserve observed output, signal, diagnostic and captureStatus where available; completed effects are not replayed.",
-        pl_agent_tool::typed::input_schema_for::<ExecInput>())
+        "Run a shell command with the selected domain’s OS permissions, including paths outside the workspace. Set domain to an ID from Platform (default workspace, or host when available). Top-level background returns the original taskId; immediately use that same ID for stdin, EOF, wait, cancellation and result retrieval. Startup may still be pending. Independent commands may run concurrently; Lua children wait for completion and reject background=true. Process results return taskId, exitCode, stdout and stderr. Shell pipelines and later commands determine the final exit status. Check stdoutWasTruncated/stderrWasTruncated and read the corresponding stdoutFile/stderrFile with the same execution.domain from outputRoot (its default cwd, selected with cwd omitted or '.'). Failures before capture preserve processStarted and diagnostic. Other execution failures preserve observed output, signal, diagnostic and captureStatus where available; completed effects are not replayed.",
+        input_schema)
         .expect("static tool definition")
         .with_output_schema(json!({"oneOf":[{"type":"object","properties":{
             "taskId":{"type":["string","null"]},
@@ -14,14 +29,15 @@ pub fn exec_definition() -> pl_agent_tool::ToolDefinition {
             "stdoutWasTruncated":{"type":"boolean"},"stderrWasTruncated":{"type":"boolean"},
             "stdoutOmittedBytes":{"type":["integer","null"]},"stderrOmittedBytes":{"type":["integer","null"]},
             "stdoutTextLossy":{"type":"boolean"},"stderrTextLossy":{"type":"boolean"},
-            "stdoutFile":{"type":"string"},"stderrFile":{"type":"string"},
+            "stdoutFile":{"type":"string"},"stderrFile":{"type":"string"},"outputRoot":{"type":"string"},
+            "execution":execution_schema(),
             "captureStatus":{"type":"string"},"archiveStatus":{"type":"string"},
             "diagnostic":{"type":"object","properties":{
                 "code":{"type":"string"},"detail":{"type":"string"},"nextAction":{"type":"string"}
             },"required":["code","detail","nextAction"],"additionalProperties":false}
         },"required":["taskId","exitCode","stdout","stderr"],"additionalProperties":false},
         {"type":"object","properties":{
-            "taskId":{"type":["string","null"]},"processStarted":{"type":["boolean","null"]},
+            "execution":execution_schema(),"taskId":{"type":["string","null"]},"processStarted":{"type":["boolean","null"]},
             "diagnostic":{"type":"object","properties":{
                 "code":{"type":"string"},"detail":{"type":"string"},"nextAction":{"type":"string"}
             },"required":["code","detail","nextAction"],"additionalProperties":false}
@@ -33,4 +49,12 @@ pub fn exec_definition() -> pl_agent_tool::ToolDefinition {
         },"required":["processStarted","diagnostic"],"additionalProperties":false},
         input_rejection_schema()]}))
         .expect("static output schema")
+}
+
+fn execution_schema() -> serde_json::Value {
+    json!({"type":"object","properties":{
+        "domain":{"type":"string"},"requestedDomain":{"type":"string"},
+        "targetLabel":{"type":"string"},"transport":{"type":"string"},
+        "cwd":{"type":"string"}
+    },"required":["domain","cwd"],"additionalProperties":false})
 }

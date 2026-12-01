@@ -33,8 +33,8 @@ pub use interaction_router::{StudioInteractionError, project_thread_interaction}
 pub(crate) mod approval;
 pub(crate) mod permission_projection;
 pub(crate) mod plan_confirmation;
-pub(crate) use approval::authorize_remote_workspace;
 pub(crate) use approval::{ApprovalHost, StudioApprovalOptions};
+pub(crate) use approval::{authorize_remote_workspace, execution_routes_authorize};
 pub(crate) use permission_projection::{APPROVAL_RESPONSE_FORMAT, StoredApprovalDecision};
 pub use permission_projection::{PermissionProjectionError, project_execution_permission};
 pub(crate) use plan_confirmation::document_identity as plan_confirmation_document_identity;
@@ -831,8 +831,6 @@ impl SessionRuntime {
             .collect()
     }
 }
-
-pub(crate) use tools::{StudioCommandProcesses, WeakCommandProcesses};
 
 #[cfg(test)]
 #[path = "thread_assembler/close_tests.rs"]

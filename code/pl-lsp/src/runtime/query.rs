@@ -51,60 +51,111 @@ impl LspRuntimeRegistry {
     }
 
     pub async fn notify_file_changed(&self, path: impl AsRef<Path>) {
-        let path = path.as_ref();
-        self.refresh_for_configuration_path(path).await;
-        for client in self.open_clients_for_path(path).await {
-            if let Err(error) = client.file_changed(path).await {
-                tracing::warn!(path = %path.display(), %error, "LSP file change notification failed");
-            }
-            if let Err(error) = client.refresh_document(path).await {
-                tracing::warn!(path = %path.display(), %error, "LSP document refresh failed");
-            }
-        }
+        self.notify_file_mutation(path.as_ref(), None, false).await;
     }
 
     pub async fn notify_file_deleted(&self, path: impl AsRef<Path>) {
-        let path = path.as_ref();
-        self.refresh_for_configuration_path(path).await;
-        for client in self.open_clients_for_path(path).await {
-            if let Err(error) = client.file_deleted(path).await {
-                tracing::warn!(path = %path.display(), %error, "LSP file deletion notification failed");
-            }
-        }
+        self.notify_file_mutation(path.as_ref(), None, true).await;
     }
 
-    async fn refresh_for_configuration_path(&self, path: &Path) {
-        let roots: Vec<_> = self
-            .state
-            .lock()
-            .await
-            .workspaces
-            .iter()
-            .filter(|(root, workspace)| {
-                let configuration = match crate::host::join_path(
-                    root,
-                    ".anywork/lsp",
-                    workspace.host.as_deref(),
-                ) {
-                    Ok(configuration) => configuration,
-                    Err(error) => {
-                        tracing::warn!(root = %root.display(), %error, "cannot resolve LSP configuration directory");
-                        return false;
+    /// Delivers a confirmed mutation only to subscriptions on this executor generation and
+    /// covering this canonical target path.
+    pub async fn notify_executor_file_changed(
+        &self,
+        executor: &pl_remote_helper::Executor,
+        path: &pl_remote_helper::TargetPath,
+    ) {
+        self.notify_file_mutation(Path::new(path.as_str()), Some((executor, path)), false)
+            .await;
+    }
+
+    /// As for a change, but the file at the canonical target was removed.
+    pub async fn notify_executor_file_deleted(
+        &self,
+        executor: &pl_remote_helper::Executor,
+        path: &pl_remote_helper::TargetPath,
+    ) {
+        self.notify_file_mutation(Path::new(path.as_str()), Some((executor, path)), true)
+            .await;
+    }
+
+    async fn notify_file_mutation(
+        &self,
+        path: &Path,
+        target: Option<(&pl_remote_helper::Executor, &pl_remote_helper::TargetPath)>,
+        deleted: bool,
+    ) {
+        let clients: Vec<_> = {
+            let mut state = self.state.lock().await;
+            if state.closed {
+                return;
+            }
+            let mut roots = Vec::new();
+            let mut clients = Vec::new();
+            for (root, workspace) in &state.workspaces {
+                let matches = match target {
+                    Some((executor, target_path)) => {
+                        workspace.host.as_ref().and_then(|host| host.executor_id())
+                            == Some(executor.id())
+                            && root
+                                .to_str()
+                                .and_then(|root| executor.path(root).ok())
+                                .and_then(|root| {
+                                    executor.relative_path(&root, target_path).ok().flatten()
+                                })
+                                .is_some_and(|relative| {
+                                    let is_windows = executor.target_info().os == "windows";
+                                    !relative
+                                        .split(|ch| ch == '/' || (is_windows && ch == '\\'))
+                                        .any(|part| part == "..")
+                                })
                     }
+                    None => true,
                 };
-                path.starts_with(&configuration)
-                    || configuration.starts_with(path)
-                    || workspace
-                        .defaults_directory
-                        .as_ref()
-                        .is_some_and(|directory| {
-                            path.starts_with(directory) || directory.starts_with(path)
-                        })
-            })
-            .map(|(root, _)| root.clone())
-            .collect();
-        for root in roots {
-            self.refresh_workspace_configuration(root).await;
+                if !matches {
+                    continue;
+                }
+                let configuration =
+                    crate::host::join_path(root, ".anywork/lsp", workspace.host.as_deref());
+                let overlaps =
+                    |directory: &Path| path.starts_with(directory) || directory.starts_with(path);
+                if workspace.configured
+                    && (configuration.as_deref().is_ok_and(overlaps)
+                        || workspace
+                            .defaults_directory
+                            .as_deref()
+                            .is_some_and(overlaps))
+                {
+                    roots.push(root.clone());
+                }
+                if target.is_some() || overlaps(root) {
+                    clients.extend(
+                        workspace
+                            .servers
+                            .values()
+                            .filter(|server| server.healthy())
+                            .filter_map(|server| server.client.clone()),
+                    );
+                }
+            }
+            for root in roots {
+                self.schedule_scan(&mut state, &root);
+            }
+            clients
+        };
+        for client in clients {
+            if deleted {
+                if let Err(error) = client.file_deleted(path).await {
+                    tracing::warn!(path = %path.display(), %error, "LSP file deletion notification failed");
+                }
+            } else {
+                if let Err(error) = client.file_changed(path).await {
+                    tracing::warn!(path = %path.display(), %error, "LSP file change notification failed");
+                }
+                if let Err(error) = client.refresh_document(path).await {
+                    tracing::warn!(path = %path.display(), %error, "LSP document refresh failed");
+                }
+            }
         }
     }
 

@@ -145,6 +145,8 @@ pub(super) struct RawPayloadDescriptor {
 #[serde(rename_all = "camelCase")]
 pub(super) struct ToolDescriptor {
     pub invocation: ToolInvocation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub execution: Option<any_agent::model::ToolExecutionMetadata>,
     pub state: ToolState,
     pub user_input: Option<UserInputDescriptor>,
     pub wait: Option<Box<ThreadWaitPresentation>>,

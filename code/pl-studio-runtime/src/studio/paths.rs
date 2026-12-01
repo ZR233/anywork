@@ -242,6 +242,15 @@ impl StudioPaths {
             .join(storage_key(workspace_id, "Workspace")?))
     }
 
+    /// Local execution root for the independent host domain of an SSH Thread.
+    pub fn host_execution_workspace(&self, workspace_id: &str, thread_id: &str) -> Result<PathBuf> {
+        Ok(self
+            .home
+            .join("host-workspaces")
+            .join(storage_key(workspace_id, "Workspace")?)
+            .join(storage_key(thread_id, "Thread")?))
+    }
+
     /// Versioned Workspace identity manifest.
     pub fn workspace_manifest(&self, workspace_id: &str) -> Result<PathBuf> {
         Ok(self

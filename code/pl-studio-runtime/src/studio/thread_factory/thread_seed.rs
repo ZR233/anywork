@@ -31,14 +31,9 @@ pub(super) async fn capture(
     let config = seed.config.instructions.clone();
     let root = seed.root.to_owned();
     let documents = match &seed.resources.remote {
-        Some(host) => {
-            pl_tool::workspace_file::load_workspace_instructions(
-                &host.files(),
-                config.project_doc_max_bytes,
-                &config.project_doc_fallback_filenames,
-            )
-            .await?
-        }
+        Some(_) => pl_tool::workspace::WorkspaceInstructions {
+            documents: Vec::new(),
+        },
         None => {
             let config = config.clone();
             let root = root.clone();
@@ -59,7 +54,6 @@ pub(super) async fn capture(
     let mode = seed
         .mode
         .map(|mode| (mode.label.to_owned(), mode.instructions.to_owned()));
-    let environment = seed.resources.environment.clone();
     let catalog = seed.resources.catalog.clone();
     let skills = seed.config.skills.clone();
     let non_interactive = seed.non_interactive;
@@ -81,7 +75,6 @@ pub(super) async fn capture(
             workspace_root: &root,
             current_dir: &root,
             workspace_documents: Some(&documents),
-            execution_environment: Some(&environment),
             delegation_preference: seed
                 .delegation
                 .and_then(crate::studio::delegation::preference_prompt),
@@ -94,4 +87,35 @@ pub(super) async fn capture(
         .map_err(|error| resource_error("freeze instruction sources", error))?;
     let records = snapshot.context_records(seed.thread_id);
     Ok((records, payload))
+}
+
+pub(super) async fn remote_project_fact(
+    remote: &pl_tool::remote::SshWorkspaceBinding,
+    config: &crate::config::InstructionsConfig,
+) -> Result<any_agent::thread::RuntimeFact, ThreadAssemblyError> {
+    let documents = pl_tool::workspace_file::load_workspace_instructions(
+        &remote.files(),
+        config.project_doc_max_bytes,
+        &config.project_doc_fallback_filenames,
+    )
+    .await
+    .map_err(|error| resource_error("read SSH workspace instruction documents", error))?;
+    let content = documents
+        .documents
+        .into_iter()
+        .filter_map(|document| {
+            let body = document.content.trim();
+            (!body.is_empty()).then(|| any_agent::context::ContextContent::Text {
+                text: format!(
+                    "# Project instructions · domain=workspace · {}\n{body}",
+                    document.path.display()
+                )
+                .into(),
+            })
+        })
+        .collect();
+    Ok(any_agent::thread::RuntimeFact {
+        source_id: crate::instruction::PROJECT_INSTRUCTIONS_SOURCE.into(),
+        content,
+    })
 }

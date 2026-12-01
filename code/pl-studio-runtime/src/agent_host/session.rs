@@ -38,6 +38,7 @@ pub(crate) struct ComposedAgentSession {
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
     completion: Arc<ConnectorCompletion>,
+    pub(crate) commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
 }
 
 struct PendingCompletion {
@@ -95,6 +96,7 @@ impl ComposedAgentSession {
         calls: &CallsStore,
         resources: FileResourceStore,
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
+        commands: crate::thread_assembler::host_workspace_tools::CommandProcesses,
     ) -> Result<Self> {
         let current_file = CurrentFile::new(directory.clone(), id.clone());
         let checkpoint = current_file.read(CurrentRead::Strict).await?;
@@ -142,6 +144,7 @@ impl ComposedAgentSession {
             history,
             channel,
             completion,
+            commands,
         };
         if let Err(error) = session
             .thread
@@ -162,8 +165,9 @@ impl ComposedAgentSession {
         &self,
         model: RuntimeModel,
         tools: StudioThreadTools,
-        facts: Vec<any_agent::thread::RuntimeFact>,
+        mut facts: Vec<any_agent::thread::RuntimeFact>,
     ) -> Result<()> {
+        facts.extend(tools.execution_facts.iter().cloned());
         let registrations = tools
             .into_registrations()
             .into_iter()
@@ -312,6 +316,7 @@ impl ComposedAgentSession {
     }
 
     pub(crate) async fn stop_failed_history(&self) -> Result<()> {
+        self.commands.close().await;
         self.channel.stop_and_join_for_deletion().await?;
         self.history.close().await?;
         Ok(())
@@ -321,6 +326,7 @@ impl ComposedAgentSession {
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
+        self.commands.close().await;
         let history = self.channel.subscribe().borrow().admitted_sequence;
         self.channel
             .await_admitted_durable(self.id(), history)
@@ -439,6 +445,7 @@ mod tests {
             &calls,
             resources.clone(),
             file_tx,
+            Arc::new(pl_tool::command::CommandProcessManager::unbound()),
         )
         .await?;
         let model = HeldModel::default();

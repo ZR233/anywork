@@ -190,6 +190,7 @@ pub(crate) fn background_started_draft(
             "workingDirectory": invocation.working_directory(), "taskId": task_id,
             "presentationContract":invocation.presentation_contract() },
         "state": { "kind":"backgroundStarted", "startedAt": started_at },
+        "execution": tool.execution(),
         "userInput": null, "wait": null
     }});
     let mut bodies = BTreeMap::from([
@@ -501,7 +502,8 @@ pub(crate) fn static_state(state: &ExecutionShape) -> ExecutionShape {
                 clear_terminal_output(&clear_streamed_output(tool.state())),
             )
             .with_user_input(tool.user_input().map(clear_user_input))
-            .with_wait(tool.wait().cloned()),
+            .with_wait(tool.wait().cloned())
+            .with_execution(tool.execution().cloned()),
         ),
         ExecutionShape::Raw(raw) => ExecutionShape::Raw(ThreadRawItem {
             origin: raw.origin,

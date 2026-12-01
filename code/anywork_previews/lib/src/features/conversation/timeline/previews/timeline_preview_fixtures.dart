@@ -150,7 +150,7 @@ abstract final class TimelinePreviewFixtures {
 
   /// 紧凑多文件补丁：新增、带移动的更新（@@ 定位、缩进、空行、EOF）、删除。
   static final applyPatchText = r'''*** Begin Patch
-*** Environment ID: preview-env
+*** Domain: workspace
 *** Add File: lib/example/greeter.dart
 +class Greeter {
 +  final String name;

@@ -45,6 +45,94 @@ impl ArchiveScope {
     }
 }
 
+/// Independent cleanup of the local execution root used by Native SSH Threads.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::studio) struct HostExecutionCleanup {
+    pub root: PathBuf,
+    /// Legacy journals carry no allocation grant. An existing root must then be preserved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allocation_id: Option<String>,
+    pub removal_started: bool,
+    pub cleaned: bool,
+    /// A prior archive temp removal must settle before a larger permanent deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_temp_intent: Option<HostTempRemovalIntent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::studio) struct HostTempRemovalIntent {
+    pub removal_started: bool,
+    pub cleaned: bool,
+}
+
+impl HostExecutionCleanup {
+    pub fn from_allocation(allocation: &super::host_execution::HostExecutionAllocation) -> Self {
+        Self {
+            root: allocation.root.clone(),
+            allocation_id: Some(allocation.allocation_id.clone()),
+            removal_started: false,
+            cleaned: false,
+            archive_temp_intent: None,
+        }
+    }
+
+    pub fn for_delete(&self) -> Self {
+        // Entries restored from an existing delete already describe the whole root.
+        // Do not reset its fence when the auxiliary archive is frozen again.
+        if self.archive_temp_intent.is_some() {
+            return self.clone();
+        }
+        Self {
+            root: self.root.clone(),
+            allocation_id: self.allocation_id.clone(),
+            removal_started: false,
+            cleaned: false,
+            archive_temp_intent: Some(HostTempRemovalIntent {
+                removal_started: self.removal_started,
+                cleaned: self.cleaned,
+            }),
+        }
+    }
+
+    pub fn require_root(&self, expected: &std::path::Path) -> Result<()> {
+        ensure!(
+            self.root == expected && self.root.is_absolute(),
+            "host execution workspace identity changed"
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod host_intent_tests {
+    use super::*;
+
+    #[test]
+    fn archive_conversion_and_repeated_delete_freeze_preserve_the_original_fences() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let archived: HostExecutionCleanup = serde_json::from_value(serde_json::json!({
+            "root": root.path(), "allocationId": "original-allocation",
+            "removalStarted": true, "cleaned": false
+        }))?;
+        let mut deletion = archived.for_delete();
+        let temp = deletion.archive_temp_intent.as_ref().unwrap();
+        assert!(temp.removal_started && !temp.cleaned);
+        assert!(!deletion.removal_started && !deletion.cleaned);
+        deletion.removal_started = true;
+        let restored = deletion.for_delete();
+        assert!(
+            restored.removal_started && !restored.cleaned,
+            "refreezing an existing delete reset its whole-root intent"
+        );
+        let temp = restored.archive_temp_intent.as_ref().unwrap();
+        assert!(temp.removal_started && !temp.cleaned);
+        assert_eq!(restored.allocation_id, archived.allocation_id);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::studio) struct ArchiveMember {
@@ -60,6 +148,8 @@ pub(in crate::studio) struct ArchiveMember {
     pub execution: WorkspaceIdentity,
     pub host_cleaned: bool,
     pub execution_cleaned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_execution: Option<HostExecutionCleanup>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +164,8 @@ pub(in crate::studio) struct PrivateArchiveMember {
     pub retired: bool,
     pub host_cleaned: bool,
     pub execution_cleaned: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_execution: Option<HostExecutionCleanup>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,13 +301,21 @@ impl PersistedStudioObject for ThreadArchiveOperation {
             );
             ensure!(
                 self.members.iter().all(|member| member.association_only
-                    || (member.host_cleaned && member.execution_cleaned)),
+                    || (member.host_cleaned
+                        && member.execution_cleaned
+                        && member
+                            .host_execution
+                            .as_ref()
+                            .is_none_or(|entry| entry.cleaned))),
                 "archive phase precedes cleanup"
             );
             ensure!(
-                self.private_members
-                    .iter()
-                    .all(|member| member.host_cleaned && member.execution_cleaned),
+                self.private_members.iter().all(|member| member.host_cleaned
+                    && member.execution_cleaned
+                    && member
+                        .host_execution
+                        .as_ref()
+                        .is_none_or(|entry| entry.cleaned)),
                 "private archive cleanup is unfinished"
             );
         }

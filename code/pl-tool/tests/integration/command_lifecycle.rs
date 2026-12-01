@@ -16,7 +16,7 @@ use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     command::*,
-    exec::{CommandAccess, CommandOutputArchive, ThreadExecTool, ThreadWriteStdinTool},
+    exec::{CommandOutputArchive, ThreadExecTool, ThreadWriteStdinTool},
     invocation::WorkspaceInvocation,
 };
 use serde_json::{Value, json};
@@ -143,11 +143,8 @@ struct GatedBackend {
 }
 impl CommandBackend for GatedBackend {
     type Error = String;
-    async fn resolve_cwd(&self, cwd: Option<&Path>, escape: bool) -> Result<String, String> {
-        self.inner
-            .resolve_cwd(cwd, escape)
-            .await
-            .map_err(|e| e.to_string())
+    async fn resolve_cwd(&self, cwd: Option<&Path>) -> Result<String, String> {
+        self.inner.resolve_cwd(cwd).await.map_err(|e| e.to_string())
     }
     async fn output_target(
         &self,
@@ -293,6 +290,115 @@ fn terminal(effects: &[Arc<any_agent::thread::ThreadEffectBatch>], id: &str) -> 
         .status
 }
 
+fn command_domains<B: CommandBackend>(
+    backend: Arc<B>,
+    target: &ExecutorCommandBackend,
+) -> Arc<pl_tool::execution_domain::ThreadExecutionDomains<B>> {
+    use pl_tool::{
+        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
+        workspace::{AgentWorkspace, ToolWorkspace},
+    };
+    let binding = target.binding();
+    let workspace = ToolWorkspace::new(AgentWorkspace::local(binding.root()));
+    Arc::new(ThreadExecutionDomains::single(
+        workspace,
+        ExecutionDomainLease::new(binding, "local", None).with_commands(
+            backend,
+            target.environment().shell,
+            Arc::new(Archive),
+        ),
+        "Workspace",
+        Some("local".into()),
+    ))
+}
+
+#[tokio::test]
+async fn revoked_workspace_lease_blocks_spawn_after_preparation_and_leaves_host_usable()
+-> anyhow::Result<()> {
+    use any_agent::tool::opaque::ToolAuthorization;
+    use pl_tool::{
+        execution_domain::{ExecutionDomainId, ExecutionDomainLease, ThreadExecutionDomains},
+        workspace::{AgentWorkspace, ToolWorkspace},
+    };
+
+    let workspace = tempfile::tempdir()?;
+    let host = tempfile::tempdir()?;
+    let backend = |root: &Path, permits| -> anyhow::Result<_> {
+        Ok(Arc::new(GatedBackend {
+            inner: ExecutorCommandBackend::local(root)?,
+            entered: Semaphore::new(0),
+            release: Semaphore::new(permits),
+            starts: AtomicUsize::new(0),
+            fail: false,
+            prefix: None,
+        }))
+    };
+    let workspace_backend = backend(workspace.path(), 0)?;
+    let host_backend = backend(host.path(), 1)?;
+    let lease = |backend: &Arc<GatedBackend>| {
+        ExecutionDomainLease::new(backend.inner.binding(), "local", None).with_commands(
+            backend.clone(),
+            backend.inner.environment().shell,
+            Arc::new(Archive),
+        )
+    };
+    let authority = ToolAuthorization::unique();
+    let domains = Arc::new(
+        ThreadExecutionDomains::single(
+            ToolWorkspace::new(AgentWorkspace::local(workspace.path())),
+            lease(&workspace_backend).with_authorization(authority.clone()),
+            "Workspace",
+            None,
+        )
+        .with_domain(
+            ExecutionDomainId::new("host")?,
+            lease(&host_backend),
+            "Host",
+            None,
+            None,
+        )?,
+    );
+    let tool = ThreadExecTool::new(domains.clone(), domains.exec_definition());
+    let invoke = |id: &str, raw: Value| {
+        tool.execute(
+            OpaquePayload::new("application/json", 1, raw.to_string()).unwrap(),
+            WorkspaceInvocation {
+                owner_id: "revoked-domain".into(),
+                call_id: id.into(),
+                cancellation: Default::default(),
+                grant: Default::default(),
+                tasks: None,
+            },
+        )
+    };
+    let mut workspace_call = Box::pin(invoke(
+        "workspace",
+        json!({"command":"printf executed > forbidden"}),
+    ));
+    tokio::select! {
+        result = &mut workspace_call => panic!("workspace call finished before preparation: {result:?}"),
+        () = permit(&workspace_backend.entered) => {}
+    }
+    authority.revoke();
+    workspace_backend.release.add_permits(1);
+    let error = workspace_call.await.unwrap_err();
+    let data = error.observed_output().unwrap().data().unwrap();
+    assert_eq!(data["diagnostic"]["code"], "exec.target_unavailable");
+    assert_eq!(data["processStarted"], false);
+    assert_eq!(data["execution"]["domain"], "workspace");
+    assert_eq!(data["execution"]["cwd"], workspace.path().to_str().unwrap());
+    assert_eq!(workspace_backend.starts.load(Ordering::SeqCst), 0);
+    assert!(!workspace.path().join("forbidden").exists());
+
+    let host_output = invoke("host", json!({"command":"printf host", "domain":"host"})).await?;
+    let data = host_output.data().unwrap();
+    assert_eq!(data["execution"]["domain"], "host");
+    assert_eq!(data["execution"]["cwd"], host.path().to_str().unwrap());
+    assert_eq!(data["stdout"], "host");
+    tool.close().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_startup() {
     for (chars, fail, cancel, revoke, expire) in [
@@ -312,17 +418,15 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
             fail,
             prefix: None,
         });
-        let manager = Arc::new(CommandProcessManager::new(backend.clone()));
+        let manager = Arc::new(CommandProcessManager::unbound());
+        let domains = command_domains(backend.clone(), &backend.inner);
         let definition = pl_tool::exec::exec_definition();
-        let exec = ThreadExecTool::from_process_manager(
-            manager.clone(),
-            Arc::new(Archive),
-            CommandAccess::WorkspaceOnly,
-            definition.clone(),
-        )
-        .registration(
-            prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly).unwrap(),
-        );
+        let exec =
+            ThreadExecTool::from_process_manager(manager.clone(), domains, definition.clone())
+                .registration(
+                    prepare_registration("exec_command", &definition, ToolCallPolicy::DirectOnly)
+                        .unwrap(),
+                );
         let pending = Arc::new(Semaphore::new(0));
         let definition = pl_tool::exec::write_stdin_definition();
         let authority = any_agent::tool::opaque::ToolAuthorization::unique();
@@ -368,6 +472,14 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
             }
         });
         permit(&backend.entered).await;
+        let snapshot = thread.snapshot();
+        let progress = &snapshot.tool_progress["task:original"];
+        let execution = progress
+            .execution()
+            .expect("startup publishes its selected execution target");
+        assert_eq!(execution.domain, "workspace");
+        assert_eq!(execution.resolved_cwd.as_deref(), root.path().to_str());
+        assert!(progress.parts().is_empty(), "startup is silent");
         permit(&pending).await;
         assert_eq!(backend.starts.load(Ordering::SeqCst), 0);
         if cancel {
@@ -482,9 +594,7 @@ async fn lua_child_background_request_is_rejected_without_starting_a_process() {
     let definition = pl_tool::exec::exec_definition();
     let backend = Arc::new(ExecutorCommandBackend::local(root.path()).unwrap());
     let exec = ThreadExecTool::new(
-        backend.clone(),
-        Arc::new(Archive),
-        CommandAccess::WorkspaceOnly,
+        command_domains(backend.clone(), &backend),
         definition.clone(),
     )
     .registration(
@@ -588,7 +698,7 @@ async fn cancelled_partial_input_preserves_exact_acceptance_and_keeps_target_own
             command: "deterministic input transport".into(),
             interactive: true,
             cwd: None,
-            allow_workspace_escape: false,
+
             timeout: Duration::from_secs(10),
             yield_time: Duration::ZERO,
             max_output_chars: 4096,
@@ -654,9 +764,7 @@ async fn ordinary_top_level_commands_in_one_batch_start_concurrently() {
     });
     let definition = pl_tool::exec::exec_definition();
     let exec = ThreadExecTool::new(
-        backend.clone(),
-        Arc::new(Archive),
-        CommandAccess::WorkspaceOnly,
+        command_domains(backend.clone(), &backend.inner),
         definition.clone(),
     )
     .registration(
@@ -725,7 +833,19 @@ async fn top_level_raw_patches_in_one_batch_finish_in_submission_order() {
     let patch = prepare_registration("apply_patch", &definition, ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(pl_tool::binding::NativeWorkspaceTool::new(
-            ThreadWorkspaceFileTool::new(kind, backend, workspace, definition),
+            ThreadWorkspaceFileTool::new(
+                Arc::new(pl_tool::execution_domain::ThreadExecutionDomains::single(
+                    workspace.clone(),
+                    pl_tool::execution_domain::ExecutionDomainLease::<ExecutorCommandBackend>::new(
+                        backend.binding(),
+                        "local",
+                        None,
+                    ),
+                    "Workspace",
+                    Some("local".into()),
+                )),
+                definition,
+            ),
         )))
         .foreground_coexisting()
         .with_exposure(ToolExposure::Dual { parallel: false });
@@ -750,7 +870,33 @@ async fn top_level_raw_patches_in_one_batch_finish_in_submission_order() {
     )
     .unwrap();
     thread.register_tools(vec![patch]).await.unwrap();
-    thread.run_turn(host::turn("patches")).await.unwrap();
+    let guard = workspace.write_lock().await;
+    let mut snapshots = thread.subscribe();
+    let runner = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(host::turn("patches")).await }
+    });
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(snapshot) = snapshots.next().await {
+            if let Some(progress) = snapshot
+                .tool_progress
+                .values()
+                .find(|progress| progress.execution().is_some())
+            {
+                let execution = progress.execution().unwrap();
+                assert_eq!(execution.domain, "workspace");
+                assert_eq!(execution.resolved_cwd.as_deref(), root.path().to_str());
+                assert!(progress.parts().is_empty());
+                assert!(!root.path().join("order.txt").exists());
+                return;
+            }
+        }
+        panic!("patch execution metadata was never published");
+    })
+    .await
+    .unwrap();
+    drop(guard);
+    runner.await.unwrap().unwrap();
     assert_eq!(
         std::fs::read_to_string(root.path().join("order.txt")).unwrap(),
         "second\n"

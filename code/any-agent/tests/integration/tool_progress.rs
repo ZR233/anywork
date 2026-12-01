@@ -15,8 +15,13 @@ use std::{
 
 use any_agent::{
     context::OpaquePayload,
-    model::{ContentBlock, ContentIncrement, DynModelSession, ToolProgress, ToolProgressUpdate},
-    thread::{AgentHost, TaskAccess, ThreadError},
+    model::{
+        ContentBlock, ContentIncrement, DynModelSession, MAX_TOOL_PROGRESS_BYTES,
+        ToolExecutionMetadata, ToolProgress, ToolProgressUpdate,
+    },
+    thread::{
+        AgentHost, CoreEvent, CoreLiveEvent, TaskAccess, ThreadError, current::ThreadCurrent,
+    },
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError},
@@ -49,6 +54,7 @@ impl Step {
 #[derive(Debug)]
 struct ProgressTool {
     updates: Vec<ToolProgressUpdate>,
+    execution: Option<ToolExecutionMetadata>,
     step: Step,
     /// Whether the owner accepted every report, so a test can assert which increment it took.
     outcomes: Arc<Mutex<Vec<bool>>>,
@@ -84,6 +90,13 @@ impl pl_agent_tool::Tool for ProgressTool {
             .clone()
             .expect("a running call owns its task access");
         *self.retained.lock().unwrap() = Some(tasks.clone());
+        if let Some(execution) = &self.execution {
+            context
+                .report_execution_metadata(execution.clone())
+                .await
+                .map_err(ToolError::new)?;
+            self.step.hand_off(self.updates.len()).await;
+        }
         for (index, update) in self.updates.iter().enumerate() {
             let accepted = tasks.report_output(update.clone()).await.is_ok();
             self.outcomes.lock().unwrap().push(accepted);
@@ -103,30 +116,49 @@ struct Harness {
     resume: Arc<Notify>,
     outcomes: Arc<Mutex<Vec<bool>>>,
     retained: Arc<Mutex<Option<TaskAccess>>>,
+    events: any_agent::thread::LoopEventSubscription,
 }
 
 impl Harness {
     async fn start(updates: Vec<ToolProgressUpdate>) -> Self {
+        Self::start_with_execution(updates, None).await
+    }
+
+    async fn start_with_execution(
+        updates: Vec<ToolProgressUpdate>,
+        execution: Option<ToolExecutionMetadata>,
+    ) -> Self {
         let (model, _requests) = ScriptedModel::new(&["stream"]);
-        let thread = AgentHost::start("tool-progress".into(), DynModelSession::new(model)).unwrap();
+        let model = DynModelSession::new(model);
+        let background = execution.is_some();
+        let thread = if background {
+            AgentHost::start_current("tool-progress".into(), Some(model)).unwrap()
+        } else {
+            AgentHost::start("tool-progress".into(), model).unwrap()
+        };
         let (reached, steps) = mpsc::unbounded_channel();
         let resume = Arc::new(Notify::new());
         let outcomes = Arc::new(Mutex::new(Vec::new()));
         let retained = Arc::new(Mutex::new(None));
-        thread
-            .register_tools(vec![prepare_text("stream", "Tool stream").unwrap().attach(
-                any_agent::tool::opaque::RuntimeTool::new(ProgressTool {
-                    updates,
-                    step: Step {
-                        reached,
-                        resume: resume.clone(),
-                    },
-                    outcomes: outcomes.clone(),
-                    retained: retained.clone(),
-                }),
-            )])
-            .await
-            .unwrap();
+        let tool = prepare_text("stream", "Tool stream").unwrap().attach(
+            any_agent::tool::opaque::RuntimeTool::new(ProgressTool {
+                updates,
+                execution,
+                step: Step {
+                    reached,
+                    resume: resume.clone(),
+                },
+                outcomes: outcomes.clone(),
+                retained: retained.clone(),
+            }),
+        );
+        let tool = if background {
+            tool.with_background_request(|_| true)
+        } else {
+            tool
+        };
+        thread.register_tools(vec![tool]).await.unwrap();
+        let events = thread.subscribe_events();
         let runner = tokio::spawn({
             let thread = thread.clone();
             async move { thread.run_turn(turn("live")).await }
@@ -138,6 +170,7 @@ impl Harness {
             resume,
             outcomes,
             retained,
+            events,
         }
     }
 
@@ -172,6 +205,130 @@ async fn within<F: std::future::Future>(future: F) -> F::Output {
     tokio::time::timeout(Duration::from_secs(10), future)
         .await
         .expect("the live-output port must not block the Thread")
+}
+
+#[tokio::test]
+async fn a_silent_background_call_publishes_and_saves_its_confirmed_target() {
+    let execution = ToolExecutionMetadata {
+        requested_domain: Some("host".into()),
+        domain: "workspace".into(),
+        target_label: Some("Studio host".into()),
+        transport: Some("local".into()),
+        resolved_cwd: Some("/repo".into()),
+    };
+    let mut harness = Harness::start_with_execution(
+        vec![ToolProgressUpdate::append(
+            PART,
+            "x".repeat(MAX_TOOL_PROGRESS_BYTES as usize),
+        )],
+        Some(execution.clone()),
+    )
+    .await;
+    assert_eq!(harness.next_step().await, 1);
+    let progress = harness.progress();
+    assert_eq!(progress.execution(), Some(&execution));
+    assert_eq!(progress.version(), 1);
+    assert_eq!(progress.bytes(), 0);
+    assert!(progress.parts().is_empty());
+
+    let matches_execution = |event: &CoreLiveEvent| {
+        matches!(event, CoreLiveEvent::ToolProgress { progress, .. }
+            if progress.execution() == Some(&execution) && progress.parts().is_empty())
+    };
+    within(async {
+        loop {
+            let batch = harness.events.receiver.recv().await.unwrap();
+            if batch
+                .events
+                .iter()
+                .any(|event| matches!(event, CoreEvent::Live(live) if matches_execution(live)))
+            {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(
+        harness
+            .thread
+            .subscribe_events()
+            .live_baseline()
+            .iter()
+            .any(matches_execution)
+    );
+
+    let current = within(harness.thread.capture_current(Default::default()))
+        .await
+        .unwrap();
+    let mut saved = serde_json::to_value(&current).unwrap();
+    let restored =
+        ThreadCurrent::from_json(&serde_json::to_vec(&saved).unwrap(), &current.thread_id).unwrap();
+    let preview = restored
+        .state
+        .tool_previews
+        .values()
+        .next()
+        .unwrap()
+        .restore()
+        .unwrap();
+    assert_eq!(preview.execution(), Some(&execution));
+    assert_eq!(preview.version(), 1);
+    assert!(preview.parts().is_empty());
+    let paused = AgentHost::restore_current(restored, None).unwrap();
+    assert!(paused.snapshot().tool_progress.is_empty());
+    let paused_current = within(paused.capture_current(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        paused_current.state.tool_previews,
+        current.state.tool_previews
+    );
+    within(paused.close()).await.unwrap();
+
+    let previews = saved["state"]["toolPreviews"].as_object_mut().unwrap();
+    previews
+        .values_mut()
+        .next()
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("execution");
+    let legacy =
+        ThreadCurrent::from_json(&serde_json::to_vec(&saved).unwrap(), &current.thread_id).unwrap();
+    assert_eq!(
+        legacy
+            .state
+            .tool_previews
+            .values()
+            .next()
+            .unwrap()
+            .execution,
+        None
+    );
+
+    let access = harness.retained.lock().unwrap().clone().unwrap();
+    within(access.report_execution_metadata(execution.clone()))
+        .await
+        .unwrap();
+    let other_target = ToolExecutionMetadata {
+        domain: "different".into(),
+        ..execution.clone()
+    };
+    assert!(matches!(
+        within(access.report_execution_metadata(other_target)).await,
+        Err(ThreadError::InvalidToolExecutionMetadata)
+    ));
+    assert_eq!(harness.progress().version(), 1);
+    harness.release();
+    assert_eq!(harness.next_step().await, 0);
+    let progress = harness.progress();
+    assert_eq!(progress.execution(), Some(&execution));
+    assert_eq!(progress.version(), 2);
+    assert_eq!(progress.bytes(), MAX_TOOL_PROGRESS_BYTES);
+    assert_eq!(progress.part(PART).unwrap().version(), 1);
+    harness.release();
+    within(harness.runner).await.unwrap().unwrap();
+    within(harness.thread.close()).await.unwrap();
 }
 
 #[tokio::test]

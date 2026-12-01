@@ -40,7 +40,7 @@ use crate::workspace_file::ExecutorWorkspaceFileBackend;
 pub use error::{SshAuthFailure, SshError};
 pub use manager::{
     RemoteHelperAssets, RemoteHelperTarget, SshConnectionSnapshot, SshConnectionState, SshManager,
-    SshServerProfile,
+    SshReloadReport, SshServerProfile,
 };
 pub use path::{RemotePathError, normalize_remote_absolute_path};
 pub use ssh_config::{

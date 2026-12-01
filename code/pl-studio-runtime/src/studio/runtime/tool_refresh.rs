@@ -285,6 +285,7 @@ impl StudioRuntime {
                         };
                         let mut snapshots = thread.subscribe();
                         let mut attempted = None;
+                        let mut observed_ssh_loss = None;
                         loop {
                             if stopping.is_cancelled() || lifetime.is_cancelled() {
                                 break;
@@ -304,7 +305,34 @@ impl StudioRuntime {
                             if cleanup_was_pending && thread.snapshot().tool_cleanup.pending == 0 {
                                 continue;
                             }
+                            let active_ssh = runtime
+                                .thread_factory
+                                .binding_snapshot(&id)
+                                .filter(|binding| {
+                                    !binding.workspace_unavailable
+                                        && !binding.lifetime.target_invalidated()
+                                })
+                                .and_then(|binding| {
+                                    binding
+                                        .remote
+                                        .map(|remote| remote.execution.executor().clone())
+                                })
+                                .filter(|executor| Some(executor.id()) != observed_ssh_loss);
                             tokio::select! {
+                                generation = async {
+                                    match active_ssh {
+                                        Some(executor) => {
+                                            executor.closed().await;
+                                            Some(executor.id())
+                                        }
+                                        None => std::future::pending().await,
+                                    }
+                                } => {
+                                    observed_ssh_loss = generation;
+                                    // Let normal candidate preparation publish an offline domain
+                                    // through the same bundle boundary as a new connection.
+                                    attempted = None;
+                                },
                                 () = stopping.cancelled() => break,
                                 () = lifetime.cancelled() => break,
                                 changed = receiver.changed() => if changed.is_err() { break; },

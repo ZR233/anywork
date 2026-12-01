@@ -92,7 +92,11 @@ final class UnavailableToolCard extends ToolCardReading {
 
 enum ToolCardUnavailableKind { malformed, deferred }
 
-ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
+ToolCardReading readToolCard(
+  ChatItemPresentation item, {
+  String? arguments,
+  ToolExecutionMetadata? execution,
+}) {
   final adapter = timelineToolItemRegistry.resolveForChatItem(item);
   try {
     final invocation = chatObject(item.data['invocation'], 'invocation');
@@ -110,10 +114,34 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
         }.contains(status)) {
       throw FormatException('未知工具状态: $status');
     }
+    execution ??= switch (item.data['execution']) {
+      final Map<String, Object?> value
+          when value['domain'] is String &&
+              (value['domain'] as String).trim().isNotEmpty =>
+        ToolExecutionMetadata(
+          domain: value['domain'] as String,
+          requestedDomain: chatOptionalString(
+            value['requestedDomain'],
+            'execution.requestedDomain',
+          ),
+          targetLabel: chatOptionalString(
+            value['targetLabel'],
+            'execution.targetLabel',
+          ),
+          transport: chatOptionalString(
+            value['transport'],
+            'execution.transport',
+          ),
+          cwd: chatOptionalString(value['cwd'], 'execution.cwd'),
+        ),
+      _ => null,
+    };
     final argumentsBody = item.body('tool.arguments');
-    if (argumentsBody != null &&
-        argumentsBody.hasReference &&
-        arguments == null) {
+    final argumentsReference =
+        arguments == null && argumentsBody?.hasInline == false
+        ? argumentsBody?.feedReference
+        : null;
+    if (argumentsReference != null && execution == null) {
       return const UnavailableToolCard(
         '参数按需读取，尚未取得完整业务内容',
         kind: ToolCardUnavailableKind.deferred,
@@ -169,6 +197,8 @@ ToolCardReading readToolCard(ChatItemPresentation item, {String? arguments}) {
             ? chatOptionalString(state['reason'], 'state.reason')
             : chatOptionalString(failure['message'], 'state.failure.message'),
         taskId: chatOptionalString(invocation['taskId'], 'invocation.taskId'),
+        execution: execution,
+        argumentsReference: argumentsReference,
         workingDirectory: chatOptionalString(
           invocation['workingDirectory'],
           'invocation.workingDirectory',

@@ -11,6 +11,7 @@ use crate::matching::{
 use crate::outcome::{AppliedChange, PatchOutcome};
 use crate::parse::{Hunk, UpdateChunk, parse_patch};
 
+/// Applies a patch to one target. Routing headers must be removed by the caller.
 pub async fn apply_patch(
     patch: &str,
     backend: &(impl PatchBackend + Sync),

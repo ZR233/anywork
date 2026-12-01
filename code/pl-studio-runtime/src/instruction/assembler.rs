@@ -2,7 +2,6 @@ use crate::Result;
 use pl_model::model::ModelDefinition;
 
 use crate::config::InstructionsConfig;
-use pl_tool::environment::{ExecutionEnvironment, ExecutionTransport};
 use pl_tool::workspace::WorkspaceInstructions;
 use pl_tool::workspace::load_workspace_instruction_documents;
 
@@ -71,17 +70,12 @@ impl InstructionAssembler {
                 preference,
             );
         }
-        let environment = request
-            .execution_environment
-            .cloned()
-            .unwrap_or_else(ExecutionEnvironment::detect_local);
-        snapshot.push_developer(
-            InstructionSource::new(
-                InstructionSourceKind::Platform,
-                platform_label(&environment),
-            ),
-            &platform_instructions(&environment, request.non_interactive),
-        );
+        if request.non_interactive {
+            snapshot.push_developer(
+                InstructionSource::new(InstructionSourceKind::SessionInteractivity, "interactivity"),
+                "Session interactivity: non-interactive CLI (`anywk exec`). Execute clear, authorized tasks directly. Request input only for a blocking decision.",
+            );
+        }
         if let Some(config) = config_instructions {
             snapshot.push_developer(
                 InstructionSource::new(InstructionSourceKind::ConfigDeveloper, "config developer"),
@@ -140,36 +134,6 @@ pub(super) fn model_base_block(instructions: &str) -> InstructionBlock {
         source: InstructionSource::new(InstructionSourceKind::BuiltInBase, "built-in base"),
         content: DEFAULT_BASE_INSTRUCTIONS.trim().to_string(),
     }
-}
-
-fn platform_label(environment: &ExecutionEnvironment) -> String {
-    format!(
-        "platform: {}/{}",
-        environment.os.as_str(),
-        environment.shell.as_str()
-    )
-}
-
-fn platform_instructions(environment: &ExecutionEnvironment, non_interactive: bool) -> String {
-    let target = match environment.transport {
-        ExecutionTransport::Local => "local process",
-        ExecutionTransport::Ssh => "SSH remote helper",
-    };
-    let cwd_rule = match environment.transport {
-        ExecutionTransport::Local => "Absolute paths require local workspace permission.",
-        ExecutionTransport::Ssh => "Command cwd must be workspace-relative.",
-    };
-    let interaction = if non_interactive {
-        "\nSession interactivity: non-interactive CLI (`anywk exec`). Execute clear, authorized tasks directly. Request input only for a blocking decision."
-    } else {
-        ""
-    };
-    format!(
-        "Execution target: {target}\nTarget OS: {}\nShell dialect: {}\nShell executable: `{}`\nRelative tool paths resolve from the execution workspace root. {cwd_rule}{interaction}",
-        environment.os.as_str(),
-        environment.shell.as_str(),
-        environment.shell_path_display(),
-    )
 }
 
 fn trim_agent_skill_guidance(
@@ -247,7 +211,6 @@ mod tests {
     use super::*;
     use crate::agent::definition::{AgentRootEntry, ResolvedAgentDefinition};
     use pl_model::model::ModelDefinition;
-    use pl_tool::environment::{ExecutionEnvironment, ExecutionOs, ShellDialect};
     use pl_tool::skill::{
         SkillCatalog, SkillInvocationPolicy, SkillMetadata, SkillProviderId, SkillResourceBase,
         SkillSourceKind, SkillsConfig,
@@ -257,8 +220,6 @@ mod tests {
     fn assembler_trims_unavailable_skills_delegation_and_marks_non_interactive_cli() {
         let model = ModelDefinition::compatible("gpt-6-luna");
         let agent = ResolvedAgentDefinition::root(AgentRootEntry::Studio).unwrap();
-        let env =
-            ExecutionEnvironment::for_ssh(ExecutionOs::Linux, ShellDialect::Bash, "/bin/bash");
         let dir = tempfile::tempdir().unwrap();
         let snapshot = InstructionAssembler::assemble(InstructionAssemblyRequest {
             instructions: None,
@@ -271,7 +232,6 @@ mod tests {
             current_dir: dir.path(),
             workspace_documents: None,
             delegation_preference: None,
-            execution_environment: Some(&env),
             non_interactive: true,
             delegation_available: false,
         })
@@ -282,18 +242,12 @@ mod tests {
         assert!(!text.contains("`project-communication`"));
         assert!(!text.contains("`subagent-workflow`"));
         assert!(text.contains("non-interactive CLI (`anywk exec`)"));
-        assert!(text.contains("/bin/bash"));
-        assert!(text.contains("Command cwd must be workspace-relative"));
-        for tutorial in [
-            "tools.exec_command(",
-            "tools.apply_patch(",
-            "*** Begin Patch",
-        ] {
-            assert!(
-                !text.contains(tutorial),
-                "unexpected tool example {tutorial}"
-            );
-        }
+        assert!(
+            !snapshot
+                .developer
+                .iter()
+                .any(|block| block.source.kind == InstructionSourceKind::Platform)
+        );
     }
 
     #[test]
@@ -313,7 +267,6 @@ mod tests {
                 current_dir: dir.path(),
                 workspace_documents: None,
                 delegation_preference: None,
-                execution_environment: None,
                 non_interactive: false,
                 delegation_available: true,
             })

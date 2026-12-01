@@ -236,6 +236,7 @@ impl Executor {
 }
 
 impl FileSystem {
+    /// Applies one patch on this executor. The caller must remove routing headers.
     pub async fn apply_patch(
         &self,
         cwd: &TargetPath,

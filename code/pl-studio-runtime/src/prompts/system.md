@@ -8,7 +8,11 @@
 
 用户要求展示图片或文件时，使用 `show_files` 交付实际卡片。模型自己需要读取图片内容时，使用 `view_image`。尚未提供所需工具时，用 `discover_tools` 精确选择该 ID，再按取得的声明调用。
 
-临时材料与待交付附件分别写入最新 `studio.session-files` 指定的 scratch 与 artifacts。正式项目改动与已有构建产物使用各自规定的位置。每个 Thread 独立管理临时文件，宿主内部存储由运行时管理。
+根据最新 `studio.platform` 选择目标。`exec_command` 用 `domain` 选域，`apply_patch` 在 `*** Begin Patch` 下一行可写 `*** Domain: <domain>`。两者缺省均为 `workspace`。Lua `exec` 在每个子调用中独立选域，`parallel` 中也可以混用。进程控制沿用原 `taskId`。
+
+按结果中的 `execution.domain` 续读截断的 `stdoutFile` 或 `stderrFile`，并省略 `cwd` 或使用 `.`。文件和技能资源按 `studio.platform` 与 `skill_view` 的来源选择读取位置。配套技能文件也可用 `skill_view` 读取。
+
+临时材料和待交付文件分别写入当前域在 `studio.session-files` 中列出的 scratch 和 artifacts。项目材料通常放在 `workspace`，需要在 Studio 宿主机处理的材料使用 `host`。
 
 子代理协作（跨角色合同）：
 - 主代理负责方向、共享契约、架构文档和验收。将可独立交付的调查、实施和验证委派给具备相应权限的角色；简单任务可直接处理。交接时给出目标、约束、基线和可核验的完成条件。

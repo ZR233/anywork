@@ -48,11 +48,23 @@ impl ExecResult {
         resources: &[(CommandCaptureStream, R)],
         receipt: Option<&str>,
     ) -> Result<pl_agent_tool::ToolResult<String>, serde_json::Error> {
+        self.result_with_execution(resources, receipt, None, None)
+    }
+
+    pub fn result_with_execution<R: Serialize>(
+        &self,
+        resources: &[(CommandCaptureStream, R)],
+        receipt: Option<&str>,
+        execution: Option<&serde_json::Value>,
+        output_root: Option<&str>,
+    ) -> Result<pl_agent_tool::ToolResult<String>, serde_json::Error> {
         crate::process::output::projection(
             &self.snapshot,
             resources,
             receipt,
             self.requested_body_bytes,
+            execution,
+            output_root,
         )
     }
 }

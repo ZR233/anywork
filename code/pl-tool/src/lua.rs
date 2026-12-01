@@ -281,6 +281,7 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
     const ALLOWED_KEYS: &[&str] = &[
         "taskId",
         "exitCode",
+        "execution",
         "signal",
         "stdout",
         "stderr",
@@ -289,6 +290,7 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
         "archiveStatus",
         "stdoutFile",
         "stderrFile",
+        "outputRoot",
         "stdoutWasTruncated",
         "stdoutOmittedBytes",
         "stdoutTextLossy",
@@ -312,6 +314,14 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
         _ => return None,
     };
     let signal = map.get("signal").and_then(serde_json::Value::as_i64);
+    let execution = map.get("execution");
+    let domain = execution
+        .and_then(|execution| execution.get("domain"))
+        .and_then(serde_json::Value::as_str);
+    let cwd = execution
+        .and_then(|execution| execution.get("cwd"))
+        .and_then(serde_json::Value::as_str);
+    let output_root = map.get("outputRoot").and_then(serde_json::Value::as_str);
 
     let mut out = String::new();
     match exit_code_num {
@@ -320,6 +330,12 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
     }
     if let Some(sig) = signal {
         out.push_str(&format!(" signal: {sig}"));
+    }
+    if let Some(domain) = domain {
+        out.push_str(&format!(" domain={domain}"));
+    }
+    if let Some(cwd) = cwd {
+        out.push_str(&format!(" cwd={cwd}"));
     }
     if let Some(id) = task_id {
         out.push_str(&format!(" taskId: {id}"));
@@ -358,7 +374,8 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
     ] {
         let truncated = map.get(flag) == Some(&serde_json::Value::Bool(true));
         let lossy = map.get(lossy_key) == Some(&serde_json::Value::Bool(true));
-        if truncated || lossy {
+        let file = map.get(file_key).and_then(serde_json::Value::as_str);
+        if truncated || lossy || file.is_some() {
             let mut parts = Vec::new();
             if truncated {
                 if let Some(omitted) = map.get(omitted_key).and_then(serde_json::Value::as_u64) {
@@ -370,8 +387,15 @@ fn compact_exec_command_object(map: &serde_json::Map<String, serde_json::Value>)
             if lossy {
                 parts.push("textLossy".to_string());
             }
-            if let Some(file) = map.get(file_key).and_then(serde_json::Value::as_str) {
-                parts.push(format!("file={file}"));
+            if let Some(file) = file {
+                let mut location = format!("file={file}");
+                if let Some(domain) = domain {
+                    location.push_str(&format!(" domain={domain}"));
+                }
+                if let Some(root) = output_root {
+                    location.push_str(&format!(" outputRoot={root}"));
+                }
+                parts.push(location);
             }
             meta_lines.push(format!("{label}: {}", parts.join(", ")));
         }

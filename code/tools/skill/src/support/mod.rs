@@ -52,6 +52,19 @@ pub struct ViewedSkill<S, R> {
     pub resource_hint: String,
     pub content: String,
 }
+
+/// Resource locations the host can vouch for when displaying a skill.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SkillResourceLocation<'a> {
+    /// An absolute directory as interpreted by the named execution domain.
+    Directory { domain: &'a str, path: &'a str },
+    /// A provider-owned URL.
+    Url { url: &'a str },
+    /// The provider resolves resources without a known native location.
+    #[default]
+    Provider,
+}
+
 pub trait SkillReader: Send + Sync + 'static {
     type Error: Error + Send + Sync + 'static;
     type Summary: Send + Sync + std::fmt::Debug + 'static;
@@ -61,6 +74,17 @@ pub trait SkillReader: Send + Sync + 'static {
         name: &str,
         cancellation: CancellationToken,
     ) -> impl Future<Output = Result<Document<Self::Summary, Self::ResourceBase>, Self::Error>> + Send;
+    /// Maps a loaded document to a location using the reader's trusted binding.
+    ///
+    /// Only return `Directory` when the path and its actual target domain
+    /// are both known. An opaque provider description alone is insufficient.
+    fn resource_location<'a>(
+        &'a self,
+        _document: &'a Document<Self::Summary, Self::ResourceBase>,
+    ) -> SkillResourceLocation<'a> {
+        SkillResourceLocation::Provider
+    }
+
     fn read_resource(
         &self,
         name: &str,

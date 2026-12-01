@@ -23,6 +23,7 @@ impl std::fmt::Display for ExecutorId {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TargetInfo {
     pub os: String,
+    /// Architecture of the target executor as reported by its Rust build.
     pub arch: String,
     pub home: Option<String>,
     pub initial_directory: String,
@@ -278,4 +279,50 @@ fn command_shell() -> Option<String> {
 #[cfg(windows)]
 fn command_shell() -> Option<String> {
     std::env::var("COMSPEC").ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn remote_executor_uses_the_helpers_reported_architecture() {
+        let local = Executor::local().unwrap();
+        assert_eq!(local.target_info().arch, std::env::consts::ARCH);
+        let remote_arch = if std::env::consts::ARCH == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        };
+        let mut target = local.target_info().clone();
+        target.arch = remote_arch.into();
+        let hello = crate::wire::Hello {
+            wire: crate::wire::VERSION,
+            build: "test-helper".into(),
+            target,
+        };
+        let (client, server) = tokio::io::duplex(4096);
+        let peer = tokio::spawn(async move {
+            let mut connection = h2::server::handshake(server).await.unwrap();
+            let (request, mut response) = connection.accept().await.unwrap().unwrap();
+            assert_eq!(request.uri().path(), "/hello");
+            response
+                .send_response(http::Response::new(()), false)
+                .unwrap()
+                .send_data(serde_json::to_vec(&hello).unwrap().into(), true)
+                .unwrap();
+            assert!(connection.accept().await.is_none());
+        });
+        let remote = tokio::time::timeout(Duration::from_secs(5), Executor::remote(client))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(remote.target_info().arch, remote_arch);
+        remote.close().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), peer)
+            .await
+            .unwrap()
+            .unwrap();
+    }
 }

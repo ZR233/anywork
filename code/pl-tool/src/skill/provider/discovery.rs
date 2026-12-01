@@ -86,6 +86,13 @@ impl SkillDiscoverySources {
         })
     }
 
+    pub(super) fn has_remote_workspace(&self) -> bool {
+        self.scope.providers.iter().any(|provider| {
+            provider.directory_target()
+                == Some(super::SkillDirectoryTarget::Workspace { remote: true })
+        })
+    }
+
     /// Returns the existing source authorization identity for host registration.
     /// Cloning this identity does not grant access or reactivate revoked sources.
     pub fn authorization(&self) -> ToolAuthorization {

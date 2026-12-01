@@ -119,6 +119,8 @@ pub fn projection<R: Serialize>(
     resources: &[(crate::process::CommandCaptureStream, R)],
     task_id: Option<&str>,
     requested: usize,
+    execution: Option<&Value>,
+    output_root: Option<&str>,
 ) -> Result<pl_agent_tool::ToolResult<String>, serde_json::Error> {
     let resource_for = |stream| {
         resources
@@ -267,6 +269,11 @@ pub fn projection<R: Serialize>(
             values.insert(format!("{name}File"), serde_json::to_value(path)?);
         }
     }
+    let output_root = output_root
+        .filter(|_| values.contains_key("stdoutFile") || values.contains_key("stderrFile"));
+    if let Some(root) = output_root {
+        values.insert("outputRoot".into(), root.into());
+    }
 
     let mut text = String::from("Command");
     if let Some(task_id) = task_id {
@@ -283,6 +290,16 @@ pub fn projection<R: Serialize>(
         text.push_str("\nComplete capture resources could not be retained.");
     }
     let mut details = json!({"command": serde_json::to_value(&record)?});
+    if let Some(execution) = execution {
+        data["execution"] = execution.clone();
+        details["execution"] = execution.clone();
+        if let Some(domain) = execution["domain"].as_str() {
+            text.push_str(&format!(" domain={domain}"));
+        }
+    }
+    if let Some(root) = output_root {
+        text.push_str(&format!(" outputRoot={root}"));
+    }
     let needs_recovery = code.is_some();
     if needs_recovery && let Some(task_id) = task_id {
         let id = Value::from(task_id);

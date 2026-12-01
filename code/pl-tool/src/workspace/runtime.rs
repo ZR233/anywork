@@ -1,8 +1,10 @@
 //! Workspace tool resources and shared file mutation leases.
-use crate::workspace::{AgentWorkspace, WorkspaceMutability};
+use crate::{
+    execution_domain::DomainStorageIdentity,
+    workspace::{AgentWorkspace, SessionFiles, WorkspaceMutability},
+};
 use std::{
     fmt,
-    path::PathBuf,
     sync::{Arc, OnceLock},
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
@@ -15,6 +17,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 pub struct ToolWorkspace {
     workspace: AgentWorkspace,
     lsp_runtime: Option<pl_lsp::runtime::LspRuntimeRegistry>,
+    storage: Option<DomainStorageIdentity>,
 }
 
 impl ToolWorkspace {
@@ -22,6 +25,7 @@ impl ToolWorkspace {
         Self {
             workspace,
             lsp_runtime: None,
+            storage: None,
         }
     }
 
@@ -30,6 +34,16 @@ impl ToolWorkspace {
         runtime: Option<pl_lsp::runtime::LspRuntimeRegistry>,
     ) -> Self {
         self.lsp_runtime = runtime;
+        self
+    }
+
+    pub(crate) fn with_session_files(mut self, files: SessionFiles) -> Self {
+        self.workspace = self.workspace.with_session_files(files);
+        self
+    }
+
+    pub fn with_storage_identity(mut self, storage: DomainStorageIdentity) -> Self {
+        self.storage = Some(storage);
         self
     }
 
@@ -77,6 +91,7 @@ impl ToolWorkspace {
             Some(files) => {
                 part(b"session-files");
                 part(files.thread_key().as_bytes());
+                part(if files.is_flat() { b"flat" } else { b"nested" });
             }
         }
         format!("pl.workspace:{}", hex::encode(hash.finalize()))
@@ -103,22 +118,28 @@ impl ToolWorkspace {
 
     /// Acquires the workspace mutation lease shared by file backends for this root.
     pub async fn write_lock(&self) -> WorkspaceWriteGuard {
-        workspace_write_locks()
-            .lock_for(self.workspace.root())
-            .await
+        let key = self
+            .storage
+            .clone()
+            .unwrap_or_else(|| DomainStorageIdentity {
+                stable_endpoint: DomainStorageIdentity::LOCAL_ENDPOINT.into(),
+                canonical_root: dunce::canonicalize(self.root())
+                    .unwrap_or_else(|_| self.root().to_path_buf())
+                    .to_string_lossy()
+                    .into_owned(),
+            });
+        workspace_write_locks().lock_for(key).await
     }
 
-    /// Notifies the bound language service after a successful file mutation.
-    pub async fn notify_changed(&self, path: &std::path::Path) {
-        if let Some(runtime) = &self.lsp_runtime {
-            runtime.notify_file_changed(path).await;
-        }
-    }
-
-    /// Notifies the bound language service after a successful removal.
-    pub async fn notify_deleted(&self, path: &std::path::Path) {
-        if let Some(runtime) = &self.lsp_runtime {
-            runtime.notify_file_deleted(path).await;
+    /// Wait for this workspace's write lease or the caller's cancellation.
+    pub async fn write_lock_until_cancelled(
+        &self,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Result<WorkspaceWriteGuard, any_agent::thread::ThreadError> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(any_agent::thread::ThreadError::Cancelled),
+            guard = self.write_lock() => Ok(guard),
         }
     }
 
@@ -142,22 +163,26 @@ pub type WorkspaceWriteGuard = OwnedMutexGuard<()>;
 
 #[derive(Default)]
 struct WorkspaceWriteLocks {
-    locks: std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<Mutex<()>>>>,
+    locks: std::sync::Mutex<
+        std::collections::HashMap<DomainStorageIdentity, std::sync::Weak<Mutex<()>>>,
+    >,
 }
 
 impl WorkspaceWriteLocks {
-    async fn lock_for(&self, workspace_root: &std::path::Path) -> WorkspaceWriteGuard {
-        let key =
-            std::fs::canonicalize(workspace_root).unwrap_or_else(|_| workspace_root.to_path_buf());
+    async fn lock_for(&self, key: DomainStorageIdentity) -> WorkspaceWriteGuard {
         let lock = {
-            let mut locks = self.locks.lock().unwrap_or_else(|poisoned| {
-                tracing::warn!("workspace write lock was poisoned, recovering");
-                poisoned.into_inner()
-            });
-            locks
-                .entry(key)
-                .or_insert_with(|| Arc::new(Mutex::new(())))
-                .clone()
+            let mut locks = self
+                .locks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            locks.retain(|_, lock| lock.strong_count() > 0);
+            if let Some(lock) = locks.get(&key).and_then(std::sync::Weak::upgrade) {
+                lock
+            } else {
+                let lock = Arc::new(Mutex::new(()));
+                locks.insert(key, Arc::downgrade(&lock));
+                lock
+            }
         };
         lock.lock_owned().await
     }
@@ -166,4 +191,37 @@ impl WorkspaceWriteLocks {
 fn workspace_write_locks() -> &'static WorkspaceWriteLocks {
     static LOCKS: OnceLock<WorkspaceWriteLocks> = OnceLock::new();
     LOCKS.get_or_init(WorkspaceWriteLocks::default)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn shared_endpoint_roots_serialize_without_blocking_another_endpoint() {
+        let target = |endpoint: &str, root: &str| {
+            ToolWorkspace::new(AgentWorkspace::local(root)).with_storage_identity(
+                DomainStorageIdentity {
+                    stable_endpoint: endpoint.into(),
+                    canonical_root: root.into(),
+                },
+            )
+        };
+        let project = target("project", "/same/repo");
+        let alias = target("project", "/same/repo");
+        let independent = target("another-machine", "/same/repo");
+        let owner = project.write_lock().await;
+        let cancel = CancellationToken::new();
+        let mut alias_waiter = Box::pin(alias.write_lock_until_cancelled(&cancel));
+        assert!(futures::poll!(alias_waiter.as_mut()).is_pending());
+        assert!(futures::poll!(Box::pin(independent.write_lock()).as_mut()).is_ready());
+        cancel.cancel();
+        assert_eq!(
+            alias_waiter.await.unwrap_err().to_string(),
+            any_agent::thread::ThreadError::Cancelled.to_string()
+        );
+        drop(owner);
+        assert!(futures::poll!(Box::pin(alias.write_lock()).as_mut()).is_ready());
+    }
 }

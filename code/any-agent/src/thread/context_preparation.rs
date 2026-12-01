@@ -16,6 +16,7 @@ pub struct ContextPreparationRequest {
     /// This step has already committed its capacity recovery replacement.
     pub compaction_applied: bool,
     pub committed_context: ContextSnapshot,
+    /// Latest facts at admission, including facts installed with the current runtime binding.
     pub current_facts: Arc<[RuntimeFact]>,
     pub extensions: Arc<BTreeMap<String, ExtensionRecord>>,
     pub extension_sequence: u64,
@@ -90,6 +91,8 @@ pub enum ContextPreparation {
         /// Producer accounting only; committed if the candidate is cancelled or rejected.
         rejected_mutations: Vec<ExtensionMutation>,
         replacement: Option<ReplaceContext>,
+        /// Complete current fact set after preparation. Carry through installed facts that this
+        /// hook does not own so that context replacement restores them with the new window.
         facts: Vec<RuntimeFact>,
         mutations: Vec<ExtensionMutation>,
         /// Host-owned visibility restriction for this request. It can only remove registered tools.

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pl_patch::{
     PatchBackend, PatchError, PatchFileChange, PatchOutcome, PatchPathDisplay, PatchResult,
-    apply_patch,
+    affected_paths, apply_patch, split_patch_domain,
 };
 use tempfile::TempDir;
 
@@ -411,16 +411,106 @@ async fn parse_rejects_multiple_patch_blocks() {
 }
 
 #[tokio::test]
-async fn parse_accepts_environment_id_preamble() {
-    // 与 Codex 兼容的共同契约（Codex parser.rs 同样支持 `environment_id?` 前导）。
-    // 本地依据：code/pl-patch/src/parse.rs:91-99；对照 Codex parser.rs:6、streaming_parser.rs:85-100。
-    let backend = TestBackend::new();
+async fn single_target_rejects_routing_headers_before_writes() {
+    for (header, diagnostic) in [
+        ("*** Domain: host", "single-target"),
+        ("*** Environment ID: main", "obsolete"),
+    ] {
+        let backend = TestBackend::new();
+        let patch = wrap_patch(&format!("{header}\n*** Add File: hello.txt\n+hello"));
+        let error = apply_patch(&patch, &backend).await.unwrap_err();
+        assert!(error.message().contains(diagnostic), "{error}");
+        assert!(!backend.path("hello.txt").exists());
+    }
+}
 
-    backend
-        .apply("*** Environment ID: main\n*** Add File: hello.txt\n+hello")
-        .await;
+#[tokio::test]
+async fn route_extraction_preserves_patch_text_and_prefixed_content() {
+    let body = "*** Add File: hello.txt\n+*** Domain: literal\n+*** Environment ID: literal\n+*** Begin Patch\n+*** End Patch\n+ends in spaces  ";
+    let clean = wrap_patch(body);
+    let routed = wrap_patch(&format!("*** Domain: cloud-gpu-1\n{body}"));
+    let crlf_routed = routed.replace('\n', "\r\n");
+    let crlf_clean = clean.replace('\n', "\r\n");
+    let max_domain = "a".repeat(64);
+    let max_domain_patch = wrap_patch(&format!("*** Domain: {max_domain}\n{body}"));
+    for (input, domain, expected_text) in [
+        (clean.clone(), None, clean.clone()),
+        (routed.clone(), Some("cloud-gpu-1"), clean.clone()),
+        (max_domain_patch, Some(max_domain.as_str()), clean.clone()),
+        (
+            format!("<<'EOF'\r\n{crlf_routed}\r\nEOF"),
+            Some("cloud-gpu-1"),
+            format!("{crlf_clean}\r\n"),
+        ),
+        (
+            format!("apply_patch <<'EOF'\n{routed}\nEOF"),
+            Some("cloud-gpu-1"),
+            format!("{clean}\n"),
+        ),
+    ] {
+        let backend = TestBackend::new();
+        let (requested_domain, stripped) = split_patch_domain(&input).unwrap();
+        assert_eq!(requested_domain.as_deref(), domain);
+        assert_eq!(stripped, expected_text);
+        assert_eq!(affected_paths(&stripped).unwrap()[0].path, "hello.txt");
+        apply_patch(&stripped, &backend).await.unwrap();
+        assert_eq!(
+            backend.read("hello.txt"),
+            "*** Domain: literal\n*** Environment ID: literal\n*** Begin Patch\n*** End Patch\nends in spaces  \n"
+        );
+    }
+}
 
-    assert_eq!(backend.read("hello.txt"), "hello\n");
+#[test]
+fn route_extraction_rejects_invalid_headers_and_patch_blocks() {
+    let add = "*** Add File: hello.txt\n+hello";
+    let clean = wrap_patch(add);
+    for (input, diagnostic) in [
+        (
+            wrap_patch(&format!("*** Environment ID: old\n{add}")),
+            "obsolete",
+        ),
+        (
+            wrap_patch(&format!("*** Domain: \n{add}")),
+            "cannot be empty",
+        ),
+        (
+            wrap_patch(&format!("*** Domain: host\n*** Domain: workspace\n{add}")),
+            "more than one",
+        ),
+        (
+            wrap_patch(&format!("{add}\n*** Domain: host")),
+            "immediately after",
+        ),
+        (
+            wrap_patch(&format!("\n*** Domain: host\n{add}")),
+            "immediately after",
+        ),
+        (format!("*** Domain: host\n{clean}"), "immediately after"),
+        (
+            format!("<<EOF\n{clean}\n{clean}\nEOF"),
+            "multiple patch blocks",
+        ),
+        (format!("{clean}\n*** End Patch"), "multiple patch blocks"),
+        (
+            wrap_patch("*** Domain: workspace\n*** File: wrong.txt"),
+            "invalid hunk header",
+        ),
+    ] {
+        let error = split_patch_domain(&input).unwrap_err();
+        assert!(error.message().contains(diagnostic), "{input:?}: {error}");
+    }
+    let too_long = "a".repeat(65);
+    for invalid in [
+        " host", "host ", "a/b", "a\\b", "..", "h\tost", "a\0b", "域", &too_long,
+    ] {
+        let patch = wrap_patch(&format!("*** Domain: {invalid}\n{add}"));
+        let error = split_patch_domain(&patch).unwrap_err();
+        assert!(
+            error.message().contains("1–64 ASCII"),
+            "{invalid:?}: {error}"
+        );
+    }
 }
 
 #[tokio::test]

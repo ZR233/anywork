@@ -399,7 +399,6 @@ impl StudioThreadFactory {
             super::native_assembly::NativeModelAvailability::Bind,
         )?;
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {
-            workspace: &prepared_tools.workspace,
             preparation_guard: prepared_tools.binding_guard.take(),
             agent_controls: Vec::new(),
             max_model_steps: Self::CHILD_MODEL_STEP_LIMIT,
@@ -498,6 +497,70 @@ impl StudioChildResources for StudioThreadFactory {
 }
 
 impl StudioThreadFactory {
+    /// A failed activation has no implicit archive grant. Only an actual durable archive
+    /// scope may retain its newly allocated host root; otherwise its preparation settles it.
+    pub(crate) async fn retire_failed_preparation(
+        &self,
+        record: &crate::studio::store::thread_preparation::ThreadPreparationRecord,
+        usage: Option<&crate::studio::WorkspaceUsageLease>,
+    ) -> Result<(), ThreadAssemblyError> {
+        use crate::studio::store::{
+            thread_archive::{ArchivePhase, ArchiveScope},
+            thread_preparation::PreparationDisposition,
+        };
+        let id = &record.identity.thread_id;
+        if record.published || !record.stopped || record.deletion_stopped {
+            return Err(ThreadAssemblyError::Identity(
+                "failed allocation has no ordinary unpublished stop ACK".into(),
+            ));
+        }
+        let mut archived = false;
+        for scope in [
+            ArchiveScope::Thread(record.identity.root_id.clone()),
+            ArchiveScope::Workspace(record.identity.workspace_id.clone()),
+        ] {
+            if let Some(operation) = self
+                .services
+                .store
+                .thread_archive(&scope)
+                .await
+                .map_err(|error| resource_error("read failed preparation archive owner", error))?
+                && operation.phase != ArchivePhase::Published
+                && operation
+                    .private_members
+                    .iter()
+                    .any(|member| member.identity == record.identity)
+            {
+                archived = true;
+            }
+        }
+        if archived
+            || self
+                .services
+                .store
+                .host_execution_allocation(id)
+                .await
+                .map_err(|error| resource_error("read failed preparation host allocation", error))?
+                .is_none()
+        {
+            return self.retire_archive_preparation(record).await;
+        }
+        self.services
+            .store
+            .set_preparation_disposition(id, PreparationDisposition::Remove)
+            .await
+            .map_err(|error| resource_error("retain failed allocation removal owner", error))?;
+        self.discard_prepared_workspace(id, usage)
+            .await
+            .map_err(|error| resource_error("settle failed preparation allocations", error))?;
+        self.services
+            .store
+            .confirm_preparation_retirement(id)
+            .await
+            .map_err(|error| resource_error("confirm failed allocation retirement", error))?;
+        Ok(())
+    }
+
     pub(crate) async fn retire_archive_preparation(
         &self,
         record: &crate::studio::store::thread_preparation::ThreadPreparationRecord,

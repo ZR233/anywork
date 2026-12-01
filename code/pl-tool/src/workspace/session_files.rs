@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct SessionFiles {
     thread_key: String,
+    flat: bool,
 }
 
 impl SessionFiles {
@@ -27,7 +28,20 @@ impl SessionFiles {
         let digest = Sha256::digest(thread_id.as_ref().as_bytes());
         Self {
             thread_key: hex::encode(digest),
+            flat: false,
         }
+    }
+
+    /// Uses an already allocated session root as the execution domain's default cwd.
+    pub fn flat(thread_id: impl AsRef<str>) -> Self {
+        Self {
+            flat: true,
+            ..Self::new(thread_id)
+        }
+    }
+
+    pub fn is_flat(&self) -> bool {
+        self.flat
     }
 
     /// Hex SHA-256 of the original Thread identity.
@@ -38,14 +52,16 @@ impl SessionFiles {
     /// Portable relative spelling also used by a Windows host's Linux executor.
     /// Native filesystem APIs on each supported host accept these separators.
     fn relative(&self, suffix: &str) -> PathBuf {
-        let root = format!(".anywork/sessions/{}", self.thread_key);
-        PathBuf::from(if suffix.is_empty() {
-            root
-        } else {
-            format!("{root}/{suffix}")
-        })
+        match (self.flat, suffix.is_empty()) {
+            (true, true) => PathBuf::from("."),
+            (true, false) => PathBuf::from(suffix),
+            (false, true) => PathBuf::from(format!(".anywork/sessions/{}", self.thread_key)),
+            (false, false) => {
+                PathBuf::from(format!(".anywork/sessions/{}/{suffix}", self.thread_key))
+            }
+        }
     }
-    /// `.anywork/sessions/<thread-key>` relative to the workspace root.
+    /// The session root relative to the execution domain's default cwd.
     pub fn root(&self) -> PathBuf {
         self.relative("")
     }

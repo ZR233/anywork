@@ -28,13 +28,13 @@ SSH EOF、SSH 退出、h2 致命错误或 Disconnect 使 owner 一次进入 Clos
 
 write 必须显式 finish 才校验长度、flush 和发布；flush 不发布，shutdown 返回 Unsupported。ReplaceAtomic 与 CreateNew 使用同目录临时文件，分别原子替换或排他发布；取消或不完整传输保留旧目标。Append 允许留下已写前缀。响应丢失可能发生在发布之后，只报告未知。单执行器复制一次在目标端完成，递归复制不跟随符号链接，复制链接项本身；其他重解析点明确拒绝；跨执行器由产品泵送 reader 到 writer。Overwrite 合并目录并保留无关目标项；FailIfExists 在目标 OS 发布时排他拒绝已有目标，rename 跨设备明确失败，不降级为复制再删除。排他重命名复用目标系统能力：[Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)、[Apple RENAME_EXCL](https://developer.apple.com/documentation/foundation/urlresourcekey/volumesupportsexclusiverenamingkey)、[Windows MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)，底层不支持时保留原始错误。
 
-补丁文本一次送至目标，由共享 `pl-patch` 算法按顺序执行。16 MiB 请求和 1 MiB 报告分别预检；不提供跨文件事务。产品在同一写锁内预检 Add/Delete/Update 和 Move 两端的冻结授权及可写目录，返回有序报告或结构化部分失败，按实际已知变更通知 LSP，不重放。已经开始的 native I/O 由登记任务持有并等待，取消观察不丢弃在途系统操作。
+补丁文本由工具层在单一入口提取可选 `*** Domain: <domain>` 路由头并剥离后，将不含路由头的干净补丁一次送至目标执行器，由共享 `pl-patch` 算法按顺序执行；`pl-remote-helper` 等单目标执行后端收到任何 `*** Domain:` 路由头必须显式拒绝（不升级 helper 线协议版本，不静默忽略或二次路由）。16 MiB 请求和 1 MiB 报告分别预检；不提供跨文件事务。产品按 `(stable_endpoint_identity, canonical_target_path)` 持有协同写锁（并观察取消），预检 Add/Delete/Update 和 Move 两端的只读约束及显式 `writablePaths`（不因路径位于工作区外而跳过 `writablePaths` 检查），返回有序报告或结构化部分失败，并仅向绑定同一物理执行器且匹配订阅根目录的 LSP 监听器发送变更通知，不重放。已经开始的 native I/O 由登记任务持有并等待，取消观察不丢弃在途系统操作。
 
 HTTP 在选择的执行侧由 reqwest 发起，使用该侧 DNS、代理、TLS 和 token 环境。状态码、多值原始头和响应体交给 MCP；显式 Authorization 优先。Host 默认仅同源 307/308，SSH 默认不重定向。JSON 可复用有限字节，流式请求不整份缓存。合法提前响应可停止未完成上传并保留完整响应；取消本次交换不关闭共享连接。
 
 ## 22.3 工具装配与 SSH 配置
 
-模型使用相同工具名称与结构。普通 exec、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child；server 不解析 MCP/LSP。文件工具与临时目录通过同一个 `ExecutorWorkspaceFileBackend` 操作两种执行位置，命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
+模型使用相同工具名称与结构。SSH 原生会话同时装配默认 `workspace`（远端目标机）与 `host`（Studio 宿主机）两个执行域，并经 `TargetInfo.arch` 透传远端真实架构；`exec_command`（`domain` 字段）与 `apply_patch`（`*** Domain:` 头）共享同一多域能力，且都不附加“禁止越出工作区”的范围封锁。普通 exec、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child；server 不解析 MCP/LSP。文件工具与临时目录通过同一个 `ExecutorWorkspaceFileBackend` 操作各执行域（SSH 远端工作区与 `<Studio home>/host-workspaces/<ws-key>/<thread-key>/` 彼此独立），命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
 
 Windows 本地 `TargetPath` 的相对路径投影按完整组件比较，并识别同一盘符或 UNC 卷的常规与 verbatim 前缀。长文件的 canonical 结果可能必须保留 `\\?\`，即使工作区根可以简化；比较不改变实际 I/O 路径、不折叠文件名大小写或 `..`，仍须先执行原有物理路径与链接边界校验。
 
@@ -60,7 +60,7 @@ Host <alias>
 
 SSH 项目支持 local 与 worktree；后者在远端仓库的 `.anywork/worktrees/<root-thread-id>/session` 中建立受管 Git 工作树。租约与生命周期按 [12.5](./12-collaboration.md#125-git-工作树worktree生命周期与故障恢复)，归档清理按 [17.16](./17-studio-storage.md#1716-会话归档与临时数据清理)。离线不表示目录不存在，失败保留原责任；不以递归目录删除兜底 Git 移除，也不清理未知目录或用户原件。
 
-持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。权限由真实工作区边界、调用授权和 writablePaths 决定；仅因为执行位置为 SSH 不强加 WorkspaceOnly。Host 授权仅能放宽 HostPermitted，不能放宽只读或真实 confined 边界。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。
+持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给所选执行域绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。执行域（`domain`）仅选择目标机器，不再保留 `CommandAccess`（`WorkspaceOnly` / `HostGranted` / `HostApproval`）或 `allow_workspace_escape`；专用工作区文件工具继续遵守真实 `Confined` 边界，`apply_patch` 与 `exec_command` 不设越出工作区限制但仍严格执行只读约束、显式 `writablePaths` 写纪律与存在目录校验。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。
 
 SSH 固定使用 `-T/-x` 与建连超时，不注入 ServerAliveInterval/ServerAliveCountMax，用户 OpenSSH 配置继续生效。应用关闭先等待依赖 SSH 的工具、MCP/LSP 和生产者，再关闭 SSH owner。顶栏外部终端是用户独立启动的交互会话，不承载本协议、不随 Studio 退出终止。SSH 项目技能与桌面只读用户／系统来源的合并规则见 [10](./10-skills.md)。
 

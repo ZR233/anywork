@@ -874,6 +874,15 @@ impl Owner {
                 let result = self.report_tool_progress(caller, executor, update);
                 let _ = reply.send(result);
             }
+            LoopEvent::ToolExecutionMetadata {
+                caller,
+                executor,
+                execution,
+                reply,
+            } => {
+                let result = self.report_tool_execution_metadata(caller, executor, execution);
+                let _ = reply.send(result);
+            }
             LoopEvent::ToolOutputStorageFault {
                 caller,
                 executor,

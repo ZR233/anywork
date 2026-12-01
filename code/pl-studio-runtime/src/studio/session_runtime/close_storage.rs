@@ -148,7 +148,19 @@ impl SessionRuntime {
             .map_err(preparation_storage_error)?
             .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
         match purpose {
-            ClosePurpose::Preserve => services.factory.retire_archive_preparation(&record).await?,
+            ClosePurpose::Preserve => {
+                let usage = workspace.take();
+                if let Err(error) = services
+                    .factory
+                    .retire_failed_preparation(&record, usage.as_ref())
+                    .await
+                {
+                    if let Some(usage) = &usage {
+                        workspace.retain(usage);
+                    }
+                    return Err(error);
+                }
+            }
             ClosePurpose::Delete => services.factory.retire_deleted_preparation(&record).await?,
         }
         drop(workspace.take());
@@ -314,7 +326,7 @@ impl SessionRuntime {
                 services.store.thread_preparation(id).await
             }
             .map_err(preparation_storage_error)?;
-            if !record.is_some_and(|record| !record.published) {
+            if !record.as_ref().is_some_and(|record| !record.published) {
                 return Ok(());
             }
             if purpose == ClosePurpose::Delete {
@@ -327,6 +339,25 @@ impl SessionRuntime {
             }
             .map_err(preparation_storage_error)?;
             if retired {
+                use crate::studio::store::thread_preparation::PreparationDisposition;
+                let pending_host = purpose == ClosePurpose::Preserve
+                    && record.as_ref().is_some_and(|record| {
+                        matches!(
+                            record.disposition,
+                            PreparationDisposition::Pending | PreparationDisposition::Remove
+                        )
+                    })
+                    && services
+                        .store
+                        .host_execution_allocation(id)
+                        .await
+                        .map_err(preparation_storage_error)?
+                        .is_some_and(|allocation| !allocation.removed);
+                if pending_host {
+                    // Runtime close is complete; the retained preparation must still settle
+                    // its two allocations before its independent retirement can be ACKed.
+                    return Ok(());
+                }
                 services
                     .store
                     .confirm_preparation_retirement(id)

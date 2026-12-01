@@ -8,7 +8,7 @@ use any_agent::{
     tool::{ToolOutput, opaque::ToolError},
 };
 use pl_agent_tool::typed::{TypedTool, decode_json};
-use pl_tool_skill::support::{Document, SkillReader};
+use pl_tool_skill::support::{Document, SkillReader, SkillResourceLocation};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -59,27 +59,52 @@ impl ThreadSkillTool {
         }
     }
 }
+#[derive(Debug, serde::Serialize)]
+#[serde(transparent)]
+struct CatalogResourceBase {
+    base: SkillResourceBase,
+    #[serde(skip)]
+    directory: Option<(&'static str, std::path::PathBuf)>,
+}
+
 #[derive(Debug)]
 struct CatalogReader(FrozenSkillCatalog);
 impl SkillReader for CatalogReader {
     type Error = pl_protocol::PureError;
     type Summary = SkillSummary;
-    type ResourceBase = SkillResourceBase;
+    type ResourceBase = CatalogResourceBase;
     async fn load(
         &self,
         name: &str,
         cancellation: CancellationToken,
-    ) -> Result<Document<SkillSummary, SkillResourceBase>, Self::Error> {
+    ) -> Result<Document<SkillSummary, CatalogResourceBase>, Self::Error> {
         let document = self
             .0
             .load(name, SkillLoadInvocation::Model, cancellation)
             .await?;
         Ok(Document {
             name: document.summary.name.clone(),
-            resource_base: document.summary.resource_base.clone(),
+            resource_base: CatalogResourceBase {
+                base: document.summary.resource_base.clone(),
+                directory: self.0.directory_resource_location(&document.summary),
+            },
             summary: document.summary,
             content: document.content,
         })
+    }
+    fn resource_location<'a>(
+        &'a self,
+        document: &'a Document<SkillSummary, CatalogResourceBase>,
+    ) -> SkillResourceLocation<'a> {
+        if let Some((domain, directory)) = &document.resource_base.directory
+            && let Some(path) = directory.to_str()
+        {
+            return SkillResourceLocation::Directory { domain, path };
+        }
+        match &document.resource_base.base {
+            SkillResourceBase::Url { url } => SkillResourceLocation::Url { url },
+            _ => SkillResourceLocation::Provider,
+        }
     }
     async fn read_resource(
         &self,
@@ -340,4 +365,100 @@ pub fn native_skill_view_effect(
             payload,
         }]),
     )
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::skill::{
+        FileSystemSkillProvider, SkillDirectorySource, SkillProviderRequest, SkillRegistry,
+        SkillSourceKind, SkillsConfig,
+    };
+    use crate::workspace_file::ExecutorWorkspaceFileBackend;
+    use pl_agent_tool::Tool;
+
+    #[tokio::test]
+    async fn directory_skill_previews_use_the_actual_source_domain() -> anyhow::Result<()> {
+        let project = crate::test_fixture_remote::Helper::start(
+            crate::test_fixture_helper::remote_helper_executable(),
+        )
+        .await?;
+        let host = tempfile::tempdir()?;
+        let result = async {
+            let project_dir = project.root.path().join(".agents/skills/from-project");
+            let host_dir = host.path().join("from-host");
+            for (path, name) in [(&project_dir, "from-project"), (&host_dir, "from-host")] {
+                std::fs::create_dir_all(path)?;
+                std::fs::write(
+                    path.join("SKILL.md"),
+                    format!("---\nname: {name}\ndescription: source\n---\nbody for {name}\n"),
+                )?;
+            }
+            let registry = SkillRegistry::new();
+            let _registration =
+                registry.register(Arc::new(FileSystemSkillProvider::from_directories(
+                    "local-skills",
+                    vec![SkillDirectorySource {
+                        source: SkillSourceKind::User,
+                        root: host.path().to_owned(),
+                    }],
+                )?))?;
+            let local_project =
+                ExecutorWorkspaceFileBackend::local(project.root.path().to_owned(), false).await?;
+            for (backend, host_domain) in [
+                (project.files.clone(), "host"),
+                (local_project, "workspace"),
+            ] {
+                let catalog = registry
+                    .discover_project(
+                        SkillProviderRequest {
+                            workspace_root: project.root.path().to_owned(),
+                            config: SkillsConfig::default(),
+                            system_dir: None,
+                            cancellation: CancellationToken::new(),
+                        },
+                        Arc::new(backend),
+                    )
+                    .await?;
+                let kind = ThreadSkillKind::View;
+                let tool =
+                    ThreadSkillTool::new(catalog.discovery_sources(), kind, kind.declaration());
+                for (name, dir, domain) in [
+                    ("from-project", &project_dir, "workspace"),
+                    ("from-host", &host_dir, host_domain),
+                ] {
+                    let result = tool
+                        .execute(
+                            OpaquePayload::new(
+                                "application/json",
+                                1,
+                                serde_json::json!({"name":name}).to_string(),
+                            )?,
+                            crate::invocation::WorkspaceInvocation {
+                                owner_id: "skill-domain-test".into(),
+                                call_id: name.into(),
+                                cancellation: CancellationToken::new(),
+                                grant: Default::default(),
+                                tasks: None,
+                            },
+                        )
+                        .await?;
+                    let ContextContent::Text { text } = &result.content()[0] else {
+                        panic!("skill has a text preview");
+                    };
+                    let expected = format!(
+                        "Directory {:?} on execution domain {domain:?}.",
+                        dir.to_str().unwrap()
+                    );
+                    assert!(text.contains(&expected), "{text}");
+                }
+            }
+            anyhow::Ok(())
+        }
+        .await;
+        let closed = project.close().await;
+        result?;
+        closed?;
+        Ok(())
+    }
 }

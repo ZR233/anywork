@@ -45,6 +45,8 @@ mod mcp_remote_and_lifecycle;
 mod mcp_stdio;
 #[path = "integration/mcp_stdio_lifecycle.rs"]
 mod mcp_stdio_lifecycle;
+#[path = "integration/patch_provider_declarations.rs"]
+mod patch_provider_declarations;
 #[cfg(target_os = "linux")]
 #[path = "integration/remote_directory.rs"]
 mod remote_directory;

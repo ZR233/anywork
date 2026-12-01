@@ -168,6 +168,20 @@ pub(in crate::studio::thread_projection) fn tool_bytes(tool: &ThreadToolItem) ->
                 .saturating_add(state.output().map_or(0, tool_output_bytes));
         }
     }
+    if let Some(execution) = tool.execution() {
+        bytes = bytes.saturating_add(execution.domain.len() as u64);
+        for value in [
+            &execution.requested_domain,
+            &execution.target_label,
+            &execution.transport,
+            &execution.resolved_cwd,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            bytes = bytes.saturating_add(value.len() as u64);
+        }
+    }
     if let Some(user_input) = tool.user_input() {
         bytes = bytes.saturating_add(user_input_bytes(user_input));
     }

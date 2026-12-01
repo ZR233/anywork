@@ -225,6 +225,7 @@ fn descriptor(
         ExecutionShape::Tool(tool) => {
             let invocation = tool.invocation();
             ItemDescriptor::Tool(ToolDescriptor {
+                execution: tool.execution().cloned(),
                 invocation: ToolInvocation {
                     tool_call_id: invocation.tool_call_id().to_owned(),
                     call_id: invocation.call_id().map(str::to_owned),

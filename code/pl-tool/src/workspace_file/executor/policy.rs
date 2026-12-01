@@ -9,6 +9,21 @@ impl ExecutorWorkspaceFileBackend {
         path: TargetPath,
         follow_final: bool,
     ) -> std::result::Result<TargetPath, WorkspaceFileError> {
+        let access = if self.allow_workspace_escape {
+            crate::workspace::PathAccess::External
+        } else {
+            crate::workspace::PathAccess::Workspace
+        };
+        self.resolve_target(path, follow_final, access).await
+    }
+
+    pub(super) async fn resolve_target(
+        &self,
+        path: TargetPath,
+        follow_final: bool,
+        access: crate::workspace::PathAccess,
+    ) -> std::result::Result<TargetPath, WorkspaceFileError> {
+        let confined = access == crate::workspace::PathAccess::Workspace;
         if let Some(metadata) = self.executor.fs().symlink_metadata(&self.root).await? {
             if metadata.is_symlink {
                 return Err(WorkspaceFileError::Policy(
@@ -27,13 +42,7 @@ impl ExecutorWorkspaceFileBackend {
                 ));
             }
         }
-        let separators: &[_] = if self.executor.target_info().os == "windows" {
-            &['/', '\\']
-        } else {
-            &['/']
-        };
-        if !self.allow_workspace_escape && path.as_str().split(separators).any(|part| part == "..")
-        {
+        if confined && self.has_parent_component(path.as_str()) {
             return Err(WorkspaceFileError::Policy(
                 "path escapes the workspace".into(),
             ));
@@ -91,7 +100,7 @@ impl ExecutorWorkspaceFileBackend {
                 self.executor.join_path(&self.root, &tail)?
             }
         };
-        if !self.allow_workspace_escape
+        if confined
             && self
                 .executor
                 .relative_path(&self.root, &resolved)?
@@ -103,7 +112,12 @@ impl ExecutorWorkspaceFileBackend {
         }
         Ok(resolved)
     }
+
     pub(crate) async fn ensure_writable(&self, path: &TargetPath) -> Result<()> {
+        self.check_write_scope(path, false).await
+    }
+
+    pub(super) async fn check_write_scope(&self, path: &TargetPath, patch: bool) -> Result<()> {
         let Some(workspace) = &self.workspace else {
             return Ok(());
         };
@@ -112,59 +126,23 @@ impl ExecutorWorkspaceFileBackend {
         let Some(paths) = policy.writable_paths() else {
             return Ok(());
         };
-        if self
-            .executor
-            .relative_path(&self.root, path)
-            .map_err(file_error)?
-            .is_none()
-        {
-            return Ok(());
-        }
-        let mut allowed = paths
-            .iter()
-            .map(|p| {
-                p.to_str()
-                    .map(|path| {
-                        if self.executor.target_info().os == "windows" {
-                            path.to_owned()
-                        } else {
-                            path.replace(std::path::MAIN_SEPARATOR, "/")
-                        }
-                    })
-                    .ok_or_else(|| file_error("writable path is not UTF-8"))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        if let Some(files) = policy.session_files() {
-            for relative in [files.scratch(), files.artifacts()] {
-                allowed.push(
-                    self.executor
-                        .join_path(
-                            &self.root,
-                            relative
-                                .to_str()
-                                .ok_or_else(|| file_error("session path is not UTF-8"))?,
-                        )
-                        .map_err(file_error)?
-                        .as_str()
-                        .into(),
-                );
-            }
-        }
-        for allowed in allowed {
-            let allowed = self
-                .bound(
-                    self.executor
-                        .join_path(&self.root, &allowed)
-                        .map_err(file_error)?,
-                    true,
-                )
-                .await
-                .map_err(file_error)?;
-            if self
+        let within = |root: &TargetPath| -> Result<bool> {
+            Ok(self
                 .executor
-                .relative_path(&allowed, path)
+                .relative_path(root, path)
                 .map_err(file_error)?
-                .is_some()
+                .is_some_and(|relative| !self.has_parent_component(&relative)))
+        };
+        if within(&self.root)? {
+            for allowed in paths {
+                if within(&self.resolve_allowed(allowed).await?)? {
+                    return Ok(());
+                }
+            }
+            if let Some(files) = policy.session_files()
+                && (within(&self.resolve_allowed(&files.artifacts()).await?)?
+                    || (within(&self.resolve_allowed(&files.scratch()).await?)?
+                        && (!patch || !within(&self.resolve_allowed(&files.commands()).await?)?)))
             {
                 return Ok(());
             }
@@ -172,5 +150,33 @@ impl ExecutorWorkspaceFileBackend {
         Err(file_error(
             "path is outside the directory Agent writablePaths boundary",
         ))
+    }
+
+    pub(super) fn has_parent_component(&self, path: &str) -> bool {
+        if self.executor.target_info().os == "windows" {
+            path.split(['/', '\\']).any(|part| part == "..")
+        } else {
+            path.split('/').any(|part| part == "..")
+        }
+    }
+
+    async fn resolve_allowed(&self, path: &std::path::Path) -> Result<TargetPath> {
+        let path = path
+            .to_str()
+            .ok_or_else(|| file_error("writable path is not UTF-8"))?;
+        let path = if cfg!(windows) && self.executor.target_info().os != "windows" {
+            path.replace('\\', "/")
+        } else {
+            path.to_owned()
+        };
+        self.resolve_target(
+            self.executor
+                .join_path(&self.root, &path)
+                .map_err(file_error)?,
+            true,
+            crate::workspace::PathAccess::Workspace,
+        )
+        .await
+        .map_err(file_error)
     }
 }

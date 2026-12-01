@@ -56,30 +56,29 @@ pub(crate) struct ApprovalPrompt {
     pub working_directory: Option<String>,
 }
 
-fn validated_command_input(
+/// Commands and patches validate and authorize the selected domain in their frozen tool.
+pub(crate) fn execution_routes_authorize(
     name: &str,
     input: &OpaquePayload,
-) -> Result<Option<pl_tool::exec::ValidatedExecInput>, ToolError> {
-    if name == pl_tool::exec::TOOL_EXEC {
-        return pl_tool::exec::parse_and_validate_exec_input(input.content())
-            .map(Some)
-            .map_err(pl_tool::exec::ExecInputError::into_tool_error);
+) -> Result<bool, ToolError> {
+    match name {
+        pl_tool::exec::TOOL_EXEC => {
+            pl_tool::exec::parse_and_validate_exec_input(input.content())
+                .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
+        }
+        pl_tool::exec::TOOL_WRITE_STDIN => {
+            pl_tool::exec::parse_and_validate_stdin_input(input.content())
+                .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
+        }
+        pl_tool::workspace_file::TOOL_APPLY_PATCH => {}
+        _ => return Ok(false),
     }
-    if name == pl_tool::exec::TOOL_WRITE_STDIN {
-        pl_tool::exec::parse_and_validate_stdin_input(input.content())
-            .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
-    }
-    Ok(None)
+    Ok(true)
 }
 
 impl StudioExecutionPolicy {
     fn denied(&self, reason: impl Into<String>) -> ToolError {
-        let error = PermissionDenied(reason.into());
-        if self.tool_id == pl_tool::exec::TOOL_EXEC {
-            pl_tool::exec::permission_denied(error)
-        } else {
-            ToolError::new(error)
-        }
+        ToolError::new(PermissionDenied(reason.into()))
     }
 }
 
@@ -92,6 +91,9 @@ impl ExecutionPolicy for StudioExecutionPolicy {
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
+        if execution_routes_authorize(&self.tool_id, input)? {
+            return Ok(ExecutionGrant::default());
+        }
         if matches!(self.options.host, ApprovalHost::Remote) {
             return authorize_remote_workspace(
                 &self.tool_id,
@@ -101,7 +103,6 @@ impl ExecutionPolicy for StudioExecutionPolicy {
             )
             .await;
         }
-        let exec = validated_command_input(&self.tool_id, input)?;
         let may_escape = matches!(self.options.host, ApprovalHost::Local)
             && self
                 .options
@@ -121,12 +122,10 @@ impl ExecutionPolicy for StudioExecutionPolicy {
         let name = self.tool_id.clone();
         let raw = input.content().to_owned();
         let root = self.options.workspace.root().to_owned();
-        let assessment = tokio::task::spawn_blocking(move || match exec {
-            Some(input) => pl_tool::approval::assess_exec(&input, &root),
-            None => pl_tool::approval::assess(&name, &raw, &root),
-        })
-        .await
-        .map_err(ToolError::new)?;
+        let assessment =
+            tokio::task::spawn_blocking(move || pl_tool::approval::assess(&name, &raw, &root))
+                .await
+                .map_err(ToolError::new)?;
         if !assessment.requested_access.allows_external() {
             return Ok(ExecutionGrant::default());
         }
@@ -200,27 +199,19 @@ pub(crate) async fn authorize_remote_workspace(
     mode: PermissionMode,
     root: &std::path::Path,
 ) -> Result<ExecutionGrant, ToolError> {
-    let is_exec = name == pl_tool::exec::TOOL_EXEC;
-    let exec = validated_command_input(name, input)?;
-    if mode == PermissionMode::FullAccess {
+    if execution_routes_authorize(name, input)? || mode == PermissionMode::FullAccess {
         return Ok(ExecutionGrant::default());
     }
     let root = root.to_owned();
     let name = name.to_owned();
     let raw = input.content().to_owned();
-    let assessment = tokio::task::spawn_blocking(move || match exec {
-        Some(input) => pl_tool::approval::assess_exec_remote(&input, &root),
-        None => pl_tool::approval::assess_remote(&name, &raw, &root),
-    })
-    .await
-    .map_err(ToolError::new)?;
+    let assessment =
+        tokio::task::spawn_blocking(move || pl_tool::approval::assess_remote(&name, &raw, &root))
+            .await
+            .map_err(ToolError::new)?;
     if assessment.requested_access.allows_external() {
         let error = PermissionDenied("the assigned workspace is confined".into());
-        return Err(if is_exec {
-            pl_tool::exec::permission_denied(error)
-        } else {
-            ToolError::new(error)
-        });
+        return Err(ToolError::new(error));
     }
     Ok(ExecutionGrant::default())
 }

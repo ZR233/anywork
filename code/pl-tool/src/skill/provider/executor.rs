@@ -164,6 +164,20 @@ impl ExecutorSkillProvider {
     }
 }
 impl SkillProvider for ExecutorSkillProvider {
+    fn directory_target(&self) -> Option<super::SkillDirectoryTarget> {
+        Some(super::SkillDirectoryTarget::Workspace {
+            remote: !self.files.executor().is_local(),
+        })
+    }
+
+    fn directory_path(&self, candidate: &SkillCandidate) -> Option<std::path::PathBuf> {
+        // The catalog has revalidated this provider's locator during load. The remote
+        // path belongs to that locator; the serialized resource base remains provider-owned.
+        let locator: Locator = serde_json::from_str(&candidate.locator).ok()?;
+        (locator.executor == self.files.executor().id().to_string())
+            .then(|| locator.directory.into())
+    }
+
     fn id(&self) -> &SkillProviderId {
         &self.id
     }

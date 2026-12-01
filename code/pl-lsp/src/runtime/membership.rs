@@ -106,7 +106,7 @@ impl LspRuntimeRegistry {
         }
         self.schedule_scan(&mut state, root);
     }
-    fn schedule_scan(&self, state: &mut super::registry::LspRuntimeState, root: &Path) {
+    pub(super) fn schedule_scan(&self, state: &mut super::registry::LspRuntimeState, root: &Path) {
         use futures::FutureExt;
         let workspace = state.workspaces.get_mut(root).expect("bound workspace");
         workspace.tasks.retain(|task| {

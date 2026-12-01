@@ -252,6 +252,18 @@ TimelineItem _timelineItemFromFrb(
   ),
 };
 
+ToolExecutionMetadata? _toolExecutionFromFrb(
+  frb_presentation.BridgeToolExecutionMetadata? value,
+) => value == null
+    ? null
+    : ToolExecutionMetadata(
+        domain: value.domain,
+        requestedDomain: value.requestedDomain,
+        targetLabel: value.targetLabel,
+        transport: value.transport,
+        cwd: value.cwd,
+      );
+
 WorkGroupMember _workGroupMemberFromFrb(
   frb_presentation.BridgeWorkGroupMember value,
 ) => switch (value) {
@@ -274,6 +286,7 @@ WorkGroupMember _workGroupMemberFromFrb(
       turnId: row.turnId,
       toolName: row.toolName,
       presentationContract: row.presentationContract,
+      execution: _toolExecutionFromFrb(row.execution),
       status: row.status,
       summary: row.summary,
       arguments: row.arguments,

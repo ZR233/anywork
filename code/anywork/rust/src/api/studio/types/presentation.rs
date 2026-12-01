@@ -219,6 +219,15 @@ pub enum BridgeTimelineItem {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq)]
+pub struct BridgeToolExecutionMetadata {
+    pub requested_domain: Option<String>,
+    pub domain: String,
+    pub target_label: Option<String>,
+    pub transport: Option<String>,
+    pub cwd: Option<String>,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum BridgeWorkGroupMember {
     Reasoning {
         id: String,
@@ -237,6 +246,7 @@ pub enum BridgeWorkGroupMember {
         turn_id: Option<String>,
         tool_name: String,
         presentation_contract: Option<String>,
+        execution: Option<Box<BridgeToolExecutionMetadata>>,
         status: String,
         summary: String,
         arguments: Option<String>,

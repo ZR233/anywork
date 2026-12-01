@@ -14,6 +14,7 @@ pub(in crate::studio) fn project_tool_call(
     snapshot: &ThreadSnapshot,
     call: &any_agent::model::ModelToolCall,
     stamp: crate::ItemStamp<'_>,
+    previous_execution: Option<&crate::ToolExecutionMetadata>,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
     let id = call.call_id.as_str();
     let invocation = ThreadToolInvocation::new(
@@ -27,7 +28,7 @@ pub(in crate::studio) fn project_tool_call(
             .as_ref()
             .map(|contract| contract.as_str().to_owned()),
     );
-    project_invocation(snapshot, invocation, stamp)
+    project_invocation(snapshot, invocation, stamp, previous_execution)
 }
 
 pub(super) fn project_saved_tool_call(
@@ -56,6 +57,7 @@ pub(super) fn project_saved_tool_call(
             revision,
             updated_at,
         },
+        tool.execution(),
     )
 }
 
@@ -135,7 +137,8 @@ pub(in crate::studio) fn project_repaired_tool_call(
         ExecutionShape::Tool(
             ThreadToolItem::new(tool.invocation().clone(), state)
                 .with_user_input(tool.user_input().cloned())
-                .with_wait(tool.wait().cloned()),
+                .with_wait(tool.wait().cloned())
+                .with_execution(tool.execution().cloned()),
         ),
     )])
 }
@@ -165,6 +168,7 @@ fn project_invocation(
     snapshot: &ThreadSnapshot,
     mut invocation: ThreadToolInvocation,
     stamp: crate::ItemStamp<'_>,
+    previous_execution: Option<&crate::ToolExecutionMetadata>,
 ) -> Result<Vec<ExecutionItem>, ProjectionError> {
     let thread_id = stamp.thread_id.as_ref();
     let turn_id = stamp.turn_id.as_ref();
@@ -183,6 +187,15 @@ fn project_invocation(
         .deliveries
         .iter()
         .find(|delivery| delivery.call_id == id);
+    let progress = task.and_then(|task| snapshot.tool_progress.get(&task.id));
+    let execution = progress
+        .and_then(|progress| progress.execution())
+        .or(previous_execution)
+        .cloned()
+        .or_else(|| {
+            let details = delivery?.output.details()?;
+            crate::timeline::decode_execution(details.get("execution")?)
+        });
     let state = if let Some(delivery) = delivery {
         if delivery.tool_id != invocation.name() {
             return Err(ProjectionError::DuplicateCall(id));
@@ -211,9 +224,7 @@ fn project_invocation(
             }
             TaskStatus::Failed => return Err(ProjectionError::MissingToolResult(id)),
             TaskStatus::Running => {
-                let progress = snapshot
-                    .tool_progress
-                    .get(&task.id)
+                let progress = progress
                     // The canonical item carries the completed preview as text; the live window shares its
                     // block and is materialized only here, at the projection boundary that has to encode it.
                     .map_or_else(String::new, |progress| progress.content().text());
@@ -278,7 +289,11 @@ fn project_invocation(
             created_at,
             updated_at,
         },
-        ExecutionShape::Tool(ThreadToolItem::new(invocation, state).with_wait(wait)),
+        ExecutionShape::Tool(
+            ThreadToolItem::new(invocation, state)
+                .with_wait(wait)
+                .with_execution(execution),
+        ),
     ));
     Ok(items)
 }
@@ -459,6 +474,7 @@ mod interaction_current_tests {
                     revision: 1,
                     updated_at: 1,
                 },
+                None,
             )?;
             let tool = items[0].tool().context("projected interaction tool")?;
             assert_eq!(
@@ -518,6 +534,68 @@ mod tool_data_tests {
             assert_eq!(delivery.delivered_context, content);
             assert_eq!(delivery.output.data(), Some(&data));
         }
+    }
+
+    #[test]
+    fn only_confirmed_tool_targets_survive_the_history_projection() -> anyhow::Result<()> {
+        use crate::history::{HistoryEvent, HistoryEventKind, HistoryTimelineRole};
+        use crate::studio::runtime::chat_item::{atom, build_event_from_draft, completion_draft};
+        use crate::timeline::{WorkGroupMember, fold_work_group_members};
+
+        for domain in [Some("host"), Some("workspace"), None] {
+            let mut result = delivery(
+                ToolData::Value(json!({"execution":{"domain":"unrelated"}})),
+                vec![text("done")],
+            );
+            result.tool_id = "exec_command".into();
+            if let Some(domain) = domain {
+                result.output = result.output.with_details(json!({"execution":{
+                    "domain":domain, "cwd":"/resolved/sub"
+                }}));
+            }
+            let invocation = ThreadToolInvocation::new(
+                result.call_id.clone(),
+                result.tool_id.clone(),
+                r#"{"domain":"host","cwd":"sub","command":"pwd"}"#.into(),
+            );
+            let snapshot = ThreadSnapshot {
+                deliveries: vec![result].into(),
+                ..Default::default()
+            };
+            let items = project_invocation(
+                &snapshot,
+                invocation,
+                crate::ItemStamp {
+                    thread_id: "thread".into(),
+                    turn_id: "turn".into(),
+                    ordinal: 1,
+                    revision: 1,
+                    created_at: 1,
+                    updated_at: 2,
+                },
+                None,
+            )?;
+            let item = &items[0];
+            let draft = completion_draft(item, 1, "database", None)?;
+            let mut event = HistoryEvent::new(
+                "done",
+                HistoryEventKind::ToolCompleted,
+                HistoryTimelineRole::Work,
+                2000,
+            );
+            build_event_from_draft(&mut event, &atom(item), &draft, "database", Vec::new())?;
+            let members = fold_work_group_members(vec![event.to_record()]);
+            let [WorkGroupMember::ToolCall { execution, .. }] = members.as_slice() else {
+                panic!("expected one historical command");
+            };
+            assert_eq!(
+                execution
+                    .as_deref()
+                    .map(|target| (target.domain.as_str(), target.resolved_cwd.as_deref())),
+                domain.map(|domain| (domain, Some("/resolved/sub")))
+            );
+        }
+        Ok(())
     }
 
     #[test]

@@ -144,7 +144,6 @@ mod tests {
                     interactive: false,
                     command: "printf '\\377\\000raw'; printf error >&2".into(),
                     cwd: None,
-                    allow_workspace_escape: false,
                     timeout: Duration::from_secs(10),
                     yield_time: Duration::ZERO,
                     max_output_chars: 128,

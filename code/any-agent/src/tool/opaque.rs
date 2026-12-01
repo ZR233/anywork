@@ -49,6 +49,18 @@ impl CallContext {
     pub fn interaction_id(&self) -> String {
         tool_interaction_id(&self.call_id)
     }
+
+    /// Publishes the confirmed target of this running call as soon as routing is complete.
+    pub async fn report_execution_metadata(
+        &self,
+        execution: crate::model::ToolExecutionMetadata,
+    ) -> Result<(), ThreadError> {
+        self.tasks
+            .as_ref()
+            .ok_or(ThreadError::TaskAccessDenied)?
+            .report_execution_metadata(execution)
+            .await
+    }
 }
 
 /// Identity core assigns to an interaction produced by this tool call.

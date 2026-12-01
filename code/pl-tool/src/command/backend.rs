@@ -277,7 +277,6 @@ pub trait CommandBackend: std::fmt::Debug + Send + Sync + 'static {
     fn resolve_cwd(
         &self,
         cwd: Option<&Path>,
-        allow_workspace_escape: bool,
     ) -> impl std::future::Future<Output = std::result::Result<String, Self::Error>> + Send;
 
     fn output_target(

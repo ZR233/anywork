@@ -255,6 +255,8 @@ pub enum WorkGroupMember {
         tool_name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         presentation_contract: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        execution: Option<Box<crate::ToolExecutionMetadata>>,
         status: String,
         summary: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

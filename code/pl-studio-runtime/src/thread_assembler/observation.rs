@@ -312,11 +312,8 @@ impl SessionRuntime {
                 None => None,
             };
             // Catalog instances only borrow this controller. The incarnation owns shutdown.
-            let commands = scope.with_binding(|binding| {
-                binding.and_then(|binding| binding.commands.as_ref()?.upgrade())
-            });
-            if let Some(commands) = commands {
-                commands.close().await;
+            if let Some(lifetime) = &lifetime {
+                lifetime.commands.close().await;
             }
             scope
                 .candidates

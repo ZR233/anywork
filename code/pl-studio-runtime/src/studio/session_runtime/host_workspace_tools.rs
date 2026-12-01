@@ -2,7 +2,6 @@
 //! attaching a static author, and erase that author exactly once at their boundary.
 use super::ThreadAssemblyError;
 use super::tools::{StudioCommandBinding, StudioGitBinding};
-use crate::resource_store::FileResourceStore;
 use any_agent::{
     context::OpaquePayload,
     tool::{
@@ -15,13 +14,12 @@ use pl_tool::{
     binding::{ToolCallPolicy, prepare_native_tool},
     invocation::WorkspaceInvocation,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::sync::Arc;
 
 pub(crate) type CommandProcesses =
     Arc<pl_tool::command::CommandProcessManager<pl_tool::command::ExecutorCommandBackend>>;
 
 pub(crate) struct WorkspaceResources {
-    pub commands: Option<CommandProcesses>,
     /// Shared physical file binding for the session's workspace tools.
     pub files: Arc<pl_tool::workspace_file::ExecutorWorkspaceFileBackend>,
 }
@@ -104,23 +102,18 @@ pub(crate) trait HostWorkspaceSink {
 }
 
 /// Resolves the physical file and command backends and selects enabled families.
-/// An existing manager is reused only for the identical physical binding.
+/// A supplied manager belongs to the activation and survives route replacement.
 pub(crate) fn workspace<S: HostWorkspaceSink>(
     sink: &mut S,
     binding: StudioCommandBinding,
-    store: &FileResourceStore,
-    host_scratch: PathBuf,
     capabilities: &pl_tool::workspace::ToolCapabilityConfig,
     existing: Option<CommandProcesses>,
 ) -> Result<WorkspaceResources, S::Error> {
-    let StudioCommandBinding {
-        commands: backend,
-        workspace,
-        access,
-    } = binding;
-    let files = Arc::new(backend.binding().files().with_workspace(workspace.clone()));
-    let processes = if capabilities.exec {
-        let exec_definition = pl_tool::thread_catalog::ThreadBuiltin::Exec.declaration();
+    let StudioCommandBinding { execution, domains } = binding;
+    let workspace = domains.workspace().clone();
+    let files = Arc::new(execution.files().with_workspace(workspace.clone()));
+    if capabilities.exec {
+        let exec_definition = domains.exec_definition();
         let stdin_definition = pl_tool::thread_catalog::ThreadBuiltin::WriteStdin.declaration();
         let mut metadata = HostToolMetadata::plain();
         metadata.presentation = Some("builtin.exec@2");
@@ -132,25 +125,13 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
         metadata.exposure = ToolExposure::Dual { parallel: false };
         metadata.scheduling = HostScheduling::BackgroundIf(|_| true);
         let stdin = sink.prepare(&stdin_definition, metadata)?;
-        let processes = match existing {
-            Some(existing) if existing.backend().is_same_binding(&backend) => existing,
-            Some(_) => {
-                return Err(ThreadAssemblyError::Identity(
-                    "physical execution binding changed; reactivate this Thread".into(),
-                )
-                .into());
-            }
-            None => Arc::new(pl_tool::command::CommandProcessManager::new(Arc::new(
-                backend,
-            ))),
-        };
-        let archive = store.command_archive(files.clone(), host_scratch);
+        let processes = existing
+            .unwrap_or_else(|| Arc::new(pl_tool::command::CommandProcessManager::unbound()));
         sink.attach(
             exec,
             pl_tool::exec::ThreadExecTool::from_process_manager(
                 processes.clone(),
-                Arc::new(archive),
-                access,
+                domains.clone(),
                 exec_definition,
             ),
         );
@@ -158,10 +139,7 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
             stdin,
             pl_tool::exec::ThreadWriteStdinTool::new(processes.clone(), stdin_definition),
         );
-        Some(processes)
-    } else {
-        existing
-    };
+    }
     if capabilities.workspace_files {
         let writable = workspace.ensure_workspace_writable().is_ok();
         for &kind in pl_tool::workspace_file::WorkspaceMutationKind::all()
@@ -195,19 +173,14 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
             .filter(|_| writable)
         {
             let definition = kind.definition();
-            let mut metadata = HostToolMetadata::workspace(workspace.authorization());
+            let mut metadata = HostToolMetadata::plain();
             metadata.presentation = Some("builtin.apply_patch@1");
             metadata.exposure = ToolExposure::Dual { parallel: false };
             metadata.scheduling = HostScheduling::ForegroundCoexisting;
             let prepared = sink.prepare(&definition, metadata)?;
             sink.attach(
                 prepared,
-                pl_tool::workspace_file::ThreadWorkspaceFileTool::new(
-                    kind,
-                    files.clone(),
-                    workspace.clone(),
-                    definition,
-                ),
+                pl_tool::workspace_file::ThreadWorkspaceFileTool::new(domains.clone(), definition),
             );
         }
         let adapter = prepare_native_tool::<
@@ -259,10 +232,7 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
             );
         }
     }
-    Ok(WorkspaceResources {
-        commands: processes,
-        files,
-    })
+    Ok(WorkspaceResources { files })
 }
 
 pub(crate) fn git<S, B, P>(

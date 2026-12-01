@@ -7,7 +7,10 @@ use crate::command::ManagedCommand;
 
 use super::{CommandProcessEntry, CommandProcessTransition};
 
-pub(super) async fn wait_for_process_activity(entry: &CommandProcessEntry, yield_time: Duration) {
+pub(super) async fn wait_for_process_activity<B>(
+    entry: &CommandProcessEntry<B>,
+    yield_time: Duration,
+) {
     if yield_time.is_zero() {
         return;
     }
@@ -40,9 +43,9 @@ pub(super) struct CommandLifecycle {
     pub output_failure: CancellationToken,
 }
 
-pub(super) fn spawn_lifecycle_task(
+pub(super) fn spawn_lifecycle_task<B: crate::command::CommandBackend>(
     tasks: &TaskTracker,
-    entry: Arc<CommandProcessEntry>,
+    entry: Arc<CommandProcessEntry<B>>,
     mut child: ManagedCommand,
     lifecycle: CommandLifecycle,
 ) {
@@ -135,6 +138,9 @@ pub(super) fn spawn_lifecycle_task(
                         }
                     }
 
+                    if entry.is_final().await {
+                        entry.release_capacity();
+                    }
                     entry.notify.notify_waiters();
                 }
             }
@@ -181,12 +187,15 @@ async fn wait_for_lifecycle_outcome(
     }
 }
 
-pub(super) async fn apply_transition(
-    entry: &CommandProcessEntry,
+pub(super) async fn apply_transition<B>(
+    entry: &CommandProcessEntry<B>,
     transition: CommandProcessTransition,
 ) {
     let mut state = entry.state.lock().await;
     state.apply_transition(transition);
+    if state.is_final() {
+        entry.release_capacity();
+    }
     drop(state);
     entry.notify.notify_waiters();
 }

@@ -63,7 +63,12 @@ impl SessionRuntime {
             state.model_available
                 && state.runtime_bundle.model_identity.as_deref() == Some(config.model.identity())
         };
-        if model_ready(&snapshot, &config) {
+        if model_ready(&snapshot, &config)
+            && !services
+                .factory
+                .remote_instructions_changed(id, &config.config.instructions)
+                .await?
+        {
             return Ok(config.route);
         }
 
@@ -77,7 +82,12 @@ impl SessionRuntime {
         snapshot = thread.snapshot();
         config = NativeModelConfiguration::resolve(&services.config, &snapshot)?;
         let route = config.route.clone();
-        if model_ready(&snapshot, &config) {
+        let model_already_ready = model_ready(&snapshot, &config);
+        let instructions_changed = services
+            .factory
+            .remote_instructions_changed(id, &config.config.instructions)
+            .await?;
+        if model_already_ready && !instructions_changed {
             return Ok(route);
         }
         let desired = config.desired().into();
@@ -102,7 +112,13 @@ impl SessionRuntime {
             .stage_runtime_bundle(thread.clone(), candidate)
             .await?;
         drop(installation);
-        receipt.prepared().await?;
+        if instructions_changed && model_already_ready && snapshot.model_execution.is_none() {
+            // A changed project document belongs to the same package as the resumed model input.
+            // If Core is busy, its safe install boundary also protects any old running tool.
+            receipt.installed().await?;
+        } else {
+            receipt.prepared().await?;
+        }
         Ok(route)
     }
 

@@ -20,18 +20,7 @@ use crate::command::{
     },
 };
 use pl_tool_command::exec::ExecOutcome;
-use pl_tool_command::process::{
-    InputRequest, InputTarget, ProcessExecutor, ProcessInput, ProcessRequest,
-};
-
-/// Host-selected command scope. Dynamic input cannot grant workspace escape.
-#[derive(Debug, Clone, Copy)]
-pub enum CommandAccess {
-    WorkspaceOnly,
-    HostGranted,
-    /// Host paths require an invocation capability from the registered policy.
-    HostApproval,
-}
+use pl_tool_command::process::{InputRequest, InputTarget, ProcessInput};
 
 /// Retains complete captured bytes under a stable, readable resource identity.
 pub trait CommandOutputArchive: fmt::Debug + Send + Sync + 'static {
@@ -48,46 +37,61 @@ pub trait CommandOutputArchive: fmt::Debug + Send + Sync + 'static {
     ) -> impl Future<Output = Result<ResourceReference, ToolError>> + Send;
 }
 
-/// Thread-owned exec instance using a host-provided backend and output archive.
+// Keep the authoring trait ergonomic while storing heterogeneous archive implementations.
+pub(crate) trait FrozenCommandOutputArchive: fmt::Debug + Send + Sync {
+    fn retain_capture<'a>(
+        &'a self,
+        thread_id: &'a str,
+        snapshot: &'a CommandOutputSnapshot,
+        stream: crate::command::CommandCaptureStream,
+    ) -> futures::future::BoxFuture<'a, Result<ResourceReference, ToolError>>;
+}
+
+impl<A: CommandOutputArchive> FrozenCommandOutputArchive for A {
+    fn retain_capture<'a>(
+        &'a self,
+        thread_id: &'a str,
+        snapshot: &'a CommandOutputSnapshot,
+        stream: crate::command::CommandCaptureStream,
+    ) -> futures::future::BoxFuture<'a, Result<ResourceReference, ToolError>> {
+        Box::pin(self.retain(thread_id, snapshot, stream))
+    }
+}
+
+/// Thread-owned exec registration over a frozen set of authorized execution routes.
 #[derive(Debug)]
-pub struct ThreadExecTool<B: CommandBackend, A: CommandOutputArchive> {
+pub struct ThreadExecTool<B: CommandBackend = crate::command::ExecutorCommandBackend> {
     definition: pl_agent_tool::ToolDefinition,
     processes: Arc<CommandProcessManager<B>>,
-    archive: Arc<A>,
-    access: CommandAccess,
+    domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
     owns_processes: bool,
 }
 
-impl<B: CommandBackend, A: CommandOutputArchive> ThreadExecTool<B, A> {
-    /// Binds services once; the returned tool must belong to only one Thread.
+impl<B: CommandBackend> ThreadExecTool<B> {
+    /// Owns a fresh process manager for a standalone tool installation.
     pub fn new(
-        backend: Arc<B>,
-        archive: Arc<A>,
-        access: CommandAccess,
+        domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
         definition: pl_agent_tool::ToolDefinition,
     ) -> Self {
         Self {
             definition,
-            processes: Arc::new(CommandProcessManager::new(backend)),
-            archive,
-            access,
+            processes: Arc::new(CommandProcessManager::unbound()),
+            domains,
             owns_processes: true,
         }
     }
 
-    /// Borrows the Thread's physical command manager across catalog refreshes.
-    /// The caller must close the manager at the Thread's retirement boundary.
+    /// Borrows the Thread's process manager across catalog refreshes.
+    /// The activation owner closes the manager at the Thread's retirement boundary.
     pub fn from_process_manager(
         processes: Arc<CommandProcessManager<B>>,
-        archive: Arc<A>,
-        access: CommandAccess,
+        domains: Arc<crate::execution_domain::ThreadExecutionDomains<B>>,
         definition: pl_agent_tool::ToolDefinition,
     ) -> Self {
         Self {
             definition,
             processes,
-            archive,
-            access,
+            domains,
             owns_processes: false,
         }
     }
@@ -113,8 +117,9 @@ impl<B: CommandBackend, A: CommandOutputArchive> ThreadExecTool<B, A> {
 /// Retry retaining the same confirmed prefix in desktop history. Never reconstruct
 /// unknown capture bytes, append to the target file or execute the command again.
 #[derive(Debug)]
-struct ArchiveRetentionObligation<A: CommandOutputArchive> {
-    archive: Arc<A>,
+struct ArchiveRetentionObligation {
+    archive: Arc<dyn FrozenCommandOutputArchive>,
+    binding: String,
     thread_id: String,
     call_id: String,
     snapshot: CommandOutputSnapshot,
@@ -122,9 +127,10 @@ struct ArchiveRetentionObligation<A: CommandOutputArchive> {
     stream: crate::command::CommandCaptureStream,
 }
 
-impl<A: CommandOutputArchive> ArchiveRetentionObligation<A> {
+impl ArchiveRetentionObligation {
     fn new(
-        archive: Arc<A>,
+        archive: Arc<dyn FrozenCommandOutputArchive>,
+        binding: String,
         thread_id: &str,
         call_id: &str,
         snapshot: CommandOutputSnapshot,
@@ -133,6 +139,7 @@ impl<A: CommandOutputArchive> ArchiveRetentionObligation<A> {
     ) -> Self {
         Self {
             archive,
+            binding,
             thread_id: thread_id.to_owned(),
             call_id: call_id.to_owned(),
             snapshot,
@@ -142,7 +149,7 @@ impl<A: CommandOutputArchive> ArchiveRetentionObligation<A> {
     }
 }
 
-impl<A: CommandOutputArchive> ArchiveRetentionObligation<A> {
+impl ArchiveRetentionObligation {
     fn capture_path(&self) -> &std::path::Path {
         match self.stream {
             crate::command::CommandCaptureStream::Stdout => &self.snapshot.capture_file,
@@ -151,13 +158,19 @@ impl<A: CommandOutputArchive> ArchiveRetentionObligation<A> {
     }
 }
 
-impl<A: CommandOutputArchive> OutputRetryObligation for ArchiveRetentionObligation<A> {
+impl OutputRetryObligation for ArchiveRetentionObligation {
     fn identity(&self) -> String {
-        // The capture path is the stable identity of one operation's accepted output: the live report
-        // and the return path both name the same fragment, so the owner attaches one obligation even
-        // when the failure is reported twice, and two parallel operations (different paths) keep
-        // separate obligations instead of one overwriting the other.
-        self.capture_path().display().to_string()
+        serde_json::json!([
+            self.thread_id,
+            self.call_id,
+            self.binding,
+            match self.stream {
+                crate::command::CommandCaptureStream::Stdout => "stdout",
+                crate::command::CommandCaptureStream::Stderr => "stderr",
+            },
+            self.capture_path().display().to_string(),
+        ])
+        .to_string()
     }
     fn retry(&self) -> OutputRetryFuture<'_> {
         Box::pin(async move {
@@ -309,7 +322,7 @@ pub enum ExecFailure {
     },
 }
 
-impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadExecTool<B, A> {
+impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
     type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
     type Output = any_agent::tool::ToolOutput;
@@ -326,7 +339,8 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
     ) -> Result<ToolOutput, ToolError> {
         let validated = super::parse_and_validate_exec_input(input.content())
             .map_err(super::ExecInputError::into_tool_error)?;
-        if validated.into_input().background
+        let input = validated.as_input();
+        if input.background
             && context
                 .tasks
                 .as_ref()
@@ -339,37 +353,46 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
                 source: None,
             }).into_tool_error());
         }
+        let requested = input.domain.as_deref();
+        let target = self
+            .domains
+            .command(requested)
+            .map_err(|error| super::output::domain_error(error, &context))?;
+        let target = Arc::new(target);
         let task_id = safe_identity(&context.call_id);
         let (observer, previews) = super::progress::ExecOutputObserver::channel();
-        let tool = pl_tool_command::exec::ExecTool::new(self.definition.clone());
-        let execution = tool.execute(
-            input.content().to_owned(),
-            pl_tool_command::exec::ExecContext {
-                process: ThreadCommandPort {
-                    processes: self.processes.clone(),
-                    task_id: task_id.clone(),
-                    thread_id: context.owner_id.clone(),
-                    observer,
-                },
-                allow_workspace_escape: match self.access {
-                    CommandAccess::WorkspaceOnly => false,
-                    CommandAccess::HostGranted => true,
-                    CommandAccess::HostApproval => context
-                        .grant
-                        .contains(crate::approval::HOST_WORKSPACE_ACCESS),
-                },
-                cancellation: context.cancellation.clone(),
+        let (request, requested_body_bytes) =
+            validated.into_process_request(context.cancellation.clone());
+        let call = crate::command::process_manager::CommandInvocation::new(&context);
+        let execution = self.processes.run_bound_task(
+            target.clone(),
+            &task_id,
+            CommandStartRequest {
+                command: request.command,
+                interactive: request.interactive,
+                cwd: request.cwd,
+                timeout: request.timeout,
+                yield_time: Duration::ZERO,
+                max_output_chars: request.max_output_bytes,
+                session_id: context.owner_id.clone(),
+                tool_id: task_id.clone(),
+                call_id: task_id.clone(),
+                cancellation_token: Some(request.cancellation),
+                output_observer: Some(observer),
             },
+            Some(&call),
         );
         let result = super::progress::drive(execution, previews, context.tasks.as_deref()).await;
-        let mut result = result.map_err(|error| match error {
-            pl_tool_command::exec::ExecError::InvalidInput(error) => {
-                super::ExecInputError(error).into_tool_error()
-            }
-            pl_tool_command::exec::ExecError::Process(error) => {
-                super::output::start_error(error, &context)
-            }
-        })?;
+        let metadata = call.execution();
+        let mut result = pl_tool_command::exec::ExecResult {
+            snapshot: result
+                .map_err(|error| super::output::start_error(error, &context, metadata))?,
+            requested_body_bytes,
+        };
+        let archive = target
+            .archive
+            .as_ref()
+            .expect("thread commands have an archive");
         let snapshot = &mut result.snapshot;
         let mut resources = Vec::new();
         let mut archive_error = None;
@@ -381,19 +404,15 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
             if snapshot.confirmed_bytes(stream).is_none() {
                 continue;
             }
-            match super::capture_retention::retain(
-                &*self.archive,
-                &context.owner_id,
-                snapshot,
-                stream,
-            )
-            .await
+            match super::capture_retention::retain(&**archive, &context.owner_id, snapshot, stream)
+                .await
             {
                 Ok(reference) => resources.push((stream, reference)),
                 Err(error) => {
                     let error = attach_archive_obligation(
                         error,
-                        self.archive.clone(),
+                        archive.clone(),
+                        &target,
                         &context.owner_id,
                         &context.call_id,
                         snapshot,
@@ -415,7 +434,16 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
         let snapshot = &result.snapshot;
         let receipt = super::output::current_receipt(&context);
         let authored = result
-            .result(&resources, receipt.as_deref())
+            .result_with_execution(
+                &resources,
+                receipt.as_deref(),
+                metadata
+                    .map(serde_json::to_value)
+                    .transpose()
+                    .map_err(ToolError::new)?
+                    .as_ref(),
+                target.output_root.as_deref(),
+            )
             .map_err(ToolError::new)?;
         let output = ToolOutput::new(
             authored.map_content(|text| ContextContent::Text { text: text.into() }),
@@ -481,9 +509,10 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
 /// Only a failure that already arrived as a typed [`OutputStorageFault`] is rebuilt with the
 /// obligation; any other archive error (invalid media, integrity, a plain policy refusal) is returned
 /// unchanged, because it is not a reliable-output storage obligation the owner could retry.
-fn attach_archive_obligation<A: CommandOutputArchive>(
+fn attach_archive_obligation<B>(
     error: ToolError,
-    archive: Arc<A>,
+    archive: Arc<dyn FrozenCommandOutputArchive>,
+    target: &crate::execution_domain::CommandTarget<B>,
     thread_id: &str,
     call_id: &str,
     snapshot: &CommandOutputSnapshot,
@@ -496,6 +525,12 @@ fn attach_archive_obligation<A: CommandOutputArchive>(
     let source = fault.source.clone();
     let obligation: Arc<dyn OutputRetryObligation> = Arc::new(ArchiveRetentionObligation::new(
         archive,
+        serde_json::json!([
+            target.metadata.domain,
+            target.stable_endpoint,
+            target.executor.map(|id| id.to_string())
+        ])
+        .to_string(),
         thread_id,
         call_id,
         snapshot.clone(),
@@ -526,38 +561,6 @@ fn safe_identity(id: &str) -> String {
     format!("task-{}", hex::encode(digest))
 }
 
-// The capability only admits/drives one physical operation; validation, planning and
-// result shaping live in the independent tools. No second manager is constructed.
-struct ThreadCommandPort<B: CommandBackend> {
-    processes: Arc<CommandProcessManager<B>>,
-    task_id: String,
-    thread_id: String,
-    observer: Arc<dyn crate::command::CommandOutputObserver>,
-}
-impl<B: CommandBackend> ProcessExecutor for ThreadCommandPort<B> {
-    type Error = crate::command::CommandRunError;
-    async fn run(&self, request: ProcessRequest) -> Result<CommandOutputSnapshot, Self::Error> {
-        self.processes
-            .run_task(
-                &self.task_id,
-                CommandStartRequest {
-                    command: request.command,
-                    interactive: request.interactive,
-                    cwd: request.cwd,
-                    allow_workspace_escape: request.allow_workspace_escape,
-                    timeout: request.timeout,
-                    yield_time: Duration::ZERO,
-                    max_output_chars: request.max_output_bytes,
-                    session_id: self.thread_id.clone(),
-                    tool_id: self.task_id.clone(),
-                    call_id: self.task_id.clone(),
-                    cancellation_token: Some(request.cancellation),
-                    output_observer: Some(self.observer.clone()),
-                },
-            )
-            .await
-    }
-}
 struct ThreadInputPort<B: CommandBackend> {
     processes: Arc<CommandProcessManager<B>>,
     tasks: Option<Arc<dyn crate::invocation::CommandTaskAccess>>,
@@ -632,5 +635,96 @@ impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
             )
             .await
             .map_err(ToolError::new)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod archive_tests {
+    use super::*;
+    use crate::command::{CommandCaptureStream, ExecutorCommandBackend};
+
+    #[derive(Debug)]
+    struct Archive;
+    impl CommandOutputArchive for Archive {
+        async fn retain(
+            &self,
+            _thread_id: &str,
+            _snapshot: &CommandOutputSnapshot,
+            _stream: CommandCaptureStream,
+        ) -> Result<ResourceReference, ToolError> {
+            unreachable!("the test inspects obligation identities before retry")
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_retries_distinguish_tasks_streams_and_bindings_at_the_same_path()
+    -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let backend = Arc::new(ExecutorCommandBackend::local(root.path())?);
+        let manager = CommandProcessManager::new(backend.clone());
+        let snapshot = manager
+            .run_task(
+                "task-test",
+                CommandStartRequest {
+                    command: "printf test".into(),
+                    interactive: false,
+                    cwd: None,
+                    timeout: Duration::from_secs(5),
+                    yield_time: Duration::ZERO,
+                    max_output_chars: 4096,
+                    session_id: "archive".into(),
+                    tool_id: "task-test".into(),
+                    call_id: "task-test".into(),
+                    cancellation_token: None,
+                    output_observer: None,
+                },
+            )
+            .await?;
+        manager.close().await;
+        backend.executor().close().await?;
+        let mut snapshot = snapshot;
+        snapshot.stderr_capture_file = snapshot.capture_file.clone();
+        let operation = |task: &str, binding: &str, stream| {
+            ArchiveRetentionObligation::new(
+                Arc::new(Archive),
+                binding.into(),
+                "archive",
+                task,
+                snapshot.clone(),
+                StorageFaultKind::BlobFailed,
+                stream,
+            )
+        };
+        let one = operation(
+            "call-1",
+            "workspace/endpoint-1",
+            CommandCaptureStream::Stdout,
+        );
+        let cross_domain = operation("call-1", "host/endpoint-2", CommandCaptureStream::Stdout);
+        let cross_task = operation(
+            "call-2",
+            "workspace/endpoint-1",
+            CommandCaptureStream::Stdout,
+        );
+        let cross_stream = operation(
+            "call-1",
+            "workspace/endpoint-1",
+            CommandCaptureStream::Stderr,
+        );
+        assert_eq!(one.location(), cross_domain.location());
+        assert_eq!(one.location(), cross_stream.location());
+        for other in [cross_domain, cross_task, cross_stream] {
+            assert_ne!(one.identity(), other.identity());
+        }
+        assert_eq!(
+            one.identity(),
+            operation(
+                "call-1",
+                "workspace/endpoint-1",
+                CommandCaptureStream::Stdout
+            )
+            .identity()
+        );
+        Ok(())
     }
 }

@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 pub struct ExecInput {
     /// The shell command to execute.
     pub command: String,
+    /// Execution domain from Platform, defaulting to `workspace`.
+    #[serde(default)]
+    pub domain: Option<String>,
     /// Keep the stdin pipe open for write_stdin (default false: stdin is the null device).
     /// This enables pipe input, not a PTY terminal.
     #[serde(default)]
@@ -17,9 +20,8 @@ pub struct ExecInput {
     /// omit this or use false; run the outer Lua program in the background instead.
     #[serde(default)]
     pub background: bool,
-    /// Working directory, defaulting to the workspace root. Use `.` or a workspace-relative path
-    /// such as `src`. SSH execution rejects absolute paths; local absolute paths remain subject to
-    /// the active permission and workspace policy.
+    /// Existing directory on the selected target. Relative paths are resolved from that domain's
+    /// default working directory. Omit this field or use `.` to run there.
     #[serde(default)]
     pub cwd: Option<PathBuf>,
     /// Positive seconds from process-manager admission, including startup (default: 60).
@@ -41,6 +43,32 @@ pub struct ExecInput {
 pub struct ValidatedExecInput(ExecInput);
 
 impl ValidatedExecInput {
+    pub fn as_input(&self) -> &ExecInput {
+        &self.0
+    }
+
+    /// Converts the validated input using the tool's standard timeout and output budget.
+    pub fn into_process_request(
+        self,
+        cancellation: crate::process::CancellationToken,
+    ) -> (crate::process::ProcessRequest, usize) {
+        use crate::process::MAX_MODEL_BODY_BYTES;
+        let input = self.0;
+        let requested = input.max_output_chars.unwrap_or(MAX_MODEL_BODY_BYTES);
+        (
+            crate::process::ProcessRequest {
+                command: input.command,
+                interactive: input.interactive,
+                cwd: input.cwd,
+                domain: input.domain,
+                timeout: std::time::Duration::from_secs(input.timeout_seconds.unwrap_or(60)),
+                max_output_bytes: requested.min(MAX_MODEL_BODY_BYTES),
+                cancellation,
+            },
+            requested,
+        )
+    }
+
     pub fn cwd(&self) -> Option<&Path> {
         self.0.cwd.as_deref()
     }
@@ -52,6 +80,18 @@ impl ValidatedExecInput {
 /// Strict, side-effect-free parsing; does not normalize the actual shell command.
 pub fn parse_and_validate_exec_input(raw: &str) -> Result<ValidatedExecInput, ExecInputError> {
     let input: ExecInput = parse(raw)?;
+    if input
+        .domain
+        .as_deref()
+        .is_some_and(|id| !valid_domain_id(id))
+    {
+        return Err(ExecInputError {
+            code: "exec.invalid_arguments",
+            field: Some("domain".into()),
+            detail: "Expected a domain ID beginning with an ASCII letter or digit, followed by ASCII letters, digits, '_', '-', or '.' (up to 64 bytes).".into(),
+            source: None,
+        });
+    }
     if input.command.trim().is_empty() {
         return Err(ExecInputError {
             code: "exec.empty_command",
@@ -73,4 +113,56 @@ pub fn parse_and_validate_exec_input(raw: &str) -> Result<ValidatedExecInput, Ex
         ));
     }
     Ok(ValidatedExecInput(input))
+}
+
+/// Syntax shared with the freeform patch domain header.
+pub fn valid_domain_id(id: &str) -> bool {
+    id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domain_is_optional_and_only_accepts_the_patch_identifier_syntax() {
+        assert_eq!(
+            parse_and_validate_exec_input(r#"{"command":"true"}"#)
+                .unwrap()
+                .as_input()
+                .domain,
+            None
+        );
+        for id in ["workspace", "cloud-gpu", "Example.1_test"] {
+            let raw = serde_json::json!({"command": "true", "domain": id}).to_string();
+            assert_eq!(
+                parse_and_validate_exec_input(&raw)
+                    .unwrap()
+                    .as_input()
+                    .domain
+                    .as_deref(),
+                Some(id)
+            );
+        }
+        let oversized = "a".repeat(65);
+        for id in [
+            "",
+            " host",
+            "host ",
+            "ssh:alias",
+            "x/y",
+            "-host",
+            &oversized,
+        ] {
+            let raw = serde_json::json!({"command": "true", "domain": id}).to_string();
+            let error = parse_and_validate_exec_input(&raw).unwrap_err();
+            assert_eq!(error.diagnostic_data().unwrap()["processStarted"], false);
+            assert_eq!(error.code, "exec.invalid_arguments");
+            assert_eq!(error.field.as_deref(), Some("domain"));
+        }
+    }
 }

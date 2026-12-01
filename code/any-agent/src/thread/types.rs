@@ -1566,6 +1566,8 @@ pub enum ThreadError {
     RuntimeInstallation(#[source] Arc<ThreadError>),
     #[error("model output does not match the admitted request")]
     InvalidOutput,
+    #[error("tool execution metadata must name a domain and match any previous report")]
+    InvalidToolExecutionMetadata,
     #[error(transparent)]
     ModelOutput(#[from] ModelOutputViolation),
     #[error(

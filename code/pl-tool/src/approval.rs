@@ -34,43 +34,8 @@ pub struct ToolAccessAssessment {
 /// Invocation capability issued by Studio after authorizing access beyond a host-permitted workspace.
 pub const HOST_WORKSPACE_ACCESS: &str = "pl.tool.workspace.external";
 
-/// Assesses only the cwd already accepted by exec's strict input contract.
-pub fn assess_exec(input: &crate::exec::ValidatedExecInput, root: &Path) -> ToolAccessAssessment {
-    let external = input.cwd().is_some_and(|cwd| {
-        ToolPathPolicy::new(root.to_path_buf(), false, "exec_command").map_or(true, |policy| {
-            path_requires_external_access(&cwd.to_string_lossy(), &policy)
-        })
-    });
-    exec_assessment(input, external)
-}
-
-/// Remote cwd assessment never resolves paths through the host filesystem.
-pub fn assess_exec_remote(
-    input: &crate::exec::ValidatedExecInput,
-    root: &Path,
-) -> ToolAccessAssessment {
-    let external = input.cwd().is_some_and(|cwd| {
-        crate::remote::path::relative_workspace_path(&root.to_string_lossy(), cwd).is_err()
-    });
-    exec_assessment(input, external)
-}
-
-fn exec_assessment(
-    input: &crate::exec::ValidatedExecInput,
-    external: bool,
-) -> ToolAccessAssessment {
-    ToolAccessAssessment {
-        requested_access: if external {
-            WorkspaceAccess::ExternalAllowed
-        } else {
-            WorkspaceAccess::WorkspaceOnly
-        },
-        working_directory: input.cwd().map(|cwd| cwd.to_string_lossy().into_owned()),
-    }
-}
-
 /// Interprets built-in tool parameters for the Studio approval policy.
-/// 无法识别的 JSON 参数或补丁原文按保守策略请求外部访问；执行阶段仍会验证输入。
+/// Only workspace-bound JSON tools use this assessment.
 pub fn assess(name: &str, raw: &str, root: &Path) -> ToolAccessAssessment {
     let Some((paths, working_directory)) = requested_paths_for_input(name, raw) else {
         return ToolAccessAssessment {
@@ -108,21 +73,13 @@ pub fn assess_remote(name: &str, raw: &str, root: &Path) -> ToolAccessAssessment
 }
 
 fn requested_paths_for_input(name: &str, raw: &str) -> Option<(Vec<String>, Option<String>)> {
-    match serde_json::from_str::<serde_json::Value>(raw) {
-        Ok(arguments) => {
-            let working_directory = get_working_directory(&arguments);
-            let paths = requested_paths_for_tool(name, &arguments)
-                .into_iter()
-                .chain(working_directory.clone())
-                .collect();
-            Some((paths, working_directory))
-        }
-        Err(_) if name == "apply_patch" => {
-            let paths = paths_from_patch_text(raw);
-            (!paths.is_empty()).then_some((paths, None))
-        }
-        Err(_) => None,
-    }
+    let arguments = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let working_directory = get_working_directory(&arguments);
+    let paths = requested_paths_for_tool(name, &arguments)
+        .into_iter()
+        .chain(working_directory.clone())
+        .collect();
+    Some((paths, working_directory))
 }
 
 fn get_working_directory(arguments: &serde_json::Value) -> Option<String> {
@@ -176,11 +133,6 @@ fn requested_paths_for_tool(name: &str, arguments: &serde_json::Value) -> Vec<St
             .into_iter()
             .filter_map(|key| argument_path(arguments, key))
             .collect(),
-        "apply_patch" => arguments
-            .get("input")
-            .and_then(serde_json::Value::as_str)
-            .map(paths_from_patch_text)
-            .unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -190,24 +142,6 @@ fn argument_path(arguments: &serde_json::Value, key: &str) -> Option<String> {
         .get(key)
         .and_then(serde_json::Value::as_str)
         .map(ToOwned::to_owned)
-}
-
-fn paths_from_patch_text(patch: &str) -> Vec<String> {
-    let mut paths = Vec::new();
-    for line in patch.lines() {
-        let line = line.trim_start();
-        for prefix in [
-            "*** Add File:",
-            "*** Delete File:",
-            "*** Update File:",
-            "*** Move to:",
-        ] {
-            if let Some(path) = line.strip_prefix(prefix) {
-                paths.push(path.trim().to_string());
-            }
-        }
-    }
-    paths
 }
 
 fn path_requires_external_access(path: &str, policy: &ToolPathPolicy) -> bool {

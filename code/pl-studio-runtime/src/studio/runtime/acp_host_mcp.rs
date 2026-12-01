@@ -146,7 +146,7 @@ fn instruction_base(
 fn append_documents(text: &mut String, documents: pl_tool::workspace::WorkspaceInstructions) {
     for document in documents.documents {
         text.push_str(&format!(
-            "\nProject instructions ({}):\n",
+            "\nProject instructions · domain=workspace · {}:\n",
             document.path.display()
         ));
         text.push_str(&document.content);
@@ -169,7 +169,8 @@ async fn workspace_instructions(
         .context("missing session files")?;
     text.push_str(&format!(
         "\nACP and its login state run on the Studio host. Host protocol cwd: {cwd}\n\
-         Business execution target: {}; OS: {}; shell dialect: {}; shell executable: {}\n\
+         Business execution domain: workspace (the only registered domain; host is unavailable).\n\
+         Business execution target: {}; OS: {}; arch: {}; shell dialect: {}; shell executable: {}\n\
          Business workspace root: {}\n\
          Execution-side session files, relative to that business root:\n\
          scratch: {}\nartifacts: {}\ncommands: {}\nuploads: {}\nPython environment: {}\n\
@@ -182,7 +183,8 @@ async fn workspace_instructions(
          Use anywork_wait and anywork_get_tool_task to read results, not another prompt's automatic delivery. \
          Tool permissions are not an OS sandbox and cannot disable the external agent's own host tools.\n",
         if binding.remote.is_some() { "SSH" } else { "local" },
-        environment.os.as_str(), environment.shell.as_str(), environment.shell_path_display(),
+        environment.os.as_str(), binding.execution.executor().target_info().arch,
+        environment.shell.as_str(), environment.shell_path_display(),
         binding.workspace.root().display(), files.scratch().display(), files.artifacts().display(),
         files.commands().display(), files.uploads().display(), files.python_environment().display(),
     ));
@@ -2041,6 +2043,10 @@ mod tests {
             ensure!(!catalog.iter().any(|tool| tool["name"] == "anywork_exec" || tool["name"] == "anywork_sleep"));
             let patch = catalog.iter().find(|tool| tool["name"] == "anywork_apply_patch").context("patch declaration")?;
             ensure!(patch["inputSchema"]["properties"]["input"]["type"] == "string");
+            let command = peer.completed_tool("anywork_exec_command", json!({"domain":"host", "command":"touch unexpected-host-command"})).await?;
+            ensure!(command.is_error && !h.root.join("unexpected-host-command").exists());
+            let patch = peer.completed_tool("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Domain: host\n*** Add File: unexpected-host-patch\n+wrong target\n*** End Patch"})).await?;
+            ensure!(patch.is_error && !h.root.join("unexpected-host-patch").exists());
 
             // Wait for each operation to finish before sending a dependent request.
             peer.completed_value("anywork_create_directory", json!({"path":"src"})).await?;

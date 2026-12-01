@@ -332,9 +332,12 @@ mod tests {
         mutation(WorkspaceMutationKind::Delete).execute(input(json!({"path":"copied","mode":"recursiveDirectory"})), context()).await?;
         ensure!(!root.join("copied").exists());
         let kind = WorkspaceFileToolKind::ApplyPatch;
-        let patch = ThreadWorkspaceFileTool::new(kind, backend.clone(), workspace.clone(), kind.definition());
+        use crate::execution_domain::{ExecutionDomainLease, ThreadExecutionDomains};
+        let domains: ThreadExecutionDomains = ThreadExecutionDomains::single(workspace.clone(),
+            ExecutionDomainLease::new(backend.binding(), "loopback-helper", None), "Workspace", None);
+        let patch = ThreadWorkspaceFileTool::new(Arc::new(domains), kind.definition());
         let output = patch.execute(OpaquePayload::text("*** Begin Patch\n*** Update File: nested/a\n@@\n-original\n+patched\n*** End Patch"), context()).await?;
-        ensure!(output.data().unwrap()["changedFiles"] == json!(["nested/a"]));
+        ensure!(output.data().unwrap()["changedFiles"] == json!(["nested/a"]), "{:?}", output.data());
 
         ensure!(std::fs::read(root.join("nested/a"))? == b"patched\n");
         ensure!(mutation(WorkspaceMutationKind::CreateDirectory).execute(input(json!({"path":"../outside"})), context()).await.is_err());
@@ -566,7 +569,12 @@ mod tests {
             ensure!(files.write_text(write(external.clone())).await.is_err());
             let grant = any_agent::tool::execution_policy::ExecutionGrant::default().with_capability(crate::approval::HOST_WORKSPACE_ACCESS);
             let granted = files.for_grant(&grant).expect("host-permitted workspace");
-            granted.write_text(write(external)).await?;
+            ensure!(granted.write_text(write(external.clone())).await.is_err());
+            ensure!(!outside.path().join("host-file").exists());
+            let unrestricted = files.clone().with_workspace(ToolWorkspace::new(AgentWorkspace::local(root)));
+            ensure!(unrestricted.write_text(write(external.clone())).await.is_err());
+            let unrestricted = unrestricted.for_grant(&grant).expect("host-permitted workspace");
+            unrestricted.write_text(write(external)).await?;
             ensure!(std::fs::read(outside.path().join("host-file"))? == b"written\n");
             let readonly = files.clone().with_workspace(ToolWorkspace::new(AgentWorkspace::confined(root, WorkspaceMutability::ReadOnly)));
             ensure!(readonly.for_grant(&grant).is_none());

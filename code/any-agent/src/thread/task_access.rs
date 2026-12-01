@@ -354,6 +354,32 @@ impl TaskAccess {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
+    /// Publishes the confirmed execution target through the live observation and Current ports.
+    ///
+    /// Repeating the same report is idempotent. Text output has its own limits and part versions.
+    ///
+    /// # Errors
+    /// Rejects an empty domain, a different second report, an expired or revoked executor,
+    /// and a closed owner.
+    pub async fn report_execution_metadata(
+        &self,
+        execution: crate::model::ToolExecutionMetadata,
+    ) -> Result<(), ThreadError> {
+        self.ensure_running(&self.snapshots.borrow())?;
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::ToolExecutionMetadata {
+                caller: self.caller.clone(),
+                executor: self.executor.clone(),
+                execution,
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
     /// Reports that this running call's accepted output could not be stored.
     ///
     /// A capture write or archive failure is a fact about accepted output, not about the call's final
