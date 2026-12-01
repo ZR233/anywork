@@ -219,7 +219,7 @@ async fn closing_unused_draft_does_not_publish_it() -> Result<()> {
 }
 
 #[tokio::test]
-async fn closing_worktree_draft_preserves_checkout_and_exposes_recovery() -> Result<()> {
+async fn worktree_draft_close_and_committed_recovery_after_app_exit() -> Result<()> {
     use crate::studio::worktree::worktree_lease::WorktreeLeaseState;
     let fixture = Fixture::new("config").await?;
     for args in [
@@ -337,14 +337,89 @@ async fn closing_worktree_draft_preserves_checkout_and_exposes_recovery() -> Res
             .len(),
         1
     );
-    assert!(
-        fixture
-            .runtime
-            .close_acp_session(committed.target)
-            .await?
-            .local_complete
+    let original = committed.target.clone();
+    let committed_lease = fixture
+        .runtime
+        .agent_facility
+        .worktrees
+        .get(&original.thread_id)
+        .context("committed worktree lease")?;
+    let (_, member) = fixture
+        .runtime
+        .agent_facility
+        .product_events
+        .directory_facts(&original.thread_id)
+        .context("committed ACP member")?;
+    let crate::AgentBackend::Acp { reference } = member.backend else {
+        anyhow::bail!("worktree draft must publish the ACP reference");
+    };
+    assert_eq!(reference.cwd, committed_lease.path);
+    let calls_path = fixture.home.path().join("business-calls");
+    let before_exit = std::fs::read_to_string(&calls_path)?;
+    let pid = fixture.pid("pid")?;
+    let started = pl_provider_fixture::proc_start_ticks(pid).context("original ACP process")?;
+    drop(committed);
+    let report = fixture
+        .runtime
+        .shutdown_runtime_for_exit(28_000, Vec::new())
+        .await;
+    assert!(report.is_clean(), "{report:?}");
+    wait_original_processes_reaped(
+        &[(pid, started)],
+        tokio::time::Instant::now() + Duration::from_secs(5),
+    )
+    .await?;
+    let after_exit = std::fs::read_to_string(&calls_path)?;
+    assert_eq!(
+        after_exit.strip_prefix(&before_exit),
+        Some("session/close\n")
     );
-    fixture.runtime.shutdown_runtime().await?;
+    assert!(std::path::Path::new(&committed_lease.path).is_dir());
+
+    std::fs::write(fixture.home.path().join("mode"), "resume-only")?;
+    let restarted = crate::StudioRuntime::initialize(crate::StudioRuntimeOptions {
+        studio_home: Some(fixture.home.path().join("studio")),
+        host: crate::StudioHostKind::Test,
+        host_mcp_source: crate::HostMcpSource::External,
+        ..crate::StudioRuntimeOptions::desktop()
+    })
+    .await?;
+    let mut recovered = restarted
+        .open_acp_session(OpenAcpSessionRequest {
+            account_id: reference.account_id,
+            expected_connection_revision: fixture.revision,
+            workspace_id: fixture.workspace.id.clone(),
+            thread_id: Some(original.thread_id.clone()),
+            intent: AcpOpenIntent::Recover {
+                session_id: reference.acp_session_id.clone(),
+            },
+        })
+        .await?;
+    let target = recovered.target.clone();
+    assert_eq!(target.thread_id, original.thread_id);
+    assert_eq!(target.session_id, original.session_id);
+    assert_eq!(target.agent_id, original.agent_id);
+    assert_ne!(target.instance, original.instance);
+    let observer = recovered
+        .observation
+        .as_mut()
+        .context("recovery observation")?;
+    let first = timeout(Duration::from_secs(15), observer.recv()).await?;
+    assert!(
+        matches!(first, Some(AcpSessionEvent::Initialized { capabilities, .. })
+        if !capabilities.load_session && capabilities.session_capabilities.resume.is_some())
+    );
+    Fixture::ready(&mut recovered).await?;
+    let after_reopen = std::fs::read_to_string(&calls_path)?;
+    assert_eq!(
+        after_reopen.strip_prefix(&after_exit),
+        Some("session/resume\n")
+    );
+    let business_sessions = fixture.business_sessions()?;
+    let restored = business_sessions.last().context("Resume request")?;
+    assert_eq!(restored["cwd"], committed_lease.path);
+    assert_eq!(restored["id"], reference.acp_session_id);
+    restarted.shutdown_runtime().await?;
     Ok(())
 }
 
@@ -656,6 +731,40 @@ async fn observation_gap_does_not_lose_product_publication_or_remote_identity() 
         panic!("ACP reference");
     };
     assert_eq!(reference.acp_session_id, "remote-one");
+    let request = OpenAcpSessionRequest {
+        account_id: reference.account_id,
+        expected_connection_revision: fixture.revision,
+        workspace_id: fixture.workspace.id.clone(),
+        thread_id: Some(open.target.thread_id.clone()),
+        intent: AcpOpenIntent::Recover {
+            session_id: reference.acp_session_id,
+        },
+    };
+    for wrong in [
+        OpenAcpSessionRequest {
+            thread_id: None,
+            ..request.clone()
+        },
+        OpenAcpSessionRequest {
+            intent: AcpOpenIntent::Recover {
+                session_id: "other-remote".into(),
+            },
+            ..request.clone()
+        },
+    ] {
+        assert!(fixture.runtime.open_acp_session(wrong).await.is_err());
+    }
+    let mut recovered = fixture.runtime.open_acp_session(request.clone()).await?;
+    assert_eq!(recovered.target, open.target);
+    assert!(recovered.history_incomplete && recovered.active_run.is_none());
+    Fixture::ready(&mut recovered).await?;
+    let shared = fixture.runtime.open_acp_session(request).await?;
+    assert_eq!(shared.target, open.target);
+    assert!(shared.observation.is_none());
+    assert_eq!(
+        std::fs::read_to_string(fixture.home.path().join("business-calls"))?,
+        "session/load\n",
+    );
     assert!(
         fixture
             .runtime
@@ -663,6 +772,128 @@ async fn observation_gap_does_not_lose_product_publication_or_remote_identity() 
             .await?
             .local_complete
     );
+    fixture.runtime.shutdown_runtime().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn recover_retires_the_lost_instance_without_replaying_unknown_prompt() -> Result<()> {
+    let fixture = Fixture::new("prompt-exit").await?;
+    let mut original = fixture.open().await?;
+    Fixture::ready(&mut original).await?;
+    let owner_id = crate::SessionId::new(original.target.session_id.clone())?;
+    let owner = fixture
+        .runtime
+        .sessions
+        .get(&owner_id)
+        .context("Session owner")?;
+    let old_resources = owner
+        .resident_acp(&original.target.thread_id)?
+        .context("old instance")?;
+    let pid = fixture.pid("pid")?;
+    let started = pl_provider_fixture::proc_start_ticks(pid).context("original ACP process")?;
+    let run = fixture
+        .runtime
+        .prompt_acp_session(
+            original.target.clone(),
+            vec![acp_schema::ContentBlock::Text(
+                acp_schema::TextContent::new("unknown old prompt"),
+            )],
+        )
+        .await?;
+    timeout(
+        Duration::from_secs(10),
+        old_resources.session()?.wait_for_termination(),
+    )
+    .await?;
+    let old = old_resources.session()?.snapshot().await?;
+    assert!(old.closing);
+    match old.last_completed {
+        Some(completed) => {
+            assert_eq!(super::projection::run(completed.run), run);
+            assert!(completed.result.is_err());
+        }
+        None => assert_eq!(old.active_run.map(super::projection::run), Some(run)),
+    }
+    std::fs::write(fixture.home.path().join("mode"), "replay")?;
+    timeout(Duration::from_secs(15), async {
+        loop {
+            if fixture.pid("pid")? != pid
+                && fixture
+                    .runtime
+                    .read_acp_auth_state()
+                    .accounts
+                    .iter()
+                    .any(|account| {
+                        account.account_id == "business-peer"
+                            && matches!(account.connection, AcpConnectionState::Ready)
+                    })
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    wait_original_processes_reaped(
+        &[(pid, started)],
+        tokio::time::Instant::now() + Duration::from_secs(5),
+    )
+    .await?;
+
+    // The old account has released the physical resources. Retirement still
+    // has to wait for the member permit before it can erase the close target.
+    assert!(old_resources.outcome().await.local_complete);
+    let permit = owner.agent_operation(&original.target.thread_id).await;
+    let mut retirement =
+        Box::pin(owner.retire_acp_instance(&original.target.thread_id, &old_resources));
+    tokio::select! {
+        biased;
+        result = &mut retirement => anyhow::bail!("retirement crossed the close permit: {result:?}"),
+        () = std::future::ready(()) => {}
+    }
+    let still_resident = owner
+        .resident_acp(&original.target.thread_id)?
+        .context("close target under permit")?;
+    assert!(std::sync::Arc::ptr_eq(&still_resident, &old_resources));
+    drop(retirement);
+    drop(permit);
+
+    let request = OpenAcpSessionRequest {
+        account_id: "business-peer".into(),
+        expected_connection_revision: fixture.revision,
+        workspace_id: fixture.workspace.id.clone(),
+        thread_id: Some(original.target.thread_id.clone()),
+        intent: AcpOpenIntent::Recover {
+            session_id: "remote-one".into(),
+        },
+    };
+    let (first, second) = tokio::join!(
+        fixture.runtime.open_acp_session(request.clone()),
+        fixture.runtime.open_acp_session(request),
+    );
+    let (mut first, mut second) = (first?, second?);
+    assert_eq!(first.target, second.target);
+    assert_eq!(first.target.agent_id, original.target.agent_id);
+    assert_ne!(first.target.instance, original.target.instance);
+    assert_ne!(first.observation.is_some(), second.observation.is_some());
+    if first.observation.is_some() {
+        Fixture::ready(&mut first).await?;
+    } else {
+        Fixture::ready(&mut second).await?;
+    }
+    assert!(std::sync::Arc::ptr_eq(
+        &owner.0,
+        &fixture.runtime.sessions.get(&owner_id).unwrap().0
+    ));
+    let stale = fixture
+        .runtime
+        .acp_session_snapshot(original.target)
+        .await
+        .unwrap_err();
+    assert_eq!(stale.kind, AcpBusinessFailureKind::Stale);
+    let calls = std::fs::read_to_string(fixture.home.path().join("business-calls"))?;
+    assert_eq!(calls, "session/new\nsession/prompt\nsession/load\n");
     fixture.runtime.shutdown_runtime().await?;
     Ok(())
 }
@@ -1492,10 +1723,38 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
             is_secret: false,
             options: None,
         }];
+        let mut old_question = Box::pin(plan.ask_user("old-question".into(), questions.clone(), &caller));
+        tokio::select! {
+            _ = &mut old_question => anyhow::bail!("original question ended before observation loss"),
+            result = activity(Some(WaitingInteraction)) => result?,
+        }
+        // Keep the old waiter alive and unpolled while its SDK qualification is revoked.
+        drop(open.observation.take());
+        let mut recovered = runtime.open_acp_session(OpenAcpSessionRequest {
+            account_id: "business-peer".into(),
+            expected_connection_revision: fixture.revision,
+            workspace_id: fixture.workspace.id.clone(),
+            thread_id: Some(target.thread_id.clone()),
+            intent: AcpOpenIntent::Recover { session_id: "remote-one".into() },
+        }).await?;
+        assert_eq!(recovered.target, target);
+        assert_eq!(recovered.active_run, Some(run));
+        assert!(recovered.workflow_state.as_ref().context("recovered workflow")?.pending_interaction.is_none());
+        Fixture::ready(&mut recovered).await?;
+        activity(Some(Running)).await?;
+
         let (resolution, answered) = tokio::join!(
             plan.ask_user("question".into(), questions, &caller),
             async {
                 activity(Some(WaitingInteraction)).await?;
+                assert!(runtime.answer_acp_host_interaction(
+                    target.clone(), "old-question".into(), AcpHostInteractionAnswer::Cancel,
+                ).await.is_err());
+                drop(old_question);
+                assert!(matches!(
+                    plan.snapshot().pending_interaction,
+                    Some(crate::AcpPendingInteraction::Question { id, .. }) if id == "question"
+                ));
                 runtime
                     .answer_acp_host_interaction(target.clone(), "question".into(), AcpHostInteractionAnswer::Cancel)
                     .await?;

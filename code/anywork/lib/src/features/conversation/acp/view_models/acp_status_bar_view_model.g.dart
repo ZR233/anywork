@@ -73,7 +73,7 @@ final class AcpStatusBarViewModelProvider
 }
 
 String _$acpStatusBarViewModelHash() =>
-    r'08f5459ac73dc90f69fdfd8c10e048db08e1bd18';
+    r'b924af7dd13883b21049a4387ad56d2d4c675bc9';
 
 final class AcpStatusBarViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpStatusBarViewState, String> {

@@ -14,6 +14,10 @@ pub struct AcpSessionCompletion {
 }
 
 impl AcpSessionCompletion {
+    pub(super) fn result(&self) -> Publication {
+        self.publication.borrow().clone()
+    }
+
     pub async fn wait(&self) -> Result<(), AcpBusinessFailure> {
         let mut publication = self.publication.clone();
         loop {

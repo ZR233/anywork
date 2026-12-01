@@ -10876,6 +10876,15 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpOpenIntent 
                     session_id: var_sessionId,
                 };
             }
+            4 => {
+                let mut var_sessionId =
+                    <crate::api::studio::types::acp_business::BridgeAcpRemoteSessionId>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::types::acp_business::BridgeAcpOpenIntent::Recover {
+                    session_id: var_sessionId,
+                };
+            }
             _ => {
                 unimplemented!("");
             }
@@ -11479,6 +11488,10 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                         deserializer,
                     );
                 let mut var_hasObservation = <bool>::sse_decode(deserializer);
+                let mut var_historyIncomplete = <bool>::sse_decode(deserializer);
+                let mut var_activeRun = <Option<
+                    crate::api::studio::types::acp_business::BridgeAcpRunId,
+                >>::sse_decode(deserializer);
                 let mut var_infoSnapshot = <Option<
                     Box<crate::api::studio::types::acp_business::BridgeAcpSessionInfoSnapshot>,
                 >>::sse_decode(deserializer);
@@ -11489,6 +11502,8 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 return crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                     target: var_target,
                     has_observation: var_hasObservation,
+                    history_incomplete: var_historyIncomplete,
+                    active_run: var_activeRun,
                     info_snapshot: var_infoSnapshot,
                     workflow_state: var_workflowState,
                     active_skills: var_activeSkills,
@@ -30167,6 +30182,9 @@ impl flutter_rust_bridge::IntoDart
             crate::api::studio::types::acp_business::BridgeAcpOpenIntent::Resume { session_id } => {
                 [3.into_dart(), session_id.into_into_dart().into_dart()].into_dart()
             }
+            crate::api::studio::types::acp_business::BridgeAcpOpenIntent::Recover {
+                session_id,
+            } => [4.into_dart(), session_id.into_into_dart().into_dart()].into_dart(),
             _ => {
                 unimplemented!("");
             }
@@ -30923,6 +30941,8 @@ impl flutter_rust_bridge::IntoDart
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                 target,
                 has_observation,
+                history_incomplete,
+                active_run,
                 info_snapshot,
                 workflow_state,
                 active_skills,
@@ -30930,6 +30950,8 @@ impl flutter_rust_bridge::IntoDart
                 0.into_dart(),
                 target.into_into_dart().into_dart(),
                 has_observation.into_into_dart().into_dart(),
+                history_incomplete.into_into_dart().into_dart(),
+                active_run.into_into_dart().into_dart(),
                 info_snapshot.into_into_dart().into_dart(),
                 workflow_state.into_into_dart().into_dart(),
                 active_skills.into_into_dart().into_dart(),
@@ -47310,6 +47332,14 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpOpenIntent 
                     session_id, serializer,
                 );
             }
+            crate::api::studio::types::acp_business::BridgeAcpOpenIntent::Recover {
+                session_id,
+            } => {
+                <i32>::sse_encode(4, serializer);
+                <crate::api::studio::types::acp_business::BridgeAcpRemoteSessionId>::sse_encode(
+                    session_id, serializer,
+                );
+            }
             _ => {
                 unimplemented!("");
             }
@@ -47739,6 +47769,8 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                 target,
                 has_observation,
+                history_incomplete,
+                active_run,
                 info_snapshot,
                 workflow_state,
                 active_skills,
@@ -47748,6 +47780,10 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                     target, serializer,
                 );
                 <bool>::sse_encode(has_observation, serializer);
+                <bool>::sse_encode(history_incomplete, serializer);
+                <Option<crate::api::studio::types::acp_business::BridgeAcpRunId>>::sse_encode(
+                    active_run, serializer,
+                );
                 <Option<Box<crate::api::studio::types::acp_business::BridgeAcpSessionInfoSnapshot>>>::sse_encode(info_snapshot, serializer);
                 <Option<
                     Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>,

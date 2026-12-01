@@ -128,6 +128,9 @@ b.BridgeOpenAcpSessionRequest acpOpenToFrb(OpenAcpSessionRequestView v) =>
         AcpResumeIntentView(:final sessionId) => b.BridgeAcpOpenIntent.resume(
           sessionId: b.BridgeAcpRemoteSessionId(value: sessionId.value),
         ),
+        AcpRecoverIntentView(:final sessionId) => b.BridgeAcpOpenIntent.recover(
+          sessionId: b.BridgeAcpRemoteSessionId(value: sessionId.value),
+        ),
       },
     );
 
@@ -625,6 +628,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
   b.BridgeAcpSessionFrame_Accepted(
     :final target,
     :final hasObservation,
+    :final historyIncomplete,
+    :final activeRun,
     :final infoSnapshot,
     :final workflowState,
     :final activeSkills,
@@ -632,6 +637,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
     AcpAcceptedFrameView(
       target: acpTargetFromFrb(target),
       hasObservation: hasObservation,
+      historyIncomplete: historyIncomplete,
+      activeRun: activeRun == null ? null : acpRunFromFrb(activeRun),
       infoSnapshot: infoSnapshot == null ? null : _infoSnapshot(infoSnapshot),
       workflowState: workflowState == null
           ? null

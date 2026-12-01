@@ -71,6 +71,8 @@ impl PendingOpen {
                 self.resources.subscribe_throughput(),
             )),
             completion: self.resources.completion.clone(),
+            history_incomplete: false,
+            active_run: None,
             info_snapshot: None,
             workflow_state,
             active_skills,
@@ -291,6 +293,7 @@ impl AcpBusinessOwner {
                         session: &mut session_record,
                         business_root: &mut business_root,
                         cwd: cwd.as_deref(),
+                        verify_recovery: matches!(intent, AcpOpenIntent::Recover { .. }),
                         usage,
                         config: &business.config,
                     }
@@ -447,16 +450,19 @@ impl AcpBusinessOwner {
                     error.auth_methods = projection::methods(exit.auth_methods);
                 }
             }
-            if let Some(started) = started {
+            // A settled attempt can be retried after its original reservation has drained.
+            drop(preparation);
+            let early_failure = started.map(|started| {
                 let error =
                     result.as_ref().err().cloned().unwrap_or_else(|| {
                         projection::preparation("ACP observation was not prepared")
                     });
+                (started, error)
+            });
+            publication.send_replace(Some(result));
+            if let Some((started, error)) = early_failure {
                 let _ = started.send(Err(error));
             }
-            // Reservation remains in the original Session until every cleanup await above ends.
-            publication.send_replace(Some(result));
-            drop(preparation);
         });
         Ok(PendingOpen {
             target: accepted,
@@ -500,6 +506,7 @@ impl AcpBusinessOwner {
             AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => sdk::Open::New,
             AcpOpenIntent::Load { session_id: id } => sdk::Open::Load(id.into()),
             AcpOpenIntent::Resume { session_id: id } => sdk::Open::Resume(id.into()),
+            AcpOpenIntent::Recover { session_id: id } => sdk::Open::Recover(id.into()),
         };
         resources
             .observe(sdk::OpenRequest {
@@ -532,6 +539,7 @@ struct MemberWorkspace<'a> {
     session: &'a mut SessionDirectoryRecord,
     business_root: &'a mut String,
     cwd: Option<&'a str>,
+    verify_recovery: bool,
     usage: Option<WorkspaceUsageLease>,
     config: &'a crate::config::ConfigRuntime,
 }
@@ -567,6 +575,12 @@ impl MemberWorkspace<'_> {
                 .await
                 .map_err(|_| projection::preparation("ACP workspace admission failed"))?,
         };
+        if self.verify_recovery {
+            factory
+                .verify_acp_workspace(self.thread_id, self.project, self.business_root)
+                .await
+                .map_err(|error| projection::preparation(&error.to_string()))?;
+        }
         let cwd = factory
             .prepare_acp_protocol_cwd(self.thread_id, self.project, self.business_root, self.cwd)
             .await

@@ -33,6 +33,8 @@ impl OpenFrames {
             accepted: Some(AcpSessionFrame::Accepted {
                 target: open.target,
                 has_observation,
+                history_incomplete: open.history_incomplete,
+                active_run: open.active_run,
                 info_snapshot: open.info_snapshot.map(Box::new),
                 workflow_state: open.workflow_state.map(Box::new),
                 active_skills: open.active_skills,
@@ -102,6 +104,8 @@ mod tests {
                     instance: 41,
                 },
                 has_observation,
+                history_incomplete: false,
+                active_run: None,
                 info_snapshot: None,
                 workflow_state: None,
                 active_skills: vec![],

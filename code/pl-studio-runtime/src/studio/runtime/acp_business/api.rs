@@ -8,7 +8,7 @@ use pl_acp::session as sdk;
 
 mod open;
 
-use open::MemberOpen;
+use open::{MemberOpen, PendingOpen};
 
 use super::{AcpResources, AcpSessionCompletion, AcpSessionObservation, projection};
 use crate::studio::records::{
@@ -17,12 +17,13 @@ use crate::studio::records::{
 use crate::studio::runtime::StudioRuntime;
 use crate::studio::runtime::thread_title::provisional_title;
 
-/// An accepted product member and its original SDK observation. A resident
-/// member returns the same target and no second observation/connection.
+/// An accepted product member and its SDK observation, when available.
 pub struct AcpSessionOpen {
     pub target: AcpSessionTarget,
     pub observation: Option<AcpSessionObservation>,
     pub completion: AcpSessionCompletion,
+    pub history_incomplete: bool,
+    pub active_run: Option<AcpRunId>,
     pub info_snapshot: Option<AcpSessionInfoSnapshot>,
     pub workflow_state: Option<AcpWorkflowStateSnapshot>,
     pub active_skills: Vec<String>,
@@ -39,16 +40,53 @@ pub(crate) struct AcpBusinessOwner {
     thread_modes: crate::mode::ThreadModeManager,
 }
 
+enum OpenAttempt {
+    Preparing(PendingOpen),
+    Resident(Box<AcpSessionOpen>),
+    AwaitPreparation(AcpSessionCompletion),
+    Retire {
+        owner: crate::thread_assembler::SessionRuntime,
+        thread_id: String,
+        resources: Arc<AcpResources>,
+    },
+}
+
 impl StudioRuntime {
     pub async fn open_acp_session(&self, request: OpenAcpSessionRequest) -> Result<AcpSessionOpen> {
-        let lifecycle = self.thread_lifecycle_admission().await?;
+        loop {
+            match self.begin_acp_open(&request).await? {
+                OpenAttempt::Preparing(pending) => return pending.observe().await,
+                OpenAttempt::Resident(open) => return Ok(*open),
+                OpenAttempt::AwaitPreparation(completion) => completion.wait().await?,
+                OpenAttempt::Retire {
+                    owner,
+                    thread_id,
+                    resources,
+                } => {
+                    // A dead connection can still be settling an admitted prompt.
+                    // Wait for its driver to finish without sending a cancel or holding admission.
+                    if let Ok(session) = resources.session() {
+                        session.wait_for_termination().await;
+                    }
+                    owner.retire_acp_instance(&thread_id, &resources).await?;
+                }
+            }
+        }
+    }
+
+    async fn begin_acp_open(&self, request: &OpenAcpSessionRequest) -> Result<OpenAttempt> {
+        let _lifecycle = self.thread_lifecycle_admission().await?;
+        let recovering = matches!(request.intent, AcpOpenIntent::Recover { .. });
+        if recovering && request.thread_id.is_none() {
+            return Err(projection::preparation("ACP recovery requires a product member").into());
+        }
         let project = self
             .store
             .read_project(&request.workspace_id)
             .await?
             .context("ACP workspace is missing")?;
         self.ensure_project_thread_admission_open(&project.id)?;
-        let mut member_admission = None;
+        let mut _member_admission = None;
         let existing = request
             .thread_id
             .as_deref()
@@ -59,25 +97,52 @@ impl StudioRuntime {
                     .context("ACP product member is missing")
             })
             .transpose()?;
-        let (mut session_record, previous, agent_id, thread_id) =
-            if let Some((session, agent)) = existing {
-                let reference = validate_existing_member(&request, &session, &agent)?;
-                let owner = self
-                    .sessions
-                    .materialize(&crate::SessionId::new(session.session_id.clone())?)?;
-                // The existing per-member admission permit serializes cold preparation
-                // registration, not protocol open or product publication.
-                member_admission = Some(owner.agent_operation(&agent.thread_id).await);
-                if let Some(acp) = owner.resident_acp(&agent.thread_id)? {
-                    return Ok(observe_resident(&session, &agent, &acp).await);
+        let (mut session_record, previous, agent_id, thread_id) = if let Some((session, agent)) =
+            existing
+        {
+            let reference = validate_existing_member(request, &session, &agent)?;
+            let owner = self
+                .sessions
+                .materialize(&crate::SessionId::new(session.session_id.clone())?)?;
+            // The existing per-member admission permit serializes cold preparation
+            // registration, not protocol open or product publication.
+            _member_admission = Some(owner.agent_operation(&agent.thread_id).await);
+            let resident = owner.resident_acp(&agent.thread_id)?;
+            if !recovering && let Some(acp) = &resident {
+                let observation = acp.take_observation().await;
+                return Ok(OpenAttempt::Resident(Box::new(
+                    observe_resident(&session, &agent, acp, observation, None).await,
+                )));
+            }
+            let id = match &request.intent {
+                AcpOpenIntent::Load { session_id: id }
+                | AcpOpenIntent::Resume { session_id: id }
+                | AcpOpenIntent::Recover { session_id: id } => id,
+                AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
+                    anyhow::bail!("existing ACP association requires Load, Resume, or Recover")
                 }
-                let id = match &request.intent {
-                    AcpOpenIntent::Load { session_id: id }
-                    | AcpOpenIntent::Resume { session_id: id } => id,
-                    AcpOpenIntent::New | AcpOpenIntent::Draft { .. } => {
-                        anyhow::bail!("existing ACP association requires Load or Resume")
-                    }
-                };
+            };
+            let business_root = self
+                .thread_factory
+                .acp_business_root(&agent.thread_id, &session);
+            if recovering {
+                let expected_cwd = self.thread_factory.acp_protocol_cwd(
+                    &agent.thread_id,
+                    &project,
+                    &business_root,
+                )?;
+                if id != &reference.acp_session_id || expected_cwd.to_str() != Some(&reference.cwd)
+                {
+                    return Err(projection::preparation(
+                        "ACP remote session reference or protocol working directory differs",
+                    )
+                    .into());
+                }
+                owner.ensure_acp_recovery_admitted(&agent.thread_id)?;
+                if let Some(acp) = resident {
+                    return recover_resident(&session, &agent, owner, acp).await;
+                }
+            } else {
                 ensure!(
                     id == &reference.acp_session_id
                         && (project.ssh_alias.is_some()
@@ -85,19 +150,17 @@ impl StudioRuntime {
                             || reference.cwd == session.workspace_path),
                     "ACP remote session reference differs"
                 );
-                let business_root = self
-                    .thread_factory
-                    .acp_business_root(&agent.thread_id, &session);
                 self.thread_factory
                     .verify_acp_workspace(&agent.thread_id, &project, &business_root)
                     .await?;
-                let agent_id = agent.agent_id.clone();
-                let thread_id = agent.thread_id.clone();
-                (session, Some(agent), agent_id, thread_id)
-            } else {
-                let (session, agent_id, thread_id) = self.new_acp_root(&request, &project)?;
-                (session, None, agent_id, thread_id)
-            };
+            }
+            let agent_id = agent.agent_id.clone();
+            let thread_id = agent.thread_id.clone();
+            (session, Some(agent), agent_id, thread_id)
+        } else {
+            let (session, agent_id, thread_id) = self.new_acp_root(request, &project)?;
+            (session, None, agent_id, thread_id)
+        };
         // Freeze exactly once. No asynchronous stage rereads or changes the definition.
         let definition = self
             .config_runtime
@@ -108,6 +171,7 @@ impl StudioRuntime {
                 AcpOpenIntent::Load { .. } | AcpOpenIntent::Resume { .. } => {
                     definition.display_name.clone()
                 }
+                AcpOpenIntent::Recover { .. } => unreachable!("recovery requires membership"),
             };
         }
         let identity = crate::AgentThreadIdentity {
@@ -151,7 +215,7 @@ impl StudioRuntime {
             definition,
             session_record,
             previous,
-            intent: request.intent,
+            intent: request.intent.clone(),
             cwd,
             business_root,
             role,
@@ -159,10 +223,7 @@ impl StudioRuntime {
             usage: None,
             cancellation: None,
         })?;
-        // The original Session already owns preparation before either admission lock is released.
-        drop(member_admission);
-        drop(lifecycle);
-        pending.observe().await
+        Ok(OpenAttempt::Preparing(pending))
     }
 
     fn new_acp_root(
@@ -205,6 +266,9 @@ impl StudioRuntime {
                         }
                         AcpOpenIntent::Load { .. } | AcpOpenIntent::Resume { .. } => {
                             AcpTitleLabel::Fallback
+                        }
+                        AcpOpenIntent::Recover { .. } => {
+                            unreachable!("recovery requires membership")
                         }
                     },
                     peer: None,
@@ -568,12 +632,12 @@ impl StudioRuntime {
             .sessions
             .get(&id)
             .context("ACP Session owner is missing")?;
+        let operation = owner.agent_operation(&target.thread_id).await;
+        let identity = owner
+            .acp_identity(&target.thread_id)
+            .context("ACP product identity is missing")?;
         ensure!(
-            owner
-                .acp_identity(&target.thread_id)
-                .is_some_and(|identity| {
-                    identity.agent_id.as_str() == target.agent_id && identity.session_id == id
-                }),
+            identity.agent_id.as_str() == target.agent_id && identity.session_id == id,
             "ACP product identity is stale"
         );
         let resources = owner
@@ -583,9 +647,9 @@ impl StudioRuntime {
             resources.instance == target.instance,
             "ACP runtime generation is stale"
         );
-        let is_root = owner
-            .acp_identity(&target.thread_id)
-            .is_some_and(|identity| identity.parent_agent_id.is_none());
+        let is_root = identity.parent_agent_id.is_none();
+        let _seal = owner.seal_agent_operation(&target.thread_id);
+        drop(operation);
         let report = if is_root {
             owner.close_session().await
         } else {
@@ -642,20 +706,31 @@ async fn observe_resident(
     session: &SessionDirectoryRecord,
     agent: &AgentDirectoryRecord,
     acp: &AcpResources,
+    observation: Option<sdk::Observer>,
+    reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
     let throughput_updates = acp.subscribe_throughput();
-    let info_snapshot = match acp.session() {
-        Ok(session) => session.snapshot().await.ok().and_then(|snapshot| {
-            projection::info_snapshot(&snapshot, acp.throughput_snapshot(&snapshot))
-        }),
-        Err(_) => None,
+    let history_incomplete = reattached.is_some();
+    let active_run = reattached
+        .as_ref()
+        .and_then(|snapshot| snapshot.active_run)
+        .map(projection::run);
+    let snapshot = match reattached {
+        Some(snapshot) => Some(snapshot),
+        None => match acp.session() {
+            Ok(session) => session.snapshot().await.ok(),
+            Err(_) => None,
+        },
     };
+    let info_snapshot = snapshot.as_ref().and_then(|snapshot| {
+        projection::info_snapshot(snapshot, acp.throughput_snapshot(snapshot))
+    });
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
     let (active_skills, skill_updates) = acp.observe_active_skills();
     AcpSessionOpen {
         target: target(session, agent, acp),
-        observation: acp.take_observation().await.map(|observer| {
+        observation: observation.map(|observer| {
             AcpSessionObservation::new(
                 observer,
                 acp.completion.clone(),
@@ -665,10 +740,55 @@ async fn observe_resident(
             )
         }),
         completion: acp.completion.clone(),
+        history_incomplete,
+        active_run,
         info_snapshot,
         workflow_state,
         active_skills,
     }
+}
+
+async fn recover_resident(
+    session: &SessionDirectoryRecord,
+    agent: &AgentDirectoryRecord,
+    owner: crate::thread_assembler::SessionRuntime,
+    acp: Arc<AcpResources>,
+) -> Result<OpenAttempt> {
+    let retire = || OpenAttempt::Retire {
+        owner,
+        thread_id: agent.thread_id.clone(),
+        resources: acp.clone(),
+    };
+    let publication = acp.completion.result();
+    if publication.is_none() && acp.cancellation.is_cancelled() {
+        return Ok(OpenAttempt::AwaitPreparation(acp.completion.clone()));
+    }
+    if matches!(publication, Some(Err(_))) || acp.cancellation.is_cancelled() {
+        return Ok(retire());
+    }
+    let sdk = match acp.session() {
+        Ok(sdk) => sdk,
+        Err(_) if publication.is_none() => {
+            return Ok(OpenAttempt::AwaitPreparation(acp.completion.clone()));
+        }
+        Err(error) => return Err(error),
+    };
+    let original = acp.take_observation().await;
+    let (observer, reattached) = if sdk.has_observation() && publication.is_none() {
+        (original, None)
+    } else if publication.is_none() {
+        return Ok(OpenAttempt::AwaitPreparation(acp.completion.clone()));
+    } else {
+        match sdk.reobserve() {
+            Ok(Some((observer, snapshot))) => (Some(observer), Some(snapshot)),
+            Ok(None) => (original, None),
+            Err(sdk::Error::Closed) => return Ok(retire()),
+            Err(error) => return Err(projection::failure(error).into()),
+        }
+    };
+    Ok(OpenAttempt::Resident(Box::new(
+        observe_resident(session, agent, &acp, observer, reattached).await,
+    )))
 }
 
 async fn inject_workflow_prompt(

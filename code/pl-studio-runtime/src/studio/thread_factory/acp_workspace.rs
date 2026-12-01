@@ -117,6 +117,23 @@ impl StudioThreadFactory {
             .unwrap_or_else(|| session.workspace_path.clone())
     }
 
+    pub(in crate::studio) fn acp_protocol_cwd(
+        &self,
+        id: &str,
+        project: &crate::studio::WorkspaceRecord,
+        business_root: &str,
+    ) -> Result<PathBuf> {
+        if project.ssh_alias.is_some() {
+            Ok(self
+                .services
+                .store
+                .session_scratch_dir_for(&project.id, id)?
+                .join("acp-cwd"))
+        } else {
+            Ok(PathBuf::from(business_root))
+        }
+    }
+
     /// Only the registered product preparation owner calls this, never an auth probe or Agent.
     pub(in crate::studio) async fn prepare_acp_protocol_cwd(
         &self,
@@ -125,14 +142,7 @@ impl StudioThreadFactory {
         business_root: &str,
         saved: Option<&str>,
     ) -> Result<String> {
-        let path = if project.ssh_alias.is_some() {
-            self.services
-                .store
-                .session_scratch_dir_for(&project.id, id)?
-                .join("acp-cwd")
-        } else {
-            PathBuf::from(business_root)
-        };
+        let path = self.acp_protocol_cwd(id, project, business_root)?;
         let expected = path.to_str().context("ACP protocol cwd is not UTF-8")?;
         ensure!(
             saved.is_none_or(|saved| saved == expected),

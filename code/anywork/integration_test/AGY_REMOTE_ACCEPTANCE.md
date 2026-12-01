@@ -117,6 +117,15 @@ GDK_BACKEND=x11 xvfb-run --auto-servernum --server-args="-screen 0 1600x1200x24"
 本地场景会切换到 Git worktree，须先在该隔离项目中提交内容为
 `Disposable ACP live acceptance workspace. No private data.`（带末尾换行）的 `README.md`。
 
+要验证受管服务在 Studio 重启后续聊，使用同一个本地桌面 case，保留上述合成项目、
+独占的 `ANYWORK_HOME` 和其中经过校验的受管安装。设置 `ANYWORK_AGY_MANAGED=1`，
+用 `ANYWORK_AGY_RESTART_PHASE=seed` 完成首轮，核对 Studio 和所属进程已经退出。
+再设置 `ANYWORK_AGY_RESTART_PHASE=continue` 重启。两轮分别指定全新的
+`ANYWORK_AGY_ARTIFACTS` 和 `--output` 目录，第二轮会从产品目录读取原会话并由
+原发送入口续聊。Linux 可另设 `ANYWORK_AGY_RESTART_EXE` 指向隔离安装内的受管
+可执行文件，验证该实例的进程退出后再按发送可恢复。报告分别记录真实会话身份、
+发送结果、故障注入覆盖情况和待核对的退出证据。
+
 ## 独立证据与失败收束
 
 ### 无 prompt 的原会话加载采证

@@ -18,6 +18,7 @@ import 'package:path/path.dart' as p;
 import 'support/agy_remote_workspace.dart';
 import 'support/agy_phase_runner.dart';
 import 'support/agy_load_only.dart';
+import 'support/agy_restart.dart';
 import 'support/agy_title_only.dart';
 import 'support/observed.dart';
 import 'support/presentation_capture.dart';
@@ -36,6 +37,10 @@ void main() {
     (tester) async {
       if (Platform.environment['ANYWORK_AGY_LIVE'] != '1') {
         throw StateError('Explicit live opt-in requires ANYWORK_AGY_LIVE=1');
+      }
+      if (Platform.environment.containsKey('ANYWORK_AGY_RESTART_PHASE')) {
+        await runAgyRestart(binding: binding, tester: tester);
+        return;
       }
       final titleOnly = Platform.environment['ANYWORK_AGY_TITLE_ONLY'] == '1';
       if (titleOnly &&

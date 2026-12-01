@@ -168,6 +168,47 @@ impl SessionRuntime {
             None => Ok(None),
         }
     }
+
+    pub(crate) fn ensure_acp_recovery_admitted(&self, id: &str) -> Result<(), ThreadAssemblyError> {
+        let state = self.0.state();
+        if state.close.closing || state.close.sealed_agents.contains_key(id) {
+            return Err(ThreadAssemblyError::Closed);
+        }
+        Ok(())
+    }
+
+    /// Reclaim one settled incarnation. A failed close leaves the same owner
+    /// available for retry. The directory address remains usable by descendants.
+    pub(crate) async fn retire_acp_instance(
+        &self,
+        id: &str,
+        acp: &Arc<AcpResources>,
+    ) -> Result<(), ThreadAssemblyError> {
+        if !self
+            .resident_acp(id)?
+            .is_some_and(|current| Arc::ptr_eq(&current, acp))
+        {
+            return Ok(());
+        }
+        self.close_prepared_resources(id, &PreparedResources::Acp(acp.clone()))
+            .await?;
+        // Close admission validates the target and fixes its root/child scope under
+        // this same permit. The resource waits above must stay outside it.
+        let _operation = self.agent_operation(id).await;
+        let mut state = self.0.state();
+        if state.members.entries.get(id).is_some_and(|entry| {
+            matches!(&entry.runtime, AgentRuntime::Acp(current) if Arc::ptr_eq(current, acp))
+        }) {
+            // Keep by_agent so a materialized descendant can still find its parent.
+            state.members.entries.remove(id);
+        }
+        if state.activation.failed_preparations.get(id).is_some_and(|failed| {
+            matches!(&failed.resources, PreparedResources::Acp(current) if Arc::ptr_eq(current, acp))
+        }) {
+            state.activation.failed_preparations.remove(id);
+        }
+        Ok(())
+    }
     pub(crate) fn prepare_acp(
         &self,
         identity: crate::AgentThreadIdentity,

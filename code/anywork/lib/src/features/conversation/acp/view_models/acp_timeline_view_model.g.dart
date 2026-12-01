@@ -100,11 +100,11 @@ final acpTimelineRowsViewModelProvider = AcpTimelineRowsViewModelFamily._();
 final class AcpTimelineRowsViewModelProvider
     extends
         $FunctionalProvider<
-          List<AcpTimelineRow>,
-          List<AcpTimelineRow>,
-          List<AcpTimelineRow>
+          AcpTimelineHistory,
+          AcpTimelineHistory,
+          AcpTimelineHistory
         >
-    with $Provider<List<AcpTimelineRow>> {
+    with $Provider<AcpTimelineHistory> {
   AcpTimelineRowsViewModelProvider._({
     required AcpTimelineRowsViewModelFamily super.from,
     required String super.argument,
@@ -128,21 +128,21 @@ final class AcpTimelineRowsViewModelProvider
 
   @$internal
   @override
-  $ProviderElement<List<AcpTimelineRow>> $createElement(
+  $ProviderElement<AcpTimelineHistory> $createElement(
     $ProviderPointer pointer,
   ) => $ProviderElement(pointer);
 
   @override
-  List<AcpTimelineRow> create(Ref ref) {
+  AcpTimelineHistory create(Ref ref) {
     final argument = this.argument as String;
     return acpTimelineRowsViewModel(ref, argument);
   }
 
   /// {@macro riverpod.override_with_value}
-  Override overrideWithValue(List<AcpTimelineRow> value) {
+  Override overrideWithValue(AcpTimelineHistory value) {
     return $ProviderOverride(
       origin: this,
-      providerOverride: $SyncValueProvider<List<AcpTimelineRow>>(value),
+      providerOverride: $SyncValueProvider<AcpTimelineHistory>(value),
     );
   }
 
@@ -159,10 +159,10 @@ final class AcpTimelineRowsViewModelProvider
 }
 
 String _$acpTimelineRowsViewModelHash() =>
-    r'bd73a49e0dc32ea3bcacc537e514153732900447';
+    r'739cbdb7992ac3e359f4b4fac8dc00491ada23b5';
 
 final class AcpTimelineRowsViewModelFamily extends $Family
-    with $FunctionalFamilyOverride<List<AcpTimelineRow>, String> {
+    with $FunctionalFamilyOverride<AcpTimelineHistory, String> {
   AcpTimelineRowsViewModelFamily._()
     : super(
         retry: null,

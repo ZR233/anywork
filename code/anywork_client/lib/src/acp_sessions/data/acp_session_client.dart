@@ -22,6 +22,8 @@ final class AcpSessionClient {
   final Set<AcpSessionObservation> _observations = {};
   final Set<Future<void>> _opening = {};
   final Map<String, AcpConversationSession> _conversations = {};
+  final LatestValue<Map<String, AcpConversationSession>> _conversationOwners =
+      LatestValue(const {});
   final Map<String, Future<AcpConversationSession>> _conversationOpening = {};
   final Set<AcpConversationSession> _owners = {};
   bool _disposed = false;
@@ -34,6 +36,13 @@ final class AcpSessionClient {
   AcpConversationSession? conversationForThread(String threadId) =>
       _conversations[threadId];
 
+  /// Member ownership changes, independent of any one observation's lifetime.
+  ValueObservation<Map<String, AcpConversationSession>>
+  get conversationOwners => _conversationOwners;
+
+  void _publishOwners() =>
+      _conversationOwners.publish(Map.unmodifiable(_conversations));
+
   /// Reuses a member's owner, sharing concurrent admission by existing thread.
   ///
   /// Returns after Accepted, without waiting for load replay or Settled.
@@ -43,42 +52,93 @@ final class AcpSessionClient {
   ) {
     _requireOpen();
     final threadId = request.threadId;
+    AcpConversationSession? previous;
     if (threadId != null) {
-      final owner = _conversations[threadId];
-      if (owner != null) return Future.value(owner);
       final opening = _conversationOpening[threadId];
       if (opening != null) return opening;
+      previous = _conversations[threadId];
+      if (previous != null &&
+          (request.intent is! AcpRecoverIntentView || !previous.canRecover)) {
+        return Future.value(previous);
+      }
     }
-    final future = _openConversation(request);
+    final completion = Completer<AcpConversationSession>();
+    final future = completion.future;
     if (threadId != null) _conversationOpening[threadId] = future;
+    unawaited(
+      _openConversation(request, previous)
+          .then(completion.complete, onError: completion.completeError)
+          .whenComplete(() {
+            if (identical(_conversationOpening[threadId], future)) {
+              final removed = _conversationOpening.remove(threadId);
+              assert(identical(removed, future));
+            }
+          }),
+    );
     return future;
   }
 
   Future<AcpConversationSession> _openConversation(
     OpenAcpSessionRequestView request,
+    AcpConversationSession? previous,
   ) async {
     final admission = Completer<void>();
     _opening.add(admission.future);
     try {
+      if (previous != null) {
+        // Retire only the captured failed owner. Its last display remains
+        // readable until the replacement has an accepted product identity.
+        await previous._retireObservation();
+        _requireOpen();
+      }
       final observation = await open(request);
       _requireOpen();
-      final owner = AcpConversationSession._(this, observation, request.intent);
+      final owner = AcpConversationSession._(
+        this,
+        observation,
+        request.intent,
+        retainedContent: previous?.state.content,
+        retainedContentTarget: previous?.state.contentTarget,
+        previousTarget: previous?.state.target,
+        previousCompleted: previous?.state.lastCompleted,
+        previousGap: previous?.state.observationGap,
+      );
       _owners.add(owner);
-      await owner._start();
+      try {
+        await owner._start();
+      } catch (_) {
+        await owner._dispose();
+        _owners.remove(owner);
+        rethrow;
+      }
       _requireOpen();
       final target = owner.state.target!;
+      final oldTarget = previous?.state.target;
+      if ((request.threadId != null && request.threadId != target.threadId) ||
+          (oldTarget != null &&
+              (oldTarget.sessionId != target.sessionId ||
+                  oldTarget.agentId != target.agentId ||
+                  oldTarget.threadId != target.threadId))) {
+        await owner._dispose();
+        _owners.remove(owner);
+        throw StateError('ACP recovery changed the product member identity');
+      }
       final existing = _conversations[target.threadId];
-      if (existing != null && !identical(existing, owner)) {
+      if (existing != null &&
+          !identical(existing, previous) &&
+          !identical(existing, owner)) {
         await owner._dispose();
         _owners.remove(owner);
         return existing;
       }
       _conversations[target.threadId] = owner;
+      _publishOwners();
+      if (previous != null) {
+        await previous._dispose();
+        _owners.remove(previous);
+      }
       return owner;
     } finally {
-      if (request.threadId != null) {
-        _conversationOpening.removeWhere((key, _) => key == request.threadId);
-      }
       _opening.remove(admission.future);
       admission.complete();
     }
@@ -193,6 +253,7 @@ final class AcpSessionClient {
       if (identical(_conversations[target.threadId], owner))
         _conversations.remove(target.threadId);
       _owners.remove(owner);
+      _publishOwners();
     }
     return result;
   }
@@ -238,6 +299,7 @@ final class AcpSessionClient {
     final threadId = owner.state.target?.threadId;
     if (identical(_conversations[threadId], owner)) {
       _conversations.remove(threadId);
+      _publishOwners();
     }
   }
 }

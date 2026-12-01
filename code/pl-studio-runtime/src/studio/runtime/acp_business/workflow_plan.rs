@@ -52,6 +52,20 @@ struct AcpWorkflowStateInner {
     interaction: Option<PendingInteraction>,
 }
 
+impl AcpWorkflowStateInner {
+    fn active_interaction(&self) -> Option<&PendingInteraction> {
+        self.interaction
+            .as_ref()
+            .filter(|pending| !pending.is_cancelled())
+    }
+
+    fn pending_interaction(&self) -> Option<AcpPendingInteraction> {
+        self.active_interaction()
+            .filter(|pending| pending.published)
+            .map(|pending| pending.view.clone())
+    }
+}
+
 struct PendingInteraction {
     view: AcpPendingInteraction,
     caller: CancellationToken,
@@ -93,20 +107,12 @@ impl Drop for InteractionWait<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.prompt.clear_wait();
-        if let Some(pending) = guard
+        if guard
             .interaction
             .as_ref()
-            .filter(|pending| pending.id() == self.id)
+            .is_some_and(|pending| pending.id() == self.id)
         {
-            let published = pending.published;
-            guard.interaction = None;
-            if published {
-                self.owner.updates.send_modify(|snapshot| {
-                    if let Some(snapshot) = snapshot {
-                        snapshot.pending_interaction = None;
-                    }
-                });
-            }
+            self.owner.clear_interaction(&mut guard);
         }
     }
 }
@@ -307,7 +313,29 @@ impl AcpWorkflowPlanOwner {
     }
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<Option<AcpWorkflowStateSnapshot>> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.active_interaction().is_none() {
+            self.clear_interaction(&mut guard);
+        }
         self.updates.subscribe()
+    }
+
+    fn clear_interaction(&self, guard: &mut AcpWorkflowStateInner) {
+        if guard
+            .interaction
+            .take()
+            .is_some_and(|pending| pending.published)
+        {
+            self.updates.send_if_modified(|snapshot| {
+                snapshot
+                    .as_mut()
+                    .and_then(|snapshot| snapshot.pending_interaction.take())
+                    .is_some()
+            });
+        }
     }
 
     pub(super) fn bind_session(&self, session: pl_acp::session::Session) -> Result<()> {
@@ -341,9 +369,10 @@ impl AcpWorkflowPlanOwner {
             "ACP interaction cancelled"
         );
         ensure!(
-            guard.interaction.is_none(),
+            guard.active_interaction().is_none(),
             "Another ACP interaction is already active"
         );
+        self.clear_interaction(&mut guard);
         if let Some(workflow) = &guard.workflow
             && workflow.mode_id == ThreadModeId::auto()
         {
@@ -558,11 +587,7 @@ impl AcpWorkflowPlanOwner {
             .unwrap_or_default()
             .snapshot();
         let plan = Some(AgentSessionPlanRuntimeSnapshot::from(&plan_snapshot));
-        let pending_interaction = guard
-            .interaction
-            .as_ref()
-            .filter(|pending| pending.published)
-            .map(|pending| pending.view.clone());
+        let pending_interaction = guard.pending_interaction();
         if let Some(wf) = &guard.workflow {
             let mode_deleted = modes.mode(&wf.mode_id).is_none();
             let mut run = wf
@@ -650,7 +675,7 @@ impl AcpWorkflowPlanOwner {
         let descriptor_id = registered.descriptor().id.clone();
         self.commit_record(move |guard| {
             ensure!(
-                guard.interaction.is_none(),
+                guard.active_interaction().is_none(),
                 "Wait for the active ACP interaction before changing the Mode"
             );
             let previous_state = guard.workflow.as_ref().map(|wf| wf.state.clone());
@@ -708,7 +733,7 @@ impl AcpWorkflowPlanOwner {
         let modes = self.thread_modes.snapshot();
         self.commit_record(move |guard| {
             ensure!(
-                guard.interaction.is_none(),
+                guard.active_interaction().is_none(),
                 "Wait for the active ACP interaction before advancing the workflow"
             );
             let workflow = guard
@@ -754,7 +779,7 @@ impl AcpWorkflowPlanOwner {
         let modes = self.thread_modes.snapshot();
         self.commit_record(move |guard| {
             ensure!(
-                guard.interaction.is_none(),
+                guard.active_interaction().is_none(),
                 "Wait for the active ACP interaction before restarting the workflow"
             );
             let workflow = guard
@@ -865,11 +890,7 @@ impl AcpWorkflowPlanOwner {
                                 .unwrap_or_else(std::sync::PoisonError::into_inner);
                             install.commit(&mut guard);
                             if let Some(mut snapshot) = snapshot {
-                                snapshot.pending_interaction = guard
-                                    .interaction
-                                    .as_ref()
-                                    .filter(|pending| pending.published)
-                                    .map(|pending| pending.view.clone());
+                                snapshot.pending_interaction = guard.pending_interaction();
                                 updates.send_replace(Some(snapshot));
                             }
                         }
@@ -951,7 +972,7 @@ impl AcpWorkflowPlanOwner {
         let modes = self.thread_modes.snapshot();
         let now_ms = context.now_ms;
         self.commit_record(move |guard| {
-            if let Some(pending) = &guard.interaction {
+            if let Some(pending) = guard.active_interaction() {
                 ensure!(
                     pending.id() == context.call_id
                         && matches!(pending.view, AcpPendingInteraction::PlanConfirmation { .. }),

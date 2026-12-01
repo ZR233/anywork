@@ -12784,6 +12784,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             raw[1],
           ),
         );
+      case 4:
+        return BridgeAcpOpenIntent_Recover(
+          sessionId: dco_decode_box_autoadd_bridge_acp_remote_session_id(
+            raw[1],
+          ),
+        );
       default:
         throw Exception("unreachable");
     }
@@ -13202,13 +13208,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeAcpSessionFrame_Accepted(
           target: dco_decode_box_autoadd_bridge_acp_session_target(raw[1]),
           hasObservation: dco_decode_bool(raw[2]),
+          historyIncomplete: dco_decode_bool(raw[3]),
+          activeRun: dco_decode_opt_box_autoadd_bridge_acp_run_id(raw[4]),
           infoSnapshot: dco_decode_opt_box_bridge_acp_session_info_snapshot(
-            raw[3],
+            raw[5],
           ),
           workflowState: dco_decode_opt_box_bridge_acp_workflow_state_snapshot(
-            raw[4],
+            raw[6],
           ),
-          activeSkills: dco_decode_list_String(raw[5]),
+          activeSkills: dco_decode_list_String(raw[7]),
         );
       case 1:
         return BridgeAcpSessionFrame_Settled(
@@ -28496,6 +28504,11 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           deserializer,
         );
         return BridgeAcpOpenIntent_Resume(sessionId: var_sessionId);
+      case 4:
+        var var_sessionId = sse_decode_box_autoadd_bridge_acp_remote_session_id(
+          deserializer,
+        );
+        return BridgeAcpOpenIntent_Recover(sessionId: var_sessionId);
       default:
         throw UnimplementedError('');
     }
@@ -28995,6 +29008,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           deserializer,
         );
         var var_hasObservation = sse_decode_bool(deserializer);
+        var var_historyIncomplete = sse_decode_bool(deserializer);
+        var var_activeRun = sse_decode_opt_box_autoadd_bridge_acp_run_id(
+          deserializer,
+        );
         var var_infoSnapshot =
             sse_decode_opt_box_bridge_acp_session_info_snapshot(deserializer);
         var var_workflowState =
@@ -29003,6 +29020,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeAcpSessionFrame_Accepted(
           target: var_target,
           hasObservation: var_hasObservation,
+          historyIncomplete: var_historyIncomplete,
+          activeRun: var_activeRun,
           infoSnapshot: var_infoSnapshot,
           workflowState: var_workflowState,
           activeSkills: var_activeSkills,
@@ -47556,6 +47575,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           sessionId,
           serializer,
         );
+      case BridgeAcpOpenIntent_Recover(sessionId: final sessionId):
+        sse_encode_i_32(4, serializer);
+        sse_encode_box_autoadd_bridge_acp_remote_session_id(
+          sessionId,
+          serializer,
+        );
     }
   }
 
@@ -47964,6 +47989,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionFrame_Accepted(
         target: final target,
         hasObservation: final hasObservation,
+        historyIncomplete: final historyIncomplete,
+        activeRun: final activeRun,
         infoSnapshot: final infoSnapshot,
         workflowState: final workflowState,
         activeSkills: final activeSkills,
@@ -47971,6 +47998,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         sse_encode_i_32(0, serializer);
         sse_encode_box_autoadd_bridge_acp_session_target(target, serializer);
         sse_encode_bool(hasObservation, serializer);
+        sse_encode_bool(historyIncomplete, serializer);
+        sse_encode_opt_box_autoadd_bridge_acp_run_id(activeRun, serializer);
         sse_encode_opt_box_bridge_acp_session_info_snapshot(
           infoSnapshot,
           serializer,

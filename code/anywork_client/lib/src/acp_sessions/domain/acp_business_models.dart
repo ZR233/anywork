@@ -43,6 +43,13 @@ final class AcpResumeIntentView extends AcpOpenIntentView {
   final AcpRemoteSessionId sessionId;
 }
 
+/// Reattaches an existing product member using Load, or Resume when Load is
+/// unavailable. Never creates a remote session or replays a previous prompt.
+final class AcpRecoverIntentView extends AcpOpenIntentView {
+  const AcpRecoverIntentView(this.sessionId);
+  final AcpRemoteSessionId sessionId;
+}
+
 final class OpenAcpSessionRequestView {
   const OpenAcpSessionRequestView({
     required this.accountId,
@@ -555,12 +562,16 @@ final class AcpAcceptedFrameView extends AcpSessionFrameView {
   const AcpAcceptedFrameView({
     required this.target,
     required this.hasObservation,
+    this.historyIncomplete = false,
+    this.activeRun,
     this.infoSnapshot,
     this.workflowState,
     this.activeSkills = const [],
   });
   final AcpSessionTargetView target;
   final bool hasObservation;
+  final bool historyIncomplete;
+  final AcpRunIdView? activeRun;
   final AcpSessionInfoSnapshotView? infoSnapshot;
   final AcpWorkflowStateView? workflowState;
   final List<String> activeSkills;

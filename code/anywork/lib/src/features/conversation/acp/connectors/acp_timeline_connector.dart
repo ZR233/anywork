@@ -17,17 +17,43 @@ import '../view_models/acp_content_view_model.dart';
 import '../view_models/acp_timeline_view_model.dart';
 import '../views/acp_conversation_content_view.dart';
 
-class AcpTimelineConnector extends ConsumerWidget {
+class AcpTimelineConnector extends ConsumerStatefulWidget {
   const AcpTimelineConnector({super.key, required this.threadId});
 
   final String threadId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AcpTimelineConnector> createState() =>
+      _AcpTimelineConnectorState();
+}
+
+class _AcpTimelineConnectorState extends ConsumerState<AcpTimelineConnector> {
+  final _window = AcpTimelineWindow();
+
+  @override
+  Widget build(BuildContext context) {
+    final threadId = widget.threadId;
+    final provider = acpTimelineRowsViewModelProvider(threadId);
+    final history = ref.watch(provider);
+    _window.update(history);
+    final generation = _window.generation;
+    final oldestId = _window.rows.firstOrNull?.id;
     return AcpConversationContentView(
+      key: ValueKey((threadId, generation)),
       threadId: threadId,
       header: ref.watch(acpTimelineHeaderViewModelProvider(threadId)),
-      rows: ref.watch(acpTimelineRowsViewModelProvider(threadId)),
+      rows: _window.rows,
+      onLoadEarlier: _window.hasEarlier
+          ? () async {
+              if (!mounted || widget.threadId != threadId) return;
+              _window.update(ref.read(provider));
+              if (_window.loadEarlier(generation, oldestId)) setState(() {});
+            }
+          : null,
+      onReadEarlier: history.replaying
+          ? () => _window.retainReadingBoundary(generation)
+          : null,
+      replaying: history.replaying,
       onInsertSlashCommand: (name) => ref
           .read(anyworkClientProvider)
           .drafts

@@ -414,6 +414,7 @@ void main() {
         b.BridgeAcpSessionFrame.accepted(
           target: _wireTarget,
           hasObservation: true,
+          historyIncomplete: false,
           activeSkills: const [],
         ),
         const b.BridgeAcpSessionFrame.event(
@@ -467,6 +468,7 @@ void main() {
         b.BridgeAcpSessionFrame.accepted(
           target: _wireTarget,
           hasObservation: false,
+          historyIncomplete: false,
           activeSkills: const [],
         ),
         const b.BridgeAcpSessionFrame.settled(

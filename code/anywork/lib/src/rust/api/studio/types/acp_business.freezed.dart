@@ -2743,14 +2743,15 @@ extension BridgeAcpOpenIntentPatterns on BridgeAcpOpenIntent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpOpenIntent_New value)?  new_,TResult Function( BridgeAcpOpenIntent_Draft value)?  draft,TResult Function( BridgeAcpOpenIntent_Load value)?  load,TResult Function( BridgeAcpOpenIntent_Resume value)?  resume,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpOpenIntent_New value)?  new_,TResult Function( BridgeAcpOpenIntent_Draft value)?  draft,TResult Function( BridgeAcpOpenIntent_Load value)?  load,TResult Function( BridgeAcpOpenIntent_Resume value)?  resume,TResult Function( BridgeAcpOpenIntent_Recover value)?  recover,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeAcpOpenIntent_New() when new_ != null:
 return new_(_that);case BridgeAcpOpenIntent_Draft() when draft != null:
 return draft(_that);case BridgeAcpOpenIntent_Load() when load != null:
 return load(_that);case BridgeAcpOpenIntent_Resume() when resume != null:
-return resume(_that);case _:
+return resume(_that);case BridgeAcpOpenIntent_Recover() when recover != null:
+return recover(_that);case _:
   return orElse();
 
 }
@@ -2768,14 +2769,15 @@ return resume(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpOpenIntent_New value)  new_,required TResult Function( BridgeAcpOpenIntent_Draft value)  draft,required TResult Function( BridgeAcpOpenIntent_Load value)  load,required TResult Function( BridgeAcpOpenIntent_Resume value)  resume,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpOpenIntent_New value)  new_,required TResult Function( BridgeAcpOpenIntent_Draft value)  draft,required TResult Function( BridgeAcpOpenIntent_Load value)  load,required TResult Function( BridgeAcpOpenIntent_Resume value)  resume,required TResult Function( BridgeAcpOpenIntent_Recover value)  recover,}){
 final _that = this;
 switch (_that) {
 case BridgeAcpOpenIntent_New():
 return new_(_that);case BridgeAcpOpenIntent_Draft():
 return draft(_that);case BridgeAcpOpenIntent_Load():
 return load(_that);case BridgeAcpOpenIntent_Resume():
-return resume(_that);}
+return resume(_that);case BridgeAcpOpenIntent_Recover():
+return recover(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -2789,14 +2791,15 @@ return resume(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpOpenIntent_New value)?  new_,TResult? Function( BridgeAcpOpenIntent_Draft value)?  draft,TResult? Function( BridgeAcpOpenIntent_Load value)?  load,TResult? Function( BridgeAcpOpenIntent_Resume value)?  resume,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpOpenIntent_New value)?  new_,TResult? Function( BridgeAcpOpenIntent_Draft value)?  draft,TResult? Function( BridgeAcpOpenIntent_Load value)?  load,TResult? Function( BridgeAcpOpenIntent_Resume value)?  resume,TResult? Function( BridgeAcpOpenIntent_Recover value)?  recover,}){
 final _that = this;
 switch (_that) {
 case BridgeAcpOpenIntent_New() when new_ != null:
 return new_(_that);case BridgeAcpOpenIntent_Draft() when draft != null:
 return draft(_that);case BridgeAcpOpenIntent_Load() when load != null:
 return load(_that);case BridgeAcpOpenIntent_Resume() when resume != null:
-return resume(_that);case _:
+return resume(_that);case BridgeAcpOpenIntent_Recover() when recover != null:
+return recover(_that);case _:
   return null;
 
 }
@@ -2813,13 +2816,14 @@ return resume(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  new_,TResult Function( BridgeAcpWorkspaceMode workspaceMode,  BridgeDelegationMode? delegationMode,  BridgeDelegationPreference? delegationPreference,  String? mode)?  draft,TResult Function( BridgeAcpRemoteSessionId sessionId)?  load,TResult Function( BridgeAcpRemoteSessionId sessionId)?  resume,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function()?  new_,TResult Function( BridgeAcpWorkspaceMode workspaceMode,  BridgeDelegationMode? delegationMode,  BridgeDelegationPreference? delegationPreference,  String? mode)?  draft,TResult Function( BridgeAcpRemoteSessionId sessionId)?  load,TResult Function( BridgeAcpRemoteSessionId sessionId)?  resume,TResult Function( BridgeAcpRemoteSessionId sessionId)?  recover,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpOpenIntent_New() when new_ != null:
 return new_();case BridgeAcpOpenIntent_Draft() when draft != null:
 return draft(_that.workspaceMode,_that.delegationMode,_that.delegationPreference,_that.mode);case BridgeAcpOpenIntent_Load() when load != null:
 return load(_that.sessionId);case BridgeAcpOpenIntent_Resume() when resume != null:
-return resume(_that.sessionId);case _:
+return resume(_that.sessionId);case BridgeAcpOpenIntent_Recover() when recover != null:
+return recover(_that.sessionId);case _:
   return orElse();
 
 }
@@ -2837,13 +2841,14 @@ return resume(_that.sessionId);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  new_,required TResult Function( BridgeAcpWorkspaceMode workspaceMode,  BridgeDelegationMode? delegationMode,  BridgeDelegationPreference? delegationPreference,  String? mode)  draft,required TResult Function( BridgeAcpRemoteSessionId sessionId)  load,required TResult Function( BridgeAcpRemoteSessionId sessionId)  resume,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function()  new_,required TResult Function( BridgeAcpWorkspaceMode workspaceMode,  BridgeDelegationMode? delegationMode,  BridgeDelegationPreference? delegationPreference,  String? mode)  draft,required TResult Function( BridgeAcpRemoteSessionId sessionId)  load,required TResult Function( BridgeAcpRemoteSessionId sessionId)  resume,required TResult Function( BridgeAcpRemoteSessionId sessionId)  recover,}) {final _that = this;
 switch (_that) {
 case BridgeAcpOpenIntent_New():
 return new_();case BridgeAcpOpenIntent_Draft():
 return draft(_that.workspaceMode,_that.delegationMode,_that.delegationPreference,_that.mode);case BridgeAcpOpenIntent_Load():
 return load(_that.sessionId);case BridgeAcpOpenIntent_Resume():
-return resume(_that.sessionId);}
+return resume(_that.sessionId);case BridgeAcpOpenIntent_Recover():
+return recover(_that.sessionId);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -2857,13 +2862,14 @@ return resume(_that.sessionId);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  new_,TResult? Function( BridgeAcpWorkspaceMode workspaceMode,  BridgeDelegationMode? delegationMode,  BridgeDelegationPreference? delegationPreference,  String? mode)?  draft,TResult? Function( BridgeAcpRemoteSessionId sessionId)?  load,TResult? Function( BridgeAcpRemoteSessionId sessionId)?  resume,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function()?  new_,TResult? Function( BridgeAcpWorkspaceMode workspaceMode,  BridgeDelegationMode? delegationMode,  BridgeDelegationPreference? delegationPreference,  String? mode)?  draft,TResult? Function( BridgeAcpRemoteSessionId sessionId)?  load,TResult? Function( BridgeAcpRemoteSessionId sessionId)?  resume,TResult? Function( BridgeAcpRemoteSessionId sessionId)?  recover,}) {final _that = this;
 switch (_that) {
 case BridgeAcpOpenIntent_New() when new_ != null:
 return new_();case BridgeAcpOpenIntent_Draft() when draft != null:
 return draft(_that.workspaceMode,_that.delegationMode,_that.delegationPreference,_that.mode);case BridgeAcpOpenIntent_Load() when load != null:
 return load(_that.sessionId);case BridgeAcpOpenIntent_Resume() when resume != null:
-return resume(_that.sessionId);case _:
+return resume(_that.sessionId);case BridgeAcpOpenIntent_Recover() when recover != null:
+return recover(_that.sessionId);case _:
   return null;
 
 }
@@ -3105,6 +3111,74 @@ class _$BridgeAcpOpenIntent_ResumeCopyWithImpl<$Res>
 /// with the given fields replaced by the non-null parameter values.
 @pragma('vm:prefer-inline') $Res call({Object? sessionId = null,}) {
   return _then(BridgeAcpOpenIntent_Resume(
+sessionId: null == sessionId ? _self.sessionId : sessionId // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRemoteSessionId,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpOpenIntent_Recover extends BridgeAcpOpenIntent {
+  const BridgeAcpOpenIntent_Recover({required this.sessionId}): super._();
+
+
+ final  BridgeAcpRemoteSessionId sessionId;
+
+/// Create a copy of BridgeAcpOpenIntent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpOpenIntent_RecoverCopyWith<BridgeAcpOpenIntent_Recover> get copyWith => _$BridgeAcpOpenIntent_RecoverCopyWithImpl<BridgeAcpOpenIntent_Recover>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpOpenIntent_Recover&&(identical(other.sessionId, sessionId) || other.sessionId == sessionId));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,sessionId);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpOpenIntent.recover(sessionId: $sessionId)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpOpenIntent_RecoverCopyWith<$Res> implements $BridgeAcpOpenIntentCopyWith<$Res> {
+  factory $BridgeAcpOpenIntent_RecoverCopyWith(BridgeAcpOpenIntent_Recover value, $Res Function(BridgeAcpOpenIntent_Recover) _then) = _$BridgeAcpOpenIntent_RecoverCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRemoteSessionId sessionId
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpOpenIntent_RecoverCopyWithImpl<$Res>
+    implements $BridgeAcpOpenIntent_RecoverCopyWith<$Res> {
+  _$BridgeAcpOpenIntent_RecoverCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpOpenIntent_Recover _self;
+  final $Res Function(BridgeAcpOpenIntent_Recover) _then;
+
+/// Create a copy of BridgeAcpOpenIntent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? sessionId = null,}) {
+  return _then(BridgeAcpOpenIntent_Recover(
 sessionId: null == sessionId ? _self.sessionId : sessionId // ignore: cast_nullable_to_non_nullable
 as BridgeAcpRemoteSessionId,
   ));
@@ -5234,10 +5308,10 @@ return event(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)?  accepted,TResult Function( BridgeAcpSettlement result)?  settled,TResult Function( BridgeAcpSessionEvent event)?  event,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)?  accepted,TResult Function( BridgeAcpSettlement result)?  settled,TResult Function( BridgeAcpSessionEvent event)?  event,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted() when accepted != null:
-return accepted(_that.target,_that.hasObservation,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
+return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
 return settled(_that.result);case BridgeAcpSessionFrame_Event() when event != null:
 return event(_that.event);case _:
   return orElse();
@@ -5257,10 +5331,10 @@ return event(_that.event);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)  accepted,required TResult Function( BridgeAcpSettlement result)  settled,required TResult Function( BridgeAcpSessionEvent event)  event,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)  accepted,required TResult Function( BridgeAcpSettlement result)  settled,required TResult Function( BridgeAcpSessionEvent event)  event,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted():
-return accepted(_that.target,_that.hasObservation,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled():
+return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled():
 return settled(_that.result);case BridgeAcpSessionFrame_Event():
 return event(_that.event);}
 }
@@ -5276,10 +5350,10 @@ return event(_that.event);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionTarget target,  bool hasObservation,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)?  accepted,TResult? Function( BridgeAcpSettlement result)?  settled,TResult? Function( BridgeAcpSessionEvent event)?  event,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionTarget target,  bool hasObservation,  bool historyIncomplete,  BridgeAcpRunId? activeRun,  BridgeAcpSessionInfoSnapshot? infoSnapshot,  BridgeAcpWorkflowStateSnapshot? workflowState,  List<String> activeSkills)?  accepted,TResult? Function( BridgeAcpSettlement result)?  settled,TResult? Function( BridgeAcpSessionEvent event)?  event,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionFrame_Accepted() when accepted != null:
-return accepted(_that.target,_that.hasObservation,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
+return accepted(_that.target,_that.hasObservation,_that.historyIncomplete,_that.activeRun,_that.infoSnapshot,_that.workflowState,_that.activeSkills);case BridgeAcpSessionFrame_Settled() when settled != null:
 return settled(_that.result);case BridgeAcpSessionFrame_Event() when event != null:
 return event(_that.event);case _:
   return null;
@@ -5293,11 +5367,13 @@ return event(_that.event);case _:
 
 
 class BridgeAcpSessionFrame_Accepted extends BridgeAcpSessionFrame {
-  const BridgeAcpSessionFrame_Accepted({required this.target, required this.hasObservation, this.infoSnapshot, this.workflowState, required  List<String> activeSkills}): _activeSkills = activeSkills,super._();
+  const BridgeAcpSessionFrame_Accepted({required this.target, required this.hasObservation, required this.historyIncomplete, this.activeRun, this.infoSnapshot, this.workflowState, required  List<String> activeSkills}): _activeSkills = activeSkills,super._();
 
 
  final  BridgeAcpSessionTarget target;
  final  bool hasObservation;
+ final  bool historyIncomplete;
+ final  BridgeAcpRunId? activeRun;
  final  BridgeAcpSessionInfoSnapshot? infoSnapshot;
  final  BridgeAcpWorkflowStateSnapshot? workflowState;
  final  List<String> _activeSkills;
@@ -5318,18 +5394,18 @@ $BridgeAcpSessionFrame_AcceptedCopyWith<BridgeAcpSessionFrame_Accepted> get copy
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionFrame_Accepted&&(identical(other.target, target) || other.target == target)&&(identical(other.hasObservation, hasObservation) || other.hasObservation == hasObservation)&&(identical(other.infoSnapshot, infoSnapshot) || other.infoSnapshot == infoSnapshot)&&(identical(other.workflowState, workflowState) || other.workflowState == workflowState)&&const DeepCollectionEquality().equals(other.activeSkills, _activeSkills));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionFrame_Accepted&&(identical(other.target, target) || other.target == target)&&(identical(other.hasObservation, hasObservation) || other.hasObservation == hasObservation)&&(identical(other.historyIncomplete, historyIncomplete) || other.historyIncomplete == historyIncomplete)&&(identical(other.activeRun, activeRun) || other.activeRun == activeRun)&&(identical(other.infoSnapshot, infoSnapshot) || other.infoSnapshot == infoSnapshot)&&(identical(other.workflowState, workflowState) || other.workflowState == workflowState)&&const DeepCollectionEquality().equals(other.activeSkills, _activeSkills));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,target,hasObservation,infoSnapshot,workflowState,const DeepCollectionEquality().hash(_activeSkills));
+    return Object.hash(runtimeType,target,hasObservation,historyIncomplete,activeRun,infoSnapshot,workflowState,const DeepCollectionEquality().hash(_activeSkills));
 }
 
 @override
 String toString() {
-    return 'BridgeAcpSessionFrame.accepted(target: $target, hasObservation: $hasObservation, infoSnapshot: $infoSnapshot, workflowState: $workflowState, activeSkills: $activeSkills)';
+    return 'BridgeAcpSessionFrame.accepted(target: $target, hasObservation: $hasObservation, historyIncomplete: $historyIncomplete, activeRun: $activeRun, infoSnapshot: $infoSnapshot, workflowState: $workflowState, activeSkills: $activeSkills)';
 }
 
 
@@ -5340,7 +5416,7 @@ abstract mixin class $BridgeAcpSessionFrame_AcceptedCopyWith<$Res> implements $B
   factory $BridgeAcpSessionFrame_AcceptedCopyWith(BridgeAcpSessionFrame_Accepted value, $Res Function(BridgeAcpSessionFrame_Accepted) _then) = _$BridgeAcpSessionFrame_AcceptedCopyWithImpl;
 @useResult
 $Res call({
- BridgeAcpSessionTarget target, bool hasObservation, BridgeAcpSessionInfoSnapshot? infoSnapshot, BridgeAcpWorkflowStateSnapshot? workflowState, List<String> activeSkills
+ BridgeAcpSessionTarget target, bool hasObservation, bool historyIncomplete, BridgeAcpRunId? activeRun, BridgeAcpSessionInfoSnapshot? infoSnapshot, BridgeAcpWorkflowStateSnapshot? workflowState, List<String> activeSkills
 });
 
 
@@ -5357,11 +5433,13 @@ class _$BridgeAcpSessionFrame_AcceptedCopyWithImpl<$Res>
 
 /// Create a copy of BridgeAcpSessionFrame
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') $Res call({Object? target = null,Object? hasObservation = null,Object? infoSnapshot = freezed,Object? workflowState = freezed,Object? activeSkills = null,}) {
+@pragma('vm:prefer-inline') $Res call({Object? target = null,Object? hasObservation = null,Object? historyIncomplete = null,Object? activeRun = freezed,Object? infoSnapshot = freezed,Object? workflowState = freezed,Object? activeSkills = null,}) {
   return _then(BridgeAcpSessionFrame_Accepted(
 target: null == target ? _self.target : target // ignore: cast_nullable_to_non_nullable
 as BridgeAcpSessionTarget,hasObservation: null == hasObservation ? _self.hasObservation : hasObservation // ignore: cast_nullable_to_non_nullable
-as bool,infoSnapshot: freezed == infoSnapshot ? _self.infoSnapshot : infoSnapshot // ignore: cast_nullable_to_non_nullable
+as bool,historyIncomplete: null == historyIncomplete ? _self.historyIncomplete : historyIncomplete // ignore: cast_nullable_to_non_nullable
+as bool,activeRun: freezed == activeRun ? _self.activeRun : activeRun // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId?,infoSnapshot: freezed == infoSnapshot ? _self.infoSnapshot : infoSnapshot // ignore: cast_nullable_to_non_nullable
 as BridgeAcpSessionInfoSnapshot?,workflowState: freezed == workflowState ? _self.workflowState : workflowState // ignore: cast_nullable_to_non_nullable
 as BridgeAcpWorkflowStateSnapshot?,activeSkills: null == activeSkills ? _self._activeSkills : activeSkills // ignore: cast_nullable_to_non_nullable
 as List<String>,

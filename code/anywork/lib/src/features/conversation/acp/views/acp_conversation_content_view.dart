@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
+import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter_chat_core/flutter_chat_core.dart';
 import 'package:flutter_chat_ui/flutter_chat_ui.dart';
 import 'package:material_ui/material_ui.dart';
@@ -27,6 +30,9 @@ class AcpConversationContentView extends StatefulWidget {
     required this.rows,
     required this.itemBuilder,
     this.onInsertSlashCommand,
+    this.onLoadEarlier,
+    this.onReadEarlier,
+    this.replaying = false,
   });
 
   final String threadId;
@@ -34,6 +40,9 @@ class AcpConversationContentView extends StatefulWidget {
   final List<AcpTimelineRow> rows;
   final Widget Function(BuildContext context, AcpTimelineRow row) itemBuilder;
   final ValueChanged<String>? onInsertSlashCommand;
+  final Future<void> Function()? onLoadEarlier;
+  final VoidCallback? onReadEarlier;
+  final bool replaying;
 
   @override
   State<AcpConversationContentView> createState() =>
@@ -44,9 +53,12 @@ class _AcpConversationContentViewState
     extends State<AcpConversationContentView> {
   static const _userId = 'user';
   static const _agentId = 'agent';
+  static const _olderPageThreshold = 0.15;
 
+  final _scrollController = ScrollController();
   late InMemoryChatController _chatController;
   late Map<String, AcpTimelineRow> _rowsById;
+  var _readingTowardTop = false;
 
   @override
   void initState() {
@@ -58,14 +70,95 @@ class _AcpConversationContentViewState
   void didUpdateWidget(covariant AcpConversationContentView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.threadId != widget.threadId) {
+      _readingTowardTop = false;
       _chatController.dispose();
       _chatController = InMemoryChatController(messages: _updateRows());
     } else if (!identical(oldWidget.rows, widget.rows)) {
-      final messages = _updateRows();
-      if (!listEquals(_chatController.messages, messages)) {
-        unawaited(_chatController.setMessages(messages, animated: false));
-      }
+      _syncMessages(_updateRows());
     }
+  }
+
+  void _syncMessages(List<Message> messages) {
+    final existing = _chatController.messages;
+    if (listEquals(existing, messages)) return;
+    final count = existing.length;
+    final start = count == 0 ? 0 : messages.indexOf(existing.first);
+    if (start < 0 ||
+        start + count > messages.length ||
+        !listEquals(existing, messages.sublist(start, start + count))) {
+      // An update such as a superseded notice can remove an interior row.
+      unawaited(_chatController.setMessages(messages, animated: false));
+      return;
+    }
+    if (start > 0) {
+      // In the reversed list this inserts above the existing reading position.
+      unawaited(
+        _chatController.insertAllMessages(
+          messages.sublist(0, start),
+          index: 0,
+          animated: false,
+        ),
+      );
+    }
+    if (start + count < messages.length) {
+      unawaited(
+        _chatController.insertAllMessages(
+          messages.sublist(start + count),
+          animated: false,
+        ),
+      );
+    }
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    if (notification.depth != 0) return false;
+    if (notification is UserScrollNotification) {
+      _readingTowardTop = notification.direction == ScrollDirection.reverse;
+      if (_readingTowardTop) widget.onReadEarlier?.call();
+    }
+    final loadEarlier = widget.onLoadEarlier;
+    if (!_readingTowardTop || loadEarlier == null) return false;
+    // Flyer 2.12 invokes its edge check on metrics changes. Deliver the same
+    // demand when a drag or wheel crosses the edge with unchanged dimensions.
+    final movingTowardTop = switch (notification) {
+      ScrollUpdateNotification(:final scrollDelta) => (scrollDelta ?? 0) > 0,
+      OverscrollNotification(:final overscroll) => overscroll > 0,
+      _ => false,
+    };
+    final metrics = notification.metrics;
+    final extent = metrics.maxScrollExtent - metrics.minScrollExtent;
+    if (movingTowardTop &&
+        metrics.extentAfter <= extent * _olderPageThreshold) {
+      unawaited(loadEarlier());
+    }
+    return false;
+  }
+
+  void _onPointerSignal(PointerSignalEvent event) {
+    final loadEarlier = widget.onLoadEarlier;
+    if (loadEarlier == null ||
+        event is! PointerScrollEvent ||
+        !_scrollController.hasClients) {
+      return;
+    }
+    final position = _scrollController.position;
+    if (!position.hasContentDimensions || position.extentAfter > 0) return;
+
+    final modifiers = ScrollConfiguration.of(context).pointerAxisModifiers;
+    final usesHorizontalDelta =
+        event.kind == PointerDeviceKind.mouse &&
+        HardwareKeyboard.instance.logicalKeysPressed.any(modifiers.contains);
+    final delta = usesHorizontalDelta
+        ? event.scrollDelta.dx
+        : event.scrollDelta.dy;
+    if (delta >= 0) return;
+
+    // At the older edge Flutter clamps the wheel delta to zero and emits no
+    // scroll notification. Let any nested scrollable consume the signal first.
+    GestureBinding.instance.pointerSignalResolver.register(event, (event) {
+      unawaited(loadEarlier());
+      event.respond(allowPlatformDefault: false);
+    });
   }
 
   List<Message> _updateRows() {
@@ -87,6 +180,7 @@ class _AcpConversationContentViewState
   @override
   void dispose() {
     _chatController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -228,25 +322,37 @@ class _AcpConversationContentViewState
                     child: const Icon(Icons.keyboard_arrow_down),
                   ),
                 ),
-            chatAnimatedListBuilder: (_, _) => ChatAnimatedList(
-              reversed: true,
-              itemBuilder: _buildItem,
-              handleSafeArea: false,
-              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.manual,
-              topPadding: isEmpty ? 0 : 16,
-              bottomPadding: 8,
-              topSliver: topSliver,
-              bottomSliver:
-                  !isEmpty &&
-                      !widget.header.hasConversationalContent &&
-                      notices.isEmpty
-                  ? SliverToBoxAdapter(
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
-                        child: Center(child: welcome),
-                      ),
-                    )
-                  : null,
+            chatAnimatedListBuilder: (_, _) => Listener(
+              onPointerSignal: _onPointerSignal,
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _onScroll,
+                child: ChatAnimatedList(
+                  reversed: true,
+                  itemBuilder: _buildItem,
+                  scrollController: _scrollController,
+                  onEndReached: widget.onLoadEarlier,
+                  paginationThreshold: _olderPageThreshold,
+                  shouldScrollToEndWhenSendingMessage: !widget.replaying,
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  handleSafeArea: false,
+                  keyboardDismissBehavior:
+                      ScrollViewKeyboardDismissBehavior.manual,
+                  topPadding: isEmpty ? 0 : 16,
+                  bottomPadding: 8,
+                  topSliver: topSliver,
+                  bottomSliver:
+                      !isEmpty &&
+                          !widget.header.hasConversationalContent &&
+                          notices.isEmpty
+                      ? SliverToBoxAdapter(
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 24, 16, 24),
+                            child: Center(child: welcome),
+                          ),
+                        )
+                      : null,
+                ),
+              ),
             ),
           ),
         ),

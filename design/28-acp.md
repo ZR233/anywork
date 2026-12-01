@@ -197,13 +197,15 @@ Host MCP 与混合协作沿本节同一业务会话资源实现，不另建协�
 
 SSH 业务通过 [28.12](#2812-host-mcp-与宿主指令) 的工作区工具复用普通会话远程机制。同一实例只冻结一份工作区执行绑定，项目指令、命令、文件、Git、会话文件及归档从同一绑定取得；旧连接失效不切换到新代次继续旧调用。远程启动资格包含实际工作区和工具准备，不能仅删除 SSH 拒绝条件。
 
-历史、内容及能力完全遵循稳定 ACP v1：New 创建新身份，Load 在响应前通过 `session/update` 回放对端历史，Resume 不回放，List 直接读对端目录。只有实际声明能力才允许发送对应请求，不自动降级或重试。Anywork 只持久化 [17](./17-studio-storage.md#171-数据布局) 的最小产品关联，不保存 transcript、Native history/checkpoint 或完整外部目录，也不以缺少历史猜测对端 idle。
+历史、内容及能力遵循 ACP v1 的协商结果。New 创建新身份，Load 在响应前通过 `session/update` 回放对端历史，Resume 不回放，List 直接读对端目录。用户从产品目录打开既有成员时，冷连接在实际协商后选择对端支持的 Load 或 Resume。支持 Load 时优先获取历史，只有 Resume 能力时仍可继续原会话。显式指定 Load 或 Resume 的调用仍按指定意图执行。一次打开只选择一种协议请求，对端拒绝或结果未知时保留失败结果。Anywork 只持久化 [17](./17-studio-storage.md#171-数据布局) 的最小产品关联，历史来源仍为对端。
+
+已有成员的发送可显式恢复原关联。恢复使用原产品成员、账号、协议 cwd 和远端会话 ID。宿主先判定现有运行实例和观察是否可用，避免干扰仍在执行的请求。确需替换失效实例时，串行回收该实例后重开同一成员，保留目录记录和其他成员。新实例与旧操作的运行资格独立。应用退出或通信故障期间结果未知的旧 prompt、工具和互动请求仍由原实例结算。此次发送只在恢复成功后提交本次冻结的输入。
 
 ### 唯一协议接收与有界观察
 
 官方 SDK 的类型化回调是唯一 session 更新和权限接收入口，正式会话请求、prompt 结果与 responder 继续使用 SDK；`PreparedRequest.on_receiving_result` 在请求发布前注册有序响应处理，setup/set 结果与通知在同一实例按入站顺序短处理。不能按普通 future 完成时间覆盖协议状态，不同时透传回调和 `ActiveSession` 中的同一批更新，不自建 JSON-RPC 路由表、连接管理器或通用 Thread actor。单一实例只绑定自己的会话，打开失败、取消及迟到事件均校验该实例和当前操作资格；未知会话不能通过任意通知取得成员资格。
 
-Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回放/实时更新及 Ready/Failed，不能先等待 load 完成再订阅。协议源保持原内容块、工具调用更新、配置和权限选项，不伪造 Native review 或重执行 ACP 私有工具。观察待交付窗口最多 64 项、累计 8 MiB；超限或断开明确终止该失效观察并交付内容缺口，不能等待容量阻塞协议驱动、权限、控制或关闭，也不因此取消后台 prompt。缺口不能用持久回放队列、自动 load 或重发补齐。已有活动产品成员取得原实例句柄，不重复启动进程或 new。
+Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回放/实时更新及 Ready/Failed，不能先等待 load 完成再订阅。协议源保持原内容块、工具调用更新、配置和权限选项，不伪造 Native review 或重执行 ACP 私有工具。观察待交付窗口最多 64 项、累计 8 MiB；超限或断开明确终止该失效观察并交付内容缺口，不能等待容量阻塞协议驱动、权限、控制或关闭，也不因此取消后台 prompt。后续由显式发送恢复连接，历史可以仍有缺口。已有活动产品成员复用原资源，恢复过程中不发出 `session/new`。
 
 同次初始化成功并通过版本门槛后，在业务打开请求前向这条原观察流发布 `Initialized`，携带本次对端声明的正式 `AgentCapabilities`；HTTP 保留官方能力形状，FRB 与 Client 只做显式类型映射，供会话 owner 判断实际 prompt 附件和 load/list/resume 能力。未知能力不推导为支持，未取得初始化值时不启用相应入口；不增加能力探测会话、静态供应商能力表、轮询或第二条显示通路。该事件不代表认证或业务打开成功，原 Ready 与 Settled 的含义保持不变。
 
@@ -211,9 +213,9 @@ Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回�
 
 准备 owner 通过 `Session::opened() -> Result<schema::SessionId, Error>` 取得同一次 open 的最终结算，结算只保留真实对端 ID 或真实失败，不复制内容更新或配置列表。它由原有序 setup/fail_open 写入口完成，观察窗口失效不丢结算，重复等待返回原结果，等待者取消不撤销 open；连接先断开或关闭等未成功路径也必须结束等待。观察入口仍在请求前交付，owner 不能消费或转发显示 Observer 来等待 Ready，显示缺口也不能驱动目录提交。这个结算只证明协议打开结果，不证明产品发布、进程或租约已收束。
 
-Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`；`completion.wait()` 可重复等待原 Preparation 的结算结果：普通 New/Load/Resume 为产品发布，Draft 为可配置草稿准备就绪，不另建协议结算或第二结果状态机。并发冷重开共享同一准备结果，已发布实例返回已完成句柄；`observation=None` 只表示没有新观察流，不能推断发布成功或触发重新 new。接收方先取得完整 open 返回并开始消费回放，不先等待 completion 再开放观察；等待取消不撤销已受理准备，失败仍返回原准备错误。
+Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`。`completion.wait()` 可重复等待原 Preparation 的结算结果，New/Load/Resume/Recover 为产品发布，Draft 为可配置草稿准备就绪。并发冷重开共享同一准备结果，已发布实例返回已完成句柄。原观察失效但会话仍存活时，Recover 重建该实例的有界观察，并交付内容缺口及当时实际运行的 prompt 身份。`observation=None` 只表示没有新观察流。接收方先取得完整 open 返回并开始消费回放。等待取消不撤销已受理准备，失败仍返回原准备错误。
 
-传输使用 `AcpSessionFrame` 薄封装：首帧 `Accepted { target, has_observation }`，原准备结果只映射一次 `Settled { result }`，原观察逐项映射 `Event { event }`。`Settled` 表示原产品准备已结算（Draft 暂不发布目录），不冒充带官方 setup 载荷的 Ready；回放事件可早于 Settled。HTTP open 直接返回同次 POST 的 SSE 流，不另建观察注册表、内容缓存或先返回 ID 再重开连接；其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧；并发 next 明确 Busy，不建立转发生产任务或无界队列。关闭/丢弃观察只释放该观察与等待，不等同于关闭业务成员；真正关闭仍须显式调用原 Session close。无新观察的 resident 流仍交 Accepted 和原准备 Settled，不制造回放或 Ready。Client 归约相同帧、原结果和资格，不建设第二业务状态机。
+传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 逐项交付观察内容。回放事件可早于 Settled，后者只证明产品准备已结算。HTTP open 直接返回同次 POST 的 SSE 流，其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
 
 业务启动失败保留安全且可操作的类型分类：`InstallRequired`（模板尚未准备）、`InstallationInvalid`、`UnsupportedPlatform`、`MissingExecutable`、`InvalidWorkingDirectory`、`InvalidDefinition`、`Io` 和 `Cancelled`。原启动边界的 `Template(PreparationRequired)` 对应 `InstallRequired`，其他模板准备及普通 command 错误分别映射上述类别，不能全部压成 `Preparation`；后者仍表示未进一步分类的产品准备失败。HTTP、FRB 与 SDK-only Client 保留同一类别和固定安全说明，不暴露原始路径、env、凭据或错误输入，不自动安装、重试或重新打开。
 

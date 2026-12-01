@@ -139,6 +139,9 @@ pub enum BridgeAcpOpenIntent {
     Resume {
         session_id: BridgeAcpRemoteSessionId,
     },
+    Recover {
+        session_id: BridgeAcpRemoteSessionId,
+    },
 }
 #[derive(Debug, Clone)]
 pub struct BridgeOpenAcpSessionRequest {
@@ -416,6 +419,8 @@ pub enum BridgeAcpSessionFrame {
     Accepted {
         target: BridgeAcpSessionTarget,
         has_observation: bool,
+        history_incomplete: bool,
+        active_run: Option<BridgeAcpRunId>,
         info_snapshot: Option<Box<BridgeAcpSessionInfoSnapshot>>,
         workflow_state: Option<Box<BridgeAcpWorkflowStateSnapshot>>,
         active_skills: Vec<String>,
