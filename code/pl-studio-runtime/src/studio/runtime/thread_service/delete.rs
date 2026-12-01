@@ -180,6 +180,8 @@ impl StudioRuntime {
                         "delete member rebound its execution endpoint"
                     );
                 }
+                original.execution_removal_started |= member.execution_removal_started;
+                original.execution_deleted |= member.execution_deleted;
             }
             operation.changed()?;
             self.store
@@ -209,13 +211,12 @@ impl StudioRuntime {
             // as a whole; archive temp migration/cleanup would only traverse them twice.
             // Worktrees may contain this member's entire execution SessionFiles root.
             for member in &mut operation.members {
-                member.execution_removal_started = false;
                 member.host_removal_started = false;
                 if member.association_only {
                     member.execution_deleted = true;
                     member.host_deleted = true;
                 } else if let PreparationBinding::Bound { identity } = &member.execution {
-                    member.execution_deleted = archive
+                    member.execution_deleted |= archive
                         .worktrees
                         .iter()
                         .any(|worktree| worktree.cleaned && identity.within(&worktree.identity));
@@ -1013,13 +1014,17 @@ fn delete_members(archive: &ThreadArchiveOperation) -> Vec<DeleteMember> {
                 identity: member.identity.clone(),
                 host_session: member.host_session.clone(),
                 execution: member.binding.clone(),
-                execution_deleted: false,
+                execution_deleted: member
+                    .workspace_cleanup
+                    .is_some_and(|progress| progress.cleaned),
                 host_deleted: false,
                 host_execution: member
                     .host_execution
                     .as_ref()
                     .map(|entry| entry.for_delete()),
-                execution_removal_started: false,
+                execution_removal_started: member
+                    .workspace_cleanup
+                    .is_none_or(|progress| progress.removal_started),
                 host_removal_started: false,
             }
         }))

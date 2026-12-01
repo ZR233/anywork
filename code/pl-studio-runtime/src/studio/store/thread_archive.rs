@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::thread_preparation::{PreparationBinding, PreparationIdentity, PreparationSave};
+use super::thread_preparation::{
+    PreparationBinding, PreparationIdentity, PreparationRemovalProgress, PreparationSave,
+};
 use super::{
     StudioStore,
     object::{PersistedStudioObject, checked_bump_revision, list_objects, load_object, put_object},
@@ -167,6 +169,9 @@ pub(in crate::studio) struct PrivateArchiveMember {
     pub host_session: PathBuf,
     pub host_temp: PathBuf,
     pub binding: PreparationBinding,
+    /// Original whole-session cleanup, independent of this archive's temp ACK.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_cleanup: Option<PreparationRemovalProgress>,
     pub stopped: bool,
     pub save: PreparationSave,
     pub retired: bool,

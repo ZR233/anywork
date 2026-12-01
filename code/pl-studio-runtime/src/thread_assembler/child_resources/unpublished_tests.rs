@@ -1,3 +1,5 @@
+use crate::studio::store::thread_preparation::PreparationIdentity;
+use crate::test_support::storage::close_factory;
 use crate::thread_assembler::test_support::*;
 use crate::thread_assembler::*;
 /// Real publication failure retains the close owner and the original cleanup authorization.
@@ -48,13 +50,25 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
     }
     let temp = tempfile::tempdir()?;
     let store = StudioStore::open(temp.path().join("data/studio.sqlite")).await?;
-    let resources = crate::test_support::storage::close_factory(&store)?;
+    let resources = close_factory(&store)?;
     let root = temp.path().join("shared-root");
     tokio::fs::create_dir_all(&root).await?;
+    let identity = PreparationIdentity {
+        thread_id: "unpublished-directory".into(),
+        workspace_id: "unpublished-project".into(),
+        parent_id: Some("parent".into()),
+        root_id: "parent".into(),
+    };
+    let binding = resources.local_workspace_identity(&root)?;
+    store.begin_thread_preparation(identity.clone()).await?;
+    store
+        .bind_thread_preparation(&identity.thread_id, &binding)
+        .await?;
     let preparation = resources
-        .unpublished_workspace("unpublished-directory", &root)
+        .unpublished_workspace(&identity.thread_id, &root)
         .await?;
     let owner = SessionRuntime::default();
+    resources.install(&owner)?;
     let (entered, mut observed) = tokio::sync::watch::channel(false);
     let release = Arc::new(tokio::sync::Semaphore::new(0));
     owner.0.state().activation.unpublished_children.insert(
@@ -108,6 +122,13 @@ async fn cancelled_unpublished_cleanup_keeps_the_real_preparer_until_disposal_jo
             .contains_key("unpublished-directory")
     );
     assert!(!tokio::fs::try_exists(&files).await?);
+    assert!(
+        store
+            .thread_preparation(&identity.thread_id)
+            .await?
+            .expect("durable preparation")
+            .retired
+    );
     assert!(
         tokio::fs::try_exists(&root).await?,
         "shared root is never the removal target"

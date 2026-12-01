@@ -1147,7 +1147,7 @@ async fn permanent_delete_removes_active_or_archived_tree_private_files_and_revo
             .store
             .set_preparation_disposition(
                 &private.thread_id,
-                crate::studio::store::thread_preparation::PreparationDisposition::Remove,
+                crate::studio::store::thread_preparation::PreparationDisposition::ArchivePreserve,
             )
             .await?;
         runtime
@@ -1928,6 +1928,223 @@ mod required {
                 neighbor.id.as_bytes()
             );
             runtime.shutdown_runtime().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn permanent_delete_cold_private_remove_progress_preserves_replacements_after_restart()
+    -> Result<()> {
+        use crate::studio::store::{
+            thread_archive::ArchiveScope,
+            thread_preparation::{PreparationBinding, PreparationDisposition},
+        };
+        for (cleaned, missing_progress) in [(true, false), (false, false), (false, true)] {
+            let temp = tempfile::tempdir()?;
+            let home = temp.path().join("home");
+            let _endpoint = configure(&home).await?;
+            let workspace = temp.path().join("workspace");
+            tokio::fs::create_dir_all(&workspace).await?;
+            let workspace = dunce::canonicalize(workspace)?;
+            let runtime = StudioRuntime::initialize(options(&home)).await?;
+            let project = runtime.open_project(&workspace).await?;
+            let root = runtime
+                .create_thread_with_id("retired-private-root", &project.id, "root")
+                .await?;
+            let id = "retired-private-child";
+            let identity = PreparationIdentity {
+                thread_id: id.into(),
+                workspace_id: project.id.clone(),
+                parent_id: Some(root.id.clone()),
+                root_id: root.id.clone(),
+            };
+            runtime
+                .store
+                .record_thread_preparation(identity.clone(), false)
+                .await?;
+            let binding = WorkspaceIdentity::canonical(
+                WorkspaceEndpoint::Local,
+                workspace.to_string_lossy().into_owned(),
+            )?;
+            runtime.store.bind_thread_preparation(id, &binding).await?;
+            runtime.store.bind_workspace_identity(id, &binding).await?;
+            runtime
+                .store
+                .prepare_host_execution_workspace(
+                    &identity,
+                    &tokio_util::sync::CancellationToken::new(),
+                )
+                .await?;
+            let execution = workspace.join(SessionFiles::new(id).root());
+            tokio::fs::create_dir_all(&execution).await?;
+            tokio::fs::write(execution.join("sentinel"), b"original private allocation").await?;
+            runtime.store.confirm_preparation_stop(id).await?;
+            let stopped = runtime.store.thread_preparation(id).await?.unwrap();
+            if !cleaned {
+                runtime.store.database().execute_unprepared(
+                    "CREATE TRIGGER reject_private_workspace_ack BEFORE UPDATE ON studio_objects
+                     WHEN NEW.object_kind='threadPreparation'
+                      AND json_extract(NEW.payload_json,'$.workspaceCleanup.cleaned')=1
+                     BEGIN SELECT RAISE(ABORT,'private workspace ACK failure'); END",
+                ).await?;
+            }
+            let retirement = runtime
+                .thread_factory
+                .retire_failed_preparation(&stopped, None)
+                .await;
+            if cleaned {
+                retirement?;
+            } else {
+                assert!(retirement.is_err());
+                runtime
+                    .store
+                    .database()
+                    .execute_unprepared("DROP TRIGGER reject_private_workspace_ack")
+                    .await?;
+                // Reproduce an older persisted retirement cut. The current factory correctly
+                // refuses this ACK while cleanup is pending; deletion must still read that cut.
+                let mut legacy = runtime.store.thread_preparation(id).await?.unwrap();
+                legacy.retired = true;
+                if missing_progress {
+                    legacy.workspace_cleanup = None;
+                }
+                crate::studio::store::object::checked_bump_revision(
+                    &mut legacy.revision,
+                    "legacy private retirement fixture",
+                )?;
+                crate::studio::store::object::put_object(
+                    runtime.store.database(),
+                    id,
+                    &legacy,
+                    crate::studio::unix_seconds(),
+                )
+                .await?;
+            }
+            let record = runtime.store.thread_preparation(id).await?.unwrap();
+            assert!(record.retired && !record.published);
+            assert_eq!(record.disposition, PreparationDisposition::Remove);
+            if missing_progress {
+                assert!(record.workspace_cleanup.is_none());
+            } else {
+                let progress = record.workspace_cleanup.unwrap();
+                assert!(progress.removal_started);
+                assert_eq!(progress.cleaned, cleaned);
+            }
+            assert!(!execution.exists());
+            tokio::fs::create_dir_all(&execution).await?;
+            tokio::fs::write(
+                execution.join("sentinel"),
+                b"replacement private allocation",
+            )
+            .await?;
+            runtime.shutdown_runtime().await?;
+            let runtime = StudioRuntime::initialize(options(&home)).await?;
+            runtime.store.database().execute_unprepared(
+                "CREATE TRIGGER inspect_private_takeover BEFORE UPDATE ON studio_objects
+                 WHEN NEW.object_kind='threadDelete' AND json_extract(NEW.payload_json,'$.phase')='removing'
+                 BEGIN SELECT RAISE(ABORT,'inspect private takeover'); END",
+            ).await?;
+            let error = runtime
+                .delete_thread("freeze-retired-private".into(), root.id.clone())
+                .await
+                .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("inspect private takeover"),
+                "{error:#}"
+            );
+            let deletion = runtime.store.thread_delete(&root.id).await?.unwrap();
+            assert_eq!(deletion.phase, DeletePhase::Sealed);
+            let child = deletion
+                .members
+                .iter()
+                .find(|member| member.identity.thread_id == id)
+                .unwrap();
+            assert_eq!(
+                child.execution,
+                PreparationBinding::Bound {
+                    identity: binding.clone()
+                }
+            );
+            assert!(child.execution_removal_started);
+            assert_eq!(child.execution_deleted, cleaned);
+            let archive = runtime
+                .store
+                .thread_archive(&ArchiveScope::Thread(root.id.clone()))
+                .await?
+                .unwrap();
+            let child = archive
+                .private_members
+                .iter()
+                .find(|member| member.identity.thread_id == id)
+                .unwrap();
+            assert_eq!(
+                child.binding,
+                PreparationBinding::Bound { identity: binding }
+            );
+            let frozen = child.workspace_cleanup.unwrap();
+            assert!(frozen.removal_started);
+            assert_eq!(frozen.cleaned, cleaned);
+            // After takeover, frozen journals must retain both binding and progress even if
+            // the auxiliary preparation disappears before a Sealed re-freeze.
+            runtime.store.database().execute_raw(Statement::from_sql_and_values(
+                DatabaseBackend::Sqlite,
+                "DELETE FROM studio_objects WHERE owner_kind='thread' AND object_kind='threadPreparation' AND owner_id=?",
+                [id.into()],
+            )).await?;
+            runtime
+                .store
+                .database()
+                .execute_unprepared("DROP TRIGGER inspect_private_takeover")
+                .await?;
+            runtime.shutdown_runtime().await?;
+            let runtime = StudioRuntime::initialize(options(&home)).await?;
+            let result = runtime
+                .delete_thread("resume-retired-private".into(), root.id.clone())
+                .await;
+            if cleaned {
+                result?.context("completed private cleanup must not be replayed")?;
+            } else {
+                let error =
+                    result.expect_err("pending private cleanup must preserve its replacement");
+                assert!(
+                    format!("{error:#}").contains("避免误删替换对象"),
+                    "{error:#}"
+                );
+                let deletion = runtime.store.thread_delete(&root.id).await?.unwrap();
+                assert_eq!(deletion.phase, DeletePhase::Removing);
+                let child = deletion
+                    .members
+                    .iter()
+                    .find(|member| member.identity.thread_id == id)
+                    .unwrap();
+                assert!(child.execution_removal_started && !child.execution_deleted);
+            }
+            assert_eq!(
+                tokio::fs::read(execution.join("sentinel")).await?,
+                b"replacement private allocation"
+            );
+            if !cleaned {
+                runtime.shutdown_runtime().await?;
+                let runtime = StudioRuntime::initialize(options(&home)).await?;
+                assert!(
+                    runtime
+                        .delete_thread("retry-private-pending".into(), root.id.clone())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(
+                    tokio::fs::read(execution.join("sentinel")).await?,
+                    b"replacement private allocation"
+                );
+                tokio::fs::remove_dir_all(&execution).await?;
+                runtime
+                    .delete_thread("reconcile-private-absence".into(), root.id.clone())
+                    .await?
+                    .context("original private removal settled by absence")?;
+                runtime.shutdown_runtime().await?;
+            } else {
+                runtime.shutdown_runtime().await?;
+            }
         }
         Ok(())
     }

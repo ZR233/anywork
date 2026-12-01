@@ -53,14 +53,14 @@ impl StudioRuntime {
     }
 
     async fn ensure_ssh_password_hydrated(&self, alias: &str) {
-        if self.ssh_manager.has_server_password(alias).await {
-            return;
-        }
-        if let Ok(Some(password)) = self.config_runtime.load_ssh_password(alias) {
-            self.ssh_manager
-                .set_server_password(alias, Some(password))
-                .await;
-        }
+        let _ = self
+            .ssh_manager
+            .hydrate_server_password(alias, |alias| {
+                self.config_runtime
+                    .load_ssh_password(alias)
+                    .map_err(anyhow::Error::from)
+            })
+            .await;
     }
 
     pub async fn list_ssh_servers(&self) -> Result<Vec<SshServerRuntimeEntry>> {
@@ -146,19 +146,23 @@ impl StudioRuntime {
     }
 
     pub async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
-        let mut credential_cleanup = Ok(());
         self.ssh_manager
-            .delete_server(alias, |alias| {
-                self.revoke_ssh_workspace(alias);
-                credential_cleanup = self.config_runtime.delete_ssh_password(alias);
-            })
-            .await
-            .map_err(|error| anyhow::anyhow!(error))?
+            .delete_server(
+                alias,
+                |alias| {
+                    let had_password = self.config_runtime.load_ssh_password(alias)?.is_some();
+                    if had_password {
+                        self.config_runtime.delete_ssh_password(alias)?;
+                    }
+                    Ok::<_, anyhow::Error>(had_password)
+                },
+                |alias| self.revoke_ssh_workspace(alias),
+            )
+            .await?
             .into_result()
             .map_err(|error| {
                 anyhow::anyhow!(error).context("retire SSH connection after deleting profile")
-            })?;
-        credential_cleanup.map_err(Into::into)
+            })
     }
 
     fn revoke_ssh_workspace(&self, alias: &str) {
@@ -177,21 +181,26 @@ impl StudioRuntime {
                 crate::StudioError::invalid_argument("SSH password must not be empty").into(),
             );
         }
-        let previous = self.ssh_manager.server_password(alias).await;
-        self.ssh_manager
-            .set_server_password(alias, Some(password.clone()))
-            .await;
+        let attempt = self
+            .ssh_manager
+            .begin_password_attempt(alias, password)
+            .await?;
         match self.ssh_manager.test_connection(alias).await {
             Ok(snapshot) => {
-                if remember_password {
-                    self.config_runtime
-                        .save_ssh_password(alias, &password)
-                        .map_err(|error| anyhow::anyhow!(error))?;
-                }
+                let applied = self
+                    .ssh_manager
+                    .persist_password_attempt(attempt, |password| {
+                        if remember_password {
+                            self.config_runtime.save_ssh_password(alias, password)?;
+                        }
+                        Ok::<_, anyhow::Error>(())
+                    })
+                    .await?;
+                anyhow::ensure!(applied, "SSH authentication was superseded");
                 Ok(snapshot)
             }
             Err(error) => {
-                self.ssh_manager.set_server_password(alias, previous).await;
+                self.ssh_manager.rollback_password_attempt(attempt).await;
                 Err(anyhow::anyhow!(error))
             }
         }

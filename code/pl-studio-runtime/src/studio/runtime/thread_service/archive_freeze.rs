@@ -19,7 +19,9 @@ use crate::studio::{
         ThreadArchiveOperation,
     },
     store::thread_delete::ThreadDeleteOperation,
-    store::thread_preparation::{PreparationBinding, PreparationDisposition, PreparationIdentity},
+    store::thread_preparation::{
+        PreparationBinding, PreparationDisposition, PreparationIdentity, PreparationRemovalProgress,
+    },
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
 };
 
@@ -78,6 +80,11 @@ fn merge_removal_root(
                 );
             }
             merge_host_execution(&mut original.host_execution, &member.host_execution)?;
+            if let Some(next) = member.workspace_cleanup {
+                let progress = original.workspace_cleanup.get_or_insert(next);
+                progress.removal_started |= next.removal_started;
+                progress.cleaned |= next.cleaned;
+            }
         } else {
             target.private_members.push(member.clone());
         }
@@ -736,6 +743,13 @@ impl StudioRuntime {
                 private_members.retain(|member| member.identity.thread_id != identity.thread_id);
                 continue;
             }
+            // Older private owners lack proof that a physical removal never started.
+            let workspace_cleanup = Some(record.workspace_cleanup.unwrap_or(
+                PreparationRemovalProgress {
+                    removal_started: true,
+                    cleaned: false,
+                },
+            ));
             if purpose == ArchivePurpose::Preserve
                 && record.disposition == PreparationDisposition::Remove
                 && record.retired
@@ -775,6 +789,11 @@ impl StudioRuntime {
                     );
                 }
                 member.binding = record.binding;
+                if let Some(next) = workspace_cleanup {
+                    let progress = member.workspace_cleanup.get_or_insert(next);
+                    progress.removal_started |= next.removal_started;
+                    progress.cleaned |= next.cleaned;
+                }
                 member.stopped = record.stopped;
                 member.save = record.save;
                 member.retired = record.retired;
@@ -787,6 +806,7 @@ impl StudioRuntime {
                     host_session: session.root().to_owned(),
                     host_temp: session.temp_dir(),
                     binding: record.binding,
+                    workspace_cleanup,
                     stopped: record.stopped,
                     save: record.save,
                     retired: record.retired,

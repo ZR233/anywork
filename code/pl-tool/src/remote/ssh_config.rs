@@ -8,6 +8,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tokio::sync::{Mutex, MutexGuard};
 
 use super::SshError;
 use super::manager::SshServerProfile;
@@ -23,12 +26,30 @@ pub struct SshConfigEntry {
     pub managed: bool,
 }
 
-/// 指向用户 ssh config 的读写句柄；只携带路径，可自由克隆。
+/// 指向用户 ssh config 的读写句柄。克隆共享配置编辑锁。
 #[derive(Debug, Clone)]
 pub struct SshConfigFile {
     path: PathBuf,
     /// 显式指定的路径会让 ssh 子进程用 `-F` 读取该文件而不是默认位置。
     explicit: bool,
+    edits: Arc<Mutex<()>>,
+}
+
+pub(crate) struct ManagedSshRemoval<'a> {
+    config: &'a SshConfigFile,
+    updated: Vec<u8>,
+    _edit: MutexGuard<'a, ()>,
+}
+
+impl ManagedSshRemoval<'_> {
+    pub(crate) async fn commit(self) -> Result<(), SshError> {
+        let Self {
+            config,
+            updated,
+            _edit,
+        } = self;
+        config.write_atomic(updated).await
+    }
 }
 
 impl SshConfigFile {
@@ -37,6 +58,7 @@ impl SshConfigFile {
         Ok(Self {
             path: user_ssh_config_path()?,
             explicit: false,
+            edits: Default::default(),
         })
     }
 
@@ -45,6 +67,7 @@ impl SshConfigFile {
         Self {
             path: path.into(),
             explicit: true,
+            edits: Default::default(),
         }
     }
 
@@ -53,6 +76,7 @@ impl SshConfigFile {
         Self {
             path: path.into(),
             explicit: false,
+            edits: Default::default(),
         }
     }
 
@@ -76,6 +100,7 @@ impl SshConfigFile {
         for profile in profiles {
             validate_profile_shape(profile)?;
         }
+        let _edit = self.edits.lock().await;
         let bytes = self.read_bytes().await?;
         let updated = upsert_bytes(&bytes, profiles)?;
         self.write_atomic(updated).await
@@ -83,9 +108,22 @@ impl SshConfigFile {
 
     /// 删除一个管理块；别名不存在或属于手写条目时失败。
     pub async fn remove_managed(&self, alias: &str) -> Result<(), SshError> {
+        self.prepare_remove_managed(alias).await?.commit().await
+    }
+
+    pub(crate) async fn prepare_remove_managed(
+        &self,
+        alias: &str,
+    ) -> Result<ManagedSshRemoval<'_>, SshError> {
+        validate_alias(alias)?;
+        let edit = self.edits.lock().await;
         let bytes = self.read_bytes().await?;
         let updated = remove_bytes(&bytes, alias)?;
-        self.write_atomic(updated).await
+        Ok(ManagedSshRemoval {
+            config: self,
+            updated,
+            _edit: edit,
+        })
     }
 
     async fn read_bytes(&self) -> Result<Vec<u8>, SshError> {
@@ -504,20 +542,25 @@ fn upsert_bytes(bytes: &[u8], profiles: &[SshServerProfile]) -> Result<Vec<u8>, 
 
 fn remove_bytes(bytes: &[u8], alias: &str) -> Result<Vec<u8>, SshError> {
     let parsed = parse(bytes);
-    if let Some(span) = parsed.managed_spans.iter().find(|span| span.alias == alias) {
-        let mut out = Vec::with_capacity(bytes.len());
-        out.extend_from_slice(&bytes[..span.start]);
-        out.extend_from_slice(&bytes[span.end..]);
-        return Ok(out);
+    if parsed
+        .entries
+        .iter()
+        .any(|entry| entry.profile.alias == alias && !entry.managed)
+    {
+        return Err(SshError::Protocol(format!(
+            "SSH alias '{alias}' belongs to a hand-written entry"
+        )));
     }
     if parsed
         .entries
         .iter()
         .any(|entry| entry.profile.alias == alias)
+        && let Some(span) = parsed.managed_spans.iter().find(|span| span.alias == alias)
     {
-        return Err(SshError::Protocol(format!(
-            "SSH alias '{alias}' belongs to a hand-written entry"
-        )));
+        let mut out = Vec::with_capacity(bytes.len());
+        out.extend_from_slice(&bytes[..span.start]);
+        out.extend_from_slice(&bytes[span.end..]);
+        return Ok(out);
     }
     Err(SshError::Protocol(format!("unknown SSH alias '{alias}'")))
 }

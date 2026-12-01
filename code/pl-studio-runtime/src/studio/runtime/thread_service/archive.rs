@@ -14,7 +14,9 @@ use crate::studio::{
         ArchiveMember, ArchivePhase, ArchiveScope, HostExecutionCleanup, PrivateArchiveMember,
         ThreadArchiveOperation,
     },
-    store::thread_preparation::{PreparationBinding, PreparationIdentity, PreparationSave},
+    store::thread_preparation::{
+        PreparationBinding, PreparationIdentity, PreparationRemovalProgress, PreparationSave,
+    },
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
 };
 
@@ -128,6 +130,14 @@ impl StudioRuntime {
                     );
                     member.binding = frozen.execution.clone();
                 }
+                let progress = member
+                    .workspace_cleanup
+                    .get_or_insert(PreparationRemovalProgress {
+                        removal_started: false,
+                        cleaned: false,
+                    });
+                progress.removal_started |= frozen.execution_removal_started;
+                progress.cleaned |= frozen.execution_deleted;
                 continue;
             }
             let binding = if frozen.execution == PreparationBinding::Unbound {
@@ -161,6 +171,10 @@ impl StudioRuntime {
                     host_session: frozen.host_session.clone(),
                     host_temp,
                     binding,
+                    workspace_cleanup: Some(PreparationRemovalProgress {
+                        removal_started: frozen.execution_removal_started,
+                        cleaned: frozen.execution_deleted,
+                    }),
                     stopped: record.as_ref().is_some_and(|record| record.stopped),
                     save: record
                         .as_ref()
