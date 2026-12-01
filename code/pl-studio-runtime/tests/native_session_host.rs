@@ -1,10 +1,8 @@
 use anyhow::Result;
-use pl_core::{
-    context::{ContextContent, OpaquePayload},
-    thread::input::{InputPurpose, InputRecord, InputState, ThreadInput},
-};
+use pl_core::thread::input::{InputRecord, InputState};
 use pl_studio_runtime::{
     NativeCallLedgerCoverage, NativeSessionHost, NativeSessionOptions, NativeSessionStart,
+    native_text_input,
 };
 
 #[tokio::test]
@@ -23,14 +21,7 @@ async fn closes_and_restores_pending_input_through_the_shared_native_host() -> R
     let receipt = session
         .thread()
         .submit_input(
-            ThreadInput {
-                id: "pending-1".into(),
-                purpose: InputPurpose::Message,
-                payload: OpaquePayload::new("consumer.prompt", 1, "{}")?,
-                context: vec![ContextContent::Text {
-                    text: "durable message".into(),
-                }],
-            },
+            native_text_input("pending-1".into(), "durable message".into())?,
             None,
         )
         .await?;

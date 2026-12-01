@@ -19,7 +19,7 @@ pub mod agent;
 mod agent_host;
 pub use agent_host::session::{
     NativeCallLedgerCoverage, NativeCallLedgerEntry, NativeCallLedgerQuery, NativeSession,
-    NativeSessionHost, NativeSessionOptions, NativeSessionStart,
+    NativeSessionHost, NativeSessionOptions, NativeSessionStart, native_text_input,
 };
 pub(crate) mod approval;
 pub(crate) mod channel_output;
