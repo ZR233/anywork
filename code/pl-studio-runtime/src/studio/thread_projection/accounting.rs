@@ -6,14 +6,21 @@ pub(in crate::studio) fn fold_billing_pricing(
     summary: &mut UsageSummary,
     record: &crate::InferenceBillingRecord,
 ) {
-    summary.pricing.incomplete |= record.accounting.has_unpriced_usage();
+    fold_inference_pricing(summary, &record.accounting);
+}
+
+pub(crate) fn fold_inference_pricing(
+    summary: &mut UsageSummary,
+    accounting: &pl_model::model::InferenceAccounting,
+) {
+    summary.pricing.incomplete |= accounting.has_unpriced_usage();
     let costs_valid = merge_costs(
         &mut summary.pricing.estimated_costs,
-        &record.accounting.estimated_costs(),
+        &accounting.estimated_costs(),
     );
     let savings_valid = merge_costs(
         &mut summary.pricing.estimated_cache_savings,
-        &record.accounting.estimated_cache_savings(),
+        &accounting.estimated_cache_savings(),
     );
     summary.pricing.incomplete |= !costs_valid || !savings_valid;
 }

@@ -5,6 +5,7 @@ pub(in crate::studio) use agent_directory::{awaiting_scheduling, native_activity
 pub(crate) use item::{ExecutionItem, ExecutionShape, ItemStamp};
 mod accounting;
 pub(in crate::studio) use accounting::fold_billing_pricing;
+pub(crate) use accounting::fold_inference_pricing;
 pub(in crate::studio) use accounting::merge_runtime_costs;
 mod activity;
 pub(in crate::studio) use activity::project_activity;
