@@ -94,52 +94,47 @@ impl StudioRuntime {
                 crate::StudioError::invalid_argument("SSH password must not be empty").into(),
             );
         }
-        let previous = self
-            .ssh_manager
-            .list_servers()
-            .await
-            .into_iter()
-            .find(|server| server.profile.alias == profile.alias)
-            .map(|server| server.profile);
         let profile = self
             .ssh_manager
-            .save_server(profile)
+            .save_server(profile, |alias| self.revoke_ssh_workspace(alias))
             .await
-            .map_err(|error| anyhow::anyhow!(error))?;
-        let password_changed = match password {
+            .map_err(|error| anyhow::anyhow!(error))?
+            .into_result()
+            .map_err(|error| {
+                anyhow::anyhow!(error).context("retire SSH connection after saving profile")
+            })?;
+        let password_edit = match password {
             SshPasswordUpdate::Preserve => {
                 self.ensure_ssh_password_hydrated(&profile.alias).await;
-                false
+                None
             }
-            SshPasswordUpdate::Replace { value } => {
-                self.config_runtime
-                    .save_ssh_password(&profile.alias, &value)
-                    .map_err(|error| anyhow::anyhow!(error))?;
-                self.ssh_manager
-                    .set_server_password(&profile.alias, Some(value))
-                    .await;
-                true
-            }
-            SshPasswordUpdate::Clear => {
-                self.config_runtime
-                    .delete_ssh_password(&profile.alias)
-                    .map_err(|error| anyhow::anyhow!(error))?;
-                self.ssh_manager
-                    .set_server_password(&profile.alias, None)
-                    .await;
-                true
-            }
+            SshPasswordUpdate::Replace { value } => Some(Some(value)),
+            SshPasswordUpdate::Clear => Some(None),
         };
-        if previous.as_ref() != Some(&profile) || password_changed {
-            self.thread_factory.invalidate_ssh_bindings(&profile.alias);
-            self.tool_catalog_updates.notify_one();
-        }
-        if password_changed {
+        if let Some(desired) = password_edit {
             self.ssh_manager
-                .disconnect_server(&profile.alias)
-                .await
+                .update_server_password(
+                    &profile,
+                    desired,
+                    |desired| {
+                        let previous = self.config_runtime.load_ssh_password(&profile.alias)?;
+                        if previous.as_deref() == desired {
+                            return Ok::<_, anyhow::Error>(false);
+                        }
+                        match desired {
+                            Some(value) => self
+                                .config_runtime
+                                .save_ssh_password(&profile.alias, value)?,
+                            None => self.config_runtime.delete_ssh_password(&profile.alias)?,
+                        }
+                        Ok(true)
+                    },
+                    |alias| self.revoke_ssh_workspace(alias),
+                )
+                .await?
+                .into_result()
                 .map_err(|error| {
-                    anyhow::anyhow!(error).context("retire previous SSH connection")
+                    anyhow::anyhow!(error).context("retire SSH connection after saving password")
                 })?;
         }
         let has_password = self.ssh_manager.has_server_password(&profile.alias).await;
@@ -151,14 +146,24 @@ impl StudioRuntime {
     }
 
     pub async fn delete_ssh_server(&self, alias: &str) -> Result<()> {
+        let mut credential_cleanup = Ok(());
         self.ssh_manager
-            .delete_server(alias)
+            .delete_server(alias, |alias| {
+                self.revoke_ssh_workspace(alias);
+                credential_cleanup = self.config_runtime.delete_ssh_password(alias);
+            })
             .await
-            .map_err(|error| anyhow::anyhow!(error))?;
-        let _ = self.config_runtime.delete_ssh_password(alias);
+            .map_err(|error| anyhow::anyhow!(error))?
+            .into_result()
+            .map_err(|error| {
+                anyhow::anyhow!(error).context("retire SSH connection after deleting profile")
+            })?;
+        credential_cleanup.map_err(Into::into)
+    }
+
+    fn revoke_ssh_workspace(&self, alias: &str) {
         self.thread_factory.invalidate_ssh_bindings(alias);
         self.tool_catalog_updates.notify_one();
-        Ok(())
     }
 
     pub async fn authenticate_ssh_server(

@@ -65,8 +65,8 @@ pub(crate) struct ManualGuiOptions {
     /// suites directly; see design/28-acp.md.
     #[arg(long, default_value = "gui", value_parser = parse_manual_gui_scenario)]
     pub(crate) preset: String,
-    /// Enable official Flutter MCP/Driver interaction for the manual gui or
-    /// plan-recovery or history-fault preset.
+    /// Enable official Flutter MCP/Driver interaction for gui, plan-recovery,
+    /// history-fault, or tool-scroll with --execution-domains.
     /// The gui preset uses debug native launch with an exit report, not a
     /// resident hot-reload session.
     #[arg(long)]
@@ -144,11 +144,13 @@ pub(crate) struct ManualGuiOptions {
 fn validate_inspect_options(options: &ManualGuiOptions) -> Result<()> {
     ensure!(
         !options.inspect
-            || (matches!(
-                options.preset.as_str(),
-                "gui" | "plan-recovery" | "history-fault"
-            ) && !options.bots_fixture),
-        "--inspect requires --preset gui, plan-recovery or history-fault without --bots-fixture"
+            || (!options.bots_fixture
+                && (matches!(
+                    options.preset.as_str(),
+                    "gui" | "plan-recovery" | "history-fault"
+                ) || (options.preset == "tool-scroll" && options.execution_domains))),
+        "--inspect requires gui, plan-recovery, history-fault or tool-scroll --execution-domains \
+         without --bots-fixture"
     );
     Ok(())
 }
@@ -2153,11 +2155,16 @@ fn configure_manual_gui_launch(
     if options.preset == "gui" {
         command.args(["--log-level", "info"]);
     }
-    let profile = matches!(options.preset.as_str(), "stress" | "tool-scroll");
+    let profile =
+        matches!(options.preset.as_str(), "stress" | "tool-scroll") && !options.execution_domains;
     if profile {
         command.arg("--profile");
     }
-    if options.preset == "gui" || options.seed_home_copy.is_some() || profile {
+    if options.preset == "gui"
+        || options.seed_home_copy.is_some()
+        || options.execution_domains
+        || profile
+    {
         // The Flutter resident wrapper can mask abnormal native exits. Reuse
         // the direct native launcher (including inspect_main when requested).
         let report = output.join("native-exit.json");
@@ -7650,11 +7657,38 @@ mod credit_wait_capture_tests {
 mod manual_control_tests {
     use super::{
         ManualGuiOptions, bots_fixture, configure_manual_gui_launch, record_session_line,
-        require_native_exit,
+        require_native_exit, validate_inspect_options,
     };
     use clap::Parser;
     use std::path::Path;
     use std::process::Command;
+
+    #[test]
+    fn execution_domain_fixture_supports_native_driver() -> anyhow::Result<()> {
+        let mut options = ManualGuiOptions::try_parse_from([
+            "manual-gui",
+            "--preset",
+            "tool-scroll",
+            "--ssh-target",
+            "root@ssh-fixture",
+            "--execution-domains",
+            "--inspect",
+        ])?;
+        validate_inspect_options(&options)?;
+
+        let mut command = Command::new("cargo");
+        let output = Path::new("evidence");
+        assert_eq!(
+            configure_manual_gui_launch(&mut command, &options, output),
+            Some(output.join("native-exit.json"))
+        );
+        assert!(command.get_args().any(|arg| arg == "--inspect"));
+        assert!(!command.get_args().any(|arg| arg == "--profile"));
+
+        options.execution_domains = false;
+        assert!(validate_inspect_options(&options).is_err());
+        Ok(())
+    }
 
     #[test]
     fn gui_launch_uses_one_native_report_without_changing_specialized_modes() {

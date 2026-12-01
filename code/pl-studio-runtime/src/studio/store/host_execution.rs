@@ -1,4 +1,5 @@
 //! Allocation authority for a host execution root, independent of guessed session paths.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
@@ -32,6 +33,16 @@ pub(in crate::studio) struct HostExecutionAllocation {
     pub allocated: bool,
     pub removal_started: bool,
     pub removed: bool,
+    /// None is a legacy owner without evidence about earlier temp removal rounds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_removals: Option<BTreeMap<String, HostTempRemovalState>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::studio) enum HostTempRemovalState {
+    Pending,
+    Settled,
 }
 
 impl HostExecutionAllocation {
@@ -146,6 +157,177 @@ impl StudioStore {
         load_object(self.database(), id).await
     }
 
+    async fn host_removal_owner(
+        &self,
+        id: &str,
+        allocation_id: &str,
+    ) -> Result<HostExecutionAllocation> {
+        let owner = self
+            .host_execution_allocation(id)
+            .await?
+            .context("host removal lost its allocation owner")?;
+        ensure!(
+            owner.allocation_id == allocation_id,
+            "host removal allocation identity changed"
+        );
+        Ok(owner)
+    }
+
+    pub(in crate::studio) async fn host_temp_removals(
+        &self,
+        id: &str,
+        allocation_id: &str,
+    ) -> Result<BTreeMap<String, HostTempRemovalState>> {
+        self.host_removal_owner(id, allocation_id)
+            .await?
+            .temp_removals
+            .context("legacy host allocation has no durable temp operation ledger; preserved")
+    }
+
+    pub(in crate::studio) async fn retain_host_temp_removal(
+        &self,
+        id: &str,
+        allocation_id: &str,
+        operation_id: &str,
+    ) -> Result<()> {
+        let mut owner = self.host_removal_owner(id, allocation_id).await?;
+        let ledger = owner
+            .temp_removals
+            .as_mut()
+            .context("legacy host allocation has no durable temp operation ledger; preserved")?;
+        if ledger.contains_key(operation_id) {
+            return Ok(());
+        }
+        ledger.insert(operation_id.into(), HostTempRemovalState::Pending);
+        checked_bump_revision(&mut owner.revision, "host temp operation")?;
+        self.save_host_allocation(&owner).await
+    }
+
+    pub(in crate::studio) async fn begin_host_temp_removal(
+        &self,
+        id: &str,
+        allocation_id: &str,
+        operation_id: &str,
+    ) -> Result<()> {
+        let mut owner = self.host_removal_owner(id, allocation_id).await?;
+        ensure!(
+            !owner.removed && !owner.removal_started,
+            "host root removal already started"
+        );
+        let ledger = owner
+            .temp_removals
+            .as_mut()
+            .context("legacy host allocation has no durable temp operation ledger; preserved")?;
+        ensure!(
+            !ledger
+                .values()
+                .any(|state| *state == HostTempRemovalState::Pending)
+                && !ledger.contains_key(operation_id)
+                && !operation_id.is_empty(),
+            "an original host temp operation is unresolved; existing temp preserved"
+        );
+        ledger.insert(operation_id.into(), HostTempRemovalState::Pending);
+        checked_bump_revision(&mut owner.revision, "host temp operation")?;
+        self.save_host_allocation(&owner).await
+    }
+
+    pub(in crate::studio) async fn finish_host_temp_removal(
+        &self,
+        id: &str,
+        allocation_id: &str,
+        operation_id: &str,
+    ) -> Result<()> {
+        let mut owner = self.host_removal_owner(id, allocation_id).await?;
+        let state = owner
+            .temp_removals
+            .as_mut()
+            .context("legacy host allocation has no durable temp operation ledger; preserved")?
+            .get_mut(operation_id)
+            .context("host temp operation identity is unknown")?;
+        if *state == HostTempRemovalState::Settled {
+            return Ok(());
+        }
+        *state = HostTempRemovalState::Settled;
+        checked_bump_revision(&mut owner.revision, "host temp operation")?;
+        self.save_host_allocation(&owner).await
+    }
+
+    /// Missing original journals do not erase these fences. Only observed absence of
+    /// the original target can settle every still-pending operation on that target.
+    pub(in crate::studio) async fn reconcile_absent_host_temp(
+        &self,
+        id: &str,
+        allocation_id: &str,
+    ) -> Result<()> {
+        let owner = self.host_removal_owner(id, allocation_id).await?;
+        let ledger = owner
+            .temp_removals
+            .as_ref()
+            .context("legacy host allocation has no durable temp operation ledger; preserved")?;
+        let pending = ledger
+            .iter()
+            .filter(|(_, state)| **state == HostTempRemovalState::Pending)
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        let exists = self
+            .verify_host_execution_allocation(&owner.identity, &owner.root, Some(allocation_id))
+            .await?;
+        ensure!(
+            !exists || !directory_exists(self.paths().home(), &owner.root.join("temp")).await?,
+            "original host temp operation is unresolved; same-name target preserved"
+        );
+        for operation_id in pending {
+            self.finish_host_temp_removal(id, allocation_id, &operation_id)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::studio) async fn begin_host_root_removal(
+        &self,
+        id: &str,
+        allocation_id: &str,
+    ) -> Result<()> {
+        let mut owner = self.host_removal_owner(id, allocation_id).await?;
+        ensure!(
+            !owner.removal_started && !owner.removed,
+            "original host root removal is unresolved; existing replacement preserved"
+        );
+        ensure!(
+            owner
+                .temp_removals
+                .as_ref()
+                .context("host temp operation ledger is unknown")?
+                .values()
+                .all(|state| *state == HostTempRemovalState::Settled),
+            "host root removal precedes an unsettled temp operation"
+        );
+        owner.removal_started = true;
+        checked_bump_revision(&mut owner.revision, "host root removal")?;
+        self.save_host_allocation(&owner).await
+    }
+
+    pub(in crate::studio) async fn confirm_host_root_removal(
+        &self,
+        id: &str,
+        allocation_id: &str,
+    ) -> Result<()> {
+        let mut owner = self.host_removal_owner(id, allocation_id).await?;
+        if owner.removed {
+            return Ok(());
+        }
+        ensure!(
+            !directory_exists(self.paths().home(), &owner.root).await?,
+            "host root removal acknowledgement found an existing replacement; preserved"
+        );
+        owner.removed = true;
+        checked_bump_revision(&mut owner.revision, "host root removal")?;
+        self.save_host_allocation(&owner).await
+    }
+
     async fn save_host_allocation(&self, value: &HostExecutionAllocation) -> Result<()> {
         use sea_orm::TransactionTrait;
         let tx = self.database().begin().await?;
@@ -221,6 +403,15 @@ impl StudioStore {
                         Some(&allocation.allocation_id),
                     )
                     .await?;
+                    ensure!(
+                        allocation
+                            .temp_removals
+                            .as_ref()
+                            .context("legacy host temp operation ledger is unknown; preserved")?
+                            .values()
+                            .all(|state| *state == HostTempRemovalState::Settled),
+                        "host temp has an unsettled original operation; preserved"
+                    );
                     if !allocation.allocated {
                         allocation.allocated = true;
                         checked_bump_revision(&mut allocation.revision, "host allocation")?;
@@ -248,6 +439,7 @@ impl StudioStore {
                     allocated: false,
                     removal_started: false,
                     removed: false,
+                    temp_removals: Some(BTreeMap::new()),
                 };
                 self.save_host_allocation(&allocation).await?;
                 allocation
@@ -355,6 +547,12 @@ impl StudioStore {
         if allocation.removed {
             return Ok(());
         }
+        self.reconcile_absent_host_temp(id, &allocation.allocation_id)
+            .await?;
+        // Reconciliation can advance the owner revision.
+        allocation = self
+            .host_removal_owner(id, &allocation.allocation_id)
+            .await?;
         if directory_exists(self.paths().home(), &allocation.root).await? {
             self.verify_host_execution_allocation(
                 &allocation.identity,
@@ -392,6 +590,118 @@ mod tests {
             parent_id: None,
             root_id: id.into(),
         }
+    }
+
+    #[tokio::test]
+    async fn incomplete_allocation_marker_keeps_the_original_owner_and_root() -> Result<()> {
+        use super::super::thread_preparation::PreparationDisposition;
+        for marker in [None, Some(b"{incomplete".as_slice())] {
+            let store = StudioStore::open_memory().await?;
+            let owner = identity("incomplete-host-marker");
+            store
+                .record_thread_preparation(owner.clone(), false)
+                .await?;
+            let root = store
+                .paths()
+                .host_execution_workspace(&owner.workspace_id, &owner.thread_id)?;
+            let allocation = HostExecutionAllocation {
+                identity: owner.clone(),
+                root: root.clone(),
+                allocation_id: "original-intent".into(),
+                revision: 1,
+                allocated: false,
+                removal_started: false,
+                removed: false,
+                temp_removals: Some(BTreeMap::new()),
+            };
+            store.save_host_allocation(&allocation).await?;
+            tokio::fs::create_dir_all(&root).await?;
+            tokio::fs::write(root.join("sentinel"), b"interrupted allocation").await?;
+            if let Some(bytes) = marker {
+                tokio::fs::write(root.join(OWNERSHIP_FILE), bytes).await?;
+            }
+            assert!(
+                store
+                    .prepare_host_execution_workspace(&owner, &CancellationToken::new())
+                    .await
+                    .is_err()
+            );
+            store.confirm_preparation_stop(&owner.thread_id).await?;
+            store
+                .set_preparation_disposition(&owner.thread_id, PreparationDisposition::Remove)
+                .await?;
+            assert!(
+                store
+                    .remove_unpublished_host_execution(&owner.thread_id)
+                    .await
+                    .is_err()
+            );
+            assert!(
+                store
+                    .confirm_preparation_retirement(&owner.thread_id)
+                    .await
+                    .is_err()
+            );
+            let retained = store
+                .host_execution_allocation(&owner.thread_id)
+                .await?
+                .unwrap();
+            assert!(!retained.allocated && !retained.removal_started && !retained.removed);
+            assert_eq!(
+                tokio::fs::read(root.join("sentinel")).await?,
+                b"interrupted allocation"
+            );
+            store.close().await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn legacy_allocation_without_temp_ledger_preserves_existing_targets() -> Result<()> {
+        use super::super::thread_preparation::PreparationDisposition;
+        let store = StudioStore::open_memory().await?;
+        let owner = identity("legacy-host-ledger");
+        store
+            .record_thread_preparation(owner.clone(), false)
+            .await?;
+        let root = store
+            .prepare_host_execution_workspace(&owner, &CancellationToken::new())
+            .await?;
+        tokio::fs::create_dir(root.join("temp")).await?;
+        tokio::fs::write(root.join("temp/sentinel"), b"unproven original").await?;
+        let mut allocation = store
+            .host_execution_allocation(&owner.thread_id)
+            .await?
+            .unwrap();
+        allocation.temp_removals = None;
+        checked_bump_revision(&mut allocation.revision, "legacy fixture")?;
+        store.save_host_allocation(&allocation).await?;
+        let error = store
+            .prepare_host_execution_workspace(&owner, &CancellationToken::new())
+            .await
+            .expect_err("missing ledger cannot authorize reuse");
+        assert!(format!("{error:#}").contains("temp operation ledger"));
+        store.confirm_preparation_stop(&owner.thread_id).await?;
+        store
+            .set_preparation_disposition(&owner.thread_id, PreparationDisposition::Remove)
+            .await?;
+        let error = store
+            .remove_unpublished_host_execution(&owner.thread_id)
+            .await
+            .expect_err("missing ledger cannot authorize removal");
+        assert!(format!("{error:#}").contains("temp operation ledger"));
+        assert_eq!(
+            tokio::fs::read(root.join("temp/sentinel")).await?,
+            b"unproven original"
+        );
+        assert!(
+            store
+                .confirm_preparation_retirement(&owner.thread_id)
+                .await
+                .is_err()
+        );
+        store.close().await?;
+        Ok(())
     }
 
     #[tokio::test]

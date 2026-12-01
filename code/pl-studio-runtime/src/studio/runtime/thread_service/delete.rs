@@ -168,25 +168,10 @@ impl StudioRuntime {
                     original.association_only == member.association_only,
                     "delete backend changed"
                 );
-                if let Some(entry) = member.host_execution {
-                    if let Some(existing) = &mut original.host_execution {
-                        existing.require_root(&entry.root)?;
-                        ensure!(
-                            existing.allocation_id == entry.allocation_id,
-                            "delete host allocation owner changed"
-                        );
-                        if let Some(next) = entry.archive_temp_intent {
-                            if let Some(old) = &mut existing.archive_temp_intent {
-                                old.removal_started |= next.removal_started;
-                                old.cleaned |= next.cleaned;
-                            } else {
-                                existing.archive_temp_intent = Some(next);
-                            }
-                        }
-                    } else {
-                        original.host_execution = Some(entry);
-                    }
-                }
+                super::archive_freeze::merge_host_execution(
+                    &mut original.host_execution,
+                    &member.host_execution,
+                )?;
                 if original.execution == PreparationBinding::Unbound {
                     original.execution = member.execution;
                 } else {
@@ -352,11 +337,7 @@ impl StudioRuntime {
                         );
                     }
                 }
-                if member
-                    .host_execution
-                    .as_ref()
-                    .is_some_and(|entry| !entry.cleaned)
-                {
+                if member.host_execution.is_some() {
                     failures.record(
                         "删除宿主执行域目录",
                         deletion_step(
@@ -602,7 +583,7 @@ impl StudioRuntime {
         use crate::studio::store::host_execution::{
             directory_exists, removal_may_have_started, remove_directory,
         };
-        let member = &operation.members[index];
+        let member = operation.members[index].clone();
         let entry = member
             .host_execution
             .as_ref()
@@ -613,6 +594,19 @@ impl StudioRuntime {
             &member.identity.workspace_id,
             &member.identity.thread_id,
         )?)?;
+        let allocation_id = entry.allocation_id.clone();
+        if entry.cleaned
+            && let Some(id) = &allocation_id
+            && let Some(owner) = self
+                .store
+                .host_execution_allocation(&member.identity.thread_id)
+                .await?
+            && owner.identity == member.identity
+            && owner.allocation_id == *id
+            && owner.removed
+        {
+            return Ok(());
+        }
         let exists = self
             .store
             .verify_host_execution_allocation(
@@ -621,6 +615,50 @@ impl StudioRuntime {
                 entry.allocation_id.as_deref(),
             )
             .await?;
+        let mut operation_id = entry.temp_operation_id.clone();
+        if entry
+            .archive_temp_intent
+            .as_ref()
+            .is_some_and(|intent| intent.removal_started && !intent.cleaned)
+            && let Some(id) = &allocation_id
+        {
+            if operation_id.is_none() {
+                let new_id = crate::studio::new_id("host-temp-removal");
+                let mut retained = operation.clone();
+                retained.members[index]
+                    .host_execution
+                    .as_mut()
+                    .expect("host duty")
+                    .temp_operation_id = Some(new_id.clone());
+                retained.changed()?;
+                self.store.save_thread_delete(&retained).await?;
+                *operation = retained;
+                operation_id = Some(new_id);
+            }
+            self.store
+                .retain_host_temp_removal(
+                    &member.identity.thread_id,
+                    id,
+                    operation_id
+                        .as_deref()
+                        .expect("retained operation identity"),
+                )
+                .await?;
+        }
+        if let Some(id) = &allocation_id {
+            self.store
+                .reconcile_absent_host_temp(&member.identity.thread_id, id)
+                .await?;
+        }
+        let settled = if let (Some(id), Some(operation_id)) = (&allocation_id, &operation_id) {
+            self.store
+                .host_temp_removals(&member.identity.thread_id, id)
+                .await?
+                .get(operation_id)
+                == Some(&crate::studio::store::host_execution::HostTempRemovalState::Settled)
+        } else {
+            false
+        };
         if exists {
             // A legacy/undecodable predecessor cannot prove that a smaller removal settled.
             // Keep the strict read local to the independent domain that needs this evidence.
@@ -646,7 +684,7 @@ impl StudioRuntime {
                 .root
                 .join(SessionFiles::flat(&member.identity.thread_id).temp());
             ensure!(
-                !exists || !directory_exists(paths.home(), &temp).await?,
+                settled || !exists || !directory_exists(paths.home(), &temp).await?,
                 "original archive temp removal is unresolved; host root and replacement preserved"
             );
             // The original temp is absent. Persist its reconciliation before a larger effect.
@@ -674,6 +712,14 @@ impl StudioRuntime {
             intent.changed()?;
             self.store.save_thread_delete(&intent).await?;
             *operation = intent;
+            self.store
+                .begin_host_root_removal(
+                    &member.identity.thread_id,
+                    allocation_id
+                        .as_deref()
+                        .context("host root removal has no allocation identity")?,
+                )
+                .await?;
             if let Err(error) = remove_directory(paths.home(), &entry.root).await {
                 if !removal_may_have_started(&error) {
                     let mut refused = operation.clone();
@@ -698,6 +744,11 @@ impl StudioRuntime {
         completed.changed()?;
         self.store.save_thread_delete(&completed).await?;
         *operation = completed;
+        if let Some(id) = &allocation_id {
+            self.store
+                .confirm_host_root_removal(&member.identity.thread_id, id)
+                .await?;
+        }
         Ok(())
     }
 

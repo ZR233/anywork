@@ -80,7 +80,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
     };
     remote_manager::cancellation_joins_connect(profile.clone(), std::path::Path::new(&known_hosts))
         .await?;
-    manager.save_server(profile).await?;
+    manager.save_server(profile, |_| {}).await?.into_result()?;
     let snapshot = manager.test_connection("validation").await?;
     println!("connection={:?}", snapshot.state);
 
@@ -546,8 +546,14 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         alias: "reload-removed".into(),
         ..original.clone()
     };
-    manager.save_server(retained.clone()).await?;
-    manager.save_server(removed.clone()).await?;
+    manager
+        .save_server(retained.clone(), |_| {})
+        .await?
+        .into_result()?;
+    manager
+        .save_server(removed.clone(), |_| {})
+        .await?
+        .into_result()?;
     let unchanged = manager.reload_servers().await?;
     anyhow::ensure!(unchanged.changed_aliases.is_empty() && unchanged.disconnect_errors.is_empty());
     anyhow::ensure!(!reconnected_files.executor().is_closed());

@@ -53,6 +53,8 @@ pub(in crate::studio) struct HostExecutionCleanup {
     /// Legacy journals carry no allocation grant. An existing root must then be preserved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allocation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temp_operation_id: Option<String>,
     pub removal_started: bool,
     pub cleaned: bool,
     /// A prior archive temp removal must settle before a larger permanent deletion.
@@ -69,12 +71,22 @@ pub(in crate::studio) struct HostTempRemovalIntent {
 
 impl HostExecutionCleanup {
     pub fn from_allocation(allocation: &super::host_execution::HostExecutionAllocation) -> Self {
+        let pending = allocation
+            .temp_removals
+            .as_ref()
+            .and_then(|ledger| {
+                ledger.iter().find(|(_, state)| {
+                    **state == super::host_execution::HostTempRemovalState::Pending
+                })
+            })
+            .map(|(id, _)| id.clone());
         Self {
             root: allocation.root.clone(),
             allocation_id: Some(allocation.allocation_id.clone()),
-            removal_started: false,
+            removal_started: pending.is_some(),
             cleaned: false,
             archive_temp_intent: None,
+            temp_operation_id: pending,
         }
     }
 
@@ -87,6 +99,7 @@ impl HostExecutionCleanup {
         Self {
             root: self.root.clone(),
             allocation_id: self.allocation_id.clone(),
+            temp_operation_id: self.temp_operation_id.clone(),
             removal_started: false,
             cleaned: false,
             archive_temp_intent: Some(HostTempRemovalIntent {
@@ -96,39 +109,34 @@ impl HostExecutionCleanup {
         }
     }
 
+    pub fn retain_allocation_temp_fences(
+        &mut self,
+        allocation: &super::host_execution::HostExecutionAllocation,
+    ) {
+        if self.allocation_id.as_deref() != Some(allocation.allocation_id.as_str()) {
+            return;
+        }
+        if let Some((id, _)) = allocation.temp_removals.as_ref().and_then(|ledger| {
+            ledger
+                .iter()
+                .find(|(_, state)| **state == super::host_execution::HostTempRemovalState::Pending)
+        }) {
+            self.temp_operation_id = Some(id.clone());
+            if let Some(temp) = &mut self.archive_temp_intent {
+                temp.removal_started = true;
+                temp.cleaned = false;
+            } else {
+                self.removal_started = true;
+                self.cleaned = false;
+            }
+        }
+    }
+
     pub fn require_root(&self, expected: &std::path::Path) -> Result<()> {
         ensure!(
             self.root == expected && self.root.is_absolute(),
             "host execution workspace identity changed"
         );
-        Ok(())
-    }
-}
-
-#[cfg(test)]
-mod host_intent_tests {
-    use super::*;
-
-    #[test]
-    fn archive_conversion_and_repeated_delete_freeze_preserve_the_original_fences() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let archived: HostExecutionCleanup = serde_json::from_value(serde_json::json!({
-            "root": root.path(), "allocationId": "original-allocation",
-            "removalStarted": true, "cleaned": false
-        }))?;
-        let mut deletion = archived.for_delete();
-        let temp = deletion.archive_temp_intent.as_ref().unwrap();
-        assert!(temp.removal_started && !temp.cleaned);
-        assert!(!deletion.removal_started && !deletion.cleaned);
-        deletion.removal_started = true;
-        let restored = deletion.for_delete();
-        assert!(
-            restored.removal_started && !restored.cleaned,
-            "refreezing an existing delete reset its whole-root intent"
-        );
-        let temp = restored.archive_temp_intent.as_ref().unwrap();
-        assert!(temp.removal_started && !temp.cleaned);
-        assert_eq!(restored.allocation_id, archived.allocation_id);
         Ok(())
     }
 }
@@ -347,5 +355,33 @@ impl StudioStore {
 
     pub(in crate::studio) async fn thread_archives(&self) -> Result<Vec<ThreadArchiveOperation>> {
         list_objects(self.database()).await
+    }
+}
+
+#[cfg(test)]
+mod host_intent_tests {
+    use super::*;
+
+    #[test]
+    fn archive_conversion_and_repeated_delete_freeze_preserve_the_original_fences() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let archived: HostExecutionCleanup = serde_json::from_value(serde_json::json!({
+            "root": root.path(), "allocationId": "original-allocation",
+            "removalStarted": true, "cleaned": false
+        }))?;
+        let mut deletion = archived.for_delete();
+        let temp = deletion.archive_temp_intent.as_ref().unwrap();
+        assert!(temp.removal_started && !temp.cleaned);
+        assert!(!deletion.removal_started && !deletion.cleaned);
+        deletion.removal_started = true;
+        let restored = deletion.for_delete();
+        assert!(
+            restored.removal_started && !restored.cleaned,
+            "refreezing an existing delete reset its whole-root intent"
+        );
+        let temp = restored.archive_temp_intent.as_ref().unwrap();
+        assert!(temp.removal_started && !temp.cleaned);
+        assert_eq!(restored.allocation_id, archived.allocation_id);
+        Ok(())
     }
 }

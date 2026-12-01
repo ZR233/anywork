@@ -315,10 +315,8 @@ impl StudioRuntime {
                 member.identity.clone()
             }
         };
-        let Some(entry) = journal(operation, target)
-            .clone()
-            .filter(|entry| !entry.cleaned)
-        else {
+        use crate::studio::store::host_execution::HostTempRemovalState;
+        let Some(mut entry) = journal(operation, target).clone() else {
             return Ok(());
         };
         let paths = self.store.paths();
@@ -337,29 +335,89 @@ impl StudioRuntime {
             .root
             .join(SessionFiles::flat(&identity.thread_id).temp());
         let exists = owned_root && directory_exists(paths.home(), &temp).await?;
-        if exists {
-            ensure!(
-                !entry.removal_started,
-                "previous host execution temp removal is unresolved"
-            );
+        let allocation_id = entry.allocation_id.clone();
+        let mut ledger = match &allocation_id {
+            Some(id) => {
+                self.store
+                    .host_temp_removals(&identity.thread_id, id)
+                    .await?
+            }
+            None => Default::default(),
+        };
+        // A journal may predate the independent ledger. Import its pending fence,
+        // never another operation's completion, before considering a side effect.
+        if entry.removal_started
+            && !entry.cleaned
+            && let Some(id) = &allocation_id
+        {
+            let operation_id = match entry.temp_operation_id.clone() {
+                Some(id) => id,
+                None => {
+                    let id = crate::studio::new_id("host-temp-removal");
+                    let mut retained = operation.clone();
+                    journal(&mut retained, target)
+                        .as_mut()
+                        .expect("host duty")
+                        .temp_operation_id = Some(id.clone());
+                    retained.changed()?;
+                    self.store.save_thread_archive(&retained).await?;
+                    *operation = retained;
+                    entry.temp_operation_id = Some(id.clone());
+                    id
+                }
+            };
+            self.store
+                .retain_host_temp_removal(&identity.thread_id, id, &operation_id)
+                .await?;
+            ledger = self
+                .store
+                .host_temp_removals(&identity.thread_id, id)
+                .await?;
+        }
+        let pending = ledger
+            .values()
+            .any(|state| *state == HostTempRemovalState::Pending);
+        ensure!(
+            !pending || !exists,
+            "original host temp operation is unresolved; same-name target preserved"
+        );
+        if entry.cleaned && !pending {
+            return Ok(());
+        }
+        let settled = entry
+            .temp_operation_id
+            .as_ref()
+            .is_some_and(|id| ledger.get(id) == Some(&HostTempRemovalState::Settled));
+        if exists && !settled {
+            let id = allocation_id
+                .as_deref()
+                .context("host removal has no allocation identity")?;
+            let operation_id = crate::studio::new_id("host-temp-removal");
             let mut intent = operation.clone();
-            journal(&mut intent, target)
-                .as_mut()
-                .expect("frozen journal entry")
-                .removal_started = true;
+            let value = journal(&mut intent, target).as_mut().expect("host duty");
+            value.removal_started = true;
+            value.cleaned = false;
+            value.temp_operation_id = Some(operation_id.clone());
             intent.changed()?;
             self.store.save_thread_archive(&intent).await?;
             *operation = intent;
+            self.store
+                .begin_host_temp_removal(&identity.thread_id, id, &operation_id)
+                .await?;
             if let Err(error) = remove_directory(paths.home(), &temp).await {
                 if !removal_may_have_started(&error) {
                     let mut refused = operation.clone();
-                    journal(&mut refused, target)
-                        .as_mut()
-                        .expect("frozen journal entry")
-                        .removal_started = false;
+                    let entry = journal(&mut refused, target).as_mut().expect("host duty");
+                    entry.removal_started = false;
+                    // This attempt had no effects. A retry must acquire a new operation,
+                    // rather than treating its settled no-op as successful temp removal.
+                    entry.temp_operation_id = None;
                     refused.changed()?;
                     self.store.save_thread_archive(&refused).await?;
                     *operation = refused;
+                    self.store
+                        .finish_host_temp_removal(&identity.thread_id, id, &operation_id)
+                        .await?;
                 }
                 return Err(error.into());
             }
@@ -367,11 +425,17 @@ impl StudioRuntime {
         let mut completed = operation.clone();
         journal(&mut completed, target)
             .as_mut()
-            .expect("frozen journal entry")
+            .expect("host duty")
             .cleaned = true;
         completed.changed()?;
         self.store.save_thread_archive(&completed).await?;
         *operation = completed;
+        if let Some(id) = &allocation_id {
+            // The allocation fence is settled only after the original journal ACK.
+            self.store
+                .reconcile_absent_host_temp(&identity.thread_id, id)
+                .await?;
+        }
         Ok(())
     }
 
@@ -613,10 +677,10 @@ mod ssh_tests {
         };
         let mut changed = profile.clone();
         changed.username = "different-identity".into();
-        ssh.save_server(changed).await?;
+        ssh.save_server(changed, |_| {}).await?.into_result()?;
         let mismatch = clean_execution_temp(&ssh, &member).await.unwrap_err();
         assert!(mismatch.to_string().contains("frozen SSH endpoint"));
-        ssh.save_server(profile).await?;
+        ssh.save_server(profile, |_| {}).await?.into_result()?;
         let mut peer = tokio::spawn(async move {
             let (stream, _) = listener.accept().await?;
             drop(stream); // Real SSH transport loss before a helper can report any path fact.

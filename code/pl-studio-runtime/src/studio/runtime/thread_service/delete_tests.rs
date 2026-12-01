@@ -158,116 +158,180 @@ async fn host_execution_journal_preserves_artifacts_and_fences_delete_after_rest
 async fn permanent_delete_inherits_unacknowledged_archive_temp_and_preserves_replacement()
 -> Result<()> {
     use crate::studio::store::thread_archive::{ArchivePhase, ArchiveScope, HostExecutionCleanup};
-    let temp = tempfile::tempdir()?;
-    let home = temp.path().join("home");
-    let _endpoint = configure(&home).await?;
-    let workspace = temp.path().join("workspace");
-    tokio::fs::create_dir_all(&workspace).await?;
-    let runtime = StudioRuntime::initialize(options(&home)).await?;
-    let project = runtime.open_project(&workspace).await?;
-    let root = runtime
-        .create_thread_with_id("archive-host-intent", &project.id, "root")
+    for lose_journal in [false, true] {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let _endpoint = configure(&home).await?;
+        let workspace = temp.path().join("workspace");
+        tokio::fs::create_dir_all(&workspace).await?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let project = runtime.open_project(&workspace).await?;
+        let root = runtime
+            .create_thread_with_id("archive-host-intent", &project.id, "root")
+            .await?;
+        runtime.ensure_thread_owner(&root.id).await?.flush().await?;
+        runtime
+            .archive_thread("initial-host-archive".into(), root.id.clone())
+            .await?;
+        let identity = PreparationIdentity {
+            thread_id: root.id.clone(),
+            workspace_id: project.id.clone(),
+            parent_id: None,
+            root_id: root.id.clone(),
+        };
+        runtime
+            .store
+            .begin_thread_preparation(identity.clone())
+            .await?;
+        let host = runtime
+            .store
+            .prepare_host_execution_workspace(
+                &identity,
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await?;
+        tokio::fs::create_dir_all(host.join("temp")).await?;
+        tokio::fs::create_dir_all(host.join("artifacts")).await?;
+        tokio::fs::write(host.join("temp/sentinel"), b"original temporary").await?;
+        tokio::fs::write(
+            host.join("artifacts/delivery"),
+            b"keep until settled deletion",
+        )
         .await?;
-    runtime.ensure_thread_owner(&root.id).await?.flush().await?;
-    runtime
-        .archive_thread("initial-host-archive".into(), root.id.clone())
-        .await?;
-    let identity = PreparationIdentity {
-        thread_id: root.id.clone(),
-        workspace_id: project.id.clone(),
-        parent_id: None,
-        root_id: root.id.clone(),
-    };
-    runtime
-        .store
-        .begin_thread_preparation(identity.clone())
-        .await?;
-    let host = runtime
-        .store
-        .prepare_host_execution_workspace(&identity, &tokio_util::sync::CancellationToken::new())
-        .await?;
-    tokio::fs::create_dir_all(host.join("temp")).await?;
-    tokio::fs::create_dir_all(host.join("artifacts")).await?;
-    tokio::fs::write(host.join("temp/sentinel"), b"original temporary").await?;
-    tokio::fs::write(
-        host.join("artifacts/delivery"),
-        b"keep until settled deletion",
-    )
-    .await?;
-    let allocation = runtime
-        .store
-        .host_execution_allocation(&root.id)
-        .await?
-        .unwrap();
-    let scope = ArchiveScope::Thread(root.id.clone());
-    let mut archive = runtime.store.thread_archive(&scope).await?.unwrap();
-    archive.members[0].host_execution = Some(HostExecutionCleanup::from_allocation(&allocation));
-    archive.phase = ArchivePhase::Saved;
-    archive.changed()?;
-    runtime.store.save_thread_archive(&archive).await?;
-    runtime
-        .store
-        .database()
-        .execute_unprepared(
-            "CREATE TRIGGER reject_host_temp_ack BEFORE UPDATE ON studio_objects
+        let allocation = runtime
+            .store
+            .host_execution_allocation(&root.id)
+            .await?
+            .unwrap();
+        let scope = ArchiveScope::Thread(root.id.clone());
+        let mut archive = runtime.store.thread_archive(&scope).await?.unwrap();
+        archive.members[0].host_execution =
+            Some(HostExecutionCleanup::from_allocation(&allocation));
+        archive.phase = ArchivePhase::Saved;
+        archive.changed()?;
+        runtime.store.save_thread_archive(&archive).await?;
+        runtime.clean_archive_temps(&mut archive).await?;
+        let old_operation_id = archive.members[0]
+            .host_execution
+            .as_ref()
+            .unwrap()
+            .temp_operation_id
+            .clone()
+            .unwrap();
+        let mut old_workspace_archive = archive.clone();
+        old_workspace_archive.scope = ArchiveScope::Workspace(project.id.clone());
+        old_workspace_archive.revision = 1;
+        old_workspace_archive.phase = ArchivePhase::Published;
+        runtime
+            .store
+            .save_thread_archive(&old_workspace_archive)
+            .await?;
+        tokio::fs::create_dir(host.join("temp")).await?;
+        tokio::fs::write(host.join("temp/sentinel"), b"new archive round").await?;
+        let latest_owner = runtime
+            .store
+            .host_execution_allocation(&root.id)
+            .await?
+            .unwrap();
+        archive.members[0].host_execution =
+            Some(HostExecutionCleanup::from_allocation(&latest_owner));
+        archive.phase = ArchivePhase::Saved;
+        archive.changed()?;
+        runtime.store.save_thread_archive(&archive).await?;
+
+        runtime
+            .store
+            .database()
+            .execute_unprepared(
+                "CREATE TRIGGER reject_host_temp_ack BEFORE UPDATE ON studio_objects
          WHEN NEW.object_kind='threadArchive'
           AND json_extract(NEW.payload_json,'$.members[0].hostExecution.cleaned')=1
          BEGIN SELECT RAISE(ABORT,'archive temp ACK failure'); END",
-        )
-        .await?;
-    assert!(runtime.clean_archive_temps(&mut archive).await.is_err());
-    assert!(!host.join("temp").exists());
-    runtime
-        .store
-        .database()
-        .execute_unprepared("DROP TRIGGER reject_host_temp_ack")
-        .await?;
-    tokio::fs::create_dir(host.join("temp")).await?;
-    tokio::fs::write(host.join("temp/sentinel"), b"same-name replacement").await?;
-    assert!(
+            )
+            .await?;
+        assert!(runtime.clean_archive_temps(&mut archive).await.is_err());
+        assert!(!host.join("temp").exists());
+        let current_operation_id = archive.members[0]
+            .host_execution
+            .as_ref()
+            .unwrap()
+            .temp_operation_id
+            .clone()
+            .unwrap();
         runtime
-            .delete_thread("delete-after-host-archive-fault".into(), root.id.clone())
-            .await
-            .is_err()
-    );
-    let pending = runtime.store.thread_delete(&root.id).await?.unwrap();
-    let entry = pending.members[0].host_execution.as_ref().unwrap();
-    assert!(
-        !entry.removal_started,
-        "root removal began before the old temp intent settled"
-    );
-    let intent = entry
-        .archive_temp_intent
-        .as_ref()
-        .context("inherited archive temp intent")?;
-    assert!(intent.removal_started && !intent.cleaned);
-    assert_eq!(
-        tokio::fs::read(host.join("temp/sentinel")).await?,
-        b"same-name replacement"
-    );
-    runtime.shutdown_runtime().await?;
-    let runtime = StudioRuntime::initialize(options(&home)).await?;
-    assert!(
+            .store
+            .finish_host_temp_removal(&root.id, &allocation.allocation_id, &old_operation_id)
+            .await?;
+        assert_eq!(
+            runtime
+                .store
+                .host_temp_removals(&root.id, &allocation.allocation_id)
+                .await?
+                .get(&current_operation_id),
+            Some(&crate::studio::store::host_execution::HostTempRemovalState::Pending)
+        );
+
         runtime
-            .delete_thread("retry-host-archive-intent".into(), root.id.clone())
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        tokio::fs::read(host.join("temp/sentinel")).await?,
-        b"same-name replacement"
-    );
-    assert_eq!(
-        tokio::fs::read(host.join("artifacts/delivery")).await?,
-        b"keep until settled deletion"
-    );
-    tokio::fs::remove_dir_all(host.join("temp")).await?;
-    runtime
-        .delete_thread("settle-host-archive-absence".into(), root.id.clone())
-        .await?
-        .context("deletion after original temp absence")?;
-    assert!(!host.exists());
-    runtime.shutdown_runtime().await?;
+            .store
+            .database()
+            .execute_unprepared("DROP TRIGGER reject_host_temp_ack")
+            .await?;
+        tokio::fs::create_dir(host.join("temp")).await?;
+        tokio::fs::write(host.join("temp/sentinel"), b"same-name replacement").await?;
+        if lose_journal {
+            runtime.store.database().execute_raw(Statement::from_sql_and_values(
+            DatabaseBackend::Sqlite,
+            "DELETE FROM studio_objects WHERE owner_kind='archive' AND object_kind='threadArchive' AND owner_id=?",
+            [scope.key().into()],
+        )).await?;
+            assert!(runtime.store.thread_archive(&scope).await?.is_none());
+        }
+
+        assert!(
+            runtime
+                .delete_thread("delete-after-host-archive-fault".into(), root.id.clone())
+                .await
+                .is_err()
+        );
+        let pending = runtime.store.thread_delete(&root.id).await?.unwrap();
+        let entry = pending.members[0].host_execution.as_ref().unwrap();
+        assert!(
+            !entry.removal_started,
+            "root removal began before the old temp intent settled"
+        );
+        let intent = entry
+            .archive_temp_intent
+            .as_ref()
+            .context("inherited archive temp intent")?;
+        assert!(intent.removal_started && !intent.cleaned);
+        assert_eq!(
+            tokio::fs::read(host.join("temp/sentinel")).await?,
+            b"same-name replacement"
+        );
+        runtime.shutdown_runtime().await?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        assert!(
+            runtime
+                .delete_thread("retry-host-archive-intent".into(), root.id.clone())
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            tokio::fs::read(host.join("temp/sentinel")).await?,
+            b"same-name replacement"
+        );
+        assert_eq!(
+            tokio::fs::read(host.join("artifacts/delivery")).await?,
+            b"keep until settled deletion"
+        );
+        tokio::fs::remove_dir_all(host.join("temp")).await?;
+        runtime
+            .delete_thread("settle-host-archive-absence".into(), root.id.clone())
+            .await?
+            .context("deletion after original temp absence")?;
+        assert!(!host.exists());
+        runtime.shutdown_runtime().await?;
+    }
     Ok(())
 }
 
@@ -275,134 +339,154 @@ async fn permanent_delete_inherits_unacknowledged_archive_temp_and_preserves_rep
 async fn cancelled_unpublished_preparation_settles_both_allocations_before_retirement() -> Result<()>
 {
     use crate::studio::store::thread_preparation::PreparationDisposition;
-    let temp = tempfile::tempdir()?;
-    let home = temp.path().join("home");
-    let _endpoint = configure(&home).await?;
-    let workspace = temp.path().join("workspace");
-    tokio::fs::create_dir_all(&workspace).await?;
-    let workspace = dunce::canonicalize(workspace)?;
-    let runtime = StudioRuntime::initialize(options(&home)).await?;
-    let project = runtime.open_project(&workspace).await?;
-    let identity = PreparationIdentity {
-        thread_id: "cancelled-host-preparation".into(),
-        workspace_id: project.id.clone(),
-        parent_id: None,
-        root_id: "cancelled-host-preparation".into(),
-    };
-    runtime
-        .store
-        .record_thread_preparation(identity.clone(), false)
-        .await?;
-    let physical =
-        WorkspaceIdentity::canonical(WorkspaceEndpoint::Local, workspace.to_string_lossy().into())?;
-    runtime
-        .store
-        .bind_thread_preparation(&identity.thread_id, &physical)
-        .await?;
-    runtime
-        .store
-        .bind_workspace_identity(&identity.thread_id, &physical)
-        .await?;
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let host = runtime
-        .store
-        .prepare_host_execution_workspace(&identity, &cancellation)
-        .await?;
-    let execution = workspace.join(SessionFiles::new(&identity.thread_id).root());
-    tokio::fs::create_dir_all(&execution).await?;
-    tokio::fs::write(execution.join("sentinel"), b"workspace allocation").await?;
-    tokio::fs::write(host.join("sentinel"), b"host allocation").await?;
-    cancellation.cancel();
-    assert!(
+    for (fail_host, object_kind, cleaned_path) in [
+        (true, "hostExecutionAllocation", "$.removed"),
+        (false, "threadPreparation", "$.workspaceCleanup.cleaned"),
+    ] {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path().join("home");
+        let _endpoint = configure(&home).await?;
+        let workspace = temp.path().join("workspace");
+        tokio::fs::create_dir_all(&workspace).await?;
+        let workspace = dunce::canonicalize(workspace)?;
+        let runtime = StudioRuntime::initialize(options(&home)).await?;
+        let project = runtime.open_project(&workspace).await?;
+        let identity = PreparationIdentity {
+            thread_id: "cancelled-host-preparation".into(),
+            workspace_id: project.id.clone(),
+            parent_id: None,
+            root_id: "cancelled-host-preparation".into(),
+        };
         runtime
+            .store
+            .record_thread_preparation(identity.clone(), false)
+            .await?;
+        let physical = WorkspaceIdentity::canonical(
+            WorkspaceEndpoint::Local,
+            workspace.to_string_lossy().into(),
+        )?;
+        runtime
+            .store
+            .bind_thread_preparation(&identity.thread_id, &physical)
+            .await?;
+        runtime
+            .store
+            .bind_workspace_identity(&identity.thread_id, &physical)
+            .await?;
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let host = runtime
             .store
             .prepare_host_execution_workspace(&identity, &cancellation)
-            .await
-            .is_err()
-    );
-    runtime
-        .store
-        .set_preparation_disposition(&identity.thread_id, PreparationDisposition::Remove)
-        .await?;
-    runtime
-        .store
-        .confirm_preparation_stop(&identity.thread_id)
-        .await?;
-    let stopped = runtime
-        .store
-        .thread_preparation(&identity.thread_id)
-        .await?
-        .unwrap();
-    runtime
-        .store
-        .database()
-        .execute_unprepared(
-            "CREATE TRIGGER reject_host_retirement_ack BEFORE UPDATE ON studio_objects
-         WHEN NEW.object_kind='hostExecutionAllocation'
-          AND json_extract(NEW.payload_json,'$.removed')=1
-         BEGIN SELECT RAISE(ABORT,'host allocation removal ACK failure'); END",
-        )
-        .await?;
-    assert!(
-        runtime
-            .thread_factory
-            .retire_failed_preparation(&stopped, None)
-            .await
-            .is_err()
-    );
-    assert!(!execution.exists() && !host.exists());
-    assert!(
+            .await?;
+        let execution = workspace.join(SessionFiles::new(&identity.thread_id).root());
+        tokio::fs::create_dir_all(&execution).await?;
+        tokio::fs::write(execution.join("sentinel"), b"workspace allocation").await?;
+        tokio::fs::write(host.join("sentinel"), b"host allocation").await?;
+        cancellation.cancel();
+        assert!(
+            runtime
+                .store
+                .prepare_host_execution_workspace(&identity, &cancellation)
+                .await
+                .is_err()
+        );
         runtime
             .store
-            .confirm_preparation_retirement(&identity.thread_id)
-            .await
-            .is_err()
-    );
-    assert!(
-        !runtime
+            .set_preparation_disposition(&identity.thread_id, PreparationDisposition::Remove)
+            .await?;
+        runtime
+            .store
+            .confirm_preparation_stop(&identity.thread_id)
+            .await?;
+        let stopped = runtime
             .store
             .thread_preparation(&identity.thread_id)
             .await?
-            .unwrap()
-            .retired
-    );
-    runtime
-        .store
-        .database()
-        .execute_unprepared("DROP TRIGGER reject_host_retirement_ack")
-        .await?;
-    tokio::fs::create_dir(&host).await?;
-    tokio::fs::write(
-        host.join("sentinel"),
-        b"replacement after cancelled preparation",
-    )
-    .await?;
-    assert!(
+            .unwrap();
+        runtime.store.database().execute_unprepared(&format!(
+            "CREATE TRIGGER reject_retirement_ack BEFORE UPDATE ON studio_objects
+             WHEN NEW.object_kind='{object_kind}' AND json_extract(NEW.payload_json,'{cleaned_path}')=1
+             BEGIN SELECT RAISE(ABORT,'allocation removal ACK failure'); END"
+        )).await?;
+        assert!(
+            runtime
+                .thread_factory
+                .retire_failed_preparation(&stopped, None)
+                .await
+                .is_err()
+        );
+        assert!(!execution.exists() && !host.exists());
+        assert!(
+            runtime
+                .store
+                .confirm_preparation_retirement(&identity.thread_id)
+                .await
+                .is_err()
+        );
+        assert!(
+            !runtime
+                .store
+                .thread_preparation(&identity.thread_id)
+                .await?
+                .unwrap()
+                .retired
+        );
+        runtime
+            .store
+            .database()
+            .execute_unprepared("DROP TRIGGER reject_retirement_ack")
+            .await?;
+        for (root, text) in [
+            (&execution, b"replacement workspace".as_slice()),
+            (&host, b"replacement host".as_slice()),
+        ] {
+            tokio::fs::create_dir_all(root).await?;
+            tokio::fs::write(root.join("sentinel"), text).await?;
+        }
+        assert!(
+            runtime
+                .thread_factory
+                .retire_failed_preparation(&stopped, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            tokio::fs::read(execution.join("sentinel")).await?,
+            b"replacement workspace"
+        );
+        assert_eq!(
+            tokio::fs::read(host.join("sentinel")).await?,
+            b"replacement host"
+        );
+        let (pending, completed) = if fail_host {
+            (&host, &execution)
+        } else {
+            (&execution, &host)
+        };
+        tokio::fs::remove_dir_all(pending).await?;
         runtime
             .thread_factory
             .retire_failed_preparation(&stopped, None)
-            .await
-            .is_err()
-    );
-    assert_eq!(
-        tokio::fs::read(host.join("sentinel")).await?,
-        b"replacement after cancelled preparation"
-    );
-    tokio::fs::remove_dir_all(&host).await?;
-    runtime
-        .thread_factory
-        .retire_failed_preparation(&stopped, None)
-        .await?;
-    assert!(!execution.exists() && !host.exists());
-    assert!(
-        runtime
-            .store
-            .thread_preparation(&identity.thread_id)
-            .await?
-            .unwrap()
-            .retired
-    );
-    runtime.shutdown_runtime().await?;
+            .await?;
+        assert!(!pending.exists());
+        assert_eq!(
+            tokio::fs::read(completed.join("sentinel")).await?,
+            if fail_host {
+                b"replacement workspace".as_slice()
+            } else {
+                b"replacement host".as_slice()
+            }
+        );
+        assert!(
+            runtime
+                .store
+                .thread_preparation(&identity.thread_id)
+                .await?
+                .unwrap()
+                .retired
+        );
+        runtime.shutdown_runtime().await?;
+    }
     Ok(())
 }
 

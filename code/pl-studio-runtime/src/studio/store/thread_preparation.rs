@@ -48,6 +48,13 @@ pub(crate) enum PreparationDisposition {
     TempCleaned,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::studio) struct PreparationRemovalProgress {
+    pub removal_started: bool,
+    pub cleaned: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct PreparationStorage {
@@ -72,6 +79,9 @@ pub(crate) struct ThreadPreparationRecord {
     pub deletion_stopped: bool,
     pub retired: bool,
     pub published: bool,
+    /// Missing in old records: an existing target then has no proof of unstarted removal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(in crate::studio) workspace_cleanup: Option<PreparationRemovalProgress>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -290,6 +300,7 @@ impl StudioStore {
                 deletion_stopped: false,
                 retired: false,
                 published,
+                workspace_cleanup: None,
             };
             value
                 .validate_owner(&value.identity.thread_id)
@@ -343,6 +354,10 @@ impl StudioStore {
                     value.binding = PreparationBinding::Bound {
                         identity: identity.clone(),
                     };
+                    value.workspace_cleanup = Some(PreparationRemovalProgress {
+                        removal_started: false,
+                        cleaned: false,
+                    });
                 }
                 PreparationBinding::Bound { identity: previous } => ensure!(
                     previous == identity,
@@ -559,6 +574,16 @@ impl StudioStore {
                 allocation.is_none_or(|allocation| allocation.removed),
                 "host allocation cleanup is unfinished; preparation cannot retire"
             );
+            if record.disposition == PreparationDisposition::Remove
+                && matches!(record.binding, PreparationBinding::Bound { .. })
+            {
+                ensure!(
+                    record
+                        .workspace_cleanup
+                        .is_some_and(|progress| progress.cleaned),
+                    "workspace allocation cleanup is unfinished; preparation cannot retire"
+                );
+            }
         }
         ensure!(
             record.stopped,
@@ -572,6 +597,59 @@ impl StudioStore {
             .map_err(preparation_storage)?;
         tx.commit().await.map_err(preparation_storage)?;
         Ok(())
+    }
+
+    pub(in crate::studio) async fn preparation_workspace_cleanup(
+        &self,
+        id: &str,
+        identity: &WorkspaceIdentity,
+    ) -> Result<Option<PreparationRemovalProgress>> {
+        let record = self
+            .thread_preparation(id)
+            .await?
+            .context("workspace cleanup has no preparation owner")?;
+        require_workspace_removal_owner(&record, identity)?;
+        Ok(record.workspace_cleanup)
+    }
+
+    pub(in crate::studio) async fn begin_preparation_workspace_removal(
+        &self,
+        id: &str,
+        identity: &WorkspaceIdentity,
+    ) -> Result<()> {
+        self.change_preparation(id, |record| {
+            require_workspace_removal_owner(record, identity)?;
+            let progress = record
+                .workspace_cleanup
+                .as_mut()
+                .context("legacy workspace removal progress is unknown; preserved")?;
+            ensure!(
+                !progress.cleaned && !progress.removal_started,
+                "previous workspace allocation removal is unresolved; preserved"
+            );
+            progress.removal_started = true;
+            Ok(())
+        })
+        .await
+    }
+
+    pub(in crate::studio) async fn confirm_preparation_workspace_cleanup(
+        &self,
+        id: &str,
+        identity: &WorkspaceIdentity,
+    ) -> Result<()> {
+        self.change_preparation(id, |record| {
+            require_workspace_removal_owner(record, identity)?;
+            let progress = record
+                .workspace_cleanup
+                .get_or_insert(PreparationRemovalProgress {
+                    removal_started: false,
+                    cleaned: false,
+                });
+            progress.cleaned = true;
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn publish_preparation(&self, id: &str) -> Result<()> {
@@ -588,4 +666,19 @@ impl StudioStore {
         })
         .await
     }
+}
+
+fn require_workspace_removal_owner(
+    record: &ThreadPreparationRecord,
+    identity: &WorkspaceIdentity,
+) -> Result<()> {
+    ensure!(
+        !record.published
+            && record.stopped
+            && !record.deletion_stopped
+            && record.disposition == PreparationDisposition::Remove
+            && matches!(&record.binding, PreparationBinding::Bound { identity: original } if original == identity),
+        "workspace removal differs from its original stopped preparation owner"
+    );
+    Ok(())
 }

@@ -353,7 +353,12 @@ impl SessionRuntime {
                         .await
                         .map_err(preparation_storage_error)?
                         .is_some_and(|allocation| !allocation.removed);
-                if pending_host {
+                let pending_workspace = purpose == ClosePurpose::Preserve
+                    && record.as_ref().is_some_and(|record|
+                        record.disposition == PreparationDisposition::Remove
+                            && matches!(record.binding, crate::studio::store::thread_preparation::PreparationBinding::Bound { .. })
+                            && !record.workspace_cleanup.is_some_and(|progress| progress.cleaned));
+                if pending_host || pending_workspace {
                     // Runtime close is complete; the retained preparation must still settle
                     // its two allocations before its independent retirement can be ACKed.
                     return Ok(());

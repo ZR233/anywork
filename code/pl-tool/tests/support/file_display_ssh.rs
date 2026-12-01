@@ -121,18 +121,22 @@ async fn show_files_archives_real_ssh_originals_and_releases_connection() -> Res
     let manager = SshManager::new(aarch64, x86_64).with_ssh_config(SshConfigFile::at(config));
     let baseline = ssh_children()?;
     manager
-        .save_server(SshServerProfile {
-            alias: "show-files-external".into(),
-            host_name: server.clone(),
-            port: std::env::var("PURE_SSH_TEST_PORT")
-                .ok()
-                .map(|port| port.parse())
-                .transpose()?
-                .unwrap_or(22),
-            username: username.clone(),
-            identity_file: std::env::var("PURE_SSH_TEST_IDENTITY").ok(),
-        })
-        .await?;
+        .save_server(
+            SshServerProfile {
+                alias: "show-files-external".into(),
+                host_name: server.clone(),
+                port: std::env::var("PURE_SSH_TEST_PORT")
+                    .ok()
+                    .map(|port| port.parse())
+                    .transpose()?
+                    .unwrap_or(22),
+                username: username.clone(),
+                identity_file: std::env::var("PURE_SSH_TEST_IDENTITY").ok(),
+            },
+            |_| {},
+        )
+        .await?
+        .into_result()?;
     let mut created = false;
     let mut active_children = BTreeSet::new();
     let result = async {

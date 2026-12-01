@@ -45,6 +45,25 @@ pub struct SshReloadReport {
     pub disconnect_errors: BTreeMap<String, SshError>,
 }
 
+/// A committed SSH configuration edit, with a separate observation of connection cleanup.
+#[derive(Debug)]
+#[must_use = "the SSH configuration commit includes the separate connection cleanup result"]
+pub struct SshConfigCommit<T> {
+    pub value: T,
+    pub changed: bool,
+    pub disconnect_error: Option<SshError>,
+}
+
+impl<T> SshConfigCommit<T> {
+    /// Requires cleanup success after the caller has handled the committed edit.
+    pub fn into_result(self) -> Result<T, SshError> {
+        match self.disconnect_error {
+            Some(error) => Err(error),
+            None => Ok(self.value),
+        }
+    }
+}
+
 /// SSH transport 与 helper bootstrap 的穷尽状态。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
@@ -178,6 +197,57 @@ impl SshManager {
         }
     }
 
+    /// Persists a password update and retires the connection using the previous credentials.
+    /// `persist` reports whether the stored password changed. `on_changed` runs before
+    /// disconnect while this alias still excludes new connections.
+    pub async fn update_server_password<E>(
+        &self,
+        expected: &SshServerProfile,
+        password: Option<String>,
+        persist: impl FnOnce(Option<&str>) -> Result<bool, E> + Send,
+        on_changed: impl FnOnce(&str) + Send,
+    ) -> Result<SshConfigCommit<()>, E>
+    where
+        E: From<SshError>,
+    {
+        let alias = &expected.alias;
+        let _guard = self.control(alias).await.lock_owned().await;
+        if self.profile(alias).await? != *expected {
+            return Err(
+                SshError::Protocol("SSH profile changed before password update".into()).into(),
+            );
+        }
+        let password = password.filter(|secret| !secret.is_empty());
+        let stored_changed = persist(password.as_deref())?;
+        let cached_changed = {
+            let mut passwords = self.passwords.0.write().await;
+            let changed = passwords
+                .get(alias)
+                .is_some_and(|previous| Some(previous.as_str()) != password.as_deref());
+            match password {
+                Some(password) => {
+                    passwords.insert(alias.clone(), password);
+                }
+                None => {
+                    passwords.remove(alias);
+                }
+            }
+            changed
+        };
+        let changed = stored_changed || cached_changed;
+        let disconnect_error = if changed {
+            on_changed(alias);
+            self.disconnect_server_inner(alias, None).await.err()
+        } else {
+            None
+        };
+        Ok(SshConfigCommit {
+            value: (),
+            changed,
+            disconnect_error,
+        })
+    }
+
     /// 读取当前进程内缓存的服务器 SSH 密码。
     pub async fn server_password(&self, server_id: &str) -> Option<String> {
         self.passwords.0.read().await.get(server_id).cloned()
@@ -274,13 +344,13 @@ impl SshManager {
         servers
     }
 
-    /// 校验并把服务器配置写入 ssh config 管理块。
-    ///
-    /// 别名被手写条目占用、或文件写入失败时返回错误且不改变内存集合。
+    /// Commits a managed SSH profile. A changed profile is announced with the alias
+    /// lock held, before disconnect. Rejected edits leave the current profile untouched.
     pub async fn save_server(
         &self,
         profile: SshServerProfile,
-    ) -> Result<SshServerProfile, SshError> {
+        on_changed: impl FnOnce(&str) + Send,
+    ) -> Result<SshConfigCommit<SshServerProfile>, SshError> {
         validate_profile(&profile)?;
         let _guard = self.control(&profile.alias).await.lock_owned().await;
         let previous = self
@@ -292,9 +362,15 @@ impl SshManager {
         self.ssh_config
             .upsert_managed(std::slice::from_ref(&profile))
             .await?;
-        if previous.as_ref() != Some(&profile) {
-            self.disconnect_server_inner(&profile.alias, None).await?;
-        }
+        let changed = previous.as_ref() != Some(&profile);
+        let disconnect_error = if changed {
+            on_changed(&profile.alias);
+            self.disconnect_server_inner(&profile.alias, None)
+                .await
+                .err()
+        } else {
+            None
+        };
         self.ensure_state(&profile.alias).await;
         self.servers.write().await.insert(
             profile.alias.clone(),
@@ -303,18 +379,33 @@ impl SshManager {
                 managed: true,
             },
         );
-        Ok(profile)
+        Ok(SshConfigCommit {
+            value: profile,
+            changed,
+            disconnect_error,
+        })
     }
 
-    /// 删除服务器配置、连接与 workspace cache；仅 anywork 管理块可删除。
-    pub async fn delete_server(&self, server_id: &str) -> Result<(), SshError> {
+    /// Removes a managed SSH profile and announces the committed removal before disconnect.
+    pub async fn delete_server(
+        &self,
+        server_id: &str,
+        on_changed: impl FnOnce(&str) + Send,
+    ) -> Result<SshConfigCommit<()>, SshError> {
         let _guard = self.control(server_id).await.lock_owned().await;
         self.ssh_config.remove_managed(server_id).await?;
-        self.disconnect_server_inner(server_id, None).await?;
+        on_changed(server_id);
+        let disconnect_error = self.disconnect_server_inner(server_id, None).await.err();
         self.passwords.0.write().await.remove(server_id);
         self.servers.write().await.remove(server_id);
-        self.states.write().await.remove(server_id);
-        Ok(())
+        if disconnect_error.is_none() {
+            self.states.write().await.remove(server_id);
+        }
+        Ok(SshConfigCommit {
+            value: (),
+            changed: true,
+            disconnect_error,
+        })
     }
 
     /// 读取服务器的 canonical 连接状态。
@@ -732,4 +823,124 @@ fn execution_environment(
     let mut environment = ExecutionEnvironment::for_ssh(ExecutionOs::Linux, dialect, shell);
     environment.arch = Some(info.arch.clone());
     Ok(environment)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    async fn failing_connection(
+        manager: &SshManager,
+        profile: &SshServerProfile,
+    ) -> anyhow::Result<Executor> {
+        let executor = Executor::local()?;
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.args(["-c", "exit 17"]);
+        let process = pl_remote_helper::process::wrap_parent_bound_command(command).spawn()?;
+        manager.connections.lock().await.insert(
+            profile.alias.clone(),
+            Arc::new(SshConnection {
+                profile: Arc::new(profile.clone()),
+                executor: executor.clone(),
+                process: Mutex::new(process),
+                close: Mutex::new(None),
+            }),
+        );
+        Ok(executor)
+    }
+
+    #[tokio::test]
+    async fn edits_publish_before_returning_connection_cleanup_errors() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let config = SshConfigFile::at(dir.path().join("config"));
+        let manager = SshManager::new(None, None).with_ssh_config(config.clone());
+        let profile = SshServerProfile {
+            alias: "commit-fixture".into(),
+            host_name: "localhost".into(),
+            port: 22,
+            username: "fixture".into(),
+            identity_file: None,
+        };
+        manager
+            .save_server(profile.clone(), |_| {})
+            .await?
+            .into_result()?;
+        let old = failing_connection(&manager, &profile).await?;
+        let unchanged = manager
+            .save_server(profile.clone(), |_| panic!("unchanged profile revoked"))
+            .await?;
+        assert!(!unchanged.changed && !old.is_closed());
+        unchanged.into_result()?;
+
+        let invalidated = AtomicBool::new(false);
+        let changed = SshServerProfile {
+            port: 23,
+            ..profile
+        };
+        let saved = manager
+            .save_server(changed.clone(), |alias| {
+                assert_eq!(alias, changed.alias);
+                assert!(!old.is_closed());
+                invalidated.store(true, Ordering::Relaxed);
+            })
+            .await?;
+        assert!(invalidated.load(Ordering::Relaxed) && old.is_closed());
+        assert!(saved.changed && saved.disconnect_error.is_some());
+        assert_eq!(saved.value, changed);
+        assert_eq!(manager.profile(&changed.alias).await?, changed);
+        assert_eq!(config.read().await?[0].profile, changed);
+
+        let old = failing_connection(&manager, &changed).await?;
+        let failed = manager
+            .update_server_password(
+                &changed,
+                Some("fixture-only".into()),
+                |_| Err(SshError::Protocol("credential store failed".into())),
+                |_| panic!("failed persistence revoked the binding"),
+            )
+            .await;
+        assert!(failed.is_err());
+        assert!(!old.is_closed());
+        assert!(!manager.has_server_password(&changed.alias).await);
+
+        invalidated.store(false, Ordering::Relaxed);
+        let persisted = AtomicBool::new(false);
+        let credentials = manager
+            .update_server_password(
+                &changed,
+                Some("fixture-only".into()),
+                |value| {
+                    assert_eq!(value, Some("fixture-only"));
+                    persisted.store(true, Ordering::Relaxed);
+                    Ok::<_, SshError>(true)
+                },
+                |_| {
+                    assert!(persisted.load(Ordering::Relaxed));
+                    assert!(!old.is_closed());
+                    invalidated.store(true, Ordering::Relaxed);
+                },
+            )
+            .await?;
+        assert!(invalidated.load(Ordering::Relaxed) && old.is_closed());
+        assert!(credentials.changed && credentials.disconnect_error.is_some());
+        assert!(manager.has_server_password(&changed.alias).await);
+
+        let old = failing_connection(&manager, &changed).await?;
+        invalidated.store(false, Ordering::Relaxed);
+        let deleted = manager
+            .delete_server(&changed.alias, |alias| {
+                assert_eq!(alias, changed.alias);
+                assert!(!old.is_closed());
+                invalidated.store(true, Ordering::Relaxed);
+            })
+            .await?;
+        assert!(invalidated.load(Ordering::Relaxed) && old.is_closed());
+        assert!(deleted.changed && deleted.disconnect_error.is_some());
+        assert!(manager.list_servers().await.is_empty());
+        assert!(config.read().await?.is_empty());
+        assert!(!manager.has_server_password(&changed.alias).await);
+        manager.shutdown().await?;
+        Ok(())
+    }
 }

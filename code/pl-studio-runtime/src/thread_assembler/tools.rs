@@ -509,6 +509,7 @@ mod tests {
         },
         thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome, task::TaskCancellationReceipt},
     };
+    #[cfg(target_os = "linux")]
     use anyhow::Context as _;
     use tokio_util::sync::CancellationToken;
 
