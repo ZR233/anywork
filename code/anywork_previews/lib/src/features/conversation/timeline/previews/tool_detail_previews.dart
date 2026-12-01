@@ -106,8 +106,6 @@ Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
       active: true,
       imageIdentity: ('tool-media-preview', attachment.id),
       bytes: TimelinePreviewFixtures.imageBytes,
-      width: TimelinePreviewFixtures.imageWidth,
-      height: TimelinePreviewFixtures.imageHeight,
     ),
   );
 }
@@ -300,8 +298,6 @@ class _ShowFilesDownloadSceneState extends State<_ShowFilesDownloadScene> {
         active: true,
         imageIdentity: (_itemId, attachment.id),
         bytes: TimelinePreviewFixtures.imageBytes,
-        width: TimelinePreviewFixtures.imageWidth,
-        height: TimelinePreviewFixtures.imageHeight,
       ),
     ),
   );

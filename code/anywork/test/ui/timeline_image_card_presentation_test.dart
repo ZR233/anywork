@@ -529,8 +529,6 @@ void main() {
                   bytes: loaded && !errors.containsKey(attachment.id)
                       ? _png
                       : null,
-                  width: 1,
-                  height: 1,
                   error: errors[attachment.id],
                   onRetry: retryAvailable ? () => retries++ : null,
                 ),

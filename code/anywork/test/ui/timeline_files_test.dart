@@ -216,8 +216,6 @@ void main() {
               active: true,
               imageIdentity: 'corrupt-image',
               bytes: Uint8List.fromList([1, 2, 3]),
-              width: 1,
-              height: 1,
               onRetry: () => retries++,
             ),
           ),

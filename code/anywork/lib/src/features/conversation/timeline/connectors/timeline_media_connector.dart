@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:anywork_client/models.dart';
 import 'package:flutter/foundation.dart' show listEquals;
@@ -46,7 +45,7 @@ class TimelineImageConnector extends StatefulWidget {
 
 class _TimelineImageConnectorState extends State<TimelineImageConnector> {
   late TimelineImageResource _resource;
-  Future<(Uint8List, int, int)>? _read;
+  late Future<Uint8List> _read;
 
   ThreadAttachmentView get _attachment => widget.attachment;
   bool get _isTool => widget.isTool;
@@ -87,7 +86,7 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     });
   }
 
-  Future<(Uint8List, int, int)> _startThumbnail() {
+  Future<Uint8List> _startThumbnail() {
     final read = _thumbnail();
     // Retry may fail before the next frame installs FutureBuilder's listener.
     // Observe immediately without changing the future/error presented by UI.
@@ -95,7 +94,7 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     return read;
   }
 
-  Future<(Uint8List, int, int)> _thumbnail() async {
+  Future<Uint8List> _thumbnail() async {
     final isActive = widget.isActive;
     final resource = _resource;
     if (!isActive()) {
@@ -106,20 +105,7 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     if (!isActive() || !resource.owns(attempt)) {
       throw StateError('The image read no longer belongs to this display');
     }
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    try {
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      try {
-        if (!isActive() || !resource.owns(attempt)) {
-          throw StateError('The decoded image is no longer current');
-        }
-        return (bytes, descriptor.width, descriptor.height);
-      } finally {
-        descriptor.dispose();
-      }
-    } finally {
-      buffer.dispose();
-    }
+    return bytes;
   }
 
   void _retry() {
@@ -129,20 +115,16 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
 
   @override
   Widget build(BuildContext context) {
-    _read ??= _startThumbnail();
-    return FutureBuilder<(Uint8List, int, int)>(
+    return FutureBuilder<Uint8List>(
       future: _read,
       builder: (context, snapshot) {
-        final image = snapshot.data;
         return TimelineImageView(
           itemId: widget.itemId,
           attachment: _attachment,
           isTool: _isTool,
           active: widget.isActive(),
           imageIdentity: (widget.resources.threadId, _attachment.id),
-          bytes: image?.$1,
-          width: image?.$2,
-          height: image?.$3,
+          bytes: snapshot.data,
           error: snapshot.error,
           onRetry: _retry,
         );

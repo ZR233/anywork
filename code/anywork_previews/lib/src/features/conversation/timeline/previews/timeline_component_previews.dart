@@ -189,8 +189,6 @@ Widget _previewAttachments(
     bytes: attachment.id == resourceErrorAttachmentId
         ? null
         : TimelinePreviewFixtures.imageBytes,
-    width: TimelinePreviewFixtures.imageWidth,
-    height: TimelinePreviewFixtures.imageHeight,
     error: attachment.id == resourceErrorAttachmentId ? '合成读取失败' : null,
   ),
 );
@@ -236,8 +234,6 @@ Widget timelineFilesPreview() => _timelinePreviewHost(
         active: true,
         imageIdentity: ('preview-files', attachment.id),
         bytes: TimelinePreviewFixtures.imageBytes,
-        width: TimelinePreviewFixtures.imageWidth,
-        height: TimelinePreviewFixtures.imageHeight,
       ),
       onSave: (_) {},
       onOpen: (_) {},
@@ -642,8 +638,6 @@ Widget timelineImagePreview() => _timelinePreviewHost(
         active: true,
         imageIdentity: const ('preview', 'preview-image'),
         bytes: TimelinePreviewFixtures.imageBytes,
-        width: TimelinePreviewFixtures.imageWidth,
-        height: TimelinePreviewFixtures.imageHeight,
       ),
     ],
   ),

@@ -135,8 +135,6 @@ class _AcpDecodedImageConnector extends ConsumerWidget {
         active: true,
         imageIdentity: payload,
         bytes: data.bytes,
-        width: data.attachment.width,
-        height: data.attachment.height,
       ),
       loading: () => const SizedBox.square(
         dimension: 32,
