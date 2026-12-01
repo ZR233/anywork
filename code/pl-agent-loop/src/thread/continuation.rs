@@ -94,6 +94,7 @@ impl Owner {
             }
             ContinuationRead::NotAccepted => (),
         }
+        self.check_execution_hold(None)?;
         self.validate_continuation_admission()?;
         if self.active.is_some()
             || self.primary.is_some()
@@ -189,7 +190,7 @@ impl Owner {
         self.validate_continuation_admission()?;
         let sequence = self.receive_message(message, Some(options), receipt)?;
         self.driver.enable(options);
-        if self.active.is_some() {
+        if self.execution_hold.is_none() && self.active.is_some() {
             self.preempt_or_wake_active_run(&format!("message:{sequence}"), false);
         }
         self.publish_snapshot();

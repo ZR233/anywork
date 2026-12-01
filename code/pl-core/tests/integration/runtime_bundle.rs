@@ -535,3 +535,393 @@ async fn reconfiguration_binds_instructions_to_the_version_assigned_after_concur
     );
     thread.close().await.unwrap();
 }
+
+#[derive(Clone, Copy)]
+enum HoldPoint {
+    Preparing,
+    Dispatched,
+}
+
+struct HoldProbe {
+    requests: mpsc::UnboundedSender<(Vec<String>, Vec<String>)>,
+    first: Option<(HoldPoint, Arc<Notify>, Arc<Notify>)>,
+}
+
+impl ModelSession for HoldProbe {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let first = self.first.take();
+        if let Some((HoldPoint::Preparing, entered, proceed)) = &first {
+            entered.notify_one();
+            // Return a usable prepared call even after cancellation. The owner must discard it.
+            proceed.notified().await;
+        }
+        let requests = self.requests.clone();
+        Ok(PreparedModelCall::new(async move {
+            requests
+                .send((
+                    request
+                        .context
+                        .records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .collect(),
+                    request
+                        .tools
+                        .iter()
+                        .map(|tool| tool.tool_id.to_string())
+                        .collect(),
+                ))
+                .unwrap();
+            let mut output = support::response(&request, Vec::new());
+            if let Some((HoldPoint::Dispatched, entered, proceed)) = first {
+                entered.notify_one();
+                proceed.notified().await;
+                output.turn_action = pl_core::model::ModelTurnAction::Continue;
+            }
+            Ok(output)
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+fn queued_input(id: &str) -> pl_core::thread::input::ThreadInput {
+    pl_core::thread::input::ThreadInput {
+        id: id.into(),
+        purpose: pl_core::thread::input::InputPurpose::Message,
+        payload: OpaquePayload::text(id),
+        context: vec![support::text(id)],
+    }
+}
+
+fn input_driver() -> pl_core::thread::input::InputDriverOptions {
+    pl_core::thread::input::InputDriverOptions {
+        max_model_steps: pl_core::thread::ModelStepLimit::Limited(3.try_into().unwrap()),
+    }
+}
+
+async fn quiescent(thread: &ThreadHandle) {
+    let mut live = thread.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(state) = live.next().await {
+            if state.execution_hold == Some(pl_core::thread::ExecutionHoldState::Quiescent) {
+                return;
+            }
+        }
+        panic!("owner closed while the hold was draining");
+    })
+    .await
+    .expect("execution did not quiesce under the hold");
+}
+
+#[tokio::test]
+async fn execution_hold_keeps_both_queues_out_of_the_old_bundle() {
+    use pl_core::thread::{ExecutionHoldState, RuntimeApplication, extensions::ApplicationUpdate};
+
+    let (requests, mut seen) = mpsc::unbounded_channel();
+    let entered = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+    let model = HoldProbe {
+        requests,
+        first: Some((HoldPoint::Dispatched, entered.clone(), proceed.clone())),
+    };
+    let thread = ThreadHandle::start("held-queues".into(), DynModelSession::new(model)).unwrap();
+    let authority = ToolAuthorization::unique();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let old = tool_support::tool("old", &calls).guard_authorization(&authority);
+    installed(
+        thread
+            .install_runtime_bundle(bundle(&thread, "old", vec![old]))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(support::turn("old-turn")).await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let message = pl_core::thread::inbox::ThreadMessage {
+        id: "message".into(),
+        source_id: "parent".into(),
+        kind: Default::default(),
+        payload: OpaquePayload::text("message"),
+        context: vec![support::text("message")],
+    };
+    let sequence = thread
+        .send_message_with_extensions(message.clone(), Vec::new())
+        .await
+        .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    assert_eq!(
+        thread.snapshot().execution_hold,
+        Some(ExecutionHoldState::Draining)
+    );
+    assert!(matches!(
+        thread.drive_pending(input_driver()).await,
+        Err(ThreadError::ExecutionHeld)
+    ));
+    assert_eq!(
+        thread
+            .send_message_and_continue(message.clone(), input_driver())
+            .await
+            .unwrap(),
+        sequence
+    );
+    let late_sequence = thread
+        .send_message_and_continue(
+            pl_core::thread::inbox::ThreadMessage {
+                id: "during-hold".into(),
+                ..message
+            },
+            input_driver(),
+        )
+        .await
+        .unwrap();
+    assert!(late_sequence > sequence);
+    assert!(matches!(
+        thread
+            .install_runtime_bundle_held(&hold, bundle(&thread, "too-early", Vec::new()))
+            .await,
+        Err(ThreadError::InputRequiresIdle)
+    ));
+    let queued = thread
+        .submit_input(queued_input("queued"), Some(input_driver()))
+        .await
+        .unwrap();
+    proceed.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    quiescent(&thread).await;
+    let paused = thread.snapshot();
+    assert_eq!(paused.inputs.as_ref(), std::slice::from_ref(&queued));
+    assert_eq!(paused.consumed_messages, 0);
+    for _ in 0..2 {
+        let (records, tools) = seen.try_recv().unwrap();
+        assert_eq!(tools, ["old"]);
+        assert!(
+            !records
+                .iter()
+                .any(|id| id.starts_with("inbox:") || id == "input:queued")
+        );
+    }
+    assert!(seen.try_recv().is_err());
+
+    authority.revoke();
+    thread.runtime_binding().authorization_changed();
+    let mut new = bundle(&thread, "new", vec![tool_support::tool("new", &calls)]);
+    new.require_idle = true;
+    new.application = Some(RuntimeApplication {
+        instruction_binding: None,
+        update: ApplicationUpdate {
+            mutations: Vec::new(),
+            facts: Vec::new(),
+        },
+        context: None,
+    });
+    let state = thread
+        .install_runtime_bundle_held(&hold, new)
+        .await
+        .unwrap()
+        .installed()
+        .await
+        .unwrap();
+    assert_eq!(state.execution_hold, Some(ExecutionHoldState::Quiescent));
+    assert_eq!(state.inputs.as_ref(), &[queued]);
+    assert_eq!(state.consumed_messages, 0);
+    assert_eq!(binding(&thread.runtime_binding()), Some("new"));
+    thread.release_execution_hold(&hold).await.unwrap();
+    let (records, tools) = tokio::time::timeout(std::time::Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tools, ["new"]);
+    assert!(records.iter().any(|id| id == "input:queued"));
+    assert!(records.iter().any(|id| id == &format!("inbox:{sequence}")));
+    assert!(
+        records
+            .iter()
+            .any(|id| id == &format!("inbox:{late_sequence}"))
+    );
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execution_hold_defers_the_queue_item_selected_before_model_admission() {
+    let (requests, mut seen) = mpsc::unbounded_channel();
+    let entered = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+    let model = HoldProbe {
+        requests,
+        first: Some((HoldPoint::Preparing, entered.clone(), proceed.clone())),
+    };
+    let thread =
+        ThreadHandle::start("held-preparation".into(), DynModelSession::new(model)).unwrap();
+    let queued = thread
+        .submit_input(queued_input("selected"), Some(input_driver()))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    proceed.notify_one();
+    quiescent(&thread).await;
+    assert!(
+        seen.try_recv().is_err(),
+        "the old prepared call must never be dispatched"
+    );
+    assert_eq!(thread.snapshot().inputs.as_ref(), &[queued]);
+    assert!(thread.snapshot().continuation.is_none());
+    let new = bundle(
+        &thread,
+        "new",
+        vec![tool_support::tool("new", &Arc::new(Mutex::new(Vec::new())))],
+    );
+    installed(
+        thread
+            .install_runtime_bundle_held(&hold, new)
+            .await
+            .unwrap(),
+    )
+    .await;
+    thread.release_execution_hold(&hold).await.unwrap();
+    let (records, tools) = tokio::time::timeout(std::time::Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tools, ["new"]);
+    assert_eq!(
+        records.iter().filter(|id| *id == "input:selected").count(),
+        1
+    );
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execution_hold_retake_fences_opening_candidate_and_stale_release() {
+    let thread = ThreadHandle::start_current("held-retake".into(), None).unwrap();
+    let auxiliary = thread.begin_auxiliary_model_call(None).await.unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    assert_eq!(
+        thread.snapshot().execution_hold,
+        Some(pl_core::thread::ExecutionHoldState::Draining)
+    );
+    assert!(matches!(thread.begin_auxiliary_model_call(None).await,
+        Err(pl_core::model::ModelMemberError::Rejected(error)) if matches!(*error, ThreadError::ExecutionHeld)));
+    drop(auxiliary);
+    quiescent(&thread).await;
+    assert!(!thread.close_if_idle().await.unwrap());
+    let entered = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+    let (closed, mut closes) = mpsc::unbounded_channel();
+    let model = ProbeModel {
+        label: "opening",
+        reader: thread.runtime_binding(),
+        requests: Default::default(),
+        closed,
+        open: Some((entered.clone(), proceed.clone())),
+        fails: false,
+    };
+    let receipt = thread
+        .install_runtime_bundle_held(&hold, probe_bundle(&thread, &model))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let current = thread.hold_execution().await.unwrap();
+    assert!(matches!(
+        thread.release_execution_hold(&hold).await,
+        Err(ThreadError::StaleExecutionHold)
+    ));
+    assert!(matches!(
+        thread
+            .install_runtime_bundle_held(&hold, bundle(&thread, "stale", Vec::new()))
+            .await,
+        Err(ThreadError::StaleExecutionHold)
+    ));
+    assert!(
+        matches!(receipt.installed().await, Err(error) if matches!(*error, ThreadError::StaleExecutionHold))
+    );
+    proceed.notify_one();
+    assert_eq!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), closes.recv())
+            .await
+            .unwrap(),
+        Some("opening")
+    );
+    assert_eq!(binding(&thread.runtime_binding()), None);
+    assert!(thread.snapshot().execution_hold.is_some());
+    thread.release_execution_hold(&current).await.unwrap();
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execution_hold_rebuilds_unadmitted_step_of_an_existing_turn() {
+    let (requests, mut seen) = mpsc::unbounded_channel();
+    let entered = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+    let model = HoldProbe {
+        requests,
+        first: Some((HoldPoint::Preparing, entered.clone(), proceed.clone())),
+    };
+    let thread =
+        ThreadHandle::start("held-existing-turn".into(), DynModelSession::new(model)).unwrap();
+    let queued = thread
+        .submit_input(queued_input("frozen"), None)
+        .await
+        .unwrap();
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(support::turn("existing")).await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    proceed.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap();
+    quiescent(&thread).await;
+    let (old_records, _) = seen.try_recv().unwrap();
+    assert!(!old_records.is_empty());
+    assert!(!old_records.iter().any(|id| id == "input:frozen"));
+    assert!(seen.try_recv().is_err());
+    assert_eq!(thread.snapshot().inputs.as_ref(), &[queued]);
+    assert!(matches!(
+        thread
+            .install_runtime_bundle(bundle(&thread, "unscoped", Vec::new()))
+            .await,
+        Err(ThreadError::ExecutionHeld)
+    ));
+
+    let mut stale = bundle(&thread, "outdated", Vec::new());
+    stale.is_current = Arc::new(|| false);
+    assert!(matches!(
+        thread.install_runtime_bundle_held(&hold, stale).await,
+        Err(ThreadError::StaleRuntimeBundle)
+    ));
+    assert!(thread.snapshot().execution_hold.is_some());
+    thread.pause_execution().await.unwrap();
+    thread.release_execution_hold(&hold).await.unwrap();
+    assert!(matches!(
+        thread.snapshot().input_execution,
+        pl_core::thread::input::InputExecution::Paused
+    ));
+    thread.drive_pending(input_driver()).await.unwrap();
+    let (records, _) = tokio::time::timeout(std::time::Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(records.iter().any(|id| id == "input:frozen"));
+    thread.close().await.unwrap();
+}

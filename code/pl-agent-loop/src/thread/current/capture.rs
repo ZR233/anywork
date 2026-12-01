@@ -178,6 +178,8 @@ impl Owner {
         expected_stop_generation: u64,
         mut input: TurnInput,
     ) -> Result<TurnInput, CurrentError> {
+        self.check_execution_hold(None)
+            .map_err(|error| CurrentError::Owner(Arc::new(error)))?;
         if epoch != self.runtime_epoch || input.turn_id.is_empty() {
             return Err(CurrentError::InvalidIdentity);
         }

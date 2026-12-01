@@ -96,6 +96,8 @@ impl Owner {
                     .clone(),
             )
         } else {
+            self.check_execution_hold(None)
+                .map_err(|error| ModelMemberError::Rejected(Arc::new(error)))?;
             if turn_id
                 .as_ref()
                 .is_some_and(|id| !self.state.turns.iter().any(|turn| &turn.turn_id == id))

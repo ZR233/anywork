@@ -103,6 +103,7 @@ pub(super) struct Owner {
         std::collections::BTreeMap<String, crate::tool::opaque::ExecutionAuthority>,
     pub(super) stopping_turn: Option<String>,
     pub(super) driver: input::ExecutionDriver,
+    pub(super) execution_hold: Option<ExecutionHold>,
     pub(super) pending_step_preemptions: Vec<StepPreemptionEvent>,
     pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
     pub(super) event_bus: events::EventBatch,
@@ -671,6 +672,12 @@ impl Owner {
                 self.pause_execution();
                 let _ = reply.send(());
             }
+            UserCommand::HoldExecution(reply) => {
+                let _ = reply.send(self.hold_execution());
+            }
+            UserCommand::ReleaseExecutionHold(hold, reply) => {
+                let _ = reply.send(self.release_execution_hold(hold));
+            }
             UserCommand::DrainExecution(reply) => {
                 self.request_drain_execution(reply);
             }
@@ -683,6 +690,7 @@ impl Owner {
                 completion,
             } => {
                 let idle = matches!(self.lifecycle, super::execution::LifecycleControl::Open)
+                    && self.execution_hold.is_none()
                     && self.active.is_none()
                     && !self
                         .state
@@ -800,13 +808,13 @@ impl Owner {
                     let _ = reply.send(Err(error));
                 }
             },
-            LoopEvent::InstallRuntimeBundle(update, batch, reply) => {
+            LoopEvent::InstallRuntimeBundle(update, hold, batch, reply) => {
                 let result = if self.interrupt.is_closing()
                     || self.state.lifecycle != ThreadLifecycle::Open
                 {
                     Err(ThreadError::Closed)
                 } else {
-                    self.queue_runtime_bundle(*update, batch.take().unwrap_or_default())
+                    self.queue_runtime_bundle(*update, hold, batch.take().unwrap_or_default())
                 };
                 let _ = reply.send(result);
             }
@@ -821,10 +829,10 @@ impl Owner {
                 let result = if self.state.lifecycle == ThreadLifecycle::Open
                     && !self.interrupt.is_closing()
                 {
-                    let result = self
-                        .tools
-                        .replace(tools)
-                        .and_then(|()| self.revoke_stale_permissions());
+                    let result = self.check_execution_hold(None).and_then(|()| {
+                        self.tools.replace(tools)?;
+                        self.revoke_stale_permissions()
+                    });
                     result.and_then(|()| {
                         self.state.discovered_tools = self.tools.discovery();
                         self.publish()
@@ -1154,6 +1162,13 @@ impl Owner {
                     progress,
                 }
             });
+        snapshot.execution_hold = self.execution_hold.map(|_| {
+            if self.ensure_held_runtime_idle().is_ok() {
+                ExecutionHoldState::Quiescent
+            } else {
+                ExecutionHoldState::Draining
+            }
+        });
         snapshot.input_execution = if let Some(error) = self.driver.error() {
             input::InputExecution::Failed {
                 error: error.clone(),
@@ -1182,6 +1197,7 @@ impl Owner {
         }) {
             input::InputExecution::Running { input_id }
         } else if self.driver.options().is_some()
+            && snapshot.execution_hold.is_none()
             && self.state.lifecycle == ThreadLifecycle::Open
             && !self.interrupt.is_closing()
         {

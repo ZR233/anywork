@@ -2,6 +2,30 @@
 use super::*;
 
 impl ThreadHandle {
+    /// Waits for the owner to hold new execution and the admission of queued work into a Turn.
+    /// The current Turn can finish using work it has already admitted. Reacquiring the hold
+    /// invalidates the previous receipt without permitting execution between the two holds.
+    /// Dropping a receipt or cancelling this wait leaves any accepted hold in effect.
+    pub async fn hold_execution(&self) -> Result<ExecutionHold, ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.user_commands
+            .send(UserCommand::HoldExecution(reply))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
+    /// Releases this owner's current hold. The native driver keeps its authorization, so a
+    /// driver separately stopped by the user still needs its usual explicit resume.
+    pub async fn release_execution_hold(&self, hold: &ExecutionHold) -> Result<(), ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.user_commands
+            .send(UserCommand::ReleaseExecutionHold(*hold, reply))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
     /// Accepts a typed, idempotent Resume control without manufacturing user input.
     pub async fn resume_execution(
         &self,
@@ -61,7 +85,8 @@ impl ThreadHandle {
     /// is provided), or softly preempts preparing/streaming steps and wakes waits during a Turn.
     ///
     /// # Errors
-    /// Rejects conflicting identities, closed owners and cold-storage pressure.
+    /// Rejects conflicting identities, closed owners and cold-storage pressure. During an
+    /// execution hold the input stays queued, and `drive` authorizes work after release.
     pub async fn submit_input(
         &self,
         input: input::ThreadInput,

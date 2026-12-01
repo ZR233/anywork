@@ -210,6 +210,7 @@ impl RuntimeBundleReceipt {
 pub(super) struct PendingBundle {
     generation: u64,
     update: RuntimeBundle,
+    hold: Option<ExecutionHold>,
     tools: Option<PreparedTools>,
     opening: bool,
     model: Option<DynModelSession>,
@@ -233,9 +234,10 @@ impl Owner {
     pub(super) fn queue_runtime_bundle(
         &mut self,
         update: RuntimeBundle,
+        hold: Option<ExecutionHold>,
         registrations: Vec<Registration>,
     ) -> Result<RuntimeBundleReceipt, ThreadError> {
-        let result = self.stage_runtime_bundle(update, &registrations);
+        let result = self.stage_runtime_bundle(update, hold, &registrations);
         if result.is_err() {
             self.tools.retain_candidates(&registrations);
         }
@@ -247,15 +249,18 @@ impl Owner {
     fn stage_runtime_bundle(
         &mut self,
         update: RuntimeBundle,
+        hold: Option<ExecutionHold>,
         registrations: &[Registration],
     ) -> Result<RuntimeBundleReceipt, ThreadError> {
-        self.check_runtime_base(&update)?;
+        self.check_runtime_base(&update, hold)?;
         if update.desired.is_empty() || update.tools.is_none() && update.model.is_none() {
             return Err(ThreadError::InvalidIdentity);
         }
         if let Some(pending) = &self.pending_bundle
             && pending.update.desired == update.desired
-            && self.check_runtime_base(&pending.update).is_ok()
+            && self
+                .check_runtime_base(&pending.update, pending.hold)
+                .is_ok()
         {
             let receipt = RuntimeBundleReceipt(pending.result.subscribe());
             self.tools.retain_candidates(registrations);
@@ -326,6 +331,7 @@ impl Owner {
         self.pending_bundle = Some(PendingBundle {
             generation,
             update,
+            hold,
             tools,
             opening,
             model: None,
@@ -335,10 +341,15 @@ impl Owner {
         Ok(RuntimeBundleReceipt(receiver))
     }
 
-    fn check_runtime_base(&self, update: &RuntimeBundle) -> Result<(), ThreadError> {
+    fn check_runtime_base(
+        &self,
+        update: &RuntimeBundle,
+        hold: Option<ExecutionHold>,
+    ) -> Result<(), ThreadError> {
         if self.interrupt.is_closing() || self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
+        self.check_execution_hold(hold)?;
         if update.base.epoch != self.runtime_epoch
             || update.base.revision != self.state.runtime_bundle.revision
             || update
@@ -350,7 +361,9 @@ impl Owner {
         {
             return Err(ThreadError::StaleRuntimeBundle);
         }
-        if update.require_idle || update.application.is_some() {
+        if hold.is_some() {
+            self.ensure_held_runtime_idle()?;
+        } else if update.require_idle || update.application.is_some() {
             self.ensure_idle()?;
         }
         if let Some(expected) = update.model_context_revision
@@ -426,7 +439,7 @@ impl Owner {
         {
             return;
         }
-        if let Err(error) = self.check_runtime_base(&pending.update) {
+        if let Err(error) = self.check_runtime_base(&pending.update, pending.hold) {
             self.reject_pending_bundle(error);
             return;
         }
@@ -435,8 +448,17 @@ impl Owner {
                 self.reject_pending_bundle(ThreadError::ToolPermissionRevoked);
                 return;
             }
-            if self.revoked_runtime_tools && self.tools.cleanup_state().pending != 0 {
-                return;
+            if self.revoked_runtime_tools || pending.hold.is_some() {
+                let cleanup = self.tools.cleanup_state();
+                if pending.hold.is_some()
+                    && let Some(failure) = cleanup.failures.first()
+                {
+                    self.reject_pending_bundle(ThreadError::Tool(failure.error.clone()));
+                    return;
+                }
+                if cleanup.pending != 0 {
+                    return;
+                }
             }
             // The very same authority test protects progress, output faults and terminal
             // control. An ordinary refresh leaves the old package usable until these leases end.
@@ -514,7 +536,7 @@ impl Owner {
             self.publish_snapshot();
         }
         let result = committed
-            .map(|()| Arc::new(self.state.clone()))
+            .map(|()| self.publish.borrow().snapshot.clone())
             .map_err(Arc::new);
         pending.result.send_replace(InstallState::Finished(result));
     }

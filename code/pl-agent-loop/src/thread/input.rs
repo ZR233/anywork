@@ -275,6 +275,7 @@ impl ExecutionDriver {
 
 impl Owner {
     pub(super) fn drive_pending(&mut self, options: InputDriverOptions) -> Result<(), ThreadError> {
+        self.check_execution_hold(None)?;
         if self.state.lifecycle != ThreadLifecycle::Open || self.interrupt.is_closing() {
             return Err(ThreadError::Closed);
         }
@@ -290,10 +291,12 @@ impl Owner {
     }
 
     pub(super) fn has_pending_immediate_inputs(&self) -> bool {
-        self.state
-            .inputs
-            .iter()
-            .any(|record| self.driveable(record))
+        self.execution_hold.is_none()
+            && self
+                .state
+                .inputs
+                .iter()
+                .any(|record| self.driveable(record))
     }
 
     pub(super) fn first_pending_input_id(&self) -> Option<String> {
@@ -306,7 +309,8 @@ impl Owner {
     }
 
     pub(super) fn start_immediate_work(&mut self) -> Result<bool, ThreadError> {
-        if self.state.lifecycle != ThreadLifecycle::Open
+        if self.execution_hold.is_some()
+            || self.state.lifecycle != ThreadLifecycle::Open
             || self.interrupt.is_closing()
             || !self.continuation_ready()
         {
@@ -370,7 +374,7 @@ impl Owner {
         if let Some(options) = drive {
             self.driver.enable(options);
         }
-        if self.active.is_some() {
+        if self.active.is_some() && self.execution_hold.is_none() {
             if self.has_pending_model_switch()
                 && !self.interrupt.is_closing()
                 && self.stopping_turn.is_none()

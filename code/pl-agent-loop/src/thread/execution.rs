@@ -1,4 +1,5 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
+use super::execution_hold::HeldRun;
 use super::model_step::StepWork;
 use super::*;
 use futures::future::BoxFuture;
@@ -96,6 +97,8 @@ pub(super) struct ActiveRun {
     pub(super) step_preempt: CancellationToken,
     pub(super) preempt_triggers: Vec<String>,
     pub(super) current_step_inputs: Vec<String>,
+    pub(super) froze_queued_work: bool,
+    pub(super) hold_action: Option<HeldRun>,
     pub(super) reply: RunReply,
     pub(super) phase: RunPhase,
     pub(super) started: tokio::time::Instant,
@@ -136,7 +139,7 @@ impl ActiveRun {
         !closing
             && !self.turn_cancel.is_cancelled()
             && self.step_preempt.is_cancelled()
-            && !self.preempt_triggers.is_empty()
+            && (self.hold_action == Some(HeldRun::RestartStep) || !self.preempt_triggers.is_empty())
     }
 
     pub(super) fn preempt_step(&mut self, trigger_input_id: &str) {
@@ -151,6 +154,10 @@ impl ActiveRun {
     }
 
     pub(super) fn reset_step_preempt(&mut self) -> Vec<String> {
+        if self.hold_action == Some(HeldRun::RestartStep) {
+            self.hold_action = None;
+        }
+        self.froze_queued_work = false;
         self.step_preempt = self.turn_cancel.child_token();
         std::mem::take(&mut self.preempt_triggers)
     }
@@ -367,6 +374,9 @@ impl Owner {
             }
             MaintenanceCompletion::RetireAuxiliaryModel(attempt) => {
                 self.auxiliary_model_calls.remove(&attempt);
+                if self.execution_hold.is_some() {
+                    self.publish_snapshot();
+                }
             }
         }
     }
@@ -541,14 +551,16 @@ impl Owner {
         let trigger_input_ids = run.reset_step_preempt();
         run.current_step_inputs.clear();
         let attempt_id = step.input.attempt_id.clone();
-        self.pending_step_preemptions.push(StepPreemptionEvent {
-            seq: self.state.commit_sequence.saturating_add(1),
-            turn_id: run.input.turn_id.clone(),
-            attempt_id: Some(attempt_id.clone()),
-            phase: PreemptedStepPhase::Preparing,
-            trigger_input_ids,
-            partial_record_id: None,
-        });
+        if !trigger_input_ids.is_empty() {
+            self.pending_step_preemptions.push(StepPreemptionEvent {
+                seq: self.state.commit_sequence.saturating_add(1),
+                turn_id: run.input.turn_id.clone(),
+                attempt_id: Some(attempt_id.clone()),
+                phase: PreemptedStepPhase::Preparing,
+                trigger_input_ids,
+                partial_record_id: None,
+            });
+        }
         run.phase = RunPhase::NextStep {
             content: step.input.content,
             retry_of: step.retry_of,
@@ -1090,6 +1102,9 @@ impl Owner {
         reply: RunReply,
         primary_input_id: Option<String>,
     ) -> Result<(), (ThreadError, RunReply)> {
+        if let Err(error) = self.check_execution_hold(None) {
+            return Err((error, reply));
+        }
         if self.active.is_some() || self.primary.is_some() {
             return Err((ThreadError::InputRequiresIdle, reply));
         }
@@ -1127,6 +1142,8 @@ impl Owner {
             step_preempt,
             preempt_triggers: Vec::new(),
             current_step_inputs: Vec::new(),
+            froze_queued_work: false,
+            hold_action: None,
             reply,
             phase: RunPhase::Starting,
             started: tokio::time::Instant::now(),
@@ -1709,6 +1726,15 @@ impl Owner {
         run: ActiveRun,
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
+        let was_deferred = run.hold_action == Some(HeldRun::ReturnToQueue)
+            && matches!(result, Err(ThreadError::Cancelled))
+            && self.interrupt.stops() == run.start_stops
+            && !self.interrupt.is_closing();
+        let result = if was_deferred {
+            Err(ThreadError::ExecutionHeld)
+        } else {
+            result
+        };
         let turn_id = &run.input.turn_id;
         if !run.suspended_plan {
             self.parked_tool_batch = None;
@@ -1766,7 +1792,7 @@ impl Owner {
                 {
                     TurnState::Interrupted
                 }
-                Err(ThreadError::Cancelled) => TurnState::Cancelled,
+                Err(ThreadError::Cancelled | ThreadError::ExecutionHeld) => TurnState::Cancelled,
                 Err(error) => super::turn::failed_turn(error),
             };
         }
@@ -1828,6 +1854,7 @@ impl Owner {
                     ..
                 }) => (),
                 Err(ThreadError::Cancelled) if run.suspended_plan => {}
+                Err(ThreadError::ExecutionHeld) if was_deferred => {}
                 Err(ThreadError::Cancelled)
                     if self.driver.options().is_some()
                         && run.start_stops == self.interrupt.stops()
