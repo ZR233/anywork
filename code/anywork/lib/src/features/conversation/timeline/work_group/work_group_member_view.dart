@@ -1,6 +1,7 @@
 import 'package:anywork_client/models.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../connectors/timeline_feed_body_connector.dart';
 import '../state/chat_item_presentation.dart';
 import 'work_group_member_adapter.dart';
 import 'work_group_member_registry.dart';
@@ -40,7 +41,17 @@ class WorkGroupMemberView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final activeRegistry = registry ?? workGroupMemberRegistry;
-    final adapter = activeRegistry.resolveForMember(member, isLive: isLive);
+    final match = WorkGroupMemberMatchContext.fromMember(
+      member,
+      isLive: isLive,
+    );
+    final adapter = activeRegistry.resolve(match);
+    // Standalone file receipts can be deferred. Without a feed body reader,
+    // the live footer keeps the ordinary tool row for these members.
+    final attachments =
+        isLive && match.presentsFiles && TimelineFeedContent.of(context) == null
+        ? null
+        : attachmentBuilder;
     return adapter.build(
       WorkGroupMemberContext(
         buildContext: context,
@@ -48,7 +59,7 @@ class WorkGroupMemberView extends StatelessWidget {
         isLive: isLive,
         now: now,
         bodyBuilder: bodyBuilder,
-        attachmentBuilder: attachmentBuilder,
+        attachmentBuilder: attachments,
         isDisplayActive: isDisplayActive,
         monotonicMicros: monotonicMicros,
         onContentLayout: onContentLayout,
