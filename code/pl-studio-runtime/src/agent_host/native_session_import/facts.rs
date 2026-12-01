@@ -33,6 +33,7 @@ use crate::{
 use super::{
     presentation::{self, SavedText},
     resources::Assets,
+    tools::SavedTools,
 };
 
 /// 一个旧模型 attempt 保存的供应商计费证据。
@@ -60,6 +61,7 @@ pub(super) struct ValidatedFacts {
     pub(super) input_heads: BTreeMap<String, (HistoryInputHead, i64)>,
     pub(super) inbox: Vec<(InboxRecord, i64)>,
     pub(super) text: Vec<SavedText>,
+    pub(super) tools: SavedTools,
     pub(super) attempts_without_billing: usize,
 }
 
@@ -253,6 +255,7 @@ pub(super) fn validate(
                 }
             }
         }
+        facts.tools.observe(&effect);
     }
     for (attempt_id, turn_id) in attempts {
         if !terminal_attempts.contains(&attempt_id) {

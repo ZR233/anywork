@@ -89,17 +89,26 @@ pub(super) fn text_event(
             ThreadContentLifecycle::completed(text.committed_at),
         )),
     );
-    let mut atom = atom(&item);
-    atom.source = ChatSourceId::ForegroundTurn {
-        turn_id: text.turn_id.clone(),
-    };
-    let draft = completion_draft(&item, text.sequence, database_id, None)?;
-    let at = milliseconds_from_seconds(text.committed_at)?;
     let kind = if text.channel == ThreadTextChannel::User {
         HistoryEventKind::ItemRecorded
     } else {
         HistoryEventKind::TextCompleted
     };
+    completion_event(&item, text.sequence, kind, database_id)
+}
+
+pub(super) fn completion_event(
+    item: &ExecutionItem,
+    sequence: u64,
+    kind: HistoryEventKind,
+    database_id: &str,
+) -> Result<HistoryEvent> {
+    let mut atom = atom(item);
+    atom.source = ChatSourceId::ForegroundTurn {
+        turn_id: item.turn_id.clone(),
+    };
+    let draft = completion_draft(item, sequence, database_id, None)?;
+    let at = milliseconds_from_seconds(item.updated_at)?;
     let mut event = HistoryEvent::new(
         format!("legacy:schema12:visible:{}", draft.item_id),
         kind,
@@ -107,14 +116,15 @@ pub(super) fn text_event(
         at,
     );
     event.occurred_at = Some(at);
-    event.turn_id = Some(text.turn_id.clone());
-    event.entity_id = Some(text.record_id.clone());
+    event.turn_id = Some(item.turn_id.clone());
+    event.entity_id = Some(item.id.clone());
     event.source = Some(atom.source.clone());
+    event.tool_name = atom.tool.as_ref().map(|tool| tool.name.clone());
     event.original = Some(HistoryOriginalInfo {
         query_class: draft.query_class.clone(),
         parent_id: draft.parent_id.as_ref().map(|id| id.as_str().to_owned()),
         original_kind: atom.kind,
-        tool_name: None,
+        tool_name: event.tool_name.clone(),
     });
     build_event_from_draft(&mut event, &atom, &draft, database_id, Vec::new())?;
     Ok(event)
