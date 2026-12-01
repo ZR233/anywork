@@ -1044,7 +1044,7 @@ async fn prepare_current(
     let Some(checkpoint) = source.checkpoint(thread_id).await? else {
         return Ok(None);
     };
-    let current = build_current(source, checkpoint, thread_id, session_dir).await?;
+    let current = build_current_from_v24(source, checkpoint, thread_id, session_dir).await?;
     crate::agent_host::current_file::verify_for_upgrade(session_dir, thread_id, &current).await?;
     let bytes = serde_json::to_vec(&current)?;
     (files.write_current)(&current_path, &bytes)?;
@@ -1056,7 +1056,7 @@ async fn prepare_current(
     Ok(None)
 }
 
-async fn build_current(
+async fn build_current_from_v24(
     source: &V24HistorySource,
     mut checkpoint: Box<crate::studio::storage::legacy_checkpoint::ThreadCheckpoint>,
     thread_id: &str,
@@ -1065,6 +1065,13 @@ async fn build_current(
     materialize_checkpoint_bodies(session_dir, &mut checkpoint).await?;
     verify_saved_pending_originals(source, &checkpoint).await?;
     verify_pending_identities(source, &checkpoint).await?;
+    build_current(&checkpoint, thread_id)
+}
+
+pub(crate) fn build_current(
+    checkpoint: &crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
+    thread_id: &str,
+) -> Result<ThreadCurrent> {
     let epoch = RuntimeEpoch::new();
     let state = ThreadCurrentState::from_snapshot(&checkpoint.state, epoch)
         .map_err(|error| HistoryError::Storage(error.into()))?;

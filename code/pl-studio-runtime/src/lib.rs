@@ -28,6 +28,10 @@ mod config_editor;
 mod connectors;
 mod context_preparation;
 mod error_mapping;
+pub use agent_host::native_session_import::{
+    NativeSessionImport, NativeSessionImportReceipt, NativeSessionImportedBilling,
+};
+
 pub mod history;
 mod instruction;
 mod protocol;
