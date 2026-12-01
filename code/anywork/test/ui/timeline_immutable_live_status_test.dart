@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
@@ -28,6 +29,22 @@ import '../support/test_statistics_feed.dart';
 import '../support/work_group_forwarding_fixtures.dart';
 
 const _threadId = 'thread-main';
+
+class _ImageAttachmentTransport extends RecordingDemoTransport {
+  _ImageAttachmentTransport(this.png);
+
+  final Uint8List png;
+  final reads = <(String, String)>[];
+
+  @override
+  Future<Uint8List> readThreadAttachment(
+    String threadId,
+    String attachmentId,
+  ) async {
+    reads.add((threadId, attachmentId));
+    return png;
+  }
+}
 
 void main() {
   testWidgets('live and loaded historical groups share forwarding disclosure', (
@@ -195,9 +212,12 @@ void main() {
   });
 
   testWidgets(
-    'live work and streaming text leave sealed timeline rows intact',
+    'live work lazily displays a decoded tool image and leaves sealed rows intact',
     (tester) async {
-      final transport = RecordingDemoTransport()
+      final png = base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+      );
+      final transport = _ImageAttachmentTransport(png)
         ..onFeedOpened = (feed) {
           feed.mapReset = (reset) => TimelineReset(
             items: [feedUser('msg:1', 1, 'First prompt', inputId: 'input-1')],
@@ -272,18 +292,85 @@ void main() {
         matching: find.text(text, findRichText: true),
       );
 
+      const imageCallId = 'call-2';
+      const attachmentId = 'archived-chart';
+      const contract = 'builtin.view_image@1';
+      final image = chatPresentation(
+        'work:2',
+        type: 'tool',
+        contract: 'anywork.event/1',
+        data: {
+          'invocation': {
+            'toolCallId': imageCallId,
+            'name': 'view_image',
+            'presentationContract': contract,
+          },
+          'state': {
+            'kind': 'succeeded',
+            'output': {
+              'attachments': [
+                {
+                  'id': attachmentId,
+                  'modality': 'image',
+                  'mediaType': 'image/png',
+                  'byteSize': png.length,
+                  'filename': 'chart.png',
+                },
+              ],
+            },
+          },
+        },
+        bodies: [inlineBody('tool.arguments', '{"path":"assets/chart.png"}')],
+      );
+      const fileCallId = 'call-deferred-files';
+      const fileContract = 'builtin.show_files@1';
+      final files = chatPresentation(
+        'live-files',
+        type: 'tool',
+        contract: 'anywork.event/1',
+        data: {
+          'invocation': {
+            'toolCallId': fileCallId,
+            'name': 'show_files',
+            'presentationContract': fileContract,
+          },
+          'state': {'kind': 'succeeded'},
+        },
+        bodies: [inlineBody('tool.arguments', '{"files":[]}')],
+      );
       status(
         LiveStatusWorking(
           items: [
             WorkGroupToolCall(
-              id: 'work:2',
+              id: image.id,
               seq: 2,
-              callId: 'call-2',
-              toolName: 'read_file',
-              status: 'running',
-              summary: 'Reading a.txt',
-              payloadJson: '{}',
+              callId: imageCallId,
+              toolName: 'view_image',
+              presentationContract: contract,
+              status: 'succeeded',
+              summary: 'Read chart.png',
+              payloadJson: image.raw!,
               bodies: const [],
+            ),
+            WorkGroupToolCall(
+              id: files.id,
+              seq: 3,
+              callId: fileCallId,
+              toolName: 'show_files',
+              presentationContract: fileContract,
+              status: 'succeeded',
+              summary: 'Show files',
+              payloadJson: files.raw!,
+              bodies: const [
+                BodyRef(
+                  databaseId: 'db',
+                  bodyId: 'file-artifacts',
+                  ownerEventId: 'live-files',
+                  bodyKey: 'tool.output-artifacts',
+                  role: 'attachment',
+                  byteLength: 17000,
+                ),
+              ],
             ),
           ],
         ),
@@ -301,6 +388,7 @@ void main() {
         matching: find.byType(WorkGroupMemberView),
       );
       expect(liveMember, findsNothing);
+      expect(transport.reads, isEmpty);
       await tester.tap(liveWork);
       await pumpClientUntil(
         tester,
@@ -312,8 +400,9 @@ void main() {
           of: liveMember,
           matching: find.byType(TimelineToolItemView),
         ),
-        findsOneWidget,
+        findsNWidgets(2),
       );
+      expect(liveText('Show files · Completed'), findsOneWidget);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('live-work-header:thread-main')),
@@ -323,6 +412,37 @@ void main() {
       );
       expect(lease.controller.messages.single, same(input));
       expect(feed.memberRequests, isEmpty);
+      expect(transport.reads, isEmpty);
+
+      final tool = find.descendant(
+        of: liveMember,
+        matching: find.byKey(StudioDriverKeys.viewImageTool(imageCallId)),
+      );
+      // The group mounts its members before the disclosure animation ends.
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(tool.hitTestable(), findsOneWidget);
+      await tester.tap(tool.hitTestable());
+      await tester.pump();
+      expect(transport.reads, [(_threadId, attachmentId)]);
+      final thumbnail = find.descendant(of: tool, matching: find.byType(Image));
+      // Mount the Image in the real async zone so the engine can finish decoding.
+      await tester.runAsync(() async {
+        await tester.pump();
+        await precacheImage(
+          tester.widget<Image>(thumbnail).image,
+          tester.element(thumbnail),
+        ).timeout(const Duration(seconds: 5));
+      });
+      await tester.pump(const Duration(milliseconds: 300));
+      final decoded = find.descendant(
+        of: thumbnail,
+        matching: find.byType(RawImage),
+      );
+      expect(decoded.hitTestable(), findsOneWidget);
+      final frame = tester.widget<RawImage>(decoded).image;
+      expect((frame?.width, frame?.height), (1, 1));
+      expect(transport.reads, [(_threadId, attachmentId)]);
+      expect(liveWork, findsOneWidget);
 
       const streaming = LiveStatusStreamingText(
         attemptId: 'attempt-1',

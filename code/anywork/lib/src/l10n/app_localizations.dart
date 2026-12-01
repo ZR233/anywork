@@ -3029,11 +3029,11 @@ abstract class AppLocalizations {
   /// **'ACP text estimate'**
   String get statisticsAcpTextEstimate;
 
-  /// No description provided for @acpEstimatedOutputSpeed.
+  /// No description provided for @acpTokenSpeedSemantics.
   ///
   /// In en, this message translates to:
-  /// **'Estimated ACP text speed (includes the first-chunk wait)'**
-  String get acpEstimatedOutputSpeed;
+  /// **'Token speed: {speed}'**
+  String acpTokenSpeedSemantics(String speed);
 
   /// No description provided for @statusLastConfirmedAgentTokenSpeed.
   ///
@@ -14169,18 +14169,6 @@ abstract class AppLocalizations {
   /// **'{used} / {size} exact tokens'**
   String acpContextExactTokens(String used, String size);
 
-  /// No description provided for @acpMetricSpeedTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Est. output speed'**
-  String get acpMetricSpeedTitle;
-
-  /// No description provided for @acpMetricSpeedDetail.
-  ///
-  /// In en, this message translates to:
-  /// **'≈ {tokens} tokens · {duration}'**
-  String acpMetricSpeedDetail(String tokens, String duration);
-
   /// No description provided for @acpMetricCostTitle.
   ///
   /// In en, this message translates to:
@@ -14258,30 +14246,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Delta vs previous'**
   String get acpContextDeltaLabel;
-
-  /// No description provided for @acpThroughputDetailSection.
-  ///
-  /// In en, this message translates to:
-  /// **'Latest sample'**
-  String get acpThroughputDetailSection;
-
-  /// No description provided for @acpThroughputFormulaNote.
-  ///
-  /// In en, this message translates to:
-  /// **'Estimated at ~1 token per 4 chars, including initial wait'**
-  String get acpThroughputFormulaNote;
-
-  /// No description provided for @acpThroughputTokensLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Est. output tokens'**
-  String get acpThroughputTokensLabel;
-
-  /// No description provided for @acpThroughputDurationLabel.
-  ///
-  /// In en, this message translates to:
-  /// **'Response time'**
-  String get acpThroughputDurationLabel;
 
   /// No description provided for @acpCostDetailSection.
   ///

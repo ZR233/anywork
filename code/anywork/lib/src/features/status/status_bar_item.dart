@@ -89,6 +89,7 @@ class StatusBarItem extends StatelessWidget {
     this.detailKey,
     this.detailBuilder,
     this.detailMaxWidth = 336,
+    this.showTooltip = true,
     super.key,
   });
 
@@ -99,6 +100,7 @@ class StatusBarItem extends StatelessWidget {
   final Key? detailKey;
   final WidgetBuilder? detailBuilder;
   final double detailMaxWidth;
+  final bool showTooltip;
 
   @override
   Widget build(BuildContext context) {
@@ -140,46 +142,25 @@ class StatusBarItem extends StatelessWidget {
     return Semantics(
       label: label,
       excludeSemantics: true,
-      child: Tooltip(
-        message: label,
-        excludeFromSemantics: true,
-        child: content,
-      ),
+      child: showTooltip
+          ? Tooltip(message: label, excludeFromSemantics: true, child: content)
+          : content,
     );
   }
 }
 
 class TokenThroughputReadout extends StatelessWidget {
-  const TokenThroughputReadout({
-    required this.tokensPerSecond,
-    this.estimated = false,
-    this.triggerKey,
-    this.detailKey,
-    this.detailBuilder,
-    this.detailMaxWidth = 336,
-    super.key,
-  });
+  const TokenThroughputReadout({required this.tokensPerSecond, super.key});
 
   final double? tokensPerSecond;
-  final bool estimated;
-  final Key? triggerKey;
-  final Key? detailKey;
-  final WidgetBuilder? detailBuilder;
-  final double detailMaxWidth;
 
   @override
   Widget build(BuildContext context) {
-    final value = context.tokenThroughputLabel(tokensPerSecond);
-    final text = estimated && tokensPerSecond != null ? '≈ $value' : value;
+    final text = context.tokenThroughputLabel(tokensPerSecond);
     return StatusBarItem(
       icon: Icons.speed_outlined,
       text: text,
-      label:
-          '${estimated ? context.l10n.acpEstimatedOutputSpeed : context.l10n.statusLastConfirmedAgentTokenSpeed}: $text',
-      triggerKey: triggerKey,
-      detailKey: detailKey,
-      detailBuilder: detailBuilder,
-      detailMaxWidth: detailMaxWidth,
+      label: '${context.l10n.statusLastConfirmedAgentTokenSpeed}: $text',
     );
   }
 }

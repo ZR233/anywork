@@ -47,7 +47,6 @@ _DOCS_EXACT = frozenset(
 )
 _DOCS_PREFIXES = (
     "design/",
-    "reports/",
     "site/",
 )
 
@@ -227,7 +226,7 @@ def classify_path(path: str) -> frozenset[str]:
         path in _DOCS_EXACT
         or _has_prefix(path, _DOCS_PREFIXES)
         or (
-            _has_prefix(path, (".agents/", ".claude/"))
+            _has_prefix(path, (".agents/",))
             and path.endswith((".md", ".yml", ".yaml"))
         )
         or (

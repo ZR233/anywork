@@ -6,7 +6,6 @@ import 'package:anywork/src/features/conversation/acp/connectors/acp_composer_co
 import 'package:anywork/src/features/conversation/acp/view_models/acp_content_view_model.dart';
 import 'package:anywork/src/features/conversation/composer/views/start_model_selector_view.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
-import 'package:anywork/src/features/status/status_bar_item.dart';
 import 'package:anywork_client/acp.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/statistics.dart' show StatisticsSample;
@@ -720,17 +719,25 @@ void main() {
           reason: 'Agy produced no text speed sample',
         );
         expect(owner.state.textPerformance, performance);
-        final finalSpeed =
+        final estimatedSpeed =
             performance!.estimatedOutputTokens *
             1000 /
             performance.responseMillis;
+        if (commandArgs case ['acp']) {
+          await scene.until(
+            () => owner.state.measuredTokensPerSecond != null,
+            'Real agy measurements reach the ACP session',
+          );
+        }
+        final measuredSpeed = owner.state.measuredTokensPerSecond;
         await tester.pump();
-        final readout = tester.widget<TokenThroughputReadout>(
-          find.byWidgetPredicate(
-            (widget) => widget is TokenThroughputReadout && widget.estimated,
-          ),
+        final readout = tester.widget<AcpThroughputReadoutView>(
+          find.byType(AcpThroughputReadoutView),
         );
-        expect(readout.tokensPerSecond, closeTo(finalSpeed, 0.0001));
+        expect(
+          readout.tokensPerSecond,
+          closeTo(measuredSpeed ?? estimatedSpeed, 0.0001),
+        );
         expect(observedSpeeds, isNotEmpty, reason: 'No pre-completion speed');
         final statistics = graph.statisticsRepository;
         final demand = statistics.acquireVisibleDemand();
@@ -748,13 +755,14 @@ void main() {
         final sample = samples()!.single;
         expect(sample.completionTokens, performance.estimatedOutputTokens);
         expect(sample.totalResponseMillis, performance.responseMillis);
-        expect(sample.tokensPerSecond, closeTo(finalSpeed, 0.0001));
+        expect(sample.tokensPerSecond, closeTo(estimatedSpeed, 0.0001));
         evidence['textPerformance'] = {
           'liveSamples': observedSpeeds.length,
           'estimatedOutputTokens': performance.estimatedOutputTokens,
           'responseMillis': performance.responseMillis,
-          'tokensPerSecond': finalSpeed,
+          'tokensPerSecond': estimatedSpeed,
         };
+        evidence['measuredTokensPerSecond'] = measuredSpeed;
         demand.release();
         await record('real-agy-speed-visible-and-recorded');
       }

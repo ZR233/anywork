@@ -1,4 +1,5 @@
 //! ACP business resources; membership and preparation remain owned by SessionRuntime.
+mod agy_telemetry;
 mod api;
 
 mod observation;

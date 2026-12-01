@@ -48,8 +48,6 @@ abstract final class AcpViewKeyValues {
       ('acp-context-usage-detail', threadId);
   static (String, String) throughput(String threadId) =>
       ('acp-throughput', threadId);
-  static (String, String) throughputDetail(String threadId) =>
-      ('acp-throughput-detail', threadId);
   static (String, String) cost(String threadId) => ('acp-cost', threadId);
   static (String, String) costDetail(String threadId) =>
       ('acp-cost-detail', threadId);
@@ -498,18 +496,6 @@ abstract class AcpContextDetailViewState with _$AcpContextDetailViewState {
     @Default(false) bool isLive,
     DateTime? updatedAt,
   }) = _AcpContextDetailViewState;
-}
-
-@freezed
-abstract class AcpThroughputDetailViewState
-    with _$AcpThroughputDetailViewState {
-  const factory AcpThroughputDetailViewState({
-    double? tokensPerSecond,
-    int? estimatedOutputTokens,
-    int? responseMillis,
-    @Default(false) bool isLive,
-    DateTime? updatedAt,
-  }) = _AcpThroughputDetailViewState;
 }
 
 @freezed

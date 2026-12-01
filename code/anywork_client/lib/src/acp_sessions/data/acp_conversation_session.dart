@@ -83,6 +83,7 @@ final class AcpConversationState {
     this.previousContextUsed,
     this.latestCost,
     this.textPerformance,
+    this.measuredTokensPerSecond,
     this.metricsLive = false,
     this.serverInfo,
     this.snapshotConfig = const [],
@@ -122,6 +123,10 @@ final class AcpConversationState {
   final BigInt? previousContextUsed;
   final ({double amount, String currency})? latestCost;
   final AcpTextPerformanceView? textPerformance;
+
+  /// The qualified measured rate when no newer text estimate takes precedence.
+  final double? measuredTokensPerSecond;
+
   final bool metricsLive;
   final AcpServerInfoView? serverInfo;
   final List<AcpConfigItemSnapshotView> snapshotConfig;
@@ -211,6 +216,9 @@ final class AcpConversationSession {
   BigInt? _previousContextUsed;
   ({double amount, String currency})? _latestCost;
   AcpTextPerformanceView? _textPerformance;
+  AcpRunIdView? _textPerformanceRun;
+  AcpMeasuredThroughputView? _measuredThroughput;
+  AcpRunIdView? _retainedSpeedThroughRun;
   bool _metricsLive = false;
   AcpServerInfoView? _serverInfo;
   List<AcpConfigItemSnapshotView> _snapshotConfig = const [];
@@ -252,6 +260,11 @@ final class AcpConversationSession {
     previousContextUsed: _previousContextUsed,
     latestCost: _latestCost,
     textPerformance: _textPerformance,
+    measuredTokensPerSecond: switch (_measuredThroughput) {
+      (:final outputTokens, :final responseMillis, run: _, calls: _) =>
+        outputTokens.toDouble() * 1000 / responseMillis.toDouble(),
+      null => null,
+    },
     metricsLive: _metricsLive,
     serverInfo: _serverInfo,
     snapshotConfig: _snapshotConfig,
@@ -357,11 +370,20 @@ final class AcpConversationSession {
         estimatedOutputTokens: perf.estimatedOutputTokens,
         responseMillis: perf.responseMillis,
       );
+      _textPerformanceRun = snapshot.textPerformanceRun;
       if (perf.updatedAt > 0) {
         _textPerformanceUpdatedAt = DateTime.fromMillisecondsSinceEpoch(
           perf.updatedAt * 1000,
           isUtc: true,
         );
+      }
+    }
+    // The resident snapshot is already qualified by the original owner.
+    if (snapshot.measuredThroughput case final throughput?
+        when _hasValidThroughput(throughput)) {
+      _measuredThroughput = throughput;
+      if (_hasObservation == true) {
+        _retainedSpeedThroughRun = throughput.run;
       }
     }
     if (snapshot.serverInfo case final info?) {
@@ -396,7 +418,8 @@ final class AcpConversationSession {
 
   void _event(AcpSessionEventView event) {
     if (event is! AcpUpdateEventView &&
-        event is! AcpActiveSkillsUpdatedEventView) {
+        event is! AcpActiveSkillsUpdatedEventView &&
+        event is! AcpMeasuredThroughputUpdatedEventView) {
       _canMergeMessage = false;
     }
     switch (event) {
@@ -426,25 +449,52 @@ final class AcpConversationSession {
       case AcpPermissionEventView():
         _permissions = List.unmodifiable([..._permissions, event]);
       case AcpCompletedEventView(:final completed):
+        final run = completed.run;
+        // The retained SDK stream orders text before its completion. Advance
+        // this boundary even when the completion is older than the live send.
+        if (_retainedSpeedThroughRun == run) _retainedSpeedThroughRun = null;
+        final previous = _lastCompleted?.run ?? _measuredThroughput?.run;
+        // An older completion cannot clear a newer pending send or roll back
+        // the completed run that qualifies a measurement.
+        if ((_activeRun != null && _activeRun != run) ||
+            run == previous ||
+            _isStaleRun(run, previous) ||
+            _isStaleRun(run, _textPerformanceRun)) {
+          break;
+        }
         _lastCompleted = completed;
-        if (_activeRun == null || _activeRun == completed.run) {
-          if (completed.textPerformance case final perf?) {
-            final now = DateTime.now().toUtc();
-            _textPerformance = perf;
-            _textPerformanceUpdatedAt = now;
-            _snapshotUpdatedAt = now;
-          }
-          if (completed.result case AcpSuccessView<AcpPromptResponseView>(
-            :final value,
-          )) {
-            _completedTurns = (_completedTurns ?? 0) + 1;
-            _lastStopReasonRaw = value.stopReason.name;
-            _snapshotUpdatedAt = DateTime.now().toUtc();
-          }
-          _pendingUserEcho = null;
-          _activeRun = null;
-          _sendPending = false;
-          _permissions = const [];
+        if (completed.textPerformance case final perf?) {
+          _useTextPerformance(perf, run);
+        }
+        if (completed.result case AcpSuccessView<AcpPromptResponseView>(
+          :final value,
+        )) {
+          _completedTurns = (_completedTurns ?? 0) + 1;
+          _lastStopReasonRaw = value.stopReason.name;
+          _snapshotUpdatedAt = DateTime.now().toUtc();
+        }
+        _pendingUserEcho = null;
+        _activeRun = null;
+        _sendPending = false;
+        _permissions = const [];
+      case AcpMeasuredThroughputUpdatedEventView(:final throughput):
+        if (_lastCompleted
+            case AcpCompletedRunView(
+              :final run,
+              result: AcpSuccessView<AcpPromptResponseView>(
+                value: AcpPromptResponseView(
+                  stopReason: AcpStopReasonView.endTurn,
+                ),
+              ),
+            )
+            when run == throughput.run &&
+                _hasObservation == true &&
+                !_disconnected &&
+                !_sendPending &&
+                _activeRun == null &&
+                !_isStaleRun(run, _textPerformanceRun) &&
+                _hasValidThroughput(throughput)) {
+          _measuredThroughput = throughput;
         }
       case AcpWorkflowStateUpdatedEventView(:final state):
         _acceptWorkflowState(state);
@@ -453,17 +503,66 @@ final class AcpConversationSession {
       case AcpGapEventView(:final gap):
         _observationGap = gap;
         _loseObservation();
-      case AcpUpdateEventView(:final update, :final textPerformance):
-        if (textPerformance != null) {
-          final now = DateTime.now().toUtc();
-          _textPerformance = textPerformance;
-          _textPerformanceUpdatedAt = now;
+      case AcpUpdateEventView(
+        :final update,
+        :final textPerformance,
+        :final textPerformanceRun,
+      ):
+        if (textPerformance != null &&
+            _useTextPerformance(textPerformance, textPerformanceRun)) {
           _metricsLive =
               !(_history == AcpConversationHistory.loadReplay && !_ready);
-          _snapshotUpdatedAt = now;
         }
         _update(update.update);
     }
+  }
+
+  static bool _hasValidThroughput(AcpMeasuredThroughputView throughput) =>
+      throughput.outputTokens > BigInt.zero &&
+      throughput.responseMillis > BigInt.zero &&
+      throughput.calls > BigInt.zero;
+
+  static bool _isStaleRun(AcpRunIdView run, AcpRunIdView? reference) =>
+      reference != null &&
+      (run.instance != reference.instance || run.sequence < reference.sequence);
+
+  bool _useTextPerformance(
+    AcpTextPerformanceView performance,
+    AcpRunIdView? run,
+  ) {
+    if (run == null) {
+      if (_retainedSpeedThroughRun != null) return false;
+    } else {
+      if (_isStaleRun(run, _textPerformanceRun) ||
+          _isStaleRun(run, _lastCompleted?.run) ||
+          _isStaleRun(run, _activeRun) ||
+          _isStaleRun(run, _measuredThroughput?.run)) {
+        return false;
+      }
+      // A snapshot can already contain a later sample from this same run.
+      final previous = _textPerformance;
+      if (run == _textPerformanceRun &&
+          previous != null &&
+          (performance == previous ||
+              performance.responseMillis < previous.responseMillis ||
+              performance.estimatedOutputTokens <
+                  previous.estimatedOutputTokens)) {
+        return false;
+      }
+      _textPerformanceRun = run;
+    }
+
+    final now = DateTime.now().toUtc();
+    _textPerformance = performance;
+    _textPerformanceUpdatedAt = now;
+    _snapshotUpdatedAt = now;
+    if (!_disconnected &&
+        performance.estimatedOutputTokens > 0 &&
+        performance.responseMillis > 0 &&
+        _measuredThroughput?.run != run) {
+      _measuredThroughput = null;
+    }
+    return true;
   }
 
   void _mode(AcpModeId id) {

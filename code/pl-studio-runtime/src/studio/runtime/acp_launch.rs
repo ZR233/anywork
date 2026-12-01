@@ -1,7 +1,7 @@
 //! One preparation boundary for authentication and business ACP processes.
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use tokio_util::sync::CancellationToken;
 
@@ -15,6 +15,153 @@ pub(super) struct ResolvedAcpLaunch {
     pub env: BTreeMap<OsString, OsString>,
     pub expected_server_version: Option<String>,
     pub template: Option<AcpProvider>,
+}
+
+/// Data layout candidates derived from the actual spawned command. A candidate
+/// still needs the ACP peer's identity and a matching session archive.
+#[derive(Clone)]
+pub(super) struct AcpThroughputSource {
+    pub(super) conversations: PathBuf,
+    pub(super) archive: AntigravityArchive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AntigravityArchive {
+    Cli,
+    Standalone,
+}
+
+impl AntigravityArchive {
+    pub(super) fn peer_name(self) -> &'static str {
+        match self {
+            Self::Cli => "Antigravity ACP Server",
+            Self::Standalone => "antigravity-acp",
+        }
+    }
+}
+
+impl ResolvedAcpLaunch {
+    pub(super) fn throughput_source(&self) -> Option<AcpThroughputSource> {
+        let program = self.program.file_name()?.to_str()?;
+        let cli = program.eq_ignore_ascii_case("agy") || program.eq_ignore_ascii_case("agy.exe");
+        let standalone = ["agy_acp_server", "agy_acp_server.par", "agy_acp_server.exe"]
+            .iter()
+            .any(|name| program.eq_ignore_ascii_case(name));
+        let args = match self.args.as_slice() {
+            [subcommand, args @ ..] if cli && subcommand == "acp" => args,
+            args if standalone => args,
+            _ => return None,
+        };
+        // Only support deterministic store selection. Unknown flags could select
+        // another process or store, so they leave the existing estimate in use.
+        let mut gemini_dir = OsStr::new(".gemini");
+        let (mut app_dir, archive) = if cli {
+            (OsStr::new("antigravity-cli"), AntigravityArchive::Cli)
+        } else {
+            (
+                OsStr::new("antigravity-acp"),
+                AntigravityArchive::Standalone,
+            )
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let (flag, value) = arg.split_once('=').unwrap_or((arg, ""));
+            match flag {
+                "--gemini-dir" | "--gemini_dir" | "--app-data-dir" | "--app_data_dir"
+                | "--log-file" | "--cli_log_file"
+                    if cli =>
+                {
+                    let value = if arg.contains('=') {
+                        value
+                    } else {
+                        args.next()?
+                    };
+                    if value.is_empty() || value.starts_with('-') {
+                        return None;
+                    }
+                    match flag {
+                        "--gemini-dir" | "--gemini_dir" => gemini_dir = OsStr::new(value),
+                        "--app-data-dir" | "--app_data_dir" => app_dir = OsStr::new(value),
+                        _ => {}
+                    }
+                }
+                "--uid" if standalone && arg == "--uid=" => {}
+                "--stdio" | "--disable-telemetry" | "--disable_telemetry"
+                    if value.is_empty() || matches!(value, "true" | "false") => {}
+                _ => return None,
+            }
+        }
+        let home_name = OsStr::new(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+        let home = self.env.iter().find_map(|(key, value)| {
+            (key == home_name || (cfg!(windows) && key.eq_ignore_ascii_case(home_name)))
+                .then_some(value)
+        })?;
+        let home = Path::new(home);
+        let gemini_dir = Path::new(gemini_dir);
+        let app_dir = Path::new(app_dir);
+        if !home.is_absolute() || !is_directory_name(gemini_dir) || !is_directory_name(app_dir) {
+            return None;
+        }
+        Some(AcpThroughputSource {
+            conversations: home.join(gemini_dir).join(app_dir).join("conversations"),
+            archive,
+        })
+    }
+}
+
+fn is_directory_name(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
+#[cfg(test)]
+#[test]
+fn throughput_source_requires_a_known_program_and_explicit_store_layout() {
+    let home = std::env::current_dir().unwrap();
+    let resolve = |program: &str, args: &[&str]| {
+        let launch = ResolvedAcpLaunch {
+            program: home.join(program),
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            env: BTreeMap::from([(
+                if cfg!(windows) { "USERPROFILE" } else { "HOME" }.into(),
+                home.as_os_str().to_owned(),
+            )]),
+            expected_server_version: None,
+            template: None,
+        };
+        launch
+            .throughput_source()
+            .map(|source| (source.conversations, source.archive))
+    };
+    assert_eq!(
+        resolve("agy", &["acp"]),
+        Some((
+            home.join(".gemini/antigravity-cli/conversations"),
+            AntigravityArchive::Cli
+        ))
+    );
+    assert_eq!(
+        resolve("agy_acp_server.par", &["--uid="]),
+        Some((
+            home.join(".gemini/antigravity-acp/conversations"),
+            AntigravityArchive::Standalone
+        ))
+    );
+    for (program, args) in [
+        ("other", &["acp"][..]),
+        ("agy", &["--version"][..]),
+        ("agy", &["acp", "--app-data-dir=../another"][..]),
+        (
+            "agy",
+            &["acp", "--include-default-customizations=false"][..],
+        ),
+        (
+            "agy_acp_server.par",
+            &["--uid=", "--app-data-dir=agy-data"][..],
+        ),
+    ] {
+        assert_eq!(resolve(program, args), None, "{program} {args:?}");
+    }
 }
 
 pub(super) enum AcpLaunchError {

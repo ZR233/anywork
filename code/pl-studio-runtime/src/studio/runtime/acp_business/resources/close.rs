@@ -28,6 +28,7 @@ impl AcpResources {
             && owned.activity_join.is_none()
             && owned.title_join.is_none()
             && owned.report_join.is_none()
+            && owned.throughput_join.is_none()
             && host_mcp.is_none()
             && workspace_complete;
         let closed_account = if local_complete {
@@ -55,6 +56,14 @@ impl AcpResources {
     }
 
     async fn close_unpublished_and_projections(&self, owned: &mut Owned) {
+        if let Some(join) = owned.throughput_join.as_mut()
+            && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
+        {
+            owned.throughput_join = None;
+            if let Err(error) = result {
+                owned.driver_error = Some(format!("ACP throughput projection failed: {error}"));
+            }
+        }
         if let Some(join) = owned.activity_join.as_mut()
             && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
         {

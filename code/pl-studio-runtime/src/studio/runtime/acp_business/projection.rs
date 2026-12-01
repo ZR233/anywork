@@ -174,7 +174,10 @@ fn active_config_items(
     Vec::new()
 }
 
-pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSnapshot> {
+pub(super) fn info_snapshot(
+    snapshot: &sdk::Snapshot,
+    measured_throughput: Option<AcpMeasuredThroughput>,
+) -> Option<AcpSessionInfoSnapshot> {
     let usage = snapshot.latest_usage.map(|u| AcpUsageSnapshot {
         used: u.used,
         size: u.size,
@@ -206,6 +209,7 @@ pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSn
     if usage.is_none()
         && cost.is_none()
         && text_performance.is_none()
+        && measured_throughput.is_none()
         && last_stop_reason.is_none()
         && server.is_none()
         && active_config.is_empty()
@@ -223,6 +227,10 @@ pub(super) fn info_snapshot(snapshot: &sdk::Snapshot) -> Option<AcpSessionInfoSn
         usage,
         cost,
         text_performance,
+        text_performance_run: snapshot
+            .latest_text_performance
+            .map(|sample| run(sample.run)),
+        measured_throughput,
         last_stop_reason,
         server_info: server,
         active_config,
@@ -236,8 +244,9 @@ pub(super) fn snapshot(
     snapshot: sdk::Snapshot,
     workflow_state: Option<AcpWorkflowStateSnapshot>,
     active_skills: Vec<String>,
+    measured_throughput: Option<AcpMeasuredThroughput>,
 ) -> AcpBusinessSnapshot {
-    let info = info_snapshot(&snapshot);
+    let info = info_snapshot(&snapshot, measured_throughput);
     AcpBusinessSnapshot {
         target,
         acp_session_id: snapshot.session_id.map(|id| id.to_string()),
@@ -315,7 +324,7 @@ mod tests {
 
     #[test]
     fn info_snapshot_returns_none_when_empty_and_projects_metrics_and_configs() {
-        assert!(info_snapshot(&empty_sdk_snapshot()).is_none());
+        assert!(info_snapshot(&empty_sdk_snapshot(), None).is_none());
 
         let mut sdk_snap = empty_sdk_snapshot();
         sdk_snap.server_info =
@@ -331,6 +340,10 @@ mod tests {
             updated_at: 1_700_000_010,
         });
         sdk_snap.latest_text_performance = Some(sdk::TimedTextPerformance {
+            run: sdk::RunId {
+                instance: 1,
+                sequence: 3,
+            },
             performance: sdk::TextPerformance {
                 characters: 160,
                 response_millis: 1_000,
@@ -349,6 +362,7 @@ mod tests {
             summary: String::new(),
             truncated: false,
             text_performance: None,
+            successful_prompt_window: None,
         });
         sdk_snap.config_options = Some(vec![
             SessionConfigOption::new(
@@ -370,7 +384,7 @@ mod tests {
             ),
         ]);
 
-        let info = info_snapshot(&sdk_snap).expect("populated snapshot");
+        let info = info_snapshot(&sdk_snap, None).expect("populated snapshot");
         assert_eq!(
             info.usage.as_ref().map(|u| (u.used, u.size)),
             Some((48_000, 200_000))
@@ -407,7 +421,7 @@ mod tests {
                 SessionMode::new("act", "Act Mode"),
             ],
         ));
-        let info = info_snapshot(&sdk_snap).expect("legacy modes snapshot");
+        let info = info_snapshot(&sdk_snap, None).expect("legacy modes snapshot");
         assert_eq!(info.active_config.len(), 1);
         assert_eq!(info.active_config[0].id, "mode");
         assert_eq!(info.active_config[0].value_id, "act");

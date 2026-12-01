@@ -1,6 +1,9 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../connectors/timeline_media_connector.dart';
+import '../state/chat_item_presentation.dart';
+import '../view_models/timeline_view_model.dart';
 import 'live_status_surface_view.dart';
 import 'live_status_view_model.dart';
 
@@ -19,6 +22,42 @@ class LiveStatusBar extends ConsumerWidget {
       viewportKey: ValueKey(threadId),
       state: view.state,
       bodyBuilder: bodyBuilder,
+      attachmentBuilder: (item) =>
+          _LiveStatusAttachments(threadId: threadId, item: item),
+    );
+  }
+}
+
+class _LiveStatusAttachments extends ConsumerWidget {
+  const _LiveStatusAttachments({required this.threadId, required this.item});
+
+  final String threadId;
+  final ChatItemPresentation item;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Only mounted attachments observe timeline display changes, and only when
+    // a Reset replaces their generation.
+    final generation = ref.watch(
+      timelineViewModelProvider(threadId)
+          .select((state) => state.asData?.value?.generation),
+    );
+    final owner = ref.read(timelineSessionOwnerProvider);
+    final lease = owner.lease(threadId);
+    if (lease == null) return const SizedBox.shrink();
+
+    bool isActive() =>
+        identical(owner.lease(threadId), lease) &&
+        lease.canRead &&
+        lease.generation == generation;
+    if (!isActive()) return const SizedBox.shrink();
+
+    return TimelineAttachmentsConnector(
+      key: ValueKey((lease, generation, item.id)),
+      item: item,
+      resources: lease.imageResources,
+      readAttachment: (id) => owner.client.readAttachmentBytes(threadId, id),
+      isActive: isActive,
     );
   }
 }
