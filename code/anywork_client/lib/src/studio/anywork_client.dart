@@ -179,16 +179,17 @@ class AnyworkClient {
 
   /// Opens the directory's original ACP member, never a replacement session.
   ///
-  /// A resident display owner is reused. Cold opens explicitly load history;
-  /// callers may instead request resume, which does not promise a transcript.
+  /// A healthy resident display owner is reused. Recovery negotiates Load
+  /// before Resume and never creates a replacement remote session.
+  /// Omitting [resume] recovers; explicit false/true keeps Load/Resume intent.
   Future<AcpConversationSession> openAcpConversation(
     String threadId, {
-    bool resume = false,
+    bool? resume,
   }) async {
     _ensureOpen();
     final sessions = acpSessions;
     final resident = sessions.conversationForThread(threadId);
-    if (resident != null) return resident;
+    if (resident != null && !resident.canRecover) return resident;
     final association = await _acpAssociation(threadId);
     return sessions.openConversation(
       OpenAcpSessionRequestView(
@@ -196,13 +197,17 @@ class AnyworkClient {
         expectedConnectionRevision: association.revision,
         workspaceId: association.row.workspaceId,
         threadId: threadId,
-        intent: resume
-            ? AcpResumeIntentView(
-                AcpRemoteSessionId(association.reference.acpSessionId),
-              )
-            : AcpLoadIntentView(
-                AcpRemoteSessionId(association.reference.acpSessionId),
-              ),
+        intent: switch (resume) {
+          true => AcpResumeIntentView(
+            AcpRemoteSessionId(association.reference.acpSessionId),
+          ),
+          false => AcpLoadIntentView(
+            AcpRemoteSessionId(association.reference.acpSessionId),
+          ),
+          null => AcpRecoverIntentView(
+            AcpRemoteSessionId(association.reference.acpSessionId),
+          ),
+        },
       ),
     );
   }

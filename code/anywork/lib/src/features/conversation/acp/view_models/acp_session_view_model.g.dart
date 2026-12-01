@@ -33,7 +33,7 @@ final class AcpConversationOwnerProvider
     required AcpConversationOwnerFamily super.from,
     required String super.argument,
   }) : super(
-         retry: null,
+         retry: _neverRetryAcpOpen,
          name: r'acpConversationOwnerProvider',
          isAutoDispose: true,
          dependencies: null,
@@ -74,7 +74,7 @@ final class AcpConversationOwnerProvider
 }
 
 String _$acpConversationOwnerHash() =>
-    r'ba17fce025785b872026e6d26ad8ded742c2a8f0';
+    r'9a2ff39297ea28256795703aa24b4110aac59adf';
 
 /// Admits through the application's exact directory identity. Re-entering a
 /// page borrows the existing Client owner; Ref never closes business membership.
@@ -83,7 +83,7 @@ final class AcpConversationOwnerFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<AcpConversationSession>, String> {
   AcpConversationOwnerFamily._()
     : super(
-        retry: null,
+        retry: _neverRetryAcpOpen,
         name: r'acpConversationOwnerProvider',
         dependencies: null,
         $allTransitiveDependencies: null,

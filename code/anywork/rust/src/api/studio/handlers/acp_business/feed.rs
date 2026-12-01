@@ -47,6 +47,8 @@ impl Source {
             accepted: Some(AcpSessionFrame::Accepted {
                 target: opened.target,
                 has_observation,
+                history_incomplete: opened.history_incomplete,
+                active_run: opened.active_run,
                 info_snapshot: opened.info_snapshot.map(Box::new),
                 workflow_state: opened.workflow_state.map(Box::new),
                 active_skills: opened.active_skills,
@@ -395,6 +397,8 @@ mod tests {
                     instance: 41,
                 },
                 has_observation: false,
+                history_incomplete: false,
+                active_run: None,
                 info_snapshot: None,
                 workflow_state: None,
                 active_skills: vec![],

@@ -58,6 +58,7 @@ typedef AcpConversationUsage = ({
 final class AcpConversationState {
   const AcpConversationState._({
     this.target,
+    this.contentTarget,
     this.capabilities,
     this.remoteSessionId,
     this.ready = false,
@@ -98,6 +99,10 @@ final class AcpConversationState {
   });
 
   final AcpSessionTargetView? target;
+
+  /// The instance that produced [content], including while recovery displays
+  /// the last available history from a retired instance.
+  final AcpSessionTargetView? contentTarget;
   final AcpAgentCapabilitiesView? capabilities;
   final AcpRemoteSessionId? remoteSessionId;
   final bool ready;
@@ -155,18 +160,38 @@ final class AcpConversationSession {
   AcpConversationSession._(
     this._client,
     this._observation,
-    AcpOpenIntentView intent,
-  ) : _history = switch (intent) {
-        AcpNewIntentView() ||
-        AcpDraftIntentView() => AcpConversationHistory.newSession,
-        AcpLoadIntentView() => AcpConversationHistory.loadReplay,
-        AcpResumeIntentView() => AcpConversationHistory.resumedWithoutHistory,
-      } {
+    AcpOpenIntentView intent, {
+    List<AcpConversationContentItem>? retainedContent,
+    AcpSessionTargetView? retainedContentTarget,
+    AcpSessionTargetView? previousTarget,
+    AcpCompletedRunView? previousCompleted,
+    AcpObservationGapView? previousGap,
+  }) : _recovering = intent is AcpRecoverIntentView,
+       _retainedContent = retainedContent,
+       _retainedContentTarget = retainedContentTarget,
+       _previousTarget = previousTarget,
+       _previousCompleted = previousCompleted,
+       _previousGap = previousGap,
+       _history = switch (intent) {
+         AcpNewIntentView() ||
+         AcpDraftIntentView() => AcpConversationHistory.newSession,
+         AcpLoadIntentView() => AcpConversationHistory.loadReplay,
+         AcpResumeIntentView() => AcpConversationHistory.resumedWithoutHistory,
+         AcpRecoverIntentView() => AcpConversationHistory.incomplete,
+       } {
     _publish();
   }
 
   final AcpSessionClient _client;
   final AcpSessionObservation _observation;
+  final bool _recovering;
+  final AcpSessionTargetView? _retainedContentTarget;
+  final AcpSessionTargetView? _previousTarget;
+  final AcpCompletedRunView? _previousCompleted;
+  final AcpObservationGapView? _previousGap;
+  bool _historyIncomplete = false;
+  List<AcpConversationContentItem>? _retainedContent;
+  bool _openFailed = false;
   final Completer<void> _accepted = Completer<void>();
   late final LatestValue<AcpConversationState> _source = LatestValue(
     _snapshot(),
@@ -233,8 +258,14 @@ final class AcpConversationSession {
   AcpConversationState get state => _source.value;
   ValueObservation<AcpConversationState> get source => _source;
 
+  /// Only a confirmed failed open or invalidated observation can be replaced.
+  /// An ended pull without an observation cannot supply Ready or live state;
+  /// a later explicit action may try to acquire the observation again.
+  bool get canRecover => _openFailed || _disconnected || _observationEnded;
+
   AcpConversationState _snapshot() => AcpConversationState._(
     target: _target,
+    contentTarget: _retainedContent == null ? _target : _retainedContentTarget,
     capabilities: _capabilities,
     remoteSessionId: _remoteSessionId,
     ready: _ready,
@@ -250,7 +281,7 @@ final class AcpConversationSession {
     disconnected: _disconnected,
     hasObservation: _hasObservation,
     history: _history,
-    content: _content,
+    content: _retainedContent ?? _content,
     configOptions: _configOptions,
     modes: _modes,
     plan: _plan,
@@ -293,6 +324,17 @@ final class AcpConversationSession {
         final frame = await _observation.next();
         if (_disposing) break;
         if (frame == null) {
+          if (_hasObservation == false) {
+            // Another consumer can own a healthy SDK observation. Settled
+            // confirms membership, not readiness of this display owner.
+            await _observation.close();
+            _ready = false;
+            _openFailed = true;
+            _error ??= AcpBusinessFailureView(
+              kind: AcpBusinessFailureKindView.notReady,
+              message: 'The ACP session observation is unavailable',
+            );
+          }
           _observationEnded = true;
           if (_hasObservation != false) _loseObservation();
           if (!_accepted.isCompleted) {
@@ -305,6 +347,8 @@ final class AcpConversationSession {
           case AcpAcceptedFrameView(
             :final target,
             :final hasObservation,
+            :final historyIncomplete,
+            :final activeRun,
             :final infoSnapshot,
             :final workflowState,
             :final activeSkills,
@@ -312,8 +356,25 @@ final class AcpConversationSession {
             if (_target != null) throw StateError('Duplicate ACP Accepted');
             _target = target;
             _hasObservation = hasObservation;
-            if (!hasObservation) {
+            final sameInstance = target == _previousTarget;
+            // One real terminal fact survives observation handoff only within
+            // the exact product instance. Live run/responders come from Accepted.
+            if (sameInstance) _lastCompleted = _previousCompleted;
+            _historyIncomplete = historyIncomplete || sameInstance;
+            // Reobserving a live SDK does not replay its transcript. Keep the
+            // previously visible window, but never copy old run/responders.
+            if (sameInstance && _retainedContentTarget == target) {
+              _content = _retainedContent ?? const [];
+              _retainedContent = null;
+              _observationGap = _previousGap;
+            }
+            _activeRun = activeRun;
+            if (_historyIncomplete) {
+              _history = AcpConversationHistory.incomplete;
+            } else if (!hasObservation) {
               _history = AcpConversationHistory.residentWithoutObservation;
+            } else if (_recovering) {
+              _acceptRecoveryHistory();
             }
             if (infoSnapshot != null) {
               _applyInfoSnapshot(infoSnapshot);
@@ -325,9 +386,16 @@ final class AcpConversationSession {
             _accepted.complete();
           case AcpSettledFrameView(:final result):
             _openPending = false;
-            if (result case AcpFailureView(:final error)) _error = error;
+            if (result case AcpFailureView(:final error)) {
+              _error = error;
+              _openFailed = true;
+              _ready = false;
+            }
           case AcpEventFrameView(:final event):
             _event(event);
+        }
+        if (_ready && !_openPending && !_openFailed) {
+          _retainedContent = null;
         }
         _publish();
       }
@@ -425,6 +493,7 @@ final class AcpConversationSession {
     switch (event) {
       case AcpInitializedEventView(:final capabilities, :final serverInfo):
         _capabilities = capabilities;
+        if (_recovering && _target != null) _acceptRecoveryHistory();
         if (serverInfo != null) {
           _serverInfo = serverInfo;
         }
@@ -434,6 +503,7 @@ final class AcpConversationSession {
         _configOptions = response.configOptions;
         _modes = response.modes;
       case AcpFailedEventView(:final error):
+        _openFailed = true;
         _metricsLive = false;
         _pendingUserEcho = null;
         _ready = false;
@@ -521,6 +591,17 @@ final class AcpConversationSession {
       throughput.outputTokens > BigInt.zero &&
       throughput.responseMillis > BigInt.zero &&
       throughput.calls > BigInt.zero;
+
+  void _acceptRecoveryHistory() {
+    if (_historyIncomplete || _hasObservation == false) return;
+    final capabilities = _capabilities;
+    if (capabilities == null) return;
+    // Only a new runtime performs the Recover capability negotiation. An
+    // Accepted reattachment explicitly marks history incomplete instead.
+    _history = capabilities.loadSession
+        ? AcpConversationHistory.loadReplay
+        : AcpConversationHistory.resumedWithoutHistory;
+  }
 
   static bool _isStaleRun(AcpRunIdView run, AcpRunIdView? reference) =>
       reference != null &&
@@ -1027,10 +1108,14 @@ final class AcpConversationSession {
     return result;
   }
 
-  Future<void> _dispose() async {
+  Future<void> _retireObservation() async {
     _disposing = true;
     await _observation.close();
     await _pump;
+  }
+
+  Future<void> _dispose() async {
+    await _retireObservation();
     if (!_released) {
       _released = true;
       _source.close();

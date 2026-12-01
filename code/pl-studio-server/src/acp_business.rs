@@ -918,16 +918,48 @@ mod tests {
                 ensure!(
                     after_drop.ready && !after_drop.closing && after_drop.active_run == Some(run)
                 );
+                let mut recovered = Sse::new(
+                    server
+                        .post(
+                            "open",
+                            &serde_json::json!({
+                                "accountId": "business-peer",
+                                "expectedConnectionRevision": fixture.revision,
+                                "workspaceId": fixture.workspace.id,
+                                "threadId": target.thread_id,
+                                "intent": {"kind": "recover", "sessionId": "remote-one"}
+                            }),
+                        )
+                        .await?,
+                )?;
+                let Some(AcpSessionFrame::Accepted {
+                    target: recovered_target,
+                    has_observation: true,
+                    history_incomplete: true,
+                    active_run: Some(observed_run),
+                    ..
+                }) = recovered.next().await?
+                else {
+                    anyhow::bail!("Recover did not reattach to the active session");
+                };
+                ensure!(recovered_target == target && observed_run == run);
+                initialized(&mut recovered).await?;
+                published(&mut recovered).await?;
                 std::fs::write(fixture.home.path().join("release"), "")?;
                 let completed = loop {
-                    let snapshot: AcpBusinessSnapshot = server.json("snapshot", &target).await?;
-                    if let Some(completed) = snapshot.last_completed {
+                    let frame = recovered
+                        .next()
+                        .await?
+                        .context("recovery stream ended during prompt")?;
+                    if let AcpSessionFrame::Event { event } = frame
+                        && let AcpSessionEvent::Completed { completed } = *event
+                    {
                         break completed;
                     }
-                    sleep(Duration::from_millis(10)).await;
                 };
                 ensure!(completed.run == run && completed.result.is_ok());
                 ensure!(completed.summary == "actual answer");
+                drop(recovered);
                 let close = closed(&server, &target).await?;
                 ensure!(close.last_completed.as_ref().map(|done| done.run) == Some(run));
                 // Closing a member retains the shared account process; finish verifies its final exit.
@@ -985,6 +1017,13 @@ mod tests {
                         == 2
                 );
                 ensure!(!methods.lines().any(|method| method == "session/new"));
+                ensure!(
+                    methods
+                        .lines()
+                        .filter(|method| *method == "session/prompt")
+                        .count()
+                        == 1
+                );
                 Ok::<_, anyhow::Error>(())
             }))
             .catch_unwind()

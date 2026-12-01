@@ -52,6 +52,9 @@ for line in sys.stdin:
         # Ordinary lifecycle cases use HTTP so they do not require the separately
         # packaged stdio executable. Dedicated stdio cases exercise that transport.
         capabilities={'loadSession':True, 'mcpCapabilities':{'http': mode != 'mcp-stdio'}, 'sessionCapabilities':{'close':{}}}
+        if mode == 'resume-only':
+            capabilities['loadSession'] = False
+            capabilities['sessionCapabilities']['resume'] = {}
         if mode == 'session-titles':
             capabilities['sessionCapabilities']['list'] = {}
         version_path=root / 'server-version'
@@ -160,6 +163,8 @@ for line in sys.stdin:
         if (root / 'mode').read_text() == 'prompt-fail':
             emit({'jsonrpc':'2.0','id':rid,'error':{'code':-32603,'message':'prompt failed'}})
             continue
+        if (root / 'mode').read_text() == 'prompt-exit':
+            sys.exit(0)
         if (root / 'mode').read_text() == 'prompt-hold':
             (root / 'prompting').write_text('received')
             while not (root / 'release').exists():

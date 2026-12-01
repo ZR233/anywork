@@ -74,7 +74,13 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
     );
     final asyncState = ref.watch(acpConversationStateProvider(threadId));
     final state = asyncState.value;
-    if (!_interruptCommandPending && state?.activeRun != _interruptRun) {
+    final canRecover =
+        asyncState.hasError ||
+        state?.disconnected == true ||
+        state?.observationEnded == true ||
+        (state?.error != null && state?.ready != true);
+    if (!_interruptCommandPending &&
+        (state?.activeRun != _interruptRun || canRecover)) {
       _interruptRun = null;
     }
     final interrupting = _interruptCommandPending || _interruptRun != null;
@@ -93,17 +99,19 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       embeddedCap: caps?.embeddedContext ?? false,
     );
 
-    final blocker = _computeBlocker(
-      hasState: session.hasState,
-      disconnected: session.disconnected,
-      observationEnded: session.observationEnded,
-      openPending: session.openPending,
-      ready: session.ready,
-      configPending: session.configPending,
-      configError: session.configError,
-      sendPending: session.sendPending,
-      isRunning: session.isRunning,
-    );
+    final blocker = draft.isSubmissionPending && canRecover
+        ? const AcpComposerBlocker(kind: AcpComposerBlockerKind.initializing)
+        : _computeBlocker(
+            hasState: session.hasState || asyncState.hasError,
+            disconnected: session.disconnected,
+            observationEnded: session.observationEnded,
+            openPending: session.openPending,
+            ready: session.ready,
+            configPending: session.configPending,
+            configError: session.configError,
+            sendPending: session.sendPending,
+            isRunning: session.isRunning,
+          );
     final canAttach =
         session.ready &&
         !session.disconnected &&
@@ -137,8 +145,11 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       localCapabilities: localCapabilities,
       remoteCapabilities: remoteCapabilities,
       supportsImagePaste: canAttach && session.imageCap,
-      canSend: blocker == null && !draft.isSubmissionPending && !interrupting,
-      isRunning: session.isRunning,
+      canSend:
+          (blocker == null || canRecover) &&
+          !draft.isSubmissionPending &&
+          !interrupting,
+      isRunning: session.isRunning && !canRecover,
       interrupting: interrupting,
       canInterrupt:
           session.isRunning &&

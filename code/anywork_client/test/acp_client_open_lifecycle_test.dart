@@ -260,72 +260,80 @@ void main() {
     await harness.close();
   });
 
-  test(
-    'late summaries supply their real revision once and resident is reused',
-    () async {
-      final harness = _Harness();
-      addTearDown(harness.close);
-      final source = ControlledAcpObservation([
-        AcpAcceptedFrameView(
-          target: AcpSessionTargetView(
-            sessionId: 'session',
-            agentId: 'agent',
-            threadId: 'thread',
-            instance: BigInt.from(73),
-          ),
-          hasObservation: true,
-        ),
-      ]);
-      harness.port.sources.add(source);
-      final opening = harness.client.openAcpConversation('thread');
-      final accountObservation = await harness.metadataDelivered().timeout(
-        _budget,
-      );
-      expect(harness.port.calls, isEmpty);
-      harness.transport.emitAccount(
-        AccountSummariesFrame(testStamp('settings', 4), const [
-          AccountSummary(
-            identity: AcpAccountIdentity('account'),
-            name: 'Agent service',
-            isDefault: false,
-            acpEnabled: true,
-            acpConnectionRevision: 37,
-            capabilities: AccountCapabilities(
-              setDefault: false,
-              edit: true,
-              remove: true,
-              queryUsage: false,
-              syncModels: false,
-              editModels: false,
-              acpAuth: true,
+  for (final resume in <bool?>[null, false, true]) {
+    test(
+      'late summaries supply their real revision once; intent=$resume and resident is reused',
+      () async {
+        final harness = _Harness();
+        addTearDown(harness.close);
+        final source = ControlledAcpObservation([
+          AcpAcceptedFrameView(
+            target: AcpSessionTargetView(
+              sessionId: 'session',
+              agentId: 'agent',
+              threadId: 'thread',
+              instance: BigInt.from(73),
             ),
+            hasObservation: true,
           ),
-        ]),
-      );
-      final owner = await opening.timeout(_budget);
-      expect(await harness.client.openAcpConversation('thread'), same(owner));
-      expect(harness.client.hasAcpConversation('thread'), isTrue);
-      final call = harness.port.calls.single;
-      expect(call.$1, 'open');
-      final request = call.$2 as OpenAcpSessionRequestView;
-      expect(request.accountId, 'account');
-      expect(request.expectedConnectionRevision, BigInt.from(37));
-      expect(request.workspaceId, 'workspace');
-      expect(request.threadId, 'thread');
-      expect(
-        request.intent,
-        isA<AcpLoadIntentView>().having(
-          (intent) => intent.sessionId,
-          'sessionId',
-          const AcpRemoteSessionId('remote'),
-        ),
-      );
-      expect(accountObservation.closed, isTrue);
-      expect(accountObservation.closeCalls, 1);
-      expect(harness.transport.directoryCloseCalls, 1);
-      await harness.close();
-      expect(source.closeSignals, 1);
-      expect(source.closes, 1);
-    },
-  );
+        ]);
+        harness.port.sources.add(source);
+        final opening = harness.client.openAcpConversation(
+          'thread',
+          resume: resume,
+        );
+        final accountObservation = await harness.metadataDelivered().timeout(
+          _budget,
+        );
+        expect(harness.port.calls, isEmpty);
+        harness.transport.emitAccount(
+          AccountSummariesFrame(testStamp('settings', 4), const [
+            AccountSummary(
+              identity: AcpAccountIdentity('account'),
+              name: 'Agent service',
+              isDefault: false,
+              acpEnabled: true,
+              acpConnectionRevision: 37,
+              capabilities: AccountCapabilities(
+                setDefault: false,
+                edit: true,
+                remove: true,
+                queryUsage: false,
+                syncModels: false,
+                editModels: false,
+                acpAuth: true,
+              ),
+            ),
+          ]),
+        );
+        final owner = await opening.timeout(_budget);
+        expect(await harness.client.openAcpConversation('thread'), same(owner));
+        expect(harness.client.hasAcpConversation('thread'), isTrue);
+        final call = harness.port.calls.single;
+        expect(call.$1, 'open');
+        final request = call.$2 as OpenAcpSessionRequestView;
+        expect(request.accountId, 'account');
+        expect(request.expectedConnectionRevision, BigInt.from(37));
+        expect(request.workspaceId, 'workspace');
+        expect(request.threadId, 'thread');
+        final remote = switch (request.intent) {
+          AcpRecoverIntentView(:final sessionId) when resume == null =>
+            sessionId,
+          AcpLoadIntentView(:final sessionId) when resume == false => sessionId,
+          AcpResumeIntentView(:final sessionId) when resume == true =>
+            sessionId,
+          _ => fail(
+            'Unexpected open intent ${request.intent} for resume=$resume',
+          ),
+        };
+        expect(remote, const AcpRemoteSessionId('remote'));
+        expect(accountObservation.closed, isTrue);
+        expect(accountObservation.closeCalls, 1);
+        expect(harness.transport.directoryCloseCalls, 1);
+        await harness.close();
+        expect(source.closeSignals, 1);
+        expect(source.closes, 1);
+      },
+    );
+  }
 }

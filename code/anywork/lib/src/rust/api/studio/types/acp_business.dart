@@ -817,6 +817,9 @@ sealed class BridgeAcpOpenIntent with _$BridgeAcpOpenIntent {
   const factory BridgeAcpOpenIntent.resume({
     required BridgeAcpRemoteSessionId sessionId,
   }) = BridgeAcpOpenIntent_Resume;
+  const factory BridgeAcpOpenIntent.recover({
+    required BridgeAcpRemoteSessionId sessionId,
+  }) = BridgeAcpOpenIntent_Recover;
 }
 
 @freezed
@@ -1143,6 +1146,8 @@ sealed class BridgeAcpSessionFrame with _$BridgeAcpSessionFrame {
   const factory BridgeAcpSessionFrame.accepted({
     required BridgeAcpSessionTarget target,
     required bool hasObservation,
+    required bool historyIncomplete,
+    BridgeAcpRunId? activeRun,
     BridgeAcpSessionInfoSnapshot? infoSnapshot,
     BridgeAcpWorkflowStateSnapshot? workflowState,
     required List<String> activeSkills,

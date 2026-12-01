@@ -18,12 +18,25 @@ final acpChildReadOnlyViewModelProvider = Provider.autoDispose
       );
     });
 
+final _acpResidentOwnerProvider = Provider.autoDispose
+    .family<AcpConversationSession?, String>((ref, threadId) {
+      final sessions = ref.watch(anyworkClientProvider).acpSessions;
+      final owner = sessions.conversationForThread(threadId);
+      final observation = sessions.conversationOwners.watch((owners) {
+        if (!identical(owners[threadId], owner)) ref.invalidateSelf();
+      });
+      ref.onDispose(observation.cancel);
+      return owner;
+    });
+
+Duration? _neverRetryAcpOpen(int retryCount, Object error) => null;
+
 /// Admits through the application's exact directory identity. Re-entering a
 /// page borrows the existing Client owner; Ref never closes business membership.
-@riverpod
+@Riverpod(retry: _neverRetryAcpOpen)
 Future<AcpConversationSession> acpConversationOwner(Ref ref, String threadId) {
   final client = ref.watch(anyworkClientProvider);
-  final existing = client.acpSessions.conversationForThread(threadId);
+  final existing = ref.watch(_acpResidentOwnerProvider(threadId));
   return existing == null
       ? client.openAcpConversation(threadId)
       : Future.value(existing);

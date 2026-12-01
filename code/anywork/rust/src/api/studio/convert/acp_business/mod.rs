@@ -96,6 +96,9 @@ pub(crate) fn open_request(v: BridgeOpenAcpSessionRequest) -> R<p::OpenAcpSessio
         BridgeAcpOpenIntent::Resume { session_id } => p::AcpOpenIntent::Resume {
             session_id: session_id.value,
         },
+        BridgeAcpOpenIntent::Recover { session_id } => p::AcpOpenIntent::Recover {
+            session_id: session_id.value,
+        },
     };
     Ok(p::OpenAcpSessionRequest {
         account_id: v.account_id,
@@ -383,12 +386,16 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
         p::AcpSessionFrame::Accepted {
             target,
             has_observation,
+            history_incomplete,
+            active_run,
             info_snapshot: info,
             workflow_state: ws,
             active_skills,
         } => BridgeAcpSessionFrame::Accepted {
             target: target.into(),
             has_observation,
+            history_incomplete,
+            active_run: active_run.map(Into::into),
             info_snapshot: info.map(|v| Box::new(info_snapshot(*v))),
             workflow_state: ws.map(|v| Box::new(workflow_state(*v))),
             active_skills,
@@ -1053,7 +1060,7 @@ mod tests {
             expected_connection_revision: 4,
             workspace_id: "workspace".into(),
             thread_id: Some("product-thread".into()),
-            intent: BridgeAcpOpenIntent::Load {
+            intent: BridgeAcpOpenIntent::Recover {
                 session_id: BridgeAcpRemoteSessionId {
                     value: "remote-id".into(),
                 },
@@ -1063,7 +1070,7 @@ mod tests {
         assert_eq!(request.thread_id.as_deref(), Some("product-thread"));
         assert_eq!(
             request.intent,
-            p::AcpOpenIntent::Load {
+            p::AcpOpenIntent::Recover {
                 session_id: "remote-id".into()
             }
         );
@@ -1132,6 +1139,11 @@ mod tests {
         let accepted = frame(p::AcpSessionFrame::Accepted {
             target: target(),
             has_observation: false,
+            history_incomplete: true,
+            active_run: Some(p::AcpRunId {
+                instance: 41,
+                sequence: 5,
+            }),
             info_snapshot: Some(Box::new(snap.clone())),
             workflow_state: None,
             active_skills: vec![],
@@ -1139,12 +1151,15 @@ mod tests {
         .unwrap();
         let BridgeAcpSessionFrame::Accepted {
             has_observation: false,
+            history_incomplete: true,
+            active_run: Some(active_run),
             info_snapshot: Some(mapped),
             ..
         } = accepted
         else {
             panic!("expected Accepted with info_snapshot");
         };
+        assert_eq!(active_run.sequence, 5);
         let mapped = *mapped;
         assert_eq!(mapped.usage.unwrap().used, 48_000);
         assert_eq!(mapped.cost.unwrap().currency, "USD");

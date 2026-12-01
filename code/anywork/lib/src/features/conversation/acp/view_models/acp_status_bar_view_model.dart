@@ -6,6 +6,8 @@ import 'package:riverpod/riverpod.dart' show Provider, ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
+import '../../../../presentation/providers/client_provider.dart';
+import '../../../../presentation/providers/observe_client.dart';
 import '../../../../presentation/providers/thread_directory_store.dart';
 import '../state/acp_view_state.dart';
 import 'acp_configuration_view_model.dart';
@@ -100,6 +102,12 @@ List<AcpConfigReadoutItem> _mapDetailConfigItems(AcpConversationState? state) {
 
 @riverpod
 AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
+  final draft = ref.watch(anyworkClientProvider).drafts.composer(threadId);
+  final preparing = observeClient(
+    ref,
+    draft.source,
+    (_) => ref.invalidateSelf(),
+  ).isSubmissionPending;
   final selected = ref.watch(
     acpConversationStateProvider(threadId).select((asyncState) {
       final state = asyncState.value;
@@ -107,7 +115,10 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
         loading: asyncState.isLoading || state?.openPending == true,
         ready: state?.ready ?? false,
         disconnected: state?.disconnected ?? false,
-        ended: state?.observationEnded ?? false,
+        ended:
+            (state?.observationEnded ?? false) ||
+            asyncState.hasError ||
+            (state?.error != null && state?.ready != true),
         isRunning: state?.activeRun != null,
         stopReason: _mapStopReason(state?.lastCompleted),
         history: state?.history,
@@ -116,7 +127,10 @@ AcpStatusBarViewState acpStatusBarViewModel(Ref ref, String threadId) {
   );
 
   final (stopReason, stopReasonRaw) = selected.stopReason;
-  final phase = selected.disconnected
+  final phase =
+      preparing && (!selected.ready || selected.disconnected || selected.ended)
+      ? AcpSessionStatusPhase.connecting
+      : selected.disconnected
       ? AcpSessionStatusPhase.disconnected
       : selected.ended
       ? AcpSessionStatusPhase.ended

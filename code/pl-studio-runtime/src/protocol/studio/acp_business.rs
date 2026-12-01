@@ -33,6 +33,10 @@ pub enum AcpOpenIntent {
     Resume {
         session_id: String,
     },
+    /// Reopen an existing product member using the latest negotiated capabilities.
+    Recover {
+        session_id: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -331,6 +335,12 @@ pub enum AcpSessionFrame {
     Accepted {
         target: AcpSessionTarget,
         has_observation: bool,
+        /// The new observation starts at the resident state without transcript replay.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        history_incomplete: bool,
+        /// Active SDK run at the same cut as the reattached observation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        active_run: Option<AcpRunId>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         info_snapshot: Option<Box<AcpSessionInfoSnapshot>>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

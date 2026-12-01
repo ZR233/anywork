@@ -583,6 +583,7 @@ void main() {
         b.BridgeAcpSessionFrame.accepted(
           target: target,
           hasObservation: false,
+          historyIncomplete: false,
           activeSkills: const ['project-communication'],
         ),
       ) as AcpAcceptedFrameView;
@@ -1020,11 +1021,15 @@ void main() {
       b.BridgeAcpSessionFrame.accepted(
         target: target,
         hasObservation: true,
+        historyIncomplete: true,
+        activeRun: run,
         infoSnapshot: wireSnapshot,
         activeSkills: const ['project-communication'],
       ),
     ) as AcpAcceptedFrameView;
     expect(acceptedFrame.infoSnapshot, info);
+    expect(acceptedFrame.historyIncomplete, isTrue);
+    expect(acceptedFrame.activeRun?.sequence, run.sequence);
     expect(acceptedFrame.activeSkills, ['project-communication']);
     final loaded = event(
       const b.BridgeAcpSessionEvent.activeSkillsUpdated(

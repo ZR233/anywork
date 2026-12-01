@@ -40,12 +40,13 @@ const PERMISSION_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TRACKED_TOOL_NAMES: usize = 256;
 const MAX_TRACKED_TOOL_NAME_BYTES: usize = 64 * 1024;
 
-/// 明确的会话打开意图；能力不足不降级。
+/// 会话打开意图。Recover 按本次协商能力选择一次打开请求。
 #[derive(Debug, Clone)]
 pub enum Open {
     New,
     Load(SessionId),
     Resume(SessionId),
+    Recover(SessionId),
 }
 
 type OpenSetupFuture =
@@ -380,7 +381,9 @@ impl PromptInput {
     pub fn clear_wait(&mut self) {
         if std::mem::take(&mut self.waiting) {
             let mut state = lock(&self.state);
-            if let Some(active) = state.active.as_mut().filter(|active| active.id == self.run) {
+            if !self.cancellation.is_cancelled()
+                && let Some(active) = state.active.as_mut().filter(|active| active.id == self.run)
+            {
                 active.waiting_for_host_input = false;
                 state.publish_activity();
             }
@@ -473,6 +476,60 @@ impl Session {
         Ok(lock(&self.state).snapshot())
     }
 
+    /// Whether the original observation can still receive events.
+    pub fn has_observation(&self) -> bool {
+        let state = lock(&self.state);
+        !state.finished && state.events.gap().is_none()
+    }
+
+    /// Reattach only after observation loss. The returned snapshot and initial
+    /// events describe one cut of the live state. No transcript is replayed.
+    pub fn reobserve(&self) -> Result<Option<(Observer, Snapshot)>, Error> {
+        let mut state = lock(&self.state);
+        let id = state.ready()?;
+        if state.events.gap().is_none() {
+            return Ok(None);
+        }
+        state.lose_observation();
+        let (events, observer) = observe::channel();
+        state.events = events;
+        state.observation_lost = false;
+        if let Some(active) = state.active.as_mut().filter(|active| !active.cancelling) {
+            // New interactions may use this window. Claims from the old window stay cancelled.
+            active.input_lifetime = CancellationToken::new();
+        }
+        let snapshot = state.snapshot();
+        let initialized = InitializeResponse::new(ProtocolVersion::V1)
+            .agent_info(snapshot.server_info.clone())
+            .agent_capabilities(snapshot.capabilities.clone());
+        let size = initialized
+            .into_json("initialize")
+            .map(|value| value.to_string().len());
+        state.emit(
+            Event::Initialized {
+                capabilities: Box::new(snapshot.capabilities.clone()),
+                server_info: snapshot.server_info.clone(),
+            },
+            size,
+        );
+        let response = NewSessionResponse::new(id)
+            .config_options(snapshot.config_options.clone())
+            .modes(snapshot.modes.clone());
+        let size = response
+            .clone()
+            .into_json("session/new")
+            .map(|value| value.to_string().len());
+        state.emit(Event::Ready(response), size);
+        state.wake.notify_one();
+        Ok(Some((observer, snapshot)))
+    }
+
+    /// Wait for the original driver to finish without closing or cancelling it.
+    pub async fn wait_for_termination(&self) {
+        let mut changes = self.completion_changes();
+        while changes.changed().await.is_ok() {}
+    }
+
     /// Publish a derived result only while this completion is still current.
     /// The callback must be nonblocking and must not reenter the session.
     pub fn with_idle_completion(&self, run: RunId, publish: impl FnOnce()) {
@@ -497,7 +554,11 @@ impl Session {
         let active = state
             .active
             .as_ref()
-            .filter(|run| !run.cancelling && state.events.gap().is_none())
+            .filter(|run| {
+                !run.cancelling
+                    && !run.input_lifetime.is_cancelled()
+                    && state.events.gap().is_none()
+            })
             .ok_or(Error::Stale)?;
         Ok(PromptInput {
             state: self.state.clone(),
@@ -571,7 +632,7 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
     let (activity_changes, activity_receiver) = watch::channel(None);
     let session_id = match &request.intent {
         Open::New => None,
-        Open::Load(id) | Open::Resume(id) => Some(id.clone()),
+        Open::Load(id) | Open::Resume(id) | Open::Recover(id) => Some(id.clone()),
     };
     let state = Arc::new(Mutex::new(State {
         instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -606,6 +667,7 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
         close_error: None,
         reason: None,
         events,
+        observation_lost: false,
         wake: Arc::new(Notify::new()),
         server_info: None,
         auth_methods: Vec::new(),
@@ -765,6 +827,7 @@ pub(crate) struct State {
     pub(crate) close_error: Option<Error>,
     reason: Option<ExitReason>,
     events: observe::Sender,
+    observation_lost: bool,
     wake: Arc<Notify>,
     server_info: Option<Implementation>,
     auth_methods: Vec<crate::auth::AuthMethod>,
@@ -1062,10 +1125,20 @@ impl State {
         self.publish_activity();
     }
 
+    fn lose_observation(&mut self) {
+        if !std::mem::replace(&mut self.observation_lost, true) {
+            self.cancel_prompt_input();
+            if let Some(active) = &mut self.active {
+                active.waiting_for_host_input = false;
+            }
+            self.cancel_permissions();
+        }
+    }
+
     fn emit(&mut self, event: Event, size: Result<usize, agent_client_protocol::Error>) -> bool {
         let delivered = self.events.send(event, size);
         if self.events.gap().is_some() {
-            self.cancel_permissions();
+            self.lose_observation();
             return false;
         }
         delivered
@@ -1315,13 +1388,11 @@ impl Driver {
         shared: crate::connection::Connection,
     ) -> Result<(), agent_client_protocol::Error> {
         let state = self.state.clone();
-        let observation_lost = lock(&state).events.invalidated();
-        tokio::pin!(observation_lost);
-        let mut observation_ended = false;
         let wake = lock(&state).wake.clone();
         let mut preparing: Option<OpenSetupFuture> = None;
         loop {
             let mut prepare_capabilities = None;
+            let observation_lost;
             {
                 let mut owner = lock(&state);
                 if let Some(initialize) = owner.initialized.take() {
@@ -1395,6 +1466,10 @@ impl Driver {
                     let result = start_prompt(&connection, &state, &mut owner, content);
                     let _ = reply.send(result);
                 }
+                if owner.events.gap().is_some() {
+                    owner.lose_observation();
+                }
+                observation_lost = (!owner.observation_lost).then(|| owner.events.invalidated());
             }
             if let Some(capabilities) = prepare_capabilities {
                 preparing = Some(match self.request.prepare.take() {
@@ -1402,6 +1477,7 @@ impl Driver {
                     None => Box::pin(async { Ok(OpenSetup::default()) }),
                 });
             }
+            let watch_observation = observation_lost.is_some();
             tokio::select! {
                 result = async { preparing.as_mut().expect("guarded preparation").await },
                     if preparing.is_some() => {
@@ -1412,12 +1488,8 @@ impl Driver {
                         Err(error) => owner.fail_open(error),
                     }
                 }
-                () = &mut observation_lost, if !observation_ended => {
-                    observation_ended = true;
-                    let mut owner = lock(&state);
-                    owner.cancel_prompt_input();
-                    owner.cancel_permissions();
-                }
+                () = async { observation_lost.expect("guarded observation").await },
+                    if watch_observation => {}
                 () = shared.cancelled(), if !lock(&state).closing => {
                     begin_close(&connection, &mut lock(&state));
                 }
@@ -1479,7 +1551,7 @@ impl Driver {
                     account.setup(&state, result);
                     Ok(())
                 }),
-            Open::Load(id) if owner.capabilities.load_session => {
+            Open::Load(id) | Open::Recover(id) if owner.capabilities.load_session => {
                 let id = id.clone();
                 connection
                     .prepare_request(
@@ -1500,7 +1572,9 @@ impl Driver {
                         Ok(())
                     })
             }
-            Open::Resume(id) if owner.capabilities.session_capabilities.resume.is_some() => {
+            Open::Resume(id) | Open::Recover(id)
+                if owner.capabilities.session_capabilities.resume.is_some() =>
+            {
                 let id = id.clone();
                 connection
                     .prepare_request(
@@ -3266,6 +3340,7 @@ mod tests {
             Open::New,
             Open::Load("business".into()),
             Open::Resume("business".into()),
+            Open::Recover("business".into()),
         ] {
             let mut harness = Harness::new(
                 intent.clone(),
@@ -3278,7 +3353,7 @@ mod tests {
                 panic!("initialize must precede every setup or replay event");
             };
             assert_eq!(*capabilities, Scenario::default().capabilities);
-            if matches!(intent, Open::Load(_)) {
+            if matches!(intent, Open::Load(_) | Open::Recover(_)) {
                 assert!(matches!(
                     harness.event().await,
                     Event::Update(
@@ -3352,11 +3427,64 @@ mod tests {
                     Open::New => "new",
                     Open::Load(_) => "load",
                     Open::Resume(_) => "resume",
+                    Open::Recover(_) => "load",
                 }]
             );
             let exit = harness.finish().await;
             assert!(exit.sdk_finished && !exit.cleanup_timed_out);
         }
+    }
+
+    #[tokio::test]
+    async fn recover_uses_only_the_negotiated_method_and_preserves_load_rejection() {
+        let mut resume = Harness::new(
+            Open::Recover("business".into()),
+            Scenario {
+                capabilities: Scenario::default().capabilities.load_session(false),
+                ..Scenario::default()
+            },
+        );
+        assert_eq!(resume.ready().await.session_id, SessionId::new("business"));
+        assert_eq!(peer_lock(&resume.state).opens, ["resume"]);
+        resume.finish().await;
+
+        let mut unsupported = Harness::new(
+            Open::Recover("business".into()),
+            Scenario {
+                capabilities: AgentCapabilities::new(),
+                ..Scenario::default()
+            },
+        );
+        assert!(matches!(
+            unsupported.event().await,
+            Event::Initialized { .. }
+        ));
+        assert!(matches!(
+            opened(&unsupported.session).await,
+            Err(Error::Unsupported)
+        ));
+        assert!(peer_lock(&unsupported.state).opens.is_empty());
+        unsupported.join().await;
+
+        let reject = Harness::new(
+            Open::Recover("business".into()),
+            Scenario {
+                load_replay: true,
+                ..Scenario::default()
+            },
+        );
+        reject.wait(|state| state.held_load.is_some()).await;
+        let failure = RpcError::invalid_params().data("retained peer detail");
+        reject
+            .control
+            .send(PeerCommand::FailLoad(failure.clone()))
+            .await
+            .unwrap();
+        assert!(
+            matches!(opened(&reject.session).await, Err(Error::Rpc(error)) if error == failure)
+        );
+        assert_eq!(peer_lock(&reject.state).opens, ["load"]);
+        reject.join().await;
     }
 
     async fn opened(session: &Session) -> Result<SessionId, Error> {
@@ -4393,6 +4521,8 @@ mod tests {
         harness.ready().await;
         let run = harness.session.submit(input("no observer")).await.unwrap();
         harness.wait(|state| !state.prompts.is_empty()).await;
+        let mut old_input = harness.session.active_prompt_input().unwrap();
+        old_input.publish_wait().unwrap();
         let (_, other_observer) = observe::channel();
         drop(std::mem::replace(&mut harness.observer, other_observer));
         harness
@@ -4406,6 +4536,26 @@ mod tests {
         let snapshot = harness.session.snapshot().await.unwrap();
         assert_eq!(snapshot.observation_gap, Some(Gap::Disconnected));
         assert_eq!(snapshot.active_run, Some(run));
+        let (mut restored, current) = harness.session.reobserve().unwrap().unwrap();
+        assert_eq!(current.active_run, Some(run));
+        assert!(harness.session.reobserve().unwrap().is_none());
+        assert!(matches!(
+            restored.recv().await,
+            Some(Event::Initialized { .. })
+        ));
+        assert!(
+            matches!(restored.recv().await, Some(Event::Ready(response)) if response.session_id == SessionId::new("business"))
+        );
+        assert!(old_input.cancellation().is_cancelled());
+        let mut fresh_input = harness.session.active_prompt_input().unwrap();
+        fresh_input.publish_wait().unwrap();
+        drop(old_input);
+        assert_eq!(
+            *harness.session.activity_changes().borrow(),
+            Some(PromptActivity::WaitingInteraction),
+            "late cleanup of the original interaction must leave the new interaction waiting"
+        );
+        drop(fresh_input);
         let mut changes = harness.session.completion_changes();
         assert!(
             harness
@@ -4451,6 +4601,10 @@ mod tests {
                 .summary,
             "still driven"
         );
+        assert!(
+            matches!(restored.recv().await, Some(Event::Completed(completed)) if completed.run == run)
+        );
+        assert_eq!(peer_lock(&harness.state).cancels, 0);
         harness.finish().await;
         assert!(completion_changed(&mut changes).await.is_err());
     }

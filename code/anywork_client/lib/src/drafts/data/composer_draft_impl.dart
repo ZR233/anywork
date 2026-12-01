@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../../../acp_sessions.dart';
+import '../../accounts/domain/account_identity.dart';
 import '../../../directory_ports.dart';
 import '../../commands/mutation_board.dart';
 import '../../contracts/stamps.dart';
@@ -41,9 +42,21 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   Future<void>? _closing;
   DraftStamp? _unknownStamp;
   DirectoryObservation<ThreadMetadataFrame>? _metadata;
-  bool _acpUnknown = false;
+  // The frozen unknown input stays sealed. A different input needs either a
+  // new product instance or a later real completion for the original target.
+  ({
+    AcpSessionTargetView target,
+    AcpConversationSession owner,
+    AcpCompletedRunView? completionBeforeSend,
+    DraftStamp stamp,
+    String text,
+    List<AttachmentDraftView> attachments,
+  })?
+  _acpUnknown;
   Future<bool>? _initialAcpPending;
   Completer<void>? _initialAcpReadyWait;
+  Future<void>? _acpPending;
+  Completer<void>? _acpReadyWait;
 
   void _observeAcpMetadata() {
     if (_closed || _metadata != null) return;
@@ -364,6 +377,8 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
   Future<void> submit() {
     final initial = _initialAcpPending;
     if (initial != null) return initial.then<void>((_) {});
+    final acpPending = _acpPending;
+    if (acpPending != null) return acpPending;
     if (_closed || (state.draft.trim().isEmpty && state.attachments.isEmpty))
       return Future<void>.value();
     final submissionStamp = stamp;
@@ -393,10 +408,16 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         metadata?.frame?.row ??
         _dependencies.directory?.observedThread(threadId);
     if (row?.backend is AcpAgentBackendView) {
+      _acpPending = pending;
       unawaited(
-        _submitAcp(
-          row!,
-        ).then((_) => completion.complete(), onError: completion.completeError),
+        _submitAcp(row!)
+            .then(
+              (_) => completion.complete(),
+              onError: completion.completeError,
+            )
+            .whenComplete(() {
+              if (identical(_acpPending, pending)) _acpPending = null;
+            }),
       );
       return pending;
     }
@@ -422,41 +443,21 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     return pending;
   }
 
-  void _requireAcpSend(
-    SessionDirectoryRow row,
-    AcpConversationSession owner,
-    AcpSessionTargetView target,
-  ) {
+  void _requireAcpAssociation(SessionDirectoryRow row, int generation) {
     final current = _metadata?.state.value;
     final currentRow = current?.frame?.row;
-    final value = owner.state;
     if (_closed ||
         _dependencies.isClosed ||
-        _acpUnknown ||
+        _generation != generation ||
         current?.closed == true ||
         current?.error != null ||
         currentRow == null ||
         currentRow.backend != row.backend ||
         currentRow.workspaceId != row.workspaceId ||
-        currentRow.sessionId != target.sessionId ||
-        currentRow.agentId != target.agentId ||
-        currentRow.isChildRow ||
-        !identical(
-          _dependencies.acpSessions?.conversationForThread(threadId),
-          owner,
-        ) ||
-        value.target != target ||
-        !value.ready ||
-        value.openPending ||
-        value.disconnected ||
-        value.observationEnded) {
+        currentRow.sessionId != row.sessionId ||
+        currentRow.agentId != row.agentId ||
+        currentRow.isChildRow) {
       throw StateError('The ACP prompt target is unavailable or unresolved');
-    }
-    if (value.configPending ||
-        value.configError != null ||
-        value.sendPending ||
-        value.activeRun != null) {
-      throw StateError('Resolve ACP configuration or the current prompt first');
     }
     final workspace = _dependencies.project.value.projects?.values
         .where((item) => item.id == row.workspaceId)
@@ -472,6 +473,150 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     if (recoveryIssue != null) throw recoveryIssue.blockedFailure();
   }
 
+  void _requireAcpInput(
+    DraftStamp inputStamp,
+    String text,
+    List<AttachmentDraftView> attachments,
+  ) {
+    final unknown = _acpUnknown;
+    if (unknown == null) return;
+    final owner = _dependencies.acpSessions?.conversationForThread(threadId);
+    final sameInput =
+        unknown.stamp == inputStamp ||
+        (unknown.text == text && _sameIds(unknown.attachments, attachments));
+    if (sameInput ||
+        (owner?.state.target == unknown.target &&
+            !owner!.canRecover &&
+            !_unknownAcpCompleted)) {
+      throw StateError('The previous ACP submission outcome is unknown');
+    }
+  }
+
+  bool get _unknownAcpCompleted {
+    final unknown = _acpUnknown;
+    if (unknown == null) return false;
+    final before = unknown.completionBeforeSend;
+    bool completedOn(AcpConversationSession? owner) {
+      if (owner?.state.target != unknown.target) return false;
+      final completed = owner!.state.lastCompleted;
+      if (completed == null || identical(completed, before)) return false;
+      // Same-target reattachment changes the Dart owner, not run eligibility.
+      // Accepted snapshots do not hydrate lastCompleted; this is a real event.
+      return before == null ||
+          (completed.run.instance == before.run.instance &&
+              completed.run.sequence > before.run.sequence &&
+              completed.completionSequence > before.completionSequence);
+    }
+
+    return completedOn(unknown.owner) ||
+        completedOn(_dependencies.acpSessions?.conversationForThread(threadId));
+  }
+
+  Future<AcpConversationSession> _recoverAcp(
+    SessionDirectoryRow row,
+    int generation,
+  ) async {
+    _requireAcpAssociation(row, generation);
+    final sessions = _dependencies.acpSessions!;
+    final existing = sessions.conversationForThread(threadId);
+    if (existing != null && !existing.canRecover) return existing;
+    final reference = (row.backend as AcpAgentBackendView).reference;
+    final account = _dependencies.accountSummaries?.value.account(
+      AcpAccountIdentity(reference.accountId),
+    );
+    if (account?.acpEnabled != true || account?.acpConnectionRevision == null) {
+      throw StateError('The ACP service is unavailable or disabled');
+    }
+    return sessions.openConversation(
+      OpenAcpSessionRequestView(
+        accountId: reference.accountId,
+        expectedConnectionRevision: BigInt.from(
+          account!.acpConnectionRevision!,
+        ),
+        workspaceId: row.workspaceId,
+        threadId: threadId,
+        intent: AcpRecoverIntentView(
+          AcpRemoteSessionId(reference.acpSessionId),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _waitForAcpReady(
+    AcpConversationSession owner,
+    SessionDirectoryRow row,
+    int generation,
+  ) async {
+    final ready = Completer<void>();
+    _acpReadyWait = ready;
+    void check(AcpConversationState value) {
+      if (ready.isCompleted) return;
+      try {
+        _requireAcpAssociation(row, generation);
+      } catch (error) {
+        ready.completeError(error);
+        return;
+      }
+      if (value.observationEnded || owner.canRecover) {
+        ready.completeError(
+          value.error ?? StateError('The ACP conversation is disconnected'),
+        );
+      } else if (value.ready && !value.openPending) {
+        ready.complete();
+      }
+    }
+
+    final observation = owner.source.watch(check);
+    final draftObservation = source.watch((_) => check(owner.state));
+    final metadataObservation = _metadata!.state.watch(
+      (_) => check(owner.state),
+    );
+    check(owner.state);
+    try {
+      await ready.future;
+    } finally {
+      observation.cancel();
+      draftObservation.cancel();
+      metadataObservation.cancel();
+      if (identical(_acpReadyWait, ready)) _acpReadyWait = null;
+    }
+  }
+
+  void _requireAcpSend(
+    SessionDirectoryRow row,
+    AcpConversationSession owner,
+    AcpSessionTargetView target,
+  ) {
+    _requireAcpAssociation(row, _generation);
+    final value = owner.state;
+    if (row.sessionId != target.sessionId ||
+        row.agentId != target.agentId ||
+        row.threadId != target.threadId ||
+        !identical(
+          _dependencies.acpSessions?.conversationForThread(threadId),
+          owner,
+        ) ||
+        value.target != target ||
+        !value.ready ||
+        value.openPending ||
+        value.disconnected ||
+        value.observationEnded) {
+      throw StateError('The ACP prompt target is unavailable or unresolved');
+    }
+    if (_acpUnknown?.target == target && !_unknownAcpCompleted) {
+      throw StateError('The previous ACP submission outcome is unknown');
+    }
+    if (value.configPending ||
+        value.configError != null ||
+        value.sendPending ||
+        value.activeRun != null) {
+      throw AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.busy,
+        message: 'Resolve ACP configuration or the current prompt first',
+      );
+    }
+  }
+
   Future<bool> _submitAcp(
     SessionDirectoryRow row, {
     String? initialText,
@@ -484,6 +629,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     var clear = false;
     var consumeInitialAttachments = false;
     var dispatched = false;
+    AcpSessionTargetView? dispatchedTarget;
+    AcpConversationSession? dispatchedOwner;
+    AcpCompletedRunView? completionBeforeSend;
     final frozenStamp = initialStamp ?? stamp;
     final generation = initialGeneration ?? _generation;
     final text = initialText ?? state.draft;
@@ -491,12 +639,8 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
       initialAttachments ?? state.attachments,
     );
     try {
-      final owner = _dependencies.acpSessions?.conversationForThread(threadId);
-      final target = owner?.state.target;
-      if (owner == null || target == null) {
-        throw StateError('The ACP conversation has not been opened');
-      }
-      _requireAcpSend(row, owner, target);
+      _requireAcpAssociation(row, generation);
+      _requireAcpInput(frozenStamp, text, attachments);
       operationId = OperationId(newPromptInputId());
       _dependencies.attachments.retainFrozen(
         operationId: operationId,
@@ -513,6 +657,17 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
           inputId: operationId.value,
         ),
       );
+      _requireAcpAssociation(row, generation);
+      // The initial uncommitted draft keeps its original admission. Only a
+      // published member may explicitly recover on this new Send gesture.
+      final owner = initialStamp != null
+          ? _dependencies.acpSessions?.conversationForThread(threadId)
+          : await _recoverAcp(row, generation);
+      final target = owner?.state.target;
+      if (owner == null || target == null) {
+        throw StateError('The ACP conversation has not been opened');
+      }
+      await _waitForAcpReady(owner, row, generation);
       _requireAcpSend(row, owner, target);
       if (_generation != generation) {
         throw StateError('The ACP draft was discarded before dispatch');
@@ -527,6 +682,9 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         throw StateError('The ACP draft was discarded before dispatch');
       }
       dispatched = true;
+      dispatchedTarget = target;
+      dispatchedOwner = owner;
+      completionBeforeSend = owner.state.lastCompleted;
       await owner.send(content);
       accepted = true;
       clear = !_closed && stamp == frozenStamp && _generation == generation;
@@ -552,7 +710,16 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
         );
       }
     } catch (error) {
-      if (dispatched && error is! AcpBusinessFailureView) _acpUnknown = true;
+      if (dispatched && error is! AcpBusinessFailureView) {
+        _acpUnknown = (
+          target: dispatchedTarget!,
+          owner: dispatchedOwner!,
+          completionBeforeSend: completionBeforeSend,
+          stamp: frozenStamp,
+          text: text,
+          attachments: attachments,
+        );
+      }
       if (!_closed && _generation == generation) {
         apply(
           ComposerThreadState.failure(
@@ -966,6 +1133,10 @@ final class ComposerDraftImpl extends ReadModel<ComposerThreadState>
     final initialWait = _initialAcpReadyWait;
     if (initialWait != null && !initialWait.isCompleted) {
       initialWait.completeError(StateError('The composer is closed'));
+    }
+    final acpWait = _acpReadyWait;
+    if (acpWait != null && !acpWait.isCompleted) {
+      acpWait.completeError(StateError('The composer is closed'));
     }
     Object? failure;
     StackTrace? failureStack;
