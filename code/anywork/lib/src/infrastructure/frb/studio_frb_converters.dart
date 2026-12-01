@@ -352,6 +352,14 @@ SessionDirectoryRow _sessionDirectoryRowFromFrb(
     workspacePath: value.workspacePath,
     role: value.role,
     backend: _agentBackendFromFrb(value.backend),
+    acpActivity: switch (value.acpActivity) {
+      frb.BridgeAcpDirectoryActivity.running => AcpDirectoryActivity.running,
+      frb.BridgeAcpDirectoryActivity.waitingInteraction =>
+        AcpDirectoryActivity.waitingInteraction,
+      frb.BridgeAcpDirectoryActivity.cancelling =>
+        AcpDirectoryActivity.cancelling,
+      null => null,
+    },
     createdAt: dateFromUnix(value.createdAt),
     updatedAt: dateFromUnix(value.updatedAt),
     lastUserMessageAt: value.lastUserMessageAt == null

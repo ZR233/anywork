@@ -12,7 +12,9 @@ import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 import 'thread_stream.dart';
 part 'session_directory.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`
+
+enum BridgeAcpDirectoryActivity { running, waitingInteraction, cancelling }
 
 /// ACP 对端会话的冻结引用，不携带本机执行状态或连接修订。
 class BridgeAcpSessionReference {
@@ -106,6 +108,7 @@ class BridgeSessionDirectoryRow {
   /// 成员定义 ID：root 为内置根定义，child 为冻结 Profile ID。
   final String role;
   final BridgeAgentBackend backend;
+  final BridgeAcpDirectoryActivity? acpActivity;
   final PlatformInt64 createdAt;
   final PlatformInt64 updatedAt;
   final PlatformInt64? lastUserMessageAt;
@@ -125,6 +128,7 @@ class BridgeSessionDirectoryRow {
     required this.workspacePath,
     required this.role,
     required this.backend,
+    this.acpActivity,
     required this.createdAt,
     required this.updatedAt,
     this.lastUserMessageAt,
@@ -151,6 +155,7 @@ class BridgeSessionDirectoryRow {
       workspacePath.hashCode ^
       role.hashCode ^
       backend.hashCode ^
+      acpActivity.hashCode ^
       createdAt.hashCode ^
       updatedAt.hashCode ^
       lastUserMessageAt.hashCode ^
@@ -174,6 +179,7 @@ class BridgeSessionDirectoryRow {
           workspacePath == other.workspacePath &&
           role == other.role &&
           backend == other.backend &&
+          acpActivity == other.acpActivity &&
           createdAt == other.createdAt &&
           updatedAt == other.updatedAt &&
           lastUserMessageAt == other.lastUserMessageAt &&

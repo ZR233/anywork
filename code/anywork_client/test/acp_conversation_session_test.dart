@@ -128,6 +128,37 @@ Future<AcpConversationSession> _open(AcpSessionClient client) async {
 }
 
 void main() {
+  test('host skills follow the resident baseline and live updates', () async {
+    final source = ControlledAcpObservation([
+      AcpAcceptedFrameView(
+        target: _target,
+        hasObservation: true,
+        activeSkills: const ['project-communication'],
+      ),
+      _ready(),
+      _settled,
+    ]);
+    final client = AcpSessionClient(port: _port(source));
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    expect(owner.state.activeSkills, ['project-communication']);
+
+    _push(
+      source,
+      _event(
+        AcpActiveSkillsUpdatedEventView([
+          'project-communication',
+          'test-quality',
+        ]),
+      ),
+    );
+    await owner.source.waitFor((state) => state.activeSkills.length == 2);
+    expect(owner.state.activeSkills, ['project-communication', 'test-quality']);
+    _push(source, _text('unrelated timeline update'));
+    await owner.source.waitFor((state) => state.content.isNotEmpty);
+    expect(owner.state.activeSkills, ['project-communication', 'test-quality']);
+  });
+
   test('host decisions stay pending until the original observation retires the card', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final receipt = Completer<void>();
@@ -658,6 +689,7 @@ void main() {
       final owner = await _open(client);
       final frames = [
         _text('a'),
+        _event(AcpActiveSkillsUpdatedEventView(['test-quality'])),
         _text('b'),
         _update(
           const AcpAgentThoughtChunkView(

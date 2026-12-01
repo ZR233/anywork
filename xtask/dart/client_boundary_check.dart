@@ -789,7 +789,9 @@ final class _BoundaryVisitor extends RecursiveAstVisitor<void> {
           resolved ==
               'code/anywork/lib/src/features/conversation/composer/widgets/composer_paste_action.dart' ||
           resolved ==
-              'code/anywork/lib/src/features/status/status_bar_item.dart';
+              'code/anywork/lib/src/features/status/status_bar_item.dart' ||
+          resolved ==
+              'code/anywork/lib/src/features/status/status_bar_layout.dart';
       final businessPackage =
           (uri.startsWith('package:anywork_client/') &&
               uri != 'package:anywork_client/models.dart') ||

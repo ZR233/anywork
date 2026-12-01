@@ -127,8 +127,17 @@ void main() {
     'production per-ID content update leaves B, project, shell and local UI intact',
     (tester) async {
       final transport = _Transport();
+      final acp = _row('A').copyWith(
+        backend: const AcpAgentBackendView(
+          reference: AcpSessionReferenceView(
+            accountId: 'peer',
+            acpSessionId: 'external-A',
+            cwd: '/project',
+          ),
+        ),
+      );
       for (final id in ['A', 'B', for (var i = 0; i < 18; i++) 'extra-$i']) {
-        transport.seedThread(_row(id));
+        transport.seedThread(id == 'A' ? acp : _row(id));
       }
       final graph = testAppGraph(
         transport: transport,
@@ -190,6 +199,10 @@ void main() {
           .controller!;
       scroll.jumpTo(100);
       await tester.pump();
+      final status = find.byKey(const ValueKey('thread-status-slot-A'));
+      Finder badge(Finder matching) =>
+          find.descendant(of: status, matching: matching);
+      expect(badge(find.byType(Tooltip)), findsNothing);
       final builds = <String, int>{};
       final previous = debugOnRebuildDirtyWidget;
       debugOnRebuildDirtyWidget = (element, builtOnce) {
@@ -208,7 +221,10 @@ void main() {
       };
       addTearDown(() => debugOnRebuildDirtyWidget = previous);
       transport.emitThread(
-        _row('A').copyWith(title: 'Renamed A'),
+        acp.copyWith(
+          title: 'Renamed A',
+          acpActivity: AcpDirectoryActivity.running,
+        ),
         'A',
         revision: 2,
       );
@@ -216,6 +232,36 @@ void main() {
         tester,
         () => find.text('Renamed A').evaluate().isNotEmpty,
         'A metadata update',
+      );
+      expect(badge(find.byType(CircularProgressIndicator)), findsOneWidget);
+      expect(badge(find.bySemanticsLabel('Running')), findsOneWidget);
+      for (final (activity, label, revision) in [
+        (AcpDirectoryActivity.waitingInteraction, 'Waiting for input', 3),
+        (AcpDirectoryActivity.cancelling, 'Stopping current execution', 4),
+      ]) {
+        transport.emitThread(
+          acp.copyWith(title: 'Renamed A', acpActivity: activity),
+          'A',
+          revision: revision,
+        );
+        await pumpClientUntil(
+          tester,
+          () => badge(find.bySemanticsLabel(label)).evaluate().isNotEmpty,
+          'A status is $label',
+        );
+        final circles = badge(find.byType(CircularProgressIndicator));
+        if (activity == AcpDirectoryActivity.waitingInteraction) {
+          expect(badge(find.byIcon(Icons.help_outline)), findsOneWidget);
+          expect(circles, findsNothing);
+        } else {
+          expect(circles, findsOneWidget);
+        }
+      }
+      transport.emitThread(acp.copyWith(title: 'Renamed A'), 'A', revision: 5);
+      await pumpClientUntil(
+        tester,
+        () => badge(find.byType(Tooltip)).evaluate().isEmpty,
+        'A activity cleared',
       );
       expect(builds['A'], greaterThan(0));
       for (final key in ['B', 'shell', 'project', 'structure']) {
@@ -246,11 +292,7 @@ void main() {
       );
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
-      transport.emitThread(
-        _row('A').copyWith(title: 'Shared A'),
-        'A',
-        revision: 3,
-      );
+      transport.emitThread(acp.copyWith(title: 'Shared A'), 'A', revision: 6);
       await shared.state
           .waitFor((state) => state.frame?.row?.title == 'Shared A')
           .timeout(const Duration(seconds: 5));

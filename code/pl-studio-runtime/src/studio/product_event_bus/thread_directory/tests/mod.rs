@@ -56,6 +56,7 @@ pub(super) fn row(id: &str, workspace_id: &str, sort_time: i64) -> SessionDirect
             },
             status: crate::ThreadStatus::Idle,
         },
+        acp_activity: None,
         created_at: sort_time,
         updated_at: sort_time,
         last_user_message_at: Some(sort_time),

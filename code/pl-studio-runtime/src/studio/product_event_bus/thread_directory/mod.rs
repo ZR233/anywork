@@ -34,6 +34,7 @@ use super::topics::{TopicLease, TopicMap};
 
 const THREAD_DIRECTORY_RESOURCE_KEY: &str = "thread-directory";
 
+mod acp_activity;
 mod acp_titles;
 mod agent_delivery;
 mod agent_directory;
@@ -174,9 +175,14 @@ impl ProductEventBus {
             ThreadMetadataFrame {
                 thread_id: thread_id.to_owned(),
                 stamp: self.thread_stamp(owner_epoch),
-                row: index
-                    .directory_facts(thread_id)
-                    .map(|(session, agent)| row_projection(session, agent)),
+                row: index.directory_facts(thread_id).map(|(session, agent)| {
+                    let mut row = row_projection(session, agent);
+                    row.acp_activity = index
+                        .acp_activity
+                        .get(thread_id)
+                        .and_then(|projection| projection.activity);
+                    row
+                }),
             }
         };
         Self::check_frame_size(&frame)?;

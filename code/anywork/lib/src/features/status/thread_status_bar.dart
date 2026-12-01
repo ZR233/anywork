@@ -1,22 +1,20 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../app/theme/studio_tokens.dart';
 import '../../domain/models/studio_models.dart';
 import '../../l10n/studio_l10n.dart';
-import '../../presentation/providers/mode_catalog_store.dart';
 import '../conversation/workspace/conversation_workspace.dart';
 import '../conversation/timeline/view_models/thread_runtime_fields.dart';
 import '../../shared/studio_driver_keys.dart';
 
+import 'connectors/workflow_status_readout.dart';
 import 'context_usage_readout.dart';
 import 'started_items_panel.dart';
 import 'status_bar_item.dart';
+import 'status_bar_layout.dart';
 import 'status_view.dart';
-import 'views/workflow_graph_panel.dart';
 
 /// The shell supplies identity and UI intentions, never domain lists.
 class ThreadStatusConnector extends ConsumerWidget {
@@ -125,91 +123,64 @@ class ThreadStatusBar extends StatelessWidget {
     final role = row.isChildRow && isRetiredAgentRole(row.role)
         ? context.l10n.agentRoleRetired
         : context.roleLabel(row.role);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: context.colors.surfaceContainerLow,
-        border: Border(top: BorderSide(color: context.colors.outlineVariant)),
-      ),
-      child: SizedBox(
-        width: double.infinity,
-        height: 38,
-        // No width thresholds hide entries. Extremely narrow windows can scroll
-        // the compact strip, retaining keyboard and pointer access.
-        child: LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minWidth: math.max(0, constraints.maxWidth - 16),
-              ),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (row.isChildRow) ...[
-                        StatusBarItem(
-                          icon: Icons.account_tree_outlined,
-                          label:
-                              '$role · ${row.title} · ${context.threadStatusLabel(backend.status)}',
-                        ),
-                        StatusBarItem(
-                          icon: Icons.smart_toy_outlined,
-                          label:
-                              route?.unavailableReason ??
-                              route?.modelId ??
-                              context.l10n.settingsNotAvailable,
-                        ),
-                      ],
-                      ?workflowReadout,
-                      if (showTodo) ...[
-                        const SizedBox(width: 4),
-                        StatusBarButton(
-                          key: const ValueKey('todo-open-button'),
-                          icon: Icons.checklist_rounded,
-                          iconOnly: true,
-                          label: context.l10n.rightSidebarTabTodo,
-                          tooltip: context.l10n.timelineTodoListFallback,
-                          selected: todoExpanded,
-                          onPressed: onToggleTodo,
-                        ),
-                      ],
-                      if (showPlanEntry) ...[
-                        const SizedBox(width: 4),
-                        StatusBarButton(
-                          key: StudioDriverKeys.statusPlanEntry,
-                          icon: Icons.description_outlined,
-                          iconOnly: true,
-                          label: context.l10n.rightSidebarTabPlan,
-                          tooltip: context.l10n.statusPlanEntry,
-                          selected: planExpanded,
-                          onPressed: onOpenPlan,
-                        ),
-                      ],
-                    ],
-                  ),
-                  const SizedBox(width: 12),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      contextReadout,
-                      throughputReadout,
-                      const SizedBox(width: 8),
-                      startedItemsEntry,
-                      ConversationSidebarToggleButton(
-                        available: hasSidebarPanels,
-                        expanded: sidebarOpen,
-                        onPressed: onToggleSidebar,
-                      ),
-                    ],
-                  ),
-                ],
-              ),
+    return StatusBarLayout(
+      leftSlot: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (row.isChildRow) ...[
+            StatusBarItem(
+              icon: Icons.account_tree_outlined,
+              label:
+                  '$role · ${row.title} · ${context.threadStatusLabel(backend.status)}',
             ),
+            StatusBarItem(
+              icon: Icons.smart_toy_outlined,
+              label:
+                  route?.unavailableReason ??
+                  route?.modelId ??
+                  context.l10n.settingsNotAvailable,
+            ),
+          ],
+          ?workflowReadout,
+          if (showTodo) ...[
+            const SizedBox(width: 4),
+            StatusBarButton(
+              key: const ValueKey('todo-open-button'),
+              icon: Icons.checklist_rounded,
+              iconOnly: true,
+              label: context.l10n.rightSidebarTabTodo,
+              tooltip: context.l10n.timelineTodoListFallback,
+              selected: todoExpanded,
+              onPressed: onToggleTodo,
+            ),
+          ],
+          if (showPlanEntry) ...[
+            const SizedBox(width: 4),
+            StatusBarButton(
+              key: StudioDriverKeys.statusPlanEntry,
+              icon: Icons.description_outlined,
+              iconOnly: true,
+              label: context.l10n.rightSidebarTabPlan,
+              tooltip: context.l10n.statusPlanEntry,
+              selected: planExpanded,
+              onPressed: onOpenPlan,
+            ),
+          ],
+        ],
+      ),
+      rightSlot: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          contextReadout,
+          throughputReadout,
+          const SizedBox(width: 8),
+          startedItemsEntry,
+          ConversationSidebarToggleButton(
+            available: hasSidebarPanels,
+            expanded: sidebarOpen,
+            onPressed: onToggleSidebar,
           ),
-        ),
+        ],
       ),
     );
   }
@@ -289,29 +260,10 @@ class _WorkflowRuntimeConnector extends ConsumerWidget {
         onPressed: onToggle,
       );
     }
-    final run = workflow.asData?.value?.run;
-    if (run == null) return const SizedBox.shrink();
-    final catalog = ref.watch(modeCatalogStoreProvider).value;
-    final deleted = catalog == null
-        ? run.modeDeleted
-        : !catalog.modes.any((mode) => mode.id == run.modeId);
-    final stateTitle = run.currentStateTitle.isEmpty
-        ? context.workflowStateLabel(run.currentStateId)
-        : run.currentStateTitle;
-    final modeName = run.modeDisplayName.isEmpty
-        ? context.workflowModeLabel(run.modeId)
-        : run.modeDisplayName;
-    return KeyedSubtree(
-      key: ValueKey('workflow-runtime-${run.runId}'),
-      child: WorkflowStatusPill(
-        key: ValueKey('workflow-state-${run.currentStateId}'),
-        stateTitle: stateTitle,
-        modeName: modeName,
-        deleted: deleted,
-        terminal: run.terminal,
-        expanded: expanded,
-        onTap: onToggle,
-      ),
+    return WorkflowStatusReadout(
+      run: workflow.asData?.value?.run,
+      expanded: expanded,
+      onToggle: onToggle,
     );
   }
 }

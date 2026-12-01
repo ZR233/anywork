@@ -235,6 +235,7 @@ pub(super) fn snapshot(
     target: AcpSessionTarget,
     snapshot: sdk::Snapshot,
     workflow_state: Option<AcpWorkflowStateSnapshot>,
+    active_skills: Vec<String>,
 ) -> AcpBusinessSnapshot {
     let info = info_snapshot(&snapshot);
     AcpBusinessSnapshot {
@@ -251,6 +252,7 @@ pub(super) fn snapshot(
         auth_methods: methods(snapshot.auth_methods),
         info_snapshot: info,
         workflow_state,
+        active_skills,
     }
 }
 

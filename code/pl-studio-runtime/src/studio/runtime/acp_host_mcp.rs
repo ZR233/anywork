@@ -2887,6 +2887,115 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn host_skill_loads_update_the_original_acp_observation_and_resident_baseline()
+    -> Result<()> {
+        let fixture = Fixture::new("mcp-http").await?;
+        let mut service = None;
+        let checked = async {
+            let mut open = fixture.open().await?;
+            Fixture::ready(&mut open).await?;
+            let target = open.target.clone();
+            ensure!(open.active_skills.is_empty());
+            let owner = fixture
+                .runtime
+                .sessions
+                .get(&crate::SessionId::new(target.session_id.clone())?)
+                .context("ACP session owner")?;
+            let resources = owner
+                .resident_acp(&target.thread_id)?
+                .context("ACP resources")?;
+            let identity = fixture
+                .runtime
+                .agent_facility
+                .product_events
+                .agent_execution_identity(&target.thread_id)
+                .context("ACP member identity")?
+                .0;
+            let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
+            let delegation = fixture.runtime.config_runtime.read()?.config.delegation;
+            let host = owner.acp_agent_host(&identity, &resources, &profiles, delegation)?;
+            let (bound, definition) = HostMcp::start_bound(
+                host,
+                identity.agent_id,
+                resources.cancellation.clone(),
+                true,
+                None,
+                resources.workspace_tools.get().cloned(),
+            )
+            .await?;
+            service = Some(bound);
+            let mut peer = HttpMcp::from_definition(definition)?;
+            peer.initialize().await?;
+            let missing = peer
+                .completed_tool(
+                    "anywork_skill_view",
+                    json!({"name":"missing-skill-fixture"}),
+                )
+                .await?;
+            ensure!(missing.is_error);
+            peer.completed_value(
+                "anywork_skill_view",
+                json!({"name":"test-quality","filePath":"references/test-design.md"}),
+            )
+            .await?;
+            ensure!(
+                fixture
+                    .runtime
+                    .acp_session_snapshot(target.clone())
+                    .await?
+                    .active_skills
+                    .is_empty(),
+                "failed and support-file reads must not activate a skill"
+            );
+            for _ in 0..2 {
+                peer.completed_value("anywork_skill_view", json!({"name":"test-quality"}))
+                    .await?;
+            }
+            let observer = open.observation.as_mut().context("ACP observation")?;
+            let names = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let crate::AcpSessionEvent::ActiveSkillsUpdated { active_skills } =
+                        observer.recv().await.context("ACP observation ended")?
+                    {
+                        return Ok::<_, anyhow::Error>(active_skills);
+                    }
+                }
+            })
+            .await??;
+            ensure!(names == ["test-quality"]);
+            let snapshot = fixture.runtime.acp_session_snapshot(target.clone()).await?;
+            ensure!(snapshot.active_skills == ["test-quality"]);
+            let resident = fixture
+                .runtime
+                .open_acp_session(crate::OpenAcpSessionRequest {
+                    account_id: "business-peer".into(),
+                    expected_connection_revision: fixture.revision,
+                    workspace_id: fixture.workspace.id.clone(),
+                    thread_id: Some(target.thread_id.clone()),
+                    intent: crate::AcpOpenIntent::Load {
+                        session_id: snapshot.acp_session_id.context("peer session")?,
+                    },
+                })
+                .await?;
+            ensure!(resident.target == target && resident.observation.is_none());
+            ensure!(resident.active_skills == ["test-quality"]);
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let service_cleanup = if let Some(mut service) = service {
+            let closed = service.close().await;
+            let tools = service.close_tools().await;
+            closed.and(tools)
+        } else {
+            Ok(())
+        };
+        let runtime_cleanup = fixture.runtime.shutdown_runtime().await;
+        checked
+            .and(service_cleanup)
+            .and(runtime_cleanup.map(|_| ()))
+    }
+
+    #[tokio::test]
     async fn public_acp_open_answers_only_eligible_host_mcp_permissions() -> Result<()> {
         use crate::AcpSessionEvent;
         use pl_acp::session::schema::{ContentBlock, StopReason, TextContent};

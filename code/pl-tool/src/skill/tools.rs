@@ -38,13 +38,9 @@ pub fn saved_skill_activation(
     turn_id: String,
     cause: crate::skill::SkillActivationCause,
 ) -> Result<Option<crate::skill::SkillActivation>, PureError> {
-    let Some(data) = data else {
+    let Some(view) = successful_skill_document(data)? else {
         return Ok(None);
     };
-    let view: SkillViewOutput = serde_json::from_value(data.clone())?;
-    if !view.success || !is_main_skill_path(&view.file_path) {
-        return Ok(None);
-    }
     Ok(Some(crate::skill::SkillActivation {
         name: view.skill.name,
         source: super::provider::source_label(view.skill.source).into(),
@@ -54,4 +50,19 @@ pub fn saved_skill_activation(
         cause,
         activated_at: 0,
     }))
+}
+
+/// Reads the name of a successfully loaded main document for callers with no Native turn.
+pub fn loaded_skill_name(data: Option<&serde_json::Value>) -> Result<Option<String>, PureError> {
+    Ok(successful_skill_document(data)?.map(|view| view.skill.name))
+}
+
+fn successful_skill_document(
+    data: Option<&serde_json::Value>,
+) -> Result<Option<SkillViewOutput>, PureError> {
+    let Some(data) = data else {
+        return Ok(None);
+    };
+    let view: SkillViewOutput = serde_json::from_value(data.clone())?;
+    Ok((view.success && is_main_skill_path(&view.file_path)).then_some(view))
 }

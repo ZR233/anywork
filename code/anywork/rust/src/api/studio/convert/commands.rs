@@ -110,6 +110,7 @@ mod tests {
                     cwd: "/peer cwd".into(),
                 },
             },
+            acp_activity: None,
             created_at: 11,
             updated_at: 22,
             last_user_message_at: Some(17),

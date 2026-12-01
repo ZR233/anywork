@@ -606,212 +606,104 @@ Widget unifiedSidebar07NativeWorkflowFull() => _host(
 );
 
 @Preview(
-  name: '08-acp-unified-sidebar',
+  name: '08-acp-pending-plan',
   group: 'UnifiedSidebar',
   size: Size(1280, 800),
 )
 Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
   Builder(
     builder: (context) {
-      final acpEntries = <ConversationSidebarPanelEntry>[
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.workflow,
-          icon: Icons.account_tree_outlined,
-          label: '工作流',
-          defaultWidthBuilder: (w) => (w * 0.36).clamp(360.0, 440.0),
-          builder: (_) =>
-              WorkflowGraphPanel(graph: _workflowGraph, run: _workflowRun),
-        ),
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.plan,
-          icon: Icons.description_outlined,
-          label: '计划',
-          badge: const PlanDetailStatusBadge(status: PlanDetailStatus.approved),
-          defaultWidthBuilder: (w) => (w * 0.48).clamp(360.0, 620.0),
-          builder: (_) => PlanDetailView(
-            identity: 'acp-host-plan',
-            body: TimelineMarkdown(
-              id: 'acp-host-plan-md',
-              text: _planMarkdown,
-              onLink: (_) {},
-              isSafeLink: (_) => false,
-              imageBuilder: (_, _) => const SizedBox.shrink(),
-            ),
-          ),
-        ),
-        ConversationSidebarPanelEntry(
-          kind: ConversationSidebarPanelKind.todo,
-          icon: Icons.checklist_outlined,
-          label: '执行步骤',
-          badge: const StudioPill(label: '2/4', tone: StudioTone.brand),
-          defaultWidthBuilder: (w) => (w * 0.34).clamp(340.0, 420.0),
-          builder: (_) => const AcpPlanPanel(state: _acpSteps),
-        ),
-      ];
-
-      final items = const [
-        AcpTimelineMessageRow(
-          AcpTimelineUserMessage(
-            id: 'acp-u1',
-            blocks: [
-              AcpTextBlockPresentation(
-                text: '把 ACP 执行步骤也并入统一右侧边栏，状态栏保持全宽并补充步骤与 Host MCP 计划入口。',
-              ),
-            ],
-          ),
-        ),
-        AcpTimelineMessageRow(
-          AcpTimelineAssistantMessage(
-            id: 'acp-a1',
-            blocks: [
-              AcpTextBlockPresentation(
-                text:
-                    '已将 ACP 会话切换为复用 `ConversationWorkspaceShell` 与 `ConversationRightSidebar`：\n\n'
-                    '- 原时间线顶部的吸顶 `AcpPlanCard` 改为右侧「执行步骤」面板（`AcpPlanPanel`），状态栏显示 `2/4` 药丸开关。\n'
-                    '- Host MCP 初始化后的只读 `Plan` 与嵌入式 `.md` 资源均可在同一边栏页签内切换查看。',
-              ),
-              AcpTextResourceBlockPresentation(
-                uri: 'file:///workspace/pure-lang/docs/sidebar-spec.md',
-                text: '# Sidebar Spec\n\nUnified Native & ACP layout spec.',
-                mimeType: 'text/markdown',
-              ),
-            ],
-          ),
-        ),
-      ];
-
+      const workflow = ConversationSidebarPanelKind.workflow;
+      const plan = ConversationSidebarPanelKind.plan;
+      const steps = ConversationSidebarPanelKind.todo;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           _compactSessionHeader(context, subtitle: 'pure-lang'),
           Expanded(
-            child: AcpWorkspaceView(
-              readingArea: AcpConversationContentView(
+            child: ConversationWorkspace(
+              threadId: 'acp-preview',
+              workflowPanel: (_) =>
+                  WorkflowGraphPanel(graph: _workflowGraph, run: _workflowRun),
+              plan: ConversationWorkspacePlan(
+                identity: 'acp-preview-plan',
+                pending: true,
+                badge: const PlanDetailStatusBadge(
+                  status: PlanDetailStatus.awaitingConfirmation,
+                ),
+                builder: (_) => PlanDetailView(
+                  identity: 'acp-preview-plan',
+                  body: TimelineMarkdown(
+                    id: 'acp-preview-plan-md',
+                    text: _planMarkdown,
+                    onLink: (_) {},
+                    isSafeLink: (_) => false,
+                    imageBuilder: (_, _) => const SizedBox.shrink(),
+                  ),
+                ),
+              ),
+              taskPanel: (
+                label: '执行步骤',
+                tooltip: null,
+                badge: const StudioPill(label: '2/4', tone: StudioTone.brand),
+                builder: (_) => const AcpPlanPanel(state: _acpSteps),
+              ),
+              readingBuilder: (_, _) => AcpConversationContentView(
                 threadId: 'acp-preview',
                 header: const AcpTimelineHeaderViewState(
                   ready: true,
                   loading: false,
                   hasConversationalContent: true,
                 ),
-                rows: items,
+                rows: const [
+                  AcpTimelineMessageRow(
+                    AcpTimelineUserMessage(
+                      id: 'acp-u1',
+                      blocks: [
+                        AcpTextBlockPresentation(text: '请先确认重构范围和验收步骤。'),
+                      ],
+                    ),
+                  ),
+                ],
                 itemBuilder: (_, row) => AcpTimelineEntryView(
                   item: (row as AcpTimelineMessageRow).item,
-                  onOpenMarkdownResource: (_, _) {},
                 ),
               ),
-              composerBuilder: (_, compact) => AcpConversationComposerView(
-                state: const AcpComposerViewState(
-                  threadId: 'acp-preview',
-                  draftText: '运行完整静态检查与 Widget 验收测试',
-                  canSend: true,
-                  canAttach: true,
-                ),
+              footerDockBuilder: (_, compact, sidebar) => ComposerDockView(
                 compact: compact,
-                onDraftChanged: (_) {},
-                onSubmit: () {},
-                onInterrupt: () {},
-                onPickLocalAttachments: (_) async {},
-                onAddRemoteAttachment: (_) async {},
-                onRemoveAttachment: (_) {},
+                additionalDiagnostics: const [],
+                childInteractions: PlanSummaryCard(
+                  title: '统一会话工作区与右侧可收缩边栏方案',
+                  expanded: sidebar.isPanelOpen(plan),
+                  onToggle: sidebar.onTogglePanel(plan),
+                ),
+                content: PlanConfirmationView(
+                  interactionId: 'acp-preview-plan',
+                  available: true,
+                  enabled: true,
+                  error: null,
+                  onSubmitRevision: (_) {},
+                  onApprove: () {},
+                ),
               ),
-              sidebarBuilder: (_, presentation) => ConversationRightSidebar(
-                entries: acpEntries,
-                activeKind: ConversationSidebarPanelKind.todo,
-                presentation: presentation,
-                onSelectKind: (_) {},
-                onToggleLayoutMode: () {},
-                onCollapse: () {},
-              ),
-              sidebarDefaultWidthBuilder: (w) => (w * 0.34).clamp(340.0, 420.0),
-              onCollapseSidebar: () {},
-              statusBar: AcpStatusBarView(
+              statusBarBuilder: (_, sidebar) => AcpStatusBarView(
                 status: const AcpConnectionStatusView(
                   state: AcpStatusBarViewState(
                     phase: AcpSessionStatusPhase.running,
                   ),
                 ),
-                workflow: Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: WorkflowStatusPill(
-                    stateTitle: '代码重构',
-                    modeName: '自动工作流',
-                    expanded: false,
-                    onTap: () {},
-                  ),
+                workflow: WorkflowStatusPill(
+                  stateTitle: '代码重构',
+                  modeName: '自动工作流',
+                  expanded: sidebar.isPanelOpen(workflow),
+                  onTap: sidebar.onTogglePanel(workflow),
                 ),
-                plan: Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(StudioRadii.sm),
-                      border: Border.all(
-                        color: context.colors.outlineVariant.withValues(
-                          alpha: 0.65,
-                        ),
-                      ),
-                    ),
-                    child: SizedBox(
-                      height: 26,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.description_outlined,
-                              size: 14,
-                              color: context.colors.onSurfaceVariant,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '计划',
-                              style: context.text.labelSmall?.copyWith(
-                                color: context.colors.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                steps: Padding(
-                  padding: const EdgeInsets.only(left: 6),
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: context.colors.primaryContainer.withValues(
-                        alpha: 0.45,
-                      ),
-                      borderRadius: BorderRadius.circular(StudioRadii.sm),
-                      border: Border.all(
-                        color: context.colors.primary.withValues(alpha: 0.55),
-                      ),
-                    ),
-                    child: SizedBox(
-                      height: 26,
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              Icons.checklist_outlined,
-                              size: 14,
-                              color: context.colors.primary,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              '2/4',
-                              style: context.text.labelSmall?.copyWith(
-                                color: context.colors.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+                steps: StatusBarButton(
+                  icon: Icons.checklist_outlined,
+                  label: '2/4',
+                  tooltip: '执行步骤',
+                  selected: sidebar.isPanelOpen(steps),
+                  onPressed: sidebar.onTogglePanel(steps),
                 ),
                 contextUsage: AcpContextUsageView(
                   state: (
@@ -829,9 +721,9 @@ Widget unifiedSidebar08AcpUnifiedSidebar() => _host(
                 ),
                 externalHistory: const SizedBox.shrink(),
                 sidebarToggle: ConversationSidebarToggleButton(
-                  available: true,
-                  expanded: true,
-                  onPressed: () {},
+                  available: sidebar.hasPanels,
+                  expanded: sidebar.isOpen,
+                  onPressed: sidebar.onToggleSidebar,
                 ),
               ),
             ),

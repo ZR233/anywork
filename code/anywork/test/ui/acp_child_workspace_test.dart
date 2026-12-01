@@ -25,6 +25,11 @@ void main() {
     expect(find.byType(AcpConversationComposerView), findsNothing);
     expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
     expect(harness.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
+    harness.emit(
+      const AcpWorkflowStateUpdatedEventView(AcpWorkflowStateView()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(StudioDriverKeys.rightSidebarToggle), findsNothing);
 
     final permissionId = AcpPermissionIdView(
       instance: BigInt.one,

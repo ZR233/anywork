@@ -344,6 +344,7 @@ pub(crate) fn snapshot(v: p::AcpBusinessSnapshot) -> R<BridgeAcpBusinessSnapshot
             .collect(),
         info_snapshot: v.info_snapshot.map(info_snapshot),
         workflow_state: v.workflow_state.map(workflow_state),
+        active_skills: v.active_skills,
     })
 }
 pub(crate) fn close(v: p::AcpBusinessClose) -> R<BridgeAcpBusinessClose> {
@@ -374,11 +375,13 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
             has_observation,
             info_snapshot: info,
             workflow_state: ws,
+            active_skills,
         } => BridgeAcpSessionFrame::Accepted {
             target: target.into(),
             has_observation,
             info_snapshot: info.map(|v| Box::new(info_snapshot(*v))),
             workflow_state: ws.map(|v| Box::new(workflow_state(*v))),
+            active_skills,
         },
         p::AcpSessionFrame::Settled { result } => BridgeAcpSessionFrame::Settled {
             result: match result {
@@ -458,6 +461,9 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     BridgeAcpSessionEvent::WorkflowStateUpdated {
                         state: Box::new(workflow_state(*state)),
                     }
+                }
+                p::AcpSessionEvent::ActiveSkillsUpdated { active_skills } => {
+                    BridgeAcpSessionEvent::ActiveSkillsUpdated { active_skills }
                 }
                 p::AcpSessionEvent::Gap { gap: v } => BridgeAcpSessionEvent::Gap { gap: gap(v) },
             }),
@@ -680,6 +686,7 @@ mod tests {
             auth_methods: vec![],
             info_snapshot: None,
             workflow_state: None,
+            active_skills: vec![],
         };
         let mapped = snapshot(source.clone()).unwrap();
         assert_eq!(mapped.target.instance, 41);
@@ -1097,6 +1104,7 @@ mod tests {
             has_observation: false,
             info_snapshot: Some(Box::new(snap.clone())),
             workflow_state: None,
+            active_skills: vec![],
         })
         .unwrap();
         let BridgeAcpSessionFrame::Accepted {

@@ -10,6 +10,7 @@ import '../../../../shared/studio_chrome.dart';
 import '../../../../shared/studio_context_usage_ring.dart';
 import '../../../../shared/studio_hover_detail.dart';
 import '../../../status/status_bar_item.dart';
+import '../../../status/status_bar_layout.dart';
 import '../state/acp_view_state.dart';
 
 /// Single-row layout with independently observed slots.
@@ -20,6 +21,7 @@ class AcpStatusBarView extends StatelessWidget {
     this.workflow = const SizedBox.shrink(),
     this.plan = const SizedBox.shrink(),
     this.steps = const SizedBox.shrink(),
+    this.startedItemsEntry = const SizedBox.shrink(),
     required this.contextUsage,
     required this.cost,
     this.throughput = const SizedBox.shrink(),
@@ -31,6 +33,7 @@ class AcpStatusBarView extends StatelessWidget {
   final Widget workflow;
   final Widget plan;
   final Widget steps;
+  final Widget startedItemsEntry;
   final Widget contextUsage;
   final Widget cost;
   final Widget throughput;
@@ -38,45 +41,21 @@ class AcpStatusBarView extends StatelessWidget {
   final Widget sidebarToggle;
 
   @override
-  Widget build(BuildContext context) => DecoratedBox(
-    decoration: BoxDecoration(
-      color: context.colors.surfaceContainerLow,
-      border: Border(top: BorderSide(color: context.colors.outlineVariant)),
+  Widget build(BuildContext _) => StatusBarLayout(
+    leftSlot: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [status, workflow, plan, steps],
     ),
-    child: SizedBox(
-      width: double.infinity,
-      height: 38,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        child: LayoutBuilder(
-          builder: (context, constraints) => SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: ConstrainedBox(
-              constraints: BoxConstraints(minWidth: constraints.maxWidth),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [status, workflow, plan, steps],
-                  ),
-                  const SizedBox(width: 12),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      contextUsage,
-                      throughput,
-                      cost,
-                      externalHistory,
-                      sidebarToggle,
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
+    rightSlot: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        contextUsage,
+        throughput,
+        cost,
+        externalHistory,
+        startedItemsEntry,
+        sidebarToggle,
+      ],
     ),
   );
 }

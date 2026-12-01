@@ -243,6 +243,7 @@ pub(in crate::studio) fn row_projection(
         workspace_path: session.workspace_path.clone(),
         role: agent.role.clone(),
         backend: agent.projected_backend(),
+        acp_activity: None,
         created_at: agent.created_at,
         updated_at: agent.updated_at,
         last_user_message_at: agent

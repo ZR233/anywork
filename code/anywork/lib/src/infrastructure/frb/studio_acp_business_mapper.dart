@@ -580,6 +580,7 @@ AcpBusinessSnapshotView acpSnapshotFromFrb(
   workflowState: v.workflowState == null
       ? null
       : acpWorkflowStateFromFrb(v.workflowState!),
+  activeSkills: v.activeSkills,
   authMethods: v.authMethods.map(_authMethod),
 );
 AcpBusinessCloseView acpCloseFromFrb(b.BridgeAcpBusinessClose v) =>
@@ -611,6 +612,7 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
     :final hasObservation,
     :final infoSnapshot,
     :final workflowState,
+    :final activeSkills,
   ) =>
     AcpAcceptedFrameView(
       target: acpTargetFromFrb(target),
@@ -619,6 +621,7 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       workflowState: workflowState == null
           ? null
           : acpWorkflowStateFromFrb(workflowState),
+      activeSkills: activeSkills,
     ),
   b.BridgeAcpSessionFrame_Settled(:final result) => AcpSettledFrameView(
     switch (result) {
@@ -700,6 +703,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
         AcpCompletedEventView(_completed(completed)),
       b.BridgeAcpSessionEvent_WorkflowStateUpdated(:final state) =>
         AcpWorkflowStateUpdatedEventView(acpWorkflowStateFromFrb(state)),
+      b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>
+        AcpActiveSkillsUpdatedEventView(activeSkills),
       b.BridgeAcpSessionEvent_Gap(:final gap) => AcpGapEventView(_gap(gap)),
     },
   ),

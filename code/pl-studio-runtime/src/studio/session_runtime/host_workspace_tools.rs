@@ -58,8 +58,8 @@ pub(crate) struct HostToolMetadata {
     pub scheduling: HostScheduling,
     pub deferred: bool,
     pub exposure: ToolExposure,
-    /// Only the Native owner may commit the corresponding extension mutation.
-    pub native_skill_view_effect: bool,
+    /// The owner records a successful view using its own skill state.
+    pub records_skill_view: bool,
 }
 impl HostToolMetadata {
     fn workspace(authorization: ToolAuthorization) -> Self {
@@ -78,7 +78,7 @@ impl HostToolMetadata {
             scheduling: HostScheduling::Default,
             deferred: false,
             exposure: ToolExposure::TopLevelOnly,
-            native_skill_view_effect: false,
+            records_skill_view: false,
         }
     }
 }
@@ -324,7 +324,7 @@ pub(crate) fn skills<S: HostWorkspaceSink>(
             pl_tool::skill::ThreadSkillKind::List => {
                 metadata.exposure = ToolExposure::Dual { parallel: false };
             }
-            pl_tool::skill::ThreadSkillKind::View => metadata.native_skill_view_effect = true,
+            pl_tool::skill::ThreadSkillKind::View => metadata.records_skill_view = true,
         }
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(

@@ -1424,6 +1424,184 @@ async fn project_archive_cancels_unpublished_acp_preparation() -> Result<()> {
 }
 
 #[tokio::test]
+async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory_row() -> Result<()>
+{
+    use super::AcpPlanToolContext;
+    use crate::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
+    use pl_tool_plan::{PlanState, PlanTransitionArgs};
+
+    let fixture = Fixture::new("prompt-hold").await?;
+    let release = fixture.home.path().join("release");
+    let runtime = &fixture.runtime;
+    let result = timeout(Duration::from_secs(20), async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target.clone();
+        let row = runtime.observe_thread(target.thread_id.clone())?;
+        let initial = row.next().await?.context("initial directory row")?;
+        anyhow::ensure!(initial.row.context("published ACP row")?.acp_activity.is_none());
+        let activity = |expected| {
+            let row = &row;
+            async move {
+                loop {
+                    let frame = row.next().await?.context("activity observation ended")?;
+                    if frame.row.context("published ACP row")?.acp_activity == expected {
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+            }
+        };
+        let owner = runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("ACP session owner")?;
+        let resources = owner.resident_acp(&target.thread_id)?.context("ACP resources")?;
+        let plan = resources.workflow_plan.get().context("ACP workflow owner")?;
+        let content = || vec![crate::acp_schema::ContentBlock::Text(
+            crate::acp_schema::TextContent::new("Hold the original ACP prompt"),
+        )];
+        let run = runtime.prompt_acp_session(target.clone(), content()).await?;
+        activity(Some(Running)).await?;
+
+        let current = plan.workflow_current_json().await?;
+        let transition = plan
+            .workflow_transition(
+                serde_json::from_value(serde_json::json!({
+                    "expectedRunId": current["runId"],
+                    "expectedRevision": current["revision"],
+                    "expectedStateId": "triage",
+                    "targetStateId": "planning",
+                    "force": true,
+                    "completion": { "reason": "prepare interactions", "summary": "plan", "evidence": ["e"] }
+                }))?,
+                crate::workflow_tool::machine::WorkflowOperation {
+                    turn_id: "prompt".into(),
+                    call_id: "enter-planning".into(),
+                },
+                "enter-planning".into(),
+            )
+            .await?;
+        assert_eq!(transition["snapshot"]["currentStateId"], "planning");
+
+        let caller = tokio_util::sync::CancellationToken::new();
+        let questions = vec![crate::UserQuestion {
+            id: "choice".into(),
+            header: "Choice".into(),
+            question: "Which option?".into(),
+            is_secret: false,
+            options: None,
+        }];
+        let (resolution, answered) = tokio::join!(
+            plan.ask_user("question".into(), questions, &caller),
+            async {
+                activity(Some(WaitingInteraction)).await?;
+                runtime
+                    .answer_acp_host_interaction(target.clone(), "question".into(), AcpHostInteractionAnswer::Cancel)
+                    .await?;
+                Ok::<_, anyhow::Error>(())
+            }
+        );
+        answered?;
+        anyhow::ensure!(resolution.is_err_and(|error| error.to_string().contains("user cancelled")));
+        activity(Some(Running)).await?;
+
+        let (decision, ()) = tokio::try_join!(
+            plan.transition_from_tool(
+                PlanTransitionArgs {
+                    target_state: PlanState::AwaitingConfirmation,
+                    content: Some("# ACP plan\n\n- Continue work".into()),
+                    feedback: None,
+                    reason: None,
+                    force: false,
+                    expected_revision: Some(0),
+                    idempotency_key: None,
+                },
+                AcpPlanToolContext {
+                    call_id: "plan".into(),
+                    turn_id: "prompt".into(),
+                    now_ms: 1_700_000_000_000,
+                },
+                &caller,
+                true,
+            ),
+            async {
+                activity(Some(WaitingInteraction)).await?;
+                let plan_file = runtime
+                    .store
+                    .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                    .join("acp-plan.json");
+                let original = plan_file.with_extension("saved.json");
+                tokio::fs::rename(&plan_file, &original).await?;
+                tokio::fs::create_dir(&plan_file).await?;
+                let failed = runtime
+                    .answer_acp_host_interaction(
+                        target.clone(),
+                        "plan".into(),
+                        AcpHostInteractionAnswer::RevisePlan {
+                            feedback: "Keep this feedback on failure".into(),
+                        },
+                    )
+                    .await;
+                tokio::fs::remove_dir(&plan_file).await?;
+                tokio::fs::rename(original, &plan_file).await?;
+                let error = failed.expect_err("blocked Plan write must fail");
+                assert!(error.message.contains("persist ACP state"));
+                let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
+                let host = snapshot.workflow_state.context("ACP host state")?;
+                assert!(matches!(
+                    host.pending_interaction,
+                    Some(crate::AcpPendingInteraction::PlanConfirmation { id }) if id == "plan"
+                ));
+                assert_eq!(
+                    host.plan.context("pending Plan")?.state,
+                    crate::plan_tool::AgentSessionPlanPhase::AwaitingConfirmation
+                );
+                assert_eq!(
+                    runtime
+                        .agent_facility
+                        .product_events
+                        .read_thread_metadata(&target.thread_id, "test")?
+                        .row
+                        .context("ACP waiting row")?
+                        .acp_activity,
+                    Some(WaitingInteraction)
+                );
+                runtime
+                    .answer_acp_host_interaction(target.clone(), "plan".into(), AcpHostInteractionAnswer::ApprovePlan)
+                    .await?;
+                Ok::<_, anyhow::Error>(())
+            }
+        )?;
+        assert_eq!(decision.snapshot.state, PlanState::Approved);
+        activity(Some(Running)).await?;
+
+        runtime.interrupt_acp_session(target.clone(), run).await?;
+        activity(Some(Cancelling)).await?;
+        tokio::fs::write(&release, b"release").await?;
+        activity(None).await?;
+        tokio::fs::remove_file(&release).await?;
+
+        runtime.prompt_acp_session(target.clone(), content()).await?;
+        activity(Some(Running)).await?;
+        let (closed, ()) = tokio::try_join!(runtime.close_acp_session(target), async {
+            activity(None).await?;
+            tokio::fs::write(&release, b"release").await?;
+            Ok::<_, anyhow::Error>(())
+        })?;
+        assert!(closed.local_complete);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    // The peer may still be holding a prompt if an observation or transition failed.
+    tokio::fs::write(&release, b"release").await?;
+    let shutdown = runtime.shutdown_runtime().await;
+    result??;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Result<()> {
     use super::AcpPlanToolContext;
     use crate::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};

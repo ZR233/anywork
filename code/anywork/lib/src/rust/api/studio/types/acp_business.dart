@@ -215,6 +215,7 @@ class BridgeAcpBusinessSnapshot {
   final List<BridgeAcpAuthMethod> authMethods;
   final BridgeAcpSessionInfoSnapshot? infoSnapshot;
   final BridgeAcpWorkflowStateSnapshot? workflowState;
+  final List<String> activeSkills;
 
   const BridgeAcpBusinessSnapshot({
     required this.target,
@@ -230,6 +231,7 @@ class BridgeAcpBusinessSnapshot {
     required this.authMethods,
     this.infoSnapshot,
     this.workflowState,
+    required this.activeSkills,
   });
 
   @override
@@ -246,7 +248,8 @@ class BridgeAcpBusinessSnapshot {
       observationGap.hashCode ^
       authMethods.hashCode ^
       infoSnapshot.hashCode ^
-      workflowState.hashCode;
+      workflowState.hashCode ^
+      activeSkills.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -265,7 +268,8 @@ class BridgeAcpBusinessSnapshot {
           observationGap == other.observationGap &&
           authMethods == other.authMethods &&
           infoSnapshot == other.infoSnapshot &&
-          workflowState == other.workflowState;
+          workflowState == other.workflowState &&
+          activeSkills == other.activeSkills;
 }
 
 class BridgeAcpCompletedRun {
@@ -1089,6 +1093,9 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.workflowStateUpdated({
     required BridgeAcpWorkflowStateSnapshot state,
   }) = BridgeAcpSessionEvent_WorkflowStateUpdated;
+  const factory BridgeAcpSessionEvent.activeSkillsUpdated({
+    required List<String> activeSkills,
+  }) = BridgeAcpSessionEvent_ActiveSkillsUpdated;
   const factory BridgeAcpSessionEvent.gap({
     required BridgeAcpObservationGap gap,
   }) = BridgeAcpSessionEvent_Gap;
@@ -1103,6 +1110,7 @@ sealed class BridgeAcpSessionFrame with _$BridgeAcpSessionFrame {
     required bool hasObservation,
     BridgeAcpSessionInfoSnapshot? infoSnapshot,
     BridgeAcpWorkflowStateSnapshot? workflowState,
+    required List<String> activeSkills,
   }) = BridgeAcpSessionFrame_Accepted;
   const factory BridgeAcpSessionFrame.settled({
     required BridgeAcpSettlement result,

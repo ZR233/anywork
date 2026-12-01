@@ -60,16 +60,19 @@ impl PendingOpen {
             .context("ACP preparation stopped before observation")??;
         let workflow_state = self.resources.workflow_snapshot();
         let workflow_updates = self.resources.subscribe_workflow();
+        let (active_skills, skill_updates) = self.resources.observe_active_skills();
         Ok(AcpSessionOpen {
             target: self.target,
             observation: Some(AcpSessionObservation::new(
                 observer,
                 self.resources.completion.clone(),
                 workflow_updates,
+                skill_updates,
             )),
             completion: self.resources.completion.clone(),
             info_snapshot: None,
             workflow_state,
+            active_skills,
         })
     }
 }

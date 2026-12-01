@@ -9419,6 +9419,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
         let mut var_workflowState = <Option<
             crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot,
         >>::sse_decode(deserializer);
+        let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
         return crate::api::studio::types::acp_business::BridgeAcpBusinessSnapshot {
             target: var_target,
             acp_session_id: var_acpSessionId,
@@ -9433,6 +9434,7 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
             auth_methods: var_authMethods,
             info_snapshot: var_infoSnapshot,
             workflow_state: var_workflowState,
+            active_skills: var_activeSkills,
         };
     }
 }
@@ -9905,6 +9907,19 @@ impl SseDecode for crate::api::studio::accounts::types::BridgeAcpDefinitionDiagn
         return crate::api::studio::accounts::types::BridgeAcpDefinitionDiagnostic {
             file_name: var_fileName,
             message: var_message,
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Running,
+1 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::WaitingInteraction,
+2 => crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Cancelling,
+            _ => unreachable!("Invalid variant for BridgeAcpDirectoryActivity: {}", inner),
         };
     }
 }
@@ -11370,6 +11385,10 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                 return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state: var_state};
             }
             9 => {
+                let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
+                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills: var_activeSkills};
+            }
+            10 => {
                 let mut var_gap =
                     <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_decode(
                         deserializer,
@@ -11402,11 +11421,13 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 let mut var_workflowState = <Option<
                     Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>,
                 >>::sse_decode(deserializer);
+                let mut var_activeSkills = <Vec<String>>::sse_decode(deserializer);
                 return crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Accepted {
                     target: var_target,
                     has_observation: var_hasObservation,
                     info_snapshot: var_infoSnapshot,
                     workflow_state: var_workflowState,
+                    active_skills: var_activeSkills,
                 };
             }
             1 => {
@@ -17660,6 +17681,9 @@ impl SseDecode for crate::api::studio::types::session_directory::BridgeSessionDi
             <crate::api::studio::types::session_directory::BridgeAgentBackend>::sse_decode(
                 deserializer,
             );
+        let mut var_acpActivity = <Option<
+            crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity,
+        >>::sse_decode(deserializer);
         let mut var_createdAt = <i64>::sse_decode(deserializer);
         let mut var_updatedAt = <i64>::sse_decode(deserializer);
         let mut var_lastUserMessageAt = <Option<i64>>::sse_decode(deserializer);
@@ -17678,6 +17702,7 @@ impl SseDecode for crate::api::studio::types::session_directory::BridgeSessionDi
             workspace_path: var_workspacePath,
             role: var_role,
             backend: var_backend,
+            acp_activity: var_acpActivity,
             created_at: var_createdAt,
             updated_at: var_updatedAt,
             last_user_message_at: var_lastUserMessageAt,
@@ -24138,6 +24163,19 @@ impl SseDecode for Option<crate::api::studio::types::acp_business::BridgeAcpCost
     }
 }
 
+impl SseDecode
+    for Option<crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
 impl SseDecode for Option<crate::api::studio::types::acp_install::BridgeAcpInstallFailure> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -28324,6 +28362,7 @@ impl flutter_rust_bridge::IntoDart
             self.auth_methods.into_into_dart().into_dart(),
             self.info_snapshot.into_into_dart().into_dart(),
             self.workflow_state.into_into_dart().into_dart(),
+            self.active_skills.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -28883,6 +28922,34 @@ impl
     > for crate::api::studio::accounts::types::BridgeAcpDefinitionDiagnostic
 {
     fn into_into_dart(self) -> crate::api::studio::accounts::types::BridgeAcpDefinitionDiagnostic {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Running => 0.into_dart(),
+            Self::WaitingInteraction => 1.into_dart(),
+            Self::Cancelling => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity,
+    > for crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity {
         self
     }
 }
@@ -30693,7 +30760,9 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{comple
 completed.into_into_dart().into_dart()].into_dart() }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { [8.into_dart(),
 state.into_into_dart().into_dart()].into_dart() }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [9.into_dart(),
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { [9.into_dart(),
+active_skills.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [10.into_dart(),
 gap.into_into_dart().into_dart()].into_dart() }
  _ => { unimplemented!(""); }}
     }
@@ -30722,12 +30791,14 @@ impl flutter_rust_bridge::IntoDart
                 has_observation,
                 info_snapshot,
                 workflow_state,
+                active_skills,
             } => [
                 0.into_dart(),
                 target.into_into_dart().into_dart(),
                 has_observation.into_into_dart().into_dart(),
                 info_snapshot.into_into_dart().into_dart(),
                 workflow_state.into_into_dart().into_dart(),
+                active_skills.into_into_dart().into_dart(),
             ]
             .into_dart(),
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Settled { result } => {
@@ -38434,6 +38505,7 @@ impl flutter_rust_bridge::IntoDart
             self.workspace_path.into_into_dart().into_dart(),
             self.role.into_into_dart().into_dart(),
             self.backend.into_into_dart().into_dart(),
+            self.acp_activity.into_into_dart().into_dart(),
             self.created_at.into_into_dart().into_dart(),
             self.updated_at.into_into_dart().into_dart(),
             self.last_user_message_at.into_into_dart().into_dart(),
@@ -46028,6 +46100,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpBusinessSna
             serializer,
         );
         <Option<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(self.workflow_state, serializer);
+        <Vec<String>>::sse_encode(self.active_skills, serializer);
     }
 }
 
@@ -46353,6 +46426,16 @@ impl SseEncode for crate::api::studio::accounts::types::BridgeAcpDefinitionDiagn
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.file_name, serializer);
         <String>::sse_encode(self.message, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(match self {crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Running => { 0 }
+crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::WaitingInteraction => { 1 }
+crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity::Cancelling => { 2 }
+ _ => { unimplemented!(""); }}, serializer);
     }
 }
 
@@ -47470,7 +47553,9 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Completed{comple
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpdated{state} => { <i32>::sse_encode(8, serializer); <Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>>::sse_encode(state, serializer);
  }
-crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(9, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(9, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(10, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
  }
  _ => { unimplemented!(""); }}
     }
@@ -47485,6 +47570,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 has_observation,
                 info_snapshot,
                 workflow_state,
+                active_skills,
             } => {
                 <i32>::sse_encode(0, serializer);
                 <crate::api::studio::types::acp_business::BridgeAcpSessionTarget>::sse_encode(
@@ -47495,6 +47581,7 @@ impl SseEncode for crate::api::studio::types::acp_business::BridgeAcpSessionFram
                 <Option<
                     Box<crate::api::studio::types::acp_business::BridgeAcpWorkflowStateSnapshot>,
                 >>::sse_encode(workflow_state, serializer);
+                <Vec<String>>::sse_encode(active_skills, serializer);
             }
             crate::api::studio::types::acp_business::BridgeAcpSessionFrame::Settled { result } => {
                 <i32>::sse_encode(1, serializer);
@@ -52426,6 +52513,7 @@ impl SseEncode for crate::api::studio::types::session_directory::BridgeSessionDi
             self.backend,
             serializer,
         );
+        <Option<crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity>>::sse_encode(self.acp_activity, serializer);
         <i64>::sse_encode(self.created_at, serializer);
         <i64>::sse_encode(self.updated_at, serializer);
         <Option<i64>>::sse_encode(self.last_user_message_at, serializer);
@@ -57404,6 +57492,20 @@ impl SseEncode for Option<crate::api::studio::types::acp_business::BridgeAcpCost
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::studio::types::acp_business::BridgeAcpCostSnapshot>::sse_encode(
+                value, serializer,
+            );
+        }
+    }
+}
+
+impl SseEncode
+    for Option<crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity>
+{
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <crate::api::studio::types::session_directory::BridgeAcpDirectoryActivity>::sse_encode(
                 value, serializer,
             );
         }

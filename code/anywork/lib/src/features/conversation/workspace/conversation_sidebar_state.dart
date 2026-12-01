@@ -4,6 +4,8 @@ enum ConversationSidebarPanelKind { workflow, plan, planHistory, file, todo }
 /// 统一右侧边栏的宽度/覆盖呈现模式。
 enum ConversationSidebarLayoutMode { split, expanded }
 
+typedef _SidebarSelection = ({ConversationSidebarPanelKind kind, bool open});
+
 /// 单个会话线程的右侧边栏局部 UI 状态，不持有或改写业务事实。
 ///
 /// 窗口宽度变化只影响实际呈现（窄窗自动转为浮层或全宽），不会覆盖用户的
@@ -13,11 +15,11 @@ class ConversationSidebarState<F> {
   ConversationSidebarPanelKind? _activeKind;
   final Map<ConversationSidebarPanelKind, ConversationSidebarLayoutMode>
   _modeByKind = {};
-  String? _planIdentity;
-  String? _lastPendingPlanIdentity;
+  Object? _planIdentity;
+  Object? _lastPendingPlanIdentity;
   F? _file;
-  final Map<ConversationSidebarPanelKind, ConversationSidebarPanelKind>
-  _returnKindOnClose = {};
+  final Map<ConversationSidebarPanelKind, _SidebarSelection> _returnOnClose =
+      {};
 
   bool get isOpen => _open && _activeKind != null;
   ConversationSidebarPanelKind? get activeKind => _activeKind;
@@ -37,7 +39,7 @@ class ConversationSidebarState<F> {
   /// - 同一待确认身份重复观察绝不覆盖用户的收起、页签切换或分栏选择；
   /// - 只读计划身份变化或计划移除时，自动退休旧的计划阅读选中态。
   void observePlan({
-    required String? identity,
+    required Object? identity,
     required bool pending,
     ConversationSidebarLayoutMode pendingDefaultMode =
         ConversationSidebarLayoutMode.expanded,
@@ -54,8 +56,8 @@ class ConversationSidebarState<F> {
         }
       }
       if (identity == null) {
-        _returnKindOnClose.removeWhere(
-          (_, returnKind) => returnKind == ConversationSidebarPanelKind.plan,
+        _returnOnClose.removeWhere(
+          (_, selection) => selection.kind == ConversationSidebarPanelKind.plan,
         );
       }
     }
@@ -122,9 +124,7 @@ class ConversationSidebarState<F> {
     openTemporaryPanel(ConversationSidebarPanelKind.file);
   }
 
-  void closeFile({
-    List<ConversationSidebarPanelKind> remainingAvailable = const [],
-  }) {
+  void closeFile({Iterable<ConversationSidebarPanelKind>? remainingAvailable}) {
     _file = null;
     closeTemporaryPanel(
       ConversationSidebarPanelKind.file,
@@ -134,52 +134,63 @@ class ConversationSidebarState<F> {
 
   /// Open a newly selected document with the default split layout.
   void openTemporaryPanel(ConversationSidebarPanelKind kind) {
-    if (!isOpen) {
-      _returnKindOnClose.remove(kind);
-    } else if (_activeKind != kind) {
-      final active = _activeKind!;
+    final active = _activeKind;
+    if (active == null) {
+      _returnOnClose.remove(kind);
+    } else if (active != kind) {
       var predecessor = active;
-      var target = _returnKindOnClose[predecessor];
-      while (target != null && target != kind) {
-        predecessor = target;
-        target = _returnKindOnClose[predecessor];
+      var target = _returnOnClose[predecessor];
+      while (target != null && target.kind != kind) {
+        predecessor = target.kind;
+        target = _returnOnClose[predecessor];
       }
       // Move a reopened tab ahead of the active tab without leaving a cycle.
-      if (target == kind) {
-        _setReturnKind(predecessor, _returnKindOnClose[kind]);
+      if (target != null) {
+        _setReturnSelection(
+          predecessor,
+          _returnOnClose[kind],
+          open: target.open,
+        );
       }
-      _returnKindOnClose[kind] = active;
+      _returnOnClose[kind] = (kind: active, open: isOpen);
     }
     _modeByKind.remove(kind);
     openPanel(kind);
   }
 
+  /// Omitting [remainingAvailable] keeps the last reconciled return route,
+  /// such as when releasing the page's documents during navigation.
   void closeTemporaryPanel(
     ConversationSidebarPanelKind kind, {
-    Iterable<ConversationSidebarPanelKind> remainingAvailable = const [],
+    Iterable<ConversationSidebarPanelKind>? remainingAvailable,
   }) {
     _modeByKind.remove(kind);
-    final returnKind = _returnKindOnClose.remove(kind);
-    final fallback = remainingAvailable.contains(returnKind)
-        ? returnKind
+    final previous = _returnOnClose.remove(kind);
+    final fallback =
+        previous != null &&
+            (remainingAvailable?.contains(previous.kind) ?? true)
+        ? previous
         : null;
     // Keep tabs that were opened from this tab connected to its fallback.
-    for (final entry in _returnKindOnClose.entries.toList()) {
-      if (entry.value == kind) _setReturnKind(entry.key, fallback);
+    for (final entry in _returnOnClose.entries.toList()) {
+      if (entry.value.kind == kind) {
+        _setReturnSelection(entry.key, fallback, open: entry.value.open);
+      }
     }
     if (_activeKind != kind) return;
-    _activeKind = fallback;
-    _open = _open && _activeKind != null;
+    _activeKind = fallback?.kind;
+    _open = _open && (fallback?.open ?? false);
   }
 
-  void _setReturnKind(
+  void _setReturnSelection(
     ConversationSidebarPanelKind kind,
-    ConversationSidebarPanelKind? target,
-  ) {
+    _SidebarSelection? target, {
+    required bool open,
+  }) {
     if (target == null) {
-      _returnKindOnClose.remove(kind);
+      _returnOnClose.remove(kind);
     } else {
-      _returnKindOnClose[kind] = target;
+      _returnOnClose[kind] = (kind: target.kind, open: open && target.open);
     }
   }
 
@@ -196,9 +207,9 @@ class ConversationSidebarState<F> {
 
   /// 当可用面板集合变化且当前选中面板已消失时，收敛为收起态，避免空白边栏。
   void reconcileAvailable(Set<ConversationSidebarPanelKind> available) {
-    _returnKindOnClose.removeWhere(
+    _returnOnClose.removeWhere(
       (kind, target) =>
-          !available.contains(kind) || !available.contains(target),
+          !available.contains(kind) || !available.contains(target.kind),
     );
     if (_activeKind != null && !available.contains(_activeKind)) {
       _open = false;

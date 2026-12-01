@@ -507,6 +507,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpDirectoryActivity
+  dco_decode_box_autoadd_bridge_acp_directory_activity(dynamic raw);
+
+  @protected
   BridgeAcpEmbeddedResource dco_decode_box_autoadd_bridge_acp_embedded_resource(
     dynamic raw,
   );
@@ -1780,6 +1784,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpDefinitionDiagnostic dco_decode_bridge_acp_definition_diagnostic(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAcpDirectoryActivity dco_decode_bridge_acp_directory_activity(
     dynamic raw,
   );
 
@@ -4239,6 +4248,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpDirectoryActivity?
+  dco_decode_opt_box_autoadd_bridge_acp_directory_activity(dynamic raw);
+
+  @protected
   BridgeAcpInstallFailure?
   dco_decode_opt_box_autoadd_bridge_acp_install_failure(dynamic raw);
 
@@ -5202,6 +5215,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpCostSnapshot sse_decode_box_autoadd_bridge_acp_cost_snapshot(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpDirectoryActivity
+  sse_decode_box_autoadd_bridge_acp_directory_activity(
     SseDeserializer deserializer,
   );
 
@@ -6853,6 +6872,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpDefinitionDiagnostic sse_decode_bridge_acp_definition_diagnostic(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpDirectoryActivity sse_decode_bridge_acp_directory_activity(
     SseDeserializer deserializer,
   );
 
@@ -9932,6 +9956,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpDirectoryActivity?
+  sse_decode_opt_box_autoadd_bridge_acp_directory_activity(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpInstallFailure?
   sse_decode_opt_box_autoadd_bridge_acp_install_failure(
     SseDeserializer deserializer,
@@ -11115,6 +11145,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_bridge_acp_cost_snapshot(
     BridgeAcpCostSnapshot self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_bridge_acp_directory_activity(
+    BridgeAcpDirectoryActivity self,
     SseSerializer serializer,
   );
 
@@ -12981,6 +13017,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_definition_diagnostic(
     BridgeAcpDefinitionDiagnostic self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_directory_activity(
+    BridgeAcpDirectoryActivity self,
     SseSerializer serializer,
   );
 
@@ -16695,6 +16737,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_acp_cost_snapshot(
     BridgeAcpCostSnapshot? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_directory_activity(
+    BridgeAcpDirectoryActivity? self,
     SseSerializer serializer,
   );
 

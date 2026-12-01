@@ -35,6 +35,9 @@ pub struct SessionDirectoryRow {
     /// 成员定义 ID：root 为内置根定义，child 为冻结 Profile ID。
     pub role: String,
     pub backend: AgentBackend,
+    /// Transient activity of the published ACP instance, available through single-row observation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_activity: Option<AcpDirectoryActivity>,
     pub created_at: i64,
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -43,7 +46,7 @@ pub struct SessionDirectoryRow {
     pub archived: bool,
 }
 
-/// 冻结的产品关联；ACP 的实时配置及执行状态不属于目录。
+/// 冻结的产品关联。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 pub enum AgentBackend {
@@ -54,6 +57,14 @@ pub enum AgentBackend {
     Acp {
         reference: AcpSessionReference,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpDirectoryActivity {
+    Running,
+    WaitingInteraction,
+    Cancelling,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

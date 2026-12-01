@@ -201,6 +201,7 @@ impl ThreadMetadataObservation {
 mod tests {
     use super::*;
     use crate::studio::{StudioStore, storage::write_behind::ThreadWriteBehindWriter};
+    use anyhow::Context;
 
     async fn fixture() -> Result<(tempfile::TempDir, ProductEventBus)> {
         let temp = tempfile::tempdir()?;
@@ -232,6 +233,7 @@ mod tests {
                 },
                 status: crate::ThreadStatus::Idle,
             },
+            acp_activity: None,
             created_at: time,
             updated_at: time,
             last_user_message_at: None,
@@ -249,6 +251,67 @@ mod tests {
                 limit,
             },
         )
+    }
+
+    #[tokio::test]
+    async fn acp_activity_wakes_only_its_row_and_rejects_the_retired_instance() -> Result<()> {
+        use crate::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
+
+        let (_temp, events) = fixture().await?;
+        let mut cold = row("a", 3);
+        cold.mode = None;
+        cold.backend = crate::AgentBackend::Acp {
+            reference: crate::AcpSessionReference {
+                account_id: "peer".into(),
+                acp_session_id: "external".into(),
+                cwd: "/tmp/a".into(),
+            },
+        };
+        events
+            .apply_thread_delta(vec![cold.clone(), row("b", 2)], vec![])
+            .await?;
+        let structure = observe(&events, 1)?;
+        let selected = structure.next().await?.unwrap();
+        let a = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "a".into())?;
+        let b = ThreadMetadataObservation::open(events.clone(), "epoch".into(), "b".into())?;
+        assert_eq!(a.next().await?.unwrap().row, Some(cold.clone()));
+        b.next().await?;
+        let mut next_structure = Box::pin(structure.next());
+        assert!(futures::poll!(next_structure.as_mut()).is_pending());
+
+        let (_, member) = events
+            .directory_facts("a")
+            .context("published ACP member")?;
+        let old = events
+            .attach_acp_activity(&member, 1)
+            .context("first instance")?;
+        old.update(Some(Running));
+        let frame = a.next().await?.unwrap();
+        let mut expected = cold.clone();
+        expected.acp_activity = Some(Running);
+        assert_eq!(frame.row, Some(expected.clone()));
+        let current = events
+            .attach_acp_activity(&member, 2)
+            .context("new instance")?;
+        assert_eq!(a.next().await?.unwrap().row, Some(cold.clone()));
+        old.update(Some(Cancelling));
+        assert!(!metadata_has_pending(&a).await);
+        current.update(Some(WaitingInteraction));
+        let new_frame = a.next().await?.unwrap();
+        assert!(new_frame.stamp.revision > frame.stamp.revision);
+        expected.acp_activity = Some(WaitingInteraction);
+        assert_eq!(new_frame.row, Some(expected));
+        drop(old);
+        assert!(!metadata_has_pending(&a).await);
+        drop(current);
+        assert_eq!(a.next().await?.unwrap().row, Some(cold));
+        assert!(futures::poll!(next_structure.as_mut()).is_pending());
+        assert!(!metadata_has_pending(&b).await);
+        let fresh = observe(&events, 1)?;
+        let fresh = fresh.next().await?.unwrap();
+        assert_eq!(fresh.thread_ids, selected.thread_ids);
+        assert_eq!(fresh.next_cursor, selected.next_cursor);
+        Ok(())
     }
 
     #[tokio::test]
