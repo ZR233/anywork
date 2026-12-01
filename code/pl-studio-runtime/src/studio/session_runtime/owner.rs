@@ -5,11 +5,11 @@ use super::host_agent_tools::query::{Kind, QueryTool};
 use super::*;
 use crate::AgentSessionPage;
 use crate::studio::thread_factory::is_workspace_preparation_failure;
+#[cfg(test)]
+use any_agent::tool::opaque::CallContext;
 use anyhow::{Context, Result, bail};
 #[cfg(test)]
 use pl_agent_tool::{Tool, ToolDefinition};
-#[cfg(test)]
-use pl_core::tool::opaque::CallContext;
 use query::*;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -52,7 +52,7 @@ pub(crate) struct Profiles<'a> {
 #[error("Agent service failed: {0}")]
 pub(crate) struct ServiceError(#[source] pub(crate) anyhow::Error);
 
-impl super::agents::AgentHost {
+impl super::agents::StudioAgentHost {
     pub(crate) fn query_services(
         &self,
         context: &pl_tool::collaboration::control::AgentCallContext,
@@ -361,8 +361,7 @@ mod tests {
         ThreadStorageSink, close_factory, spawn_live_projection_for_thread,
     };
     use crate::thread_assembler::ThreadActivation;
-    use base64::Engine as _;
-    use pl_core::{
+    use any_agent::{
         context::{ContextContent, OpaquePayload},
         model::{
             DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
@@ -370,6 +369,7 @@ mod tests {
         },
         thread::TurnInput,
     };
+    use base64::Engine as _;
     use sea_orm::{Database, SqliteTransactionMode, TransactionOptions, TransactionTrait};
     use std::{
         sync::{Arc, Mutex},
@@ -468,7 +468,7 @@ mod tests {
         ) -> Result<PreparedModelCall, ModelError> {
             let first = std::mem::replace(&mut self.first, false);
             let entered = self.entered.clone();
-            let (capture, mut captures) = pl_core::model::CurrentCaptureHandle::channel();
+            let (capture, mut captures) = any_agent::model::CurrentCaptureHandle::channel();
             Ok(PreparedModelCall::new_with_current(async move {
                 let accepted = OpaquePayload::text("saved answer");
                 if !first {
@@ -485,7 +485,7 @@ mod tests {
                         }
                     }
                 }
-                pl_core::model::ModelCallExit {
+                any_agent::model::ModelCallExit {
                     result: Ok(ModelStepOutput {
                         turn_action: Default::default(),
                         attempt_id: request.attempt_id,
@@ -514,7 +514,7 @@ mod tests {
             content: vec![ContextContent::Text {
                 text: Arc::from("question"),
             }],
-            max_model_steps: pl_core::thread::ModelStepLimit::Limited(1.try_into().unwrap()),
+            max_model_steps: any_agent::thread::ModelStepLimit::Limited(1.try_into().unwrap()),
             cancellation,
         }
     }
@@ -620,7 +620,7 @@ mod tests {
                 .await?;
             tokio::time::timeout(
                 Duration::from_secs(5),
-                root.queue_runtime_facts(vec![pl_core::thread::RuntimeFact {
+                root.queue_runtime_facts(vec![any_agent::thread::RuntimeFact {
                     source_id: "query-pending-save".into(),
                     content: vec![ContextContent::Text {
                         text: Arc::from("blocked behind the writer transaction"),
@@ -674,7 +674,7 @@ mod tests {
         .await?;
         read?;
         assert!(
-            matches!(execution, Err(pl_core::thread::ThreadError::Cancelled)),
+            matches!(execution, Err(any_agent::thread::ThreadError::Cancelled)),
             "the deliberately cancelled model must finish through the typed cancellation path"
         );
         // This fixture owns its projection task instead of installing the product observer's
@@ -767,8 +767,10 @@ mod tests {
             .await
             .expect_err("cancelled original request");
         assert!(matches!(
-            error.source.downcast_ref::<pl_core::thread::ThreadError>(),
-            Some(pl_core::thread::ThreadError::Cancelled)
+            error
+                .source
+                .downcast_ref::<any_agent::thread::ThreadError>(),
+            Some(any_agent::thread::ThreadError::Cancelled)
         ));
         let page = query(&tool, serde_json::json!({"target":"sibling"})).await?;
         assert!(page.items.is_empty());

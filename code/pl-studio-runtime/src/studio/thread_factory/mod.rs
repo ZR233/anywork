@@ -230,8 +230,8 @@ impl StudioThreadFactory {
     }
 
     /// Fresh allowance for each child Turn, including explicit continuation after a step limit.
-    pub(crate) const CHILD_MODEL_STEP_LIMIT: pl_core::thread::ModelStepLimit =
-        pl_core::thread::ModelStepLimit::Limited(
+    pub(crate) const CHILD_MODEL_STEP_LIMIT: any_agent::thread::ModelStepLimit =
+        any_agent::thread::ModelStepLimit::Limited(
             std::num::NonZeroU32::new(256).expect("positive child step limit"),
         );
 
@@ -318,7 +318,7 @@ impl crate::thread_assembler::StudioActivationFactory for StudioThreadFactory {
     ) -> Result<
         (
             Option<crate::DelegationSettings>,
-            Option<pl_core::thread::current::ThreadCurrent>,
+            Option<any_agent::thread::current::ThreadCurrent>,
         ),
         crate::thread_assembler::ThreadAssemblyError,
     > {
@@ -440,7 +440,7 @@ mod review_archive_tests {
         ) -> Result<
             (
                 Option<crate::DelegationSettings>,
-                Option<pl_core::thread::current::ThreadCurrent>,
+                Option<any_agent::thread::current::ThreadCurrent>,
             ),
             ThreadAssemblyError,
         > {

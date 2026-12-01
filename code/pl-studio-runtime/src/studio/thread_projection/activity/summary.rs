@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn committed_output<'a>(
     state: &'a ThreadSnapshot,
     attempt: &RequestAttempt,
-) -> Option<&'a pl_core::context::ContextRecord> {
+) -> Option<&'a any_agent::context::ContextRecord> {
     let id = format!("{}:output", attempt.attempt_id);
     state.context.records.iter().find(|record| record.id == id)
 }
@@ -86,7 +86,7 @@ pub(super) fn latest_thinking_summary(
 pub(super) const ACTIVITY_SUMMARY_TAIL_BYTES: usize = 4096;
 
 /// Shared by activity and timeline: summary facts only, never raw reasoning.
-fn thinking_summary_block(block: &pl_core::model::ContentBlock) -> Option<String> {
+fn thinking_summary_block(block: &any_agent::model::ContentBlock) -> Option<String> {
     let window = block_tail(block)?;
     thinking_summary_line(&window.text)
 }
@@ -165,7 +165,7 @@ fn observed_tail(part: &ObservedPart) -> Option<TailWindow> {
     block_tail(block)
 }
 
-fn block_tail(block: &pl_core::model::ContentBlock) -> Option<TailWindow> {
+fn block_tail(block: &any_agent::model::ContentBlock) -> Option<TailWindow> {
     let len = block.len();
     if len == 0 {
         return None;

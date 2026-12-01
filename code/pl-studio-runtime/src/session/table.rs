@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::SessionId;
-use pl_core::thread::ThreadHandle;
+use any_agent::thread::AgentHost;
 
 use super::{SessionPhase, SessionRuntime};
 use crate::thread_assembler::{
@@ -118,7 +118,7 @@ impl SessionTable {
             .find(|session| session.hosts(thread_id))
     }
 
-    pub(crate) fn observed_threads(&self) -> Vec<(String, ThreadHandle)> {
+    pub(crate) fn observed_threads(&self) -> Vec<(String, AgentHost)> {
         self.resident_sessions()
             .into_iter()
             .flat_map(|session| session.observed_threads())

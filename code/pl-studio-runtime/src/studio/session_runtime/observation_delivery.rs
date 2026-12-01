@@ -83,7 +83,7 @@ impl SessionRuntime {
     pub(crate) async fn notify_parent(
         &self,
         id: &str,
-        message: pl_core::thread::inbox::ThreadMessage,
+        message: any_agent::thread::inbox::ThreadMessage,
         wake: bool,
     ) -> Result<ParentMessageDelivery, ThreadAssemblyError> {
         if self.parent_is_acp(id) {

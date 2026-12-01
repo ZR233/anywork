@@ -2,12 +2,12 @@
 use super::host_workspace_tools::{self, HostScheduling, HostToolMetadata, HostWorkspaceSink};
 use super::{StudioThreadSpec, ThreadAssemblyError};
 use crate::resource_store::FileResourceStore;
-use pl_agent_tool::ToolHandle;
-use pl_core::{
+use any_agent::{
     context::ResourceAccess,
     model::ToolPresentationContract,
     tool::opaque::{Registration, ToolExposure},
 };
+use pl_agent_tool::ToolHandle;
 use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
 use pl_tool::{exec::CommandAccess, thread_catalog::ThreadBuiltin};
 use std::sync::Arc;
@@ -53,7 +53,7 @@ pub struct StudioGitBinding<B, P> {
     pub backend: Arc<B>,
     pub credentials: Arc<P>,
     pub kinds: Vec<pl_tool::git::GitToolKind>,
-    pub authorization: pl_core::tool::opaque::ToolAuthorization,
+    pub authorization: any_agent::tool::opaque::ToolAuthorization,
 }
 
 /// Physical resources and capability policy resolved from one Studio configuration snapshot.
@@ -71,8 +71,10 @@ pub struct StudioWorkspaceTools {
 pub struct StudioThreadTools {
     pub(crate) registrations: Vec<Registration>,
     pub(crate) command_processes: Option<StudioCommandProcesses>,
-    pub(crate) approval_policies:
-        std::collections::BTreeMap<String, pl_core::tool::execution_policy::ExecutionPolicyHandle>,
+    pub(crate) approval_policies: std::collections::BTreeMap<
+        String,
+        any_agent::tool::execution_policy::ExecutionPolicyHandle,
+    >,
     pub(crate) store: FileResourceStore,
     pub(crate) capabilities: pl_tool::workspace::ToolCapabilityConfig,
 }
@@ -156,7 +158,7 @@ impl StudioThreadTools {
             )?);
         }
         if capabilities.ask_user {
-            let ask_user = prepare_native_tool::<pl_tool::ask_user::AskUserTool>()?;
+            let ask_user = prepare_native_tool::<pl_tool::request_user_input::AskUserTool>()?;
             let prepared = prepare_registration(
                 "request_user_input",
                 ask_user.definition(),
@@ -165,7 +167,7 @@ impl StudioThreadTools {
             registrations.push(
                 prepared
                     .attach(ToolHandle::new(
-                        ask_user.attach(pl_tool::ask_user::AskUserTool),
+                        ask_user.attach(pl_tool::request_user_input::AskUserTool),
                     ))
                     .with_interactions(),
             );
@@ -370,13 +372,15 @@ impl StudioThreadTools {
 }
 
 fn sleep_registration() -> Result<Registration, ThreadAssemblyError> {
-    let sleep = prepare_native_tool::<pl_tool::session::SleepTool>()?
+    let sleep = prepare_native_tool::<any_agent::control::sleep::SleepTool>()?
         .with_output_schema(pl_agent_tool::typed::output_schema_for::<String>())?;
     Ok(
         prepare_registration("sleep", sleep.definition(), ToolCallPolicy::DirectOnly)?
-            .attach(ToolHandle::new(sleep.attach(pl_tool::session::SleepTool)))
+            .attach(ToolHandle::new(
+                sleep.attach(any_agent::control::sleep::SleepTool),
+            ))
             .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
-            .with_background_request(pl_tool::session::SleepTool::requests_background)
+            .with_background_request(any_agent::control::sleep::SleepTool::requests_background)
             .deferred(),
     )
 }
@@ -464,7 +468,7 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
 /// Native-only policy projection, after the shared family has selected its author.
 struct NativeWorkspaceSink<'a>(&'a mut Vec<Registration>);
 struct PreparedNativeWorkspace {
-    registration: pl_core::tool::opaque::PreparedRegistration,
+    registration: any_agent::tool::opaque::PreparedRegistration,
     metadata: HostToolMetadata,
 }
 impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
@@ -484,10 +488,10 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
     fn attach<T>(&mut self, prepared: Self::Prepared, author: T)
     where
         T: pl_agent_tool::Tool<
-                Input = pl_core::context::OpaquePayload,
+                Input = any_agent::context::OpaquePayload,
                 Context = pl_tool::invocation::WorkspaceInvocation,
-                Output = pl_core::tool::ToolOutput,
-                Error = pl_core::tool::opaque::ToolError,
+                Output = any_agent::tool::ToolOutput,
+                Error = any_agent::tool::opaque::ToolError,
             >,
     {
         let PreparedNativeWorkspace {
@@ -529,15 +533,13 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_core::{
+    use any_agent::{
         context::OpaquePayload,
         model::{
             DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
             ModelToolCall, PreparedModelCall,
         },
-        thread::{
-            StepInput, ThreadHandle, ToolDispatch, ToolOutcome, task::TaskCancellationReceipt,
-        },
+        thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome, task::TaskCancellationReceipt},
     };
     use tokio_util::sync::CancellationToken;
 
@@ -594,7 +596,7 @@ mod tests {
         )?;
         // Keep this probe focused on discovery, direct query, and the timer.
         registrations.retain(|tool| matches!(tool.tool_id(), "get_tool_task" | "sleep"));
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             "studio-sleep-exposure".into(),
             DynModelSession::new(ObserveCatalog {
                 after_discovery: false,
@@ -742,7 +744,7 @@ mod tests {
             pl_remote_helper::Executor::local()?,
             root.path().to_str().unwrap(),
         )?;
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             "studio-file-catalog".into(),
             DynModelSession::new(FileCatalogProbe),
         )?;
@@ -808,8 +810,8 @@ mod tests {
                 for id in file_ids.into_iter().chain(media_ids).chain(["apply_patch"]) {
                     assert!(matches!(
                         thread.reveal_tools(vec![id.into()]).await,
-                        Err(pl_core::thread::ThreadError::Registry(
-                            pl_core::tool::opaque::RegistryError::UnknownIdentity(_)
+                        Err(any_agent::thread::ThreadError::Registry(
+                            any_agent::tool::opaque::RegistryError::UnknownIdentity(_)
                         ))
                     ));
                 }

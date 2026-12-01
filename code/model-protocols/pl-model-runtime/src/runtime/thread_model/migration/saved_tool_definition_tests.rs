@@ -1,6 +1,6 @@
 use super::{ModelError, OpaquePayload, decode_saved_tool_definition};
 use pl_agent_tool::InputFormat;
-use pl_core::model::ModelFailureKind;
+use pl_model_types::model::ModelFailureKind;
 use serde_json::{Value, json};
 
 const FORMAT: &str = "pl.model.tool-spec";

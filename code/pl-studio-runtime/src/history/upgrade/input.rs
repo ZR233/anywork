@@ -2,7 +2,7 @@
 use super::super::*;
 use super::{HistoryEventKindV25 as HistoryEventKind, HistoryEventV25 as HistoryEvent};
 use crate::studio::storage::state::{LegacyInputContinuation, LegacyInputDelivery};
-use pl_core::thread::input::{InputPurpose, InputState};
+use any_agent::thread::input::{InputPurpose, InputState};
 use std::sync::Arc;
 const INPUT_FACT_FORMAT: &str = "pl.studio.input-fact";
 const INPUT_FACT_VERSION: u32 = 1;
@@ -61,7 +61,7 @@ pub(super) fn input_event(
         ));
     }
     let kind = HistoryEventKind::InputAccepted;
-    let payload = pl_core::context::OpaquePayload::new(
+    let payload = any_agent::context::OpaquePayload::new(
         INPUT_FACT_FORMAT,
         INPUT_FACT_VERSION,
         serde_json::to_string(fact)?,

@@ -1,10 +1,10 @@
 //! Frozen pre-ToolResult encoding. Only the storage upgrade paths call this decoder.
 
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
     thread::{ToolDelivery, ToolDeliveryTarget, current::ThreadCurrentState, inbox::ThreadMessage},
 };
+use anyhow::{Context, Result, ensure};
 use serde_json::{Map, Value, json};
 
 pub(super) const MODEL_ATTACHMENT_FORMAT: &str = "pl.model.attachment";
@@ -272,9 +272,9 @@ fn legacy_command_details(payload: &OpaquePayload) -> Result<Value> {
         #[serde(skip_serializing_if = "Option::is_none")]
         exit_code: Option<i32>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        stdout_resource: Option<pl_core::context::ResourceReference>,
+        stdout_resource: Option<any_agent::context::ResourceReference>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        stderr_resource: Option<pl_core::context::ResourceReference>,
+        stderr_resource: Option<any_agent::context::ResourceReference>,
     }
     // These fields come only from the known producer's original archive envelope. Historical
     // model-text blocks remain untouched, including those that happen to contain a JSON receipt.

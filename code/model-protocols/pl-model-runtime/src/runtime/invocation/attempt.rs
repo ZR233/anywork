@@ -8,7 +8,7 @@ use crate::runtime::invocation_context::InvocationPurpose;
 use crate::runtime::{ModelInvocationContext, ModelRuntime};
 use crate::stream::{CompletionEventStream, StreamCollectContext};
 use futures::StreamExt;
-use pl_core::thread::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsObservation};
+use pl_model_types::model::{ApiAttemptOutcome, ApiFirstOutput, ApiStatsObservation};
 use pl_protocol::PureError;
 use std::sync::{
     Arc,
@@ -37,7 +37,7 @@ pub(super) struct StreamAttemptExecution<'a> {
     pub current: Option<&'a mut crate::runtime::current::CurrentProducer>,
     pub generation: u32,
     pub pending_reconnect: Option<(
-        pl_core::model::ModelConnectionFact,
+        pl_model_types::model::ModelConnectionFact,
         std::time::Instant,
         &'a mut bool,
     )>,

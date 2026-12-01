@@ -1,11 +1,11 @@
 //! Producer-owned model binding migration and account identity through public API only.
-use pl_core::context::OpaquePayload;
 use pl_model::model::ModelDefinition;
 use pl_model::runtime::migration::migrate_payload;
 use pl_model::{
     protocol::WireApi,
     runtime::{model_failure_receipt, model_request_receipt, model_response_receipt},
 };
+use pl_model_types::context::OpaquePayload;
 use serde_json::json;
 
 fn current(payload: &OpaquePayload) -> OpaquePayload {
@@ -300,9 +300,9 @@ fn unknown_prepared_request_versions_fail_closed() {
 #[test]
 fn legacy_assistant_frame_migrates_its_binding() {
     let legacy = legacy_frame_payload(2);
-    let output = pl_core::model::ModelStepOutput {
+    let output = pl_model_types::model::ModelStepOutput {
         turn_action: Default::default(),
-        content: vec![pl_core::context::ContextContent::Opaque { payload: legacy }],
+        content: vec![pl_model_types::context::ContextContent::Opaque { payload: legacy }],
         attempt_id: "old".into(),
         base_context_revision: 0,
         tool_calls: vec![],
@@ -310,11 +310,11 @@ fn legacy_assistant_frame_migrates_its_binding() {
         usage: Default::default(),
     };
     assert!(model_response_receipt(&output).is_err());
-    let output = pl_core::model::ModelStepOutput {
+    let output = pl_model_types::model::ModelStepOutput {
         turn_action: Default::default(),
         attempt_id: "attempt".into(),
         base_context_revision: 0,
-        content: vec![pl_core::context::ContextContent::Opaque {
+        content: vec![pl_model_types::context::ContextContent::Opaque {
             payload: pl_model::runtime::migration::upgrade_assistant_frame(
                 &legacy_frame_payload(2),
                 "attempt",
@@ -346,7 +346,7 @@ fn legacy_assistant_frame_migrates_its_binding() {
     let mut frame = json!({"receipt": &receipt, "bindings": [], "compatibilityFamily": null});
     for version in [3, 4] {
         let mut historical = output.clone();
-        historical.content = vec![pl_core::context::ContextContent::Opaque {
+        historical.content = vec![pl_model_types::context::ContextContent::Opaque {
             payload: pl_model::runtime::migration::upgrade_assistant_frame(
                 &OpaquePayload::new("pl.model.assistant", version, frame.to_string()).unwrap(),
                 &historical.attempt_id,
@@ -361,11 +361,11 @@ fn legacy_assistant_frame_migrates_its_binding() {
     frame["receipt"]["response"]["accounting"]["pricing"] = json!({"kind":"noCharge"});
     for version in [3, 4] {
         let mut current = output.clone();
-        current.content = vec![pl_core::context::ContextContent::Opaque {
+        current.content = vec![pl_model_types::context::ContextContent::Opaque {
             payload: OpaquePayload::new("pl.model.assistant", version, frame.to_string()).unwrap(),
         }];
         let payload = match &current.content[0] {
-            pl_core::context::ContextContent::Opaque { payload } => payload,
+            pl_model_types::context::ContextContent::Opaque { payload } => payload,
             _ => unreachable!(),
         };
         let decoded = pl_model::runtime::migration::upgrade_assistant_frame(
@@ -374,7 +374,7 @@ fn legacy_assistant_frame_migrates_its_binding() {
             &current.tool_calls,
         )
         .and_then(|upgraded| {
-            current.content = vec![pl_core::context::ContextContent::Opaque {
+            current.content = vec![pl_model_types::context::ContextContent::Opaque {
                 payload: upgraded.payload,
             }];
             model_response_receipt(&current)
@@ -396,11 +396,11 @@ fn legacy_assistant_frame_migrates_its_binding() {
 #[test]
 fn unknown_assistant_frame_versions_fail_closed() {
     for version in [1, 98, 99] {
-        let output = pl_core::model::ModelStepOutput {
+        let output = pl_model_types::model::ModelStepOutput {
             turn_action: Default::default(),
             attempt_id: "attempt".into(),
             base_context_revision: 0,
-            content: vec![pl_core::context::ContextContent::Opaque {
+            content: vec![pl_model_types::context::ContextContent::Opaque {
                 payload: legacy_frame_payload(version),
             }],
             tool_calls: Vec::new(),
@@ -416,7 +416,7 @@ fn unknown_assistant_frame_versions_fail_closed() {
 
 #[test]
 fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
-    let legacy = pl_core::context::OpaquePayload::new(
+    let legacy = pl_model_types::context::OpaquePayload::new(
         "pl.model.failure",
         2,
         json!({
@@ -431,17 +431,17 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
         .to_string(),
     )
     .expect("payload is valid");
-    let historical = pl_core::model::ModelError {
+    let historical = pl_model_types::model::ModelError {
         details: Some(Box::new(legacy.clone())),
-        kind: pl_core::model::ModelFailureKind::Unavailable,
+        kind: pl_model_types::model::ModelFailureKind::Unavailable,
         usage: Box::default(),
         source: None,
         context_recovery: None,
     };
     assert!(model_failure_receipt(&historical).is_err());
-    let error = pl_core::model::ModelError {
+    let error = pl_model_types::model::ModelError {
         details: Some(Box::new(current(&legacy))),
-        kind: pl_core::model::ModelFailureKind::Unavailable,
+        kind: pl_model_types::model::ModelFailureKind::Unavailable,
         usage: Box::default(),
         source: None,
         context_recovery: None,
@@ -459,7 +459,7 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
     );
     let mut current = serde_json::to_value(&receipt).unwrap();
     for version in [3, 4, 5, 6] {
-        let historical = pl_core::model::ModelError {
+        let historical = pl_model_types::model::ModelError {
             details: Some(Box::new(
                 pl_model::runtime::migration::migrate_payload(
                     &OpaquePayload::new("pl.model.failure", version, current.to_string()).unwrap(),
@@ -469,7 +469,7 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
                     OpaquePayload::new("pl.model.failure", version, current.to_string()).unwrap()
                 }),
             )),
-            kind: pl_core::model::ModelFailureKind::Unavailable,
+            kind: pl_model_types::model::ModelFailureKind::Unavailable,
             usage: Box::default(),
             source: None,
             context_recovery: None,
@@ -498,9 +498,9 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
         let migrated = migrate_payload(&payload)
             .unwrap()
             .expect("v5 requires migration");
-        let error = pl_core::model::ModelError {
+        let error = pl_model_types::model::ModelError {
             details: Some(Box::new(migrated)),
-            kind: pl_core::model::ModelFailureKind::Unavailable,
+            kind: pl_model_types::model::ModelFailureKind::Unavailable,
             usage: Box::default(),
             source: None,
             context_recovery: None,
@@ -525,11 +525,11 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
     }
     current["accounting"]["pricing"] = json!({"kind":"noCharge"});
     for version in [3, 4, 5, 6] {
-        let mut frozen = pl_core::model::ModelError {
+        let mut frozen = pl_model_types::model::ModelError {
             details: Some(Box::new(
                 OpaquePayload::new("pl.model.failure", version, current.to_string()).unwrap(),
             )),
-            kind: pl_core::model::ModelFailureKind::Unavailable,
+            kind: pl_model_types::model::ModelFailureKind::Unavailable,
             usage: Box::default(),
             source: None,
             context_recovery: None,
@@ -553,15 +553,15 @@ fn legacy_failure_receipts_migrate_and_unknown_versions_fail_closed() {
         }
     }
 
-    let unknown = pl_core::context::OpaquePayload::new(
+    let unknown = pl_model_types::context::OpaquePayload::new(
         "pl.model.failure",
         99,
         json!({ "message": "unknown" }).to_string(),
     )
     .expect("payload is valid");
-    let error = pl_core::model::ModelError {
+    let error = pl_model_types::model::ModelError {
         details: Some(Box::new(unknown)),
-        kind: pl_core::model::ModelFailureKind::Unavailable,
+        kind: pl_model_types::model::ModelFailureKind::Unavailable,
         usage: Box::default(),
         source: None,
         context_recovery: None,
@@ -587,7 +587,7 @@ fn producer_migration_preserves_opaque_material_precision_and_is_idempotent() {
     let mut raw: serde_json::Value =
         serde_json::from_str(legacy_frame_payload(2).content()).unwrap();
     let vendor = "{ \"opaque\": 9007199254740993, \"text\": \"原始材料\" }";
-    let binding = pl_core::model::ModelToolCall {
+    let binding = pl_model_types::model::ModelToolCall {
         presentation_contract: None,
         rejection: None,
         call_id: "call-frozen".into(),
@@ -624,11 +624,11 @@ fn producer_migration_preserves_opaque_material_precision_and_is_idempotent() {
         json!([vendor])
     );
     assert!(migrate_payload(&upgraded).unwrap().is_none());
-    let output = pl_core::model::ModelStepOutput {
+    let output = pl_model_types::model::ModelStepOutput {
         turn_action: Default::default(),
         attempt_id: "attempt-frozen".into(),
         base_context_revision: 7,
-        content: vec![pl_core::context::ContextContent::Opaque {
+        content: vec![pl_model_types::context::ContextContent::Opaque {
             payload: upgraded.clone(),
         }],
         tool_calls: vec![binding.clone()],
@@ -657,7 +657,7 @@ fn producer_migration_preserves_opaque_material_precision_and_is_idempotent() {
     let mut upgraded_output = output.clone();
     upgraded_output.attempt_id = "actual-source".into();
     upgraded_output.tool_calls[0].call_id = new_id;
-    upgraded_output.content = vec![pl_core::context::ContextContent::Opaque {
+    upgraded_output.content = vec![pl_model_types::context::ContextContent::Opaque {
         payload: identity_upgrade.payload,
     }];
     let receipt = model_response_receipt(&upgraded_output).unwrap().unwrap();
@@ -707,7 +707,7 @@ fn producer_migration_preserves_opaque_material_precision_and_is_idempotent() {
 
 #[tokio::test]
 async fn assistant_request_reconstruction_requires_explicit_producer_preparation() {
-    use pl_core::{
+    use pl_model_types::{
         context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource},
         model::{ModelRequest, ToolCallMode},
     };

@@ -10,16 +10,16 @@ use std::{
     },
 };
 
-use pl_agent_tool::Tool;
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     model::DynModelSession,
-    thread::{ThreadEffectBatch, ThreadHandle, ToolOutcome},
+    thread::{AgentHost, ThreadEffectBatch, ToolOutcome},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolAuthorization, ToolError},
     },
 };
+use pl_agent_tool::Tool;
 use pl_tool::{
     execution::{ExecutionBackend, ExecutionOutput, ExecutionRequest, ExecutorExecutionBackend},
     git::{GitHostError, GitTool, GitToolKind, GitWorkspaceConfig, NoGitCredentialProvider},
@@ -195,7 +195,7 @@ async fn encoding_cancellation_and_domain_validation_are_enforced_before_host_ex
     let context = context();
     context.cancellation.cancel();
     let error = tool.execute(input("{}"), context).await.unwrap_err();
-    assert!(error.source.is::<pl_core::thread::ThreadError>());
+    assert!(error.source.is::<any_agent::thread::ThreadError>());
     let error = tool
         .execute(input(r#"{"path":"../outside"}"#), self::context())
         .await
@@ -408,7 +408,7 @@ async fn sync_failure_history(failure: SyncFailure) {
     )
     .unwrap();
     let tool = GitTool::new(kind, config, backend.clone(), Arc::new(failure), definition);
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "git-sync-history".into(),
         DynModelSession::new(host::Calls {
             calls: [(kind.name().into(), r#"{"preserveChanges":true}"#.into())].into(),

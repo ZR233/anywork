@@ -8,16 +8,16 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use anyhow::{Context, ensure};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         PreparedModelCall,
     },
-    thread::{ModelStepLimit, ThreadError, ThreadHandle, ToolOutcome, TurnInput, TurnOutcome},
+    thread::{AgentHost, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, TurnOutcome},
     tool::opaque::Registration,
 };
+use anyhow::{Context, ensure};
 use pl_tool::invocation::WorkspaceInvocation;
 use pl_tool::skill::{
     FileSystemSkillProvider, FrozenSkillCatalog, SkillCandidate, SkillDefinition,
@@ -89,7 +89,7 @@ impl ModelSession for HeldSkillCall {
                         tool_id: "skill_view".into(),
                         arguments: OpaquePayload::new("application/json", 1, r#"{"name":"owned"}"#)
                             .map_err(|error| ModelError {
-                                kind: pl_core::model::ModelFailureKind::InvalidResponse,
+                                kind: any_agent::model::ModelFailureKind::InvalidResponse,
                                 details: None,
                                 usage: Default::default(),
                                 source: Some(Box::new(error)),
@@ -182,7 +182,7 @@ async fn observe_authorization(root: &Path) -> anyhow::Result<()> {
         let original = registry.discover(request(&workspace)).await?;
         let (entered, observed) = oneshot::channel();
         let (release, held) = oneshot::channel();
-        let thread = ThreadHandle::start(
+        let thread = AgentHost::start(
             format!("skill-admission-{change}"),
             DynModelSession::new(HeldSkillCall {
                 entered: Some(entered),

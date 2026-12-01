@@ -4,11 +4,11 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload},
     thread::{ThreadSnapshot, extensions::ExtensionRecord},
 };
+use anyhow::{Context, Result};
 
 use super::{ThreadModeManager, ThreadModeSource, ThreadModeSourceId};
 

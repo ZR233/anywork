@@ -9,7 +9,7 @@ use crate::completion::{
     InferenceModelObservation, ResponsesContextItem, ToolCallCaller, ToolCallKind,
 };
 use crate::model::UsageReport;
-use pl_core::{context::OpaquePayload, model::ObservedPartIdentity};
+use pl_model_types::{context::OpaquePayload, model::ObservedPartIdentity};
 use serde::{Deserialize, Serialize};
 
 use crate::ModelMemberState;

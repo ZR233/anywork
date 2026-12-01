@@ -319,11 +319,11 @@ async fn hot_runtime_patch_compares_one_member_at_scale_and_deduplicates_publica
     let mut changes = events.subscribe_topic(&crate::StudioProductTopic::AgentDirectory);
     let work = ComparisonWork::default();
     let subscriber = tracing_subscriber::registry().with(work.clone());
-    let snapshot = pl_core::thread::ThreadSnapshot {
+    let snapshot = any_agent::thread::ThreadSnapshot {
         observation_revision: 5,
-        execution: Some(pl_core::thread::ActiveExecution {
+        execution: Some(any_agent::thread::ActiveExecution {
             id: "preparing-target".into(),
-            phase: pl_core::thread::ExecutionPhase::Preparing,
+            phase: any_agent::thread::ExecutionPhase::Preparing,
             turn_id: None,
         }),
         ..Default::default()

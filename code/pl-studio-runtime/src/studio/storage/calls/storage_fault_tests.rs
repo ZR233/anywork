@@ -151,7 +151,7 @@ async fn indexed_bodies(store: &CallsStore) -> Result<Vec<CallLogRecord>> {
         assert_eq!(record.call_id, row.try_get::<String>("", "call_id")?);
         assert_eq!(record.revision, row.try_get::<i64>("", "revision")?);
         assert_eq!(
-            pl_core::context::content_hash(text.as_bytes()),
+            any_agent::context::content_hash(text.as_bytes()),
             row.try_get::<String>("", "content_hash")?
         );
         records.push(record);
@@ -288,7 +288,7 @@ async fn permanent_delete_uses_identity_without_decoding_unrelated_diagnostic_bo
         let length = row.try_get::<i64>("", "length")? as usize;
         assert_eq!(
             row.try_get::<String>("", "content_hash")?,
-            pl_core::context::content_hash(&bytes[offset..offset + length])
+            any_agent::context::content_hash(&bytes[offset..offset + length])
         );
     }
     store.close().await?;
@@ -382,7 +382,7 @@ async fn permanent_delete_skips_unidentifiable_records_and_recovers_after_restar
         let length = row.try_get::<i64>("", "length")? as usize;
         assert_eq!(
             row.try_get::<String>("", "content_hash")?,
-            pl_core::context::content_hash(&expected[offset..offset + length])
+            any_agent::context::content_hash(&expected[offset..offset + length])
         );
     }
     store.close().await?;
@@ -717,7 +717,7 @@ fn billing(thread: &str) -> Result<CallMutation> {
                 output_tokens: Some(10),
                 ..Default::default()
             }),
-            usage_status: Some(pl_core::usage::UsageStatus::Partial),
+            usage_status: Some(any_agent::usage::UsageStatus::Partial),
             timing: Some(event::CallTimingRecord {
                 first_output_source: crate::FirstOutputSource::Unobserved,
                 response_millis: Some(100),
@@ -744,7 +744,7 @@ fn batch(mutations: Vec<CallMutation>) -> VecDeque<QueuedCallMutation> {
 
 #[test]
 fn prepared_billing_binds_one_analysis_to_jsonl_and_sql() -> Result<()> {
-    use pl_core::usage::UsageStatus;
+    use any_agent::usage::UsageStatus;
 
     let CallMutation::Billing(base) = billing("thread")? else {
         unreachable!()
@@ -799,7 +799,7 @@ fn prepared_billing_binds_one_analysis_to_jsonl_and_sql() -> Result<()> {
         assert_eq!(decoded.throughput_sample().is_some(), valid);
         assert_eq!(
             prepared.hash,
-            pl_core::context::content_hash(prepared.line.as_bytes())
+            any_agent::context::content_hash(prepared.line.as_bytes())
         );
         assert_eq!(
             prepared.retained_bytes(),
@@ -842,7 +842,7 @@ fn truncated_billing_drops_the_original_bound_throughput_fact() -> Result<()> {
     assert!(prepared.timing.is_none());
     assert_eq!(
         prepared.usage_status,
-        Some(pl_core::usage::UsageStatus::Partial),
+        Some(any_agent::usage::UsageStatus::Partial),
         "fallback keeps the explanatory status without claiming retained raw counters"
     );
     assert_eq!(
@@ -862,7 +862,7 @@ fn truncated_billing_drops_the_original_bound_throughput_fact() -> Result<()> {
     assert!(prepared.line.len() < event::CALL_LOG_RECORD_MAX_BYTES);
     assert_eq!(
         prepared.hash,
-        pl_core::context::content_hash(prepared.line.as_bytes())
+        any_agent::context::content_hash(prepared.line.as_bytes())
     );
     let bytes = prepared.retained_bytes();
     assert_eq!(
@@ -1245,13 +1245,13 @@ async fn attempt_and_delivery_revisions_are_idempotent_without_effect_fences() -
         )
         .await?;
     let mut effect = attempt_effect("thread", "shared-id", 1);
-    effect.deliveries = vec![pl_core::thread::ToolDelivery {
+    effect.deliveries = vec![any_agent::thread::ToolDelivery {
         target: Default::default(),
         call_id: "shared-id".into(),
         tool_id: "tool".into(),
-        output: pl_core::tool::ToolOutput::text("result".into()),
+        output: any_agent::tool::ToolOutput::text("result".into()),
         delivered_context: vec![],
-        outcome: pl_core::thread::ToolOutcome::Succeeded,
+        outcome: any_agent::thread::ToolOutcome::Succeeded,
         cancellation_cause: None,
     }]
     .into();

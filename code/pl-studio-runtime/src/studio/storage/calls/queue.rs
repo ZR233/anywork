@@ -33,7 +33,7 @@ pub(super) struct PreparedRecord {
     pub(super) record: CallLogRecord,
     pub(super) line: String,
     pub(super) hash: String,
-    pub(super) billing: Option<pl_core::context::OpaquePayload>,
+    pub(super) billing: Option<any_agent::context::OpaquePayload>,
     pub(super) run_id: Option<Arc<str>>,
     pub(super) truncated: bool,
     /// Bound to `record` after final truncation selection; never decoded from JSONL.
@@ -54,7 +54,7 @@ impl PreparedRecord {
 
     pub(super) fn native(
         mut record: CallLogRecord,
-        receipt: pl_core::context::OpaquePayload,
+        receipt: any_agent::context::OpaquePayload,
         run_id: Option<Arc<str>>,
     ) -> Self {
         let analysis = record
@@ -78,14 +78,14 @@ impl PreparedRecord {
 
     pub(super) fn with_usage_analysis(
         mut record: CallLogRecord,
-        analyze: impl FnOnce(&crate::UsageReport) -> pl_core::usage::UsageAnalysis,
+        analyze: impl FnOnce(&crate::UsageReport) -> any_agent::usage::UsageAnalysis,
     ) -> Result<Self> {
         let analysis = if record.version == event::CALL_LOG_RECORD_VERSION
             && matches!(
                 record.kind.as_str(),
                 event::CALL_LOG_KIND_BILLING | event::CALL_LOG_KIND_MIGRATED
             )
-            && record.usage_status != Some(pl_core::usage::UsageStatus::LegacyUnknown)
+            && record.usage_status != Some(any_agent::usage::UsageStatus::LegacyUnknown)
             && let Some(usage) = &record.usage
         {
             let analysis = analyze(&usage.report());
@@ -108,7 +108,7 @@ impl PreparedRecord {
         let throughput_valid = analysis
             .as_ref()
             .is_some_and(|analysis| record.throughput_sample_with_analysis(analysis).is_some());
-        let hash = pl_core::context::content_hash(line.as_bytes());
+        let hash = any_agent::context::content_hash(line.as_bytes());
         let truncated = record.truncated;
         Ok(Self {
             record,

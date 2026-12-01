@@ -1,8 +1,8 @@
 //! ACP task receipts describe the ACP execution owner, without Native inbox semantics.
 
+use any_agent::thread::cold::OutputRepair;
 use anyhow::Result;
 use pl_agent_tool::{ToolDefinition, typed::output_schema_for};
-use pl_core::thread::cold::OutputRepair;
 use pl_tool::task_control::TaskStatusView;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};

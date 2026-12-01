@@ -3,7 +3,7 @@ use super::SessionRuntime;
 use crate::{
     InteractionCommand, InteractionRequest, InteractionScope, ResolveUserInput, UserInputResolution,
 };
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
         input::ThreadInput,
@@ -30,9 +30,9 @@ pub enum UserInteractionError {
     #[error("user answer validation failed")]
     Projection(#[from] crate::InteractionTransitionError),
     #[error("user answer could not be frozen")]
-    Payload(#[from] pl_core::context::PayloadError),
+    Payload(#[from] any_agent::context::PayloadError),
     #[error("Thread rejected user answer")]
-    Thread(#[from] pl_core::thread::ThreadError),
+    Thread(#[from] any_agent::thread::ThreadError),
     #[error("user answer continuation model is unavailable")]
     Admission(#[from] super::ThreadAssemblyError),
 }
@@ -148,7 +148,7 @@ fn prepare_resolution(
             }],
         },
         continuation: Some(ThreadInput {
-            purpose: pl_core::thread::input::InputPurpose::Message,
+            purpose: any_agent::thread::input::InputPurpose::Message,
             id: format!("interaction:{}:continuation", record.request.id),
             payload: continuation_metadata,
             context: vec![ContextContent::Text {

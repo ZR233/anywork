@@ -4,8 +4,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use any_agent::tool::opaque::ToolAuthorization;
 use futures::future::join_all;
-use pl_core::tool::opaque::ToolAuthorization;
 use pl_protocol::{PureError, Result};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;

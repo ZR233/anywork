@@ -1,10 +1,10 @@
 //! Product observation registration; callbacks execute outside the registry lock.
 use super::*;
 
-type Observe = dyn Fn(String, ThreadHandle, Arc<crate::session::NativeResources>) + Send + Sync;
+type Observe = dyn Fn(String, AgentHost, Arc<crate::session::NativeResources>) + Send + Sync;
 type BeforeClose = dyn Fn(
         String,
-        ThreadHandle,
+        AgentHost,
         ClosePurpose,
     ) -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
     + Send
@@ -63,7 +63,7 @@ impl std::fmt::Debug for AssemblyObservation {
 }
 impl AssemblyObservation {
     pub(crate) fn from_callbacks(
-        observe: impl Fn(String, ThreadHandle, Arc<crate::session::NativeResources>)
+        observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
         + Send
         + Sync
         + 'static,
@@ -77,7 +77,7 @@ impl AssemblyObservation {
         current_turn: Option<Arc<CurrentTurnLookup>>,
         before_close: impl Fn(
             String,
-            ThreadHandle,
+            AgentHost,
             ClosePurpose,
         )
             -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
@@ -103,7 +103,7 @@ impl AssemblyObservation {
 }
 impl super::SessionAssignment {
     pub(crate) fn observation(
-        observe: impl Fn(String, ThreadHandle, Arc<crate::session::NativeResources>)
+        observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
         + Send
         + Sync
         + 'static,
@@ -117,7 +117,7 @@ impl super::SessionAssignment {
         current_turn: Option<Arc<CurrentTurnLookup>>,
         before_close: impl Fn(
             String,
-            ThreadHandle,
+            AgentHost,
             ClosePurpose,
         )
             -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
@@ -147,7 +147,7 @@ impl SessionRuntime {
     #[cfg(test)]
     pub(crate) fn observe_assembly(
         &self,
-        observe: impl Fn(String, ThreadHandle, Arc<crate::session::NativeResources>)
+        observe: impl Fn(String, AgentHost, Arc<crate::session::NativeResources>)
         + Send
         + Sync
         + 'static,
@@ -161,7 +161,7 @@ impl SessionRuntime {
         current_turn: Option<Arc<CurrentTurnLookup>>,
         before_close: impl Fn(
             String,
-            ThreadHandle,
+            AgentHost,
             ClosePurpose,
         )
             -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>>
@@ -193,7 +193,7 @@ impl SessionRuntime {
         ));
         Ok(())
     }
-    pub(crate) fn publish_observation(&self, id: &str, thread: &ThreadHandle) {
+    pub(crate) fn publish_observation(&self, id: &str, thread: &AgentHost) {
         let observer = {
             let mut state = self.0.state();
             if let Some(super::CloseStorage::Execution {
@@ -274,7 +274,7 @@ impl SessionRuntime {
     pub(crate) fn prepare_close(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
     ) -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>> {
         let purpose = if self.review_dispatcher().is_deleting(id) {
             ClosePurpose::Delete
@@ -287,7 +287,7 @@ impl SessionRuntime {
     pub(crate) fn prepare_close_for_purpose(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         purpose: ClosePurpose,
     ) -> futures::future::BoxFuture<'static, Result<(), ThreadAssemblyError>> {
         let purpose = self.operation_close_purpose(id, purpose);
@@ -337,7 +337,7 @@ impl SessionRuntime {
     pub(crate) fn adjudicate_message(
         &self,
         thread_id: &str,
-        message: &pl_core::thread::inbox::ThreadMessage,
+        message: &any_agent::thread::inbox::ThreadMessage,
     ) -> DeliveryDisposition {
         let Some(thread) = self.observed_thread(thread_id) else {
             return DeliveryDisposition::New;

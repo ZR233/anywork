@@ -1,7 +1,7 @@
 //! Shared task catalog; each consumer supplies its real task owner, never fake Native records.
 use super::ThreadAssemblyError;
+use any_agent::tool::opaque::{Registration, ToolExposure};
 use pl_agent_tool::ToolDefinition;
-use pl_core::tool::opaque::{Registration, ToolExposure};
 use pl_tool::{
     binding::{PreparedNativeTool, ToolCallPolicy, prepare_native_tool, prepare_registration},
     task_control::{ListTasksTool, TaskControlKind, TaskStatusView},

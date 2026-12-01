@@ -4,6 +4,7 @@ use super::memory_budget::{RETAINED_ENTRY_OVERHEAD, RetainedBytes};
 use super::placement_window::PlacementWindow;
 use super::preview_cache::{LivePreview, PreviewCache};
 use super::{LIVE_ITEM_WINDOW, ProjectionError, completion_ready, history_millis};
+use crate::chat::ChatDraft;
 use crate::history::{
     HistoryEvent, HistoryEventKind, HistoryOriginalInfo, HistoryTimelineRole, PendingBody,
 };
@@ -14,8 +15,7 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 use crate::{ThreadContentLifecycle, ThreadToolState};
-use pl_core::{
-    chat::ChatDraft,
+use any_agent::{
     model::ContentBlock,
     thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch},
 };
@@ -65,14 +65,14 @@ fn member_base(effect: &ThreadEffectBatch) -> Result<usize, ProjectionError> {
     ])
 }
 
-fn turn_outcome(state: &pl_core::thread::TurnState) -> Option<ChatTerminalOutcome> {
+fn turn_outcome(state: &any_agent::thread::TurnState) -> Option<ChatTerminalOutcome> {
     match state {
-        pl_core::thread::TurnState::Running => None,
-        pl_core::thread::TurnState::Failed { .. } => Some(ChatTerminalOutcome::Failed),
-        pl_core::thread::TurnState::Cancelled | pl_core::thread::TurnState::Interrupted => {
+        any_agent::thread::TurnState::Running => None,
+        any_agent::thread::TurnState::Failed { .. } => Some(ChatTerminalOutcome::Failed),
+        any_agent::thread::TurnState::Cancelled | any_agent::thread::TurnState::Interrupted => {
             Some(ChatTerminalOutcome::Cancelled)
         }
-        pl_core::thread::TurnState::Finished(_) => Some(ChatTerminalOutcome::Completed),
+        any_agent::thread::TurnState::Finished(_) => Some(ChatTerminalOutcome::Completed),
     }
 }
 
@@ -236,7 +236,7 @@ fn lifecycle_audit_events(
     let run_str = run.to_string();
     let mut events = Vec::new();
     for change in effect.inputs.iter() {
-        let pl_core::thread::input::InputChange::Transition {
+        let any_agent::thread::input::InputChange::Transition {
             id,
             ordinal,
             revision,
@@ -248,7 +248,7 @@ fn lifecycle_audit_events(
             continue;
         };
         match input_state {
-            pl_core::thread::input::InputState::Consumed {
+            any_agent::thread::input::InputState::Consumed {
                 turn_id,
                 attempt_id,
             } => {
@@ -284,7 +284,7 @@ fn lifecycle_audit_events(
                 .to_string();
                 events.push(ev);
             }
-            pl_core::thread::input::InputState::Discarded => {
+            any_agent::thread::input::InputState::Discarded => {
                 let event_id = format!(
                     "input-discarded:{run_str}:{}:{id}:{revision}",
                     effect.sequence
@@ -311,7 +311,7 @@ fn lifecycle_audit_events(
                 .to_string();
                 events.push(ev);
             }
-            pl_core::thread::input::InputState::Pending => {}
+            any_agent::thread::input::InputState::Pending => {}
         }
     }
     // 1b. Soft step preemption audit meta-events (Hidden = 0).
@@ -482,7 +482,7 @@ impl ProvenanceLedger {
             )?;
         }
         for (index, change) in effect.inputs.iter().enumerate() {
-            if let pl_core::thread::input::InputChange::Accepted(record) = change {
+            if let any_agent::thread::input::InputChange::Accepted(record) = change {
                 self.source_change(
                     ChatSourceId::Input {
                         input_id: record.input.id.clone(),
@@ -496,11 +496,11 @@ impl ProvenanceLedger {
         }
         for (index, operation) in effect.continuations.iter().enumerate() {
             let outcome = match operation.disposition {
-                pl_core::thread::ContinuationDisposition::Scheduled => None,
-                pl_core::thread::ContinuationDisposition::Effective => {
+                any_agent::thread::ContinuationDisposition::Scheduled => None,
+                any_agent::thread::ContinuationDisposition::Effective => {
                     Some(ChatTerminalOutcome::Completed)
                 }
-                pl_core::thread::ContinuationDisposition::NotExecuted(_) => {
+                any_agent::thread::ContinuationDisposition::NotExecuted(_) => {
                     Some(ChatTerminalOutcome::Cancelled)
                 }
             };
@@ -518,7 +518,7 @@ impl ProvenanceLedger {
             )?;
         }
         for (index, event) in effect.context_compactions.iter().enumerate() {
-            use pl_core::thread::{
+            use any_agent::thread::{
                 ContextCompactionEvent as Event, ContextCompactionOutcome as Outcome,
             };
             let (id, outcome) = match event {
@@ -601,10 +601,10 @@ impl ProvenanceLedger {
         for (index, conn) in effect.model_connection_events.iter().enumerate() {
             let at = position(effect, slots(&[conn_base, index])?)?;
             let kind = match conn.kind {
-                pl_core::model::ModelConnectionEventKind::Disconnected => {
+                any_agent::model::ModelConnectionEventKind::Disconnected => {
                     HistoryEventKind::ConnectionDisconnected
                 }
-                pl_core::model::ModelConnectionEventKind::Reconnected => {
+                any_agent::model::ModelConnectionEventKind::Reconnected => {
                     HistoryEventKind::ConnectionReconnected
                 }
             };
@@ -871,18 +871,18 @@ impl ProvenanceLedger {
                         task.call_id == call && task.started_sequence == Some(effect.sequence)
                     }) || effect.attempt.as_ref().is_some_and(|attempt| {
                         matches!(&attempt.outcome,
-                            pl_core::thread::AttemptOutcome::Committed(output)
+                            any_agent::thread::AttemptOutcome::Committed(output)
                                 if output.tool_calls.iter().any(|tool| tool.call_id == call))
                     }) || effect
                         .context
                         .as_ref()
                         .is_some_and(|context| match context {
-                            pl_core::thread::journal::ContextChange::Append { records, .. } => {
-                                records.iter().any(|record| {
-                                    record.tool_calls.iter().any(|tool| tool.call_id == call)
-                                })
-                            }
-                            pl_core::thread::journal::ContextChange::Replace(_) => false,
+                            any_agent::thread::journal::ContextChange::Append {
+                                records, ..
+                            } => records.iter().any(|record| {
+                                record.tool_calls.iter().any(|tool| tool.call_id == call)
+                            }),
+                            any_agent::thread::journal::ContextChange::Replace(_) => false,
                         })
                 }
                 _ => false,
@@ -983,7 +983,7 @@ impl ProvenanceLedger {
         let interrupted_ids = if let Some(attempt) = &effect.attempt
             && matches!(
                 attempt.outcome,
-                pl_core::thread::AttemptOutcome::Interrupted
+                any_agent::thread::AttemptOutcome::Interrupted
             ) {
             self.atom_starts
                 .values()
@@ -1101,8 +1101,10 @@ impl ProvenanceLedger {
                 };
             }
             if effect.inputs.iter().any(|change| match change {
-                pl_core::thread::input::InputChange::Accepted(record) => record.input.id == atom.id,
-                pl_core::thread::input::InputChange::Transition { id, .. } => id == &atom.id,
+                any_agent::thread::input::InputChange::Accepted(record) => {
+                    record.input.id == atom.id
+                }
+                any_agent::thread::input::InputChange::Transition { id, .. } => id == &atom.id,
             }) {
                 atom.source = ChatSourceId::Input {
                     input_id: atom.id.clone(),
@@ -1139,7 +1141,7 @@ impl ProvenanceLedger {
                 }
             }
             for event in effect.context_compactions.iter() {
-                if let pl_core::thread::ContextCompactionEvent::Finished {
+                if let any_agent::thread::ContextCompactionEvent::Finished {
                     operation_id,
                     outcome,
                 } = event
@@ -1155,10 +1157,10 @@ impl ProvenanceLedger {
                         started: source.and_then(|source| source.started),
                         ended: source.and_then(|source| source.ended),
                         outcome: match outcome {
-                            pl_core::thread::ContextCompactionOutcome::Failed { .. } => {
+                            any_agent::thread::ContextCompactionOutcome::Failed { .. } => {
                                 ChatTerminalOutcome::Failed
                             }
-                            pl_core::thread::ContextCompactionOutcome::Cancelled => {
+                            any_agent::thread::ContextCompactionOutcome::Cancelled => {
                                 ChatTerminalOutcome::Cancelled
                             }
                             _ => ChatTerminalOutcome::Completed,

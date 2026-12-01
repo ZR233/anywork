@@ -27,8 +27,8 @@ pub(super) struct RuntimeGeneration {
     pub(super) servers: BTreeMap<String, RuntimeServer>,
     pub(super) leases: usize,
     pub(super) retired: bool,
-    pub(super) authorization: pl_core::tool::opaque::ToolAuthorization,
-    pub(super) config_authority: Option<pl_core::tool::opaque::ToolAuthorization>,
+    pub(super) authorization: any_agent::tool::opaque::ToolAuthorization,
+    pub(super) config_authority: Option<any_agent::tool::opaque::ToolAuthorization>,
     authorization_scope: AuthorizationScope,
 }
 
@@ -39,7 +39,7 @@ impl RuntimeGeneration {
             servers: BTreeMap::new(),
             leases: 0,
             retired: false,
-            authorization: pl_core::tool::opaque::ToolAuthorization::unique(),
+            authorization: any_agent::tool::opaque::ToolAuthorization::unique(),
             config_authority: None,
             authorization_scope: AuthorizationScope::default(),
         }

@@ -6,18 +6,18 @@ mod usage;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use anyhow::Context;
-use pl_agent_tool::{ToolData, ToolResult};
-use pl_core::context::{ContextContent, ContextRecord, ContextSnapshot, OpaquePayload};
-use pl_core::thread::extensions::ExtensionMutation;
-use pl_core::thread::inbox::InboxRecord;
-use pl_core::thread::input::InputRecord;
-use pl_core::thread::interactions::{InteractionRecord, InteractionResponse, InteractionState};
-use pl_core::thread::permissions::PermissionRecord;
-use pl_core::thread::{
+use any_agent::context::{ContextContent, ContextRecord, ContextSnapshot, OpaquePayload};
+use any_agent::thread::extensions::ExtensionMutation;
+use any_agent::thread::inbox::InboxRecord;
+use any_agent::thread::input::InputRecord;
+use any_agent::thread::interactions::{InteractionRecord, InteractionResponse, InteractionState};
+use any_agent::thread::permissions::PermissionRecord;
+use any_agent::thread::{
     AttemptOutcome, RequestAttempt, RuntimeFact, ThreadError, ThreadSnapshot, ToolDelivery,
 };
-use pl_core::tool::{ToolControl, ToolOutput};
+use any_agent::tool::{ToolControl, ToolOutput};
+use anyhow::Context;
+use pl_agent_tool::{ToolData, ToolResult};
 use serde_json::Value;
 
 use super::saved_tools::{SavedToolDeclaration, upgrade_catalog};
@@ -55,7 +55,7 @@ impl CheckpointBodyReference {
     pub fn of(bytes: &[u8]) -> Self {
         Self {
             reference_version: Self::VERSION,
-            digest: pl_core::context::content_hash(bytes),
+            digest: any_agent::context::content_hash(bytes),
             byte_len: bytes.len() as u64,
         }
     }
@@ -108,7 +108,7 @@ impl CheckpointBodyReference {
     pub fn verify(&self, bytes: &[u8]) -> Result<(), CheckpointBodyError> {
         self.validate()?;
         if bytes.len() as u64 != self.byte_len
-            || pl_core::context::content_hash(bytes) != self.digest
+            || any_agent::context::content_hash(bytes) != self.digest
         {
             return Err(CheckpointBodyError::ContentMismatch);
         }
@@ -455,7 +455,7 @@ pub struct LegacyRequestAttempt {
     #[serde(default)]
     pub request_metadata: Option<OpaquePayload>,
     #[serde(default)]
-    pub usage_binding: Option<pl_core::model::ModelUsageBinding>,
+    pub usage_binding: Option<any_agent::model::ModelUsageBinding>,
     #[serde(default)]
     pub tool_projection: Option<OpaquePayload>,
     pub turn_id: String,
@@ -466,7 +466,7 @@ pub struct LegacyRequestAttempt {
     tools: Arc<[SavedToolDeclaration]>,
     pub outcome: AttemptOutcome,
     #[serde(default)]
-    pub input_estimate: Option<pl_core::model::TokenEstimate>,
+    pub input_estimate: Option<any_agent::model::TokenEstimate>,
 }
 
 impl LegacyRequestAttempt {
@@ -661,19 +661,19 @@ impl LegacyThreadCheckpoint {
             .map(|fact| fact.source_id.as_str())
             .collect::<std::collections::BTreeSet<_>>();
         for record in std::sync::Arc::make_mut(&mut checkpoint.state.context.records) {
-            if let pl_core::context::ContextSource::Runtime { source_id } = &record.source
+            if let any_agent::context::ContextSource::Runtime { source_id } = &record.source
                 && record.id.starts_with("inbox:")
             {
-                record.source = pl_core::context::ContextSource::AgentMessage {
+                record.source = any_agent::context::ContextSource::AgentMessage {
                     source_id: source_id.clone(),
-                    purpose: pl_core::context::AgentMessageKind::Unclassified,
+                    purpose: any_agent::context::AgentMessageKind::Unclassified,
                 };
             }
-            if let pl_core::context::ContextSource::Runtime { source_id } = &record.source
+            if let any_agent::context::ContextSource::Runtime { source_id } = &record.source
                 && record.id.starts_with("runtime:")
                 && sources.contains(source_id.as_str())
             {
-                record.source = pl_core::context::ContextSource::RuntimeFact {
+                record.source = any_agent::context::ContextSource::RuntimeFact {
                     source_id: source_id.clone(),
                 };
             }
@@ -1033,7 +1033,7 @@ impl ThreadCheckpoint {
                 if !record.tool_data.is_absent()
                     || !matches!(
                         record.source,
-                        pl_core::context::ContextSource::ToolResult { .. }
+                        any_agent::context::ContextSource::ToolResult { .. }
                     )
                 {
                     return Err(CheckpointBodyError::SlotMismatch(record_id.clone()));
@@ -1994,11 +1994,11 @@ fn rebuild_tool_output(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_core::thread::{UsageSummary, input::InputPurpose};
+    use any_agent::thread::{UsageSummary, input::InputPurpose};
 
     #[test]
     fn tool_result_checkpoint_externalizes_program_data_details_and_media() -> anyhow::Result<()> {
-        use pl_core::{
+        use any_agent::{
             context::ContextSource,
             thread::{ToolDeliveryTarget, ToolOutcome},
             tool::{ToolFailureKind, opaque::ToolError},

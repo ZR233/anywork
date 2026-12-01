@@ -14,8 +14,6 @@ mod image_generation;
 mod model_binding_migration;
 #[path = "integration/model_catalog_origin.rs"]
 mod model_catalog_origin;
-#[path = "integration/model_content_available.rs"]
-mod model_content_available;
 #[path = "integration/model_current.rs"]
 mod model_current;
 #[path = "integration/model_discovery.rs"]

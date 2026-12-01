@@ -40,8 +40,8 @@ fn bot_tool_error_preserves_the_typed_backend_cause_only_for_trusted_callers() {
 #[tokio::test]
 async fn independent_bot_tools_use_studio_authorization_and_reject_cross_project_access()
 -> Result<()> {
+    use any_agent::{context::OpaquePayload, tool::opaque::CallContext};
     use pl_agent_tool::Tool;
-    use pl_core::{context::OpaquePayload, tool::opaque::CallContext};
     use pl_tool::bots::{BotToolKind, ThreadBotTool};
     let fixture = Fixture::new().await?;
     let host = Arc::new(crate::connectors::manager::StudioBotSessionHost {

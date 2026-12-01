@@ -1,6 +1,6 @@
 //! Shared opaque decoding and replay of the product interaction state machine.
 use crate::{InteractionCommand, InteractionRequest, InteractionTransitionError};
-use pl_core::context::OpaquePayload;
+use any_agent::context::OpaquePayload;
 
 pub(crate) enum DecodeError {
     Unsupported { format: String, version: u32 },

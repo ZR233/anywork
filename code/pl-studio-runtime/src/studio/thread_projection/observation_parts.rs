@@ -3,8 +3,8 @@ use crate::studio::runtime::chat_item::BodyKey;
 use crate::{
     ExecutionShape, ThreadContentLifecycle, ThreadTextChannel, ThreadTextItem, ThreadThinkingItem,
 };
-use pl_core::{
-    chat::PresentationPart,
+use any_agent::{
+    model::presentation::PresentationPart,
     model::{
         AggregateChannel, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
         ObservedPartKind,

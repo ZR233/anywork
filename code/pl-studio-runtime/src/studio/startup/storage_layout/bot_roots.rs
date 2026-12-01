@@ -247,7 +247,7 @@ async fn read_frozen_owner(
             };
             let payload: String = row.try_get("", "payload")?;
             ensure!(
-                pl_core::context::content_hash(payload.as_bytes())
+                any_agent::context::content_hash(payload.as_bytes())
                     == row.try_get::<String>("", "payload_hash")?,
                 "bot checkpoint hash mismatch"
             );
@@ -281,7 +281,7 @@ async fn read_frozen_owner(
     let Some(owner) = payload.pointer("/state/extensions/studio.bot-owner") else {
         return Ok(None);
     };
-    let extension: pl_core::thread::extensions::ExtensionRecord =
+    let extension: any_agent::thread::extensions::ExtensionRecord =
         serde_json::from_value(owner.clone())?;
     ensure!(
         extension.payload.format() == "pl.studio.bot-owner" && extension.payload.version() == 1,

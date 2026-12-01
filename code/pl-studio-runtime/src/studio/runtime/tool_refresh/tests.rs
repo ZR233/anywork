@@ -1,7 +1,7 @@
 use std::time::Duration;
 
+use any_agent::tool::opaque::RegistryError;
 use anyhow::Context as _;
-use pl_core::tool::opaque::RegistryError;
 
 use super::*;
 use crate::studio::bot_archive_test_host::BotArchiveTestHost;
@@ -288,7 +288,7 @@ async fn save_fixture_bot(
     Ok(())
 }
 
-async fn assert_bot_tools_unknown(thread: &ThreadHandle) -> anyhow::Result<()> {
+async fn assert_bot_tools_unknown(thread: &AgentHost) -> anyhow::Result<()> {
     for id in BOT_TOOL_IDS {
         let result = thread.reveal_tools(vec![id.into()]).await;
         anyhow::ensure!(

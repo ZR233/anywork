@@ -2,9 +2,7 @@
 pub(crate) mod query;
 use std::{marker::PhantomData, sync::Arc};
 
-use anyhow::Result;
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle, typed::decode_json};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     model::ToolPresentationContract,
     tool::{
@@ -12,12 +10,14 @@ use pl_core::{
         opaque::{CallContext, PreparedRegistration, Registration, ToolError},
     },
 };
+use anyhow::Result;
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle, typed::decode_json};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     collaboration::thread::{AgentControlKind, AgentToolContext, ThreadAgentControl},
 };
 
-use super::{AgentHost, agent_wait::WaitAgentRequest};
+use super::{StudioAgentHost, agent_wait::WaitAgentRequest};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AgentToolOptions {
@@ -88,7 +88,7 @@ impl AgentToolSink for NativeAgentTools {
 
 /// Capability selection is host-owned; this function is the only shared operation enumeration.
 pub(crate) fn register<S: AgentToolSink>(
-    host: Arc<AgentHost>,
+    host: Arc<StudioAgentHost>,
     has_children: bool,
     frozen_mcp: bool,
     sink: &mut S,
@@ -242,7 +242,7 @@ impl QueryKind {
 
 struct AgentQuery<C> {
     definition: ToolDefinition,
-    host: Arc<AgentHost>,
+    host: Arc<StudioAgentHost>,
     kind: QueryKind,
     context: PhantomData<fn(C)>,
 }

@@ -5,7 +5,7 @@ use crate::{
     instruction::{InstructionAssembler, InstructionAssemblyRequest, ModeInstructionProfile},
     thread_assembler::ThreadAssemblyError,
 };
-use pl_core::context::{ContextRecord, OpaquePayload};
+use any_agent::context::{ContextRecord, OpaquePayload};
 use std::path::Path;
 
 /// One Thread's resolved identity plus its optional Mode execution instructions.

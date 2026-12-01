@@ -6,8 +6,8 @@ use crate::studio::{
         WorkspaceIdentity, WorktreeLease, WorktreeLeaseOwnerKind, WorktreeLeaseState,
     },
 };
+use any_agent::context::content_hash;
 use anyhow::{Result, ensure};
-use pl_core::context::content_hash;
 use pl_tool::collaboration::control::AgentWorktreeCleanup;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, EntityTrait, IntoActiveModel,

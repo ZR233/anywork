@@ -3,8 +3,8 @@ use crate::history::{
     HistoryDemand, HistoryEventRecord, HistoryEventsQuery, HistoryReader, HistorySource,
     read_event_body_bytes,
 };
+use any_agent::{context::OpaquePayload, thread::inbox::ThreadMessage};
 use anyhow::{Context, Result, ensure};
-use pl_core::{context::OpaquePayload, thread::inbox::ThreadMessage};
 
 pub(crate) fn source(thread_id: &str, kind: &str) -> HistorySource {
     HistorySource::Operation {

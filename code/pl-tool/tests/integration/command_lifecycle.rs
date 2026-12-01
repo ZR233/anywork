@@ -1,18 +1,18 @@
 //! Top-level command receipts and stdin startup races through the real Thread owner.
 use crate::binding_host as host;
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
-use pl_core::{
+use any_agent::{
     context::{OpaquePayload, ResourceReference},
     model::{
         DynModelSession, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         PreparedModelCall,
     },
-    thread::{ThreadHandle, ToolDeliveryTarget, task::TaskStatus},
+    thread::{AgentHost, ToolDeliveryTarget, task::TaskStatus},
     tool::{
         ToolOutput,
         opaque::{ToolError, ToolExposure},
     },
 };
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
     command::*,
@@ -35,28 +35,29 @@ use tokio::sync::Semaphore;
 
 struct Script(VecDeque<Vec<ModelToolCall>>);
 impl ModelSession for Script {
-    async fn close(&mut self) -> Result<(), pl_core::model::ModelError> {
+    async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
         Ok(())
     }
     async fn prepare(
         &mut self,
         request: ModelRequest,
-    ) -> Result<PreparedModelCall, pl_core::model::ModelError> {
+    ) -> Result<PreparedModelCall, any_agent::model::ModelError> {
         tokio::task::yield_now().await;
         // Background completion is also an inbox wake. Reissue the same selected-task
         // wait after such a wake, using a new call identity and the original task IDs.
         let latest_wait = request.context.records.iter().rev().find(|record| {
             matches!(
                 &record.source,
-                pl_core::context::ContextSource::ToolResult { tool_id, .. } if tool_id == "wait"
+                any_agent::context::ContextSource::ToolResult { tool_id, .. } if tool_id == "wait"
             )
         });
         let retry = latest_wait.and_then(|record| {
-            let pl_core::context::ContextSource::ToolResult { call_id, .. } = &record.source else {
+            let any_agent::context::ContextSource::ToolResult { call_id, .. } = &record.source
+            else {
                 return None;
             };
             let result = record.content.iter().find_map(|content| match content {
-                pl_core::context::ContextContent::Text { text } => {
+                any_agent::context::ContextContent::Text { text } => {
                     serde_json::from_str::<Value>(text).ok()
                 }
                 _ => None,
@@ -261,7 +262,7 @@ async fn permit(semaphore: &Semaphore) {
         .unwrap()
         .forget();
 }
-fn data(effects: &[Arc<pl_core::thread::ThreadEffectBatch>], id: &str) -> Value {
+fn data(effects: &[Arc<any_agent::thread::ThreadEffectBatch>], id: &str) -> Value {
     effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
@@ -282,7 +283,7 @@ fn data(effects: &[Arc<pl_core::thread::ThreadEffectBatch>], id: &str) -> Value 
         .unwrap()
         .clone()
 }
-fn terminal(effects: &[Arc<pl_core::thread::ThreadEffectBatch>], id: &str) -> TaskStatus {
+fn terminal(effects: &[Arc<any_agent::thread::ThreadEffectBatch>], id: &str) -> TaskStatus {
     effects
         .iter()
         .rev()
@@ -324,7 +325,7 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
         );
         let pending = Arc::new(Semaphore::new(0));
         let definition = pl_tool::exec::write_stdin_definition();
-        let authority = pl_core::tool::opaque::ToolAuthorization::unique();
+        let authority = any_agent::tool::opaque::ToolAuthorization::unique();
         let stdin = prepare_registration("write_stdin", &definition, ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(pl_tool::binding::NativeWorkspaceTool::new(
@@ -352,7 +353,7 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
             vec![call("saved", "get_tool_task", json!({"taskId":"task:original","resultCursor":0}))],
         ].into());
         let thread =
-            ThreadHandle::start("command-startup".into(), DynModelSession::new(model)).unwrap();
+            AgentHost::start("command-startup".into(), DynModelSession::new(model)).unwrap();
         thread
             .register_tools(vec![exec, stdin, wait, query])
             .await
@@ -362,7 +363,7 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
             async move {
                 let mut input = host::turn("start");
                 input.max_model_steps =
-                    pl_core::thread::ModelStepLimit::Limited(8.try_into().unwrap());
+                    any_agent::thread::ModelStepLimit::Limited(8.try_into().unwrap());
                 thread.run_turn(input).await
             }
         });
@@ -404,9 +405,9 @@ async fn top_level_background_receipt_accepts_immediate_input_or_eof_before_star
             .unwrap();
         let effects = thread.effects().await.unwrap();
         let receipt = thread.snapshot().context.records.iter()
-            .filter(|record| matches!(&record.source, pl_core::context::ContextSource::ToolResult { call_id, .. } if call_id == "original"))
+            .filter(|record| matches!(&record.source, any_agent::context::ContextSource::ToolResult { call_id, .. } if call_id == "original"))
             .flat_map(|record| record.content.iter())
-            .filter_map(|content| match content { pl_core::context::ContextContent::Text { text } => serde_json::from_str::<Value>(text).ok(), _ => None })
+            .filter_map(|content| match content { any_agent::context::ContextContent::Text { text } => serde_json::from_str::<Value>(text).ok(), _ => None })
             .find(|value| value["status"] == "running")
             .expect("the original command must acknowledge its own task identity");
         assert_eq!(receipt["taskId"], "task:original");
@@ -496,8 +497,7 @@ async fn lua_child_background_request_is_rejected_without_starting_a_process() {
         .attach(ToolHandle::new(lua))
         .with_nested_calls();
     let model = Script([vec![call("program", "exec", json!({"code":"local ok, err = pcall(tools.exec_command, {command='touch forbidden', background=true}); assert(not ok); return err"}))]].into());
-    let thread =
-        ThreadHandle::start("nested-background".into(), DynModelSession::new(model)).unwrap();
+    let thread = AgentHost::start("nested-background".into(), DynModelSession::new(model)).unwrap();
     thread.register_tools(vec![exec, lua]).await.unwrap();
     thread.run_turn(host::turn("nested")).await.unwrap();
     assert!(!root.path().join("forbidden").exists());
@@ -669,8 +669,7 @@ async fn ordinary_top_level_commands_in_one_batch_start_concurrently() {
         ]]
         .into(),
     );
-    let thread =
-        ThreadHandle::start("parallel-command".into(), DynModelSession::new(model)).unwrap();
+    let thread = AgentHost::start("parallel-command".into(), DynModelSession::new(model)).unwrap();
     thread.register_tools(vec![exec]).await.unwrap();
     let runner = tokio::spawn({
         let thread = thread.clone();
@@ -745,7 +744,7 @@ async fn top_level_raw_patches_in_one_batch_finish_in_submission_order() {
             presentation_contract: None,
         })
         .collect();
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "ordered-patches".into(),
         DynModelSession::new(Script([calls].into())),
     )

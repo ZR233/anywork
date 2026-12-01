@@ -22,7 +22,7 @@ pub struct ChildThreadRequest {
     pub review_feedback: Option<pl_tool::collaboration::thread::ReviewFeedback>,
     pub review_target: Option<crate::AgentReviewTargetSnapshot>,
     pub review_workspace: Option<crate::AgentWorkspaceAssignmentSnapshot>,
-    pub metadata: pl_core::context::OpaquePayload,
+    pub metadata: any_agent::context::OpaquePayload,
 }
 
 /// Resolves configuration, creation permissions, limits and physical resources for one child.
@@ -169,7 +169,7 @@ impl<R: StudioChildResources> StudioChildFactory for ConfiguredChildFactory<R> {
         profile: Self::Admission,
     ) -> Result<StudioThreadSpec, ThreadAssemblyError> {
         if request.cancellation.is_cancelled() {
-            return Err(pl_core::thread::ThreadError::Cancelled.into());
+            return Err(any_agent::thread::ThreadError::Cancelled.into());
         }
         if request.writable_paths.is_some()
             && profile.profile.workspace_mode != crate::AgentWorkspaceMode::Directory

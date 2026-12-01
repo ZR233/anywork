@@ -1,4 +1,4 @@
-//! Explicitly installed tools. Thread execution and lifecycle mechanisms belong to pl-core.
+//! Explicitly installed tools. Thread execution and lifecycle mechanisms belong to any-agent.
 
 // Shared integration fixtures can also exercise crate-private transport leases.
 #[cfg(test)]
@@ -14,9 +14,9 @@ pub mod session;
 
 pub mod workspace;
 
-pub mod ask_user;
 pub mod binding;
 pub mod finish_turn;
+pub mod request_user_input;
 pub mod session_note;
 pub mod todo;
 
@@ -57,7 +57,7 @@ pub mod approval;
 
 pub mod environment;
 
-pub mod discovery;
+pub mod discover_tools;
 
 pub mod task_control;
 

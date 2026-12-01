@@ -7,8 +7,8 @@ use std::time::Duration;
 use crate::{
     InferenceAccounting, InferenceBillingRecord, PricingOutcome, RuntimeCostAmount, UsageReport,
 };
+use any_agent::thread::UsageSummary;
 use anyhow::{Context, Result, ensure};
-use pl_core::thread::UsageSummary;
 use pl_model::model::UnpricedReason;
 use sha2::{Digest, Sha256};
 
@@ -336,7 +336,7 @@ fn aux_accounting_effect(
 
 #[tokio::test]
 async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
-    use pl_core::thread::ApiCallEventSink;
+    use any_agent::thread::ApiCallEventSink;
     use pl_model::completion::InferenceAttemptOutcome;
 
     let dir = tempfile::tempdir()?;
@@ -380,7 +380,7 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
         crate::studio::storage::calls::CallsStore::open(&dir.path().join("calls.sqlite")).await?;
     let current = calls.native_call_sink("t-idem", "t-idem", Some(Arc::from(coordinator.run_id())));
     let other = calls.native_call_sink("t-idem", "t-idem", Some(Arc::from("another-run")));
-    let event = |id, output, outcome| -> Result<pl_core::model::ApiCallEvent> {
+    let event = |id, output, outcome| -> Result<any_agent::model::ApiCallEvent> {
         let receipt = aux_accounting_effect(
             1,
             id,
@@ -397,11 +397,11 @@ async fn export_reads_committed_retry_receipts_for_its_run() -> Result<()> {
             },
             outcome,
         )?;
-        Ok(pl_core::model::ApiCallEvent {
+        Ok(any_agent::model::ApiCallEvent {
             turn_id: None,
             attempt_id: id.into(),
             generation: 0,
-            payload: pl_core::context::OpaquePayload::new(
+            payload: any_agent::context::OpaquePayload::new(
                 "pl.model.sub-attempt-settlement",
                 2,
                 serde_json::to_string(&receipt)?,

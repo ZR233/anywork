@@ -1,6 +1,6 @@
 use super::*;
-use pl_core::model::ApiCallEvent;
-use pl_core::thread::ApiCallEventSink;
+use any_agent::model::ApiCallEvent;
+use any_agent::thread::ApiCallEventSink;
 
 #[derive(Debug)]
 pub(super) struct NativeCall {
@@ -65,7 +65,7 @@ impl CallsStore {
     pub(crate) async fn thread_usage(
         &self,
         thread_id: &str,
-    ) -> Result<pl_core::thread::UsageSummary> {
+    ) -> Result<any_agent::thread::UsageSummary> {
         read_thread_usage(&self.writer.db, thread_id).await
     }
 
@@ -110,7 +110,7 @@ impl CallsStore {
 async fn read_thread_usage(
     db: &impl ConnectionTrait,
     thread_id: &str,
-) -> Result<pl_core::thread::UsageSummary> {
+) -> Result<any_agent::thread::UsageSummary> {
     let row = db
         .query_one_raw(statement(
             "SELECT summary_json FROM call_usage_totals WHERE thread_id=?",
@@ -129,7 +129,7 @@ async fn read_thread_usage(
 pub(super) async fn add_thread_usage(
     tx: &DatabaseTransaction,
     thread_id: &str,
-    billing: &pl_core::context::OpaquePayload,
+    billing: &any_agent::context::OpaquePayload,
 ) -> Result<()> {
     let receipt = pl_model::runtime::model_saved_sub_attempt_receipt(billing)?;
     let mut summary = read_thread_usage(tx, thread_id).await?;
@@ -144,11 +144,11 @@ pub(super) async fn add_thread_usage(
 }
 
 pub(crate) fn fold_receipt(
-    summary: &mut pl_core::thread::UsageSummary,
+    summary: &mut any_agent::thread::UsageSummary,
     thread_id: &str,
     receipt: &pl_model::runtime::ModelSubAttemptReceipt,
 ) -> CallStatus {
-    use pl_core::usage::{UsageOutcome, UsageSource};
+    use any_agent::usage::{UsageOutcome, UsageSource};
     use pl_model::completion::InferenceAttemptOutcome;
 
     let record = &receipt.billing;
@@ -180,7 +180,7 @@ pub(crate) fn fold_receipt(
         summary.observe_committed_usage(
             &usage,
             source.clone(),
-            Some(pl_core::usage::UsageThroughputSample {
+            Some(any_agent::usage::UsageThroughputSample {
                 output_tokens,
                 response_millis: timing.response_millis,
             }),

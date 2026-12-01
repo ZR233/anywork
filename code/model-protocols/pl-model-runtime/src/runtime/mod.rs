@@ -1,5 +1,5 @@
 //! Model execution, physical session lifetime and Core adaptation.
-pub use pl_core::{context::ContextContent, model::ModelError};
+pub use pl_model_types::{context::ContextContent, model::ModelError};
 
 mod client;
 mod clock;
@@ -23,9 +23,9 @@ pub(crate) mod transport_policy;
 pub(crate) mod wire_capture;
 
 pub use billing::{
-    ModelRecoveryDecision, ModelRecoveryStopReason, ModelSubAttemptReceipt,
-    model_committed_sub_attempt_billing, model_recovery_decision, model_saved_sub_attempt_receipt,
-    model_sub_attempt_id, model_sub_attempt_receipt,
+    CommittedModelBillingInput, ModelRecoveryDecision, ModelRecoveryStopReason,
+    ModelSubAttemptReceipt, model_committed_sub_attempt_billing, model_recovery_decision,
+    model_saved_sub_attempt_receipt, model_sub_attempt_id, model_sub_attempt_receipt,
 };
 pub use client::{ModelRuntime, NativeCompactionCheckpoint, RemoteCompaction};
 pub use clock::InferenceClock;

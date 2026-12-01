@@ -3,8 +3,11 @@ use super::{
     CloseStorage, EntryPurpose, SessionRuntime, ThreadAssemblyError, owner::StudioSessionOwner,
 };
 use crate::studio::agent_close::state_error;
+use any_agent::{
+    Agent,
+    thread::{AgentHost, ThreadLifecycle, current::ThreadCurrent},
+};
 use anyhow::{Context, Result, ensure};
-use pl_core::thread::{ThreadHandle, ThreadLifecycle, current::ThreadCurrent};
 use pl_tool::collaboration::control::{AgentCloseOutcome, AgentCloseResult, AgentWorktreeCleanup};
 use pl_tool::collaboration::thread::{AgentCloseOptions, WorkspaceRelease};
 use std::{collections::BTreeMap, sync::Arc};
@@ -264,10 +267,10 @@ impl StudioSessionOwner {
 
 enum ChildClosePhase {
     AlreadyExecutionClosed,
-    ResidentOpen(ThreadHandle),
-    ResidentClosing(ThreadHandle),
-    ResidentClosedWithMarker(ThreadHandle),
-    ResidentClosedWithoutMarker(ThreadHandle),
+    ResidentOpen(AgentHost),
+    ResidentClosing(AgentHost),
+    ResidentClosedWithMarker(AgentHost),
+    ResidentClosedWithoutMarker(AgentHost),
     ColdRecovery,
 }
 
@@ -444,7 +447,7 @@ impl StudioSessionOwner {
         record: &crate::Thread,
         current: ThreadCurrent,
         purpose: EntryPurpose,
-    ) -> Result<ThreadHandle, ThreadAssemblyError> {
+    ) -> Result<AgentHost, ThreadAssemblyError> {
         let (identity, binding, parent_thread) =
             self.events
                 .agent_execution_identity(&record.id)
@@ -463,7 +466,9 @@ impl StudioSessionOwner {
         if current.thread_id != record.id {
             return Err(ThreadAssemblyError::Identity(record.id.clone()));
         }
-        let thread = ThreadHandle::restore_current(current.clone(), None)?;
+        let thread = Agent::restore_without_model(current.clone().into())?
+            .host()
+            .clone();
         let mut state = owner.0.state();
         if state
             .activation
@@ -521,7 +526,7 @@ impl StudioSessionOwner {
                             .as_ref()
                             .and_then(|entry| entry.native().ok()?.workspace_disposition),
                         cleanup,
-                        execution: pl_core::thread::input::InputDriverOptions {
+                        execution: any_agent::thread::input::InputDriverOptions {
                             max_model_steps:
                                 crate::studio::StudioThreadFactory::CHILD_MODEL_STEP_LIMIT,
                         },

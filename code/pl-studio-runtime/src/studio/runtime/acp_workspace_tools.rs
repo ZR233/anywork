@@ -5,10 +5,7 @@ mod task_contract;
 use super::acp_host_mcp::{HostBinding, HostHandle, attach_binding, prepare_binding};
 use crate::studio::thread_factory::PreparedAcpWorkspace;
 use crate::tool_json::{JsonToolInput, json_output};
-use anyhow::Result;
-use futures::future::BoxFuture;
-use pl_agent_tool::{Tool, ToolDefinition};
-use pl_core::{
+use any_agent::{
     context::{OpaquePayload, ResourceReader, ResourceReference},
     thread::{
         cold::{OutputRepair, OutputRetryOutcome, OutputStorageFault},
@@ -20,6 +17,9 @@ use pl_core::{
         task::{ExecutionIdentity, ExecutionSnapshot, ExecutionTasks},
     },
 };
+use anyhow::Result;
+use futures::future::BoxFuture;
+use pl_agent_tool::{Tool, ToolDefinition};
 use pl_studio_mcp::{HostContent, HostResult};
 use pl_tool::{
     collaboration::control::{AgentCallContext, ControlError},
@@ -42,7 +42,7 @@ use crate::thread_assembler::host_workspace_tools::{
 #[derive(Clone)]
 struct InvocationPolicy {
     domain: OperationDomain,
-    authorization: Option<pl_core::tool::opaque::ToolAuthorization>,
+    authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
     records_skill_view: bool,
 }
 
@@ -297,8 +297,8 @@ impl WorkspaceTools {
         name: &str,
         input: &OpaquePayload,
         domain: OperationDomain,
-    ) -> Result<pl_core::tool::execution_policy::ExecutionGrant, ToolError> {
-        use pl_core::tool::execution_policy::ExecutionGrant;
+    ) -> Result<any_agent::tool::execution_policy::ExecutionGrant, ToolError> {
+        use any_agent::tool::execution_policy::ExecutionGrant;
         if matches!(domain, OperationDomain::Skill) {
             // Skill sources and LocalSkillFiles enforce their own frozen domain boundaries.
             return Ok(ExecutionGrant::default());
@@ -400,7 +400,7 @@ impl WorkspaceTools {
                         .is_some_and(|authorization| !authorization.is_active())
                     {
                         return Err(ToolError::new(
-                            pl_core::thread::ThreadError::ToolPermissionRevoked,
+                            any_agent::thread::ThreadError::ToolPermissionRevoked,
                         ));
                     }
                     invocation.grant = owner.authorize(&name, &input, policy.domain).await?;
@@ -424,8 +424,10 @@ impl WorkspaceTools {
                     Ok(_) => TaskStatus::Succeeded,
                     Err(error)
                         if matches!(
-                            error.source.downcast_ref::<pl_core::thread::ThreadError>(),
-                            Some(pl_core::thread::ThreadError::Cancelled)
+                            error
+                                .source
+                                .downcast_ref::<any_agent::thread::ThreadError>(),
+                            Some(any_agent::thread::ThreadError::Cancelled)
                         ) =>
                     {
                         TaskStatus::Cancelled
@@ -759,7 +761,7 @@ impl Tool for WorkspaceTaskTool {
         let owner = self
             .owner
             .upgrade()
-            .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+            .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
         let value = owner
             .control(self.operation, input.decode()?, context.cancellation)
             .await
@@ -772,7 +774,7 @@ impl Tool for WorkspaceTaskTool {
 struct TaskPort {
     owner: Weak<WorkspaceTools>,
     current: String,
-    authorization: Option<pl_core::tool::opaque::ToolAuthorization>,
+    authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
     cancellation: CancellationToken,
 }
 impl CommandTaskAccess for TaskPort {
@@ -781,9 +783,9 @@ impl CommandTaskAccess for TaskPort {
             let owner = self
                 .owner
                 .upgrade()
-                .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+                .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
             if self.cancellation.is_cancelled() || owner.closed.is_cancelled() {
-                return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+                return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
             }
             if self
                 .authorization
@@ -791,7 +793,7 @@ impl CommandTaskAccess for TaskPort {
                 .is_some_and(|authorization| !authorization.is_active())
             {
                 return Err(ToolError::new(
-                    pl_core::thread::ThreadError::ToolPermissionRevoked,
+                    any_agent::thread::ThreadError::ToolPermissionRevoked,
                 ));
             }
             Ok(())
@@ -805,7 +807,7 @@ impl CommandTaskAccess for TaskPort {
             let owner = self
                 .owner
                 .upgrade()
-                .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+                .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
             owner
                 .tasks
                 .observe_stop(receipt)
@@ -826,7 +828,7 @@ impl CommandTaskAccess for TaskPort {
         let owner = self
             .owner
             .upgrade()
-            .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+            .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
         let (task, _) = owner.tasks.get(receipt).map_err(ToolError::new)?;
         Ok(CommandTask {
             task_id: task.identity.task_id.clone(),
@@ -838,7 +840,7 @@ impl CommandTaskAccess for TaskPort {
     }
     fn report_output(
         &self,
-        _: pl_core::model::ToolProgressUpdate,
+        _: any_agent::model::ToolProgressUpdate,
     ) -> BoxFuture<'_, Result<(), ToolError>> {
         // MCP observes the original task result/capture, not a second Native live-preview stream.
         Box::pin(async { Ok(()) })
@@ -851,7 +853,7 @@ impl CommandTaskAccess for TaskPort {
             let owner = self
                 .owner
                 .upgrade()
-                .ok_or_else(|| ToolError::new(pl_core::thread::ThreadError::Closed))?;
+                .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
             owner.record_fault(fault);
             Ok(())
         })

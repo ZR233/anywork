@@ -19,7 +19,7 @@ pub(in crate::studio) use live::{LiveProjection, PreparedEffect, TurnResult};
 
 pub(in crate::studio) fn project_interactions(
     thread_id: &str,
-    state: &pl_core::thread::ThreadSnapshot,
+    state: &any_agent::thread::ThreadSnapshot,
 ) -> Result<Vec<crate::InteractionRequest>, ProjectionError> {
     let mut interactions = Vec::new();
     for id in state.permissions.keys().chain(state.interactions.keys()) {
@@ -90,11 +90,11 @@ pub(crate) enum ProjectionError {
     #[error("saved product state cannot be projected")]
     Product(#[from] crate::PureError),
     #[error("saved workflow state cannot be projected")]
-    Workflow(#[from] pl_core::tool::opaque::ToolError),
+    Workflow(#[from] any_agent::tool::opaque::ToolError),
     #[error("saved plan cannot be projected")]
     Plan(#[from] crate::studio::session_data_error::SessionDataError),
     #[error("saved tool media receipt cannot be decoded")]
-    ToolMedia(pl_core::tool::opaque::ToolError),
+    ToolMedia(any_agent::tool::opaque::ToolError),
     #[error("durable history identity lookup failed: {0}")]
     History(String),
     #[error("timeline item {0} has no unique admission position")]
@@ -108,7 +108,7 @@ pub(crate) enum ProjectionError {
     #[error("terminal tool call {0} has no saved result")]
     MissingToolResult(String),
     #[error("saved model receipt cannot be decoded")]
-    Model(#[from] pl_core::model::ModelError),
+    Model(#[from] any_agent::model::ModelError),
     #[error("unsupported saved model content: {0}")]
     UnsupportedOutput(String),
     #[error("missing committed metadata for input {0}")]
@@ -128,13 +128,13 @@ pub(crate) enum ProjectionError {
 pub(in crate::studio) use inputs::{InputProjection, project_input_shape};
 
 pub(in crate::studio) fn parent_message_text(
-    payload: &pl_core::context::OpaquePayload,
+    payload: &any_agent::context::OpaquePayload,
 ) -> Option<&str> {
     (payload.format() == "text/plain" && payload.version() == 1).then(|| payload.content())
 }
 
 pub(in crate::studio) fn parent_message_shape(
-    payload: &pl_core::context::OpaquePayload,
+    payload: &any_agent::context::OpaquePayload,
     timestamp: i64,
     opaque_notice: &str,
 ) -> ExecutionShape {
@@ -173,7 +173,7 @@ impl<'a> From<&'a crate::Thread> for ProjectionSubject<'a> {
 impl ProjectionSubject<'_> {
     pub(in crate::studio) fn matches_parent_message(
         self,
-        message: &pl_core::thread::inbox::ThreadMessage,
+        message: &any_agent::thread::inbox::ThreadMessage,
     ) -> bool {
         self.parent_thread_id
             .is_some_and(|parent| message.source_id == format!("agent:{parent}"))
@@ -181,7 +181,7 @@ impl ProjectionSubject<'_> {
 }
 
 pub(in crate::studio) fn raw_payload(
-    payload: &pl_core::context::OpaquePayload,
+    payload: &any_agent::context::OpaquePayload,
 ) -> crate::ThreadRawPayload {
     crate::ThreadRawPayload {
         format: payload.format().into(),

@@ -54,11 +54,11 @@ class ToolBoundaryTest(unittest.TestCase):
 
     def test_transitive_host_dependency_reports_the_chain(self):
         graph = self.metadata(
-            {"tool": ["support"], "support": ["host"]}, {"host": "pl-core"}
+            {"tool": ["support"], "support": ["host"]}, {"host": "any-agent"}
         )
         self.assertEqual(
             self.errors(graph),
-            ["forbidden tool dependency: pl-tool-tool -> pl-tool-support -> pl-core"],
+            ["forbidden tool dependency: pl-tool-tool -> pl-tool-support -> any-agent"],
         )
 
     def test_dependency_kinds_are_not_filtered(self):

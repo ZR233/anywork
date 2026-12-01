@@ -42,7 +42,7 @@ impl StudioRuntime {
         let (gate, cancellation) = match self.thread_factory.tool_operation(&request.thread_id) {
             Ok(operation) => operation,
             Err(crate::thread_assembler::ThreadAssemblyError::Thread(
-                pl_core::thread::ThreadError::Closed,
+                any_agent::thread::ThreadError::Closed,
             )) => return Err(stale()),
             Err(error) => return Err(anyhow::Error::from(error)),
         };

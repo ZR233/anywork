@@ -4,8 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{Context, Result};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload},
     thread::{
         ThreadSnapshot,
@@ -13,6 +12,7 @@ use pl_core::{
         extensions::ExtensionRecord,
     },
 };
+use anyhow::{Context, Result};
 
 use crate::agent::definition::{AgentDefinitionOrigin, AgentDefinitionScope};
 use crate::mode::ThreadModeManager;
@@ -74,7 +74,7 @@ fn snapshot_payload(snapshot: &crate::instruction::InstructionSnapshot) -> Resul
 #[tokio::test]
 async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<()> {
     use crate::instruction::{InstructionSnapshot, InstructionSourceKind};
-    use pl_core::{model::ModelFactory, thread::ThreadHandle};
+    use any_agent::{model::ModelFactory, thread::AgentHost};
     use pl_model::{
         completion::OpenAiCompactionMode,
         config::{AccountId, ResolvedModelRoute},
@@ -114,7 +114,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             AgentDefinitionOrigin::Builtin,
         ),
         agent_shape: crate::instruction::AgentInstructionShape::Present {
-            content_hash: pl_core::context::content_hash("主智能体职责".as_bytes()),
+            content_hash: any_agent::context::content_hash("主智能体职责".as_bytes()),
         },
         base: expected_block(
             InstructionSourceKind::ModelBase,
@@ -245,7 +245,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
             revision: 1,
             records: records.into(),
         },
-        runtime_facts: vec![pl_core::thread::RuntimeFact {
+        runtime_facts: vec![any_agent::thread::RuntimeFact {
             source_id: "fixture.runtime".into(),
             content: vec![ContextContent::Text {
                 text: "Keep this runtime fact.".into(),
@@ -271,7 +271,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     let epoch = RuntimeEpoch::new();
     let mut current = ThreadCurrent::new("migration".into(), epoch);
     current.state = ThreadCurrentState::from_snapshot(&original, epoch)?;
-    let thread = ThreadHandle::restore_current(
+    let thread = AgentHost::restore_current(
         current,
         Some(ModelFactory::new(model.clone()).open_session().await?),
     )?;
@@ -289,7 +289,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         thread
             .resume_current(
                 "restore-instructions".into(),
-                pl_core::thread::ModelStepLimit::Limited(std::num::NonZeroU32::new(1).unwrap()),
+                any_agent::thread::ModelStepLimit::Limited(std::num::NonZeroU32::new(1).unwrap()),
                 Default::default(),
             )
             .await
@@ -321,7 +321,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
     {
         assert_eq!(
             content_hash.as_str(),
-            pl_core::context::content_hash(snapshot.trusted_text().as_bytes()).as_str()
+            any_agent::context::content_hash(snapshot.trusted_text().as_bytes()).as_str()
         );
     }
     assert!(normalized.records.iter().any(|record| {
@@ -353,7 +353,7 @@ async fn restored_v2_multi_record_instructions_are_normalized_once() -> Result<(
         thread
             .resume_current(
                 "prepare-again".into(),
-                pl_core::thread::ModelStepLimit::Limited(std::num::NonZeroU32::new(1).unwrap()),
+                any_agent::thread::ModelStepLimit::Limited(std::num::NonZeroU32::new(1).unwrap()),
                 Default::default(),
             )
             .await

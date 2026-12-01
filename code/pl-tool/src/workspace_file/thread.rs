@@ -1,7 +1,7 @@
 //! Opaque Thread tools over the existing workspace file and patch implementations.
 use super::ops::execute_workspace_patch_tool;
 use super::*;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     tool::{ToolOutput, opaque::ToolError},
 };
@@ -33,10 +33,10 @@ impl<B: WorkspaceFileBackend + 'static> ThreadWorkspaceFileTool<B> {
 }
 
 impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::Tool for ThreadWorkspaceFileTool<B> {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -48,7 +48,7 @@ impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::Tool for ThreadWorkspaceF
         context: crate::invocation::WorkspaceInvocation,
     ) -> std::result::Result<ToolOutput, ToolError> {
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         if input.format() != "text/plain" {
             return Err(ToolError::new(tool_error(
@@ -61,7 +61,7 @@ impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::Tool for ThreadWorkspaceF
             .map_err(ToolError::new)?;
         let _write_guard = self.workspace.write_lock().await;
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let granted = self.backend.for_grant(&context.grant);
         let backend = granted.as_ref().unwrap_or(self.backend.as_ref());

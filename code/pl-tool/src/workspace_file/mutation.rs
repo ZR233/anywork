@@ -1,11 +1,11 @@
 //! Target-independent policy adaptation for the independent filesystem tools.
 use crate::workspace_file::{ExecutorWorkspaceFileBackend, WorkspaceFileBackend};
 use crate::{tool_error, workspace::ToolWorkspace};
-use pl_agent_tool::typed::{TypedTool, decode_json};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{ToolOutput, opaque::ToolError},
 };
+use pl_agent_tool::typed::{TypedTool, decode_json};
 use pl_protocol::{PureError, Result};
 use pl_tool_filesystem::{MutationBackend, MutationError, PathCollision};
 use std::sync::Arc;
@@ -83,18 +83,18 @@ impl pl_agent_tool::Tool for WorkspaceMutationTool {
         context: crate::invocation::WorkspaceInvocation,
     ) -> std::result::Result<ToolOutput, ToolError> {
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         self.workspace
             .ensure_workspace_writable()
             .map_err(ToolError::new)?;
         let _guard = tokio::select! {
             biased;
-            _ = context.cancellation.cancelled() => return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled)),
+            _ = context.cancellation.cancelled() => return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled)),
             guard = self.workspace.write_lock() => guard,
         };
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let granted = self.backend.for_grant(&context.grant);
         let backend = ExecutorMutationCapability {
@@ -267,7 +267,7 @@ mod tests {
     };
 
     fn context() -> crate::invocation::WorkspaceInvocation {
-        pl_core::tool::opaque::CallContext {
+        any_agent::tool::opaque::CallContext {
             thread_id: "remote-files".into(),
             turn_id: "turn".into(),
             call_id: "call".into(),
@@ -564,7 +564,7 @@ mod tests {
             ensure!(std::fs::read(root.join("allowed/applied"))? == b"kept\n");
             let external = outside.path().join("host-file").to_str().unwrap().to_owned();
             ensure!(files.write_text(write(external.clone())).await.is_err());
-            let grant = pl_core::tool::execution_policy::ExecutionGrant::default().with_capability(crate::approval::HOST_WORKSPACE_ACCESS);
+            let grant = any_agent::tool::execution_policy::ExecutionGrant::default().with_capability(crate::approval::HOST_WORKSPACE_ACCESS);
             let granted = files.for_grant(&grant).expect("host-permitted workspace");
             granted.write_text(write(external)).await?;
             ensure!(std::fs::read(outside.path().join("host-file"))? == b"written\n");

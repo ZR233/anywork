@@ -22,9 +22,9 @@ use crate::{
     ACTIVITY_SUMMARY_LIMIT, ThreadActivity, ThreadActivityArguments, ThreadActivityKind,
     ThreadActivityToolEntry, ThreadActivityToolState, ThreadActivityTools,
 };
-use pl_core::context::ContextContent;
-use pl_core::model::{ModelProgress, ObservedPart};
-use pl_core::thread::{
+use any_agent::context::ContextContent;
+use any_agent::model::{ModelProgress, ObservedPart};
+use any_agent::thread::{
     AttemptStatus, ExecutionPhase, ModelExecutionPhase, RequestAttempt, ThreadSnapshot, TurnRecord,
     TurnState,
     input::InputExecution,
@@ -294,7 +294,7 @@ impl ObservedVersions {
                     .task_id
                     .as_ref()
                     .and_then(|id| state.tool_progress.get(id))
-                    .map(pl_core::model::ToolProgress::version)
+                    .map(any_agent::model::ToolProgress::version)
             })
             .collect();
         Self {

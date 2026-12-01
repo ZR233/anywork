@@ -7,8 +7,8 @@ use super::legacy_current::{
 };
 use super::legacy_timeline_types::{CurrentCollectionRef, CurrentPlanHead, CurrentProjection};
 use super::*;
+use crate::chat::{ChatContent, ChatContentKey, ContentData, ContentDescriptor};
 use crate::{ContentOwner, ContentRef, ContentTarget, CurrentTurnHead, ThreadStatus};
-use pl_core::chat::{ChatContent, ChatContentKey, ContentData, ContentDescriptor};
 use std::sync::Arc;
 
 pub(super) struct DemandConversation {

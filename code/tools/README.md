@@ -22,7 +22,7 @@
 ## 作者契约
 
 - 工具实现 `pl_agent_tool::Tool` 或 `typed::TypedTool`。输入、上下文、结果和错误是
-  领域类型；不得依赖 `pl-tool`、`pl-core`、`pl-model`、Studio 或 FRB，包括传递依赖。
+  领域类型；不得依赖 `pl-tool`、`any-agent`、`pl-model`、Studio 或 FRB，包括传递依赖。
 - 家族内每工具拥有唯一的参数/schema、语义校验和执行编排。成熟 SDK 和已有纯算法库继续复用，
   不复制协议、补丁匹配、图像解码、进程监督或授权机制。
 - 家族专属领域类型与能力直接放在家族内；确实跨家族共享的能力才位于 `support/`。能力接口使用原生 RPITIT + Send；

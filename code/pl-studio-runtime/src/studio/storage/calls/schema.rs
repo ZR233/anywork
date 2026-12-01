@@ -316,7 +316,7 @@ mod summary_hash_tests {
         .unwrap();
         assert_eq!(
             summary_content_hash(&projection).unwrap(),
-            pl_core::context::content_hash(&encoded)
+            any_agent::context::content_hash(&encoded)
         );
     }
 
@@ -765,7 +765,7 @@ fn consistent_existing_hash(rows: &[SummaryHashSource]) -> Result<Option<String>
 }
 
 fn summary_content_hash(projection: &SessionUsageProjection) -> Result<String> {
-    Ok(pl_core::context::content_hash(&serde_json::to_vec(
+    Ok(any_agent::context::content_hash(&serde_json::to_vec(
         projection,
     )?))
 }
@@ -781,7 +781,7 @@ fn legacy_summary_content_hash(projection: &SessionUsageProjection) -> Result<St
         purpose_costs: &'a [PurposeUsageProjection],
     }
 
-    Ok(pl_core::context::content_hash(&serde_json::to_vec(
+    Ok(any_agent::context::content_hash(&serde_json::to_vec(
         &LegacySummary {
             root_thread_id: &projection.root_thread_id,
             thread_id: &projection.thread_id,
@@ -881,8 +881,8 @@ async fn upgrade_auxiliary_usage(db: &impl ConnectionTrait) -> Result<()> {
     {
         let old: LegacyAuxiliaryUsage =
             serde_json::from_str(&row.try_get::<String>("", "payload")?)?;
-        let current = pl_core::thread::UsageSummary {
-            totals: pl_core::usage::UsageTotals {
+        let current = any_agent::thread::UsageSummary {
+            totals: any_agent::usage::UsageTotals {
                 inference_count: old.inference_count,
                 prompt_tokens: old.prompt_tokens,
                 completion_tokens: old.completion_tokens,
@@ -891,16 +891,16 @@ async fn upgrade_auxiliary_usage(db: &impl ConnectionTrait) -> Result<()> {
                 reasoning_tokens: old.reasoning_tokens,
                 total_tokens: old.total_tokens,
             },
-            cache: pl_core::usage::UsageCacheSummary {
+            cache: any_agent::usage::UsageCacheSummary {
                 incomplete: old.cache_incomplete,
                 ..Default::default()
             },
-            diagnostics: pl_core::usage::UsageDiagnostics {
+            diagnostics: any_agent::usage::UsageDiagnostics {
                 legacy_unknown: true,
                 legacy_incomplete: old.has_incomplete_usage,
                 ..Default::default()
             },
-            pricing: pl_core::thread::UsagePricingSummary {
+            pricing: any_agent::thread::UsagePricingSummary {
                 incomplete: old.has_unpriced_usage,
                 ..Default::default()
             },
@@ -1276,7 +1276,7 @@ pub(super) fn legacy_record(row: &QueryResult) -> Result<CallLogRecord> {
             reasoning_tokens: opt_u64(row, "reasoning_tokens")?,
             total_tokens: opt_u64(row, "total_tokens")?,
         }),
-        usage_status: Some(pl_core::usage::UsageStatus::LegacyUnknown),
+        usage_status: Some(any_agent::usage::UsageStatus::LegacyUnknown),
         usage_is_terminal: None,
         cost,
         has_unpriced_usage: row.try_get::<i64>("", "has_unpriced_usage")? != 0,
@@ -1518,7 +1518,7 @@ async fn legacy_body(root: &Path, reference: &str) -> Result<Vec<u8>> {
         .ok_or_else(|| anyhow::anyhow!("invalid legacy call body reference"))?;
     let bytes = tokio::fs::read(root.join("blobs").join(name)).await?;
     ensure!(
-        pl_core::context::content_hash(&bytes) == reference,
+        any_agent::context::content_hash(&bytes) == reference,
         "legacy call body checksum mismatch"
     );
     Ok(bytes)
@@ -1541,7 +1541,7 @@ async fn legacy_payload(
     if let Some(reference) = reference {
         if let Some(inline) = inline {
             ensure!(
-                pl_core::context::content_hash(inline.as_bytes()) == reference,
+                any_agent::context::content_hash(inline.as_bytes()) == reference,
                 "legacy inline body checksum mismatch"
             );
             return Ok(Some(inline.into_bytes()));
@@ -1564,7 +1564,7 @@ async fn legacy_payload(
                             .flatten()
                         {
                             ensure!(
-                                pl_core::context::content_hash(body.as_bytes()) == reference,
+                                any_agent::context::content_hash(body.as_bytes()) == reference,
                                 "legacy body checksum mismatch"
                             );
                             return Ok(Some(body.into_bytes()));
@@ -1633,8 +1633,8 @@ async fn convert_legacy_tools(db: &DatabaseConnection, log: &mut CallLog) -> Res
                 #[derive(serde::Deserialize)]
                 #[serde(untagged)]
                 enum LegacyToolBody {
-                    Delivery(Box<pl_core::thread::ToolDelivery>),
-                    Arguments(pl_core::context::OpaquePayload),
+                    Delivery(Box<any_agent::thread::ToolDelivery>),
+                    Arguments(any_agent::context::OpaquePayload),
                 }
                 let thread: String = row.try_get("", "thread_id")?;
                 let call_id: String = row.try_get("", "call_id")?;
@@ -1710,8 +1710,8 @@ mod storage_fault_tests {
                  VALUES('root','legacy','','USD',4.5,0);",
             )
             .await?;
-            let usage = pl_core::thread::UsageSummary {
-                totals: pl_core::usage::UsageTotals {
+            let usage = any_agent::thread::UsageSummary {
+                totals: any_agent::usage::UsageTotals {
                     inference_count: 3,
                     completion_tokens: 25,
                     ..Default::default()
@@ -1738,7 +1738,7 @@ mod storage_fault_tests {
                     output_tokens: Some(25),
                     ..Default::default()
                 }),
-                usage_status: Some(pl_core::usage::UsageStatus::Partial),
+                usage_status: Some(any_agent::usage::UsageStatus::Partial),
                 timing: Some(event::CallTimingRecord {
                     response_millis: Some(100),
                     ..Default::default()
@@ -1925,7 +1925,7 @@ mod storage_fault_tests {
                 }],
             }],
         };
-        Ok(pl_core::context::content_hash(&serde_json::to_vec(
+        Ok(any_agent::context::content_hash(&serde_json::to_vec(
             &projection,
         )?))
     }
@@ -2035,7 +2035,7 @@ mod storage_fault_tests {
                     output_tokens: Some(10),
                     ..Default::default()
                 }),
-                usage_status: Some(pl_core::usage::UsageStatus::Partial),
+                usage_status: Some(any_agent::usage::UsageStatus::Partial),
                 timing: Some(event::CallTimingRecord {
                     response_millis: Some(100),
                     ..Default::default()
@@ -2405,7 +2405,7 @@ mod storage_fault_tests {
                 decode_millis: Some(278),
                 response_millis: Some(2_978),
             }),
-            usage_status: Some(pl_core::usage::UsageStatus::Partial),
+            usage_status: Some(any_agent::usage::UsageStatus::Partial),
             throughput_epoch: event::THROUGHPUT_EPOCH,
             ..Default::default()
         };
@@ -2478,8 +2478,8 @@ mod storage_fault_tests {
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
         let now = crate::studio::unix_seconds();
-        let body = serde_json::to_vec(&pl_core::context::OpaquePayload::text("tool arguments"))?;
-        let hash = pl_core::context::content_hash(&body);
+        let body = serde_json::to_vec(&any_agent::context::OpaquePayload::text("tool arguments"))?;
+        let hash = any_agent::context::content_hash(&body);
         seed_legacy_for_test(&path, &format!("ALTER TABLE tool_calls ADD COLUMN started_at INTEGER;
             INSERT INTO tool_calls(thread_id,call_id,body_ref,started_at) VALUES('thread','tool','{hash}',{now});
             INSERT INTO model_calls(thread_id,call_id,turn_id,attempt_id,revision,admitted_at,started_at,status,terminal,purpose,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,total_tokens,has_unpriced_usage,cost_currency,cost_amount,root_thread_id)
@@ -2496,7 +2496,7 @@ mod storage_fault_tests {
         let usage = store.legacy_auxiliary_usage("thread").await?;
         assert_eq!(
             usage.totals,
-            pl_core::usage::UsageTotals {
+            any_agent::usage::UsageTotals {
                 inference_count: 1,
                 prompt_tokens: 10,
                 completion_tokens: 5,
@@ -2556,7 +2556,7 @@ mod storage_fault_tests {
             input_estimate: None,
         };
         let body = serde_json::to_vec(&attempt)?;
-        let hash = pl_core::context::content_hash(&body);
+        let hash = any_agent::context::content_hash(&body);
         let now = crate::studio::unix_seconds();
         seed_legacy_for_test(&path, &format!("INSERT INTO model_calls(thread_id,call_id,turn_id,attempt_id,revision,admitted_at,started_at,status,terminal,body_ref) VALUES('thread','call','turn','call',1,{now},{now},'running',0,'{hash}');")).await?;
         assert!(CallsStore::open(&path).await.is_err());

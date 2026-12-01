@@ -330,7 +330,7 @@ impl SessionRuntime {
     pub(crate) fn admit_thread_close(
         &self,
         id: &str,
-    ) -> Result<Option<(Arc<()>, ThreadHandle)>, ThreadAssemblyError> {
+    ) -> Result<Option<(Arc<()>, AgentHost)>, ThreadAssemblyError> {
         let mut state = self.0.state();
         if let Some(preparation) = state.activation.creating.get(id) {
             preparation.cancellation.cancel();
@@ -351,7 +351,7 @@ impl SessionRuntime {
     pub(crate) fn close_entry(
         state: &mut State,
         id: &str,
-    ) -> Result<Option<(Arc<()>, ThreadHandle)>, ThreadAssemblyError> {
+    ) -> Result<Option<(Arc<()>, AgentHost)>, ThreadAssemblyError> {
         if state
             .activation
             .creating
@@ -439,7 +439,7 @@ impl SessionRuntime {
     pub(crate) async fn close_native_core(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
         if purpose == ClosePurpose::Delete {

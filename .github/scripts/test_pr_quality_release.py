@@ -206,7 +206,7 @@ class ReleaseRoutingTest(unittest.TestCase):
                 self.git("reset", "--hard", self.head)
 
     def test_other_files_and_mixed_pushes_keep_their_checks(self):
-        self.write("code/pl-core/src/lib.rs", "pub fn changed() {}\n")
+        self.write("code/any-agent/src/lib.rs", "pub fn changed() {}\n")
         changed_head = self.commit("product change")
         pull = copy.deepcopy(self.pull)
         pull["head"]["sha"] = changed_head

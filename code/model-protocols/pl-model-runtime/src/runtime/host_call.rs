@@ -96,7 +96,7 @@ pub struct ModelTurnOptions {
     session: Option<crate::runtime::ModelSession>,
     prompt_cache_scope: Option<super::PromptCacheScope>,
     trace: Option<crate::completion::CompletionTraceContext>,
-    call_port: Option<pl_core::thread::ModelCallPort>,
+    call_port: Option<pl_model_types::model::ModelCallPort>,
     billing_purpose: Option<String>,
 }
 
@@ -105,7 +105,7 @@ impl ModelTurnOptions {
     pub fn with_call_port(
         mut self,
         purpose: impl Into<String>,
-        port: pl_core::thread::ModelCallPort,
+        port: pl_model_types::model::ModelCallPort,
     ) -> Self {
         self.trace = Some(super::invocation_context::call_trace(&port));
         self.call_port = Some(port);

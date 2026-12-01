@@ -668,7 +668,7 @@ async fn reset_keeps_equal_but_independently_revocable_config_guard() -> anyhow:
 }
 
 async fn replace_equal_config_guard(reset: bool) -> anyhow::Result<()> {
-    use pl_core::tool::opaque::ToolAuthorization;
+    use any_agent::tool::opaque::ToolAuthorization;
     use pl_tool_mcp::support::ResourceOperation;
 
     let peer = RefreshPeer::start().await?;
@@ -767,7 +767,7 @@ async fn replace_equal_config_guard(reset: bool) -> anyhow::Result<()> {
 #[tokio::test]
 async fn revoked_config_blocks_discovery_publication_leases_and_new_requests() -> anyhow::Result<()>
 {
-    use pl_core::tool::opaque::ToolAuthorization;
+    use any_agent::tool::opaque::ToolAuthorization;
     let peer = RefreshPeer::start().await?;
     peer.tools(json!([tool("echo")]));
     let handle = McpRuntime::new(McpConnector::default()).handle();
@@ -910,7 +910,7 @@ async fn revoked_config_blocks_discovery_publication_leases_and_new_requests() -
 #[tokio::test]
 async fn revoked_preparation_is_rejected_and_new_configuration_can_reconcile() -> anyhow::Result<()>
 {
-    use pl_core::tool::opaque::ToolAuthorization;
+    use any_agent::tool::opaque::ToolAuthorization;
     let peer = RefreshPeer::start().await?;
     peer.tools(json!([tool("echo")]));
     let handle = McpRuntime::new(McpConnector::default()).handle();

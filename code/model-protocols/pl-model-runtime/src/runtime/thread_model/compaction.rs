@@ -5,10 +5,12 @@ use crate::{
     model::InferenceAccounting,
     runtime::{ModelInvocationContext, ModelSession, TextSummaryRequest},
 };
-use pl_core::{
-    context::{ContextContent, ContextRecord, ContextSource, OpaquePayload},
+use pl_model_types::{
+    context::{
+        ContextContent, ContextRecord, ContextReplacementReason, ContextSource, OpaquePayload,
+        ReplaceContext,
+    },
     model::{ModelError, ModelFailureKind, ModelRequest},
-    thread::{ContextReplacementReason, ReplaceContext},
 };
 
 const FORMAT: &str = "pl.model.compaction";
@@ -136,8 +138,8 @@ impl ThreadModel {
     pub async fn estimate_input(
         &self,
         request: &ModelRequest,
-        previous: Option<&pl_core::thread::context_preparation::PreviousContextUsage>,
-    ) -> Result<Option<pl_core::model::TokenEstimate>, ModelError> {
+        previous: Option<&pl_model_types::model::PreviousContextUsage>,
+    ) -> Result<Option<pl_model_types::model::TokenEstimate>, ModelError> {
         let encoded = self.encode_request(request).await?.completion;
         let observed = (|| {
             // Host exclusions have already produced the final plan. Validate against that plan,
@@ -152,7 +154,7 @@ impl ThreadModel {
                 .input_tokens?
                 .checked_add(previous.usage.output_tokens.unwrap_or(0))
         })();
-        use pl_core::model::{EstimateAccuracy, TokenEstimate};
+        use pl_model_types::model::{EstimateAccuracy, TokenEstimate};
         Ok(
             match crate::completion::estimate_text_input_tokens(&encoded) {
                 Some(text) => Some(TokenEstimate {
@@ -171,7 +173,7 @@ impl ThreadModel {
     pub async fn compaction_decision(
         &self,
         request: &ModelRequest,
-        previous: Option<&pl_core::thread::context_preparation::PreviousContextUsage>,
+        previous: Option<&pl_model_types::model::PreviousContextUsage>,
         force: bool,
     ) -> Result<ThreadCompactionDecision, ModelError> {
         if force {
@@ -395,7 +397,7 @@ impl ThreadModel {
                     (!portable
                         && record.source == ContextSource::User
                         && record.turn_id.as_deref() == Some(request.turn_id.as_str()))
-                        || matches!(&record.source, ContextSource::AgentMessage { purpose, .. } if *purpose != pl_core::context::AgentMessageKind::Report)
+                        || matches!(&record.source, ContextSource::AgentMessage { purpose, .. } if *purpose != pl_model_types::context::AgentMessageKind::Report)
                         || (latest_batch.is_some_and(|start| *index >= start)
                             && !matches!(record.source, ContextSource::Instruction
                                 | ContextSource::InstructionSnapshot { .. }
@@ -539,7 +541,7 @@ impl ThreadModel {
     /// Refuses unbound, multiple, empty or incompatible native checkpoints.
     pub fn validate_context_origin(
         &self,
-        context: &pl_core::context::ContextSnapshot,
+        context: &pl_model_types::context::ContextSnapshot,
     ) -> Result<(), ModelError> {
         let mut checkpoints = Vec::new();
         for record in context.records.iter() {

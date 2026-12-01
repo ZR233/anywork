@@ -4,8 +4,8 @@ use crate::history::{
     HistoryReader, HistoryTimelineRole, PendingBody, body::BusinessFactEnvelope, pack_bodies,
     read_event_body_bytes,
 };
+use any_agent::context::{OpaquePayload, ResourceReader, ResourceReference};
 use anyhow::{Context, Result, ensure};
-use pl_core::context::{OpaquePayload, ResourceReader, ResourceReference};
 
 pub(crate) fn observed_event(
     reference: &ResourceReference,

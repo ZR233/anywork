@@ -140,7 +140,7 @@ impl ConversationStore {
     /// watch and periodically captures current; close consumes the owner's final handoff.
     pub(crate) async fn attach_current(
         &self,
-        handle: pl_core::thread::ThreadHandle,
+        handle: any_agent::thread::AgentHost,
     ) -> anyhow::Result<()> {
         let epoch = handle.runtime_epoch();
         let mut state = self.state.lock().await;
@@ -210,7 +210,7 @@ impl ConversationStore {
 
     pub(crate) async fn close_current(
         &self,
-        handle: &pl_core::thread::ThreadHandle,
+        handle: &any_agent::thread::AgentHost,
         purpose: crate::thread_assembler::ClosePurpose,
     ) -> anyhow::Result<()> {
         self.state
@@ -222,7 +222,7 @@ impl ConversationStore {
 
     pub(crate) async fn flush_current(
         &self,
-        epoch: pl_core::thread::current::RuntimeEpoch,
+        epoch: any_agent::thread::current::RuntimeEpoch,
     ) -> anyhow::Result<()> {
         self.state.lock().await.flush_current(epoch).await?;
         Ok(())
@@ -369,7 +369,7 @@ impl ConversationStore {
             self.database_id
                 .get()
                 .is_none_or(|current| current == &database),
-            pl_core::chat::ChatError::StaleContent
+            crate::chat::ChatError::StaleContent
         );
         self.database_id.get_or_init(|| database);
         let _mutation = self

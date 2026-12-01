@@ -5,7 +5,7 @@ use super::compaction::LATEST_RECEIPT;
 pub(crate) fn migrate_checkpoint_sources(
     checkpoint: &mut crate::studio::storage::legacy_checkpoint::ThreadCheckpoint,
 ) -> anyhow::Result<()> {
-    use pl_core::context::ContextSource;
+    use any_agent::context::ContextSource;
     for record in std::sync::Arc::make_mut(&mut checkpoint.state.context.records) {
         if let ContextSource::Runtime { source_id } = &record.source
             && ((source_id == "studio.workspace"

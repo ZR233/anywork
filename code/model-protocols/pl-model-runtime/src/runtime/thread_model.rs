@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use pl_core::{
+use pl_model_types::{
     context::OpaquePayload,
     model::{
         DynModelSession, Model, ModelError, ModelFailureKind, ModelRequest,
@@ -30,11 +30,11 @@ mod receipt;
 pub use media::{
     ToolAttachment, attachment_content, decode_attachment, validate_attachment_content,
 };
-pub(super) use receipt::requested_service_tier;
 pub use receipt::{
     ModelCallBinding, ModelFailureReceipt, ModelRequestReceipt, ModelResponseReceipt,
     model_failure_receipt, model_request_receipt, model_response_receipt,
 };
+pub(super) use receipt::{REQUEST_RECEIPT_VERSION, requested_service_tier};
 
 /// Model factory sharing clients while creating a private physical session for each Thread.
 #[derive(Debug, Clone)]
@@ -87,7 +87,7 @@ impl ThreadModel {
             encoded.max_tokens = self.runtime.model().extra.max_output_tokens;
         }
         encoded.parallel_tool_calls = request.tool_call_mode
-            == pl_core::model::ToolCallMode::Parallel
+            == pl_model_types::model::ToolCallMode::Parallel
             && self
                 .runtime
                 .model()
@@ -217,7 +217,7 @@ impl CoreModelSession for ThreadModelSession {
         let runtime = self.runtime.clone();
         let binding = receipt::ModelCallBinding::capture(&runtime, &self.purpose);
         let compaction_id = request.context.records.iter().rev().find_map(|record| {
-            matches!(&record.source, pl_core::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
+            matches!(&record.source, pl_model_types::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
                 .then(|| record.id.clone())
         });
         let replay_material = encoded
@@ -227,8 +227,8 @@ impl CoreModelSession for ThreadModelSession {
             .collect::<Vec<_>>();
         let context_bytes = serde_json::to_vec(&(&encoded.input, replay_material))
             .map_err(|source| failure(ModelFailureKind::UnsupportedContent, source))?;
-        let context_hash = pl_core::context::content_hash(&context_bytes);
-        let prefix_hash = pl_core::context::content_hash(
+        let context_hash = pl_model_types::context::content_hash(&context_bytes);
+        let prefix_hash = pl_model_types::context::content_hash(
             encoded
                 .system_prompt
                 .as_ref()
@@ -280,7 +280,7 @@ impl CoreModelSession for ThreadModelSession {
                 .insert(self.purpose.clone(), prompt.clone());
         }
         self.last_compaction_id = compaction_id;
-        let usage_binding = pl_core::model::ModelUsageBinding {
+        let usage_binding = pl_model_types::model::ModelUsageBinding {
             route_identity: Some(binding.route_identity()),
             model: binding.model_id.clone(),
             context_window: binding.context_window,
@@ -343,7 +343,7 @@ impl CoreModelSession for ThreadModelSession {
         let call = PreparedModelCall::new_with_current(async move {
             let result = work.await;
             let current = current.take_final();
-            pl_core::model::ModelCallExit { result, current }
+            pl_model_types::model::ModelCallExit { result, current }
         })
         .with_current_capture(capture);
         let call = call
@@ -351,9 +351,9 @@ impl CoreModelSession for ThreadModelSession {
             .with_request_metadata(request_metadata)
             .with_usage_binding(usage_binding);
         Ok(match estimate {
-            Some(tokens) => call.with_input_estimate(pl_core::model::TokenEstimate {
+            Some(tokens) => call.with_input_estimate(pl_model_types::model::TokenEstimate {
                 tokens,
-                accuracy: pl_core::model::EstimateAccuracy::Approximate,
+                accuracy: pl_model_types::model::EstimateAccuracy::Approximate,
             }),
             None => call,
         })
@@ -460,16 +460,16 @@ mod contract_tests {
             thread_id: "tier-thread".into(),
             turn_id: "tier-turn".into(),
             attempt_id: "tier-attempt".into(),
-            context: pl_core::context::ContextSnapshot {
+            context: pl_model_types::context::ContextSnapshot {
                 revision: 0,
                 records: Arc::from([]),
             },
             tools: Arc::from([]),
-            tool_call_mode: pl_core::model::ToolCallMode::Parallel,
+            tool_call_mode: pl_model_types::model::ToolCallMode::Parallel,
             solo_tool_ids: Arc::from([]),
             committed_private_context: None,
             resources: None,
-            cancellation: pl_core::model::CancellationToken::new(),
+            cancellation: pl_model_types::model::CancellationToken::new(),
             progress: None,
             members: None,
         };
@@ -521,7 +521,7 @@ mod contract_tests {
 
     #[tokio::test]
     async fn ordinary_thread_model_exposes_the_current_producer_endpoint() {
-        use pl_core::context::{ContextContent, ContextRecord, ContextSnapshot};
+        use pl_model_types::context::{ContextContent, ContextRecord, ContextSnapshot};
 
         let runtime = ModelRuntime::bind(
             "fixture",
@@ -547,7 +547,7 @@ mod contract_tests {
                         tool_data: Default::default(),
                         id: "input".into(),
                         turn_id: Some("contract-turn".into()),
-                        source: pl_core::context::ContextSource::User,
+                        source: pl_model_types::context::ContextSource::User,
                         content: vec![ContextContent::Text {
                             text: "current producer".into(),
                         }],
@@ -556,11 +556,11 @@ mod contract_tests {
                     .into(),
                 },
                 tools: Arc::from([]),
-                tool_call_mode: pl_core::model::ToolCallMode::Parallel,
+                tool_call_mode: pl_model_types::model::ToolCallMode::Parallel,
                 solo_tool_ids: Arc::from([]),
                 committed_private_context: None,
                 resources: None,
-                cancellation: pl_core::model::CancellationToken::new(),
+                cancellation: pl_model_types::model::CancellationToken::new(),
                 progress: None,
                 members: None,
             })

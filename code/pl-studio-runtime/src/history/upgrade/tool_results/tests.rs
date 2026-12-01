@@ -92,7 +92,7 @@ async fn freeze_revision_2(
 
 #[tokio::test]
 async fn tool_result_history_upgrades_originals_and_artifacts() -> Result<()> {
-    use pl_core::context::ContextContent;
+    use any_agent::context::ContextContent;
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("history.sqlite");
     let store = HistoryStore::open(&path, THREAD, HistoryLimits::default()).await?;

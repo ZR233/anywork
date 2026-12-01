@@ -4,11 +4,11 @@ use crate::{
     media::{DomainMediaHost, ToolMediaHost, domain_error, image_limits},
     workspace_file::{WorkspaceFileBackend, read_regular_file},
 };
-use pl_agent_tool::typed::TypedTool;
-use pl_core::tool::{
+use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, ToolError},
 };
+use pl_agent_tool::typed::TypedTool;
 use std::sync::Arc;
 
 pub const VIEW_IMAGE_RECEIPT_FORMAT: &str = "pl.tool.image";
@@ -18,7 +18,7 @@ pub const VIEW_IMAGE_RECEIPT_VERSION: u32 = 1;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ViewImageReceipt {
     pub path: String,
-    pub original: pl_core::context::ResourceReference,
+    pub original: any_agent::context::ResourceReference,
     pub model_width: u32,
     pub model_height: u32,
 }

@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 /// 由 workspace 类工具在注册时捕获的稳定运行时依赖。
 ///
 /// 该对象统一持有 agent workspace、LSP 通知出口与写入串行化边界；调用级批准仍从
-/// [`pl_core::tool::opaque::CallContext`] 读取，因此旧 plan 不会看到后续 workspace replacement。
+/// [`any_agent::tool::opaque::CallContext`] 读取，因此旧 plan 不会看到后续 workspace replacement。
 #[derive(Clone)]
 pub struct ToolWorkspace {
     workspace: AgentWorkspace,
@@ -38,8 +38,8 @@ impl ToolWorkspace {
     }
 
     /// Non-secret execution-policy identity; reconnecting services does not change it.
-    pub fn authorization(&self) -> pl_core::tool::opaque::ToolAuthorization {
-        pl_core::tool::opaque::ToolAuthorization::new(self.authorization_identity())
+    pub fn authorization(&self) -> any_agent::tool::opaque::ToolAuthorization {
+        any_agent::tool::opaque::ToolAuthorization::new(self.authorization_identity())
     }
 
     pub(crate) fn authorization_identity(&self) -> String {

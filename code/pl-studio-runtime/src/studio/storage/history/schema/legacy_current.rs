@@ -4,8 +4,8 @@ use super::super::{integer, statement};
 use super::legacy_content;
 use super::legacy_timeline_types::CurrentProjection;
 use super::legacy_timeline_types::FrozenCurrentProjection;
+use crate::chat::{ChatContent, ChatContentKey, ContentData, ContentDescriptor};
 use anyhow::{Context, Result, ensure};
-use pl_core::chat::{ChatContent, ChatContentKey, ContentData, ContentDescriptor};
 use sea_orm::ConnectionTrait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -313,7 +313,7 @@ pub(in crate::studio::storage::history) async fn validate_cold_domains(
         ))
         .await?
         .context("history identity is missing")?;
-    let mut state = pl_core::thread::ThreadSnapshot::default();
+    let mut state = any_agent::thread::ThreadSnapshot::default();
     if let Some(fields) = db
         .query_one_raw(statement(
             "SELECT json_extract(payload,'$.state.extensions.\"studio.plan\"') AS plan,

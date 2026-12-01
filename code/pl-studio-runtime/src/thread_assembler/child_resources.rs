@@ -191,7 +191,7 @@ impl super::SessionRuntime {
             .entries
             .get_mut(id)
             .ok_or_else(|| ThreadAssemblyError::Identity(id.into()))?;
-        if entry.native()?.thread.snapshot().lifecycle != pl_core::thread::ThreadLifecycle::Open {
+        if entry.native()?.thread.snapshot().lifecycle != any_agent::thread::ThreadLifecycle::Open {
             return Err(ThreadAssemblyError::Closed);
         }
         entry.native_mut()?.ready = true;

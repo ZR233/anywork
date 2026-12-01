@@ -1,9 +1,4 @@
 //! Current factory integration: the real provider accumulator, not a DTO-only capture stub.
-use pl_core::{
-    context::{ContextContent, ContextRecord, ContextSnapshot},
-    model::{ModelFactory, ModelRequest, ToolCallMode},
-    thread::current::RuntimeEpoch,
-};
 use pl_model::{
     completion::{ModelStreamCurrent, ModelStreamCurrentState, ReasoningConfig},
     model::{
@@ -11,6 +6,10 @@ use pl_model::{
     },
     protocol::ProtocolEndpoint,
     runtime::{CancellationToken, HostedTool, ThreadModel},
+};
+use pl_model_types::{
+    context::{ContextContent, ContextRecord, ContextSnapshot},
+    model::{ModelFactory, ModelRequest, ToolCallMode},
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
 use serde_json::json;
@@ -27,7 +26,7 @@ fn request(attempt_id: &str, cancellation: CancellationToken) -> ModelRequest {
                 tool_data: Default::default(),
                 id: "input".into(),
                 turn_id: Some("current-turn".into()),
-                source: pl_core::context::ContextSource::User,
+                source: pl_model_types::context::ContextSource::User,
                 content: vec![ContextContent::Text {
                     text: "current capture".into(),
                 }],
@@ -200,14 +199,14 @@ async fn restart_on_new_websocket_session_starts_without_continuation() {
     let prepared = session.prepare(initial).await.unwrap();
     let first = prepared.execute().await.unwrap();
     let next = |mut history: Vec<ContextRecord>,
-                output: pl_core::model::ModelStepOutput,
+                output: pl_model_types::model::ModelStepOutput,
                 attempt: &str,
                 text: &str| {
         history.push(ContextRecord {
             tool_data: Default::default(),
             id: format!("{}:output", output.attempt_id),
             turn_id: Some("current-turn".into()),
-            source: pl_core::context::ContextSource::Assistant,
+            source: pl_model_types::context::ContextSource::Assistant,
             content: output.content,
             tool_calls: output.tool_calls,
         });
@@ -289,7 +288,7 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
             .await
             .unwrap();
         let capture = prepared.current_capture().unwrap().clone();
-        let epoch = RuntimeEpoch::new();
+
         let execution = tokio::spawn(prepared.execute_with_current());
         reached.cancelled().await;
         // The fixture handshake says the prefix is written, not yet that the client merged it.
@@ -299,7 +298,7 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
             loop {
                 let view = ModelStreamCurrent::decode(
                     &capture
-                        .capture(epoch, "actual-attempt", CancellationToken::new())
+                        .capture("actual-attempt", CancellationToken::new())
                         .await
                         .unwrap(),
                 )
@@ -316,12 +315,12 @@ async fn current_capture_during_first_byte_and_next_frame_keeps_one_request_and_
         }
         assert!(
             capture
-                .capture(epoch, "wrong-attempt", CancellationToken::new())
+                .capture("wrong-attempt", CancellationToken::new())
                 .await
                 .is_err()
         );
         let snapshot = capture
-            .capture(epoch, "actual-attempt", CancellationToken::new())
+            .capture("actual-attempt", CancellationToken::new())
             .await
             .unwrap();
         let view = ModelStreamCurrent::decode(&snapshot).unwrap();
@@ -394,11 +393,7 @@ async fn current_capture_while_opening_http_response_does_not_redial() {
     reached.cancelled().await;
     let view = ModelStreamCurrent::decode(
         &capture
-            .capture(
-                RuntimeEpoch::new(),
-                "opening-source",
-                CancellationToken::new(),
-            )
+            .capture("opening-source", CancellationToken::new())
             .await
             .unwrap(),
     )
@@ -412,7 +407,7 @@ async fn current_capture_while_opening_http_response_does_not_redial() {
         .unwrap();
     assert_eq!(
         exit.result.unwrap_err().kind,
-        pl_core::model::ModelFailureKind::Cancelled
+        pl_model_types::model::ModelFailureKind::Cancelled
     );
     assert!(matches!(
         ModelStreamCurrent::decode(&exit.current.unwrap())
@@ -534,12 +529,12 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
     let capture = prepared.current_capture().unwrap().clone();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     let mut execution = tokio::spawn(prepared.execute_with_current());
-    let epoch = RuntimeEpoch::new();
+
     first.cancelled().await;
     loop {
         let view = ModelStreamCurrent::decode(
             &capture
-                .capture(epoch, "retry-source", CancellationToken::new())
+                .capture("retry-source", CancellationToken::new())
                 .await
                 .unwrap(),
         )
@@ -560,7 +555,7 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
     release_first.cancel();
     loop {
         let payload = match capture
-            .capture(epoch, "retry-source", CancellationToken::new())
+            .capture("retry-source", CancellationToken::new())
             .await
         {
             Ok(payload) => payload,
@@ -598,7 +593,7 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
     loop {
         let view = ModelStreamCurrent::decode(
             &capture
-                .capture(epoch, "retry-source", CancellationToken::new())
+                .capture("retry-source", CancellationToken::new())
                 .await
                 .unwrap(),
         )
@@ -663,9 +658,12 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
     legacy["usageIsTerminal"] = serde_json::Value::Bool(true);
     legacy["previousGenerations"][0]["usageIsTerminal"] = serde_json::Value::Bool(true);
     legacy["previousGenerations"][0]["opaqueExtension"] = json!({"counter":u64::MAX});
-    let payload =
-        pl_core::context::OpaquePayload::new("pl.model.stream-current", 1, legacy.to_string())
-            .unwrap();
+    let payload = pl_model_types::context::OpaquePayload::new(
+        "pl.model.stream-current",
+        1,
+        legacy.to_string(),
+    )
+    .unwrap();
     assert!(ModelStreamCurrent::decode(&payload).is_err());
     let migrated = pl_model::runtime::migration::migrate_payload(&payload)
         .unwrap()
@@ -694,9 +692,12 @@ async fn current_retry_keeps_failed_generations_separate_from_the_successful_res
         historical.previous_generations[0].content_parts[0].text,
         final_view.previous_generations[0].content_parts[0].text
     );
-    let future =
-        pl_core::context::OpaquePayload::new("pl.model.stream-current", 99, legacy.to_string())
-            .unwrap();
+    let future = pl_model_types::context::OpaquePayload::new(
+        "pl.model.stream-current",
+        99,
+        legacy.to_string(),
+    )
+    .unwrap();
     assert!(ModelStreamCurrent::decode(&future).is_err());
     assert!(pl_model::runtime::migration::migrate_payload(&future).is_err());
     session.close().await.unwrap();

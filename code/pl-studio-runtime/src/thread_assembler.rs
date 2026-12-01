@@ -12,7 +12,7 @@ pub(crate) mod entry_registry;
 pub(crate) use crate::studio::session_runtime::host_agent_tools;
 pub(crate) mod host_task_tools;
 pub(crate) use crate::studio::session_runtime::host_workspace_tools;
-pub(crate) use agents::AgentHost;
+pub(crate) use agents::StudioAgentHost;
 
 pub(crate) use crate::studio::session_runtime::delegation_models;
 #[cfg(test)]
@@ -67,10 +67,10 @@ use std::{
 pub use tools::{StudioCommandBinding, StudioGitBinding, StudioThreadTools, StudioWorkspaceTools};
 
 pub use crate::studio::WorkspaceUsageLease;
-use pl_core::{
+use any_agent::{
     context::ResourceAccess,
     thread::{
-        ContextCapacity, ThreadError, ThreadHandle, ThreadLifecycle,
+        AgentHost, ContextCapacity, ThreadError, ThreadLifecycle,
         current::{CurrentError, ThreadCurrent},
     },
     tool::opaque::Registration,
@@ -94,23 +94,23 @@ pub struct StudioThreadSpec {
     pub preparation_guard: Option<ThreadPreparationGuard>,
     /// Root-only controls prepared from one Profile generation before allocating physical tools.
     pub agent_controls: Vec<Registration>,
-    pub execution: pl_core::thread::input::InputDriverOptions,
+    pub execution: any_agent::thread::input::InputDriverOptions,
     pub id: String,
     pub parent_id: Option<String>,
     pub route: ResolvedModelRoute,
     /// The preflighted configuration; Core opens and installs it with the tools and host facts.
-    pub model: Option<pl_core::thread::RuntimeModel>,
+    pub model: Option<any_agent::thread::RuntimeModel>,
     /// Complete current facts restored from `current.json`. New Threads start with no value.
     ///
     /// The assembler hands this exact object to Core, preserving saved model-call, tool-preview and
     /// context facts; it never converts through a legacy checkpoint.
     pub current: Option<ThreadCurrent>,
     /// Initial instructions and records for a new Thread only; never used to re-render recovery.
-    pub initial_context: Vec<pl_core::context::ContextRecord>,
+    pub initial_context: Vec<any_agent::context::ContextRecord>,
     /// Latest host facts queued after assembly. Recovery may supply them; they never re-render
     /// frozen instructions or replace restored history.
-    pub initial_runtime_facts: Vec<pl_core::thread::RuntimeFact>,
-    pub initial_extensions: BTreeMap<String, pl_core::context::OpaquePayload>,
+    pub initial_runtime_facts: Vec<any_agent::thread::RuntimeFact>,
+    pub initial_extensions: BTreeMap<String, any_agent::context::OpaquePayload>,
     pub tools: Vec<Registration>,
     pub resources: ResourceAccess,
     pub capacity: ContextCapacity,
@@ -215,7 +215,7 @@ pub enum ThreadAssemblyError {
     #[error("child preparation worker failed")]
     PreparationWorker(#[from] tokio::task::JoinError),
     #[error("tool catalog registration failed")]
-    Registry(#[from] pl_core::tool::opaque::RegistryError),
+    Registry(#[from] any_agent::tool::opaque::RegistryError),
     #[error(transparent)]
     Definition(#[from] pl_agent_tool::DefinitionError),
     #[error(transparent)]
@@ -248,7 +248,7 @@ pub enum ThreadAssemblyError {
     #[error("model binding construction failed")]
     Binding(#[from] pl_model::PureError),
     #[error("model session construction failed")]
-    Model(#[from] pl_core::model::ModelError),
+    Model(#[from] any_agent::model::ModelError),
     #[error("Thread setup or close failed")]
     Thread(#[from] ThreadError),
     #[error("Thread current setup failed")]
@@ -271,7 +271,7 @@ pub(crate) enum EntryPurpose {
 
 use crate::session::AgentInstance;
 
-type ActivationOutcome = Result<ThreadHandle, Arc<ThreadAssemblyError>>;
+type ActivationOutcome = Result<AgentHost, Arc<ThreadAssemblyError>>;
 #[derive(Debug)]
 pub(crate) struct Preparation {
     pub(crate) resources: crate::session::PreparedResources,
@@ -532,7 +532,7 @@ impl SessionRuntime {
 
     pub(crate) fn native_resources(
         &self,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
     ) -> Result<Arc<crate::session::NativeResources>, ThreadAssemblyError> {
         self.0
             .state()
@@ -788,7 +788,7 @@ impl SessionRuntime {
     }
 
     /// Returns only fully assembled owners, never partially initialized resources.
-    pub fn thread(&self, id: &str) -> Option<ThreadHandle> {
+    pub fn thread(&self, id: &str) -> Option<AgentHost> {
         let state = self.0.state();
         if state.close.closing {
             return None;
@@ -810,7 +810,7 @@ impl SessionRuntime {
 
     /// A resident owner's real state, including an unpublished or retryable closing owner.
     /// Reading this never activates a cold Thread or opens its history.
-    pub(crate) fn observed_thread(&self, id: &str) -> Option<ThreadHandle> {
+    pub(crate) fn observed_thread(&self, id: &str) -> Option<AgentHost> {
         self.0.state().members.entries.get(id).and_then(|entry| {
             let native = entry.native().ok()?;
             Some(native.thread.clone())
@@ -818,7 +818,7 @@ impl SessionRuntime {
     }
 
     /// Returns read-only handles for all published or closing owners, including failed shutdowns.
-    pub fn observed_threads(&self) -> Vec<(String, ThreadHandle)> {
+    pub fn observed_threads(&self) -> Vec<(String, AgentHost)> {
         self.0
             .state()
             .members

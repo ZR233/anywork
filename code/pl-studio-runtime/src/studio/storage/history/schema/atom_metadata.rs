@@ -4,9 +4,9 @@ use super::super::conversation;
 use super::super::execution_sources as sources;
 use super::legacy_timeline_types::CurrentProjection;
 use super::*;
+use crate::chat::ChatKey;
 use crate::protocol::*;
 use anyhow::Result;
-use pl_core::chat::ChatKey;
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -525,7 +525,7 @@ async fn active_atoms(
     }
     if let Some(checkpoint) = checkpoint {
         for task in checkpoint.state.tasks.values().filter(|task| {
-            task.status == pl_core::thread::task::TaskStatus::Running
+            task.status == any_agent::thread::task::TaskStatus::Running
                 && task.acknowledgement.is_none()
         }) {
             let id = format!("tool:{}:{}", task.call_id.len(), task.call_id);
@@ -681,7 +681,7 @@ async fn migrate(db: &impl ConnectionTrait, session_dir: &Path) -> Result<()> {
         .collect();
     if let (Some(active), Some(checkpoint)) = (&current.active_turn, &checkpoint)
         && checkpoint.state.turns.iter().any(|turn| {
-            turn.turn_id == active.id && matches!(turn.state, pl_core::thread::TurnState::Running)
+            turn.turn_id == active.id && matches!(turn.state, any_agent::thread::TurnState::Running)
         })
     {
         active_sources.insert(ChatSourceId::ForegroundTurn {

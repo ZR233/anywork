@@ -3,7 +3,7 @@ use super::{
     WorkspaceFileBackend,
     independent::{FileCapability, granted_backend},
 };
-use pl_core::tool::{ToolOutput, opaque::ToolError};
+use any_agent::tool::{ToolOutput, opaque::ToolError};
 use std::sync::Arc;
 
 /// A Thread-owned metadata reader with frozen backend access authority.
@@ -26,8 +26,8 @@ impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::typed::TypedTool for Thre
     > as pl_agent_tool::typed::TypedTool>::DESCRIPTION;
     type Args = crate::file::PathInput;
     type Context = crate::invocation::WorkspaceInvocation;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     async fn execute(
         &self,
@@ -35,7 +35,7 @@ impl<B: WorkspaceFileBackend + 'static> pl_agent_tool::typed::TypedTool for Thre
         context: crate::invocation::WorkspaceInvocation,
     ) -> Result<ToolOutput, ToolError> {
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
 
         let backend = granted_backend(&self.backend, &context.grant);

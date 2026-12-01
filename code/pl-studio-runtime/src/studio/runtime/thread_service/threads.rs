@@ -870,21 +870,21 @@ impl StudioRuntime {
         Ok(snapshot
             .turns
             .iter()
-            .any(|turn| turn.state == pl_core::thread::TurnState::Running)
+            .any(|turn| turn.state == any_agent::thread::TurnState::Running)
             || snapshot
                 .inputs
                 .iter()
-                .any(|input| input.state == pl_core::thread::input::InputState::Pending)
+                .any(|input| input.state == any_agent::thread::input::InputState::Pending)
             || snapshot
                 .tasks
                 .values()
-                .any(|task| task.status == pl_core::thread::task::TaskStatus::Running))
+                .any(|task| task.status == any_agent::thread::task::TaskStatus::Running))
     }
 
     /// 结束会话树的活动工作并有界等待收束，供 `archive_thread` 在 `lifecycle_lock` 下调用。
     ///
-    /// 只复用既有能力：`ThreadHandle::interrupt_turn(None)` 停止当前正在执行的那个 Turn
-    /// （不指定预期身份），`ThreadHandle::discard_input(id)` 逐条丢弃尚未消费的输入。
+    /// 只复用既有能力：`AgentHost::interrupt_turn(None)` 停止当前正在执行的那个 Turn
+    /// （不指定预期身份），`AgentHost::discard_input(id)` 逐条丢弃尚未消费的输入。
     /// 此处只收束可见工作，不是准备资源、工具生产者或 writer 的最终 ACK；后续仍必须
     /// drain_archive_preparations 与 close_tree 成功，才能清理 temp。
     ///
@@ -902,7 +902,7 @@ impl StudioRuntime {
             };
             match thread.interrupt_turn(None).await {
                 // owner 已关闭表示它不再运行新工作，按非 busy 处理而非失败。
-                Ok(_) | Err(pl_core::thread::ThreadError::Closed) => {}
+                Ok(_) | Err(any_agent::thread::ThreadError::Closed) => {}
                 Err(error) => return Err(anyhow::Error::new(error)),
             }
         }
@@ -951,16 +951,16 @@ impl StudioRuntime {
         let pending = snapshot
             .inputs
             .iter()
-            .filter(|record| record.state == pl_core::thread::input::InputState::Pending)
+            .filter(|record| record.state == any_agent::thread::input::InputState::Pending)
             .map(|record| record.input.id.clone())
             .collect::<Vec<_>>();
         for input_id in pending {
             match thread.discard_input(input_id).await {
                 // 已消费：保持原样；正在被驱动：交由中断收束后的下一轮重试。
                 Ok(_)
-                | Err(pl_core::thread::ThreadError::InputConsumed)
-                | Err(pl_core::thread::ThreadError::InputInUse)
-                | Err(pl_core::thread::ThreadError::Closed) => {}
+                | Err(any_agent::thread::ThreadError::InputConsumed)
+                | Err(any_agent::thread::ThreadError::InputInUse)
+                | Err(any_agent::thread::ThreadError::Closed) => {}
                 Err(error) => return Err(anyhow::Error::new(error)),
             }
         }

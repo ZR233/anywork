@@ -1,15 +1,15 @@
 //! A source-side handoff below the target's automatic compaction threshold.
 
 use super::*;
-use anyhow::{Context, Result};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSnapshot},
     model::{ModelFactory, ModelRequest, ToolCallMode},
     thread::{
-        ContextReplacementReason, ModelStepLimit, ReplaceContext, ThreadHandle, TurnInput,
+        AgentHost, ContextReplacementReason, ModelStepLimit, ReplaceContext, TurnInput,
         extensions::ExtensionMutation,
     },
 };
+use anyhow::{Context, Result};
 use pl_model::{
     config::{AccountConfig, AccountId, ModelRouteConfig},
     model::{ModelDefinition, ModelTransportProfile},
@@ -143,7 +143,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     )?;
     assert_eq!(route.context.auto_compact_limit, Some(1));
     let model = ThreadModel::new(pl_model::runtime::from_route(&route)?, None);
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "single-repair".into(),
         ModelFactory::new(model.clone()).open_session().await?,
     )?;
@@ -163,7 +163,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
             .await?;
     }
     let skill =
-        |description| pl_core::context::OpaquePayload::new(SKILL_VIEW_FORMAT, 1, description);
+        |description| any_agent::context::OpaquePayload::new(SKILL_VIEW_FORMAT, 1, description);
     if change_skill {
         thread
             .mutate_extensions(vec![ExtensionMutation::Put {
@@ -177,11 +177,11 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
         .replace_context(ReplaceContext {
             expected_revision: 0,
             reason: ContextReplacementReason::Rebuild,
-            records: vec![pl_core::context::ContextRecord {
+            records: vec![any_agent::context::ContextRecord {
                 tool_data: Default::default(),
                 id: "large-ledger".into(),
                 turn_id: None,
-                source: pl_core::context::ContextSource::User,
+                source: any_agent::context::ContextSource::User,
                 content: vec![ContextContent::Text {
                     text: "ORIGINAL_LEDGER ".repeat(100).into(),
                 }],
@@ -233,7 +233,7 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
     assert!(sent[0].contains("ORIGINAL_LEDGER") && sent[0].contains("KEEP_ORIGINAL_USER_INPUT"));
     assert!(sent[1].contains(&policy(OpenAiCompactionMode::Local).requirement));
     if change_skill {
-        use pl_core::thread::ThreadError;
+        use any_agent::thread::ThreadError;
         let ThreadError::ModelRepair { primary, repair } = result.unwrap_err() else {
             anyhow::bail!("expected paired model and repair failures");
         };
@@ -353,14 +353,14 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     let snapshot: crate::instruction::InstructionSnapshot = serde_json::from_value(json!({
         "agent": {"id":"root:main", "scope":"root", "usageBinding":{"kind":"rootEntry","entry":"studio"},
             "revision":"1", "origin":"builtin"},
-        "agentShape":{"state":"present","contentHash":pl_core::context::content_hash(b"fixture root instruction")},
+        "agentShape":{"state":"present","contentHash":any_agent::context::content_hash(b"fixture root instruction")},
         "base":{"source":{"kind":"modelBase","label":"model base"},"content":"SOURCE_BASE"},
         "developer":[
             {"source":{"kind":"agentDefinition","label":"fixture root"},"content":"fixture root instruction"},
             {"source":{"kind":"modeDefinition","label":mode.descriptor().display_name},"content":mode.prompt()}
         ], "user":[]
     }))?;
-    let thread = ThreadHandle::start(
+    let thread = AgentHost::start(
         "usage-handoff".into(),
         ModelFactory::new(source_model.clone())
             .open_session()
@@ -390,7 +390,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             ExtensionMutation::Put {
                 id: "studio.instructions.binding".into(),
                 expected_revision: None,
-                payload: pl_core::context::OpaquePayload::new(
+                payload: any_agent::context::OpaquePayload::new(
                     "pl.studio.instruction-binding",
                     1,
                     serde_json::to_string(&instruction_binding(&source_route, &source_model))?,
@@ -411,11 +411,11 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
     );
     let target_model = ThreadModel::new(pl_model::runtime::from_route(&target_route)?, None);
     let mut preview = before.context.records.to_vec();
-    preview.push(pl_core::context::ContextRecord {
+    preview.push(any_agent::context::ContextRecord {
         tool_data: Default::default(),
         id: "target-input".into(),
         turn_id: Some("target-turn".into()),
-        source: pl_core::context::ContextSource::User,
+        source: any_agent::context::ContextSource::User,
         content: vec![ContextContent::Text {
             text: "TARGET_PENDING_INPUT_ONLY".into(),
         }],
@@ -450,9 +450,9 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
         pl_model::runtime::ThreadCompactionDecision::Keep
     );
     let model = crate::studio::model_binding::deferred_update(&target_route, &config, modes)?;
-    let update = pl_core::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
+    let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread
-        .install_runtime_bundle(update)
+        .apply_runtime_update(update)
         .await?
         .installed()
         .await?;
@@ -460,7 +460,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
         .run_turn(turn("target-turn", "TARGET_PENDING_INPUT_ONLY"))
         .await
         .expect_err("the target rejects its first request");
-    assert!(matches!(failed, pl_core::thread::ThreadError::Model(_)));
+    assert!(matches!(failed, any_agent::thread::ThreadError::Model(_)));
     assert!(failed.to_string().contains("fixture target error"));
     thread.run_turn(turn("retry-turn", "TARGET_RETRY")).await?;
     let after = thread.snapshot();

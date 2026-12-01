@@ -5,7 +5,7 @@ use grep_searcher::{SearcherBuilder, sinks::UTF8};
 use pl_protocol::PureError;
 use serde::{Deserialize, Serialize};
 
-use pl_core::context::content_hash;
+use any_agent::context::content_hash;
 
 use super::{TOOL_SEARCH_SESSION_NOTE, tool_error};
 

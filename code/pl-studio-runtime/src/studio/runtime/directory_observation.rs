@@ -512,7 +512,7 @@ mod tests {
             events.begin_native_observation("a").as_ref(),
             crate::ThreadStatus::Running,
             2,
-            &pl_core::thread::ThreadSnapshot::default(),
+            &any_agent::thread::ThreadSnapshot::default(),
             None,
         )?;
         assert_eq!(

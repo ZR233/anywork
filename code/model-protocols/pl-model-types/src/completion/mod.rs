@@ -5,9 +5,9 @@ pub mod tool_call;
 pub mod tool_projection;
 pub mod usage;
 
+pub use crate::model::ModelTextChannel;
 pub use attachment::*;
 pub use message::*;
-pub use pl_core::model::ModelTextChannel;
 pub use tool_call::*;
 pub use usage::*;
 

@@ -427,7 +427,7 @@ async fn websocket_reconnect_is_durable_history_but_not_replayed_by_paused_curre
                         })
                 })
                 && published.recoveries.iter().any(|(notice, _)| {
-                    notice.phase == pl_core::model::ModelRecoveryPhase::Recovered
+                    notice.phase == any_agent::model::ModelRecoveryPhase::Recovered
                 }),
             "websocket recovery notices lost their failure or successful recovery: {:?}",
             published.recoveries

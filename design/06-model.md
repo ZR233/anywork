@@ -6,7 +6,7 @@
 
 ### 核心定位与职责域
 
-`pl-model` 是模型目录、账号端点（endpoint）与模型协议适配层，负责将核心层的统一完成请求转换为具体的厂商 API 请求，并将流式响应归一化为厂商无关的模型事件与完成回执。Studio 显式构造模型适配器并注入 `pl-core` 的模型会话契约；`pl-core` 不代理账号或模型配置。`pl-model` 不维护产品层的智能体或会话历史、不解析命令行参数、也不决策产品工作流阶段；它仅维护与单个会话线程（`Thread`）同生命周期的模型会话（包含物理连接、脱敏请求指纹与 Responses 协议续接状态）。`pl-model` 可直接消费上层已解析的自定义模型列表，自身不直接读取本地配置文件。
+`pl-model` 是模型目录、账号端点（endpoint）与模型协议适配层，负责将核心层的统一完成请求转换为具体的厂商 API 请求，并将流式响应归一化为厂商无关的模型事件与完成回执。Studio 显式构造模型适配器并注入 `any-agent` 的模型会话契约；`any-agent` 不代理账号或模型配置。`pl-model` 不维护产品层的智能体或会话历史、不解析命令行参数、也不决策产品工作流阶段；它仅维护与单个会话线程（`Thread`）同生命周期的模型会话（包含物理连接、脱敏请求指纹与 Responses 协议续接状态）。`pl-model` 可直接消费上层已解析的自定义模型列表，自身不直接读取本地配置文件。
 
 内部职责划分为五个稳定领域：
 1. **模型定义与内置目录**：描述模型元数据、能力矩阵与可调参数声明。
@@ -19,7 +19,7 @@
 
 智谱 Responses 有时把 `wait` 的 `kind: "task"` 和 `mode: "all" | "any"` 输出为无引号枚举，或把 `discover_tools` 的 `ids` 数组嵌成 JSON 字符串。智谱适配器在已完成的函数参数中修正这些已确认的编码，流结束时的回放沿用同一结果。发现请求只在唯一字段为 `ids` 且其字符串内容可解为字符串数组时转换，随后仍经过常规参数校验和工具授权。
 
-- **统一流式事件**：OpenAI Responses WebSocket、Responses HTTP/SSE、OpenAI Chat Completions、DeepSeek 及智谱/GLM 等兼容接口，在进入唯一累积器（accumulator）前必须先归一化为统一的规范事件：响应开始及 ID、正文增量、思考内容、推理概要（reasoning summary）、工具参数增量、工具就绪/完成、用量报告以及完成/失败终态。`pl-core`、Studio 时间线与外部集成方均不解析厂商原始 JSON。
+- **统一流式事件**：OpenAI Responses WebSocket、Responses HTTP/SSE、OpenAI Chat Completions、DeepSeek 及智谱/GLM 等兼容接口，在进入唯一累积器（accumulator）前必须先归一化为统一的规范事件：响应开始及 ID、正文增量、思考内容、推理概要（reasoning summary）、工具参数增量、工具就绪/完成、用量报告以及完成/失败终态。`any-agent`、Studio 时间线与外部集成方均不解析厂商原始 JSON。
 - **单点类型化归一化**：同一协议族的用量字段别名、缓存明细、推理明细与工具身份只能由共享的类型化归一化器（normalizer）解析一次；SSE、WebSocket 与非流式测试解析器仅负责提取各自的外层传输信封（envelope），不得各自维护字段优先级或回退逻辑——相同的用量或工具报文无论经由哪种传输通道进入，都必须产出完全一致的规范用量与工具身份。底层事件流、解码器与累积器仅服务于单模型运行时及只读诊断投影，不作为宿主公共 API；外部宿主通过运行时的路由构造入口获取模型绑定或辅助请求客户端，执行器接收已构造的运行时及冻结的推理参数。
 - **Responses 正文开始边界**：原生可见协议按官方 [`response.content_part.added`](https://developers.openai.com/api/reference/resources/responses/streaming-events#response.content_part.added) 的真实 `output_text` part 建立规范正文开始；即使 `text` 为空且尚无 delta，也立即沿既有 item 身份、频道及 `content_index` 发出原 `BlockOpened`，进入原可靠 start 接纳链，不等 item done 才补开始。SSE 与 WebSocket 复用同一解码器；同一未闭合 part 的重复 added、后续 delta 和 done 沿原身份归并，不重复开始、复制正文或伪造空 delta。message added 本身不证明存在正文 part，refusal／reasoning part 也不冒充正文；缺失或非法的已知正文 part 结构、身份或索引按原 `invalid_response` 路径失败，已接纳内容仍保留。完成事实继续由原终态路径交付，空正文不产生可见空卡，零字符结构开始不构成首内容延迟或吞吐内容样本。
 - **历史推理字段出站规则**：历史推理文本的出站字段严格遵循目标模型的能力声明，分别映射至 `reasoning_content` 或 `reasoning`；目标模型未声明交错推理（interleaved reasoning）能力时不发送额外推理字段。结构化的 `reasoning_details` 严禁从纯文本伪造，若缺少原始结构数据则在请求准备阶段明确拒绝，内部已保存的响应材料不会因此丢失。
@@ -65,7 +65,7 @@ Gemini 工具参数在流解码、公开回放和出站请求中均须为 JSON �
 
 ## 6.2 依赖与公开 API
 
-`pl-model` 实现并依赖 `pl-core` 的模型会话与模型请求契约，而 `pl-core` 不依赖 `pl-model`。模型消息与配置定义在 `pl-model` 的对应领域模块，Studio 产品 DTO 定义在 `pl-studio-runtime`；仅共享基础原语依赖 `pl-protocol`；`pl-trace` 仅只读消费内核观察接口，不充当模型执行门面。厂商协议适配层内部可使用 `reqwest`、`eventsource-stream`、`tokio-tungstenite` 与 `serde` 处理底层网络传输、类型化协议请求及流事件解析，但不得将这些第三方依赖类型暴露给 `pl-core`。
+`pl-model` 的供应商会话与 `any-agent` 的执行所有者共用 `pl-model-types` 的模型请求、状态、展示身份和观察端口。执行所有者注入预算和观察能力，模型协议栈无需依赖执行循环。账号、目录、路由与厂商协议由各自模型域定义。Studio 产品 DTO 由 `pl-studio-runtime` 定义，共享基础原语由 `pl-protocol` 定义。厂商协议适配层内部可使用 `reqwest`、`eventsource-stream`、`tokio-tungstenite` 与 `serde` 处理底层网络传输、类型化协议请求及流事件解析，这些传输实现隐藏在模型会话端口之后。
 
 公开 API 按五个稳定领域模块组织：`completion`、`config`、`model`、`protocol`、`runtime`。认证协议和身份类型由独立的 `pl-model-auth::chatgpt` 提供。消费方统一通过领域模块前缀访问类型；crate 根模块仅重导出基础错误类型与 `Result`，确保同一公开接口仅有一条规范导入路径。各领域模块精确重导出其公共签名中直接引用的 `pl-protocol` 类型，使消费方仅依赖 `pl-model` 即可完整命名公开签名，同时禁止与公共签名无关的成套镜像转发。
 
@@ -88,13 +88,13 @@ Responses 的工具输出声明与实际载体必须一致。按配对调用的�
 - **工具调用能力**：函数调用（`function_calling`）、并行工具调用（`base.supports_parallel_tool_calls`）、自定义工具（`custom_tools`）、自由格式工具（`freeform_tools`）、编程式工具调用（`programmatic_tool_calling`）。
 - **交错推理字段**：`interleaved.field`，当前支持 `reasoning`、`reasoning_content`、`reasoning_details`。
 
-Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入要求目标模型声明 `image` 输入能力，工具调用需匹配工具能力，推理强度配置需匹配 `reasoning` 能力；厂商私有差异归对应协议 crate，`pl-core` 消费统一的模型契约。
+Studio 读取能力矩阵用于会话装配校验与界面展示：图片输入要求目标模型声明 `image` 输入能力，工具调用需匹配工具能力，推理强度配置需匹配 `reasoning` 能力；厂商私有差异归对应协议 crate，`any-agent` 消费统一的模型契约。
 
 两项外部服务能力与模型自身能力严格解耦：
 - **提示词缓存（Prompt Cache）**：不由 `model_id` 隐式推断。账号服务能力声明端点的缓存方言，模型目录声明该模型是否上报缓存写入词元（token），模型层将两者与线协议合成为穷尽的有效缓存策略。未声明缓存能力的自定义端点默认不发送任何缓存专属字段。
 - **图像生成（Images）**：属于账号端点的服务能力而非对话模型能力。端点声明图像方言、生图模型标识前缀（slug prefix）与首选模型；目录中的生图模型仅作为该服务可用性的核验依据，不进入对话能力矩阵、模型路由选择器或附件输入校验（见 §6.13）。
 
-模型协议配置归属模型绑定：传输配置声明连接方式，请求选项严格区分 Responses 与 Chat Completions。Responses 仅携带最大输出词元字段与编程式工具调用配置；Chat Completions 仅携带最大输出词元字段、并行工具开关、用量包含标志（`include_usage`）与工具流（`tool_stream`）配置。厂商原生扩展选项在具体客户端上公开，通用调用与原生调用共用同一底层执行器；参数映射与原生扩展仅在协议适配边界解析，`pl-core` 不拼接任何厂商私有字段。例如 MiMo 使用 `max_completion_tokens`，智谱按显式模型能力开启 `tool_stream` 并保留思考内容，通用兼容客户端则仅发送所选协议的标准字段。
+模型协议配置归属模型绑定：传输配置声明连接方式，请求选项严格区分 Responses 与 Chat Completions。Responses 仅携带最大输出词元字段与编程式工具调用配置；Chat Completions 仅携带最大输出词元字段、并行工具开关、用量包含标志（`include_usage`）与工具流（`tool_stream`）配置。厂商原生扩展选项在具体客户端上公开，通用调用与原生调用共用同一底层执行器；参数映射与原生扩展仅在协议适配边界解析，`any-agent` 不拼接任何厂商私有字段。例如 MiMo 使用 `max_completion_tokens`，智谱按显式模型能力开启 `tool_stream` 并保留思考内容，通用兼容客户端则仅发送所选协议的标准字段。
 
 ## 6.4 厂商协议、账号与运行时
 
@@ -154,7 +154,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 ### 工具下发与账号模板路由
 
-`pl-core` 负责冻结每步的工具计划（`ToolPlan`）并管理权限审批、并发调度与结果提交；`pl-model` 厂商适配边界负责落实原生的函数/自定义工具、编程式调用方（programmatic caller）、托管搜索（hosted search）、思考开关与工具流优化。启用厂商原生优化不得丢失其他已注册工具，且推理内容、调用方标识、不透明上下文与工具结果的配对关系在多轮对话、自动重试与冷恢复中必须保持完整。是否启用特定优化严格取决于模型与端点的显式能力声明，不根据 `model_id` 或 URL 字符串猜测。
+`any-agent` 负责冻结每步的工具计划（`ToolPlan`）并管理权限审批、并发调度与结果提交；`pl-model` 厂商适配边界负责落实原生的函数/自定义工具、编程式调用方（programmatic caller）、托管搜索（hosted search）、思考开关与工具流优化。启用厂商原生优化不得丢失其他已注册工具，且推理内容、调用方标识、不透明上下文与工具结果的配对关系在多轮对话、自动重试与冷恢复中必须保持完整。是否启用特定优化严格取决于模型与端点的显式能力声明，不根据 `model_id` 或 URL 字符串猜测。
 
 内置模型由对应协议 crate 用 Rust 类型声明。模型较多时用 `models/` 下独立模块保存型号差异，共享家族预设负责构造模型绑定和能力。账号模板从目录读取推荐模型，在线目录仍由供应商响应归一化。
 
@@ -214,11 +214,11 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 - **可调参数通用透传**：推理强度（`effort`）等可调参数通过声明式规则写入请求体，协议层不为特定厂商硬编码字段映射。组装请求时，先将强类型核心字段（`model`、`messages`、`stream`、`tools` 等）序列化为基础 JSON 对象，再依次叠加上模型的固定请求体（`base body`，如 DeepSeek 固定注入 `thinking.type = enabled`）以及参数线协议映射（`parameter wire`，见 §6.8），覆盖优先级严格为：`parameter wire` > `base body` > 协议默认字段。
 - **模型身份三元观察**：每次推理在请求体完成全部字段覆盖后冻结三项模型身份：`configuredModel`（目录中选中的 `model_id`）、`sentModel`（请求体实际发出的 `model` 字段值，缺失或空白则在发送前以协议错误拒绝）以及 `reportedModel`（服务端响应中实际声明的模型名，归一化为 `ResponseModelObserved` 事件，去除首尾空白后须非空、无控制字符且不超过 256 字节，无效或缺失则记为未知）。三项观察随成功回执、失败报告与只读诊断统一传播，各业务路径不再自行推断。
 - **思考概要请求与回放**：OpenAI Responses 的 `reasoning.summary` 由推理配置的概要选项独立驱动（`Auto` 与兼容层 `Enabled` 均发送 `auto`，`Disabled` 不发送该字段）；当路由选择了非 `none` 的思考强度时，HTTP 与 WebSocket 统一同步请求 `summary: auto`。思考概要与原始思考正文分别进入各自独立的规范内容域，概要专属响应中的空 `content` 不会抹除已有概要；服务端未返回原始思考正文时保持缺失，不从词元计数或回答正文反推。Chat Completions 协议下，模型返回的 `reasoning_content` 归一化为规范推理事件，并在后续历史回放时写回助手消息的 `reasoning_content` 字段。
-- **受信系统指令（`SystemPrompt`）角色映射**：完成请求通过类型化的 `SystemPrompt` 表达厂商无关的受信指令正文，调用方不直接指定线协议角色（role）。Studio 预先组合基础指令、智能体角色指令与其他受信规则，`pl-core` 冻结该指令记录，最终由 `pl-model` 的厂商协议适配器按明确协议契约决定发送角色（参考 [OpenAI Responses 规范](https://developers.openai.com/api/reference/resources/responses/methods/create)与 [DeepSeek Responses 规范](https://api-docs.deepseek.com/guides/responses_api/)，后者将 `developer` 视为普通用户角色）：
+- **受信系统指令（`SystemPrompt`）角色映射**：完成请求通过类型化的 `SystemPrompt` 表达厂商无关的受信指令正文，调用方不直接指定线协议角色（role）。Studio 预先组合基础指令、智能体角色指令与其他受信规则，`any-agent` 冻结该指令记录，最终由 `pl-model` 的厂商协议适配器按明确协议契约决定发送角色（参考 [OpenAI Responses 规范](https://developers.openai.com/api/reference/resources/responses/methods/create)与 [DeepSeek Responses 规范](https://api-docs.deepseek.com/guides/responses_api/)，后者将 `developer` 视为普通用户角色）：
   - OpenAI Responses 及其他标准 Responses 适配器使用 `developer` 角色；
   - DeepSeek Responses 与所有 Chat Completions 适配器使用 `system` 角色。
   基础指令不再通过独立的顶层 `instructions` 字段与历史消息双轨发送；若固定请求体或参数映射试图重新注入顶层 `instructions`，在请求准备阶段直接报错拒绝。
-- **工具规格（`ToolSpec`）与延迟暴露（Deferred Reveal）**：每个模型步骤携带当前工具计划中全部可见工具的 `ToolSpec`（厂商无关的唯一线协议事实）。`pl-core` 保存不透明工具声明与稳定工具 ID，在每步开始时冻结声明与执行租约；`pl-model` 仅负责将其编码为厂商请求体并还原助手调用的工具名与原始参数，不自行发现、过滤或注入智能体工具。厂商托管工具仅在 `pl-model` 内部配置，不向 `pl-core` 注册占位执行器。延迟暴露工具由线程保存稳定的声明身份，重连不改写模型可见前缀，历史调用保留当时的完整参数与名称，后续请求编码不会按当前工具目录篡改历史记录。容量预览与正式推理调用共享完全相同的可见工具计划与独占调度约束。
+- **工具规格（`ToolSpec`）与延迟暴露（Deferred Reveal）**：每个模型步骤携带当前工具计划中全部可见工具的 `ToolSpec`（厂商无关的唯一线协议事实）。`any-agent` 保存不透明工具声明与稳定工具 ID，在每步开始时冻结声明与执行租约；`pl-model` 仅负责将其编码为厂商请求体并还原助手调用的工具名与原始参数，不自行发现、过滤或注入智能体工具。厂商托管工具仅在 `pl-model` 内部配置，不向 `any-agent` 注册占位执行器。延迟暴露工具由线程保存稳定的声明身份，重连不改写模型可见前缀，历史调用保留当时的完整参数与名称，后续请求编码不会按当前工具目录篡改历史记录。容量预览与正式推理调用共享完全相同的可见工具计划与独占调度约束。
 - **工具调用解析拒绝**：助手工具名与本地稳定工具 ID 分属不同身份空间，仅允许通过本次冻结声明精确解析。未知名称和已知工具的参数转换失败分别向内核提供类型化拒绝事实，保存原始工具名、调用 ID、原始参数与转换原因，不将未知名称用作执行身份，不将转换错误吞并为未知工具。内核统一负责整批拒绝与受宿主步骤策略约束的纠正（见 [16](./16-core-contracts.md) §16.3）；模型适配层不另行重试。纠正请求从已提交上下文重建并提供当前有效工具声明，被拒绝响应的协议回放材料与私有续接状态不参与后续请求，正常工具结果继续按原供应商调用身份配对。
 
 ## 6.6 多模态消息
@@ -235,7 +235,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 智能体按需选择 `view_image` 后读取工作区图像，本地与 SSH 远程工作区共用同一套工具声明、图像归一化与媒体归档流程。对于 MCP 工具返回的类型化图像内容（image content），仅当调用该工具的当前模型声明支持图像输入、具备完整快照重放档案且当前线程已挂载附件运行时，才进入相同的媒体归档通道；否则仅生成有界诊断文本，不持久化为仅供界面展示的孤立附件。MCP 图像在持久化前必须通过编码长度检查、严格 Base64 解码、声明 MIME 与真实文件魔数（magic bytes）比对以及尺寸上限校验；单次 MCP 结果中任一图像校验或写入失败则整批不发布，工具结果、追踪日志与 SQLite 库均不保存原始 Base64 字符串。
 
-工具成功读取图像后，先以常规的类型化工具结果闭合该次工具调用；待同一批次的全部工具调用闭合后，`pl-core` 再按调用顺序追加一条**工具媒体上下文条目**（仅保存 `call_id`、安全展示标签与归属当前线程的附件元数据）。该条目不属于用户消息，不进入用户时间线；Responses 与 Chat Completions 适配器均将其投影为一条内部的多部分用户消息（按“标签文本 → 图像内容”顺序排列），从而保证 Chat 协议下并行工具消息（tool messages）的连续性。图像字节在请求准备期由宿主附件加载器从归档存储物化，同轮次后续推理、失败重试与冷恢复均不再读取原始工作区文件路径。
+工具成功读取图像后，先以常规的类型化工具结果闭合该次工具调用；待同一批次的全部工具调用闭合后，`any-agent` 再按调用顺序追加一条**工具媒体上下文条目**（仅保存 `call_id`、安全展示标签与归属当前线程的附件元数据）。该条目不属于用户消息，不进入用户时间线；Responses 与 Chat Completions 适配器均将其投影为一条内部的多部分用户消息（按“标签文本 → 图像内容”顺序排列），从而保证 Chat 协议下并行工具消息（tool messages）的连续性。图像字节在请求准备期由宿主附件加载器从归档存储物化，同轮次后续推理、失败重试与冷恢复均不再读取原始工作区文件路径。
 
 ### 用户展示与模型输入分离
 
@@ -251,7 +251,7 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 ### 复合模型身份与在线目录合成
 
-产品宿主负责读取并校验本地配置文件，解析出完整的模型路由后再交由 `pl-model` 构造运行时；`pl-core` 与 `pl-model` 均不直接读取 `~/.anywork/config.toml`。可调用模型统一使用 `AccountModelKey(account_id, model_id)` 复合身份，其中 `model_id`（JSON 协议字段为 `modelId`）按原始字符串大小写敏感精确匹配。内置只读模型定义可被多个账号模板引用，但在线目录观察、用户覆盖项、显示名称、上下文预算、模态能力、可调参数候选及默认值、凭据、传输方式与价格均严格限制在各自账号内部解析，绝不跨账号借用或覆盖。
+产品宿主负责读取并校验本地配置文件，解析出完整的模型路由后再交由 `pl-model` 构造运行时；`any-agent` 与 `pl-model` 均不直接读取 `~/.anywork/config.toml`。可调用模型统一使用 `AccountModelKey(account_id, model_id)` 复合身份，其中 `model_id`（JSON 协议字段为 `modelId`）按原始字符串大小写敏感精确匹配。内置只读模型定义可被多个账号模板引用，但在线目录观察、用户覆盖项、显示名称、上下文预算、模态能力、可调参数候选及默认值、凭据、传输方式与价格均严格限制在各自账号内部解析，绝不跨账号借用或覆盖。
 
 手填、在线、内置模型都生成同一个 `ModelDefinition`。它有三个部分：
 

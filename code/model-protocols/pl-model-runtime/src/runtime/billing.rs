@@ -1,14 +1,10 @@
 //! 从已提交的模型 attempt 事实构造稳定的计费记录。
 //!
-//! `pl-core` 只负责保存 opaque attempt 事实；模型 receipt 的解释属于本 crate。把这段解码
-//! 放在模型边界，Studio、其它宿主和历史查询都能复用同一套语义，而无需复制 provider
-//! receipt 解析或读取存储表。
+//! 模型回执的解释由模型层统一处理，执行器在边界提供冻结的请求和已提交的结果。
 
 use crate::completion::InferenceBillingRecord;
-use pl_core::thread::{AttemptOutcome, journal::AttemptUpdate};
-
-use pl_core::context::OpaquePayload;
-use pl_core::model::{ModelError, ModelFailureKind};
+use pl_model_types::context::OpaquePayload;
+use pl_model_types::model::{ApiCallEvent, ModelError, ModelFailureKind, ModelStepOutput};
 use serde::{Deserialize, Serialize};
 
 const SETTLEMENT_FORMAT: &str = "pl.model.sub-attempt-settlement";
@@ -97,7 +93,7 @@ impl ModelSubAttemptReceipt {
 
 /// Validates an original owner's settlement envelope and returns its frozen receipt.
 pub fn model_sub_attempt_receipt(
-    settlement: &pl_core::model::ApiCallEvent,
+    settlement: &ApiCallEvent,
 ) -> Result<ModelSubAttemptReceipt, ModelError> {
     let receipt: ModelSubAttemptReceipt =
         decode_sub_attempt(&settlement.payload, SETTLEMENT_VERSION)?;
@@ -154,30 +150,52 @@ pub fn model_sub_attempt_id(attempt: &str, generation: u32) -> String {
     format!("sub-attempt:{}:{attempt}:{generation}", attempt.len())
 }
 
-/// Reads the already counted settlement of a Core-committed result for context and throughput.
+/// Frozen facts from an invocation whose response the execution owner committed.
+#[derive(Debug, Clone, Copy)]
+pub struct CommittedModelBillingInput<'a> {
+    pub turn_id: &'a str,
+    pub attempt_id: &'a str,
+    pub request_metadata: Option<&'a OpaquePayload>,
+    pub output: &'a ModelStepOutput,
+}
+
+/// Reads the already counted settlement of a committed result for context and throughput.
 pub fn model_committed_sub_attempt_billing(
-    attempt: &AttemptUpdate,
+    attempt: CommittedModelBillingInput<'_>,
 ) -> Result<Option<InferenceBillingRecord>, ModelError> {
-    let AttemptOutcome::Committed(output) = &attempt.outcome else {
-        return Ok(None);
-    };
-    let Some(frame) = super::thread_model::model_response_receipt(output)? else {
+    let Some(frame) = super::thread_model::model_response_receipt(attempt.output)? else {
         return Ok(None);
     };
     let response = frame.response;
     let Some(last) = response.settlements.last() else {
         return Ok(None);
     };
+    if attempt.output.attempt_id != attempt.attempt_id {
+        return Err(invalid(std::io::Error::other(
+            "committed response belongs to another attempt",
+        )));
+    }
+    // Historical attempts may predate the current frozen-request format.
+    if let Some(metadata) = attempt.request_metadata.filter(|metadata| {
+        metadata.format() == "pl.model.prepared-request"
+            && metadata.version() == super::thread_model::REQUEST_RECEIPT_VERSION
+    }) && super::thread_model::model_request_receipt(metadata)?.binding != frame.binding
+    {
+        return Err(invalid(std::io::Error::other(
+            "committed response differs from the frozen request binding",
+        )));
+    }
     let generation = u32::try_from(response.settlements.len() - 1).map_err(invalid)?;
-    let receipt = model_sub_attempt_receipt(&pl_core::model::ApiCallEvent {
-        turn_id: Some(attempt.turn_id.clone()),
-        attempt_id: attempt.attempt_id.clone(),
+    let receipt = model_sub_attempt_receipt(&ApiCallEvent {
+        turn_id: Some(attempt.turn_id.to_owned()),
+        attempt_id: attempt.attempt_id.to_owned(),
         generation,
         payload: last.clone(),
     })?;
     if receipt.billing.accounting != response.accounting
         || receipt.billing.attempt.as_ref().is_none_or(|metadata| {
             metadata.outcome != crate::completion::InferenceAttemptOutcome::Succeeded
+                || metadata.usage_is_terminal != response.usage_is_terminal
         })
     {
         return Err(invalid(std::io::Error::other(

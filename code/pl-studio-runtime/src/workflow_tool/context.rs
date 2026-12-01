@@ -5,7 +5,7 @@ use crate::{ContextSectionId, ModelContextSectionSnapshot};
 use serde::Serialize;
 
 use super::WorkflowBinding;
-use pl_core::context::content_hash as canonical_content_hash;
+use any_agent::context::content_hash as canonical_content_hash;
 
 /// Stable identity of the workflow projection delivered to models.
 const WORKFLOW_CONTEXT_SECTION_ID: &str = "pl.workflow";

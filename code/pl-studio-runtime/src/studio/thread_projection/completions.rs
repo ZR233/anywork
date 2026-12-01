@@ -2,12 +2,12 @@
 use super::order;
 use crate::{ExecutionItem, ExecutionShape};
 use crate::{ThreadContentLifecycle, ThreadTextChannel, ThreadTextItem};
-use pl_core::thread::ToolOutcome;
+use any_agent::thread::ToolOutcome;
 
 pub(super) fn project_completion(
     thread_id: &str,
     turn_id: &str,
-    delivery: &pl_core::thread::ToolDelivery,
+    delivery: &any_agent::thread::ToolDelivery,
     revision: u64,
     at: i64,
 ) -> Option<ExecutionItem> {
@@ -31,16 +31,16 @@ pub(super) fn project_completion(
     ))
 }
 
-fn completion_summary(delivery: &pl_core::thread::ToolDelivery) -> Option<String> {
+fn completion_summary(delivery: &any_agent::thread::ToolDelivery) -> Option<String> {
     committed_finish(delivery).map(|report| report.message)
 }
 
 pub(crate) fn committed_finish(
-    delivery: &pl_core::thread::ToolDelivery,
+    delivery: &any_agent::thread::ToolDelivery,
 ) -> Option<pl_tool::finish_turn::SavedFinishTurn> {
     if delivery.tool_id != pl_tool::finish_turn::TOOL_FINISH_TURN
         || !matches!(delivery.outcome, ToolOutcome::Succeeded)
-        || delivery.output.control() != pl_core::tool::ToolControl::EndTurn
+        || delivery.output.control() != any_agent::tool::ToolControl::EndTurn
     {
         return None;
     }

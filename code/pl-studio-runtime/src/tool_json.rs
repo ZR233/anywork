@@ -1,6 +1,6 @@
 //! JSON argument and receipt handling for Studio-owned tool adapters.
 
-use pl_core::{
+use any_agent::{
     context::{OpaquePayload, content_hash},
     thread::extensions::ExtensionMutation,
     tool::{ToolOutput, opaque::ToolError},

@@ -8,9 +8,9 @@
 //! SDK executables must be beneath ROOT/sdk. The entry overwrites project-a/
 //! project-b and uses ROOT/home, all of which must belong to this task.
 
+use any_agent::{context::OpaquePayload, tool::opaque::CallContext};
 use anyhow::{Context, ensure};
 use pl_agent_tool::Tool;
-use pl_core::{context::OpaquePayload, tool::opaque::CallContext};
 use pl_lsp::runtime::{LspLifecyclePhase, LspRuntimeRegistry};
 use pl_tool::{
     execution::{ExecutionBackend, ExecutionRequest},

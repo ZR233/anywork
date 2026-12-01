@@ -177,7 +177,7 @@ class GateEvaluateTest(unittest.TestCase):
     def test_selected_platform_and_specialized_jobs_must_succeed(self):
         for path, job in (
             ("code/anywork/windows/installer/anywork.iss", "windows-updater"),
-            ("code/pl-core/src/lib.rs", "platform-rust-checks"),
+            ("code/any-agent/src/lib.rs", "platform-rust-checks"),
             ("site/build.py", "pages-preview"),
             (".github/workflows/rust-scale.yml", "rust-scale"),
         ):

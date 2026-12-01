@@ -1,13 +1,13 @@
 //! anywork 产品运行时。
 //!
 //! 本 crate 负责 Studio 配置、SQLite projection、project/thread 编排与 bridge DTO；
-//! 通用模型循环、agent actor、工具和协议基础类型由 `pl-core` 提供。
+//! 对话时间线由本 crate 持有，通用模型循环由 `any-agent` 提供。
 
 // Unit tests reuse the same isolated Runtime fixtures as the integration binaries.
 #[cfg(test)]
 extern crate self as pl_studio_runtime;
 
-pub(crate) use pl_core::context::content_hash as canonical_content_hash;
+pub(crate) use any_agent::context::content_hash as canonical_content_hash;
 pub(crate) use studio::thread_projection::{ExecutionItem, ExecutionShape, ItemStamp};
 pub use studio::{AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen};
 mod hash;
@@ -19,6 +19,8 @@ pub mod agent;
 mod agent_host;
 pub(crate) mod approval;
 pub(crate) mod channel_output;
+#[doc(hidden)] // Shared with the crate's timeline integration tests.
+pub mod chat;
 pub mod config;
 mod config_editor;
 mod connectors;
@@ -102,7 +104,7 @@ pub use worker_assets::RemoteHelperSource;
 
 // 公开签名或外部 crate 直接命名的下层类型在此精确重导出。
 // 只被 crate 根路径内部使用、且不出现在公开签名中的别名收为 pub(crate)。
-pub use pl_core::model::ModelRecoveryPhase;
+pub use any_agent::model::ModelRecoveryPhase;
 pub(crate) use pl_model::completion::{
     AttachmentModality, InferenceModelObservation, InferenceTiming, MessageContent, MessageRole,
     ToolSpec,
@@ -138,9 +140,9 @@ pub(crate) use pl_protocol::{
     AgentWorktreeSnapshot, LabeledEnum, SessionId, ThreadId,
 };
 pub use pl_studio_statistics::{MetricAvailability, ModelMatchState, UsageReportStatus};
-pub(crate) use pl_tool::ask_user::UserQuestionOption;
-pub use pl_tool::ask_user::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};
 pub use pl_tool::mcp::{McpAvailabilityDescriptor, McpHealthSnapshot, McpServerDescriptor};
+pub(crate) use pl_tool::request_user_input::UserQuestionOption;
+pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};
 pub use pl_tool::todo::{TodoItem, TodoListSnapshot, TodoStatus};
 
 mod programmatic;
@@ -169,6 +171,10 @@ mod acp_transport_fixture;
 )]
 #[path = "../tests/support/mod.rs"]
 pub(crate) mod runtime_test_support;
+
+#[cfg(test)]
+#[path = "../tests/support/timeline.rs"]
+mod test_fixture_timeline;
 
 #[cfg(test)]
 #[path = "../../pl-tool/tests/support/binding_host.rs"]

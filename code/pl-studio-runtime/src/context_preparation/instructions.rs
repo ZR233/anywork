@@ -1,5 +1,5 @@
 //! Restores frozen instructions and route bindings from persisted state.
-use pl_core::thread::{
+use any_agent::thread::{
     context_preparation::ContextPreparationRequest,
     extensions::{ExtensionMutation, ExtensionRecord, InstructionRevisionBinding},
 };
@@ -12,7 +12,7 @@ use super::compaction::receipt_error;
 #[derive(Default)]
 pub(super) struct InstructionRepair {
     pub(super) binding: Option<InstructionRevisionBinding>,
-    pub(super) replacement: Option<pl_core::thread::ReplaceContext>,
+    pub(super) replacement: Option<any_agent::thread::ReplaceContext>,
     pub(super) mutations: Vec<ExtensionMutation>,
 }
 #[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -55,8 +55,8 @@ pub(super) fn restore_current_instructions(
     binding: &InstructionBinding,
     mode: Option<&crate::mode::RegisteredThreadMode>,
     mut mutations: Vec<ExtensionMutation>,
-) -> Result<InstructionRepair, pl_core::model::ModelError> {
-    use pl_core::context::{ContextContent, ContextRecord, ContextSource};
+) -> Result<InstructionRepair, any_agent::model::ModelError> {
+    use any_agent::context::{ContextContent, ContextRecord, ContextSource};
     let Some(mut record) = request
         .extensions
         .get(crate::instruction::INSTRUCTIONS_EXTENSION)
@@ -92,7 +92,7 @@ pub(super) fn restore_current_instructions(
         mutations.push(ExtensionMutation::Put {
             id: "studio.instructions.binding".into(),
             expected_revision: previous_binding.map(|record| record.revision),
-            payload: pl_core::context::OpaquePayload::new(
+            payload: any_agent::context::OpaquePayload::new(
                 "pl.studio.instruction-binding",
                 1,
                 serde_json::to_string(binding).map_err(receipt_error)?,
@@ -191,9 +191,9 @@ pub(super) fn restore_current_instructions(
     request.committed_context.records = records.clone().into();
     Ok(InstructionRepair {
         binding: instruction_binding,
-        replacement: Some(pl_core::thread::ReplaceContext {
+        replacement: Some(any_agent::thread::ReplaceContext {
             expected_revision: request.committed_context.revision,
-            reason: pl_core::thread::ContextReplacementReason::Rebuild,
+            reason: any_agent::thread::ContextReplacementReason::Rebuild,
             records,
         }),
         mutations,

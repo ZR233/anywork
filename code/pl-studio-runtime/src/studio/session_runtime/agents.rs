@@ -1,7 +1,7 @@
 //! Product-owned relationship checks and descendant shutdown over generic Thread handles.
 use super::observation::DeliveryDisposition;
 use super::{EntryRegistry, Registry, SessionRuntime, State, ThreadAssemblyError};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{ThreadLifecycle, input::InputState, task::TaskStatus},
     tool::opaque::Registration,
@@ -18,7 +18,7 @@ use pl_tool::collaboration::thread::{AgentControlKind, ThreadAgentControl};
 use std::sync::{Arc, Weak};
 
 #[derive(Debug, Clone)]
-pub(crate) struct AgentHost {
+pub(crate) struct StudioAgentHost {
     registry: Weak<Registry>,
     pub(crate) identity: crate::AgentThreadIdentity,
     resources: AgentHostResources,
@@ -32,7 +32,7 @@ enum AgentHostResources {
     Acp(Weak<crate::studio::runtime::acp_business::AcpResources>),
 }
 
-impl AgentHost {
+impl StudioAgentHost {
     pub(crate) fn delegation(&self) -> crate::DelegationSettings {
         self.selection
     }
@@ -305,7 +305,7 @@ fn push_preparing_row(
 pub(crate) fn agent_row(
     id: &str,
     parent: Option<&str>,
-    snapshot: &pl_core::thread::ThreadSnapshot,
+    snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> anyhow::Result<serde_json::Value> {
     let model = crate::studio::model_route::saved_profile(snapshot)?
         .map(|(profile, _)| crate::studio::delegation::profile_model(&profile));
@@ -319,7 +319,7 @@ pub(crate) fn agent_row(
 }
 
 fn assigned_workspace(
-    snapshot: &pl_core::thread::ThreadSnapshot,
+    snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> Result<Option<crate::AgentWorkspaceAssignmentSnapshot>, ThreadAssemblyError> {
     crate::studio::workspace_receipt::from_snapshot(snapshot).map_err(|source| {
         ThreadAssemblyError::Resource {
@@ -462,7 +462,7 @@ fn acp_config_matches(
     })
 }
 
-impl AgentHost {
+impl StudioAgentHost {
     async fn spawn_acp_owned(
         &self,
         owner: SessionRuntime,
@@ -623,7 +623,7 @@ impl AgentHost {
         &self,
         owner: &SessionRuntime,
         id: &str,
-        child: &pl_core::thread::ThreadHandle,
+        child: &any_agent::thread::AgentHost,
         profile_id: String,
         delegation: crate::DelegationSettings,
     ) -> Result<SpawnReceipt, ThreadAssemblyError> {
@@ -791,7 +791,7 @@ impl AgentHost {
             return Err(cleanup_spawn_failure(
                 &owner,
                 &reservation.id,
-                pl_core::thread::ThreadError::Cancelled.into(),
+                any_agent::thread::ThreadError::Cancelled.into(),
             )
             .await);
         }
@@ -833,7 +833,7 @@ impl AgentHost {
             return Err(cleanup_spawn_failure(
                 &owner,
                 &id,
-                pl_core::thread::ThreadError::Cancelled.into(),
+                any_agent::thread::ThreadError::Cancelled.into(),
             )
             .await);
         }
@@ -859,7 +859,7 @@ impl AgentHost {
             return Err(cleanup_spawn_failure(
                 &owner,
                 &id,
-                pl_core::thread::ThreadError::Cancelled.into(),
+                any_agent::thread::ThreadError::Cancelled.into(),
             )
             .await);
         }
@@ -870,7 +870,7 @@ impl AgentHost {
             return Err(cleanup_spawn_failure(
                 &owner,
                 &id,
-                pl_core::thread::ThreadError::Cancelled.into(),
+                any_agent::thread::ThreadError::Cancelled.into(),
             )
             .await);
         }
@@ -889,8 +889,8 @@ impl AgentHost {
                 message_error: Some(ControlError::service(super::owner::ServiceError(error))),
             });
         }
-        let message = pl_core::thread::inbox::ThreadMessage {
-            kind: pl_core::context::AgentMessageKind::Task,
+        let message = any_agent::thread::inbox::ThreadMessage {
+            kind: any_agent::context::AgentMessageKind::Task,
             id: format!("initial:{}:{}", caller.len(), context.call_id),
             source_id: format!("agent:{}", caller),
             payload: OpaquePayload::text(request.message.clone()),
@@ -925,7 +925,7 @@ impl AgentHost {
     }
 }
 
-impl AgentControlHost for AgentHost {
+impl AgentControlHost for StudioAgentHost {
     async fn spawn(
         &self,
         context: AgentCallContext,
@@ -1089,8 +1089,8 @@ impl AgentControlHost for AgentHost {
                 entry.native().map_err(|_| ControlError::Closed)?.execution,
             )
         };
-        let delivery = pl_core::thread::inbox::ThreadMessage {
-            kind: pl_core::context::AgentMessageKind::Report,
+        let delivery = any_agent::thread::inbox::ThreadMessage {
+            kind: any_agent::context::AgentMessageKind::Report,
             id: message.id.clone(),
             source_id: format!("agent:{caller}"),
             payload: OpaquePayload::text(message.message.clone()),
@@ -1433,7 +1433,7 @@ impl SessionRuntime {
         resources: AgentHostResources,
         profiles: &crate::config::AgentProfilesSnapshot,
         selection: crate::DelegationSettings,
-    ) -> Result<AgentHost, ThreadAssemblyError> {
+    ) -> Result<StudioAgentHost, ThreadAssemblyError> {
         let mut catalog = profiles
             .catalog
             .executable(selection.mode)
@@ -1449,7 +1449,7 @@ impl SessionRuntime {
                 && (!matches!(resources, AgentHostResources::Acp(_))
                     || profile.workspace_mode != crate::AgentWorkspaceMode::Review)
         });
-        Ok(AgentHost {
+        Ok(StudioAgentHost {
             registry: Arc::downgrade(&self.0),
             identity: caller.clone(),
             resources,
@@ -1464,7 +1464,7 @@ impl SessionRuntime {
         resources: &Arc<crate::studio::runtime::acp_business::AcpResources>,
         profiles: &crate::config::AgentProfilesSnapshot,
         selection: crate::DelegationSettings,
-    ) -> Result<AgentHost, ThreadAssemblyError> {
+    ) -> Result<StudioAgentHost, ThreadAssemblyError> {
         self.worktree(
             caller,
             AgentHostResources::Acp(Arc::downgrade(resources)),
@@ -1479,7 +1479,7 @@ impl SessionRuntime {
         resources: &Arc<crate::session::NativeResources>,
         profiles: &crate::config::AgentProfilesSnapshot,
         selection: crate::DelegationSettings,
-    ) -> Result<AgentHost, ThreadAssemblyError> {
+    ) -> Result<StudioAgentHost, ThreadAssemblyError> {
         self.worktree(
             caller,
             AgentHostResources::Native(Arc::downgrade(resources)),
@@ -1491,7 +1491,7 @@ impl SessionRuntime {
     pub(crate) fn agent_control_tools_for_thread(
         &self,
         id: &str,
-        thread: &pl_core::thread::ThreadHandle,
+        thread: &any_agent::thread::AgentHost,
         profiles: &crate::config::AgentProfilesSnapshot,
         selection: crate::DelegationSettings,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
@@ -1543,12 +1543,12 @@ impl SessionRuntime {
 pub(crate) mod archive_tests {
     //! Real spawn/assembly/retained-disposal interleavings; only the physical factory is a fixture.
     use super::*;
-    use pl_core::tool::{ToolOutput, opaque::ToolError};
+    use any_agent::tool::{ToolOutput, opaque::ToolError};
 
-    fn host(owner: &SessionRuntime, id: &str) -> AgentHost {
+    fn host(owner: &SessionRuntime, id: &str) -> StudioAgentHost {
         let state = owner.0.state();
         let entry = &state.members.entries[id];
-        AgentHost {
+        StudioAgentHost {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(
@@ -1562,7 +1562,7 @@ pub(crate) mod archive_tests {
     }
 
     use crate::thread_assembler::{ChildThreadRequest, StudioChildFactory, StudioThreadSpec};
-    use pl_core::thread::extensions::ExtensionMutation;
+    use any_agent::thread::extensions::ExtensionMutation;
     use std::{
         future::Future,
         sync::{
@@ -1852,7 +1852,7 @@ pub(crate) mod archive_tests {
 
     impl pl_agent_tool::Tool for RejectFirstDeletionResourceClose {
         type Input = OpaquePayload;
-        type Context = pl_core::tool::opaque::CallContext;
+        type Context = any_agent::tool::opaque::CallContext;
         type Output = ToolOutput;
         type Error = ToolError;
 
@@ -1871,7 +1871,7 @@ pub(crate) mod archive_tests {
         async fn execute(
             &self,
             _: OpaquePayload,
-            _: pl_core::tool::opaque::CallContext,
+            _: any_agent::tool::opaque::CallContext,
         ) -> Result<ToolOutput, ToolError> {
             Err(ToolError::new(std::io::Error::other("unused fixture tool")))
         }
@@ -1894,8 +1894,8 @@ pub(crate) mod archive_tests {
             studio::{StudioStore, store::thread_preparation::PreparationIdentity},
             thread_assembler::CloseStorage,
         };
+        use any_agent::thread::{ThreadError, history_sink::HistorySinkHandle};
         use futures::FutureExt;
-        use pl_core::thread::{ThreadError, history_sink::HistorySinkHandle};
 
         for execution in [true, false] {
             let temp = tempfile::tempdir()?;
@@ -2162,8 +2162,8 @@ mod control_tests {
     use crate::thread_assembler::{
         ChildThreadRequest, StudioChildFactory, StudioThreadSpec, ThreadActivation,
     };
+    use any_agent::tool::opaque::CallContext;
     use pl_agent_tool::Tool;
-    use pl_core::tool::opaque::CallContext;
 
     fn call(agent: &str) -> AgentCallContext {
         AgentCallContext {
@@ -2190,10 +2190,10 @@ mod control_tests {
         }
     }
 
-    fn host(owner: &SessionRuntime, thread: &str) -> Arc<AgentHost> {
+    fn host(owner: &SessionRuntime, thread: &str) -> Arc<StudioAgentHost> {
         let state = owner.0.state();
         let entry = &state.members.entries[thread];
-        Arc::new(AgentHost {
+        Arc::new(StudioAgentHost {
             registry: Arc::downgrade(&owner.0),
             identity: entry.identity.clone(),
             resources: AgentHostResources::Native(Arc::downgrade(
@@ -2206,7 +2206,10 @@ mod control_tests {
         })
     }
 
-    fn frontend(host: Arc<AgentHost>, kind: AgentControlKind) -> ThreadAgentControl<AgentHost> {
+    fn frontend(
+        host: Arc<StudioAgentHost>,
+        kind: AgentControlKind,
+    ) -> ThreadAgentControl<StudioAgentHost> {
         ThreadAgentControl::new(
             host.clone(),
             kind,
@@ -2231,7 +2234,7 @@ mod control_tests {
         thread: &str,
         agent: &str,
         parent: Option<(&str, &str)>,
-    ) -> pl_core::thread::ThreadHandle {
+    ) -> any_agent::thread::AgentHost {
         let mut identity = ThreadActivation::native_test(thread, parent.map(|(thread, _)| thread));
         identity.agent.session_id = owner.id().clone();
         identity.agent.agent_id = crate::AgentId::new(agent).unwrap();
@@ -2379,8 +2382,8 @@ mod control_tests {
         )
         .await;
         let sequence = child
-            .send_message(pl_core::thread::inbox::ThreadMessage {
-                kind: pl_core::context::AgentMessageKind::Report,
+            .send_message(any_agent::thread::inbox::ThreadMessage {
+                kind: any_agent::context::AgentMessageKind::Report,
                 id: format!(
                     "agent-message:{}:native-root:trusted-call",
                     "native-root".len()
@@ -2505,11 +2508,13 @@ mod control_tests {
             })
             .unwrap();
         let root = member(&owner, path, "native-root", "root-member", None).await;
-        root.mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-            id: crate::studio::delegation::EXTENSION.into(),
-            expected_revision: None,
-            payload: crate::studio::delegation::encode(Default::default()).unwrap(),
-        }])
+        root.mutate_extensions(vec![
+            any_agent::thread::extensions::ExtensionMutation::Put {
+                id: crate::studio::delegation::EXTENSION.into(),
+                expected_revision: None,
+                payload: crate::studio::delegation::encode(Default::default()).unwrap(),
+            },
+        ])
         .await
         .unwrap();
         owner
@@ -2619,7 +2624,7 @@ mod control_tests {
         use super::*;
         use crate::studio::StudioStore;
         use crate::test_support::storage::close_factory;
-        use pl_core::model::{
+        use any_agent::model::{
             DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
             ModelStepOutput, ModelToolCall, PreparedModelCall,
         };
@@ -2744,11 +2749,13 @@ mod control_tests {
             record.workspace_path = dir.path().to_string_lossy().into_owned();
             crate::test_support::storage::register_test_thread(&store, &record).await?;
             let root = member(&owner, dir.path(), "native-root", "native-root", None).await;
-            root.mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-                id: crate::studio::delegation::EXTENSION.into(),
-                expected_revision: None,
-                payload: crate::studio::delegation::encode(Default::default())?,
-            }])
+            root.mutate_extensions(vec![
+                any_agent::thread::extensions::ExtensionMutation::Put {
+                    id: crate::studio::delegation::EXTENSION.into(),
+                    expected_revision: None,
+                    payload: crate::studio::delegation::encode(Default::default())?,
+                },
+            ])
             .await?;
             let tool = frontend(host(&owner, "native-root"), AgentControlKind::Spawn);
             let prepared = pl_tool::binding::prepare_registration(
@@ -2772,13 +2779,13 @@ mod control_tests {
                 .await?;
             tokio::time::timeout(
                 std::time::Duration::from_secs(10),
-                root.run_turn(pl_core::thread::TurnInput {
+                root.run_turn(any_agent::thread::TurnInput {
                     turn_id: "publish".into(),
                     attempt_prefix: "attempt-publish".into(),
                     content: vec![ContextContent::Text {
                         text: Arc::from("spawn"),
                     }],
-                    max_model_steps: pl_core::thread::ModelStepLimit::Limited(3.try_into()?),
+                    max_model_steps: any_agent::thread::ModelStepLimit::Limited(3.try_into()?),
                     cancellation: Default::default(),
                 }),
             )
@@ -2791,7 +2798,7 @@ mod control_tests {
                 .collect::<Vec<_>>();
             assert_eq!(deliveries.len(), 1);
             let delivery = &deliveries[0];
-            let pl_core::thread::ToolOutcome::Failed(error) = &delivery.outcome else {
+            let any_agent::thread::ToolOutcome::Failed(error) = &delivery.outcome else {
                 panic!("publication rejection must remain a failed Native tool call: {delivery:?}");
             };
             assert!(error.source.is::<ControlError>(), "{error:?}");
@@ -2869,8 +2876,8 @@ mod future_sizes {
         // Inspect the real trait future, including its managed-operation handoff.
         // The closure is never called: no fixture resources or leaked host are needed.
         bounded(
-            "AgentHost spawn handoff",
-            |(host, context, request): (&'static AgentHost, AgentCallContext, AgentSpawn)| {
+            "StudioAgentHost spawn handoff",
+            |(host, context, request): (&'static StudioAgentHost, AgentCallContext, AgentSpawn)| {
                 host.spawn(context, request)
             },
         );

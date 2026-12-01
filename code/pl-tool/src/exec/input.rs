@@ -1,5 +1,5 @@
 //! Host mapping for the independent command validators.
-use pl_core::tool::opaque::ToolError;
+use any_agent::tool::opaque::ToolError;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -16,7 +16,7 @@ impl ExecInputError {
             .0
             .diagnostic_data()
             .map_err(ToolError::new)
-            .map(pl_core::tool::ToolOutput::json)
+            .map(any_agent::tool::ToolOutput::json)
         {
             Ok(output) => ToolError::new(self).with_output(output),
             Err(error) => error,

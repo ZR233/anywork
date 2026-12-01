@@ -286,7 +286,7 @@ impl StudioThreadFactory {
                 .map_err(|error| resource_error("decode restored workflow", error))?;
         }
         if cancellation.is_cancelled() {
-            return Err(pl_core::thread::ThreadError::Cancelled.into());
+            return Err(any_agent::thread::ThreadError::Cancelled.into());
         }
         let persistence_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", thread_id = id, stage = "persistence", "starting");
@@ -309,7 +309,7 @@ impl StudioThreadFactory {
             workspace: &prepared.workspace,
             preparation_guard: prepared.binding_guard.take(),
             agent_controls,
-            max_model_steps: pl_core::thread::ModelStepLimit::Unlimited,
+            max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
             id: id.into(),
             parent_id: None,
             route,
@@ -357,7 +357,7 @@ impl StudioThreadFactory {
 
 pub(super) fn root_delegation(
     thread: &crate::studio::ThreadRecord,
-    current: Option<&pl_core::thread::current::ThreadCurrent>,
+    current: Option<&any_agent::thread::current::ThreadCurrent>,
 ) -> Result<crate::DelegationSettings, ThreadAssemblyError> {
     match current {
         Some(current) => current

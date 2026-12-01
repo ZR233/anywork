@@ -40,11 +40,11 @@ use crate::{
     ChatAtom, ChatAtomLifecycle, ChatSourceLifecycle, ContentOwner, ContentRef, ContentTarget,
     PayloadData, Turn,
 };
-use input::{INPUT_FACT_BODY_KEY, InputAdmission, InputFact, input_event};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     thread::current::{RuntimeEpoch, ThreadCurrent, ThreadCurrentState},
 };
+use input::{INPUT_FACT_BODY_KEY, InputAdmission, InputFact, input_event};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -1119,7 +1119,7 @@ async fn verify_saved_pending_originals(
             .ok_or_else(|| {
                 HistoryError::Integrity("resident task has no durable schema 24 original".into())
             })?;
-        let durable: pl_core::thread::task::TaskRecord =
+        let durable: any_agent::thread::task::TaskRecord =
             serde_json::from_str(&row.try_get::<String>("", "task_payload")?)?;
         if durable != *resident
             || durable.revision
@@ -1846,7 +1846,7 @@ async fn read_product_container(reader: V24BodyReader) -> Result<Vec<u8>> {
     // read budget is shared with normal detail reads; historical payloads remain range-copied.
     let length = usize::try_from(reader.byte_length())
         .map_err(|_| HistoryError::Integrity("legacy metadata length exceeds usize".into()))?;
-    if length > pl_core::chat::MAX_READ_BYTES {
+    if length > crate::chat::MAX_READ_BYTES {
         return Err(HistoryError::Integrity(
             "schema 24 typed metadata exceeds the existing detail read budget".into(),
         ));
@@ -2147,7 +2147,7 @@ async fn read_legacy_product_blob(
         .ok_or_else(|| HistoryError::NotFound(key_value.to_owned()))?
         .try_get::<i64>("", "bytes")?;
     let length = db_u64(length, "typed product blob length")?;
-    if length > pl_core::chat::MAX_READ_BYTES as u64 {
+    if length > crate::chat::MAX_READ_BYTES as u64 {
         return Err(HistoryError::Integrity(
             "schema 24 typed display record exceeds the existing detail read budget".into(),
         ));
@@ -2360,7 +2360,7 @@ async fn import_turns<C: ConnectionTrait>(
                 row.try_get::<i64>("", "payload_bytes")?,
                 "history_turns.payload length",
             )?;
-            if payload_bytes > pl_core::chat::MAX_READ_BYTES as u64 {
+            if payload_bytes > crate::chat::MAX_READ_BYTES as u64 {
                 return Err(HistoryError::Integrity(
                     "schema 24 Turn payload exceeds the existing detail read budget".into(),
                 ));
@@ -2598,7 +2598,7 @@ async fn import_tool_tasks<C: ConnectionTrait>(
                 row.try_get::<i64>("", "revision")?,
                 "history_tool_tasks.revision",
             )?;
-            let task: pl_core::thread::task::TaskRecord =
+            let task: any_agent::thread::task::TaskRecord =
                 serde_json::from_str(&row.try_get::<String>("", "task_payload")?)?;
             if task.revision != revision || task.call_id != call_id {
                 return Err(HistoryError::Integrity(
@@ -2660,14 +2660,14 @@ async fn import_tool_tasks<C: ConnectionTrait>(
                 delivery_event.header.turn_id = Some(turn_id.clone());
                 delivery_event.header.call_id = Some(call_id.clone());
                 match &delivery.target {
-                    pl_core::thread::ToolDeliveryTarget::CallResult => {
+                    any_agent::thread::ToolDeliveryTarget::CallResult => {
                         delivery_event.header.source =
                             Some(HistorySource::ForegroundTurn { turn_id });
                     }
-                    pl_core::thread::ToolDeliveryTarget::Inbox { message_id } => {
+                    any_agent::thread::ToolDeliveryTarget::Inbox { message_id } => {
                         delivery_event.header.message_id = Some(message_id.clone());
                     }
-                    pl_core::thread::ToolDeliveryTarget::Nested { .. } => {}
+                    any_agent::thread::ToolDeliveryTarget::Nested { .. } => {}
                 }
                 if canonical.is_none() {
                     copy_vector_body(
@@ -2704,7 +2704,7 @@ async fn import_tool_tasks<C: ConnectionTrait>(
 
 async fn import_tool_resource_observation<C: ConnectionTrait>(
     import: &mut HistoryImport<'_, C>,
-    reference: &pl_core::context::ResourceReference,
+    reference: &any_agent::context::ResourceReference,
     call_id: &str,
     turn_id: &str,
     effect: u64,
@@ -2900,7 +2900,7 @@ async fn import_fact_receipts<C: ConnectionTrait>(
                 || pending_reviews
                     .insert(
                         fact.message.id.clone(),
-                        pl_core::context::content_hash(record.payload.content().as_bytes()),
+                        any_agent::context::content_hash(record.payload.content().as_bytes()),
                     )
                     .is_some()
             {
@@ -2931,7 +2931,7 @@ async fn import_fact_receipts<C: ConnectionTrait>(
             after = (item_id.clone(), revision);
             let kind: String = row.try_get("", "kind")?;
             let payload = row.try_get::<String>("", "payload")?;
-            if pl_core::context::content_hash(payload.as_bytes())
+            if any_agent::context::content_hash(payload.as_bytes())
                 != row.try_get::<String>("", "digest")?
             {
                 return Err(HistoryError::Integrity(
@@ -2955,7 +2955,7 @@ async fn import_fact_receipts<C: ConnectionTrait>(
                         );
                         continue;
                     };
-                    if expected_digest != &pl_core::context::content_hash(payload.as_bytes()) {
+                    if expected_digest != &any_agent::context::content_hash(payload.as_bytes()) {
                         return Err(HistoryError::Integrity(
                             "schema 24 pending review exception differs from its receipt".into(),
                         ));
@@ -3010,12 +3010,12 @@ async fn import_fact_receipts<C: ConnectionTrait>(
             }
             let business_id = match kind.as_str() {
                 "interaction" => {
-                    let durable: pl_core::thread::interactions::InteractionRecord =
+                    let durable: any_agent::thread::interactions::InteractionRecord =
                         serde_json::from_str(&payload)?;
                     durable.request.id
                 }
                 "permission" => {
-                    let durable: pl_core::thread::permissions::PermissionRecord =
+                    let durable: any_agent::thread::permissions::PermissionRecord =
                         serde_json::from_str(&payload)?;
                     durable.id
                 }
@@ -3994,7 +3994,7 @@ async fn verify_legacy_metadata(tx: &impl ConnectionTrait, database_id: &str) ->
                 "history_bodies.byte_length",
             )?;
             let bytes =
-                read_body_at_most(tx, &body_id, length, pl_core::chat::MAX_READ_BYTES).await?;
+                read_body_at_most(tx, &body_id, length, crate::chat::MAX_READ_BYTES).await?;
             let head: HistoryEntityHead = serde_json::from_slice(&bytes)?;
             verify_entity_head(tx, database_id, &head).await?;
         }
@@ -4312,7 +4312,7 @@ mod migration_tests {
         },
         resource_store::FileResourceStore,
     };
-    use pl_core::{
+    use any_agent::{
         context::{
             ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
             content_hash,
@@ -4404,9 +4404,7 @@ mod migration_tests {
                     .ok_or_else(|| {
                         HistoryError::Integrity("fixture completion sequence overflow".into())
                     })?;
-                Ok(Arc::new(pl_core::chat::ChatItem::complete(
-                    draft, append_seq,
-                )))
+                Ok(Arc::new(crate::chat::ChatItem::complete(draft, append_seq)))
             })
             .collect::<Result<Vec<_>>>()?;
         let execution_order = items.iter().map(|item| item.ordinal).max().unwrap_or(0);
@@ -5420,7 +5418,7 @@ mod migration_tests {
         assistant_id: &str,
         result_turn_id: &str,
     ) -> Result<()> {
-        use pl_core::model::ModelToolCall;
+        use any_agent::model::ModelToolCall;
         use pl_model::completion::ToolCall;
         use serde_json::json;
 
@@ -5499,7 +5497,7 @@ mod migration_tests {
         summary
             .pricing
             .estimated_costs
-            .push(pl_core::thread::UsageCost {
+            .push(any_agent::thread::UsageCost {
                 currency: "USD".into(),
                 amount: 1.25,
             });
@@ -5810,17 +5808,18 @@ mod migration_tests {
                 text: "original result".into()
             }]
         );
-        let receipt = pl_model::runtime::model_response_receipt(&pl_core::model::ModelStepOutput {
-            attempt_id: "source".into(),
-            base_context_revision: 1,
-            turn_action: Default::default(),
-            content: assistant.content.clone(),
-            tool_calls: assistant.tool_calls.clone(),
-            private_context: None,
-            usage: Default::default(),
-        })
-        .map_err(|error| HistoryError::Storage(error.into()))?
-        .expect("current model receipt");
+        let receipt =
+            pl_model::runtime::model_response_receipt(&any_agent::model::ModelStepOutput {
+                attempt_id: "source".into(),
+                base_context_revision: 1,
+                turn_action: Default::default(),
+                content: assistant.content.clone(),
+                tool_calls: assistant.tool_calls.clone(),
+                private_context: None,
+                usage: Default::default(),
+            })
+            .map_err(|error| HistoryError::Storage(error.into()))?
+            .expect("current model receipt");
         assert_eq!(receipt.binding.account_id, "fixture-account");
         let frozen_receipt_costs = receipt.response.accounting.estimated_costs();
         let [receipt_cost] = frozen_receipt_costs.as_slice() else {
@@ -5833,7 +5832,7 @@ mod migration_tests {
         assert_eq!(current.state.usage_summary.totals.inference_count, 4);
         assert_eq!(
             current.state.usage_summary.pricing.estimated_costs,
-            [pl_core::thread::UsageCost {
+            [any_agent::thread::UsageCost {
                 currency: "USD".into(),
                 amount: 1.25
             }]
@@ -6308,7 +6307,7 @@ mod migration_tests {
                     read_event_body_bytes(&reader, &detail, INPUT_FACT_BODY_KEY, Some(16 * 1024))
                         .await?
                         .expect("preserved admission body");
-                let saved: pl_core::context::OpaquePayload = serde_json::from_slice(&body)?;
+                let saved: any_agent::context::OpaquePayload = serde_json::from_slice(&body)?;
                 let saved: serde_json::Value = serde_json::from_str(saved.content())?;
                 assert_eq!(saved["kind"], "admission");
                 let value = &saved["value"];

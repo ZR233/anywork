@@ -1,6 +1,7 @@
 //! One-time evidence for text retained only in a schema-17 display summary.
 //! This reads original members and bounded content windows, never replays the old fold.
 use super::*;
+use crate::chat::ChatContentKey;
 use crate::studio::storage::history::{
     conversation::content::{self, CHUNK_BYTES, MANIFEST_BYTES},
     schema::{
@@ -9,7 +10,6 @@ use crate::studio::storage::history::{
     },
 };
 use crate::{ChatAtomKind, ChatContentRole, ContentTarget};
-use pl_core::chat::ChatContentKey;
 
 pub(super) async fn prove(
     db: &impl ConnectionTrait,

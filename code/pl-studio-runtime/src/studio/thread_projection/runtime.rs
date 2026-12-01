@@ -1,13 +1,13 @@
 //! Usage and product state are decoded by their producers, never inferred from tool text.
 use super::ProjectionError;
 use crate::{CacheUsageSummary, ThreadRuntimeSnapshot, ThreadRuntimeUsage};
-use pl_core::thread::ThreadSnapshot;
+use any_agent::thread::ThreadSnapshot;
 
 pub(in crate::studio) fn conversation_usage(
-    committed: &pl_core::thread::UsageSummary,
-    context: &pl_core::thread::UsageSummary,
-) -> pl_core::thread::UsageSummary {
-    pl_core::thread::UsageSummary {
+    committed: &any_agent::thread::UsageSummary,
+    context: &any_agent::thread::UsageSummary,
+) -> any_agent::thread::UsageSummary {
+    any_agent::thread::UsageSummary {
         applied_sequence: context.applied_sequence,
         binding: context.binding.clone(),
         context: context.context.clone(),
@@ -19,7 +19,7 @@ pub(in crate::studio) fn project_runtime(
     thread_id: &str,
     state: &ThreadSnapshot,
     updated_at: i64,
-    summary: &pl_core::thread::UsageSummary,
+    summary: &any_agent::thread::UsageSummary,
 ) -> Result<ThreadRuntimeSnapshot, ProjectionError> {
     let mode = state
         .extensions
@@ -74,7 +74,7 @@ fn project_with_mode(
     thread_id: &str,
     state: &ThreadSnapshot,
     updated_at: i64,
-    summary: &pl_core::thread::UsageSummary,
+    summary: &any_agent::thread::UsageSummary,
     mode: Option<&crate::mode::SavedThreadMode>,
 ) -> Result<ThreadRuntimeSnapshot, ProjectionError> {
     // Totals come from the Thread's cumulative summary, never from whatever attempts are still
@@ -133,7 +133,7 @@ fn project_with_mode(
                 .iter()
                 .rev()
                 .find(|delivery| delivery.output.extension_mutations().iter().any(|mutation| {
-                    matches!(mutation, pl_core::thread::extensions::ExtensionMutation::Put { id, payload, .. }
+                    matches!(mutation, any_agent::thread::extensions::ExtensionMutation::Put { id, payload, .. }
                         if id == "pl.tool.todo" && payload == &record.payload)
                 }))
                 .map_or_else(String::new, |delivery| delivery.call_id.clone());
@@ -188,19 +188,19 @@ fn project_with_mode(
                 point.id.clone(),
                 point.source_turn_id.clone(),
                 point.reason.map(|reason| match reason {
-                    pl_core::thread::ContinuationReason::UserStop => {
+                    any_agent::thread::ContinuationReason::UserStop => {
                         crate::ContinuationReason::UserStop
                     }
-                    pl_core::thread::ContinuationReason::HostShutdown => {
+                    any_agent::thread::ContinuationReason::HostShutdown => {
                         crate::ContinuationReason::HostShutdown
                     }
-                    pl_core::thread::ContinuationReason::ProcessInterrupted => {
+                    any_agent::thread::ContinuationReason::ProcessInterrupted => {
                         crate::ContinuationReason::ProcessInterrupted
                     }
-                    pl_core::thread::ContinuationReason::StepLimit => {
+                    any_agent::thread::ContinuationReason::StepLimit => {
                         crate::ContinuationReason::StepLimit
                     }
-                    pl_core::thread::ContinuationReason::ExecutionFailed => {
+                    any_agent::thread::ContinuationReason::ExecutionFailed => {
                         crate::ContinuationReason::ExecutionFailed
                     }
                 }),
@@ -223,7 +223,7 @@ fn project_with_mode(
     })
 }
 
-fn protocol_costs(costs: &[pl_core::thread::UsageCost]) -> Vec<crate::RuntimeCostAmount> {
+fn protocol_costs(costs: &[any_agent::thread::UsageCost]) -> Vec<crate::RuntimeCostAmount> {
     costs
         .iter()
         .map(|cost| crate::RuntimeCostAmount {

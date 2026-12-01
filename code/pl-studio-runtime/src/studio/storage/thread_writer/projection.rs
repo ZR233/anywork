@@ -2,7 +2,7 @@
 
 use crate::history::HistoryStore;
 use crate::studio::thread_projection::{LiveProjection, ProjectionSubject};
-use pl_core::thread::current::RuntimeEpoch;
+use any_agent::thread::current::RuntimeEpoch;
 use std::sync::Arc;
 
 use super::{HistoryChannel, PendingProjectionRetention, ProjectionRetention};
@@ -57,7 +57,7 @@ pub(super) async fn run(
                 if let Some(files) = &files {
                     for delivery in write.effect.deliveries.iter() {
                         if delivery.tool_id == pl_tool::file_display::TOOL_SHOW_FILES
-                            && matches!(delivery.outcome, pl_core::thread::ToolOutcome::Succeeded)
+                            && matches!(delivery.outcome, any_agent::thread::ToolOutcome::Succeeded)
                         {
                             match pl_tool::file_display::saved_file_display_receipt(
                                 delivery.output.details(),

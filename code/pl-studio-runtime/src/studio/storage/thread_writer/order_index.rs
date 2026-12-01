@@ -357,7 +357,7 @@ impl RuntimeOrderIndex {
     #[cfg(test)]
     pub(super) fn reserve_boundaries(
         &self,
-        effect: &pl_core::thread::ThreadEffectBatch,
+        effect: &any_agent::thread::ThreadEffectBatch,
         additional_bytes: u64,
     ) -> Result<()> {
         let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
@@ -367,7 +367,7 @@ impl RuntimeOrderIndex {
     pub(super) fn reserve_boundaries_locked(
         &self,
         state: &mut OrderIndexState,
-        effect: &pl_core::thread::ThreadEffectBatch,
+        effect: &any_agent::thread::ThreadEffectBatch,
         additional_bytes: u64,
     ) -> Result<()> {
         ensure!(
@@ -378,14 +378,14 @@ impl RuntimeOrderIndex {
             .inputs
             .iter()
             .filter_map(|change| match change {
-                pl_core::thread::input::InputChange::Accepted(record) => {
+                any_agent::thread::input::InputChange::Accepted(record) => {
                     Some(record.input.id.clone())
                 }
                 _ => None,
             })
             .collect::<Vec<_>>();
         if let Some(turn) = &effect.turn
-            && turn.state == pl_core::thread::TurnState::Running
+            && turn.state == any_agent::thread::TurnState::Running
         {
             ids.push(crate::studio::thread_projection::order::turn_id(
                 &turn.turn_id,
@@ -393,7 +393,7 @@ impl RuntimeOrderIndex {
         }
         let fresh_background = if matches!(
             effect.context,
-            Some(pl_core::thread::journal::ContextChange::Append { .. })
+            Some(any_agent::thread::journal::ContextChange::Append { .. })
         ) {
             crate::studio::thread_projection::order::background_receipts(effect)
                 .filter(|(_, receipt)| receipt.is_some())

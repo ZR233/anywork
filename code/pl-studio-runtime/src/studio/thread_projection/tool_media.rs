@@ -12,12 +12,12 @@
 use super::ProjectionError;
 use crate::resource_store::FileResourceStore;
 use crate::{AttachmentModality, ThreadAttachment};
-use anyhow::Context;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ResourceReader, ResourceReference},
     thread::ToolDelivery,
     tool::opaque::ToolError,
 };
+use anyhow::Context;
 use tokio_util::sync::CancellationToken;
 
 /// One archived media variant referenced by a persisted tool delivery.
@@ -254,7 +254,7 @@ pub(crate) async fn read_persisted_media(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_core::{thread::ToolOutcome, tool::ToolOutput};
+    use any_agent::{thread::ToolOutcome, tool::ToolOutput};
     use std::{io::Cursor, sync::Arc};
 
     #[tokio::test]

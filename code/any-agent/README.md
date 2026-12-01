@@ -1,0 +1,34 @@
+# any-agent
+
+`any-agent` 是糊来帮和外部 Rust 应用共用的原生 Agent SDK。它默认在内存运行，系统提示词和工具集均为空。调用方可以提供自己的指令、模型路由与工具，或者按需注册独立工具家族。
+
+首版以 Git revision 交付。在 `Cargo.toml` 中锁定到含本 crate 的完整提交。
+
+```toml
+[dependencies]
+any-agent = { git = "https://github.com/ZR233/anywork.git", rev = "<commit>" }
+```
+
+```rust,no_run
+use any_agent::{Agent, ModelTarget};
+
+async fn answer(api_key: String) -> Result<(), Box<dyn std::error::Error>> {
+    let agent = Agent::builder(ModelTarget::openai(api_key, "gpt-6-luna"))
+        .build()
+        .await?;
+    let turn = agent.prompt("用一句话解释光合作用。").await;
+    agent.close().await?;
+    println!("{}", turn?.text);
+    Ok(())
+}
+```
+
+使用现有账号目录时，先由宿主解析账号与路由，再用 `ModelTarget::from_route` 传入冻结结果。目录、路由和模型错误类型可从 `any_agent::model` 导入。宿主继续拥有凭据的读取与刷新。
+
+`#[any_agent::tool]` 和 `#[any_agent::tool_args]` 提供 typed 工具入口。`AgentBuilder::tool` 注册一个普通工具，`tool_with_options` 可声明审批策略。控制工具各有显式注册入口。`prompt().stream()` 可读文本增量、工具状态、交互与最终结果。丢弃流会结束读取，`interrupt` 会请求停止对应轮次。
+
+`Agent.host()` 使用同一个执行所有者。`apply_runtime_update` 返回安装回执。`observe` 获取同一次发布的快照与游标，后续提交按原顺序读取。出现 `EventGap` 时，有可靠存储的宿主可以补读历史，再从新的游标继续。内存中的历史窗口会移除老记录。
+
+`export_state()` 捕获逻辑状态。调用方可序列化和保存 `AgentState`，并用 `Agent::restore` 或 `Agent::restore_without_model` 恢复为暂停态。运行服务由宿主显式安装，History 交接和 Current 保存分别确认。使用 `close()` 等待执行和资源释放。
+
+从 `pl-core` 升级的宿主应分别迁移执行句柄、模型端口及历史查询。Studio 和 Mai 的旧库需走对应的离线迁移入口。保存与恢复约定见 [会话状态和历史](../../design/15-session-storage.md)，宿主与工具扩展见 [Agent SDK 契约](../../design/16-core-contracts.md)。

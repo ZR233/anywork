@@ -114,7 +114,7 @@ pub(super) fn lock_progress(inner: &Inner) -> std::sync::MutexGuard<'_, Progress
 }
 
 /// Encoded size of one effect, or `u64::MAX` when it cannot be encoded.
-fn encoded_bytes(effect: &pl_core::thread::ThreadEffectBatch) -> u64 {
+fn encoded_bytes(effect: &any_agent::thread::ThreadEffectBatch) -> u64 {
     effect
         .encode()
         .map_or(u64::MAX, |payload| payload.content().len() as u64)
@@ -271,7 +271,7 @@ impl ThreadStorageSink {
 
     pub(crate) async fn attach_isolated(
         history: HistoryStore,
-        thread: &pl_core::thread::ThreadHandle,
+        thread: &any_agent::thread::AgentHost,
         budget: Arc<AtomicU64>,
         files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,
     ) -> Result<Arc<HistoryChannel>> {
@@ -284,7 +284,9 @@ impl ThreadStorageSink {
         )
         .await?;
         if let Err(error) = thread
-            .attach_history(pl_core::thread::history_sink::HistorySinkHandle::new(sink))
+            .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
+                sink,
+            ))
             .await
         {
             channel.stop_and_join_for_deletion().await?;
@@ -301,7 +303,7 @@ impl ThreadStorageSink {
             super::super::coordinator::HistoryWriterRegistration,
         )>,
         standalone: Option<(
-            pl_core::thread::current::RuntimeEpoch,
+            any_agent::thread::current::RuntimeEpoch,
             Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
         )>,
     ) -> Result<Self> {
@@ -978,7 +980,9 @@ impl ThreadStorageSink {
                 report(&self.0, &progress);
                 self.0.changed.notify_one();
                 return Err(ColdStoreError {
-                    source: Box::new(pl_core::thread::cold::StorageAdmissionBackpressure(message)),
+                    source: Box::new(any_agent::thread::cold::StorageAdmissionBackpressure(
+                        message,
+                    )),
                 });
             }
             if let Err(error) = self.0.channel.order_index.reserve_boundaries_locked(
@@ -997,7 +1001,7 @@ impl ThreadStorageSink {
                     report(&self.0, &progress);
                     self.0.changed.notify_one();
                     return Err(ColdStoreError {
-                        source: Box::new(pl_core::thread::cold::StorageAdmissionBackpressure(
+                        source: Box::new(any_agent::thread::cold::StorageAdmissionBackpressure(
                             message,
                         )),
                     });
@@ -1059,9 +1063,9 @@ fn storage_error(message: &str) -> Arc<ColdStoreError> {
 ///
 /// Both sides are already typed values: this is a rename, not a classification. Core therefore never
 /// sees an error string that it would have to interpret to know what failed.
-fn storage_fault_kind(fault: crate::HistoryFault) -> pl_core::thread::cold::StorageFaultKind {
+fn storage_fault_kind(fault: crate::HistoryFault) -> any_agent::thread::cold::StorageFaultKind {
     use crate::HistoryFault;
-    use pl_core::thread::cold::StorageFaultKind;
+    use any_agent::thread::cold::StorageFaultKind;
     match fault {
         HistoryFault::QueueFull => StorageFaultKind::QueueFull,
         HistoryFault::WriteFailed => StorageFaultKind::WriteFailed,
@@ -1079,10 +1083,14 @@ pub(super) fn cold_error(message: &str) -> ColdStoreError {
     }
 }
 
-impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
-    fn fold_usage(&self, summary: &mut UsageSummary, effect: &pl_core::thread::ThreadEffectBatch) {
-        use pl_core::thread::AttemptOutcome;
-        use pl_core::usage::{UsageOutcome, UsageSource};
+impl any_agent::thread::history_sink::HistorySink for ThreadStorageSink {
+    fn fold_usage(
+        &self,
+        summary: &mut UsageSummary,
+        effect: &any_agent::thread::ThreadEffectBatch,
+    ) {
+        use any_agent::thread::AttemptOutcome;
+        use any_agent::usage::{UsageOutcome, UsageSource};
 
         if let Some(attempt) = &effect.attempt {
             summary.binding.clone_from(&attempt.usage_binding);
@@ -1147,14 +1155,14 @@ impl pl_core::thread::history_sink::HistorySink for ThreadStorageSink {
         &self,
         thread: &str,
         id: &str,
-    ) -> Result<Option<pl_core::thread::cold::DurableToolTask>, ColdStoreError> {
+    ) -> Result<Option<any_agent::thread::cold::DurableToolTask>, ColdStoreError> {
         if thread != self.0.thread_id {
             return Err(cold_error("tool task belongs to another Thread"));
         }
         async fn read(
             inner: &Inner,
             id: &str,
-        ) -> Result<Option<pl_core::thread::cold::DurableToolTask>> {
+        ) -> Result<Option<any_agent::thread::cold::DurableToolTask>> {
             let reader = inner.history.reader();
             let result = crate::studio::storage::tool_task::read(&reader, id).await;
             reader.close().await;

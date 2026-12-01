@@ -1,6 +1,6 @@
 //! Deliver only files selected by a committed display call.
+use any_agent::context::ResourceReader;
 use anyhow::{Result, ensure};
-use pl_core::context::ResourceReader;
 use pl_tool::file_display::FileDisplayResult;
 use tokio_util::sync::CancellationToken;
 
@@ -41,7 +41,7 @@ pub(crate) async fn deliver(
         };
         let result = async {
             let bytes = resources.read(resource.clone(), cancel.clone()).await?;
-            Ok::<_, pl_core::context::ResourceReadError>(
+            Ok::<_, any_agent::context::ResourceReadError>(
                 binding
                     .send_file(
                         &format!("{operation}:{index}"),

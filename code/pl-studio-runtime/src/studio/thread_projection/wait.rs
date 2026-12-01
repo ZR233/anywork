@@ -9,11 +9,11 @@ use crate::{
     ThreadToolState, ThreadWaitIntent, ThreadWaitPresentation, ThreadWaitState, ThreadWaitTarget,
     ThreadWaitTargetStatus, ThreadWaitTaskRule,
 };
-use pl_core::thread::{
+use any_agent::control::sleep::SleepInput;
+use any_agent::thread::{
     ThreadSnapshot,
     task::{TaskRecord, TaskStatus},
 };
-use pl_tool::session::SleepInput;
 use pl_tool::task_control::{WaitKind, WaitMode, WaitSpec, WaitStatus, WaitTaskRef, WaitTasksView};
 
 /// Projects one wait/sleep call from its canonical arguments, resident tasks and terminal result.

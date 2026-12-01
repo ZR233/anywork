@@ -1,7 +1,7 @@
 //! Model-bound context preparation and compaction admission.
 use std::collections::BTreeMap;
 
-use pl_core::{
+use any_agent::{
     model::{ModelError, ModelFailureKind, ToolCallMode},
     thread::{
         context_preparation::{
@@ -159,7 +159,7 @@ impl StudioCompaction {
             instruction_binding: instruction_repair.binding.clone(),
             rejected_mutations: Vec::new(),
             replacement: instruction_repair.replacement.as_ref().map(|repair| {
-                pl_core::thread::ReplaceContext {
+                any_agent::thread::ReplaceContext {
                     expected_revision: repair.expected_revision,
                     reason: repair.reason,
                     records: repair.records.clone(),
@@ -180,7 +180,7 @@ impl StudioCompaction {
             if source_context
                 .records
                 .iter()
-                .all(|record| record.source == pl_core::context::ContextSource::Instruction)
+                .all(|record| record.source == any_agent::context::ContextSource::Instruction)
             {
                 return Ok(unchanged(inputs));
             }
@@ -353,9 +353,9 @@ impl StudioCompaction {
     }
     fn handoff_source(
         &self,
-        records: &[pl_core::context::ContextRecord],
+        records: &[any_agent::context::ContextRecord],
         summary: Option<&pl_model::runtime::TextCompactionBinding>,
-    ) -> Result<Option<(ThreadModel, ResolvedModelRoute)>, pl_core::model::ModelError> {
+    ) -> Result<Option<(ThreadModel, ResolvedModelRoute)>, any_agent::model::ModelError> {
         use pl_model::config::{AccountId, ModelRouteConfig, ReasoningEffort};
         let Some(binding) = ThreadModel::latest_replay_binding(records, summary)? else {
             return Ok(None);
@@ -397,9 +397,9 @@ impl StudioCompaction {
         };
         resolve()
             .map(Some)
-            .map_err(|source| pl_core::model::ModelError {
+            .map_err(|source| any_agent::model::ModelError {
                 context_recovery: None,
-                kind: pl_core::model::ModelFailureKind::Unavailable,
+                kind: any_agent::model::ModelFailureKind::Unavailable,
                 details: None,
                 usage: Default::default(),
                 source: Some(source.into()),
@@ -445,7 +445,7 @@ impl CompactionCall {
 }
 
 fn active_text_summary(
-    records: &[pl_core::context::ContextRecord],
+    records: &[any_agent::context::ContextRecord],
     extensions: &BTreeMap<String, ExtensionRecord>,
 ) -> Option<pl_model::runtime::TextCompactionBinding> {
     let record = extensions.get(LATEST_RECEIPT)?;
@@ -464,17 +464,17 @@ fn active_text_summary(
     });
     origin.filter(|origin| records.iter().any(|record| {
         record.id == format!("compaction:{}", origin.inference_id)
-            && matches!(&record.source, pl_core::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
-            && record.content.iter().any(|content| matches!(content, pl_core::context::ContextContent::Text { .. }))
+            && matches!(&record.source, any_agent::context::ContextSource::Runtime { source_id } if source_id == "model.compaction")
+            && record.content.iter().any(|content| matches!(content, any_agent::context::ContextContent::Text { .. }))
     }))
 }
 
 fn exclude_workflow_tools(
-    request: &mut pl_core::model::ModelRequest,
+    request: &mut any_agent::model::ModelRequest,
     excluded_tool_ids: &[String],
 ) {
     // The capacity preview must describe exactly the tool plan the real step will use.
-    // `pl_core::tool::opaque::ToolPlan` derives declarations, solo identities and the
+    // `any_agent::tool::opaque::ToolPlan` derives declarations, solo identities and the
     // scheduling mode from one map, and applies `excluded_tool_ids` to that map before a
     // real call. Excluding a tool here therefore has to drop its exclusive-call identity
     // too, and keep the mode consistent with the retained set; otherwise the preview
@@ -508,9 +508,9 @@ fn exclude_workflow_tools(
 }
 
 // Reliable admission must complete before the auxiliary model can run.
-fn compaction_admission_error(source: pl_core::thread::ThreadError) -> ModelError {
+fn compaction_admission_error(source: any_agent::thread::ThreadError) -> ModelError {
     let kind = match &source {
-        pl_core::thread::ThreadError::Cancelled | pl_core::thread::ThreadError::Closed => {
+        any_agent::thread::ThreadError::Cancelled | any_agent::thread::ThreadError::Closed => {
             ModelFailureKind::Cancelled
         }
         _ => ModelFailureKind::Unavailable,
@@ -598,16 +598,16 @@ impl CompactionReceipt {
 
     pub(crate) fn into_payload(
         self,
-    ) -> Result<pl_core::context::OpaquePayload, pl_core::model::ModelError> {
+    ) -> Result<any_agent::context::OpaquePayload, any_agent::model::ModelError> {
         let payload = serde_json::to_string(&self).map_err(receipt_error)?;
-        pl_core::context::OpaquePayload::new("pl.studio.compaction", Self::VERSION, payload)
+        any_agent::context::OpaquePayload::new("pl.studio.compaction", Self::VERSION, payload)
             .map_err(receipt_error)
     }
 }
 fn receipt_mutation(
     expected_revision: Option<u64>,
     receipt: CompactionReceipt,
-) -> Result<ExtensionMutation, pl_core::model::ModelError> {
+) -> Result<ExtensionMutation, any_agent::model::ModelError> {
     let payload = receipt.into_payload()?;
     Ok(ExtensionMutation::Put {
         id: LATEST_RECEIPT.into(),
@@ -617,10 +617,10 @@ fn receipt_mutation(
 }
 pub(super) fn receipt_error(
     source: impl std::error::Error + Send + Sync + 'static,
-) -> pl_core::model::ModelError {
-    pl_core::model::ModelError {
+) -> any_agent::model::ModelError {
+    any_agent::model::ModelError {
         context_recovery: None,
-        kind: pl_core::model::ModelFailureKind::InvalidResponse,
+        kind: any_agent::model::ModelFailureKind::InvalidResponse,
         details: None,
         usage: Default::default(),
         source: Some(Box::new(source)),

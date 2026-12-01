@@ -1,7 +1,7 @@
 //! Native member activity derived from the original Thread snapshot.
 use crate::AgentState;
+use any_agent::thread::{ThreadLifecycle, ThreadSnapshot, TurnState};
 use anyhow::Result;
-use pl_core::thread::{ThreadLifecycle, ThreadSnapshot, TurnState};
 
 /// Whether this member has an unconsumed Resume token (stopped or interrupted, waiting for the
 /// main agent).
@@ -38,15 +38,17 @@ pub(super) fn project_execution(snapshot: &ThreadSnapshot) -> Option<crate::Agen
         crate::AgentExecution::new(
             execution.id.clone(),
             match execution.phase {
-                pl_core::thread::ExecutionPhase::Preparing => crate::AgentExecutionPhase::Preparing,
-                pl_core::thread::ExecutionPhase::AwaitingStorage => {
+                any_agent::thread::ExecutionPhase::Preparing => {
+                    crate::AgentExecutionPhase::Preparing
+                }
+                any_agent::thread::ExecutionPhase::AwaitingStorage => {
                     crate::AgentExecutionPhase::AwaitingStorage
                 }
-                pl_core::thread::ExecutionPhase::AwaitingAdmission => {
+                any_agent::thread::ExecutionPhase::AwaitingAdmission => {
                     crate::AgentExecutionPhase::AwaitingAdmission
                 }
-                pl_core::thread::ExecutionPhase::Running => crate::AgentExecutionPhase::Running,
-                pl_core::thread::ExecutionPhase::Stopping => crate::AgentExecutionPhase::Stopping,
+                any_agent::thread::ExecutionPhase::Running => crate::AgentExecutionPhase::Running,
+                any_agent::thread::ExecutionPhase::Stopping => crate::AgentExecutionPhase::Stopping,
             },
             execution.turn_id.clone(),
         )
@@ -69,7 +71,7 @@ fn agent_state(snapshot: &ThreadSnapshot) -> Result<AgentState> {
         ThreadLifecycle::Open => {}
     }
     if let Some(interaction) = snapshot.interactions.values().find(|interaction| {
-        interaction.state == pl_core::thread::interactions::InteractionState::Pending
+        interaction.state == any_agent::thread::interactions::InteractionState::Pending
     }) {
         return Ok(AgentState::WaitingInteraction(
             crate::WaitingInteractionAgentState::new(
@@ -79,7 +81,7 @@ fn agent_state(snapshot: &ThreadSnapshot) -> Result<AgentState> {
         ));
     }
     if let Some(permission) = snapshot.permissions.values().find(|permission| {
-        permission.state == pl_core::thread::permissions::PermissionState::Pending
+        permission.state == any_agent::thread::permissions::PermissionState::Pending
     }) {
         return Ok(AgentState::WaitingInteraction(
             crate::WaitingInteractionAgentState::new(

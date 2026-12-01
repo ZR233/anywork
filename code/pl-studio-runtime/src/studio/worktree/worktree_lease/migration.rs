@@ -1,6 +1,6 @@
 //! Lease schemas 2/3 retire branch identity and rebuild grants without touching physical Git.
+use any_agent::context::content_hash;
 use anyhow::{Context, Result, ensure};
-use pl_core::context::content_hash;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait,
     IntoActiveModel, QueryFilter, QueryOrder, TransactionTrait,

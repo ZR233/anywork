@@ -8,7 +8,7 @@ fn change(events: &ProductEventBus, token: &NativeAgentObservation, revision: u6
             Some(token),
             ThreadStatus::Idle,
             1,
-            &pl_core::thread::ThreadSnapshot {
+            &any_agent::thread::ThreadSnapshot {
                 observation_revision: revision,
                 ..Default::default()
             },

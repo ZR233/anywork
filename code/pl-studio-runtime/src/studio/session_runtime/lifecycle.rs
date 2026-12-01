@@ -63,7 +63,7 @@ impl SessionRuntime {
     pub(crate) fn finish_native_binding_installation(
         &self,
         resources: &Arc<crate::session::NativeResources>,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
     ) {
         if resources.binding().is_some() {
             resources.observe_binding(thread.runtime_binding());

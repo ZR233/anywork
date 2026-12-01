@@ -4,7 +4,7 @@ use crate::completion::{
     CompletionRequest, CompletionResponse, Message, MessageContent, MessageRole, ModelContextItem,
     ToolCall, ToolCallPolicy, ToolSpec, tool_definition_to_spec,
 };
-use pl_core::{
+use pl_model_types::{
     context::{ContextContent, ContextSource, OpaquePayload},
     model::{
         ModelError, ModelFailureKind, ModelRequest, ModelStepOutput, ModelToolCall,
@@ -196,7 +196,7 @@ pub(super) fn receipt(
 }
 
 pub(super) fn record_receipt(
-    record: &pl_core::context::ContextRecord,
+    record: &pl_model_types::context::ContextRecord,
 ) -> Result<Option<super::receipt::ModelResponseReceipt>, ModelError> {
     for content in &record.content {
         if let ContextContent::Opaque { payload } = content
@@ -297,11 +297,11 @@ pub(super) fn declarations(
 /// replacement can never silently drop the current sequential/solo constraints.
 fn tool_scheduling_rules(request: &ModelRequest) -> Result<Vec<String>, ModelError> {
     let mut rules = Vec::new();
-    if request.tool_call_mode == pl_core::model::ToolCallMode::Sequential {
+    if request.tool_call_mode == pl_model_types::model::ToolCallMode::Sequential {
         rules.push("Call at most one tool in each model response. Wait for its result before making another tool call.".to_owned());
     }
     if !request.solo_tool_ids.is_empty()
-        && request.tool_call_mode == pl_core::model::ToolCallMode::Parallel
+        && request.tool_call_mode == pl_model_types::model::ToolCallMode::Parallel
     {
         let names = request
             .solo_tool_ids
@@ -396,7 +396,7 @@ pub(super) fn request(
                 ..
             } = &record.source
                 && (*revision == 0
-                    || pl_core::context::content_hash(text.as_bytes()) != *content_hash)
+                    || pl_model_types::context::content_hash(text.as_bytes()) != *content_hash)
             {
                 return Err(invalid(
                     "invalid instruction snapshot revision or content hash",
@@ -525,7 +525,7 @@ pub(super) fn request(
                     )
                 {
                     return Err(super::failure(
-                        pl_core::model::ModelFailureKind::IncompatibleContext,
+                        pl_model_types::model::ModelFailureKind::IncompatibleContext,
                         super::AdapterError::Content(
                             "native reasoning belongs to an incompatible provider, account, or model family",
                         ),
@@ -745,9 +745,9 @@ fn response_inner(
         .is_commentary_only()
         .map_err(|error| failure(ModelFailureKind::InvalidResponse, error))?
     {
-        pl_core::model::ModelTurnAction::Continue
+        pl_model_types::model::ModelTurnAction::Continue
     } else {
-        pl_core::model::ModelTurnAction::Finish
+        pl_model_types::model::ModelTurnAction::Finish
     };
     let bindings = response
         .tool_calls

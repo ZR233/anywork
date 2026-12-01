@@ -12,7 +12,7 @@ pub struct CompletionResponseSnapshot {
     output: Vec<CompletionResponseOutputSnapshot>,
     accounting: crate::model::InferenceAccounting,
     usage_is_terminal: bool,
-    settlements: Vec<pl_core::context::OpaquePayload>,
+    settlements: Vec<pl_model_types::context::OpaquePayload>,
     timing: Option<crate::completion::InferenceTiming>,
 }
 
@@ -46,7 +46,7 @@ impl CompletionResponseSnapshot {
     /// Every observed sub-attempt's immutable settlement, including failed attempts.
     /// A durable host has already acknowledged these through its bound delivery capability;
     /// reading this view does not create another billing contribution.
-    pub fn settlements(&self) -> &[pl_core::context::OpaquePayload] {
+    pub fn settlements(&self) -> &[pl_model_types::context::OpaquePayload] {
         &self.settlements
     }
 

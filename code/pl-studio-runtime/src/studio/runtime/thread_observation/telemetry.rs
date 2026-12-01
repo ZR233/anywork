@@ -1,7 +1,7 @@
 //! Product read model of the most recent comparable transport usage samples.
 
 use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
-use pl_core::{
+use any_agent::{
     thread::{ApiStatsBatch, ApiStatsObservation, AttemptStatus, ExecutionPhase, ThreadSnapshot},
     usage::{UsageStatus, analyze_usage},
 };
@@ -96,7 +96,7 @@ impl LiveTelemetry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pl_core::{model::ModelUsage, thread::current::RuntimeEpoch};
+    use any_agent::{model::ModelUsage, thread::current::RuntimeEpoch};
 
     #[test]
     fn live_rate_uses_two_samples_from_the_same_transport_attempt() {

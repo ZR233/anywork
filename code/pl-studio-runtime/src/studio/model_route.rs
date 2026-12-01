@@ -1,10 +1,10 @@
 //! Durable model selectors are separate from the physical provider binding resolved at runtime.
 
-use anyhow::{Context, Result, bail};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     thread::{ThreadSnapshot, extensions::ExtensionRecord},
 };
+use anyhow::{Context, Result, bail};
 use pl_model::config::{AccountId, ModelRouteConfig, ReasoningEffort};
 
 pub(crate) const MODEL_ROUTE_EXTENSION: &str = "studio.model-route";

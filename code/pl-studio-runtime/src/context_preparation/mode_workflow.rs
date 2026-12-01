@@ -1,5 +1,5 @@
 //! Freezes mode and workflow inputs together for one turn.
-use pl_core::thread::{
+use any_agent::thread::{
     context_preparation::ContextPreparationRequest, extensions::ExtensionMutation,
 };
 
@@ -16,7 +16,7 @@ pub(super) struct ModePreparation {
 pub(super) fn freeze_mode_for_turn(
     request: &mut ContextPreparationRequest,
     modes: Option<&crate::mode::ThreadModeManager>,
-) -> Result<ModePreparation, pl_core::model::ModelError> {
+) -> Result<ModePreparation, any_agent::model::ModelError> {
     let Some(modes) = modes.filter(|_| {
         !request
             .extensions
@@ -71,7 +71,7 @@ pub(super) fn freeze_mode_for_turn(
     let expected_revision = record.revision;
     std::sync::Arc::make_mut(&mut request.extensions).insert(
         crate::mode::MODE_EXTENSION.into(),
-        pl_core::thread::extensions::ExtensionRecord {
+        any_agent::thread::extensions::ExtensionRecord {
             revision: expected_revision,
             payload: payload.clone(),
         },
@@ -92,7 +92,7 @@ pub(super) fn freeze_mode_for_turn(
 pub(super) fn prepare_workflow(
     request: &mut ContextPreparationRequest,
     mode: &crate::mode::RegisteredThreadMode,
-) -> Result<Option<ExtensionMutation>, pl_core::model::ModelError> {
+) -> Result<Option<ExtensionMutation>, any_agent::model::ModelError> {
     let record = request
         .extensions
         .get(crate::workflow_tool::WORKFLOW_EXTENSION);
@@ -128,7 +128,7 @@ pub(super) fn prepare_workflow(
     }
     std::sync::Arc::make_mut(&mut request.extensions).insert(
         crate::workflow_tool::WORKFLOW_EXTENSION.into(),
-        pl_core::thread::extensions::ExtensionRecord {
+        any_agent::thread::extensions::ExtensionRecord {
             revision: expected_revision.unwrap_or(0),
             payload: payload.clone(),
         },

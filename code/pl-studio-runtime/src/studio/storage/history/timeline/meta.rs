@@ -11,6 +11,7 @@ use super::super::descriptor::{
     TimelineUserInputState,
 };
 use super::super::frozen::ChatItem;
+use crate::chat::ChatError;
 use crate::{
     AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, ThreadAgentState, ThreadContentLifecycle,
     ThreadInferenceState, ThreadToolOutput, ThreadToolState, ThreadToolUserInput,
@@ -18,7 +19,6 @@ use crate::{
 };
 use crate::{ExecutionItem, ExecutionShape};
 use anyhow::Result;
-use pl_core::chat::ChatError;
 use serde::{Deserialize, Serialize};
 
 use crate::plan_tool::{
@@ -69,7 +69,7 @@ pub(in crate::studio::storage::history) fn plan_completion(
         .map(|q| q.question.clone());
     let identity = input.plan_document();
     if let (Some(document), Some(identity)) = (&document, identity)
-        && pl_core::context::content_hash(document.as_bytes()) != identity.content_hash
+        && any_agent::context::content_hash(document.as_bytes()) != identity.content_hash
     {
         return Err(
             ChatError::Conflict("plan document hash does not match confirmation".into()).into(),

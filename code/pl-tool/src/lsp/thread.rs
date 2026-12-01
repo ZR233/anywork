@@ -1,10 +1,10 @@
 //! Dynamic LSP invocation without a product session or mutable tool call context.
 use crate::workspace::ToolWorkspace;
-use pl_agent_tool::Tool as _;
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     tool::{ToolOutput, opaque::ToolError},
 };
+use pl_agent_tool::Tool as _;
 use pl_lsp::{query::LspQuery, runtime::LspRuntimeRegistry};
 use pl_tool_lsp::support::{
     CapabilityReader, LspContext, Operation, QueryRequest, QueryResult, QueryService, StatusReader,
@@ -49,7 +49,7 @@ impl LspPathBinding {
         &self,
         path: std::path::PathBuf,
         operation: pl_lsp::query::LspQueryOperation,
-        grant: &pl_core::tool::execution_policy::ExecutionGrant,
+        grant: &any_agent::tool::execution_policy::ExecutionGrant,
     ) -> Result<std::path::PathBuf, ToolError> {
         use crate::workspace_file::WorkspaceFileBackend;
         let granted = self.files.for_grant(grant);
@@ -111,10 +111,10 @@ impl ThreadLspTool {
 }
 
 impl pl_agent_tool::Tool for ThreadLspTool {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -135,7 +135,7 @@ impl ThreadLspTool {
         &self,
         input: OpaquePayload,
         cancellation: tokio_util::sync::CancellationToken,
-        grant: pl_core::tool::execution_policy::ExecutionGrant,
+        grant: any_agent::tool::execution_policy::ExecutionGrant,
     ) -> Result<ToolOutput, ToolError> {
         if input.format() != "application/json" || input.version() != 1 {
             return Err(ToolError::new(crate::tool_error(
@@ -144,7 +144,7 @@ impl ThreadLspTool {
             )));
         }
         if cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let service = ThreadLspPort {
             registry: self.registry.clone(),
@@ -163,7 +163,7 @@ impl ThreadLspTool {
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::status::StatusError::Cancelled => {
-                            ToolError::new(pl_core::thread::ThreadError::Cancelled)
+                            ToolError::new(any_agent::thread::ThreadError::Cancelled)
                         }
                         error => ToolError::new(error),
                     })?;
@@ -177,7 +177,7 @@ impl ThreadLspTool {
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::capabilities::CapabilitiesError::Cancelled => {
-                            ToolError::new(pl_core::thread::ThreadError::Cancelled)
+                            ToolError::new(any_agent::thread::ThreadError::Cancelled)
                         }
                         error => ToolError::new(error),
                     })?;
@@ -190,7 +190,7 @@ impl ThreadLspTool {
                     .await
                     .map_err(|error| match error {
                         pl_tool_lsp::query::QueryError::Cancelled => {
-                            ToolError::new(pl_core::thread::ThreadError::Cancelled)
+                            ToolError::new(any_agent::thread::ThreadError::Cancelled)
                         }
                         pl_tool_lsp::query::QueryError::Path(error) => error,
                         error => ToolError::new(error),
@@ -209,7 +209,7 @@ impl ThreadLspTool {
 struct ThreadLspPort {
     registry: LspRuntimeRegistry,
     paths: LspPathBinding,
-    grant: pl_core::tool::execution_policy::ExecutionGrant,
+    grant: any_agent::tool::execution_policy::ExecutionGrant,
 }
 impl StatusReader for ThreadLspPort {
     type Error = ToolError;

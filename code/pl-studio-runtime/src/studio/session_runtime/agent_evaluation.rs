@@ -1,8 +1,7 @@
 //! Final evaluations are owned operations, not cancellable tool-side SQL futures.
 use super::{SessionRuntime, owner::StudioSessionOwner};
 use crate::{AgentEvaluation, EvaluateAgentReceipt, EvaluateAgentRequest};
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
     context::AgentMessageKind,
     thread::{
         ThreadLifecycle, ThreadSnapshot, ToolDelivery, ToolDeliveryTarget, TurnState,
@@ -13,6 +12,7 @@ use pl_core::{
         task::{TaskRecord, TaskStatus},
     },
 };
+use anyhow::{Context, Result, ensure};
 
 impl StudioSessionOwner {
     async fn evaluate_final(
@@ -196,7 +196,7 @@ impl SessionRuntime {
                 caller.clone(),
                 format!(
                     "evaluate:{}",
-                    pl_core::context::content_hash(serde_json::to_string(&request)?.as_bytes())
+                    any_agent::context::content_hash(serde_json::to_string(&request)?.as_bytes())
                 ),
                 move || {
                     owner.ensure_agent_admission_open(&root)?;
@@ -225,8 +225,7 @@ impl SessionRuntime {
 #[cfg(test)]
 mod tests {
     use super::validate_idle;
-    use anyhow::Result;
-    use pl_core::{
+    use any_agent::{
         context::{AgentMessageKind, ContextContent, OpaquePayload},
         model::ModelToolCall,
         thread::{
@@ -236,6 +235,7 @@ mod tests {
         },
         tool::ToolOutput,
     };
+    use anyhow::Result;
     use std::sync::Arc;
 
     fn task_record(call_id: &str, status: TaskStatus, acknowledged: bool) -> TaskRecord {
@@ -336,7 +336,7 @@ mod tests {
                                 "call-fail",
                                 "task-result:3",
                                 ToolOutcome::Failed(Arc::new(
-                                    pl_core::tool::opaque::ToolError::new(std::io::Error::other(
+                                    any_agent::tool::opaque::ToolError::new(std::io::Error::other(
                                         "boom",
                                     )),
                                 )),

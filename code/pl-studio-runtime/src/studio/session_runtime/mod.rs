@@ -8,9 +8,9 @@ pub(crate) use crate::thread_assembler::{
     Reservation, SessionRuntime, State, ThreadAssemblyError, WorkspaceBindingAdmission,
     WorkspacePreparationOwner, children, observation, tools,
 };
-pub(crate) use agents::AgentHost;
+pub(crate) use agents::StudioAgentHost;
+use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle};
 pub(crate) use close_storage::CloseStorage;
-use pl_core::thread::{ThreadError, ThreadHandle, ThreadLifecycle};
 use std::sync::Arc;
 pub(crate) mod acp;
 pub(crate) mod agent_close;

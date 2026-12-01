@@ -174,7 +174,7 @@ impl StudioRuntime {
             }
             for path in found.difference(&known) {
                 issues.push(StudioRecoveryIssue {
-                    id: format!("unregistered-worktree:{}:{}", project.id, pl_core::context::content_hash(path.to_string_lossy().as_bytes())),
+                    id: format!("unregistered-worktree:{}:{}", project.id, any_agent::context::content_hash(path.to_string_lossy().as_bytes())),
                     scope: StudioRecoveryIssueScope::Project, category: StudioRecoveryIssueCategory::Repository,
                     impact: StudioRecoveryImpact::Advisory,
                     action: StudioRecoveryIssueAction::Retry, workspace_id: Some(project.id.clone()), thread_id: None,

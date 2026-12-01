@@ -5,7 +5,7 @@ use crate::mode::{
 };
 use crate::studio::thread::register_builtins;
 use crate::workflow_tool::new_run;
-use pl_core::thread::extensions::{ExtensionMutation, ExtensionRecord};
+use any_agent::thread::extensions::{ExtensionMutation, ExtensionRecord};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;

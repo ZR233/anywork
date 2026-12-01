@@ -2,11 +2,11 @@
 use super::{ContentError, InputView, ProjectionError, input_view};
 use crate::{ExecutionItem, ExecutionShape};
 use crate::{MessagePresentation, ThreadContentLifecycle, ThreadTextChannel, ThreadTextItem};
-use pl_core::thread::input::InputState;
+use any_agent::thread::input::InputState;
 
 pub(super) fn project_input(
     thread_id: &str,
-    input: &pl_core::thread::input::InputRecord,
+    input: &any_agent::thread::input::InputRecord,
     ordinal: u64,
     created_at: i64,
     revision: u64,
@@ -54,7 +54,7 @@ pub(in crate::studio) enum InputProjection {
 }
 
 pub(in crate::studio) fn project_input_shape(
-    input: &pl_core::thread::input::InputRecord,
+    input: &any_agent::thread::input::InputRecord,
     lifecycle: ThreadContentLifecycle,
     timestamp: i64,
     projection: InputProjection,

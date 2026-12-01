@@ -438,7 +438,7 @@ pub fn child_path(receipt: &serde_json::Value) -> Result<&Path> {
 pub struct Saved {
     pub path: PathBuf,
     pub root: PathBuf,
-    pub current: pl_core::thread::current::ThreadCurrent,
+    pub current: any_agent::thread::current::ThreadCurrent,
     pub current_bytes: Vec<u8>,
 }
 
@@ -462,7 +462,7 @@ pub fn find_saved(home: &Path, id: &str) -> Result<Option<Saved>> {
                 continue;
             }
             let current_bytes = std::fs::read(entry.path())?;
-            let current: pl_core::thread::current::ThreadCurrent =
+            let current: any_agent::thread::current::ThreadCurrent =
                 serde_json::from_slice(&current_bytes)?;
             if current.thread_id != id {
                 continue;

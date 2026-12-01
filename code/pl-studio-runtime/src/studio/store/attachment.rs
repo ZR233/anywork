@@ -82,7 +82,7 @@ impl StudioStore {
     pub(in crate::studio) async fn retain_attachment_resource(
         &self,
         record: &AttachmentRecord,
-    ) -> Result<pl_core::context::ResourceReference> {
+    ) -> Result<any_agent::context::ResourceReference> {
         let session = self.registered_session_paths(&record.thread_id)?;
         let source = resolve_attachment_host_path(&session, &record.blob_relative_path)?;
         super::session_layout::safe_path(&self.paths, &source).await?;

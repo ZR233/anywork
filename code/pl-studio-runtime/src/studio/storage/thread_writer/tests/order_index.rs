@@ -1,7 +1,7 @@
 use super::storage_fault_tests::{register_test_thread, test_thread, ticket, visible_input_ticket};
 use super::*;
-use pl_core::thread::history_sink::HistorySink;
-use pl_core::{
+use any_agent::thread::history_sink::HistorySink;
+use any_agent::{
     context::{ContextRecord, ContextSource},
     thread::{
         journal::ContextChange,
@@ -37,13 +37,13 @@ fn fresh_background_ack_reserves_identity_without_claiming_completion() -> Resul
             call_id: call_id.into(),
             tool_id: "exec".into(),
         },
-        content: vec![pl_core::context::ContextContent::Text {
+        content: vec![any_agent::context::ContextContent::Text {
             text: "accepted".into(),
         }],
         tool_calls: Vec::new(),
         tool_data: Default::default(),
     };
-    let effect = pl_core::thread::ThreadEffectBatch {
+    let effect = any_agent::thread::ThreadEffectBatch {
         thread_id: "thread".into(),
         sequence: 2,
         committed_at: 2,
@@ -299,7 +299,7 @@ async fn full_process_budget_rejects_the_continuous_ticket_without_appending_it(
     assert!(
         error
             .source
-            .is::<pl_core::thread::cold::StorageAdmissionBackpressure>()
+            .is::<any_agent::thread::cold::StorageAdmissionBackpressure>()
     );
     let status = channel.subscribe().borrow().clone();
     assert_eq!(status.admitted_sequence, 0);

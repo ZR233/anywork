@@ -1,13 +1,13 @@
 //! Selected ImagesClient capability and historical generation receipts for Anywork.
 use crate::media::{DomainMediaHost, ToolMediaHost, domain_error, image_limits};
-use pl_agent_tool::typed::TypedTool;
-use pl_core::{
+use any_agent::{
     context::ContextContent,
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolError},
     },
 };
+use pl_agent_tool::typed::TypedTool;
 use pl_model_openai::images::{ImageGenerationBackground, ImageGenerationRequest, ImagesClient};
 pub use pl_tool_media::generate_image::Input as ImageGenerationInput;
 use std::sync::Arc;
@@ -20,7 +20,7 @@ pub struct ImageGenerationReceipt {
     pub prompt: String,
     pub transparent_background: bool,
     pub media_type: String,
-    pub original: pl_core::context::ResourceReference,
+    pub original: any_agent::context::ResourceReference,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub revised_prompt: Option<String>,
     pub model_width: Option<u32>,

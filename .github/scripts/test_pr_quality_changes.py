@@ -44,7 +44,7 @@ class PlanFromPathsTest(unittest.TestCase):
             "./.agents/skills/rust-code-quality/SKILL.md",
             ".agents/skills/rust-code-quality/agents/openai.yaml",
             ".claude/skills/slint/SKILL.md",
-            "code/pl-core/README.md",
+            "code/any-agent/README.md",
             "code/tools/filesystem/README.md",
             "code/anywork_client/README.md",
             "docker/linux/README.md",
@@ -122,7 +122,7 @@ class PlanFromPathsTest(unittest.TestCase):
         self.assertFalse(installer["linux_native"])
         for path in (
             "design/24-testing.md",
-            "code/pl-core/tests/chat_page.rs",
+            "code/any-agent/tests/chat_page.rs",
             "code/anywork/test/ui/example_test.dart",
             "studio-version.txt",
         ):
@@ -131,7 +131,7 @@ class PlanFromPathsTest(unittest.TestCase):
 
     def test_rust_desktop_dependencies_require_the_replacement_suite(self):
         for path in (
-            "code/pl-core/src/thread/runner.rs",
+            "code/any-agent/src/thread/runner.rs",
             "code/pl-model/Cargo.toml",
             "code/model-protocols/pl-model-openai/src/lib.rs",
             "code/pl-model-auth/src/chatgpt/session.rs",
@@ -150,9 +150,9 @@ class PlanFromPathsTest(unittest.TestCase):
 
     def test_rust_tests_and_their_support_need_no_gui_or_bundled_helpers(self):
         for path in (
-            "code/pl-core/tests/chat_page.rs",
-            "code/pl-core/tests/support/mod.rs",
-            "code/pl-core/tests/fixtures/history.json",
+            "code/any-agent/tests/chat_page.rs",
+            "code/any-agent/tests/support/mod.rs",
+            "code/any-agent/tests/fixtures/history.json",
             "code/pl-model/tests/protocol_wire.rs",
             "code/model-protocols/pl-model-runtime/tests/http_lifecycle.rs",
             "code/pl-studio-runtime/tests/runtime_live_tool_skill.rs",
@@ -168,9 +168,9 @@ class PlanFromPathsTest(unittest.TestCase):
                 self.assertNotIn("linux-inputs", plan["required_jobs"])
         # Names alone do not prove that Rust excludes a module from production.
         for path in (
-            "code/pl-core/Cargo.toml",
-            "code/pl-core/src/chat/tests.rs",
-            "code/pl-core/src/chat/tests/mod.rs",
+            "code/any-agent/Cargo.toml",
+            "code/any-agent/src/chat/tests.rs",
+            "code/any-agent/src/chat/tests/mod.rs",
             "code/pl-studio-runtime/src/session/mod.rs",
             "code/anywork/rust/src/api/studio/handlers/chat.rs",
         ):
@@ -318,8 +318,8 @@ class PlanFromPathsTest(unittest.TestCase):
 
     def test_mixed_paths_union_responsibilities(self):
         paths = [
-            "code/pl-core/tests/chat_page.rs",
-            "code/pl-core/src/lib.rs",
+            "code/any-agent/tests/chat_page.rs",
+            "code/any-agent/src/lib.rs",
             "code/anywork/test/ui/example_test.dart",
             "code/anywork_client/test/timeline_tail_test.dart",
             "design/24-testing.md",
@@ -386,11 +386,11 @@ class ChangedPathsTest(unittest.TestCase):
 
     def test_moves_include_source_and_destination_responsibilities(self):
         paths = parse_name_status([
-            "R100", "code/pl-core/tests/old.rs", "code/anywork/integration_test/new_test.dart",
+            "R100", "code/any-agent/tests/old.rs", "code/anywork/integration_test/new_test.dart",
             "M", "design/24-testing.md",
         ])
         self.assertEqual(paths, [
-            "code/pl-core/tests/old.rs", "code/anywork/integration_test/new_test.dart",
+            "code/any-agent/tests/old.rs", "code/anywork/integration_test/new_test.dart",
             "design/24-testing.md",
         ])
         plan = plan_from_paths(paths, event_name="push")
@@ -402,7 +402,7 @@ class ChangedPathsTest(unittest.TestCase):
     def test_documentation_renames_and_copies_stay_light(self):
         paths = parse_name_status([
             "R100", "design/a.md", "design/b.md",
-            "C060", "README.md", "code/pl-core/README.md",
+            "C060", "README.md", "code/any-agent/README.md",
         ])
         plan = plan_from_paths(paths, event_name="push")
         self.assertEqual(plan["plan"], "docs-only")

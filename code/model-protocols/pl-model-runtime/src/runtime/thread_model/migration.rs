@@ -13,14 +13,14 @@ use crate::{
     protocol::{ProtocolId, WireApi},
 };
 use pl_agent_tool::ToolDefinition;
-use pl_core::{
+use pl_model_types::{
     context::ContextContent,
     model::{
         AggregateChannel, ModelFailureKind, ModelProgress, ObservedPart, ObservedPartIdentity,
         ProviderPartIdentity,
     },
 };
-pub use pl_core::{context::OpaquePayload, model::ModelError};
+pub use pl_model_types::{context::OpaquePayload, model::ModelError};
 use serde::Deserialize;
 use std::sync::Arc;
 const LEGACY_FAILURE_RECEIPT_VERSION_V3: u32 = 3;
@@ -306,9 +306,9 @@ pub struct AssistantFrameUpgrade {
 /// Upgrades one saved Core assistant record using its canonical committed output identity.
 /// The enclosing recovery operation owns the returned call-reference changes.
 pub fn upgrade_saved_assistant_record(
-    record: &mut pl_core::context::ContextRecord,
+    record: &mut pl_model_types::context::ContextRecord,
 ) -> Result<std::collections::BTreeMap<String, String>, ModelError> {
-    use pl_core::context::{ContextContent, ContextSource};
+    use pl_model_types::context::{ContextContent, ContextSource};
     let mut frames = record
         .content
         .iter()
@@ -1036,7 +1036,7 @@ fn decode_failure(payload: &OpaquePayload) -> Result<ModelFailureReceipt, ModelE
 }
 
 use super::{codec::AssistantFrame, failure};
-use pl_core::model::ModelToolCall;
+use pl_model_types::model::ModelToolCall;
 const FRAME_VERSION: u32 = 5;
 const LEGACY_FRAME_VERSION_V3: u32 = 3;
 const LEGACY_FRAME_VERSION_V2: u32 = 2;

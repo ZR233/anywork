@@ -26,7 +26,7 @@ pub(super) enum PendingMutation {
 
 pub(super) struct PendingReconcile {
     pub(super) servers: BTreeMap<String, EffectiveMcpServerConfig>,
-    pub(super) config_authority: Option<pl_core::tool::opaque::ToolAuthorization>,
+    pub(super) config_authority: Option<any_agent::tool::opaque::ToolAuthorization>,
     pub(super) reset_scope: Option<McpResetScope>,
     pub(super) reply: tokio::sync::oneshot::Sender<Result<()>>,
 }
@@ -80,7 +80,7 @@ pub(super) async fn prepare_generation(
     connector: McpConnector,
     generation_id: McpGeneration,
     servers: BTreeMap<String, EffectiveMcpServerConfig>,
-    config_authority: Option<pl_core::tool::opaque::ToolAuthorization>,
+    config_authority: Option<any_agent::tool::opaque::ToolAuthorization>,
     mut reusable: BTreeMap<String, RuntimeServer>,
     cancel: CancellationToken,
 ) -> RuntimeGeneration {

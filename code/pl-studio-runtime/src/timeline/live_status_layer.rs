@@ -12,8 +12,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use pl_core::model::{ModelRecoveryPhase, ToolProgress};
-use pl_core::thread::{CoreLiveEvent, ExecutionPhase};
+use any_agent::model::{ModelRecoveryPhase, ToolProgress};
+use any_agent::thread::{CoreLiveEvent, ExecutionPhase};
 
 use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 

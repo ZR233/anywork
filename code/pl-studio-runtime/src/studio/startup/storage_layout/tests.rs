@@ -790,7 +790,7 @@ async fn building_fresh_staging_resumes_product_and_documents_before_calls() -> 
         store.database().execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Sqlite,
         "INSERT INTO studio_objects VALUES ('thread','stage-owner','resumeProbe',7,1,?,?,42)",
-        vec![payload.into(), pl_core::context::content_hash(payload.as_bytes()).into()],
+        vec![payload.into(), any_agent::context::content_hash(payload.as_bytes()).into()],
     )).await?;
         store.close().await?;
         for name in [
@@ -1004,7 +1004,7 @@ fn bot_checkpoint(
     child: bool,
 ) -> Result<crate::studio::storage::legacy_checkpoint::ThreadCheckpoint> {
     use crate::studio::storage::legacy_checkpoint::ThreadCheckpoint;
-    use pl_core::{
+    use any_agent::{
         context::OpaquePayload,
         thread::{ThreadSnapshot, extensions::ExtensionRecord},
     };
@@ -1225,7 +1225,7 @@ async fn frozen_workspace_identity(home: &Path, root: &str) -> Result<()> {
         serde_json::json!({"owner":THREAD,"identity":{"endpoint":{"kind":"local"},"root":root}})
             .to_string();
     sea_orm::sqlx::query("INSERT INTO studio_objects(owner_kind,owner_id,object_kind,revision,schema_version,payload_json,payload_hash,updated_at) VALUES ('thread',?,'workspaceIdentity',1,1,?,?,42)")
-    .bind(THREAD).bind(&payload).bind(pl_core::context::content_hash(payload.as_bytes())).execute(&mut db).await?;
+    .bind(THREAD).bind(&payload).bind(any_agent::context::content_hash(payload.as_bytes())).execute(&mut db).await?;
     db.close().await?;
     Ok(())
 }

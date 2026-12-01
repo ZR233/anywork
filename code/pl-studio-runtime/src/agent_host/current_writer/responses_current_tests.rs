@@ -9,12 +9,11 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, Result, bail, ensure};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource, OpaquePayload, ResourceReference},
     model::ModelFactory,
     thread::{
-        ModelExecutionPhase, ModelStepLimit, ThreadError, ThreadHandle, ThreadLifecycle,
+        AgentHost, ModelExecutionPhase, ModelStepLimit, ThreadError, ThreadLifecycle,
         TurnCompletion, TurnInput,
         current::{RuntimeEpoch, SavedModelPhase, ThreadCurrent},
         input::InputExecution,
@@ -24,6 +23,7 @@ use pl_core::{
         opaque::{CallContext, Registration, RuntimeTool, ToolError},
     },
 };
+use anyhow::{Context, Result, bail, ensure};
 use pl_model::{
     completion::{ModelStreamCurrent, ModelStreamCurrentState, ModelStreamToolInputPhase},
     model::{ModelDefinition, ModelTransportProfile},
@@ -320,7 +320,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         let factory = ModelFactory::new(ThreadModel::new(pl_model::runtime::new_with_account_id(
             "fixture", pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()), model,
         )?, None));
-        let handle = ThreadHandle::start_current(THREAD.into(), Some(factory.open_session().await?))?;
+        let handle = AgentHost::start_current(THREAD.into(), Some(factory.open_session().await?))?;
         owners.push(handle.clone());
         let definition = pl_agent_tool::ToolDefinition::json("seed_background", "Seed the original structured report", json!({"type":"object"}))?;
         let background = Registration::prepare("seed_background".into(), definition.clone(), false)?.attach(RuntimeTool::new(BackgroundReport {
@@ -388,14 +388,14 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         ensure!(matches!(final_stream.state, ModelStreamCurrentState::Failed { .. }), "final JSON must contain the producer's cancelled handoff, not an earlier open capture");
         ensure!(final_stream.attempt_id == source_attempt, "close changed the producing attempt");
         let final_loaded = load_current_for_recovery(&studio, &record).await?.context("load saved Current through Studio recovery")?;
-        ensure!(final_loaded.schema_version == pl_core::thread::current::CURRENT_SCHEMA_VERSION && final_loaded.state.plan_wait.is_none() && final_loaded.state.plan_tail.is_none());
+        ensure!(final_loaded.schema_version == any_agent::thread::current::CURRENT_SCHEMA_VERSION && final_loaded.state.plan_wait.is_none() && final_loaded.state.plan_tail.is_none());
         ensure!(final_loaded.state.deliveries.iter().any(|saved| saved.call_id == delivery.call_id &&
             saved.output.data() == delivery.output.data() && saved.output.details() == delivery.output.details()));
         ensure!(final_loaded.state.inbox.iter().filter(|row| row.message.source_id == task_id).count() == 1);
         check_saved(&final_loaded, &stream_from_file(&final_loaded)?, epoch, &commentary, &executions)?;
         ensure!(tokio::fs::read(&history_path).await? == unreadable_history, "current touched independent history bytes");
 
-        let restored = ThreadHandle::restore_current(final_loaded, Some(factory.open_session().await?))?;
+        let restored = AgentHost::restore_current(final_loaded, Some(factory.open_session().await?))?;
         owners.push(restored.clone());
         let new_epoch = restored.runtime_epoch();
         ensure!(new_epoch != epoch && matches!(restored.snapshot().input_execution, InputExecution::Paused), "cold restore must be paused under a new epoch");

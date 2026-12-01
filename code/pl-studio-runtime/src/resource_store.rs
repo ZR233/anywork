@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use pl_core::context::{ResourceReadError, ResourceReader, ResourceReference};
+use any_agent::context::{ResourceReadError, ResourceReader, ResourceReference};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -54,7 +54,7 @@ pub enum ResourceStoreError {
     #[error("resource identity is not owned by this store")]
     Identity,
     #[error("resource metadata or bytes failed integrity validation")]
-    Integrity(#[from] pl_core::context::ResourceError),
+    Integrity(#[from] any_agent::context::ResourceError),
     #[error("resource worker failed")]
     Worker(#[from] tokio::task::JoinError),
 }
@@ -115,12 +115,12 @@ impl FileResourceStore {
 /// the bytes were archived. An oversized or malformed source is a policy refusal that leaves the
 /// capture intact for inspection, so it stays a plain tool error rather than a Thread-wide pause. The
 /// category is chosen from the typed error, never parsed out of its text.
-fn retention_failure(error: ResourceStoreError) -> pl_core::tool::opaque::ToolError {
+fn retention_failure(error: ResourceStoreError) -> any_agent::tool::opaque::ToolError {
     match error {
         ResourceStoreError::Io { source, .. } | ResourceStoreError::Read(source) => {
             retention_io_fault(source)
         }
-        other => pl_core::tool::opaque::ToolError::new(other),
+        other => any_agent::tool::opaque::ToolError::new(other),
     }
 }
 
@@ -129,12 +129,12 @@ fn retention_failure(error: ResourceStoreError) -> pl_core::tool::opaque::ToolEr
 /// The remote archive stages the transfer locally before it content-addresses it, so a local write or
 /// flush failure has to reach core as the same typed storage fact a local capture failure does; a
 /// remote *transfer* failure stays a plain tool error because it is not a storage fault.
-fn retention_io_fault(error: std::io::Error) -> pl_core::tool::opaque::ToolError {
-    let source = pl_core::thread::cold::ColdStoreError {
+fn retention_io_fault(error: std::io::Error) -> any_agent::tool::opaque::ToolError {
+    let source = any_agent::thread::cold::ColdStoreError {
         source: Box::new(error),
     };
-    pl_core::tool::opaque::ToolError::new(pl_core::thread::cold::OutputStorageFault::new(
-        pl_core::thread::cold::StorageFaultKind::BlobFailed,
+    any_agent::tool::opaque::ToolError::new(any_agent::thread::cold::OutputStorageFault::new(
+        any_agent::thread::cold::StorageFaultKind::BlobFailed,
         Arc::new(source),
     ))
 }
@@ -450,7 +450,7 @@ fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), Resourc
         != reference.byte_len()
     {
         return Err(ResourceStoreError::Integrity(
-            pl_core::context::ResourceError::ContentMismatch,
+            any_agent::context::ResourceError::ContentMismatch,
         ));
     }
     let mut digest = Sha256::new();
@@ -470,7 +470,7 @@ fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), Resourc
             .checked_add(count as u64)
             .filter(|length| *length <= reference.byte_len())
             .ok_or(ResourceStoreError::Integrity(
-                pl_core::context::ResourceError::ContentMismatch,
+                any_agent::context::ResourceError::ContentMismatch,
             ))?;
         digest.update(&buffer[..count]);
     }
@@ -478,7 +478,7 @@ fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), Resourc
         || format!("sha256:{}", hex::encode(digest.finalize())) != reference.content_digest()
     {
         return Err(ResourceStoreError::Integrity(
-            pl_core::context::ResourceError::ContentMismatch,
+            any_agent::context::ResourceError::ContentMismatch,
         ));
     }
     Ok(())
@@ -559,11 +559,11 @@ mod tests {
             retention_failure(ResourceStoreError::Read(std::io::Error::other("disk full")));
         let fault = io_failure
             .source
-            .downcast_ref::<pl_core::thread::cold::OutputStorageFault>()
+            .downcast_ref::<any_agent::thread::cold::OutputStorageFault>()
             .expect("a local IO failure is the typed storage fault core latches");
         assert_eq!(
             fault.kind,
-            pl_core::thread::cold::StorageFaultKind::BlobFailed
+            any_agent::thread::cold::StorageFaultKind::BlobFailed
         );
 
         let refusal = retention_failure(ResourceStoreError::TooLarge {
@@ -572,7 +572,7 @@ mod tests {
         assert!(
             refusal
                 .source
-                .downcast_ref::<pl_core::thread::cold::OutputStorageFault>()
+                .downcast_ref::<any_agent::thread::cold::OutputStorageFault>()
                 .is_none(),
             "an oversized source is a policy refusal, not a Thread-wide storage fault"
         );

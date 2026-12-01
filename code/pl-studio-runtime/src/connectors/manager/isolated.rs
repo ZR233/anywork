@@ -1,6 +1,6 @@
 //! Feishu admission and adaptation to the independent native conversation owner.
+use any_agent::context::ContextContent;
 use anyhow::{Context, Result, ensure};
-use pl_core::context::ContextContent;
 use pl_tool::workspace::{AgentWorkspace, SessionFiles, ToolWorkspace};
 use std::sync::{Arc, atomic::Ordering};
 use tokio_util::sync::CancellationToken;
@@ -367,7 +367,7 @@ impl ConnectorManager {
         let mut facts = crate::agent_host::tools::session_files_fact(&tool_workspace)
             .into_iter()
             .collect::<Vec<_>>();
-        facts.push(pl_core::thread::RuntimeFact {
+        facts.push(any_agent::thread::RuntimeFact {
             source_id: "connector.reply".into(),
             content: vec![ContextContent::Text {
                 text: platform.instructions().into(),

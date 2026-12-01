@@ -1,6 +1,6 @@
 //! Durable, monotonic child execution closure; owner shutdown alone never writes this record.
+use any_agent::{context::OpaquePayload, thread::ThreadSnapshot};
 use anyhow::{Result, ensure};
-use pl_core::{context::OpaquePayload, thread::ThreadSnapshot};
 
 pub(crate) const EXTENSION: &str = "studio.agent-close";
 const FORMAT: &str = "pl.studio.agent-close";
@@ -61,15 +61,17 @@ pub(crate) fn encode() -> Result<OpaquePayload> {
 
 /// The Session has sealed the child's admission. Pause the existing queue before saving
 /// the durable close marker, leaving already admitted execution to the normal close path.
-pub(crate) async fn commit(thread: &pl_core::thread::ThreadHandle) -> Result<()> {
+pub(crate) async fn commit(thread: &any_agent::thread::AgentHost) -> Result<()> {
     thread.drain_execution().await?;
     if !is_explicitly_closed(&thread.snapshot())? {
         thread
-            .mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-                id: EXTENSION.into(),
-                expected_revision: None,
-                payload: encode()?,
-            }])
+            .mutate_extensions(vec![
+                any_agent::thread::extensions::ExtensionMutation::Put {
+                    id: EXTENSION.into(),
+                    expected_revision: None,
+                    payload: encode()?,
+                },
+            ])
             .await?;
     }
     thread.flush().await?;

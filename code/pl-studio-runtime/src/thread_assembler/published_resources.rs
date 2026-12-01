@@ -700,7 +700,7 @@ mod archive_scope_tests {
             .unwrap();
         let resource = temp.path().join("resource");
         tokio::fs::write(&resource, b"owned").await.unwrap();
-        let child = pl_core::thread::ThreadHandle::start_current("child".into(), None).unwrap();
+        let child = any_agent::thread::AgentHost::start_current("child".into(), None).unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
         let activation =
             crate::thread_assembler::ThreadActivation::native_test("child", Some("root"));
@@ -720,8 +720,8 @@ mod archive_scope_tests {
                             published_resources_closed: false,
                             workspace_disposition: None,
                             cleanup: Default::default(),
-                            execution: pl_core::thread::input::InputDriverOptions {
-                                max_model_steps: pl_core::thread::ModelStepLimit::Limited(
+                            execution: any_agent::thread::input::InputDriverOptions {
+                                max_model_steps: any_agent::thread::ModelStepLimit::Limited(
                                     std::num::NonZeroU32::new(1).unwrap(),
                                 ),
                             },

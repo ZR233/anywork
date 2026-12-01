@@ -8,8 +8,8 @@ async fn cold_scheduling_checks_identity_and_cannot_overwrite_a_live_observer() 
     let root = row("root", "p1", 1);
     let (_temp, events) = fixture(vec![root.clone()], vec![]).await?;
     let before = events.read_agent_directory().await;
-    let snapshot = pl_core::thread::ThreadSnapshot {
-        continuation: Some(pl_core::thread::ContinuationPoint {
+    let snapshot = any_agent::thread::ThreadSnapshot {
+        continuation: Some(any_agent::thread::ContinuationPoint {
             id: "point-1".into(),
             source_turn_id: None,
             reason: None,
@@ -112,11 +112,11 @@ async fn native_observation_replacement_preserves_only_same_member_summary() -> 
     let (_temp, events) = fixture(vec![root.clone()], vec![]).await?;
     let mut changes = events.subscribe_topic(&StudioProductTopic::AgentDirectory);
     let old = events.begin_native_observation(&root.thread_id).unwrap();
-    let mut old_snapshot = pl_core::thread::ThreadSnapshot {
+    let mut old_snapshot = any_agent::thread::ThreadSnapshot {
         observation_revision: 10,
-        execution: Some(pl_core::thread::ActiveExecution {
+        execution: Some(any_agent::thread::ActiveExecution {
             id: "old-execution".into(),
-            phase: pl_core::thread::ExecutionPhase::Preparing,
+            phase: any_agent::thread::ExecutionPhase::Preparing,
             turn_id: None,
         }),
         ..Default::default()
@@ -173,7 +173,7 @@ async fn native_observation_replacement_preserves_only_same_member_summary() -> 
     assert_eq!(events.read_agent_directory().await, replaced);
     assert!(changes.try_recv().is_err());
 
-    let early = pl_core::thread::ThreadSnapshot {
+    let early = any_agent::thread::ThreadSnapshot {
         observation_revision: 1,
         ..Default::default()
     };
@@ -222,7 +222,7 @@ async fn native_observation_replacement_preserves_only_same_member_summary() -> 
 #[tokio::test]
 async fn summary_is_invalidated_by_identity_backend_and_removal() -> Result<()> {
     let root = row("root", "p1", 1);
-    let early = pl_core::thread::ThreadSnapshot {
+    let early = any_agent::thread::ThreadSnapshot {
         observation_revision: 1,
         ..Default::default()
     };
@@ -653,11 +653,11 @@ fn agent_collection_revision_and_dispatch_share_one_publication_lock() -> Result
                 Some(&observation),
                 ThreadStatus::Idle,
                 1,
-                &pl_core::thread::ThreadSnapshot {
+                &any_agent::thread::ThreadSnapshot {
                     observation_revision: 1,
-                    execution: Some(pl_core::thread::ActiveExecution {
+                    execution: Some(any_agent::thread::ActiveExecution {
                         id: "execution:1".into(),
-                        phase: pl_core::thread::ExecutionPhase::Preparing,
+                        phase: any_agent::thread::ExecutionPhase::Preparing,
                         turn_id: None,
                     }),
                     ..Default::default()
@@ -684,18 +684,18 @@ fn agent_collection_revision_and_dispatch_share_one_publication_lock() -> Result
     Ok(())
 }
 
-fn running_snapshot() -> pl_core::thread::ThreadSnapshot {
-    pl_core::thread::ThreadSnapshot {
+fn running_snapshot() -> any_agent::thread::ThreadSnapshot {
+    any_agent::thread::ThreadSnapshot {
         observation_revision: 5,
-        execution: Some(pl_core::thread::ActiveExecution {
+        execution: Some(any_agent::thread::ActiveExecution {
             id: "execution:1".into(),
-            phase: pl_core::thread::ExecutionPhase::Running,
+            phase: any_agent::thread::ExecutionPhase::Running,
             turn_id: Some("turn-1".into()),
         }),
-        turns: vec![pl_core::thread::TurnRecord {
+        turns: vec![any_agent::thread::TurnRecord {
             input_id: None,
             turn_id: "turn-1".into(),
-            state: pl_core::thread::TurnState::Running,
+            state: any_agent::thread::TurnState::Running,
             model_steps: 0,
             elapsed_ms: None,
         }]

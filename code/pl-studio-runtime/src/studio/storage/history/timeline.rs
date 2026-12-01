@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::ExecutionItem;
-use pl_core::chat::ChatError;
+use crate::chat::ChatError;
 #[path = "timeline/codec.rs"]
 pub(super) mod codec;
 #[path = "timeline/descriptor.rs"]

@@ -759,7 +759,7 @@ mod tests {
     #[tokio::test]
     async fn withdrawn_thread_speed_can_be_cleared_without_writing_mode_defaults() -> Result<()> {
         use crate::studio::model_route::{self, MODEL_ROUTE_EXTENSION};
-        use pl_core::thread::extensions::ExtensionMutation;
+        use any_agent::thread::extensions::ExtensionMutation;
 
         // A model without speed candidates represents the catalog after withdrawal.
         // No requests are expected to either fixture supplier.

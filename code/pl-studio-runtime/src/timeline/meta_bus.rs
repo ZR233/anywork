@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use pl_core::thread::{CoreEvent, CoreLiveEvent, ThreadHandle};
+use any_agent::thread::{AgentHost, CoreEvent, CoreLiveEvent};
 use tokio::sync::{broadcast, mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
@@ -15,7 +15,7 @@ use super::live_status_layer::{LiveStatusDataLayer, STREAMING_TEXT_COALESCE_INTE
 use super::models::{LiveStatusSnapshot, SessionMetaSnapshot};
 
 struct Inner {
-    runtime_epoch: pl_core::thread::current::RuntimeEpoch,
+    runtime_epoch: any_agent::thread::current::RuntimeEpoch,
     history: HistoryStore,
     tx: mpsc::Sender<BusInput>,
     latest_live: watch::Sender<Arc<LiveStatusSnapshot>>,
@@ -67,7 +67,7 @@ impl MetaEventBus {
     #[must_use]
     pub fn open(
         history: HistoryStore,
-        runtime_epoch: pl_core::thread::current::RuntimeEpoch,
+        runtime_epoch: any_agent::thread::current::RuntimeEpoch,
     ) -> Self {
         let (tx, rx) = mpsc::channel(64);
         let live_status = Arc::new(LiveStatusDataLayer::new());
@@ -92,7 +92,7 @@ impl MetaEventBus {
     }
 
     #[must_use]
-    pub fn runtime_epoch(&self) -> pl_core::thread::current::RuntimeEpoch {
+    pub fn runtime_epoch(&self) -> any_agent::thread::current::RuntimeEpoch {
         self.inner.runtime_epoch
     }
 
@@ -101,7 +101,7 @@ impl MetaEventBus {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    pub(crate) fn observe_loop(&self, thread: ThreadHandle) {
+    pub(crate) fn observe_loop(&self, thread: AgentHost) {
         let mut subscription = thread.subscribe_events();
         let tx = self.inner.tx.clone();
         let cancel = self.inner.cancel.clone();
@@ -178,12 +178,12 @@ impl MetaEventBus {
 
     pub(crate) fn observe_effect(
         &self,
-        turn: Option<&pl_core::thread::TurnRecord>,
+        turn: Option<&any_agent::thread::TurnRecord>,
         events: &[HistoryEvent],
         recorded_at: i64,
     ) {
-        let terminal = turn.is_some_and(|turn| turn.state != pl_core::thread::TurnState::Running);
-        let started = turn.is_some_and(|turn| turn.state == pl_core::thread::TurnState::Running);
+        let terminal = turn.is_some_and(|turn| turn.state != any_agent::thread::TurnState::Running);
+        let started = turn.is_some_and(|turn| turn.state == any_agent::thread::TurnState::Running);
         if started {
             self.observe_turn(HistoryEventKind::TurnStarted, recorded_at);
         }

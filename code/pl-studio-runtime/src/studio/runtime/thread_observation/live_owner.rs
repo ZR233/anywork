@@ -12,8 +12,8 @@ use crate::studio::thread_projection::{
 };
 use crate::thread_assembler::agent_review::ReviewDeliverySource;
 use crate::timeline::{MetaEventBus, SessionMetaSnapshot};
+use any_agent::thread::{AgentHost, HistoryExport, ThreadSnapshot, UsageSummary};
 use anyhow::{Context, Result};
-use pl_core::thread::{HistoryExport, ThreadHandle, ThreadSnapshot, UsageSummary};
 use std::sync::Arc;
 
 /// 同一稳定 Store 的串行执行驱动；借用投影，退出时将原批次归还 Store。
@@ -106,7 +106,7 @@ impl PendingHandoff {
         &self,
         channel: &HistoryChannel,
         slot: &ObservationSlot,
-    ) -> Result<Option<Arc<pl_core::thread::inbox::ThreadMessage>>> {
+    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
         let sequence = self.prepared.sequence;
         if !self.admitted && !channel.prepare(Arc::clone(&self.prepared)) {
             anyhow::bail!("reliable channel refused the handoff of live Thread commit {sequence}");
@@ -122,7 +122,7 @@ impl PendingHandoff {
 impl LiveOwner {
     pub(super) async fn open(
         projector: &ObservationServices,
-        handle: &ThreadHandle,
+        handle: &AgentHost,
         snapshot: &ThreadSnapshot,
         thread: crate::Thread,
         slot: Arc<ObservationSlot>,
@@ -298,7 +298,7 @@ impl LiveOwner {
         services: &ObservationServices,
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<pl_core::thread::inbox::ThreadMessage>>> {
+    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
         self.project_write(services, write, snapshot).await
     }
 
@@ -308,7 +308,7 @@ impl LiveOwner {
         services: &ObservationServices,
         write: &Arc<HistoryExport>,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<pl_core::thread::inbox::ThreadMessage>>> {
+    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
         let effect = &write.effect;
         anyhow::ensure!(
             self.retained.pending.is_none(),
@@ -352,7 +352,7 @@ impl LiveOwner {
         &mut self,
         services: &ObservationServices,
         snapshot: &ThreadSnapshot,
-    ) -> Result<Option<Arc<pl_core::thread::inbox::ThreadMessage>>> {
+    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
         self.publish_retained()?;
         self.prepare_parent_report()?;
         self.prepare_terminal_delivery(services)?;
@@ -502,7 +502,7 @@ impl LiveOwner {
         sequence: u64,
         committed_at: i64,
     ) -> Result<()> {
-        // Only this worker's original ThreadHandle supplies the live cut, including on retry.
+        // Only this worker's original AgentHost supplies the live cut, including on retry.
         // Same-generation observation revisions are monotonic with its commit sequence, so a newer
         // accepted cut also covers this terminal; checkpoint revisions cannot establish that fact.
         anyhow::ensure!(
@@ -563,7 +563,7 @@ impl LiveOwner {
     fn handover_pending(
         &mut self,
         _services: &ObservationServices,
-    ) -> Result<Option<Arc<pl_core::thread::inbox::ThreadMessage>>> {
+    ) -> Result<Option<Arc<any_agent::thread::inbox::ThreadMessage>>> {
         let Some(pending) = self.retained.pending.as_ref() else {
             return Ok(None);
         };
@@ -626,7 +626,7 @@ impl LiveOwner {
             None => return Ok(()),
         };
         let Some(turn) = write.effect.turn.as_ref().filter(|turn| {
-            turn.state != pl_core::thread::TurnState::Running
+            turn.state != any_agent::thread::TurnState::Running
                 && self.thread.parent_thread_id.is_some()
         }) else {
             return Ok(());

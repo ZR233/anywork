@@ -1,12 +1,12 @@
 //! Core registration and payload mapping for the independent bot tools.
-use pl_agent_tool::typed::{TypedTool, decode_json};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
         opaque::{CallContext, Registration, ToolError},
     },
 };
+use pl_agent_tool::typed::{TypedTool, decode_json};
 pub use pl_tool_bots::support::{Bot, BotSessionHost, Page, ReadMessages, SendStatus, Sent};
 use std::sync::Arc;
 
@@ -65,7 +65,7 @@ where
     }
     pub fn registration(
         self,
-        prepared: pl_core::tool::opaque::PreparedRegistration,
+        prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
         let kind = self.kind;
         let registration = prepared.attach(pl_agent_tool::ToolHandle::new(self));
@@ -101,7 +101,7 @@ where
             )));
         }
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let host = self.host.clone();
         let scope = self.workspace_id.clone();

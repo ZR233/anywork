@@ -315,7 +315,7 @@ impl WorkspaceFileBackend for ExecutorWorkspaceFileBackend {
     ) -> std::result::Result<pl_patch::PatchReport, pl_patch::PatchFailure> {
         self.execute_patch(cwd, patch).await
     }
-    fn for_grant(&self, grant: &pl_core::tool::execution_policy::ExecutionGrant) -> Option<Self> {
+    fn for_grant(&self, grant: &any_agent::tool::execution_policy::ExecutionGrant) -> Option<Self> {
         if !grant.contains(crate::approval::HOST_WORKSPACE_ACCESS)
             || !self
                 .workspace

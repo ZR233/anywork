@@ -6,7 +6,7 @@ use crate::plan_tool::{
 use crate::{
     InteractionCommand, InteractionRequest, InteractionScope, ResolveUserInput, UserInputResolution,
 };
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
         extensions::{ExtensionMutation, ExtensionRecord},
@@ -41,15 +41,15 @@ pub enum PlanInteractionError {
     #[error("Plan interaction transition failed")]
     Projection(#[from] crate::InteractionTransitionError),
     #[error("Plan state could not be decoded or frozen")]
-    State(#[from] pl_core::tool::opaque::ToolError),
+    State(#[from] any_agent::tool::opaque::ToolError),
     #[error("Plan state transition failed")]
     Machine(#[from] crate::plan_tool::state::PlanValidationError),
     #[error("Plan context projection failed")]
     Context(#[from] crate::PureError),
     #[error("Plan continuation payload could not be frozen")]
-    Payload(#[from] pl_core::context::PayloadError),
+    Payload(#[from] any_agent::context::PayloadError),
     #[error("Thread rejected Plan resolution")]
-    Thread(#[from] pl_core::thread::ThreadError),
+    Thread(#[from] any_agent::thread::ThreadError),
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -66,7 +66,7 @@ fn prompt(record: &InteractionRecord) -> Result<PlanConfirmationPrompt, PlanInte
     )?;
     if prompt.expected_plan_revision == 0
         || prompt.question.id != crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID
-        || pl_core::context::content_hash(prompt.question.question.as_bytes()) != prompt.plan_hash
+        || any_agent::context::content_hash(prompt.question.question.as_bytes()) != prompt.plan_hash
     {
         return Err(PlanInteractionError::Identity);
     }
@@ -106,7 +106,7 @@ pub fn project_plan_confirmation(
                 crate::plan_tool::AgentSessionPlanConfirmationPurpose {
                     expected_revision: prompt.expected_plan_revision - 1,
                     operation_id: record.request.id.clone(),
-                    argument_hash: pl_core::context::content_hash(
+                    argument_hash: any_agent::context::content_hash(
                         record.request.payload.content().as_bytes(),
                     ),
                     plan_hash: prompt.plan_hash,
@@ -206,7 +206,7 @@ fn prepare_resolution(
         decision,
         prompt.expected_plan_revision,
         format!("resolve:{}", current.request.id),
-        pl_core::context::content_hash(payload.content().as_bytes()),
+        any_agent::context::content_hash(payload.content().as_bytes()),
         crate::studio::unix_seconds(),
     );
     let outcome = plan.transition(cmd);
@@ -251,7 +251,7 @@ fn prepare_resolution(
             payload: encode_plan_state(&state)?,
         }],
         continuation: Some(ThreadInput {
-            purpose: pl_core::thread::input::InputPurpose::Message,
+            purpose: any_agent::thread::input::InputPurpose::Message,
             id: format!("interaction:{}:continuation", current.request.id),
             payload: continuation_payload,
             context: vec![ContextContent::Text {

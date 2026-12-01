@@ -5,15 +5,15 @@ use super::{
     owner::StudioSessionOwner,
     pending_delivery::PendingNativeDelivery,
 };
+use any_agent::thread::{AgentHost, ThreadLifecycle, inbox::ThreadMessage};
 use anyhow::{Context, Result};
-use pl_core::thread::{ThreadHandle, ThreadLifecycle, inbox::ThreadMessage};
 use std::sync::Arc;
 
 enum Recipient {
     Preparing,
     Cold(EntryPurpose),
-    Borrowed { thread: ThreadHandle, wake: bool },
-    Temporary(ThreadHandle, Arc<()>),
+    Borrowed { thread: AgentHost, wake: bool },
+    Temporary(AgentHost, Arc<()>),
     Release(Arc<()>),
 }
 
@@ -219,7 +219,7 @@ impl StudioSessionOwner {
         &self,
         owner: &SessionRuntime,
         parent: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         write: &StorageWrite,
         allow_wake: bool,
     ) -> Result<()> {
@@ -243,7 +243,7 @@ impl StudioSessionOwner {
                 super::pending_delivery::clear_pending_marker(thread, pending).await?;
             }
             StorageWrite::ReviewSettlement(settlement) => {
-                use pl_core::thread::extensions::ExtensionMutation;
+                use any_agent::thread::extensions::ExtensionMutation;
                 let extension_id = settlement.extension_id();
                 if !thread.snapshot().extensions.contains_key(&extension_id) {
                     thread
@@ -267,7 +267,7 @@ impl StudioSessionOwner {
                 );
             }
             StorageWrite::ClearReviewSettlement(settlement) => {
-                use pl_core::thread::extensions::ExtensionMutation;
+                use any_agent::thread::extensions::ExtensionMutation;
                 let extension_id = settlement.extension_id();
                 if let Some(record) = thread.snapshot().extensions.get(&extension_id).cloned() {
                     let saved = ReviewFeedbackSettlement::decode(&extension_id, &record.payload)?;
@@ -284,10 +284,10 @@ impl StudioSessionOwner {
                 }
             }
             StorageWrite::ClearReviewReceipt { message, sequence } => {
-                use pl_core::thread::extensions::ExtensionMutation;
+                use any_agent::thread::extensions::ExtensionMutation;
                 let extension_id = review_feedback_receipt_extension_id(&message.id);
                 if let Some(record) = thread.snapshot().extensions.get(&extension_id).cloned() {
-                    let receipt = pl_core::thread::inbox::message_receipt(
+                    let receipt = any_agent::thread::inbox::message_receipt(
                         &thread.snapshot(),
                         &extension_id,
                         message,
@@ -306,7 +306,7 @@ impl StudioSessionOwner {
                 }
             }
             StorageWrite::ReviewDelivery(fact) => {
-                use pl_core::thread::extensions::ExtensionMutation;
+                use any_agent::thread::extensions::ExtensionMutation;
                 let extension_id = fact.extension_id();
                 if !thread.snapshot().extensions.contains_key(&extension_id) {
                     thread

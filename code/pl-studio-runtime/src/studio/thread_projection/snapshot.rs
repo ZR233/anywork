@@ -4,7 +4,7 @@ use crate::{
     HistoryFault, ThreadPersistenceSnapshot, ThreadStatus, ThreadStorageExecution,
     ThreadStorageState,
 };
-use pl_core::thread::{
+use any_agent::thread::{
     ThreadLifecycle, ThreadSnapshot, TurnState,
     cold::{StorageExecutionPhase, StorageFaultKind},
     input::InputState,
@@ -83,20 +83,20 @@ pub(in crate::studio) fn status(state: &ThreadSnapshot) -> ThreadStatus {
         ThreadLifecycle::Open => {
             if matches!(
                 state.input_execution,
-                pl_core::thread::input::InputExecution::Interrupting { .. }
+                any_agent::thread::input::InputExecution::Interrupting { .. }
             ) {
                 return ThreadStatus::Cancelling;
             }
             if matches!(
                 state.input_execution,
-                pl_core::thread::input::InputExecution::Failed { .. }
+                any_agent::thread::input::InputExecution::Failed { .. }
             ) {
                 return ThreadStatus::Faulted;
             }
             if state.interactions.values().any(|record| {
-                record.state == pl_core::thread::interactions::InteractionState::Pending
+                record.state == any_agent::thread::interactions::InteractionState::Pending
             }) || state.permissions.values().any(|record| {
-                record.state == pl_core::thread::permissions::PermissionState::Pending
+                record.state == any_agent::thread::permissions::PermissionState::Pending
             }) {
                 ThreadStatus::WaitingInteraction
             } else if state

@@ -10,13 +10,13 @@ use crate::{
     ToolApprovalResolutionPayload, UserInputAnswer, UserInputResolution,
 };
 use crate::{ThreadDirectoryFilter, ThreadDirectoryQuery};
-use anyhow::{Context, Result, ensure};
-use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
-use pl_core::context::{OpaquePayload, ResourceReader, ResourceReference};
-use pl_core::tool::{
+use any_agent::context::{OpaquePayload, ResourceReader, ResourceReference};
+use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, Registration, ToolError},
 };
+use anyhow::{Context, Result, ensure};
+use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use pl_model::completion::ToolCallPolicy;
 use pl_tool::binding::prepare_registration;
 use serde::{Deserialize, Serialize};
@@ -116,7 +116,7 @@ pub(crate) fn connector_registrations(
         let prepared = prepare_registration(operation.name(), &definition, ToolCallPolicy::DirectOnly)?;
         let tool = SessionTool { definition, bots: bots.clone(), source_thread_id: thread_id.into(), connector: connector.clone(), operation, reads:Default::default() };
         let registration = prepared.attach(ToolHandle::new(tool));
-        Ok(if matches!(operation, Operation::Send | Operation::ApprovePlan | Operation::RevisePlan | Operation::Answer | Operation::DecideApproval) { registration.foreground() } else { registration.with_exposure(pl_core::tool::opaque::ToolExposure::NestedOnly { parallel: false }) })
+        Ok(if matches!(operation, Operation::Send | Operation::ApprovePlan | Operation::RevisePlan | Operation::Answer | Operation::DecideApproval) { registration.foreground() } else { registration.with_exposure(any_agent::tool::opaque::ToolExposure::NestedOnly { parallel: false }) })
     }).collect()
 }
 

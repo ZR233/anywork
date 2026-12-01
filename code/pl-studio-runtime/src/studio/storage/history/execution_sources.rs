@@ -96,7 +96,7 @@ pub(crate) async fn read(
     if sources.is_empty() {
         return Ok(Vec::new());
     }
-    pl_core::chat::ReadDemand::new(sources.len(), 1).validate()?;
+    crate::chat::ReadDemand::new(sources.len(), 1).validate()?;
     let mut result = Vec::with_capacity(sources.len());
     let mut seen = std::collections::BTreeSet::new();
     for source in sources {

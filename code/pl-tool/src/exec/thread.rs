@@ -1,12 +1,12 @@
 //! Command execution through the opaque Thread contract.
 use std::{fmt, future::Future, sync::Arc, time::Duration};
 
-use pl_core::context::{ContextContent, OpaquePayload, ResourceReference};
-use pl_core::thread::cold::{
+use any_agent::context::{ContextContent, OpaquePayload, ResourceReference};
+use any_agent::thread::cold::{
     ColdStoreError, OutputRepair, OutputRetryFuture, OutputRetryObligation, OutputRetryOutcome,
     OutputStorageFault, StorageFaultKind,
 };
-use pl_core::tool::{
+use any_agent::tool::{
     ToolOutput,
     opaque::{Registration, ToolError},
 };
@@ -97,13 +97,13 @@ impl<B: CommandBackend, A: CommandOutputArchive> ThreadExecTool<B, A> {
     /// The supplied preparation has already validated the registration identity.
     pub fn registration(
         self,
-        prepared: pl_core::tool::opaque::PreparedRegistration,
+        prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
         prepared
             .attach(pl_agent_tool::ToolHandle::new(
                 crate::binding::NativeWorkspaceTool::new(self),
             ))
-            .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
+            .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
                 "builtin.exec@2",
             ))
             .with_background_request(super::requests_background)
@@ -204,10 +204,10 @@ pub struct ThreadWriteStdinTool<B: CommandBackend> {
 }
 
 impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWriteStdinTool<B> {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -238,7 +238,7 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWriteStdinTool<B> {
                 }
                 pl_tool_command::write_stdin::StdinError::Process(error) => error,
                 pl_tool_command::write_stdin::StdinError::Cancelled => {
-                    ToolError::new(pl_core::thread::ThreadError::Cancelled)
+                    ToolError::new(any_agent::thread::ThreadError::Cancelled)
                 }
             })?;
         let output = ToolOutput::new(
@@ -251,7 +251,7 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWriteStdinTool<B> {
         };
         match outcome {
             pl_tool_command::write_stdin::InputOutcome::Complete => Ok(output),
-            pl_tool_command::write_stdin::InputOutcome::Cancelled => Err(ToolError::new(pl_core::thread::ThreadError::Cancelled).with_output(output)),
+            pl_tool_command::write_stdin::InputOutcome::Cancelled => Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).with_output(output)),
             pl_tool_command::write_stdin::InputOutcome::Incomplete => Err(ToolError::new(ExecFailure::Process("stdin delivery incomplete; inspect accepted and confirmed offsets before continuing".into())).with_output(output)),
         }
     }
@@ -283,7 +283,7 @@ pub enum ExecFailure {
     )]
     TaskUnavailable {
         task_id: String,
-        status: pl_core::thread::task::TaskStatus,
+        status: any_agent::thread::task::TaskStatus,
         cancelled: bool,
     },
     #[error("write_stdin requires task access from its owning Thread")]
@@ -310,10 +310,10 @@ pub enum ExecFailure {
 }
 
 impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadExecTool<B, A> {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = crate::invocation::WorkspaceInvocation;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
         &self.definition
@@ -425,7 +425,7 @@ impl<B: CommandBackend, A: CommandOutputArchive> pl_agent_tool::Tool for ThreadE
         }
         match result.outcome() {
             ExecOutcome::Cancelled => {
-                Err(ToolError::new(pl_core::thread::ThreadError::Cancelled).with_output(output))
+                Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).with_output(output))
             }
             ExecOutcome::CaptureFailed => Err(ToolError::new(ExecFailure::Capture(
                 snapshot
@@ -577,7 +577,7 @@ impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
             .ok_or_else(|| ToolError::new(ExecFailure::InvalidInput))?;
         let target = access.get(receipt)?;
         if target.tool_id == super::TOOL_EXEC
-            && target.status != pl_core::thread::task::TaskStatus::Running
+            && target.status != any_agent::thread::task::TaskStatus::Running
             && terminal_eof
         {
             let status = serde_json::to_value(target.status).map_err(ToolError::new)?;
@@ -588,7 +588,7 @@ impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
             return Ok(InputTarget::Terminal { status });
         }
         if target.tool_id != super::TOOL_EXEC
-            || target.status != pl_core::thread::task::TaskStatus::Running
+            || target.status != any_agent::thread::task::TaskStatus::Running
             || target.cancel_requested
         {
             return Err(super::output::stdin_unavailable(
@@ -611,7 +611,7 @@ impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
         // original manager together; failure or cancellation ends readiness without replay.
         let entry = tokio::select! {
             biased;
-            _ = request.cancellation.cancelled() => return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled)),
+            _ = request.cancellation.cancelled() => return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled)),
             stopped = tasks.wait_until_unavailable(&request.target.task_id) => {
                 return Err(super::output::stdin_unavailable(self.receipt.clone(), &stopped?));
             }

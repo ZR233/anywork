@@ -1,8 +1,8 @@
 //! Root-scoped pending child interaction projection.
 
 use crate::{ChildInteractionSummary, ObservedResource, SessionDirectoryRow};
+use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
 use anyhow::Result;
-use pl_core::thread::{ThreadLifecycle, ThreadSnapshot};
 
 use crate::{StudioChildInteractionsState, StudioProductEventEnvelope, StudioProductEventKind};
 

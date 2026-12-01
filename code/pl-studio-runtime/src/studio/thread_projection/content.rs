@@ -1,6 +1,6 @@
 //! Text and attachment projection from immutable input facts, independent from current tool renderers.
 use crate::{MessagePresentation, ThreadAttachment};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::input::{
         CONTINUATION_PAYLOAD_FORMAT, CONTINUATION_PAYLOAD_VERSION, InputPurpose, InputRecord,

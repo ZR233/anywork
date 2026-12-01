@@ -456,7 +456,7 @@ impl CallLog {
                     super::index_locator(
                         &tx,
                         &record,
-                        &pl_core::context::content_hash(&retained[offset..offset + length]),
+                        &any_agent::context::content_hash(&retained[offset..offset + length]),
                         &AppendedRecord {
                             segment: segment.name.clone(),
                             offset: offset as u64,
@@ -491,7 +491,7 @@ impl CallLog {
                 super::index_locator(
                     &tx,
                     &record,
-                    &pl_core::context::content_hash(text),
+                    &any_agent::context::content_hash(text),
                     &AppendedRecord {
                         segment: segment.clone(),
                         offset: line.offset as u64,
@@ -552,7 +552,7 @@ impl CallLog {
                 super::index_record(
                     &tx,
                     &record,
-                    &pl_core::context::content_hash(record_bytes),
+                    &any_agent::context::content_hash(record_bytes),
                     &AppendedRecord {
                         segment: segment.name.clone(),
                         offset: offset as u64,

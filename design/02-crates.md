@@ -6,7 +6,7 @@
 
 ```text
 pl-studio-bridge / pl-studio-server / pl-studio-cli → pl-studio-runtime
-pl-studio-runtime → pl-core / pl-model / pl-acp / pl-tool / pl-protocol
+pl-studio-runtime → any-agent / pl-model / pl-acp / pl-tool / pl-protocol
 pl-studio-runtime → pl-studio-update / pl-studio-statistics / pl-lifecycle
 pl-studio-bridge → pl-studio-update / pl-studio-statistics / pl-lifecycle
 pl-studio-server / pl-studio-cli → pl-studio-update
@@ -14,27 +14,26 @@ pl-studio-cli → pl-tool
 pl-studio-update → pl-remote-helper
 pl-model / pl-tool / pl-studio-statistics → pl-protocol
 pl-model → pl-model-runtime / pl-model-types / pl-model-wire / 厂商协议 crate / pl-model-auth
-pl-model-runtime → pl-core / pl-model-types / pl-model-wire / pl-model-openai-wire
+pl-model-runtime → pl-model-types / pl-model-wire / pl-model-openai-wire
 厂商协议 crate → pl-model-types / pl-model-wire（OpenAI 系另依赖 pl-model-openai-wire；pl-model-gemini 独立不依赖 pl-model-openai-wire）
 厂商协议 example → pl-model-runtime (dev-dependency)
 pl-studio-runtime → pl-model-auth
-pl-tool → pl-core / pl-model
+pl-tool → any-agent / pl-model
 pl-tool → 独立工具 crate → pl-agent-tool / 最小领域支持
-pl-core → pl-agent-loop
-pl-agent-loop / pl-model / pl-tool / pl-studio-runtime → pl-agent-tool
+any-agent → pl-model / pl-model-types / pl-agent-tool / pl-protocol
+pl-model / pl-tool / pl-studio-runtime → pl-agent-tool
 pl-agent-tool（macros 特性）→ pl-agent-tool-macros
 pl-lsp / pl-tool / pl-studio-runtime → pl-remote-helper → pl-patch
-pl-trace → pl-core
 ```
 
 核心依赖约束如下：
 - `pl-model` 不依赖 `pl-tool`；`pl-tool` 消费 `pl-model` 已解析的账号能力与模型路由。
-- `pl-agent-tool` 拥有供应商无关的可执行工具声明、消费接口及作者结果容器；程序值、模型内容和可选详情分别表达，内容元素由实际领域实例化，不引入 Core、产品或存储依赖。基础特性不依赖其他 Anywork crate、RMCP、Tokio 或网络运行时；可选 `typed` 特性增加 Serde/Schemars 作者适配，可选 `macros` 特性增加薄过程宏。`pl-agent-tool-macros` 不反向依赖接口库。core 与 model 只启用基础消费契约，原生作者所在的 tool 与 Studio 显式启用作者特性。
+- `pl-agent-tool` 拥有供应商无关的可执行工具声明、消费接口及作者结果容器；程序值、模型内容和可选详情分别表达，内容元素由实际领域实例化，不引入 Core、产品或存储依赖。基础特性不依赖其他 Anywork crate、RMCP、Tokio 或网络运行时；可选 `typed` 特性增加 Serde/Schemars 作者适配，可选 `macros` 特性增加薄过程宏。`pl-agent-tool-macros` 不反向依赖接口库。模型协议层消费基础契约。`any-agent` 同时提供原生工具编写入口，重导出对应的 typed 契约和过程宏。
 - `pl-lifecycle` 只负责作用域、资源构造交接、取消、清理完成观察与原实例重试，不依赖业务 crate、产品协议、存储或界面；调用方仍负责领域资源的关闭顺序。同步解绑回调须快速、非阻塞，截止时刻不能中断已经开始的同步回调；可能耗时的清理使用异步资源。
-- 独立工具按能力家族组成 crate，同家族工具用模块组织，拥有各自声明、参数校验、领域执行编排与结果；不机械按每个工具名称拆包。MCP 动态工具与资源门面同属 MCP 家族，不按远端目录名称创建静态包。家族及其独立支持层不得直接或传递依赖 `pl-tool`、`pl-core`、`pl-agent-loop`、`pl-model` 或 Studio；必要的算法、SDK 与领域能力接口不属于宿主依赖。产品 DTO、注册、授权、任务交付与历史保存不进入独立工具的公开契约。
+- 独立工具按能力家族组成 crate，同家族工具用模块组织，拥有各自声明、参数校验、领域执行编排与结果；不机械按每个工具名称拆包。MCP 动态工具与资源门面同属 MCP 家族，不按远端目录名称创建静态包。家族及其独立支持层不得直接或传递依赖 `pl-tool`、`any-agent`、`pl-model` 或 Studio；必要的算法、SDK 与领域能力接口不属于宿主依赖。产品 DTO、注册、授权、任务交付与历史保存不进入独立工具的公开契约。
 - `pl-tool` 是 Anywork 工具宿主适配及运行基础设施，不是独立工具的依赖入口。它将冻结的调用事实和受限能力传给工具，并将领域结果适配为内核输出；配置、凭据解析、工作区选择、持久化及产品事件仍归 Studio。共享支持只承载实际复用的文件、进程、媒体或服务能力，不建立通用产品上下文、第二套状态、注册表或调度器。
-- `pl-agent-loop` 拥有原生会话的 Tokio 执行所有者、逻辑上下文、工具与模型端口契约。工具侧只依赖 `pl-agent-tool` 的基础契约，直接冻结通用工具声明、授权、曝光和执行租约。具体工具、参数和结果格式由宿主接入，协议投影由模型适配层完成。内核不依赖 `pl-core`、供应商协议、持久化实现或产品。
-- `pl-core` 提供上述执行类型的宿主入口，独立持有对话内容的索引、读取和历史契约。它不依赖 `pl-protocol`、`pl-model`、`pl-tool`、`pl-trace`、`pl-output` 或 Studio 层组件（含测试依赖）。新增概念须先甄别是否属于通用的会话线程编排；账号、工具和产品专属概念分别归入对应适配层，不得通过 `pl-core` 门面镜像导出。
+- `any-agent` 拥有唯一的 Tokio 执行所有者，负责冻结工具声明、授权、曝光、运行配置和执行租约。默认纯内存运行，启动时提示词与工具集为空。Studio 和外部宿主经同一入口装配原生会话。具体工具由宿主选择和注册，协议投影由模型适配层完成。
+- `pl-model-types` 定义模型与上下文契约、展示身份和窄观察端口。`pl-model` 及其协议栈只消费这些契约，依赖方向从 `any-agent` 到模型栈。Studio 拥有对话时间线索引、历史查询和产品展示分类。
 - 工作区完整成员清单以根目录 `Cargo.toml` 为准；Flutter 应用目录本身不是 Cargo 工作区成员，其 Rust 桥接库 `pl-studio-bridge` 单独纳入工作区。
 - 厂商目录解析和独立服务客户端归属对应协议 crate。协议无关的模型绑定契约、HTTP/SSE 传输与 `WireCodec`/`WireStreamDecoder` 抽象归属 `pl-model-wire`；Chat Completions 与 Responses 编解码归属 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）独立归属 `pl-model-gemini` 且不依赖 `pl-model-openai-wire`；`pl-model` 负责账号路由和选择厂商实现，`pl-model-runtime` 仅通过 `WireCodec` trait 驱动 HTTP/SSE 协议族（并保留 Responses WebSocket 专用通道），不依赖具体厂商协议 crate。协议客户端测试覆盖公开 HTTP 边界，`pl-tool` 负责参数校验、结果编排和媒体文件归档。
 - 原生账号的 OAuth/OIDC、身份校验和刷新会话归属 `pl-model-auth`。OpenAI 协议通过 `pl-protocol::credential` 的凭据接口读取当前令牌，Codex 配额查询由 `pl-model-openai` 执行。Studio 装配受保护存储并持有登录操作、编辑意图绑定、配置提交及关闭责任。认证不会引入第二个模型执行器，公共状态由 `pl-studio-runtime` 向 HTTP、FRB 和 Client 发布，具体认证契约见 [20.18](./20-config.md#2018-openai-api-与-chatgpt-订阅认证)。
@@ -42,17 +41,16 @@ pl-trace → pl-core
 
 ## 2.2 稳定职责
 
-Rust 库 crate 统一使用 `pl-` 前缀；Flutter 桌面应用的 Dart 包名为 `anywork`，纯 SDK 客户端包名为 `anywork_client`。
+公开产品与 SDK 入口包括 `any-agent`、`anywork` 和 `anywork_client`。内部协议栈、独立工具家族和 Studio 组件使用 `pl-`。`pl-agent-tool` 和各独立工具家族仍提供可单独消费的公开契约。
 
 | Crate | 核心职责与所有权边界 |
 | --- | --- |
 | `pl-agent-tool` | 独立工具声明、拥有型且返回 Send future 的消费契约、唯一动态擦除句柄，以及可选的 typed 参数、schema 与原始错误保留适配；不持有注册表、调度、授权或资源退休状态机 |
 | `pl-agent-tool-macros` | 参数派生与 typed 工具转发薄宏；复用接口库的作者适配，不生成调度、授权、任务或关闭机制 |
 | `pl-lifecycle` | 弱作用域能力、父子资源归属、同步解绑、异步构造接管、关闭回执与失败原实例重试；不拥有业务数据或业务关闭顺序 |
-| `pl-agent-loop` | Native 执行所有者、逻辑模型与工具契约、任务调度和取消、上下文与 Current 逻辑格式、可靠效果窗口及两个有界观测流 |
-| `pl-core` | 宿主使用的执行契约入口和通用对话内容索引、读取与历史契约；产品 History、工作组和界面投影归 Studio |
+| `any-agent` | 空白 Agent SDK 与执行所有者，工具注册及调度、取消、Current、按序事件与可靠 History 交接 |
 | `pl-model` | 账号配置、有效模型目录、正式路由与协议装配 |
-| `pl-model-types` | 通用消息、流事件、模型元数据和开放协议标识 |
+| `pl-model-types` | 上下文、模型会话、展示身份、用量分析、模型元数据与窄端口 |
 | `pl-model-runtime` | Core 会话适配、请求执行、连接和续接、重试、取消、附件缓存与计量 |
 | `pl-model-wire` | 协议无关模型绑定、HTTP/SSE 传输、`WireCodec`/`WireStreamDecoder` 与供应商错误策略契约；公共错误上下文和等待提示归一化，具体业务码归各厂商协议 crate |
 | `pl-model-openai-wire` | OpenAI Chat Completions 与 Responses 线协议编解码与共享请求构建 |
@@ -64,11 +62,10 @@ Rust 库 crate 统一使用 `pl-` 前缀；Flutter 桌面应用的 Dart 包名�
 | 独立工具家族 crate | 文件、命令、Git、LSP、MCP、搜索、媒体与文件展示、技能、机器人各自聚合相关工具，以模块保存各工具的声明、校验、领域编排、结果与错误；通过 `pl-agent-tool` 被独立宿主消费，跨家族只共享必要的窄领域支持 |
 | `pl-tool` | Anywork 工具宿主适配、统一执行器的工作区/工具策略、容器窄后端与共享服务所有权、内核结果及控制映射；保留用户交互、笔记、待办、轮次完成、任务治理和多智能体等宿主控制工具 |
 | `pl-protocol` | 多个同级 crate 直接同时依赖的最小跨层基础原语：统一错误与供应商失败分类（`PureError`/`Result`/`ProviderFailure*`/`RetryDisposition`/`StateError`）、稳定标签枚举契约（`LabeledEnum`）、跨层身份标识（`SessionId`/`AgentId`/`ThreadId`）、首包观测来源（`FirstOutputSource`）以及 `pl-tool` 与 Studio 同时直接依赖的协作工作区/派发路由原语；单归属 crate 或细分领域协议直接归属对应 owner crate 与领域子模块 |
-| `pl-trace` | 核心效果与调用记录的只读诊断及用量投影 |
 | `pl-lsp` | 语言服务器连接、二进制探测与协议通信；通过 `pl-remote-helper` 复用原生进程树所有权与异步管道驱动 |
 | `pl-output` / `pl-patch` / `pl-skill-core` | 终端输出截断算法、补丁（patch）解析规则、技能元数据解析与路径规范化规则 |
 | `pl-remote-helper` | 统一执行机器、受管进程、目标文件与 HTTP 字节接口；本地执行与 Linux 前台服务共用原生所有者。私有执行协议不依赖产品 DTO，不持有工作区、Thread 或跨连接恢复状态 |
-| `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`pl-core`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
+| `pl-studio-mcp` | 传输无关的 Host MCP 服务、工具消费投影与领域调用端口、本地 IPC 契约及客户端，以及宿主原生 stdio 服务程序；不依赖 Studio runtime、Flutter/FRB、`any-agent`、`pl-model` 或 `pl-tool`，不拥有产品存储、成员目录或业务调度。Studio 实现该端口并持有原实例 IPC 服务 |
 | `pl-studio-update` | 稳定更新清单与来源校验、可信下载、安装缓存锁、长度/摘要/签名流式验证、只读安装包租约和安装器交接；不依赖 Studio runtime、模型、工具、配置或数据库，不持有产品更新状态机，也不决定应用退出 |
 | `pl-studio-statistics` | 模型性能快照与分页契约、同源不可变统计材料的发布、读取信用及关闭生命周期；不依赖 Studio runtime、模型、工具或数据库，不聚合计费事实，也不读取调用库。Runtime 原统计所有者串行提交单调版本并发布材料 |
 | `pl-studio-runtime` | Studio 传输无关产品协议、会话目录与成员定义（`SessionDirectoryRow`、`AgentDefinitionSnapshot`、`AgentBinding`）、TOML/SQLite 持久化与完成历史存储适配、产品完成事实及真实来源生命周期、唯一 Native 读取分类与活动快照、项目管理、智能体预设、工作模式（`mode`）/工作流（`workflow_tool`）/计划（`plan_tool`）状态机、子智能体协调、外部连接器及独立原生会话装配，以及会话作用域内的成员资源所有权、Native 统一装配和关闭（见 [14](./14-runtime-host.md)）。公开签名引用的下层类型由本 crate 重导出，供上层适配器直接使用。 |
@@ -98,16 +95,16 @@ Native 完成记录的读取分类由 Runtime 唯一确定，Core 只比较不�
 
 ### 内核与远程工具职责切分
 
-`pl-core` 不内置默认工具安装、账号配置、MCP 目录、产品工作集或旧版引擎门面。工具实例通过不透明注册句柄向线程转移所有权（见 [09](./09-tool-runtime.md)），模型实例通过核心模型会话契约注入；底层共享的物理服务通过显式租约复用，不同线程之间不共享可变工具实例。
+`any-agent` 不内置默认工具安装、账号配置、MCP 目录、产品工作集或旧版引擎门面。工具实例通过不透明注册句柄向线程转移所有权（见 [09](./09-tool-runtime.md)），模型实例通过核心模型会话契约注入；底层共享的物理服务通过显式租约复用，不同线程之间不共享可变工具实例。
 
 SSH 远程开发场景中，技能发现与目录选择的过滤、排序由宿主侧 `pl-tool` 编排；文件接口增量交付单层目录项，同一目标内的递归复制在执行侧完成。模型自主文件搜索与读取遵循 [工具运行时](./09-tool-runtime.md#97-文件发现与读取归属命令工具) 的显式命令契约。本地与远程业务统一消费 `Executor / Command / Child`，产品 `CommandProcessManager` 保存任务、标准输入及有限预览，分别观察根退出与输出捕获完成；不恢复未知输出或重放命令。HTTP/2 通信统一使用 `h2` 组件。
 
 ## 2.3 存储与投影
 
 活动线程的内存状态是执行期的唯一事实源：
-- **`pl-core` 存储契约**：默认纯内存运行，提供完整 Current、可替换状态快照与有界 effect window。effect window 保存尚未交给产品 History 的 original observation cut；它不分配产品 event seq、不拥有 Work/Single 分组或 GUI 历史缓存。通用 SQLite/ColdStore 的独立 checkpoint/effect 契约仍可存在，但不作为 Native Current/History 的共同写链。
-- **Studio 产品层投影与持久化**：Current assembler 拥有当前业务投影和有界正文/集合引用；History classifier 把可靠 effect 转成 schema 25 事件与不可变 body。Current writer 周期保存完整 `current.json`，带 original observation cut 的 effect 交给独立 HistoryChannel；二者不共同提交。Cold read 不激活模型、工具或执行 owner；展示合同见 [26](./26-timeline-content.md)。
-- **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 独立写入。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `pl-core` 镜像中转。
+- **`any-agent` 存储契约**：默认纯内存运行，提供完整 Current、可替换状态快照与有界 effect window。effect window 保存尚未交给产品 History 的 original observation cut；它不分配产品 event seq、不拥有 Work/Single 分组或 GUI 历史缓存。历史写入和 Current 保存由宿主分别确认。旧 SQLite 只在显式离线迁移入口读取。
+- **Studio 产品层投影与持久化**：Current assembler 拥有当前业务投影和有界正文/集合引用；History classifier 把可靠 effect 转成 当前 History schema 的事件与不可变 body。Current writer 周期保存完整 `current.json`，带 original observation cut 的 effect 交给独立 HistoryChannel；二者不共同提交。Cold read 不激活模型、工具或执行 owner；展示合同见 [26](./26-timeline-content.md)。
+- **统计与跨层类型导入**：可丢弃的调用统计由全局 `calls.sqlite` 独立写入。Studio 通过通用的扩展 CAS 接口保存业务状态并提交模型上下文投影，桌面界面仅消费规范的产品 DTO。账号模型契约、工具契约与 Studio 产品协议分别从 `pl-model`、`pl-tool` 与 `pl-studio-runtime` 导入；跨同级 crate 的共享基础原语归 `pl-protocol`，不经由 `any-agent` 镜像中转。
 
 
 存储与内核契约详见 [15](./15-session-storage.md) 与 [16](./16-core-contracts.md)。

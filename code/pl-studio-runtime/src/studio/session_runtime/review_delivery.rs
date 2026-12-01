@@ -1,10 +1,10 @@
 //! Independent, immutable review-delivery diagnostics; never a replacement terminal report.
 use super::agent_review::{ReviewDeliverySource, ReviewForward, ReviewForwardReason};
-use anyhow::{Result, ensure};
-use pl_core::{
+use any_agent::{
     context::{AgentMessageKind, ContextContent, OpaquePayload},
     thread::inbox::ThreadMessage,
 };
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
 pub(crate) const FACT_FORMAT: &str = "pl.studio.review-delivery-fact";

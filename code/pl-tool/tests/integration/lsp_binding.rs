@@ -1,6 +1,6 @@
 //! Production host adapters over a real registry, supervised helper and LSP peer.
+use any_agent::{context::OpaquePayload, tool::opaque::CallContext};
 use pl_agent_tool::Tool;
-use pl_core::{context::OpaquePayload, tool::opaque::CallContext};
 use pl_lsp::{catalog::LspUserServerConfig, query::LspQueryOperation, runtime::LspRuntimeRegistry};
 use pl_tool::{
     lsp::{LspPathBinding, LspToolKind, ThreadLspTool},

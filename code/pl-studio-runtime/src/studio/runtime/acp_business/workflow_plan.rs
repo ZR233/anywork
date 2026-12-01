@@ -945,7 +945,7 @@ impl AcpWorkflowPlanOwner {
                 self.thread_id, context.turn_id, context.call_id
             ))
         });
-        let arg_hash = Some(pl_core::context::content_hash(
+        let arg_hash = Some(any_agent::context::content_hash(
             serde_json::to_string(&args).unwrap_or_default().as_bytes(),
         ));
         let modes = self.thread_modes.snapshot();

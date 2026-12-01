@@ -50,16 +50,16 @@ fn interaction_record(
     call_id: &str,
     fixture: &QuestionFixture,
     revision: u64,
-    state: pl_core::thread::interactions::InteractionState,
-) -> Result<pl_core::thread::interactions::InteractionRecord> {
-    Ok(pl_core::thread::interactions::InteractionRecord {
+    state: any_agent::thread::interactions::InteractionState,
+) -> Result<any_agent::thread::interactions::InteractionRecord> {
+    Ok(any_agent::thread::interactions::InteractionRecord {
         created_at: 100,
         updated_at: 100 + i64::try_from(revision)?,
         continuation_id: None,
-        request: pl_core::thread::interactions::InteractionRequest {
-            id: pl_core::tool::opaque::tool_interaction_id(call_id),
+        request: any_agent::thread::interactions::InteractionRequest {
+            id: any_agent::tool::opaque::tool_interaction_id(call_id),
             turn_id: "turn-qa".into(),
-            payload: pl_core::context::OpaquePayload::new(
+            payload: any_agent::context::OpaquePayload::new(
                 "pl.tool.user-input",
                 1,
                 serde_json::to_string(&fixture.questions)?,
@@ -74,14 +74,14 @@ fn interaction_record(
 fn answered_record(
     call_id: &str,
     fixture: &QuestionFixture,
-) -> Result<pl_core::thread::interactions::InteractionRecord> {
+) -> Result<any_agent::thread::interactions::InteractionRecord> {
     interaction_record(
         call_id,
         fixture,
         2,
-        pl_core::thread::interactions::InteractionState::Resolved(
-            pl_core::thread::interactions::InteractionResponse {
-                payload: pl_core::context::OpaquePayload::new(
+        any_agent::thread::interactions::InteractionState::Resolved(
+            any_agent::thread::interactions::InteractionResponse {
+                payload: any_agent::context::OpaquePayload::new(
                     "pl.studio.user-answer",
                     1,
                     serde_json::to_string(&fixture.answer)?,
@@ -118,9 +118,9 @@ fn question_tool_item(call_id: &str, thread_id: &str, ordinal: u64) -> Execution
 fn question_effect(
     commit: i64,
     sequence: u64,
-    records: Vec<pl_core::thread::interactions::InteractionRecord>,
-) -> pl_core::thread::ThreadEffectBatch {
-    pl_core::thread::ThreadEffectBatch {
+    records: Vec<any_agent::thread::interactions::InteractionRecord>,
+) -> any_agent::thread::ThreadEffectBatch {
+    any_agent::thread::ThreadEffectBatch {
         committed_at: commit,
         sequence,
         interactions: records.into(),
@@ -151,7 +151,7 @@ fn plan_fixture(plan: &str) -> Result<crate::plan_tool::PlanConfirmationPrompt> 
         },
         expected_plan_revision: 1,
         document_version: None,
-        plan_hash: pl_core::context::content_hash(plan.as_bytes()),
+        plan_hash: any_agent::context::content_hash(plan.as_bytes()),
         created_at: 100,
         presentation: MessagePresentation::Hidden,
     })
@@ -184,16 +184,16 @@ fn plan_interaction_record(
     call_id: &str,
     prompt: &crate::plan_tool::PlanConfirmationPrompt,
     revision: u64,
-    state: pl_core::thread::interactions::InteractionState,
-) -> Result<pl_core::thread::interactions::InteractionRecord> {
-    Ok(pl_core::thread::interactions::InteractionRecord {
+    state: any_agent::thread::interactions::InteractionState,
+) -> Result<any_agent::thread::interactions::InteractionRecord> {
+    Ok(any_agent::thread::interactions::InteractionRecord {
         created_at: 100,
         updated_at: 100 + i64::try_from(revision)?,
         continuation_id: None,
-        request: pl_core::thread::interactions::InteractionRequest {
-            id: pl_core::tool::opaque::tool_interaction_id(call_id),
+        request: any_agent::thread::interactions::InteractionRequest {
+            id: any_agent::tool::opaque::tool_interaction_id(call_id),
             turn_id: "turn-plan".into(),
-            payload: pl_core::context::OpaquePayload::new(
+            payload: any_agent::context::OpaquePayload::new(
                 crate::plan_tool::PLAN_CONFIRMATION_FORMAT,
                 1,
                 serde_json::to_string(prompt)?,
@@ -210,14 +210,14 @@ fn plan_decision_record(
     call_id: &str,
     prompt: &crate::plan_tool::PlanConfirmationPrompt,
     answers: &[&str],
-) -> Result<pl_core::thread::interactions::InteractionRecord> {
+) -> Result<any_agent::thread::interactions::InteractionRecord> {
     plan_interaction_record(
         call_id,
         prompt,
         2,
-        pl_core::thread::interactions::InteractionState::Resolved(
-            pl_core::thread::interactions::InteractionResponse {
-                payload: pl_core::context::OpaquePayload::new(
+        any_agent::thread::interactions::InteractionState::Resolved(
+            any_agent::thread::interactions::InteractionResponse {
+                payload: any_agent::context::OpaquePayload::new(
                     crate::plan_tool::PLAN_ANSWER_FORMAT,
                     1,
                     serde_json::to_string(&serde_json::json!({
@@ -246,7 +246,7 @@ fn ordinary_user_answer_updates_the_calling_item_in_place() -> Result<()> {
     let projection = |record| {
         crate::studio::thread_projection::project_effect_items(
             (&thread).into(),
-            &pl_core::thread::ThreadSnapshot::default(),
+            &any_agent::thread::ThreadSnapshot::default(),
             &question_effect(500, 9, vec![record]),
             &existing,
             &Default::default(),
@@ -258,7 +258,7 @@ fn ordinary_user_answer_updates_the_calling_item_in_place() -> Result<()> {
         call_id,
         &fixture,
         1,
-        pl_core::thread::interactions::InteractionState::Pending,
+        any_agent::thread::interactions::InteractionState::Pending,
     )?;
     let waiting = projection(pending)?;
     assert_eq!(waiting.items.len(), 1);
@@ -310,7 +310,7 @@ fn plan_confirmation_history_lands_on_the_submitting_call_in_place() -> Result<(
     let projection = |record| {
         crate::studio::thread_projection::project_effect_items(
             (&thread).into(),
-            &pl_core::thread::ThreadSnapshot::default(),
+            &any_agent::thread::ThreadSnapshot::default(),
             &question_effect(500, 9, vec![record]),
             &existing,
             &Default::default(),
@@ -322,7 +322,7 @@ fn plan_confirmation_history_lands_on_the_submitting_call_in_place() -> Result<(
         "call-plan",
         &prompt,
         1,
-        pl_core::thread::interactions::InteractionState::Pending,
+        any_agent::thread::interactions::InteractionState::Pending,
     )?)?;
     assert_eq!(waiting.items.len(), 1);
     let item = &waiting.items[0];
@@ -336,7 +336,7 @@ fn plan_confirmation_history_lands_on_the_submitting_call_in_place() -> Result<(
         .context("pending Plan confirmation")?;
     assert_eq!(
         pending.interaction_id(),
-        pl_core::tool::opaque::tool_interaction_id("call-plan")
+        any_agent::tool::opaque::tool_interaction_id("call-plan")
     );
     assert!(matches!(pending.state(), ThreadToolUserInputState::Pending));
     assert_eq!(pending.questions().len(), 1);
@@ -386,7 +386,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
     let fixture = question_fixture();
     let projection = crate::studio::thread_projection::project_effect_items(
         (&thread).into(),
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         &question_effect(500, 9, vec![answered_record("call-qa", &fixture)?]),
         &Default::default(),
         &Default::default(),
@@ -409,7 +409,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
     resident.insert(placeholder.id.clone(), placeholder.clone());
     let without_body = crate::studio::thread_projection::project_effect_items(
         (&thread).into(),
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         &question_effect(500, 9, vec![answered_record("call-qa", &fixture)?]),
         &resident,
         &Default::default(),
@@ -427,7 +427,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
     existing.insert(saved.id.clone(), saved);
     let resolved = crate::studio::thread_projection::project_effect_items(
         (&thread).into(),
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         &question_effect(500, 9, vec![answered_record("call-qa", &fixture)?]),
         &existing,
         &Default::default(),
@@ -449,7 +449,7 @@ fn pruned_call_reports_the_identity_instead_of_dropping_the_answer() -> Result<(
 /// 问答属于交互事实，不属于这一次工具状态转移；重新投影必须把它带回同一条目。
 #[test]
 fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
-    use pl_core::thread::task::{TaskRecord, TaskStatus};
+    use any_agent::thread::task::{TaskRecord, TaskStatus};
 
     let thread = crate::Thread::placeholder("qa-thread");
     let fixture = question_fixture();
@@ -475,7 +475,7 @@ fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
         acknowledgement: None,
         started_sequence: Some(9),
     };
-    let effect = pl_core::thread::ThreadEffectBatch {
+    let effect = any_agent::thread::ThreadEffectBatch {
         committed_at: 600,
         sequence: 10,
         tasks: [task].into(),
@@ -483,7 +483,7 @@ fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
     };
     let projection = crate::studio::thread_projection::project_effect_items(
         (&thread).into(),
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         &effect,
         &existing,
         &Default::default(),
@@ -510,7 +510,7 @@ fn unverifiable_plan_facts_fail_instead_of_faking_an_approval() -> Result<()> {
     let plan = "# Plan\n\n1. Verified path.\n";
     // 正文与生产者记录的 hash 不再一致。
     let mut tampered = plan_fixture(plan)?;
-    tampered.plan_hash = pl_core::context::content_hash(b"another plan");
+    tampered.plan_hash = any_agent::context::content_hash(b"another plan");
     let changed = plan_decision_record("call-plan", &tampered, &["Approve"])?;
     let failure =
         crate::studio::thread_projection::project_tool_user_input("plan-thread", &changed)
@@ -547,9 +547,9 @@ fn unverifiable_plan_facts_fail_instead_of_faking_an_approval() -> Result<()> {
 fn skipped_questions_are_not_published_as_hidden_answers() -> Result<()> {
     let fixture = question_fixture();
     let mut record = answered_record("call-skip", &fixture)?;
-    record.state = pl_core::thread::interactions::InteractionState::Resolved(
-        pl_core::thread::interactions::InteractionResponse {
-            payload: pl_core::context::OpaquePayload::new(
+    record.state = any_agent::thread::interactions::InteractionState::Resolved(
+        any_agent::thread::interactions::InteractionResponse {
+            payload: any_agent::context::OpaquePayload::new(
                 "pl.studio.user-answer",
                 1,
                 serde_json::to_string(&serde_json::json!({

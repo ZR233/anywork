@@ -5,7 +5,7 @@ use super::{
 };
 use crate::protocol::StudioProductEventKind;
 use crate::studio::model_binding::{NativeBundleOwner, NativeModelConfiguration};
-use pl_core::thread::{ThreadError, ThreadHandle, ThreadLifecycle, task::TaskStatus};
+use any_agent::thread::{AgentHost, ThreadError, ThreadLifecycle, task::TaskStatus};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Default)]
@@ -212,7 +212,7 @@ impl StudioRuntime {
             sources.observe_bots(&runtime.bots.snapshot().await);
             let mut workers: BTreeMap<
                 String,
-                (ThreadHandle, tokio::sync::watch::Sender<CatalogSources>),
+                (AgentHost, tokio::sync::watch::Sender<CatalogSources>),
             > = BTreeMap::new();
             let mut tasks = tokio::task::JoinSet::new();
             loop {
@@ -357,7 +357,7 @@ impl StudioRuntime {
         sources: &CatalogSources,
         attempted: &mut Option<(u64, String)>,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         stopping: &tokio_util::sync::CancellationToken,
         latest: &tokio::sync::watch::Receiver<CatalogSources>,
     ) {
@@ -503,7 +503,7 @@ impl StudioRuntime {
     pub(in crate::studio::runtime) fn publish_tool_refresh_result(
         &self,
         id: &str,
-        thread: &ThreadHandle,
+        thread: &AgentHost,
         error: Option<&anyhow::Error>,
     ) {
         let issue_id = format!("tool-refresh:{id}");
@@ -567,7 +567,7 @@ fn refresh_was_interrupted(error: &anyhow::Error) -> bool {
 
 fn catalog_fingerprint(
     sources: &CatalogSources,
-    snapshot: &pl_core::thread::ThreadSnapshot,
+    snapshot: &any_agent::thread::ThreadSnapshot,
 ) -> String {
     // Completed deliveries are handed to history before snapshots are published.
     // Their bounded terminal task identities remain observable without retaining

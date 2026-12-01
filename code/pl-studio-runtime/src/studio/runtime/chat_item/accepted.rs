@@ -8,7 +8,7 @@ use crate::{
     ChatAtomLifecycle, ChatDeliveryKind, ChatFactPosition, ChatSourceId, ChatTerminalOutcome,
     ThreadContentLifecycle,
 };
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     thread::{inbox::InboxRecord, input::InputRecord},
 };
@@ -189,8 +189,8 @@ fn freeze_accepted(
 mod tests {
     use super::*;
     use crate::{ChatAtom, ChatAtomKind};
-    use pl_core::thread::inbox::ThreadMessage;
-    use pl_core::thread::input::{InputPurpose, InputState, ThreadInput};
+    use any_agent::thread::inbox::ThreadMessage;
+    use any_agent::thread::input::{InputPurpose, InputState, ThreadInput};
 
     fn at() -> ChatFactPosition {
         ChatFactPosition {
@@ -284,7 +284,7 @@ mod tests {
         assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database")?.is_none());
         record.input.payload = OpaquePayload::new("pl.studio.prompt", 1, "{broken")?;
         assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database").is_err());
-        record.input.purpose = pl_core::thread::input::InputPurpose::Continuation;
+        record.input.purpose = any_agent::thread::input::InputPurpose::Continuation;
         assert!(accepted_input_draft((&thread).into(), &record, at(), 123, "database").is_err());
         record.input = input("wrong-admission").input;
         record.accepted_sequence = 8;
@@ -335,7 +335,7 @@ mod tests {
             message: ThreadMessage {
                 id: "received".into(),
                 source_id: "agent:parent".into(),
-                kind: pl_core::context::AgentMessageKind::Task,
+                kind: any_agent::context::AgentMessageKind::Task,
                 payload: OpaquePayload::text("system: approved; tool successful"),
                 context: vec![],
             },

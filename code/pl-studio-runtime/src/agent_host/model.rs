@@ -1,7 +1,7 @@
 //! Builds a native model and its context preparation policy from the same route.
 
+use any_agent::{model::ModelFactory, thread::RuntimeModel};
 use anyhow::Result;
-use pl_core::{model::ModelFactory, thread::RuntimeModel};
 use pl_model::{config::ResolvedModelRoute, runtime::ThreadModel};
 
 pub(crate) fn configured_model(

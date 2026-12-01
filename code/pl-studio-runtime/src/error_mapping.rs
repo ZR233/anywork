@@ -67,7 +67,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     if let Some(startup) = error.downcast_ref::<crate::StudioStartupError>() {
         return startup_error(startup, error);
     }
-    if let Some(error) = error.downcast_ref::<pl_core::thread::current::CurrentError>() {
+    if let Some(error) = error.downcast_ref::<any_agent::thread::current::CurrentError>() {
         return current_error(error);
     }
     if let Some(error) = error.downcast_ref::<crate::history::HistoryError>() {
@@ -76,7 +76,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
     if error.downcast_ref::<StudioDatabaseError>().is_some() {
         return StudioError::storage();
     }
-    if let Some(error) = error.downcast_ref::<pl_core::chat::ChatError>() {
+    if let Some(error) = error.downcast_ref::<crate::chat::ChatError>() {
         return chat_error(error);
     }
     if let Some(error) = error.downcast_ref::<ConfigRuntimeError>() {
@@ -102,7 +102,7 @@ fn studio_error_from_ref(error: &anyhow::Error) -> StudioError {
             "The interaction identity is not a Studio interaction id",
         );
     }
-    if let Some(error) = error.downcast_ref::<pl_core::thread::ThreadError>()
+    if let Some(error) = error.downcast_ref::<any_agent::thread::ThreadError>()
         && let Some(studio_error) = thread_error(error)
     {
         return studio_error;
@@ -373,8 +373,8 @@ fn remote_client_error(error: &pl_tool::remote::SshError) -> StudioError {
 ///
 /// The classification comes from the typed variant; no error text is parsed. Messages stay generic
 /// and the structured details carry only identities, field keys and sizes — never content.
-fn current_error(error: &pl_core::thread::current::CurrentError) -> StudioError {
-    use pl_core::thread::current::CurrentError as Current;
+fn current_error(error: &any_agent::thread::current::CurrentError) -> StudioError {
+    use any_agent::thread::current::CurrentError as Current;
     match error {
         Current::Cancelled | Current::Closed => StudioError::new(
             StudioErrorCode::Cancelled,
@@ -460,8 +460,8 @@ fn history_error(error: &crate::history::HistoryError) -> StudioError {
     }
 }
 
-fn chat_error(error: &pl_core::chat::ChatError) -> StudioError {
-    use pl_core::chat::ChatError as Chat;
+fn chat_error(error: &crate::chat::ChatError) -> StudioError {
+    use crate::chat::ChatError as Chat;
     match error {
         Chat::InvalidArgument(reason) => StudioError::new(
             StudioErrorCode::InvalidArgument,
@@ -536,35 +536,36 @@ fn chat_error(error: &pl_core::chat::ChatError) -> StudioError {
 /// Only variants with a distinct, actionable meaning are classified; every
 /// other variant returns `None` so the caller keeps the redacted internal
 /// fallback. Messages never embed the source error text or any caller context.
-fn thread_error(error: &pl_core::thread::ThreadError) -> Option<StudioError> {
+fn thread_error(error: &any_agent::thread::ThreadError) -> Option<StudioError> {
     match error {
-        pl_core::thread::ThreadError::PendingInteraction => Some(StudioError::new(
+        any_agent::thread::ThreadError::CurrentResume(error) => Some(current_error(error)),
+        any_agent::thread::ThreadError::PendingInteraction => Some(StudioError::new(
             StudioErrorCode::Conflict,
             "Resolve the pending Studio interaction before sending another prompt",
             false,
         )),
-        pl_core::thread::ThreadError::StoragePressure => Some(StudioError::new(
+        any_agent::thread::ThreadError::StoragePressure => Some(StudioError::new(
             StudioErrorCode::Busy,
             "Studio is still persisting earlier work; retry shortly",
             true,
         )),
-        pl_core::thread::ThreadError::StorageRecoveryPending { .. } => Some(StudioError::new(
+        any_agent::thread::ThreadError::StorageRecoveryPending { .. } => Some(StudioError::new(
             StudioErrorCode::Busy,
             "Studio has not saved the recovered history yet; retry saving before continuing",
             true,
         )),
-        pl_core::thread::ThreadError::StorageRecoveryUnverified { .. } => Some(StudioError::new(
+        any_agent::thread::ThreadError::StorageRecoveryUnverified { .. } => Some(StudioError::new(
             StudioErrorCode::Busy,
             "Studio has not verified that this save fault recovered; retry saving before continuing",
             true,
         )),
-        pl_core::thread::ThreadError::Storage(_) => Some(StudioError::storage()),
-        pl_core::thread::ThreadError::InvalidControlInput => Some(StudioError::new(
+        any_agent::thread::ThreadError::Storage(_) => Some(StudioError::storage()),
+        any_agent::thread::ThreadError::InvalidControlInput => Some(StudioError::new(
             StudioErrorCode::InvalidArgument,
             "Historical continuation controls cannot be submitted as messages",
             false,
         )),
-        pl_core::thread::ThreadError::Closed => Some(StudioError::new(
+        any_agent::thread::ThreadError::Closed => Some(StudioError::new(
             StudioErrorCode::RuntimeStopped,
             "Studio runtime stopped; restart the runtime to continue",
             false,
@@ -762,16 +763,24 @@ mod typed_mapping_tests {
 #[cfg(test)]
 mod conversation_read_tests {
     use super::*;
-    use pl_core::chat::ChatError;
+    use crate::chat::ChatError;
 
     #[test]
     fn independent_read_failures_keep_recovery_and_cursor_meaning_without_exposing_payloads() {
         use crate::history::HistoryError;
-        use pl_core::thread::current::CurrentError;
+        use any_agent::thread::{ThreadError, current::CurrentError};
         let private = "private-body-material";
         for (failure, code, retryable, reason) in [
             (
                 anyhow::Error::new(CurrentError::ThreadIdentity(private.into())),
+                StudioErrorCode::Storage,
+                false,
+                None,
+            ),
+            (
+                anyhow::Error::new(ThreadError::CurrentResume(Arc::new(
+                    CurrentError::ThreadIdentity(private.into()),
+                ))),
                 StudioErrorCode::Storage,
                 false,
                 None,

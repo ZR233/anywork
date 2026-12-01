@@ -1,5 +1,5 @@
 //! Resources owned by one Native materialization, including its preparation period.
-use pl_core::thread::RuntimeBindingReader;
+use any_agent::thread::RuntimeBindingReader;
 use std::sync::{Arc, Mutex};
 
 use crate::studio::runtime::{
@@ -39,13 +39,13 @@ impl NativeResources {
     pub(crate) fn prepare_binding(
         &self,
         binding: ToolBinding,
-    ) -> Result<(), pl_core::thread::ThreadError> {
+    ) -> Result<(), any_agent::thread::ThreadError> {
         let mut source = self
             .binding
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let ToolBindingSource::Preparing(slot @ None) = &mut *source else {
-            return Err(pl_core::thread::ThreadError::InvalidIdentity);
+            return Err(any_agent::thread::ThreadError::InvalidIdentity);
         };
         *slot = Some(Box::new(binding));
         Ok(())

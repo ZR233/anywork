@@ -1,6 +1,5 @@
 //! Lua's narrow binding to the original Thread owner; no direct executor access.
-use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
-use pl_core::{
+use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{TaskAccess, ToolOutcome},
     tool::{
@@ -8,6 +7,7 @@ use pl_core::{
         opaque::{CallContext, ToolError, ToolFailureKind},
     },
 };
+use pl_agent_tool::{InputFormat, Tool, ToolDefinition};
 use std::{
     collections::BTreeMap,
     sync::{

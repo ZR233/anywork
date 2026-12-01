@@ -146,13 +146,13 @@ async fn archive(
         .or_else(|| source_row.get("effectSeq"))
         .and_then(serde_json::Value::as_i64)
         .context("legacy source effect is missing")?;
-    let identity = pl_core::chat::ChatKey::new(
+    let identity = crate::chat::ChatKey::new(
         "legacy-execution-record",
         &format!("{}:{origin}{id}", origin.len()),
     )?;
-    let content = pl_core::chat::ChatContent {
-        descriptor: pl_core::chat::ContentDescriptor {
-            key: pl_core::chat::ChatContentKey {
+    let content = crate::chat::ChatContent {
+        descriptor: crate::chat::ContentDescriptor {
+            key: crate::chat::ChatContentKey {
                 owner: identity.clone(),
                 key: "original".into(),
             },
@@ -160,12 +160,12 @@ async fn archive(
             generation: 1,
             media_type: Some("application/octet-stream".into()),
         },
-        data: pl_core::chat::ContentData::Bytes(Arc::from(bytes)),
+        data: crate::chat::ContentData::Bytes(Arc::from(bytes)),
     };
     conversation::content::write_content(db, &content, true).await?;
     let payload = serde_json::to_string(&serde_json::json!({
         "sourceSchema":23,"sourceTable":origin,"sourceRow":source_row,"recordId":id,"revision":revision,"kind":kind,
-        "byteLength":bytes.len(),"rawDigest":pl_core::context::content_hash(bytes),
+        "byteLength":bytes.len(),"rawDigest":any_agent::context::content_hash(bytes),
         "originalOwner":identity.as_str(),"originalKey":"original",
     }))?;
     super::super::write_fact_receipt(
@@ -464,7 +464,7 @@ async fn preserve_invocation(
         );
     }
     if let Some(value) = payload.get("invocation").filter(|value| !value.is_null()) {
-        let invocation: pl_core::model::ModelToolCall = serde_json::from_value(value.clone())?;
+        let invocation: any_agent::model::ModelToolCall = serde_json::from_value(value.clone())?;
         ensure!(
             invocation.call_id == call.tool_call_id()
                 && invocation.tool_id == call.name()
@@ -475,17 +475,17 @@ async fn preserve_invocation(
     }
     // The old projection retained argument text, not the original OpaquePayload format.
     // This explicit import tag records that limit; it does not claim a provider JSON format.
-    let invocation = pl_core::model::ModelToolCall {
+    let invocation = any_agent::model::ModelToolCall {
         call_id: call.tool_call_id().into(),
         tool_id: call.name().into(),
-        arguments: pl_core::context::OpaquePayload::new(
+        arguments: any_agent::context::OpaquePayload::new(
             "anywork.legacy-tool-arguments",
             1,
             call.arguments(),
         )?,
         presentation_contract: call
             .presentation_contract()
-            .map(pl_core::model::ToolPresentationContract::new),
+            .map(any_agent::model::ToolPresentationContract::new),
         rejection: None,
     };
     payload["invocation"] = serde_json::to_value(invocation)?;

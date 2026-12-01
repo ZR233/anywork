@@ -168,7 +168,7 @@ async fn saved_command_rebases_over_hot_facts_and_persists_the_published_cut() -
         events.begin_native_observation("existing").as_ref(),
         ThreadStatus::Running,
         30,
-        &pl_core::thread::ThreadSnapshot::default(),
+        &any_agent::thread::ThreadSnapshot::default(),
         None,
     )?;
     events.record_user_message("existing", 40);

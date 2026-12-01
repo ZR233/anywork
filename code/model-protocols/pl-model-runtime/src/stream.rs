@@ -37,7 +37,7 @@ enum StreamAdmissionError {
     #[error(transparent)]
     Completion(#[from] PureError),
     #[error(transparent)]
-    Member(#[from] pl_core::model::ModelMemberError),
+    Member(#[from] pl_model_types::model::ModelMemberError),
 }
 
 /// 流收集期间的诊断身份、可靠成员端口与取消信号。
@@ -47,10 +47,10 @@ pub(crate) struct StreamCollectContext<'a> {
     pub(crate) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(crate) model_observation: Option<crate::completion::InferenceModelObservation>,
     pub(crate) on_stream_end: &'a (dyn Fn() + Send + Sync),
-    pub(crate) members: Option<pl_core::model::ModelMemberSender>,
+    pub(crate) members: Option<pl_model_types::model::ModelMemberSender>,
     pub(crate) generation: u32,
     pub(crate) pending_reconnect: Option<(
-        pl_core::model::ModelConnectionFact,
+        pl_model_types::model::ModelConnectionFact,
         std::time::Instant,
         &'a mut bool,
     )>,
@@ -254,7 +254,7 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
             on_stream_end();
             if matches!(
                 error,
-                StreamAdmissionError::Member(pl_core::model::ModelMemberError::Cancelled)
+                StreamAdmissionError::Member(pl_model_types::model::ModelMemberError::Cancelled)
             ) {
                 accumulator.cancel_attempt("model invocation cancelled");
                 if let Some(current) = current.as_deref_mut() {
@@ -323,115 +323,57 @@ pub(crate) async fn collect_completion_event_stream_with_idle_timeout(
 mod admission_tests {
     use super::*;
     use crate::completion::{
-        CompletionFailure, CompletionPresentationItem, CompletionPresentationItemKind,
-        CompletionPresentationPart, CompletionPresentationPartKind,
+        CompletionPresentationItem, CompletionPresentationItemKind, CompletionPresentationPart,
+        CompletionPresentationPartKind,
     };
     use crate::model::UsageReport;
     use crate::runtime::ModelMemberState;
-    use pl_core::{
-        context::ContextContent,
-        model::{
-            DynModelSession, ModelError, ModelFailureKind, ModelRequest, ModelSession,
-            PreparedModelCall,
-        },
-        thread::{
-            HistoryExport, ModelStepLimit, ThreadEffectBatch, ThreadHandle, TurnInput,
-            UsageSummary,
-            cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
-            history_sink::{HistorySink, HistorySinkHandle},
-        },
+    use pl_model_types::model::{
+        CancellationToken, ModelMemberError, ModelMemberObservation, ModelMemberObserver,
+        ModelMemberSender,
     };
-    use std::sync::Arc;
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    };
-    use tokio::sync::oneshot;
-    use tokio_util::sync::CancellationToken;
+    use std::sync::{Arc, Mutex};
 
-    #[derive(Debug, Default)]
-    struct State {
-        cancellation: Mutex<Option<CancellationToken>>,
-        after_content: AtomicBool,
-        cancellations: AtomicUsize,
-        writes: Mutex<Vec<Arc<HistoryExport>>>,
-    }
+    #[derive(Debug, Default, Clone)]
+    struct CancelCompletion(Arc<Mutex<Vec<&'static str>>>);
 
-    #[derive(Debug)]
-    struct Storage(Arc<State>);
-
-    impl HistorySink for Storage {
-        fn fold_usage(&self, summary: &mut UsageSummary, effect: &ThreadEffectBatch) {
-            let _ = (summary, effect);
-        }
-
-        fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
-            Ok(())
-        }
-
-        fn reserve_operation_output(
-            &self,
-            _: &str,
-            _: &str,
-            max: u64,
-        ) -> Result<u64, ColdStoreError> {
-            Ok(max)
-        }
-
-        fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
-            if self.0.after_content.swap(false, Ordering::SeqCst) {
-                self.0.cancellations.fetch_add(1, Ordering::SeqCst);
-                self.0
-                    .cancellation
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .cancel();
-            }
-            Ok(())
-        }
-
-        fn release_operation_output(&self, _: &str, _: &str) {}
-
-        fn pressure(&self, _: &str) -> StoragePressure {
-            StoragePressure::default()
-        }
-
-        fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
-            StorageIdleStatus {
-                pressure: self.pressure(thread_id),
-                reclaimable_thread_bytes: None,
-            }
-        }
-
-        fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
-            None
-        }
-
-        fn admit(&self, _: &str, write: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
-            if !write.effect.model_member_content_available.is_empty() {
-                self.0.after_content.store(true, Ordering::SeqCst);
-            }
-            self.0.writes.lock().unwrap().push(write);
-            Ok(())
+    impl ModelMemberObserver for CancelCompletion {
+        fn admit<'a>(
+            &'a self,
+            observation: ModelMemberObservation,
+            cancellation: Option<&'a CancellationToken>,
+        ) -> futures::future::BoxFuture<'a, Result<(), ModelMemberError>> {
+            Box::pin(async move {
+                let mut order = self.0.lock().unwrap();
+                match observation {
+                    ModelMemberObservation::Started { .. } => order.push("start"),
+                    ModelMemberObservation::ContentAvailable { .. } => order.push("content"),
+                    ModelMemberObservation::Completed { .. } => {
+                        order.push("complete");
+                        cancellation.unwrap().cancel();
+                        return Err(ModelMemberError::Cancelled);
+                    }
+                    ModelMemberObservation::Connection(_) => panic!("unexpected connection"),
+                }
+                Ok(())
+            })
         }
     }
 
-    struct CollectorModel {
-        state: Arc<State>,
-        failure: Option<oneshot::Sender<CompletionFailure>>,
-    }
-
-    impl ModelSession for CollectorModel {
-        async fn prepare(
-            &mut self,
-            request: ModelRequest,
-        ) -> Result<PreparedModelCall, ModelError> {
-            *self.state.cancellation.lock().unwrap() = Some(request.cancellation.clone());
-            let failure = self.failure.take().unwrap();
-            Ok(PreparedModelCall::new(async move {
-                let item = CompletionPresentationItem {
+    #[tokio::test]
+    async fn cancelled_unsent_completed_item_returns_original_presentation_and_accounting() {
+        let admission = CancelCompletion::default();
+        let stream = futures::stream::iter([
+            Ok(event::ModelStreamEvent::Usage {
+                usage: UsageReport {
+                    input_tokens: Some(7),
+                    output_tokens: Some(3),
+                    ..Default::default()
+                },
+                terminal: false,
+            }),
+            Ok(event::ModelStreamEvent::PresentationItem {
+                item: CompletionPresentationItem {
                     provider_item_id: "complete-unsent".into(),
                     output_index: Some(0),
                     kind: CompletionPresentationItemKind::Reasoning,
@@ -441,89 +383,34 @@ mod admission_tests {
                         kind: CompletionPresentationPartKind::ReasoningText,
                         text: "full authoritative reasoning".into(),
                     }],
-                };
-                let stream = futures::stream::iter([
-                    Ok(event::ModelStreamEvent::Usage {
-                        usage: UsageReport {
-                            input_tokens: Some(7),
-                            output_tokens: Some(3),
-                            ..Default::default()
-                        },
-                        terminal: false,
-                    }),
-                    Ok(event::ModelStreamEvent::PresentationItem {
-                        item,
-                        state: Some(ModelMemberState::Completed),
-                    }),
-                ])
-                .boxed();
-                let result = collect_completion_event_stream_with_idle_timeout(
-                    stream,
-                    StreamCollectContext {
-                        observer: None,
-                        trace: None,
-
-                        cancellation: Some(request.cancellation),
-                        model_observation: None,
-                        on_stream_end: &|| {},
-                        members: request.members,
-                        generation: 0,
-                        pending_reconnect: None,
-                    },
-                    None,
-                    None,
-                    None,
-                )
-                .await;
-                failure.send(result.unwrap_err()).unwrap();
-                Err(ModelError {
-                    context_recovery: None,
-                    kind: ModelFailureKind::Cancelled,
-                    source: None,
-                    details: None,
-                    usage: Box::default(),
-                })
-            }))
-        }
-
-        async fn close(&mut self) -> Result<(), ModelError> {
-            Ok(())
-        }
-    }
-
-    #[tokio::test]
-    async fn cancelled_unsent_completed_item_returns_original_presentation_and_accounting() {
-        let state = Arc::new(State::default());
-        let (failure, receiver) = oneshot::channel();
-        let thread = ThreadHandle::start(
-            "collector-cancel".into(),
-            DynModelSession::new(CollectorModel {
-                state: state.clone(),
-                failure: Some(failure),
+                },
+                state: Some(ModelMemberState::Completed),
             }),
+        ])
+        .boxed();
+        let result = collect_completion_event_stream_with_idle_timeout(
+            stream,
+            StreamCollectContext {
+                observer: None,
+                trace: None,
+                cancellation: Some(CancellationToken::new()),
+                model_observation: None,
+                on_stream_end: &|| {},
+                members: Some(ModelMemberSender::new(admission.clone(), None, None)),
+                generation: 0,
+                pending_reconnect: None,
+            },
+            None,
+            None,
+            None,
         )
-        .unwrap();
-        thread
-            .attach_history(HistorySinkHandle::new(Storage(state.clone())))
-            .await
-            .unwrap();
-        let result = tokio::time::timeout(
-            Duration::from_secs(5),
-            thread.run_turn(TurnInput {
-                turn_id: "turn".into(),
-                attempt_prefix: "attempt".into(),
-                content: vec![ContextContent::Text {
-                    text: Arc::from("question"),
-                }],
-                max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
-                cancellation: Default::default(),
-            }),
-        )
-        .await
-        .unwrap();
-        assert!(result.is_err());
-        let failure = receiver.await.unwrap();
+        .await;
+        let failure = result.unwrap_err();
         assert!(failure.is_cancelled());
+        assert_eq!(
+            *admission.0.lock().unwrap(),
+            ["start", "content", "complete"]
+        );
         assert_eq!(failure.accounting.usage.input_tokens, Some(7));
         assert_eq!(failure.accounting.usage.output_tokens, Some(3));
         assert_eq!(failure.presentation_items.len(), 1);
@@ -531,22 +418,5 @@ mod admission_tests {
             failure.presentation_items[0].parts[0].text,
             "full authoritative reasoning"
         );
-        assert_eq!(state.cancellations.load(Ordering::SeqCst), 1);
-        {
-            let writes = state.writes.lock().unwrap();
-            assert_eq!(
-                writes
-                    .iter()
-                    .map(|write| write.effect.model_member_content_available.len())
-                    .sum::<usize>(),
-                1
-            );
-            assert!(
-                writes
-                    .iter()
-                    .all(|write| write.effect.model_members.is_empty())
-            );
-        }
-        thread.close().await.unwrap();
     }
 }

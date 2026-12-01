@@ -12,11 +12,11 @@ pub(crate) enum Kind {
 #[derive(Debug)]
 pub(crate) struct QueryTool {
     pub(crate) definition: ToolDefinition,
-    pub(crate) host: Arc<crate::studio::session_runtime::agents::AgentHost>,
+    pub(crate) host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
     pub(crate) kind: Kind,
 }
 impl Tool for QueryTool {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = CallContext;
     type Output = ToolOutput;
     type Error = ToolError;
@@ -27,7 +27,7 @@ impl Tool for QueryTool {
 
     async fn execute(
         &self,
-        input: pl_core::context::OpaquePayload,
+        input: any_agent::context::OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
         if input.format() != "application/json" || input.version() != 1 {
@@ -36,7 +36,7 @@ impl Tool for QueryTool {
             ))));
         }
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         self.query(input, context)
             .await
@@ -52,7 +52,7 @@ impl Tool for QueryTool {
 impl QueryTool {
     async fn query(
         &self,
-        input: pl_core::context::OpaquePayload,
+        input: any_agent::context::OpaquePayload,
         context: CallContext,
     ) -> Result<ToolOutput> {
         anyhow::ensure!(
@@ -104,7 +104,7 @@ impl QueryTool {
                 tokio::select! {
                     biased;
                     () = context.cancellation.cancelled() => {
-                        Err(ToolError::new(pl_core::thread::ThreadError::Cancelled).into())
+                        Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).into())
                     }
                     result = read => result,
                 }
@@ -124,7 +124,7 @@ impl QueryTool {
 impl SessionRuntime {
     pub(crate) fn agent_query_tools(
         &self,
-        host: Arc<crate::studio::session_runtime::agents::AgentHost>,
+        host: Arc<crate::studio::session_runtime::agents::StudioAgentHost>,
         has_native_child: bool,
     ) -> Result<Vec<Registration>, ThreadAssemblyError> {
         if self.0.state().agent_services.is_none() {
@@ -160,7 +160,7 @@ impl SessionRuntime {
                         host: host.clone(),
                         kind,
                     }))
-                    .with_presentation_contract(pl_core::model::ToolPresentationContract::new(
+                    .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
                         contract,
                     ))
                     .deferred();

@@ -10,12 +10,10 @@
 //! Current streaming nor restart reads or replays History into a new runtime epoch.
 
 use super::ProjectionError;
+use crate::chat::ChatDraft;
 use crate::studio::storage::thread_writer::RuntimeOrderIndex;
 use crate::{ExecutionItem, ExecutionShape};
-use pl_core::{
-    chat::ChatDraft,
-    thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch},
-};
+use any_agent::thread::{ThreadEffectBatch, ThreadSnapshot, current::RuntimeEpoch};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -105,15 +103,15 @@ impl LiveProjection {
         let mut turn_failures = self.turn_failures.clone();
         turn_failures.retain(|turn, _| state.turns.iter().any(|record| &record.turn_id == turn));
         if let Some(attempt) = &effect.attempt {
-            if let pl_core::thread::AttemptOutcome::Failed(error) = &attempt.outcome {
+            if let any_agent::thread::AttemptOutcome::Failed(error) = &attempt.outcome {
                 turn_failures.insert(attempt.turn_id.clone(), super::turns::model_failure(error));
-            } else if matches!(attempt.outcome, pl_core::thread::AttemptOutcome::Running) {
+            } else if matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running) {
                 turn_failures.remove(&attempt.turn_id);
             }
         }
         let mut hidden_inputs = self.hidden_inputs.clone();
         for change in effect.inputs.iter() {
-            if let pl_core::thread::input::InputChange::Accepted(record) = change
+            if let any_agent::thread::input::InputChange::Accepted(record) = change
                 && super::content::input_presentation(record) == crate::MessagePresentation::Hidden
             {
                 hidden_inputs.insert(record.input.id.clone());
@@ -243,7 +241,7 @@ impl LiveProjection {
         let terminal_turn_id = effect
             .turn
             .as_ref()
-            .filter(|record| record.state != pl_core::thread::TurnState::Running)
+            .filter(|record| record.state != any_agent::thread::TurnState::Running)
             .map(|record| record.turn_id.clone());
         let prepared = Arc::new(PreparedEffect {
             sequence: effect.sequence,
@@ -275,7 +273,7 @@ impl LiveProjection {
 
     fn retire_effect_source(&self, effect: &ThreadEffectBatch) -> Result<(), ProjectionError> {
         if let Some(attempt) = &effect.attempt
-            && !matches!(attempt.outcome, pl_core::thread::AttemptOutcome::Running)
+            && !matches!(attempt.outcome, any_agent::thread::AttemptOutcome::Running)
         {
             self.placement
                 .order_index_of()?

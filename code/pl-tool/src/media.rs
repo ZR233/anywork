@@ -1,6 +1,6 @@
 //! Shared exact-byte media retention and frozen model projection for tools.
-pub use pl_core::context::{ContextContent, ResourceReference};
-use pl_core::{context::OpaquePayload, tool::opaque::ToolError};
+pub use any_agent::context::{ContextContent, ResourceReference};
+use any_agent::{context::OpaquePayload, tool::opaque::ToolError};
 pub use pl_tool_media_support::{
     ImageOutputLimits, Media as ToolMedia, MediaKind as ToolMediaKind,
     PreparedImage as PreparedToolImage,
@@ -74,7 +74,7 @@ pub(crate) fn image_limits(
     if projection.format() != pl_model::completion::tool_projection::FORMAT
         || projection.version() != pl_model::completion::tool_projection::VERSION
     {
-        return Err(pl_core::tool::opaque::ToolError::new(
+        return Err(any_agent::tool::opaque::ToolError::new(
             std::io::Error::other("unknown model tool projection format"),
         ));
     }

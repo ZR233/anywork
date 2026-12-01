@@ -212,14 +212,14 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
 async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()> {
     const BYTES: &[u8] = b"private original file contents\n";
     const UNSELECTED: &[u8] = b"unselected original file contents\n";
-    let digest = pl_core::context::content_hash(BYTES);
+    let digest = any_agent::context::content_hash(BYTES);
     let id = format!(
         "{RESOURCE_ID_PREFIX}{}",
         digest.strip_prefix("sha256:").context("digest")?
     );
     let unselected_id = format!(
         "{RESOURCE_ID_PREFIX}{}",
-        pl_core::context::content_hash(UNSELECTED)
+        any_agent::context::content_hash(UNSELECTED)
             .strip_prefix("sha256:")
             .context("digest")?
     );

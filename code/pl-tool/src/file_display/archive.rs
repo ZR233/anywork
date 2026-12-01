@@ -2,7 +2,7 @@
 use super::{
     FileDisplayOrigin, FileDisplayResult, ResourceReference, failure, saved_file_display_receipt,
 };
-use pl_core::{
+use any_agent::{
     context::{ContextContent, ContextSource},
     tool::opaque::{CallContext, ToolError},
 };
@@ -45,8 +45,8 @@ pub async fn archived_file(
             let delivery = match tasks.result(&format!("task:{call_id}")) {
                 Ok(delivery) => delivery,
                 Err(
-                    pl_core::thread::ThreadError::InvalidOutput
-                    | pl_core::thread::ThreadError::TaskNotFound { .. },
+                    any_agent::thread::ThreadError::InvalidOutput
+                    | any_agent::thread::ThreadError::TaskNotFound { .. },
                 ) => tasks
                     .durable(call_id)
                     .await
@@ -68,8 +68,8 @@ pub async fn archived_file(
                         let delivery = match tasks.result(&format!("task:{child}")) {
                             Ok(delivery) => delivery,
                             Err(
-                                pl_core::thread::ThreadError::InvalidOutput
-                                | pl_core::thread::ThreadError::TaskNotFound { .. },
+                                any_agent::thread::ThreadError::InvalidOutput
+                                | any_agent::thread::ThreadError::TaskNotFound { .. },
                             ) => tasks
                                 .durable(&child)
                                 .await

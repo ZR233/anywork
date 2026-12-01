@@ -11,6 +11,7 @@ use syn::{
 };
 
 const FACADE_PACKAGE: &str = "pl-agent-tool";
+const SDK_PACKAGE: &str = "any-agent";
 
 #[proc_macro_attribute]
 pub fn tool_args(attributes: TokenStream, item: TokenStream) -> TokenStream {
@@ -62,8 +63,8 @@ fn expand_tool_args(attributes: TokenStream2, item: TokenStream2) -> syn::Result
     reject_crate_attribute(&item.attrs, "schemars")?;
 
     let facade = resolve_facade(options.facade.as_ref())?;
-    let serde_path = facade_support_path(&facade, "serde");
-    let schemars_path = facade_support_path(&facade, "schemars");
+    let serde_path = facade_support_path(&facade.root, "serde");
+    let schemars_path = facade_support_path(&facade.root, "schemars");
     let serde_crate = LitStr::new(&path_string(&serde_path), Span::call_site());
     let schemars_crate = LitStr::new(&path_string(&schemars_path), Span::call_site());
     let derive: Attribute = parse_quote!(
@@ -114,12 +115,27 @@ fn expand_tool(attributes: TokenStream2, item: TokenStream2) -> syn::Result<Toke
         .description
         .unwrap_or_else(|| doc_description(&execute.attrs));
     let facade = resolve_facade(options.facade.as_ref())?;
-    let trait_path: Path = parse_quote!(#facade::typed::TypedTool);
+    let root = &facade.root;
+    let trait_path: Path = if facade.sdk {
+        parse_quote!(#root::binding::TypedTool)
+    } else {
+        parse_quote!(#root::typed::TypedTool)
+    };
     let args = execute_signature.args;
     let context = execute_signature.context;
     let output = execute_signature.output;
     let error = execute_signature.error;
     let self_ty = &item_impl.self_ty;
+    let context_parameter = if execute_signature.has_context {
+        format_ident!("context")
+    } else {
+        format_ident!("_context")
+    };
+    let forward = if execute_signature.has_context {
+        quote!(<#self_ty>::execute(self, args, context))
+    } else {
+        quote!(<#self_ty>::execute(self, args))
+    };
     let (impl_generics, _, where_clause) = item_impl.generics.split_for_impl();
     let close_forwarder = close.map(|_| {
         quote! {
@@ -148,11 +164,11 @@ fn expand_tool(attributes: TokenStream2, item: TokenStream2) -> syn::Result<Toke
             fn execute(
                 &self,
                 args: Self::Args,
-                context: Self::Context,
+                #context_parameter: Self::Context,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<Self::Output, Self::Error>
             > + ::core::marker::Send {
-                <#self_ty>::execute(self, args, context)
+                #forward
             }
 
             #close_forwarder
@@ -225,26 +241,52 @@ fn set_once(slot: &mut Option<LitStr>, value: LitStr, name: &str) -> syn::Result
     Ok(())
 }
 
-fn resolve_facade(explicit: Option<&LitStr>) -> syn::Result<Path> {
+struct Facade {
+    root: Path,
+    sdk: bool,
+}
+
+fn resolve_facade(explicit: Option<&LitStr>) -> syn::Result<Facade> {
     if let Some(explicit) = explicit {
-        return explicit
-            .parse()
-            .map_err(|_| Error::new(explicit.span(), "`crate` must name a valid Rust crate path"));
+        let root: Path = explicit.parse().map_err(|_| {
+            Error::new(explicit.span(), "`crate` must name a valid Rust crate path")
+        })?;
+        let sdk = crate_name(SDK_PACKAGE).is_ok_and(|found| {
+            let path = dependency_path(found, "any_agent");
+            path_string(&path).trim_start_matches("::")
+                == path_string(&root).trim_start_matches("::")
+        });
+        return Ok(Facade { root, sdk });
     }
 
-    match crate_name(FACADE_PACKAGE) {
-        Ok(FoundCrate::Itself) => Ok(parse_quote!(::pl_agent_tool)),
-        Ok(FoundCrate::Name(name)) => {
-            let identifier = format_ident!("{}", name);
-            Ok(parse_quote!(::#identifier))
+    // Prefer the independent author protocol when both dependencies exist. The SDK
+    // re-exports that exact trait, so either path has the same type identity.
+    for (package, rust_name, sdk) in [
+        (FACADE_PACKAGE, "pl_agent_tool", false),
+        (SDK_PACKAGE, "any_agent", true),
+    ] {
+        if let Ok(found) = crate_name(package) {
+            return Ok(Facade {
+                root: dependency_path(found, rust_name),
+                sdk,
+            });
         }
-        Err(error) => Err(Error::new(
-            Span::call_site(),
-            format!(
-                "could not find `{FACADE_PACKAGE}` in dependencies; use `crate = \"...\"`: {error}"
-            ),
-        )),
     }
+    Err(Error::new(
+        Span::call_site(),
+        format!(
+            "could not find `{FACADE_PACKAGE}` or `{SDK_PACKAGE}` in dependencies; use `crate = \"...\"`"
+        ),
+    ))
+}
+
+fn dependency_path(found: FoundCrate, rust_name: &str) -> Path {
+    let name = match found {
+        FoundCrate::Itself => rust_name.to_owned(),
+        FoundCrate::Name(name) => name,
+    };
+    let identifier = format_ident!("{}", name);
+    parse_quote!(::#identifier)
 }
 
 fn facade_support_path(facade: &Path, support_crate: &str) -> Path {
@@ -351,14 +393,15 @@ struct ExecuteSignature {
     context: Type,
     output: Type,
     error: Type,
+    has_context: bool,
 }
 
 fn validate_execute(method: &ImplItemFn) -> syn::Result<ExecuteSignature> {
     validate_common_method(method, "execute")?;
-    if method.sig.inputs.len() != 3 {
+    if !matches!(method.sig.inputs.len(), 2 | 3) {
         return Err(Error::new_spanned(
             &method.sig.inputs,
-            "`execute` must have exactly `&self`, owned args, and owned context parameters",
+            "`execute` requires `&self`, owned args, and an optional owned context parameter",
         ));
     }
     validate_receiver(method.sig.inputs.first().expect("length checked"))?;
@@ -367,16 +410,18 @@ fn validate_execute(method: &ImplItemFn) -> syn::Result<ExecuteSignature> {
         method.sig.inputs.iter().nth(1).expect("length checked"),
         "args",
     )?;
-    let context = owned_parameter_type(
-        method.sig.inputs.iter().nth(2).expect("length checked"),
-        "context",
-    )?;
+    let has_context = method.sig.inputs.len() == 3;
+    let context = match method.sig.inputs.iter().nth(2) {
+        Some(parameter) => owned_parameter_type(parameter, "context")?,
+        None => parse_quote!(()),
+    };
     let (output, error) = result_types(&method.sig.output, "`execute`")?;
     Ok(ExecuteSignature {
         args,
         context,
         output,
         error,
+        has_context,
     })
 }
 

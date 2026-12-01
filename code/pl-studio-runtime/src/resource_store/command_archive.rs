@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use pl_core::{context::ResourceReference, tool::opaque::ToolError};
+use any_agent::{context::ResourceReference, tool::opaque::ToolError};
 use pl_tool::{exec::CommandOutputArchive, workspace_file::ExecutorWorkspaceFileBackend};
 
 use super::MAX_COMMAND_ARCHIVE_BYTES;
@@ -53,7 +53,7 @@ impl CommandOutputArchive for ExecutorCommandOutputArchive {
         }
         let confirmed = snapshot
             .confirmed_bytes(stream)
-            .ok_or_else(|| pl_core::tool::opaque::ToolError::new(ResourceStoreError::Identity))?;
+            .ok_or_else(|| any_agent::tool::opaque::ToolError::new(ResourceStoreError::Identity))?;
         let path = match stream {
             pl_tool::command::CommandCaptureStream::Stdout => &snapshot.capture_file,
             pl_tool::command::CommandCaptureStream::Stderr => &snapshot.stderr_capture_file,
@@ -120,7 +120,7 @@ fn download_failure(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use pl_core::context::ResourceReader;
+    use any_agent::context::ResourceReader;
     use pl_tool::command::{
         CommandCaptureStream, CommandProcessManager, CommandStartRequest, ExecutorCommandBackend,
     };

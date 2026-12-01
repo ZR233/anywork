@@ -1,5 +1,5 @@
 //! Task receipt identity, resource references and typed host-error mapping.
-use pl_core::tool::{ToolOutput, opaque::ToolError};
+use any_agent::tool::{ToolOutput, opaque::ToolError};
 use serde::Serialize;
 
 pub(super) fn current_receipt(context: &crate::invocation::WorkspaceInvocation) -> Option<String> {
@@ -26,7 +26,7 @@ pub(super) fn stdin_unavailable(
     struct Receipt<'a> {
         task_id: Option<String>,
         target_task_id: &'a str,
-        status: pl_core::thread::task::TaskStatus,
+        status: any_agent::thread::task::TaskStatus,
         input_receipt: serde_json::Value,
         diagnostic: StdinDiagnostic,
     }

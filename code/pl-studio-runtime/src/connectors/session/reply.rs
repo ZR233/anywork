@@ -1,6 +1,6 @@
 //! Maps Core live previews and committed steps onto a platform reply.
+use any_agent::thread::{AttemptOutcome, CoreEvent, CoreLiveEvent, LoopEventSubscription};
 use anyhow::Result;
-use pl_core::thread::{AttemptOutcome, CoreEvent, CoreLiveEvent, LoopEventSubscription};
 use std::{collections::BTreeMap, future::Future, time::Duration};
 
 pub(crate) trait ReplyStream {

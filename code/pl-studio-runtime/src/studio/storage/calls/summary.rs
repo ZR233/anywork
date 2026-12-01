@@ -78,7 +78,7 @@ pub(super) async fn add_billing(
         }
         None => (UNPRICED_CURRENCY, 0.0),
     };
-    let incomplete = record.usage_status != Some(pl_core::usage::UsageStatus::Reported)
+    let incomplete = record.usage_status != Some(any_agent::usage::UsageStatus::Reported)
         || record.usage_is_terminal == Some(false);
     db.execute_raw(statement(
         "INSERT INTO call_usage_summary(

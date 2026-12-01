@@ -1,10 +1,10 @@
 //! Published declaration envelope used by Current 1/2 and historical checkpoints.
 
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
     context::OpaquePayload,
     model::{ModelToolDeclaration, ToolPresentationContract},
 };
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

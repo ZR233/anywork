@@ -157,7 +157,7 @@ impl ProductEventBus {
         session_id: &str,
         agent_id: &str,
         thread_id: &str,
-        snapshot: &pl_core::thread::ThreadSnapshot,
+        snapshot: &any_agent::thread::ThreadSnapshot,
     ) -> Result<()> {
         let scheduling = crate::studio::thread_projection::awaiting_scheduling(snapshot)?;
         let mut index = self
@@ -212,7 +212,7 @@ impl ProductEventBus {
     pub(in crate::studio) fn native_observation_covers(
         &self,
         observation: Option<&NativeAgentObservation>,
-        snapshot: &pl_core::thread::ThreadSnapshot,
+        snapshot: &any_agent::thread::ThreadSnapshot,
     ) -> bool {
         let Some(observation) = observation else {
             return false;
@@ -237,7 +237,7 @@ impl ProductEventBus {
         observation: Option<&NativeAgentObservation>,
         status: crate::ThreadStatus,
         committed_at: i64,
-        snapshot: &pl_core::thread::ThreadSnapshot,
+        snapshot: &any_agent::thread::ThreadSnapshot,
         summary: Option<Option<String>>,
     ) -> Result<Option<SessionDirectoryRow>> {
         let Some(observation) = observation else {

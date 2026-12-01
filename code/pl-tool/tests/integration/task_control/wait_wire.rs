@@ -1,5 +1,5 @@
 use super::{WaitPlanScenario, check_wait_plan, wait_plan_calls};
-use pl_core::model::ModelFactory;
+use any_agent::model::ModelFactory;
 use pl_model::{
     model::{ModelDefinition, ModelTransportProfile, bundled_model_definition},
     protocol::providers::{gemini::gemini_api_endpoint, openai::compatible_endpoint},

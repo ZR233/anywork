@@ -14,7 +14,7 @@ use pl_protocol::PureError;
 pub struct CompletionResponse {
     /// Versioned runtime receipts for every settled transport attempt of this invocation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub settlements: Vec<pl_core::context::OpaquePayload>,
+    pub settlements: Vec<pl_model_types::context::OpaquePayload>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_id: Option<String>,
     pub content: Option<String>,
@@ -44,7 +44,7 @@ pub struct CompletionResponse {
     pub model_observation: Option<InferenceModelObservation>,
     /// Display-only recovery facts; abandoned candidates never become response content.
     #[serde(default)]
-    pub observation: pl_core::model::ModelObservation,
+    pub observation: pl_model_types::model::session::ModelObservation,
 }
 
 #[derive(Debug, Clone)]
@@ -67,7 +67,7 @@ pub struct CompletionFailure {
     pub source: Box<PureError>,
     /// A later repair/save error does not replace the original provider failure.
     pub recovery_error: Option<Box<PureError>>,
-    pub settlements: Vec<pl_core::context::OpaquePayload>,
+    pub settlements: Vec<pl_model_types::context::OpaquePayload>,
     pub accounting: Box<InferenceAccounting>,
     /// Preserves the latest report's terminal fact even when the request failed.
     pub usage_is_terminal: bool,
@@ -75,7 +75,7 @@ pub struct CompletionFailure {
     pub model_observation: Option<Box<InferenceModelObservation>>,
     /// All provider output items received before this invocation failed.
     pub presentation_items: Vec<CompletionPresentationItem>,
-    pub partial_progress: Option<Box<pl_core::model::ModelProgress>>,
+    pub partial_progress: Option<Box<pl_model_types::model::ModelProgress>>,
     pub cancelled: bool,
 }
 

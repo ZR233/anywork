@@ -13,7 +13,7 @@ use crate::studio::{
     worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
 };
 use crate::test_support::storage::{ThreadStorageSink, spawn_live_projection_for_thread};
-use pl_core::thread::ThreadHandle;
+use any_agent::thread::AgentHost;
 use pl_tool::workspace::SessionFiles;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 
@@ -282,7 +282,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
         agent_review::ReviewDeliverySource,
         review_dispatch::{TerminalAuthority, TerminalDelivery, TerminalMaterialRetention},
     };
-    use pl_core::{context::OpaquePayload, thread::extensions::ExtensionMutation};
+    use any_agent::{context::OpaquePayload, thread::extensions::ExtensionMutation};
     use std::sync::{Arc, atomic::AtomicU64};
     use tokio_util::sync::CancellationToken;
 
@@ -308,8 +308,8 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
             thread: child.clone(),
             sequence: 1,
             authority: Arc::new(TerminalAuthority::capture(&owner.snapshot())?),
-            original: Arc::new(pl_core::thread::inbox::ThreadMessage {
-                kind: pl_core::context::AgentMessageKind::Report,
+            original: Arc::new(any_agent::thread::inbox::ThreadMessage {
+                kind: any_agent::context::AgentMessageKind::Report,
                 id: "invalid-terminal-identity".into(),
                 source_id: format!("studio.child:{}", child.id),
                 payload: OpaquePayload::new("pl.studio.turn-report", 3, "{}")?,
@@ -401,7 +401,7 @@ async fn permanent_delete_releases_live_failed_save_and_failed_terminal_without_
     );
     assert_eq!(
         owner.snapshot().lifecycle,
-        pl_core::thread::ThreadLifecycle::Closed
+        any_agent::thread::ThreadLifecycle::Closed
     );
     assert!(
         runtime
@@ -445,7 +445,7 @@ async fn cold_child(
     // This cold member needs an independent Current and an empty History store. A
     // Current-only extension has no historical original and owes no History checkpoint.
     runtime.store.history(&child.id).await?;
-    let owner = ThreadHandle::start_current(child.id.clone(), None)?;
+    let owner = AgentHost::start_current(child.id.clone(), None)?;
     let epoch = owner.runtime_epoch();
     let mut current = runtime.store.state_for(&child.workspace_id, &child.id)?;
     current
@@ -457,11 +457,13 @@ async fn cold_child(
         )
         .await?;
     owner
-        .mutate_extensions(vec![pl_core::thread::extensions::ExtensionMutation::Put {
-            id: "fixture.cold-child".into(),
-            expected_revision: None,
-            payload: pl_core::context::OpaquePayload::text("durable cold Current"),
-        }])
+        .mutate_extensions(vec![
+            any_agent::thread::extensions::ExtensionMutation::Put {
+                id: "fixture.cold-child".into(),
+                expected_revision: None,
+                payload: any_agent::context::OpaquePayload::text("durable cold Current"),
+            },
+        ])
         .await?;
     current
         .close_current(epoch, crate::thread_assembler::ClosePurpose::Preserve)
@@ -1718,7 +1720,7 @@ mod required {
         spec.history_sink = Some(sink);
         spec.initial_extensions.insert(
             "fixture.private-required".into(),
-            pl_core::context::OpaquePayload::text("valid initialization"),
+            any_agent::context::OpaquePayload::text("valid initialization"),
         );
         let thread = runtime
             .session_for_roots(std::slice::from_ref(&root.id))?
@@ -2074,7 +2076,7 @@ mod auxiliary {
                     object.into(),
                     schema.into(),
                     payload.into(),
-                    pl_core::context::content_hash(payload.as_bytes()).into(),
+                    any_agent::context::content_hash(payload.as_bytes()).into(),
                 ],
             ))
             .await?;

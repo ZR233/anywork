@@ -1,14 +1,15 @@
 //! A native execution owner with independently addressed storage and no desktop directory.
 
-use anyhow::{Context, Result, ensure};
-use pl_core::{
+use any_agent::{
+    Agent,
     context::{ContextContent, ContextSource, OpaquePayload, ResourceAccess},
     thread::{
-        CoreEvent, ModelStepLimit, RuntimeBinding, RuntimeBundle, RuntimeModel, RuntimeTools,
-        ThreadHandle, TurnOutcome, TurnState,
+        AgentHost, CoreEvent, ModelStepLimit, RuntimeBinding, RuntimeBundle, RuntimeModel,
+        RuntimeTools, TurnOutcome, TurnState,
         input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
 };
+use anyhow::{Context, Result, ensure};
 use std::{
     path::PathBuf,
     sync::{Arc, atomic::AtomicU64},
@@ -30,7 +31,7 @@ use crate::{
 };
 
 pub(crate) struct ComposedAgentSession {
-    thread: ThreadHandle,
+    thread: AgentHost,
     current: Arc<CurrentWriter>,
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
@@ -54,9 +55,11 @@ impl ComposedAgentSession {
         )
         .await?;
         let thread = match checkpoint {
-            Some(checkpoint) => ThreadHandle::restore_current(checkpoint, None)?,
-            None => ThreadHandle::start_current(id.clone(), None)?,
-        };
+            Some(checkpoint) => Agent::restore_without_model(checkpoint.into()),
+            None => Agent::start_without_model(id.clone()),
+        }?
+        .host()
+        .clone();
         thread.install_api_call_sink(Arc::new(calls.native_call_sink(&id, &id, None)));
         let current = CurrentWriter::with_saved_hook(current_file, || {}, |_| {});
         let epoch = thread.runtime_epoch();
@@ -98,7 +101,7 @@ impl ComposedAgentSession {
         Ok(session)
     }
 
-    pub(crate) fn subscribe(&self) -> pl_core::thread::LoopEventSubscription {
+    pub(crate) fn subscribe(&self) -> any_agent::thread::LoopEventSubscription {
         self.thread.subscribe_events()
     }
 
@@ -106,7 +109,7 @@ impl ComposedAgentSession {
         &self,
         model: RuntimeModel,
         tools: StudioThreadTools,
-        facts: Vec<pl_core::thread::RuntimeFact>,
+        facts: Vec<any_agent::thread::RuntimeFact>,
     ) -> Result<()> {
         let registrations = tools
             .into_registrations()
@@ -119,7 +122,7 @@ impl ComposedAgentSession {
             binding: RuntimeBinding::new(()),
             facts,
         });
-        let receipt = self.thread.install_runtime_bundle(bundle).await?;
+        let receipt = self.thread.apply_runtime_update(bundle).await?;
         receipt
             .installed()
             .await

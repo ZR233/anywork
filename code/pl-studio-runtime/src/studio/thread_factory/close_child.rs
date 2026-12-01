@@ -280,7 +280,7 @@ impl StudioThreadFactory {
     pub(crate) async fn begin_child_close(
         &self,
         thread: &Thread,
-        snapshot: Option<&pl_core::thread::ThreadSnapshot>,
+        snapshot: Option<&any_agent::thread::ThreadSnapshot>,
         force: bool,
     ) -> Result<AgentCloseRecord> {
         self.validate_child_close_association(thread).await?;
@@ -455,7 +455,7 @@ impl StudioThreadFactory {
     pub(crate) async fn project_child_close(
         &self,
         thread: &crate::Thread,
-        snapshot: &pl_core::thread::ThreadSnapshot,
+        snapshot: &any_agent::thread::ThreadSnapshot,
     ) -> Result<(), ThreadAssemblyError> {
         let result = async {
             anyhow::ensure!(
@@ -482,7 +482,7 @@ impl StudioThreadFactory {
     pub(crate) async fn child_close_storage(
         &self,
         thread: &crate::Thread,
-        current: &pl_core::thread::current::ThreadCurrent,
+        current: &any_agent::thread::current::ThreadCurrent,
     ) -> Result<crate::studio::ThreadStorageBinding, ThreadAssemblyError> {
         if current.thread_id != thread.id {
             return Err(ThreadAssemblyError::Identity(thread.id.clone()));
@@ -499,7 +499,7 @@ impl StudioThreadFactory {
     pub(crate) fn validate_child_close(
         &self,
         thread: &crate::Thread,
-        snapshot: &pl_core::thread::ThreadSnapshot,
+        snapshot: &any_agent::thread::ThreadSnapshot,
     ) -> Result<(), ThreadAssemblyError> {
         let saved = snapshot
             .extensions

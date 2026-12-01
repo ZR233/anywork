@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::frozen::{ChatDraft, ChatField};
+use any_agent::model::ContentBlock;
+use any_agent::model::presentation::PresentationPart;
 use anyhow::Result;
-use pl_core::chat::PresentationPart;
-use pl_core::model::ContentBlock;
 
 use crate::{
     ThreadThinkingItem, ThreadToolState, ThreadToolUserInput, ThreadToolUserInputState,

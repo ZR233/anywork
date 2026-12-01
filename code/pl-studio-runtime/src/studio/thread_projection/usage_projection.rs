@@ -1,10 +1,10 @@
 //! Data-only mapping of core accounting diagnostics to the product wire.
 
 pub(in crate::studio) fn usage_status(
-    status: pl_core::usage::UsageStatus,
+    status: any_agent::usage::UsageStatus,
 ) -> crate::UsageReportStatus {
     use crate::UsageReportStatus as Wire;
-    use pl_core::usage::UsageStatus as Core;
+    use any_agent::usage::UsageStatus as Core;
     match status {
         Core::LegacyUnknown => Wire::LegacyUnknown,
         Core::Missing => Wire::Missing,
@@ -14,9 +14,9 @@ pub(in crate::studio) fn usage_status(
     }
 }
 
-fn outcome(status: pl_core::usage::UsageOutcome) -> crate::UsageTerminalStatus {
+fn outcome(status: any_agent::usage::UsageOutcome) -> crate::UsageTerminalStatus {
     use crate::UsageTerminalStatus as Wire;
-    use pl_core::usage::UsageOutcome as Core;
+    use any_agent::usage::UsageOutcome as Core;
     match status {
         Core::Succeeded => Wire::Succeeded,
         Core::Rejected => Wire::Rejected,
@@ -26,9 +26,9 @@ fn outcome(status: pl_core::usage::UsageOutcome) -> crate::UsageTerminalStatus {
     }
 }
 
-fn issue(issue: &pl_core::usage::UsageIssue) -> crate::UsageGapIssue {
+fn issue(issue: &any_agent::usage::UsageIssue) -> crate::UsageGapIssue {
     use crate::{UsageCounterField as Field, UsageGapReason as Reason};
-    use pl_core::usage::{UsageField, UsageIssueReason};
+    use any_agent::usage::{UsageField, UsageIssueReason};
     crate::UsageGapIssue {
         field: match issue.field {
             UsageField::Input => Field::Input,
@@ -50,7 +50,7 @@ fn issue(issue: &pl_core::usage::UsageIssue) -> crate::UsageGapIssue {
     }
 }
 
-fn observation(value: &pl_core::usage::UsageObservation) -> crate::UsageCallSnapshot {
+fn observation(value: &any_agent::usage::UsageObservation) -> crate::UsageCallSnapshot {
     let source = &value.source;
     crate::UsageCallSnapshot {
         thread_id: source.thread_id.clone(),
@@ -67,7 +67,7 @@ fn observation(value: &pl_core::usage::UsageObservation) -> crate::UsageCallSnap
 }
 
 pub(super) fn diagnostics(
-    summary: &pl_core::thread::UsageSummary,
+    summary: &any_agent::thread::UsageSummary,
 ) -> crate::ThreadUsageDiagnostics {
     let value = &summary.diagnostics;
     crate::ThreadUsageDiagnostics {

@@ -1,7 +1,7 @@
 //! Producer representation migration. Frozen history projections and accounting are not replayed.
 use super::*;
 use crate::studio::producer_migration::{RawObject, edit, field, replace_payload};
-use pl_core::context::{ContextContent, content_hash};
+use any_agent::context::{ContextContent, content_hash};
 
 pub(super) async fn migrate(
     db: &impl ConnectionTrait,

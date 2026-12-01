@@ -50,8 +50,8 @@ pub(crate) fn archive_test_spec(
         workspace_usage: None,
         preparation_guard: None,
         agent_controls: Vec::new(),
-        execution: pl_core::thread::input::InputDriverOptions {
-            max_model_steps: pl_core::thread::ModelStepLimit::Unlimited,
+        execution: any_agent::thread::input::InputDriverOptions {
+            max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
         },
         id,
         parent_id,
@@ -65,7 +65,7 @@ pub(crate) fn archive_test_spec(
             crate::studio::model_route::encode_profile(&profile).unwrap(),
         )]),
         tools: Vec::new(),
-        resources: pl_core::context::ResourceAccess::new(
+        resources: any_agent::context::ResourceAccess::new(
             crate::resource_store::FileResourceStore::new(root.join("resources")),
         ),
         capacity: Default::default(),

@@ -1,11 +1,11 @@
 //! A cold owner's exact storage binding and one retained AttachCold operation.
 use super::{ClosePurpose, EntryPurpose, SessionRuntime, ThreadAssemblyError};
 use crate::studio::ThreadStorageBinding;
+use any_agent::thread::{ThreadError, ThreadLifecycle, current::ThreadCurrent};
 use futures::{
     FutureExt,
     future::{BoxFuture, Shared},
 };
-use pl_core::thread::{ThreadError, ThreadLifecycle, current::ThreadCurrent};
 use std::sync::Arc;
 
 type AttachmentCompletion = Shared<BoxFuture<'static, Result<(), Arc<ThreadError>>>>;
@@ -51,7 +51,7 @@ impl std::fmt::Debug for CloseStorage {
 pub(crate) trait StorageAttachment: std::fmt::Debug + Send + Sync {
     fn attach(
         &self,
-        thread: pl_core::thread::ThreadHandle,
+        thread: any_agent::thread::AgentHost,
         storage: crate::studio::storage::thread_writer::ThreadStorageSink,
         current: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
     ) -> BoxFuture<'static, Result<(), Arc<ThreadError>>>;
@@ -61,13 +61,13 @@ pub(crate) struct NativeStorageAttachment;
 impl StorageAttachment for NativeStorageAttachment {
     fn attach(
         &self,
-        thread: pl_core::thread::ThreadHandle,
+        thread: any_agent::thread::AgentHost,
         storage: crate::studio::storage::thread_writer::ThreadStorageSink,
         current: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
     ) -> BoxFuture<'static, Result<(), Arc<ThreadError>>> {
         Box::pin(async move {
             thread
-                .attach_history(pl_core::thread::history_sink::HistorySinkHandle::new(
+                .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
                     storage,
                 ))
                 .await
@@ -75,7 +75,7 @@ impl StorageAttachment for NativeStorageAttachment {
             if let Some(current) = current {
                 current.attach_current(thread).await.map_err(|source| {
                     Arc::new(ThreadError::Storage(Arc::new(
-                        pl_core::thread::cold::ColdStoreError {
+                        any_agent::thread::cold::ColdStoreError {
                             source: source.into_boxed_dyn_error(),
                         },
                     )))
@@ -88,7 +88,7 @@ impl StorageAttachment for NativeStorageAttachment {
 
 fn retain_attachment(
     attachment: Arc<dyn StorageAttachment>,
-    thread: pl_core::thread::ThreadHandle,
+    thread: any_agent::thread::AgentHost,
     storage: crate::studio::storage::thread_writer::ThreadStorageSink,
     current: Option<Arc<crate::studio::conversation_store::ConversationStore>>,
 ) -> AttachmentCompletion {

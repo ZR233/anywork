@@ -1,4 +1,4 @@
-//! Instance-owned ACP Host MCP transport. Domain authority remains in AgentHost.
+//! Instance-owned ACP Host MCP transport. Domain authority remains in StudioAgentHost.
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -27,7 +27,7 @@ use tokio_util::{
 use super::acp_business::AcpResources;
 use crate::{
     config::ConfigRuntime,
-    thread_assembler::{AgentHost, SessionRuntime},
+    thread_assembler::{SessionRuntime, StudioAgentHost},
 };
 
 const SERVER_NAME: &str = "anywork";
@@ -289,7 +289,7 @@ pub(crate) struct HostMcp {
     ipc: Option<IpcServer>,
     handlers: TaskTracker,
     observed_calls: Arc<AtomicU64>,
-    host: Arc<AgentHost>,
+    host: Arc<StudioAgentHost>,
     caller: crate::AgentId,
     domain_closed: CancellationToken,
     tools: Arc<BTreeMap<String, HostBinding>>,
@@ -299,7 +299,7 @@ pub(crate) struct HostMcp {
 impl HostMcp {
     /// Attach this owner to AcpResources before any fallible setup or await.
     pub(super) fn pending(
-        host: AgentHost,
+        host: StudioAgentHost,
         caller: crate::AgentId,
         domain_closed: CancellationToken,
     ) -> Self {
@@ -537,7 +537,7 @@ impl Drop for HostMcp {
 
 #[derive(Clone)]
 struct Handler {
-    host: Arc<AgentHost>,
+    host: Arc<StudioAgentHost>,
     caller: crate::AgentId,
     tools: Arc<BTreeMap<String, HostBinding>>,
     domain_closed: CancellationToken,
@@ -548,20 +548,20 @@ struct Handler {
 
 type DomainResult = Result<HostResult, ControlError>;
 type DomainInvocation = dyn Fn(
-        Arc<AgentHost>,
-        pl_core::context::OpaquePayload,
+        Arc<StudioAgentHost>,
+        any_agent::context::OpaquePayload,
         AgentCallContext,
     ) -> futures::future::BoxFuture<'static, DomainResult>
     + Send
     + Sync;
-type CloseInvocation = dyn Fn() -> futures::future::BoxFuture<'static, Result<(), pl_core::tool::opaque::ToolError>>
+type CloseInvocation = dyn Fn() -> futures::future::BoxFuture<'static, Result<(), any_agent::tool::opaque::ToolError>>
     + Send
     + Sync;
-pub(super) type HostHandle<C, O = pl_core::tool::ToolOutput> = pl_agent_tool::ToolHandle<
-    pl_core::context::OpaquePayload,
+pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::ToolHandle<
+    any_agent::context::OpaquePayload,
     C,
     O,
-    pl_core::tool::opaque::ToolError,
+    any_agent::tool::opaque::ToolError,
 >;
 
 /// Declaration, input codec and the original instance are admitted together.
@@ -574,7 +574,7 @@ pub(super) struct HostBinding {
 }
 
 impl HostBinding {
-    async fn close(&self) -> Result<(), pl_core::tool::opaque::ToolError> {
+    async fn close(&self) -> Result<(), any_agent::tool::opaque::ToolError> {
         let mut closed = self.closed.lock().await;
         if !*closed {
             (self.close)().await?;
@@ -608,15 +608,15 @@ pub(super) fn attach_binding<C, O, T, F>(
     C: Send + 'static,
     O: Send + 'static,
     T: pl_agent_tool::Tool<
-            Input = pl_core::context::OpaquePayload,
+            Input = any_agent::context::OpaquePayload,
             Context = C,
             Output = O,
-            Error = pl_core::tool::opaque::ToolError,
+            Error = any_agent::tool::opaque::ToolError,
         >,
     F: Fn(
             Arc<HostHandle<C, O>>,
-            Arc<AgentHost>,
-            pl_core::context::OpaquePayload,
+            Arc<StudioAgentHost>,
+            any_agent::context::OpaquePayload,
             AgentCallContext,
         ) -> futures::future::BoxFuture<'static, DomainResult>
         + Send
@@ -645,13 +645,13 @@ pub(super) fn attach_binding<C, O, T, F>(
 
 pub(super) fn projected_input(
     input: pl_studio_mcp::ProjectedInput,
-) -> pl_core::context::OpaquePayload {
+) -> any_agent::context::OpaquePayload {
     match input {
         pl_studio_mcp::ProjectedInput::Json(text) => {
-            pl_core::context::OpaquePayload::new("application/json", 1, text)
+            any_agent::context::OpaquePayload::new("application/json", 1, text)
                 .expect("fixed JSON encoding")
         }
-        pl_studio_mcp::ProjectedInput::Text(text) => pl_core::context::OpaquePayload::text(text),
+        pl_studio_mcp::ProjectedInput::Text(text) => any_agent::context::OpaquePayload::text(text),
     }
 }
 
@@ -660,22 +660,22 @@ pub(super) fn projected_input(
 struct UnsupportedHostControl;
 
 pub(super) fn data_output(
-    output: pl_core::tool::ToolOutput,
-) -> Result<pl_core::tool::ToolOutput, pl_core::tool::opaque::ToolError> {
-    if output.control() != pl_core::tool::ToolControl::Continue
+    output: any_agent::tool::ToolOutput,
+) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
+    if output.control() != any_agent::tool::ToolControl::Continue
         || !output.extension_mutations().is_empty()
         || !output.revealed_tools().is_empty()
         || output.interaction().is_some()
     {
         return Err(
-            pl_core::tool::opaque::ToolError::new(UnsupportedHostControl).with_output(output),
+            any_agent::tool::opaque::ToolError::new(UnsupportedHostControl).with_output(output),
         );
     }
     Ok(output)
 }
 
 pub(super) fn host_result(
-    result: Result<pl_core::tool::ToolOutput, pl_core::tool::opaque::ToolError>,
+    result: Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError>,
 ) -> HostResult {
     let observed = match &result {
         Ok(output) => Some(output),
@@ -686,10 +686,10 @@ pub(super) fn host_result(
     if let Some(output) = observed {
         for item in output.content() {
             match item {
-                pl_core::context::ContextContent::Text { text } => {
+                any_agent::context::ContextContent::Text { text } => {
                     content.push(HostContent::Text(text.to_string()));
                 }
-                pl_core::context::ContextContent::Resource { reference } => {
+                any_agent::context::ContextContent::Resource { reference } => {
                     content.push(HostContent::Text(format!(
                         "Resource reference: {}",
                         serde_json::json!(reference)
@@ -728,10 +728,10 @@ pub(super) fn attach_direct<T>(
     tool: T,
 ) where
     T: pl_agent_tool::Tool<
-            Input = pl_core::context::OpaquePayload,
+            Input = any_agent::context::OpaquePayload,
             Context = AgentCallContext,
-            Output = pl_core::tool::ToolOutput,
-            Error = pl_core::tool::opaque::ToolError,
+            Output = any_agent::tool::ToolOutput,
+            Error = any_agent::tool::opaque::ToolError,
         >,
 {
     attach_binding(tools, projection, tool, |handle, host, input, context| {
@@ -765,10 +765,10 @@ impl crate::thread_assembler::host_agent_tools::AgentToolSink for AgentMcpTools<
     fn attach<T>(&mut self, projection: Self::Prepared, tool: T)
     where
         T: pl_agent_tool::Tool<
-                Input = pl_core::context::OpaquePayload,
+                Input = any_agent::context::OpaquePayload,
                 Context = AgentCallContext,
-                Output = pl_core::tool::ToolOutput,
-                Error = pl_core::tool::opaque::ToolError,
+                Output = any_agent::tool::ToolOutput,
+                Error = any_agent::tool::opaque::ToolError,
             >,
     {
         attach_direct(self.0, projection, tool);
@@ -889,10 +889,10 @@ struct AcpPlanBindingTool {
 }
 
 impl pl_agent_tool::Tool for AcpPlanBindingTool {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = AgentCallContext;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &ToolDefinition {
         &self.definition
@@ -900,15 +900,15 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
 
     async fn execute(
         &self,
-        input: pl_core::context::OpaquePayload,
+        input: any_agent::context::OpaquePayload,
         context: AgentCallContext,
-    ) -> Result<pl_core::tool::ToolOutput, pl_core::tool::opaque::ToolError> {
+    ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
         use crate::tool_json::{JsonToolInput, json_output};
-        use pl_core::tool::opaque::ToolError;
+        use any_agent::tool::opaque::ToolError;
         use pl_tool_plan::PlanHost;
 
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let input = JsonToolInput::new(&input)?;
         let now_ms = std::time::SystemTime::now()
@@ -922,7 +922,7 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
         };
         let value = match self.kind {
             AcpPlanToolKind::AskUser => {
-                let args: pl_tool::ask_user::AskUserInput = input.decode()?;
+                let args: pl_tool::request_user_input::AskUserInput = input.decode()?;
                 let resolution = self
                     .owner
                     .ask_user(
@@ -980,10 +980,10 @@ struct AcpWorkflowBindingTool {
 }
 
 impl pl_agent_tool::Tool for AcpWorkflowBindingTool {
-    type Input = pl_core::context::OpaquePayload;
+    type Input = any_agent::context::OpaquePayload;
     type Context = AgentCallContext;
-    type Output = pl_core::tool::ToolOutput;
-    type Error = pl_core::tool::opaque::ToolError;
+    type Output = any_agent::tool::ToolOutput;
+    type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &ToolDefinition {
         &self.definition
@@ -991,18 +991,18 @@ impl pl_agent_tool::Tool for AcpWorkflowBindingTool {
 
     async fn execute(
         &self,
-        input: pl_core::context::OpaquePayload,
+        input: any_agent::context::OpaquePayload,
         context: AgentCallContext,
-    ) -> Result<pl_core::tool::ToolOutput, pl_core::tool::opaque::ToolError> {
+    ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
         use crate::tool_json::{JsonToolInput, json_output};
         use crate::workflow_tool::{
             WorkflowOperationKind,
             machine::{EmptyInput, RestartInput, TransitionInput, WorkflowOperation},
         };
-        use pl_core::tool::opaque::ToolError;
+        use any_agent::tool::opaque::ToolError;
 
         if context.cancellation.is_cancelled() {
-            return Err(ToolError::new(pl_core::thread::ThreadError::Cancelled));
+            return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
         let input = JsonToolInput::new(&input)?;
         let arg_hash = input.argument_hash();
@@ -1074,7 +1074,7 @@ fn attach_workflow_and_plan_tools(
     let question = allow_interaction.then(|| {
         (
             AcpPlanToolKind::AskUser,
-            pl_tool::ask_user::ask_user_tool_definition(),
+            pl_tool::request_user_input::ask_user_tool_definition(),
         )
     });
     let plan_defs = [
@@ -1234,8 +1234,9 @@ impl HostTools for Handler {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(ControlError::Closed),
         };
-        let result = result
-            .unwrap_or_else(|error| host_result(Err(pl_core::tool::opaque::ToolError::new(error))));
+        let result = result.unwrap_or_else(|error| {
+            host_result(Err(any_agent::tool::opaque::ToolError::new(error)))
+        });
         if let Some((arguments, host_call_id)) = evidence {
             let content_summary: Vec<_> = result
                 .result
@@ -1304,7 +1305,7 @@ mod tests {
 
     use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 
-    use super::{AgentHost, HostMcp};
+    use super::{HostMcp, StudioAgentHost};
     use crate::studio::runtime::acp_workspace_tools::WorkspaceTools;
     use crate::studio::thread_factory::PreparedAcpWorkspace;
     use pl_tool::{
@@ -1317,7 +1318,7 @@ mod tests {
 
     impl HostMcp {
         async fn start(
-            host: AgentHost,
+            host: StudioAgentHost,
             caller: crate::AgentId,
             domain_closed: CancellationToken,
             is_root: bool,
@@ -1327,7 +1328,7 @@ mod tests {
         }
 
         async fn start_with_workflow(
-            host: AgentHost,
+            host: StudioAgentHost,
             caller: crate::AgentId,
             domain_closed: CancellationToken,
             is_root: bool,
@@ -1347,7 +1348,7 @@ mod tests {
         }
 
         async fn start_bound(
-            host: AgentHost,
+            host: StudioAgentHost,
             caller: crate::AgentId,
             domain_closed: CancellationToken,
             is_root: bool,
@@ -1367,7 +1368,7 @@ mod tests {
         }
 
         async fn start_fixture(
-            host: AgentHost,
+            host: StudioAgentHost,
             caller: crate::AgentId,
             domain_closed: CancellationToken,
             is_root: bool,
@@ -1750,7 +1751,7 @@ mod tests {
         fixture: &'a Fixture,
         root: PathBuf,
         target: crate::AcpSessionTarget,
-        host: crate::thread_assembler::AgentHost,
+        host: StudioAgentHost,
         caller: crate::AgentId,
         cancellation: CancellationToken,
         executor: pl_remote_helper::Executor,
@@ -4137,29 +4138,33 @@ mod future_sizes {
             )| handler.call_tool(request, context),
         );
         bounded(
-            |(host, context, request): (&'static AgentHost, AgentCallContext, AgentSpawn)| {
+            |(host, context, request): (&'static StudioAgentHost, AgentCallContext, AgentSpawn)| {
                 host.spawn(context, request)
             },
         );
-        bounded(|(host, context): (&'static AgentHost, AgentCallContext)| host.list(context));
-        bounded(|(host, context): (&'static AgentHost, AgentCallContext)| {
-            host.close(context, "child", AgentCloseOptions::default())
-        });
+        bounded(|(host, context): (&'static StudioAgentHost, AgentCallContext)| host.list(context));
         bounded(
-            |(host, context, request): (&'static AgentHost, AgentCallContext, WaitAgentRequest)| {
-                host.wait_agent(context, request)
+            |(host, context): (&'static StudioAgentHost, AgentCallContext)| {
+                host.close(context, "child", AgentCloseOptions::default())
             },
         );
         bounded(
             |(host, context, request): (
-                &'static AgentHost,
+                &'static StudioAgentHost,
+                AgentCallContext,
+                WaitAgentRequest,
+            )| { host.wait_agent(context, request) },
+        );
+        bounded(
+            |(host, context, request): (
+                &'static StudioAgentHost,
                 AgentCallContext,
                 crate::ListDelegationModelsRequest,
             )| host.list_delegation_models(context, request),
         );
         bounded(
             |(host, context, request): (
-                &'static AgentHost,
+                &'static StudioAgentHost,
                 AgentCallContext,
                 crate::GetDelegationModelsRequest,
             )| host.get_delegation_models(context, request),

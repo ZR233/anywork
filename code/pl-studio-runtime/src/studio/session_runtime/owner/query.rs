@@ -1,8 +1,8 @@
 //! Read-only history paging, cursor binding and cold directory snapshots.
 use super::*;
 use crate::{AgentSessionReadDetail, AgentSessionReadOrder};
+use any_agent::tool::opaque::ToolError;
 use base64::Engine;
-use pl_core::tool::opaque::ToolError;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -148,16 +148,16 @@ impl StudioSessionOwner {
         tokio::select! {
             biased;
             () = cancellation.cancelled() => {
-                Err(ToolError::new(pl_core::thread::ThreadError::Cancelled).into())
+                Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).into())
             }
             result = read => result,
         }
     }
 }
 /// 由 catalog 目录摘要构造只读 snapshot：仅承载 durable lifecycle，不含 Turn/Task 明细。
-pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> pl_core::thread::ThreadSnapshot {
+pub(crate) fn directory_snapshot(status: crate::ThreadStatus) -> any_agent::thread::ThreadSnapshot {
     use crate::ThreadStatus;
-    use pl_core::thread::{ThreadLifecycle, ThreadSnapshot};
+    use any_agent::thread::{ThreadLifecycle, ThreadSnapshot};
     ThreadSnapshot {
         lifecycle: match status {
             ThreadStatus::Closing => ThreadLifecycle::Closing,

@@ -177,7 +177,7 @@ impl McpRuntimeHandle {
     pub async fn reconcile_authorized(
         &self,
         servers: BTreeMap<String, EffectiveMcpServerConfig>,
-        authorization: pl_core::tool::opaque::ToolAuthorization,
+        authorization: any_agent::tool::opaque::ToolAuthorization,
     ) -> Result<()> {
         let (reply, response) = oneshot::channel();
         self.send(RuntimeCommand::ReconcileAuthorized {
@@ -215,7 +215,7 @@ impl McpRuntimeHandle {
         &self,
         scope: McpResetScope,
         servers: BTreeMap<String, EffectiveMcpServerConfig>,
-        authorization: pl_core::tool::opaque::ToolAuthorization,
+        authorization: any_agent::tool::opaque::ToolAuthorization,
     ) -> Result<()> {
         let (reply, response) = oneshot::channel();
         self.send(RuntimeCommand::ResetAuthorized {
@@ -356,7 +356,7 @@ impl McpRuntimeHandle {
 #[derive(Clone)]
 pub struct McpTurnLease {
     generation: McpGeneration,
-    authorization: pl_core::tool::opaque::ToolAuthorization,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
     tools: Arc<Vec<McpRuntimeToolDescriptor>>,
     server_ids: Arc<Vec<String>>,
     resource_server_ids: Arc<Vec<String>>,
@@ -374,7 +374,7 @@ impl fmt::Debug for McpTurnLease {
 
 impl McpTurnLease {
     /// Captured at publication; subsequent generations cannot change this lease's authority.
-    pub fn authorization(&self) -> pl_core::tool::opaque::ToolAuthorization {
+    pub fn authorization(&self) -> any_agent::tool::opaque::ToolAuthorization {
         self.authorization.clone()
     }
 
@@ -531,7 +531,7 @@ impl From<&McpRuntimeToolDescriptor> for FrozenTool {
 
 pub(super) struct LeaseSnapshot {
     generation: McpGeneration,
-    authorization: pl_core::tool::opaque::ToolAuthorization,
+    authorization: any_agent::tool::opaque::ToolAuthorization,
     tools: Vec<McpRuntimeToolDescriptor>,
     server_ids: Vec<String>,
     resource_server_ids: Vec<String>,
@@ -540,13 +540,13 @@ pub(super) struct LeaseSnapshot {
 pub(super) enum RuntimeCommand {
     ReconcileAuthorized {
         servers: BTreeMap<String, EffectiveMcpServerConfig>,
-        authorization: pl_core::tool::opaque::ToolAuthorization,
+        authorization: any_agent::tool::opaque::ToolAuthorization,
         reply: oneshot::Sender<Result<()>>,
     },
     ResetAuthorized {
         servers: BTreeMap<String, EffectiveMcpServerConfig>,
         scope: McpResetScope,
-        authorization: pl_core::tool::opaque::ToolAuthorization,
+        authorization: any_agent::tool::opaque::ToolAuthorization,
         reply: oneshot::Sender<Result<()>>,
     },
     Reconcile {

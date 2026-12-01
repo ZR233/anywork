@@ -100,7 +100,7 @@ pub use updater::{
 /// Studio UI 提交 prompt 的请求。
 ///
 /// runtime 只负责产品投影；Turn ID、FIFO、取消与 canonical Thread 全部由
-/// `pl_core::thread::ThreadHandle` 对应的 owner 管理。
+/// `any_agent::thread::AgentHost` 对应的 owner 管理。
 pub struct StudioSubmitPromptRequest {
     pub thread_id: String,
     pub input: StudioPromptInput,
@@ -390,7 +390,7 @@ impl StudioRuntime {
                     .snapshot()
                     .turns
                     .iter()
-                    .filter(|turn| turn.state == pl_core::thread::TurnState::Running)
+                    .filter(|turn| turn.state == any_agent::thread::TurnState::Running)
                     .map(|turn| StudioActiveTurn {
                         thread_id: thread_id.clone(),
                         turn_id: turn.turn_id.clone(),

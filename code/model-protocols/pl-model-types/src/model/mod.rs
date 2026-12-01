@@ -37,3 +37,6 @@ mod metadata;
 mod observation;
 pub use metadata::{CodexModel, ModelMessages, ReasoningLevel, TruncationMode, TruncationPolicy};
 pub use observation::{ModelMetadataField, ModelObservation, ModelParameterDefaultObservation};
+
+pub mod session;
+pub use session::*;

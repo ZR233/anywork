@@ -9,8 +9,8 @@ use super::{
     review_delivery::ReviewDeliveryException,
 };
 use crate::studio::HistoryChannel;
+use any_agent::thread::{ThreadSnapshot, TurnRecord};
 use anyhow::{Context, Result, ensure};
-use pl_core::thread::{ThreadSnapshot, TurnRecord};
 use pl_tool::finish_turn::{ReviewDisposition, SavedFinishTurn};
 use std::sync::{
     Arc,
@@ -50,7 +50,7 @@ pub(crate) struct TerminalDelivery {
     pub thread: crate::Thread,
     pub sequence: u64,
     pub authority: Arc<TerminalAuthority>,
-    pub original: Arc<pl_core::thread::inbox::ThreadMessage>,
+    pub original: Arc<any_agent::thread::inbox::ThreadMessage>,
     pub finish: Option<Arc<SavedFinishTurn>>,
     pub source: ReviewDeliverySource,
     pub revocation: Arc<AtomicU64>,
@@ -76,7 +76,7 @@ pub(crate) fn finish_material_bytes(finish: &SavedFinishTurn) -> u64 {
 /// workspace opaque record shares its original payload; the only Profile fact used by dispatch
 /// is its validated workspace mode. Context, inbox, inputs and unrelated extensions never enter.
 pub(crate) struct TerminalAuthority {
-    workspace: Option<pl_core::thread::extensions::ExtensionRecord>,
+    workspace: Option<any_agent::thread::extensions::ExtensionRecord>,
     profile_mode: Option<crate::AgentWorkspaceMode>,
 }
 impl TerminalAuthority {
@@ -118,7 +118,7 @@ pub(crate) struct ReviewDispatch {
     pub finish: Option<SavedFinishTurn>,
     pub source: ReviewDeliverySource,
     pub revocation: Arc<AtomicU64>,
-    pub original: pl_core::thread::inbox::ThreadMessage,
+    pub original: any_agent::thread::inbox::ThreadMessage,
 }
 
 #[derive(serde::Deserialize)]
@@ -141,7 +141,7 @@ struct OriginalReview {
 }
 
 fn original_report(
-    message: &pl_core::thread::inbox::ThreadMessage,
+    message: &any_agent::thread::inbox::ThreadMessage,
 ) -> Result<Option<OriginalReport>> {
     if message.payload.format() != "pl.studio.turn-report" || message.payload.version() != 3 {
         // Historical reports are original readable bytes, never a source of new authority.
@@ -559,7 +559,7 @@ impl SessionRuntime {
     pub(crate) async fn acknowledge_review_exception(
         &self,
         parent: &str,
-        message: pl_core::thread::inbox::ThreadMessage,
+        message: any_agent::thread::inbox::ThreadMessage,
         wake: bool,
     ) -> Result<()> {
         self.finish_report_receiver(parent).await?;
@@ -671,7 +671,9 @@ impl SessionRuntime {
             if conclusion.disposition == ReviewDisposition::Inconclusive
                 || !matches!(
                     request.turn.state,
-                    pl_core::thread::TurnState::Finished(pl_core::thread::TurnOutcome::Completed)
+                    any_agent::thread::TurnState::Finished(
+                        any_agent::thread::TurnOutcome::Completed
+                    )
                 )
                 || review.reason.is_some()
                 || review.disposition != conclusion.disposition

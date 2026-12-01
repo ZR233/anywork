@@ -1,11 +1,11 @@
 //! Point-in-time Thread snapshots and usage folds. Continuous State delivery lives in
 //! `conversation_state_feed` and does not activate execution.
 use super::StudioRuntime;
+use any_agent::thread::ThreadSnapshot;
 use anyhow::Result;
-use pl_core::thread::ThreadSnapshot;
 
 impl StudioRuntime {
-    /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `ThreadHandle`
+    /// Reads a point-in-time `ThreadSnapshot` derived from live `MetaEventBus` / `AgentHost`
     /// state (pure RAM) or cold `Thread` directory + `HistoryReader` metadata.
     pub async fn thread_snapshot(&self, thread_id: &str) -> Result<crate::ThreadSnapshot> {
         let mut thread = self.read_protocol_thread(thread_id).await?;

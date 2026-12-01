@@ -4,8 +4,8 @@ use super::directory;
 use super::slot::ObservationSlot;
 use super::worker::{Progress, WorkerState, await_history_durable, run};
 use crate::studio::{ProductEventBus, StudioStore};
+use any_agent::thread::{AgentHost, ThreadLifecycle, ThreadSnapshot};
 use anyhow::{Context, Result, bail};
-use pl_core::thread::{ThreadHandle, ThreadLifecycle, ThreadSnapshot};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use tokio::sync::{Notify, watch};
@@ -16,7 +16,7 @@ mod tests;
 
 pub(crate) struct Observation {
     owner: std::sync::Weak<crate::session::NativeResources>,
-    thread: ThreadHandle,
+    thread: AgentHost,
     state: Arc<WorkerState>,
     task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
 }
@@ -249,7 +249,7 @@ impl ThreadObservations {
         self.0.delivery_closed.cancel();
     }
 
-    fn close_delivery(&self, id: &str, _thread: &ThreadHandle) {
+    fn close_delivery(&self, id: &str, _thread: &AgentHost) {
         if let Some(bus) = self.meta_bus(id) {
             self.observation_slot(id).retire_bus(&bus);
         }
@@ -432,7 +432,7 @@ impl ThreadObservations {
     fn observe(
         &self,
         id: String,
-        thread: ThreadHandle,
+        thread: AgentHost,
         resources: Arc<crate::session::NativeResources>,
     ) {
         let observed = thread.snapshot();

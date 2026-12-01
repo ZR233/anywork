@@ -121,7 +121,7 @@ impl StudioRuntime {
         let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;
-            () = cancellation.cancelled() => return Err(pl_core::thread::ThreadError::Closed.into()),
+            () = cancellation.cancelled() => return Err(any_agent::thread::ThreadError::Closed.into()),
             guard = gate.lock_owned() => guard,
         };
         // The per-Thread gate now owns admission; shutdown must be able to cancel this model call.
@@ -169,7 +169,7 @@ impl StudioRuntime {
             .interrupt_execution(request.expected_execution_id.clone())
             .await
             .map_err(|error| match error {
-                pl_core::thread::ThreadError::InvalidIdentity => stale_identity(
+                any_agent::thread::ThreadError::InvalidIdentity => stale_identity(
                     StudioErrorReason::StaleExecution,
                     "The observed execution is no longer current; reload before stopping",
                     serde_json::json!({
@@ -208,7 +208,7 @@ impl StudioRuntime {
         Self::validate_operation_id(&request.operation_id)?;
         let record = self.read_owned_thread(&thread_id).await?;
         ensure_user_root_target(&record, UserThreadAction::Continue)?;
-        let core_request = pl_core::thread::ResumeRequest {
+        let core_request = any_agent::thread::ResumeRequest {
             operation_id: request.operation_id.clone(),
             expected_continuation_token: request.expected_continuation_token.clone(),
             request_digest: Some(resume_request_digest(
@@ -220,7 +220,7 @@ impl StudioRuntime {
         if let Some(thread) = self
             .session_of(&thread_id)
             .and_then(|session| session.thread(&thread_id))
-            && let pl_core::thread::ContinuationRead::Known(operation) = thread
+            && let any_agent::thread::ContinuationRead::Known(operation) = thread
                 .read_resume(core_request.clone())
                 .await
                 .map_err(control_error)?
@@ -236,7 +236,7 @@ impl StudioRuntime {
             )
             .await?;
         // Activation precedes the per-agent operation permit. Recheck after acquiring that permit.
-        if let pl_core::thread::ContinuationRead::Known(operation) = thread
+        if let any_agent::thread::ContinuationRead::Known(operation) = thread
             .read_resume(core_request.clone())
             .await
             .map_err(control_error)?
@@ -250,8 +250,8 @@ impl StudioRuntime {
         let operation = thread
             .resume_execution(
                 core_request,
-                pl_core::thread::input::InputDriverOptions {
-                    max_model_steps: pl_core::thread::ModelStepLimit::Unlimited,
+                any_agent::thread::input::InputDriverOptions {
+                    max_model_steps: any_agent::thread::ModelStepLimit::Unlimited,
                 },
             )
             .await
@@ -265,7 +265,7 @@ impl StudioRuntime {
     fn continuation_receipt(
         &self,
         thread_id: &str,
-        operation: &pl_core::thread::ContinuationOperation,
+        operation: &any_agent::thread::ContinuationOperation,
     ) -> crate::StudioCommandReceipt {
         let mut receipt = self.command_receipt(
             operation.request.operation_id.clone(),
@@ -286,7 +286,7 @@ impl StudioRuntime {
     fn continue_response(
         &self,
         thread_id: String,
-        operation: pl_core::thread::ContinuationOperation,
+        operation: any_agent::thread::ContinuationOperation,
     ) -> ContinueThreadResponse {
         let receipt = self.continuation_receipt(&thread_id, &operation);
         ContinueThreadResponse {
@@ -310,14 +310,14 @@ impl StudioRuntime {
         let thread = self
             .session_of(&thread_id)
             .and_then(|session| session.thread(&thread_id))
-            .ok_or_else(|| control_error(pl_core::thread::ThreadError::StaleContinuation))?;
-        let request = pl_core::thread::ResumeRequest {
+            .ok_or_else(|| control_error(any_agent::thread::ThreadError::StaleContinuation))?;
+        let request = any_agent::thread::ResumeRequest {
             operation_id: operation_id.clone(),
             expected_continuation_token: expected_continuation_token.clone(),
             request_digest: None,
         };
         match thread.read_resume(request).await.map_err(control_error)? {
-            pl_core::thread::ContinuationRead::NotAccepted => Ok(ContinuationOperationView {
+            any_agent::thread::ContinuationRead::NotAccepted => Ok(ContinuationOperationView {
                 thread_id,
                 operation_id,
                 expected_continuation_token,
@@ -329,16 +329,16 @@ impl StudioRuntime {
                 disposition: None,
                 receipt: None,
             }),
-            pl_core::thread::ContinuationRead::Known(operation) => {
+            any_agent::thread::ContinuationRead::Known(operation) => {
                 let receipt = self.continuation_receipt(&thread_id, &operation);
                 let disposition = match operation.disposition {
-                    pl_core::thread::ContinuationDisposition::Scheduled => {
+                    any_agent::thread::ContinuationDisposition::Scheduled => {
                         crate::ContinuationDisposition::Scheduled
                     }
-                    pl_core::thread::ContinuationDisposition::Effective => {
+                    any_agent::thread::ContinuationDisposition::Effective => {
                         crate::ContinuationDisposition::Effective
                     }
-                    pl_core::thread::ContinuationDisposition::NotExecuted(reason) => {
+                    any_agent::thread::ContinuationDisposition::NotExecuted(reason) => {
                         crate::ContinuationDisposition::NotExecuted(format!("{reason:?}"))
                     }
                 };
@@ -374,14 +374,14 @@ fn resume_request_digest(thread_id: &str, token: &str, route_revision: u64) -> S
     format!("sha256:{}", hex::encode(hasher.finalize()))
 }
 
-fn control_error(error: pl_core::thread::ThreadError) -> anyhow::Error {
+fn control_error(error: any_agent::thread::ThreadError) -> anyhow::Error {
     match error {
-        pl_core::thread::ThreadError::StaleContinuation => stale_identity(
+        any_agent::thread::ThreadError::StaleContinuation => stale_identity(
             StudioErrorReason::StaleContinuation,
             "The continuation token is no longer current",
             serde_json::json!({}),
         ),
-        pl_core::thread::ThreadError::InvalidIdentity => anyhow::Error::new(StudioError::new(
+        any_agent::thread::ThreadError::InvalidIdentity => anyhow::Error::new(StudioError::new(
             StudioErrorCode::Conflict,
             "Resume operation identity conflicts with its original request",
             false,
@@ -391,7 +391,7 @@ fn control_error(error: pl_core::thread::ThreadError) -> anyhow::Error {
 }
 
 /// Compares the caller's frozen route revision with the saved route extension.
-fn check_route_revision(state: &pl_core::thread::ThreadSnapshot, expected: u64) -> Result<()> {
+fn check_route_revision(state: &any_agent::thread::ThreadSnapshot, expected: u64) -> Result<()> {
     let (record, _) = crate::studio::model_route::route_record(state, false)?
         .ok_or_else(|| anyhow::anyhow!("Thread has no saved model route"))?;
     if record.revision != expected {
@@ -413,8 +413,8 @@ mod tests {
     use pl_provider_fixture::ReplyStage;
 
     async fn settled(
-        thread: &pl_core::thread::ThreadHandle,
-    ) -> Result<pl_core::thread::ThreadSnapshot> {
+        thread: &any_agent::thread::AgentHost,
+    ) -> Result<any_agent::thread::ThreadSnapshot> {
         let mut updates = thread.subscribe();
         tokio::time::timeout(support::integration_test_deadline()?, async {
             while let Some(snapshot) = updates.next().await {
@@ -422,7 +422,7 @@ mod tests {
                     && snapshot.continuation.is_some()
                     && matches!(
                         snapshot.input_execution,
-                        pl_core::thread::input::InputExecution::Paused
+                        any_agent::thread::input::InputExecution::Paused
                     )
                 {
                     return Ok(snapshot);

@@ -93,7 +93,7 @@ impl AgentInstructionShape {
             ));
         }
         Ok(Self::Present {
-            content_hash: pl_core::context::content_hash(block.content.as_bytes()),
+            content_hash: any_agent::context::content_hash(block.content.as_bytes()),
         })
     }
 }
@@ -109,7 +109,7 @@ pub struct InstructionBlock {
 pub(crate) struct CurrentInstructionContext<'a> {
     body: String,
     canonical: bool,
-    latest_snapshot: Option<&'a pl_core::context::ContextRecord>,
+    latest_snapshot: Option<&'a any_agent::context::ContextRecord>,
 }
 
 impl CurrentInstructionContext<'_> {
@@ -117,7 +117,7 @@ impl CurrentInstructionContext<'_> {
         &self.body
     }
 
-    pub(crate) fn latest_snapshot(&self) -> Option<&pl_core::context::ContextRecord> {
+    pub(crate) fn latest_snapshot(&self) -> Option<&any_agent::context::ContextRecord> {
         self.latest_snapshot
     }
 
@@ -131,9 +131,9 @@ impl CurrentInstructionContext<'_> {
 /// Projects the current instruction authority from generic context without interpreting its
 /// producer payload. This shared comparison keeps restoration and Mode no-op decisions aligned.
 pub(crate) fn current_instruction_context(
-    records: &[pl_core::context::ContextRecord],
+    records: &[any_agent::context::ContextRecord],
 ) -> CurrentInstructionContext<'_> {
-    use pl_core::context::{ContextContent, ContextSource};
+    use any_agent::context::{ContextContent, ContextSource};
 
     let latest_snapshot = records
         .iter()
@@ -161,7 +161,7 @@ pub(crate) fn current_instruction_context(
             let valid_hash = matches!(
                 &record.source,
                 ContextSource::InstructionSnapshot { content_hash, .. }
-                    if *content_hash == pl_core::context::content_hash(body.as_bytes())
+                    if *content_hash == any_agent::context::content_hash(body.as_bytes())
             );
             record.turn_id.is_none()
                 && record.tool_calls.is_empty()
@@ -243,7 +243,7 @@ impl InstructionSnapshot {
 
     /// Content hash of the canonical trusted body rendered by [`Self::trusted_text`].
     pub(crate) fn trusted_content_hash(&self) -> String {
-        pl_core::context::content_hash(self.trusted_text().as_bytes())
+        any_agent::context::content_hash(self.trusted_text().as_bytes())
     }
 
     /// Rebinds model-owned defaults while preserving explicit host/config overrides.
@@ -297,8 +297,11 @@ impl InstructionSnapshot {
     }
 
     /// Projects captured instruction sources without rescanning files or changing their content.
-    pub(crate) fn context_records(&self, thread_id: &str) -> Vec<pl_core::context::ContextRecord> {
-        use pl_core::context::{ContextContent, ContextRecord, ContextSource};
+    pub(crate) fn context_records(
+        &self,
+        thread_id: &str,
+    ) -> Vec<any_agent::context::ContextRecord> {
+        use any_agent::context::{ContextContent, ContextRecord, ContextSource};
         use std::sync::Arc;
         // 受信正文只有一个 Instruction record，内容就是 `trusted_text()`，保证首轮与持久化
         // InstructionSnapshot 正文逐字节一致。user/runtime fact 继续用稳定 source id：以旧

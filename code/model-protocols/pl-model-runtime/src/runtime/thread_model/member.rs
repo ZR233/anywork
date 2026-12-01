@@ -1,5 +1,5 @@
 //! Model-owned encoding for an independently ended presentation member.
-use pl_core::model::{ModelCompletedMember, ModelError, ModelFailureKind};
+use pl_model_types::model::{ModelCompletedMember, ModelError, ModelFailureKind};
 use serde::{Deserialize, Serialize};
 
 use crate::completion::CompletionPresentationItem;
@@ -21,7 +21,7 @@ impl ModelMemberReceipt {
     pub(crate) fn encode(
         item: &CompletionPresentationItem,
         state: ModelMemberState,
-    ) -> Result<pl_core::context::OpaquePayload, serde_json::Error> {
+    ) -> Result<pl_model_types::context::OpaquePayload, serde_json::Error> {
         // Borrow the accumulator's frozen member. Encoding the reliable envelope must not retain
         // another owned presentation body beside the canonical final/failure member.
         #[derive(Serialize)]
@@ -29,7 +29,7 @@ impl ModelMemberReceipt {
             item: &'a CompletionPresentationItem,
             state: ModelMemberState,
         }
-        Ok(pl_core::context::OpaquePayload::new(
+        Ok(pl_model_types::context::OpaquePayload::new(
             MEMBER_RECEIPT_FORMAT,
             MEMBER_RECEIPT_VERSION,
             serde_json::to_string(&ReceiptRef { item, state })?,
