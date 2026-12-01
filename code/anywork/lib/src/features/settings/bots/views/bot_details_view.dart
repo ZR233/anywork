@@ -8,6 +8,7 @@ import '../../../../shared/widgets/studio_menu_button.dart';
 import '../../settings_feedback.dart';
 import '../../settings_layout.dart';
 import '../feishu_setup_spec.dart';
+import '../widgets/bot_delete_dialog.dart';
 import '../widgets/bot_status_widgets.dart';
 
 /// 飞书机器人详情页（纯展示视图）。
@@ -24,6 +25,7 @@ class BotDetailsView extends StatefulWidget {
     required this.modelWidget,
     required this.onBack,
     required this.onEdit,
+    required this.onDelete,
     required this.onEnabled,
     required this.onRetry,
     required this.onTools,
@@ -52,6 +54,7 @@ class BotDetailsView extends StatefulWidget {
   final Widget modelWidget;
   final VoidCallback onBack;
   final VoidCallback onEdit;
+  final Future<void> Function(BotSnapshot bot) onDelete;
   final ValueChanged<bool> onEnabled;
   final VoidCallback onRetry;
   final ValueChanged<bool> onTools;
@@ -77,6 +80,31 @@ class _BotDetailsViewState extends State<BotDetailsView> {
   late bool _accessExpanded =
       widget.initiallyExpandAccess ?? widget.bot.pairing.isNotEmpty;
   bool _advancedExpanded = false;
+  bool _confirmingDelete = false;
+
+  Future<void> _delete() async {
+    if (widget.busy || _confirmingDelete) return;
+    // 后续重建不能把确认目标悄悄换成新的 revision 或另一个机器人。
+    final bot = widget.bot;
+    final route = ModalRoute.of(context);
+    setState(() => _confirmingDelete = true);
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        useRootNavigator: false,
+        builder: (_) => BotDeleteDialog(name: bot.name),
+      );
+      if (confirmed != true ||
+          !mounted ||
+          widget.bot.id != bot.id ||
+          route?.isCurrent == false) {
+        return;
+      }
+      await widget.onDelete(bot);
+    } finally {
+      if (mounted) setState(() => _confirmingDelete = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -126,6 +154,23 @@ class _BotDetailsViewState extends State<BotDetailsView> {
               onPressed: widget.busy ? null : widget.onEdit,
               icon: const Icon(Icons.tune_outlined, size: 17),
               label: Text(context.l10n.settingsBotsEdit),
+            ),
+            StudioMenuButton.icon(
+              buttonKey: StudioDriverKeys.botsMore,
+              tooltip: context.l10n.sessionMoreActionsTooltip,
+              enabled: !widget.busy && !_confirmingDelete,
+              icon: const Icon(Icons.more_horiz),
+              menuChildren: [
+                MenuItemButton(
+                  key: StudioDriverKeys.botsDelete,
+                  onPressed: widget.busy || _confirmingDelete ? null : _delete,
+                  style: MenuItemButton.styleFrom(
+                    foregroundColor: Theme.of(context).colorScheme.error,
+                  ),
+                  leadingIcon: const Icon(Icons.delete_outline),
+                  child: Text(context.l10n.botsDeleteConfig),
+                ),
+              ],
             ),
           ],
         ),

@@ -318,6 +318,13 @@ pub struct BridgeCancelBotRegistrationRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeDeleteBotRequest {
+    pub operation_id: String,
+    pub bot_id: String,
+    pub expected_config_revision: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeSetBotEnabledRequest {
     pub operation_id: String,
     pub bot_id: String,

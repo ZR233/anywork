@@ -1098,6 +1098,17 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsEdit => '编辑配置';
 
   @override
+  String get botsDeleteConfig => '删除配置';
+
+  @override
+  String botsDeleteConfigTitle(String name) {
+    return '删除「$name」的配置？';
+  }
+
+  @override
+  String get botsDeleteConfigBody => '删除后将断开机器人连接并清除本地凭据，已保存的会话和飞书应用会保留。';
+
+  @override
   String get settingsBotsDismiss => '取消';
 
   @override

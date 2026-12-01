@@ -12,6 +12,7 @@ final class _BotsTransport implements StudioTransport {
   final conversationCalls = <ListBotConversationsRequest>[];
   final messageCalls = <ReadBotMessagesRequest>[];
   final sendCalls = <SendBotMessageRequest>[];
+  final deleteCalls = <DeleteBotRequest>[];
   Completer<BotConversationPage>? conversationsGate;
   Completer<BotMessagePage>? messagesGate;
   Completer<BotSendResult>? sendGate;
@@ -146,6 +147,26 @@ final class _BotsTransport implements StudioTransport {
   }
 
   @override
+  Future<BotsCommandReply> deleteBot(DeleteBotRequest request) async {
+    deleteCalls.add(request);
+    final bot = snapshot.bot(request.botId);
+    if (bot == null || bot.configRevision != request.expectedConfigRevision) {
+      throw const StudioFailure(
+        code: StudioFailureCode.staleRevision,
+        message: 'stale delete',
+        retryable: true,
+        correlationId: 'delete',
+      );
+    }
+    snapshot = BotsStateSnapshot(
+      revision: snapshot.revision + 1,
+      updatedAt: 4,
+      bots: snapshot.bots.where((bot) => bot.id != request.botId).toList(),
+    );
+    return _reply(request.operationId);
+  }
+
+  @override
   Future<BotsCommandReply> retryBotConnection(
     RetryBotConnectionRequest request,
   ) async {
@@ -255,6 +276,132 @@ final class _BotsTransport implements StudioTransport {
 }
 
 void main() {
+  test('delete applies canonical snapshot and retires only target queries and drafts', () async {
+    final transport = _BotsTransport();
+    final client = AnyworkClient(
+      transport: transport,
+      scope: transport.lifecycleScope.child('client'),
+      clientId: 'bots-delete',
+    );
+    addTearDown(
+      () =>
+          client.close(budget: ClientCloseBudget(const Duration(seconds: 30))),
+    );
+    final first = await client.botsCommands.saveBot(
+      expectedConfigRevision: 0,
+      name: 'Delete me',
+      workspaceId: 'p1',
+      appId: 'cli_1',
+      secret: const BotSecretPreserve(),
+    );
+    final other = await client.botsCommands.saveBot(
+      botId: 'bot-2',
+      expectedConfigRevision: 0,
+      name: 'Keep me',
+      workspaceId: 'p2',
+      appId: 'cli_2',
+      secret: const BotSecretPreserve(),
+    );
+    transport.snapshot = BotsStateSnapshot(
+      revision: other.revision + 1,
+      updatedAt: 3,
+      bots: [...first.bots, ...other.bots],
+    );
+    client.bots.apply(transport.snapshot);
+    final target = first.bots.single;
+    client.botsCommands.updateMessageDraft(target.id, 'chat-a', 'discard');
+    client.botsCommands.updateMessageDraft('bot-2', 'chat-b', 'keep');
+    final conversations = Completer<BotConversationPage>();
+    final messages = Completer<BotMessagePage>();
+    transport.conversationsGate = conversations;
+    transport.messagesGate = messages;
+    final oldConversations = client.botsQueries.listConversations(target.id);
+    final oldMessages = client.botsQueries.readMessages(target.id, 'chat-a');
+    final deleted = await client.botsCommands.deleteBot(
+      botId: target.id,
+      expectedConfigRevision: target.configRevision,
+    );
+    expect(deleted.bots.map((bot) => bot.id), ['bot-2']);
+    expect(client.bots.state.value, same(deleted));
+    expect(transport.deleteCalls.single.botId, target.id);
+    expect(
+      transport.deleteCalls.single.expectedConfigRevision,
+      target.configRevision,
+    );
+    expect(
+      client.mutations.latest('bots:delete:${target.id}')!.state.value.observed,
+      isTrue,
+    );
+    expect(client.botsQueries.state.selectedConversationBotId, isNull);
+    expect(client.botsQueries.state.selectedMessageBotId, isNull);
+    expect(client.botsCommands.messageDraft(target.id, 'chat-a'), '');
+    expect(client.botsCommands.messageDraft('bot-2', 'chat-b'), 'keep');
+
+    transport.conversationsGate = null;
+    transport.messagesGate = null;
+    await client.botsQueries.listConversations('bot-2');
+    await client.botsQueries.readMessages('bot-2', 'chat-b');
+    conversations.complete(
+      BotConversationPage(botId: target.id, conversations: const []),
+    );
+    messages.completeError(StateError('late deleted query'));
+    await Future.wait([oldConversations, oldMessages]);
+    await client.botsQueries.close(); // wait for real transport completion
+    expect(client.botsQueries.state.conversationPage?.botId, 'bot-2');
+    expect(client.botsQueries.state.messagePage?.botId, 'bot-2');
+    expect(client.botsQueries.state.messageError, isNull);
+  });
+
+  test(
+    'stale delete keeps confirmed revision and preserves live config and draft',
+    () async {
+      final transport = _BotsTransport();
+      final client = AnyworkClient(
+        transport: transport,
+        scope: transport.lifecycleScope.child('client'),
+        clientId: 'bots-delete-stale',
+      );
+      addTearDown(
+        () => client.close(
+          budget: ClientCloseBudget(const Duration(seconds: 30)),
+        ),
+      );
+      final saved = await client.botsCommands.saveBot(
+        expectedConfigRevision: 0,
+        name: 'Original',
+        workspaceId: 'p1',
+        appId: 'cli_1',
+        secret: const BotSecretPreserve(),
+      );
+      final confirmed = saved.bots.single;
+      client.botsCommands.updateMessageDraft(confirmed.id, 'chat-a', 'keep');
+      final changed = await client.botsCommands.setEnabled(
+        botId: confirmed.id,
+        expectedConfigRevision: confirmed.configRevision,
+        enabled: true,
+      );
+      await expectLater(
+        client.botsCommands.deleteBot(
+          botId: confirmed.id,
+          expectedConfigRevision: confirmed.configRevision,
+        ),
+        throwsA(
+          isA<StudioFailure>().having(
+            (error) => error.code,
+            'code',
+            StudioFailureCode.staleRevision,
+          ),
+        ),
+      );
+      expect(
+        transport.deleteCalls.single.expectedConfigRevision,
+        confirmed.configRevision,
+      );
+      expect(client.bots.state.value, same(changed));
+      expect(client.botsCommands.messageDraft(confirmed.id, 'chat-a'), 'keep');
+    },
+  );
+
   test(
     'canonical bots snapshot rejects older revisions and late owner frames',
     () {

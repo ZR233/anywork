@@ -1,8 +1,9 @@
 use crate::{
     BotConversationPage, BotMessagePage, BotSendResult, BotsCommandReply, BotsStateSnapshot,
-    CancelBotRegistrationRequest, ListBotConversationsRequest, ReadBotMessagesRequest,
-    RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest, SetBotEnabledRequest,
-    SetBotTrustedChatRequest, SetBotTrustedUserRequest, StartBotRegistrationRequest,
+    CancelBotRegistrationRequest, DeleteBotRequest, ListBotConversationsRequest,
+    ReadBotMessagesRequest, RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest,
+    SetBotEnabledRequest, SetBotTrustedChatRequest, SetBotTrustedUserRequest,
+    StartBotRegistrationRequest,
 };
 use anyhow::Result;
 
@@ -45,6 +46,19 @@ impl StudioRuntime {
         }
         self.bots
             .save_bot(request, &self.owner_epoch)
+            .await
+            .map_err(bot_err)
+    }
+
+    pub async fn delete_bot(&self, request: DeleteBotRequest) -> Result<BotsCommandReply> {
+        Self::validate_operation_id(&request.operation_id)?;
+        self.bots
+            .delete_bot(
+                request.operation_id,
+                request.bot_id,
+                request.expected_config_revision,
+                &self.owner_epoch,
+            )
             .await
             .map_err(bot_err)
     }

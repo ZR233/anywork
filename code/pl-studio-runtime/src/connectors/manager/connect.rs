@@ -173,6 +173,7 @@ impl ConnectorManager {
         managed: &ManagedBot,
         config: &BotConfigFile,
     ) -> Result<String, FeishuError> {
+        managed.reject_if_deleting()?;
         self.inner
             .http
             .policy()
@@ -203,7 +204,7 @@ impl WatchSlot {
         }
     }
 
-    async fn join(&mut self) -> Result<(), FeishuError> {
+    pub(super) async fn join(&mut self) -> Result<(), FeishuError> {
         self.cancel.cancel();
         super::join_owned_task(&mut self.handle).await.map_err(|_| {
             FeishuError::new(

@@ -104,6 +104,10 @@ impl CompletionSlot {
 #[derive(Clone, PartialEq, Eq)]
 enum CommandFingerprint {
     Save(SaveFingerprint),
+    Delete {
+        operation_id: String,
+        expected_config_revision: u64,
+    },
     SetEnabled {
         operation_id: String,
         expected_config_revision: u64,
@@ -207,6 +211,10 @@ pub(super) struct SerialOperationExecutor {
 }
 
 impl SerialOperationExecutor {
+    pub(super) async fn forget_previous(&self) {
+        self.completions.lock().await.previous = None;
+    }
+
     async fn claim<T, F>(
         &self,
         owner: &BotOperationOwner,
@@ -389,6 +397,13 @@ fn fingerprint_of(mutation: &BotMutation, fallback_bot_id: &str) -> CommandFinge
             tools_enabled: request.tools_enabled,
             model_route: request.model_route.clone(),
         }),
+        BotMutation::Delete {
+            operation_id,
+            expected_config_revision,
+        } => CommandFingerprint::Delete {
+            operation_id: operation_id.clone(),
+            expected_config_revision: *expected_config_revision,
+        },
         BotMutation::SetEnabled {
             operation_id,
             expected_config_revision,
@@ -429,7 +444,8 @@ fn fingerprint_of(mutation: &BotMutation, fallback_bot_id: &str) -> CommandFinge
 fn operation_id_of(fingerprint: &CommandFingerprint) -> &str {
     match fingerprint {
         CommandFingerprint::Save(save) => &save.operation_id,
-        CommandFingerprint::SetEnabled { operation_id, .. }
+        CommandFingerprint::Delete { operation_id, .. }
+        | CommandFingerprint::SetEnabled { operation_id, .. }
         | CommandFingerprint::SetTrustedUser { operation_id, .. }
         | CommandFingerprint::SetTrustedChat { operation_id, .. }
         | CommandFingerprint::Retry { operation_id }

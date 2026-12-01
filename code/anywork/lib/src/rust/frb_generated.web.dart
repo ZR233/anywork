@@ -894,6 +894,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_delegation_preference(dynamic raw);
 
   @protected
+  BridgeDeleteBotRequest dco_decode_box_autoadd_bridge_delete_bot_request(
+    dynamic raw,
+  );
+
+  @protected
   BridgeDeleteMcpDocumentInput
   dco_decode_box_autoadd_bridge_delete_mcp_document_input(dynamic raw);
 
@@ -2487,6 +2492,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeDelegationSettings dco_decode_bridge_delegation_settings(dynamic raw);
+
+  @protected
+  BridgeDeleteBotRequest dco_decode_bridge_delete_bot_request(dynamic raw);
 
   @protected
   BridgeDeleteMcpDocumentInput dco_decode_bridge_delete_mcp_document_input(
@@ -5731,6 +5739,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeDeleteBotRequest sse_decode_box_autoadd_bridge_delete_bot_request(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeDeleteMcpDocumentInput
   sse_decode_box_autoadd_bridge_delete_mcp_document_input(
     SseDeserializer deserializer,
@@ -7826,6 +7839,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeDelegationSettings sse_decode_bridge_delegation_settings(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeDeleteBotRequest sse_decode_bridge_delete_bot_request(
     SseDeserializer deserializer,
   );
 
@@ -11765,6 +11783,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_delete_bot_request(
+    BridgeDeleteBotRequest self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_delete_mcp_document_input(
     BridgeDeleteMcpDocumentInput self,
     SseSerializer serializer,
@@ -14212,6 +14236,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_delegation_settings(
     BridgeDelegationSettings self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_delete_bot_request(
+    BridgeDeleteBotRequest self,
     SseSerializer serializer,
   );
 

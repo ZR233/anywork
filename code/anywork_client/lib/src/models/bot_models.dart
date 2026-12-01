@@ -808,6 +808,18 @@ class SetBotEnabledRequest {
   final bool enabled;
 }
 
+class DeleteBotRequest {
+  const DeleteBotRequest({
+    required this.operationId,
+    required this.botId,
+    required this.expectedConfigRevision,
+  });
+
+  final String operationId;
+  final String botId;
+  final int expectedConfigRevision;
+}
+
 class RetryBotConnectionRequest {
   const RetryBotConnectionRequest({
     required this.operationId,

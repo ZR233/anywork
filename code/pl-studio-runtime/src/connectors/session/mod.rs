@@ -14,7 +14,7 @@ use crate::{
     agent_host::session::ComposedAgentSession, studio::storage::thread_writer::FileDisplayFact,
 };
 use anyhow::{Result, ensure};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 const ACTIVE_LANES: usize = 64;
@@ -41,7 +41,7 @@ pub(crate) struct LaneSession {
 
 impl LaneSession {
     pub(crate) async fn retire(&mut self) -> Result<()> {
-        if let Some(resident) = &self.resident {
+        if let Some(resident) = &mut self.resident {
             resident.agent.close().await?;
             self.resident = None;
         }
@@ -57,7 +57,62 @@ struct LaneAdmission {
     sender: mpsc::Sender<Work>,
     retire: CancellationToken,
     settled: CancellationToken,
+    close: watch::Sender<CloseAttempt>,
     last_idle: Option<tokio::time::Instant>,
+}
+
+type CloseOutcome = std::result::Result<(), Arc<anyhow::Error>>;
+type CloseAttempt = watch::Sender<Option<CloseOutcome>>;
+
+struct LaneCloseWaiter {
+    outcome: watch::Receiver<Option<CloseOutcome>>,
+    settled: CancellationToken,
+}
+
+impl LaneAdmission {
+    fn request_close(&self) -> LaneCloseWaiter {
+        let mut outcome = None;
+        self.close.send_if_modified(|attempt| {
+            let retry = matches!(&*attempt.borrow(), Some(Err(_)));
+            if retry {
+                *attempt = watch::channel(None).0;
+            }
+            outcome = Some(attempt.subscribe());
+            retry
+        });
+        self.retire.cancel();
+        LaneCloseWaiter {
+            outcome: outcome.expect("selected lane close attempt"),
+            settled: self.settled.clone(),
+        }
+    }
+
+    fn reclaimable_idle(&self) -> Option<tokio::time::Instant> {
+        if self.retire.is_cancelled() && !matches!(&*self.close.borrow().borrow(), Some(Err(_))) {
+            return None;
+        }
+        self.last_idle
+    }
+}
+
+impl LaneCloseWaiter {
+    async fn wait(mut self) -> Result<()> {
+        loop {
+            let outcome = self.outcome.borrow_and_update().clone();
+            if let Some(outcome) = outcome {
+                outcome.map_err(anyhow::Error::msg)?;
+                self.settled.cancelled().await;
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                changed = self.outcome.changed() => changed?,
+                () = self.settled.cancelled() => {
+                    anyhow::bail!("connector conversation ended without a close result");
+                }
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -73,7 +128,6 @@ pub(crate) struct ConversationLanes {
     stop: CancellationToken,
     tasks: TaskTracker,
     pub(crate) history_budget: Arc<AtomicU64>,
-    close_error: Arc<Mutex<Option<anyhow::Error>>>,
 }
 
 impl ConversationLanes {
@@ -109,11 +163,10 @@ impl ConversationLanes {
                 if let Some(idle) = state
                     .lanes
                     .values()
-                    .filter(|lane| !lane.retire.is_cancelled())
-                    .filter_map(|lane| lane.last_idle.map(|time| (time, lane)))
+                    .filter_map(|lane| lane.reclaimable_idle().map(|time| (time, lane)))
                     .min_by_key(|(time, _)| *time)
                 {
-                    idle.1.retire.cancel();
+                    idle.1.request_close();
                 }
                 anyhow::bail!(
                     "connector conversation capacity exhausted; retry after an idle session closes"
@@ -122,12 +175,14 @@ impl ConversationLanes {
             let (sender, receiver) = mpsc::channel(LANE_QUEUE);
             let retire = self.stop.child_token();
             let settled = CancellationToken::new();
+            let (close, attempts) = watch::channel(watch::channel(None).0);
             state.lanes.insert(
                 key.clone(),
                 LaneAdmission {
                     sender,
                     retire: retire.clone(),
                     settled: settled.clone(),
+                    close,
                     last_idle: None,
                 },
             );
@@ -136,7 +191,7 @@ impl ConversationLanes {
                 self.admission.clone(),
                 receiver,
                 retire,
-                self.close_error.clone(),
+                attempts,
             );
             self.tasks.spawn(async move {
                 let _settled = settled.drop_guard();
@@ -144,10 +199,10 @@ impl ConversationLanes {
             });
         }
         let lane = state.lanes.get_mut(&key).expect("admitted connector lane");
-        ensure!(
-            !lane.retire.is_cancelled(),
-            "connector conversation is retiring"
-        );
+        if lane.retire.is_cancelled() {
+            lane.request_close();
+            anyhow::bail!("connector conversation is retiring");
+        }
         lane.sender
             .try_send(Box::new(work))
             .map_err(|_| anyhow::anyhow!("connector conversation queue is full"))?;
@@ -163,8 +218,8 @@ impl ConversationLanes {
     }
 
     /// The caller has already sealed this connector's ingress and joined its connection.
-    pub(crate) async fn close_connector(&self, connector: &str) {
-        let settled = {
+    pub(crate) async fn close_connector(&self, connector: &str) -> Result<()> {
+        let attempts = {
             let state = self
                 .admission
                 .lock()
@@ -173,34 +228,33 @@ impl ConversationLanes {
                 .lanes
                 .iter()
                 .filter(|((bot, _), _)| bot == connector)
-                .map(|(_, lane)| {
-                    lane.retire.cancel();
-                    lane.settled.clone()
-                })
+                .map(|(_, lane)| lane.request_close())
                 .collect::<Vec<_>>()
         };
-        for lane in settled {
-            lane.cancelled().await;
+        for attempt in attempts {
+            attempt.wait().await?;
         }
+        Ok(())
     }
 
     pub(crate) async fn close(&self) -> Result<()> {
-        {
-            let _admission = self
+        let attempts = {
+            let state = self
                 .admission
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.stop.cancel();
             self.tasks.close();
+            state
+                .lanes
+                .values()
+                .map(LaneAdmission::request_close)
+                .collect::<Vec<_>>()
+        };
+        for attempt in attempts {
+            attempt.wait().await?;
         }
         self.tasks.wait().await;
-        let mut error = self
-            .close_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(error) = error.take() {
-            return Err(error);
-        }
         Ok(())
     }
 }
@@ -210,7 +264,7 @@ async fn run_lane(
     admission: Arc<Mutex<Admission>>,
     mut receiver: mpsc::Receiver<Work>,
     retire: CancellationToken,
-    close_error: Arc<Mutex<Option<anyhow::Error>>>,
+    mut attempts: watch::Receiver<CloseAttempt>,
 ) {
     let mut session = LaneSession::default();
     loop {
@@ -243,27 +297,36 @@ async fn run_lane(
             }
         }
     }
-    if let Err(error) = session.retire().await {
-        if let Some(resident) = session.resident.take()
-            && let Err(cleanup) = resident.agent.stop_failed_history().await
-        {
-            tracing::error!(%cleanup, "failed to join connector history after storage failure");
+    // Queued turns no longer have authority. This task continues to own any failed
+    // retirement, and repeats it only when an explicit close or admission asks to retry.
+    drop(receiver);
+    loop {
+        let attempt = attempts.borrow_and_update().clone();
+        match session.retire().await {
+            Ok(()) => {
+                admission
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .lanes
+                    .remove(&key);
+                attempt.send_replace(Some(Ok(())));
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(bot_id = %key.0, "connector conversation close failed; owner retained");
+                let mut state = admission
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(lane) = state.lanes.get_mut(&key) {
+                    lane.last_idle = Some(tokio::time::Instant::now());
+                }
+                attempt.send_replace(Some(Err(Arc::new(error))));
+            }
         }
-        if let Some(mcp) = session.mcp.take()
-            && let Err(cleanup) = mcp.shutdown().await
-        {
-            tracing::error!(%cleanup, "failed to close connector MCP after storage failure");
+        if attempts.changed().await.is_err() {
+            return;
         }
-        let mut first = close_error
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        first.get_or_insert(error);
     }
-    admission
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .lanes
-        .remove(&key);
 }
 
 #[cfg(test)]

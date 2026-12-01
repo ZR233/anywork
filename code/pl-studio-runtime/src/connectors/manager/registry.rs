@@ -2,6 +2,7 @@
 use super::connect::WatchSlot;
 use super::operation::{BotDiagnosticSet, BotOperationOwner};
 use super::owner::{ConnectorManager, ManagedBot};
+use super::storage::BotStateStore;
 use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::{BotCredentialOperation, BotPendingCredentialOperation};
 use std::collections::BTreeMap;
@@ -88,6 +89,7 @@ impl AppReservations {
 #[derive(Default)]
 pub(super) struct BotRegistry {
     records: BTreeMap<String, BotRecord>,
+    retired_legacy: BTreeMap<String, Arc<BotStateStore>>,
 }
 
 impl BotRegistry {
@@ -109,6 +111,11 @@ impl BotRegistry {
 
     pub(super) fn clear(&mut self) {
         self.records.clear();
+        self.retired_legacy.clear();
+    }
+
+    pub(super) fn retired_legacy_stores(&self) -> impl Iterator<Item = &Arc<BotStateStore>> {
+        self.retired_legacy.values()
     }
 
     fn claim(&mut self, bot_id: &str, app_id: &str) -> AppClaim {
@@ -314,6 +321,40 @@ impl ConnectorManager {
     pub(super) async fn release_app_claim(&self, bot_id: &str) {
         self.release_reservation(bot_id, AppReservation::Claimed)
             .await;
+    }
+
+    pub(super) async fn unpublish_deleted_bot(&self, bot_id: &str) {
+        let legacy = self.retired_legacy_store(bot_id);
+        let mut registry = self.inner.bots.lock().await;
+        if let Some(legacy) = legacy {
+            registry.retired_legacy.insert(bot_id.to_owned(), legacy);
+        }
+        if let Some(record) = registry.get_mut(bot_id) {
+            record.published = None;
+            record.pending = None;
+            record.apps = AppReservations::default();
+        }
+    }
+
+    pub(super) async fn recover_retired_legacy_store(&self, bot_id: &str) {
+        if let Some(store) = self.retired_legacy_store(bot_id) {
+            self.inner
+                .bots
+                .lock()
+                .await
+                .retired_legacy
+                .insert(bot_id.to_owned(), store);
+        }
+    }
+
+    fn retired_legacy_store(&self, bot_id: &str) -> Option<Arc<BotStateStore>> {
+        let dir = self.inner.paths.bot_dir(bot_id);
+        // Preserve execution ownership for old desktop sessions recorded in state.sqlite.
+        // An unreadable path remains a candidate so the ownership query can surface its error.
+        match std::fs::symlink_metadata(dir.join("state.sqlite")) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            _ => Some(Arc::new(BotStateStore::new(dir.join("send.sqlite")))),
+        }
     }
 
     pub(super) async fn claim_app_target_or_error(

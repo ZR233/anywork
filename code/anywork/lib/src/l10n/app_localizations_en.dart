@@ -1161,6 +1161,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsEdit => 'Edit';
 
   @override
+  String get botsDeleteConfig => 'Delete configuration';
+
+  @override
+  String botsDeleteConfigTitle(String name) {
+    return 'Delete configuration for $name?';
+  }
+
+  @override
+  String get botsDeleteConfigBody =>
+      'This disconnects the bot and removes its local credentials. Saved conversations and the Feishu app are kept.';
+
+  @override
   String get settingsBotsDismiss => 'Cancel';
 
   @override
