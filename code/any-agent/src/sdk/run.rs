@@ -17,7 +17,10 @@ use crate::{
         AgentCommittedEvent, AttemptOutcome, CommittedEvents, ContextCompactionEvent, CoreEvent,
         CoreLiveEvent, EventReadError, LoopEventSubscription, ModelStepLimit, ThreadError,
         ThreadLifecycle, ThreadSnapshot, ThreadSubscription, ToolDelivery, TurnRecord, TurnState,
-        input::{InputChange, InputDriverOptions, InputExecution, InputRecord, InputState},
+        input::{
+            InputChange, InputDriverOptions, InputExecution, InputInstallation, InputRecord,
+            InputState,
+        },
         interactions::{InteractionRecord, InteractionState},
         permissions::{PermissionRecord, PermissionState},
         task::{TaskRecord, TaskStatus},
@@ -284,12 +287,14 @@ impl TurnObserver {
         {
             return;
         }
-        let source = snapshot.input_installation_failures.get(&self.input_id).or(
-            match &snapshot.input_execution {
+        let source = match snapshot.input_installations.get(&self.input_id) {
+            Some(InputInstallation::Failed(error)) => Some(error),
+            Some(InputInstallation::Waiting { .. }) => None,
+            None => match &snapshot.input_execution {
                 InputExecution::Failed { error } => Some(error),
                 _ => None,
             },
-        );
+        };
         let error = if let Some(source) = source {
             TurnStreamError::InputBlocked {
                 input_id: self.input_id.clone(),

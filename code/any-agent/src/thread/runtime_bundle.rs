@@ -211,7 +211,6 @@ pub(super) struct PendingBundle {
     model: Option<DynModelSession>,
     cancel_open: CancellationToken,
     result: watch::Sender<InstallState>,
-    waiting_inputs: std::collections::BTreeSet<String>,
 }
 
 impl Owner {
@@ -234,27 +233,21 @@ impl Owner {
     }
 
     pub(super) fn bind_input_to_runtime_candidate(&mut self, input_id: &str) -> bool {
-        if self.pending_input_model_generation().is_none() {
+        let Some(generation) = self.pending_input_model_generation() else {
             return false;
-        }
-        self.pending_bundle
-            .as_mut()
-            .expect("input is waiting for the pending candidate")
-            .waiting_inputs
-            .insert(input_id.to_owned());
+        };
+        Arc::make_mut(&mut self.state.input_installations).insert(
+            input_id.to_owned(),
+            input::InputInstallation::Waiting { generation },
+        );
         true
     }
 
     pub(super) fn input_waits_for_runtime_candidate(&self, input_id: &str) -> bool {
-        self.pending_bundle
-            .as_ref()
-            .is_some_and(|pending| pending.waiting_inputs.contains(input_id))
-    }
-
-    pub(super) fn forget_runtime_candidate_input(&mut self, input_id: &str) {
-        if let Some(pending) = &mut self.pending_bundle {
-            pending.waiting_inputs.remove(input_id);
-        }
+        matches!(
+            self.state.input_installations.get(input_id),
+            Some(input::InputInstallation::Waiting { .. })
+        )
     }
 
     pub(super) fn queue_runtime_bundle(
@@ -350,7 +343,6 @@ impl Owner {
             model: None,
             cancel_open,
             result,
-            waiting_inputs: Default::default(),
         });
         Ok(RuntimeBundleReceipt(receiver))
     }
@@ -422,7 +414,7 @@ impl Owner {
             }
             self.state.runtime_bundle.preparing = None;
             self.state.runtime_bundle.preparing_model_identity = None;
-            self.block_unassigned_waiters(&pending.waiting_inputs, &error);
+            self.settle_input_installations(pending.generation, Some(&error));
             if let Some(run) = self.active.as_mut()
                 && run.waiting_for_runtime == Some(pending.generation)
                 && matches!(run.phase, super::execution::RunPhase::Starting)
@@ -439,24 +431,38 @@ impl Owner {
         }
     }
 
-    fn block_unassigned_waiters(
+    fn settle_input_installations(
         &mut self,
-        waiting: &std::collections::BTreeSet<String>,
-        error: &Arc<ThreadError>,
-    ) {
-        if self.interrupt.is_closing() || waiting.is_empty() {
-            return;
+        generation: u64,
+        error: Option<&Arc<ThreadError>>,
+    ) -> bool {
+        if self.interrupt.is_closing() || self.state.input_installations.is_empty() {
+            return false;
         }
         let assigned = self
             .active
             .as_ref()
             .and_then(|run| run.primary_input_id.as_deref());
-        Arc::make_mut(&mut self.state.input_installation_failures).extend(
-            waiting
-                .iter()
-                .filter(|id| Some(id.as_str()) != assigned)
-                .map(|id| (id.clone(), error.clone())),
-        );
+        let mut changed = false;
+        Arc::make_mut(&mut self.state.input_installations).retain(|id, installation| {
+            if !matches!(installation, input::InputInstallation::Waiting { generation: pending }
+                if *pending == generation)
+            {
+                return true;
+            }
+            if let Some(error) = error {
+                // An assigned input publishes its failure alongside the original Turn terminal.
+                if Some(id.as_str()) != assigned {
+                    *installation = input::InputInstallation::Failed(error.clone());
+                    changed = true;
+                }
+                true
+            } else {
+                changed = true;
+                false
+            }
+        });
+        changed
     }
 
     pub(super) fn install_ready_bundle(&mut self) {
@@ -560,17 +566,13 @@ impl Owner {
         state.runtime_bundle.preparing_model_identity = None;
         self.state = state;
         let before = self.state.commit_sequence;
-        let committed = self.publish();
-        if self.state.commit_sequence == before {
+        let committed = self.publish().map_err(Arc::new);
+        let inputs_changed =
+            self.settle_input_installations(pending.generation, committed.as_ref().err());
+        if inputs_changed || self.state.commit_sequence == before {
             self.publish_snapshot();
         }
-        let result = committed
-            .map(|()| Arc::new(self.state.clone()))
-            .map_err(Arc::new);
-        if let Err(error) = &result {
-            self.block_unassigned_waiters(&pending.waiting_inputs, error);
-            self.publish_snapshot();
-        }
+        let result = committed.map(|()| Arc::new(self.state.clone()));
         if let Some(run) = self.active.as_mut()
             && run.waiting_for_runtime == Some(pending.generation)
         {
@@ -637,5 +639,144 @@ impl Owner {
         for (model, _) in std::mem::take(&mut self.retired_runtime_models) {
             self.retire_runtime_model(model);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Model, ModelFactory, ModelFailureKind};
+    use std::{sync::Mutex, time::Duration};
+    use tokio::sync::Notify;
+
+    #[derive(Clone, Default)]
+    struct HeldOpen {
+        entered: Arc<Notify>,
+        finish: Arc<Notify>,
+    }
+
+    impl Model for HeldOpen {
+        async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+            self.entered.notify_one();
+            self.finish.notified().await;
+            Err(ModelError {
+                context_recovery: None,
+                kind: ModelFailureKind::Unavailable,
+                details: None,
+                usage: Box::default(),
+                source: None,
+            })
+        }
+    }
+
+    fn candidate(host: &AgentHost, name: &str, model: HeldOpen) -> RuntimeBundle {
+        let mut bundle = RuntimeBundle::model_only(
+            host,
+            &host.snapshot(),
+            RuntimeModel::new(name.into(), ModelFactory::new(model), None),
+        );
+        bundle.wait_for_model_before_input = true;
+        bundle
+    }
+
+    fn input(id: &str) -> input::ThreadInput {
+        input::ThreadInput {
+            id: id.into(),
+            purpose: input::InputPurpose::Queued,
+            payload: OpaquePayload::text(id),
+            context: vec![ContextContent::Text { text: id.into() }],
+        }
+    }
+
+    #[tokio::test]
+    async fn assigned_installation_failure_does_not_fail_another_candidates_waiter() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let host = AgentHost::start_current("candidate-queue".into(), None).unwrap();
+            let first = HeldOpen::default();
+            let second = HeldOpen::default();
+            let first_receipt = host
+                .apply_runtime_update(candidate(&host, "first", first.clone()))
+                .await
+                .unwrap();
+            first.entered.notified().await;
+            let drive = Some(input::InputDriverOptions {
+                max_model_steps: ModelStepLimit::Unlimited,
+            });
+            host.submit_input(input("assigned"), drive).await.unwrap();
+            let mut snapshots = host.subscribe();
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if snapshot.execution.is_some() {
+                    assert!(snapshot.turns.is_empty());
+                    break;
+                }
+            }
+
+            let mut update = candidate(&host, "second", second.clone());
+            let (_, mut commits) = host.observe();
+            let mailbox = host.user_commands.clone();
+            let (reply, accepted) = tokio::sync::oneshot::channel();
+            let reply = Mutex::new(Some(reply));
+            // The owner drains this input after staging the second candidate and before
+            // finishing the Turn assigned to the first candidate.
+            update.is_current = Arc::new(move || {
+                if let Some(reply) = reply.lock().unwrap().take() {
+                    assert!(
+                        mailbox
+                            .try_send(UserCommand::SubmitInput(input("next"), drive, reply))
+                            .is_ok()
+                    );
+                }
+                true
+            });
+            let second_receipt = host.apply_runtime_update(update).await.unwrap();
+            accepted.await.unwrap().unwrap();
+            let stale = first_receipt.installed().await.unwrap_err();
+            first.finish.notify_one();
+            second.entered.notified().await;
+
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if let Some(input::InputInstallation::Failed(error)) =
+                    snapshot.input_installations.get("assigned")
+                {
+                    assert!(Arc::ptr_eq(error, &stale));
+                    assert!(matches!(
+                        snapshot.input_installations.get("next"),
+                        Some(input::InputInstallation::Waiting { .. })
+                    ));
+                    assert!(!matches!(
+                        snapshot.input_execution,
+                        input::InputExecution::Failed { .. }
+                    ));
+                    break;
+                }
+            }
+            loop {
+                let commit = commits.next().await.unwrap().unwrap();
+                if let Some(turn) = &commit.effect.turn
+                    && turn.input_id.as_deref() == Some("assigned")
+                {
+                    assert_ne!(turn.state, TurnState::Running);
+                    assert_eq!(turn.model_steps, 0);
+                    break;
+                }
+            }
+
+            second.finish.notify_one();
+            let failure = second_receipt.installed().await.unwrap_err();
+            loop {
+                let snapshot = snapshots.next().await.unwrap();
+                if let Some(input::InputInstallation::Failed(error)) =
+                    snapshot.input_installations.get("next")
+                {
+                    assert!(Arc::ptr_eq(error, &failure));
+                    break;
+                }
+            }
+            host.close().await.unwrap();
+        })
+        .await
+        .unwrap();
     }
 }

@@ -1746,6 +1746,10 @@ impl Owner {
                 self.current_plan_wait = None;
             }
         }
+        let installation_failure = match &result {
+            Err(ThreadError::RuntimeInstallation(cause)) => Some(cause.clone()),
+            _ => None,
+        };
         let result = if result.is_err() && !run.suspended_plan {
             let pending = self.cancel_pending_calls(Some(turn_id)).and_then(|()| {
                 run.source_plan_turn
@@ -1759,7 +1763,7 @@ impl Owner {
         } else {
             result
         };
-        if let Err(ThreadError::RuntimeInstallation(cause)) = &result
+        let scoped_installation_failure = if let Some(cause) = installation_failure
             && let Some(id) = &run.primary_input_id
             && self
                 .state
@@ -1767,9 +1771,19 @@ impl Owner {
                 .iter()
                 .any(|input| input.input.id == *id && input.state == input::InputState::Pending)
         {
-            Arc::make_mut(&mut self.state.input_installation_failures)
-                .insert(id.clone(), cause.clone());
-        }
+            Arc::make_mut(&mut self.state.input_installations)
+                .insert(id.clone(), input::InputInstallation::Failed(cause));
+            true
+        } else {
+            if let Some(id) = &run.primary_input_id
+                && let Some(input::InputInstallation::Waiting { generation }) =
+                    self.state.input_installations.get(id)
+                && self.pending_input_model_generation() != Some(*generation)
+            {
+                Arc::make_mut(&mut self.state.input_installations).remove(id);
+            }
+            false
+        };
         if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
             let state = match &result {
                 Ok(completion) => TurnState::Finished(completion.outcome),
@@ -1858,6 +1872,7 @@ impl Owner {
                     outcome: TurnOutcome::Completed,
                     ..
                 }) => (),
+                Err(ThreadError::RuntimeInstallation(_)) if scoped_installation_failure => (),
                 Err(ThreadError::Cancelled) if run.suspended_plan => {}
                 Err(ThreadError::Cancelled)
                     if self.driver.options().is_some()

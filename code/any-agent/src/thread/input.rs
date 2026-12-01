@@ -239,6 +239,13 @@ pub enum InputExecution {
     },
 }
 
+/// The installation attempt that gates an accepted input in the current owner.
+#[derive(Debug, Clone)]
+pub enum InputInstallation {
+    Waiting { generation: u64 },
+    Failed(Arc<ThreadError>),
+}
+
 /// Execution authorization is independent from physical cancellation and pending input facts.
 /// Notifications may wake an idle driver, but explicit stop/failure stays paused until resumed.
 #[derive(Debug)]
@@ -291,7 +298,8 @@ impl Owner {
             return Err(ThreadError::Closed);
         }
         // An explicit enable is a fresh user authorization after an earlier stop or failure.
-        self.state.input_installation_failures = Default::default();
+        Arc::make_mut(&mut self.state.input_installations)
+            .retain(|_, installation| matches!(installation, InputInstallation::Waiting { .. }));
         self.driver.enable(options);
         self.publish_snapshot();
         Ok(())
@@ -554,9 +562,8 @@ impl Owner {
         record.state = state;
         let record = record.clone();
         self.state.inputs = inputs.into();
-        self.forget_runtime_candidate_input(id);
-        if self.state.input_installation_failures.contains_key(id) {
-            Arc::make_mut(&mut self.state.input_installation_failures).remove(id);
+        if self.state.input_installations.contains_key(id) {
+            Arc::make_mut(&mut self.state.input_installations).remove(id);
         }
         let replaced_turn_id = self
             .active

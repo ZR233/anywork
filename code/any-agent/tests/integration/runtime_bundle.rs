@@ -324,7 +324,7 @@ async fn replacing_input_waiting_for_model_installation_commits_its_terminal_tur
 async fn opening_failure_stops_the_waiting_input_without_sending_it_to_the_old_model() {
     use any_agent::thread::{
         TurnState,
-        input::{InputDriverOptions, InputExecution, InputPurpose, ThreadInput},
+        input::{InputDriverOptions, InputExecution, InputInstallation, InputPurpose, ThreadInput},
     };
     use std::time::Duration;
 
@@ -392,11 +392,14 @@ async fn opening_failure_stops_the_waiting_input_without_sending_it_to_the_old_m
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let snapshot = snapshots.next().await.unwrap();
-            if let InputExecution::Failed { error } = snapshot.input_execution {
-                assert!(
-                    matches!(error.as_ref(), ThreadError::RuntimeInstallation(cause)
-                    if Arc::ptr_eq(cause, &rejected))
-                );
+            if let Some(InputInstallation::Failed(error)) =
+                snapshot.input_installations.get("waiting")
+            {
+                assert!(Arc::ptr_eq(error, &rejected));
+                assert!(!matches!(
+                    snapshot.input_execution,
+                    InputExecution::Failed { .. }
+                ));
                 assert_eq!(
                     snapshot.runtime_bundle.model_identity.as_deref(),
                     Some("original")

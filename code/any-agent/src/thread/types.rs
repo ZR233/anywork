@@ -342,9 +342,9 @@ pub struct ThreadSnapshot {
     pub wake_messages_through: u64,
     #[serde(skip)]
     pub input_execution: input::InputExecution,
-    /// Unresolved installation failures for individual pending inputs in this owner.
+    /// Pending input installation obligations and their original failures in this owner.
     #[serde(skip)]
-    pub input_installation_failures: Arc<std::collections::BTreeMap<String, Arc<ThreadError>>>,
+    pub input_installations: Arc<std::collections::BTreeMap<String, input::InputInstallation>>,
     /// Accepted input and its routing receipt; only pending entries stay resident as the
     /// execution queue, while a bounded tail of terminal identities lives in
     /// [`Self::terminal_inputs`].
