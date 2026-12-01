@@ -7,7 +7,8 @@ use pl_core::{
     context::ContextContent,
     model::{ModelError, ModelStepOutput},
     thread::{
-        AttemptOutcome, ThreadEffectBatch, TurnOutcome, TurnState,
+        AttemptOutcome, ThreadEffectBatch, ThreadSnapshot, TurnOutcome, TurnState,
+        inbox::{InboxRecord, MessageIdentity},
         input::{InputChange, InputRecord, InputState},
         journal::AttemptUpdate,
     },
@@ -21,11 +22,18 @@ use serde_json::Value;
 
 use crate::{
     ThreadContextDisposition,
-    history::{HistoryTurnHead, HistoryTurnState, milliseconds_from_seconds},
+    history::{
+        HistoryInputHead, HistoryLegacyAttemptAccounting, HistoryLegacyAttemptCoverage,
+        HistoryLegacyAttemptOutcome, HistoryTurnHead, HistoryTurnState, milliseconds_from_seconds,
+    },
     studio::storage::{legacy_checkpoint::ThreadCheckpoint, saved_tools, tool_result_upgrade},
+    studio::thread_projection::turns::project_saved_turn,
 };
 
-use super::resources::Assets;
+use super::{
+    presentation::{self, SavedText},
+    resources::Assets,
+};
 
 /// 一个旧模型 attempt 保存的供应商计费证据。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -46,7 +54,12 @@ pub struct NativeSessionImportedBilling {
 pub(super) struct ValidatedFacts {
     pub(super) effect_times: Vec<i64>,
     pub(super) turns: BTreeMap<String, HistoryTurnHead>,
-    pub(super) billing: Vec<NativeSessionImportedBilling>,
+    pub(super) turn_details: BTreeMap<String, crate::Turn>,
+    pub(super) billing: Vec<HistoryLegacyAttemptAccounting>,
+    pub(super) coverage: BTreeMap<String, (HistoryLegacyAttemptCoverage, i64)>,
+    pub(super) input_heads: BTreeMap<String, (HistoryInputHead, i64)>,
+    pub(super) inbox: Vec<(InboxRecord, i64)>,
+    pub(super) text: Vec<SavedText>,
     pub(super) attempts_without_billing: usize,
 }
 
@@ -60,6 +73,9 @@ pub(super) fn validate(
     let mut inputs = BTreeMap::<String, InputRecord>::new();
     let mut attempts = BTreeMap::new();
     let mut terminal_attempts = BTreeSet::new();
+    let mut inbox_ids = BTreeMap::new();
+    let mut turn_projection = ThreadSnapshot::default();
+    let mut text_ids = BTreeSet::new();
     for (index, bytes) in effects.iter().enumerate() {
         let sequence = u64::try_from(index)? + 1;
         let effect =
@@ -71,6 +87,30 @@ pub(super) fn validate(
         let at = milliseconds_from_seconds(effect.committed_at)?;
         ensure!(at >= 0, "旧 effect 时间为负数");
         facts.effect_times.push(at);
+        for record in effect.inbox.iter() {
+            ensure!(
+                record.sequence == u64::try_from(facts.inbox.len())? + 1
+                    && !record.message.id.is_empty()
+                    && !record.message.source_id.is_empty()
+                    && inbox_ids
+                        .insert(record.message.id.clone(), facts.inbox.len())
+                        .is_none(),
+                "旧 inbox 原始身份或序号不一致"
+            );
+            facts.inbox.push((record.clone(), at));
+        }
+        for task in effect.tasks.iter() {
+            turn_projection.tasks.insert(task.id.clone(), task.clone());
+        }
+        for text in presentation::observed_text(&effect) {
+            ensure!(
+                !text.record_id.is_empty()
+                    && text_ids.insert((text.turn_id.clone(), text.record_id.clone())),
+                "重复的旧可见正文身份"
+            );
+            facts.text.push(text);
+        }
+
         for change in effect.inputs.iter() {
             match change {
                 InputChange::Accepted(input) => {
@@ -84,6 +124,20 @@ pub(super) fn validate(
                                 .insert(input.input.id.clone(), input.clone())
                                 .is_none(),
                         "旧输入受理身份或水位不一致"
+                    );
+                    facts.input_heads.insert(
+                        input.input.id.clone(),
+                        (
+                            HistoryInputHead {
+                                input_id: input.input.id.clone(),
+                                accepted_sequence: input.accepted_sequence,
+                                ordinal: input.ordinal,
+                                admission_revision: input.revision,
+                                revision: input.revision,
+                                state: input.state.clone(),
+                            },
+                            at,
+                        ),
                     );
                 }
                 InputChange::Transition {
@@ -101,6 +155,11 @@ pub(super) fn validate(
                     );
                     input.revision = *revision;
                     input.state = state.clone();
+                    let (head, observed_at) =
+                        facts.input_heads.get_mut(id).context("缺少已核验输入")?;
+                    head.revision = *revision;
+                    head.state = state.clone();
+                    *observed_at = at;
                 }
             }
         }
@@ -121,6 +180,24 @@ pub(super) fn validate(
                     && head.state == HistoryTurnState::Running),
                 "旧 Turn 的身份或生命周期不一致"
             );
+            let started_at = previous
+                .and_then(|head| head.started_at)
+                .or((state == HistoryTurnState::Running).then_some(at));
+            let detail = project_saved_turn(
+                thread_id,
+                &turn_projection,
+                turn,
+                started_at.map(|millis| millis / 1000),
+                effect.committed_at,
+                effect.sequence,
+            )?;
+            let phase = detail.state.phase();
+            facts.turn_details.insert(turn.turn_id.clone(), detail);
+            let (coverage, observed_at) = facts.coverage.entry(turn.turn_id.clone()).or_default();
+            *observed_at = at;
+            if state != HistoryTurnState::Running {
+                coverage.terminal_effect_sequence = Some(sequence);
+            }
             facts.turns.insert(
                 turn.turn_id.clone(),
                 HistoryTurnHead {
@@ -128,12 +205,10 @@ pub(super) fn validate(
                     input_id: turn.input_id.clone(),
                     run_id: None,
                     state,
-                    phase: None,
+                    phase,
                     context_disposition: ThreadContextDisposition::Active,
                     queued_at: None,
-                    started_at: previous
-                        .and_then(|head| head.started_at)
-                        .or((state == HistoryTurnState::Running).then_some(at)),
+                    started_at,
                     finished_at: (state != HistoryTurnState::Running).then_some(at),
                     updated_at: at,
                     detail_event_id: None,
@@ -151,14 +226,67 @@ pub(super) fn validate(
                         == &attempt.turn_id,
                 "旧模型 attempt 的身份或状态不一致"
             );
-            if !matches!(attempt.outcome, AttemptOutcome::Running) {
+            let (coverage, observed_at) =
+                facts.coverage.entry(attempt.turn_id.clone()).or_default();
+            *observed_at = at;
+            let outcome = match &attempt.outcome {
+                AttemptOutcome::Running => None,
+                AttemptOutcome::Committed(_) => Some(HistoryLegacyAttemptOutcome::Committed),
+                AttemptOutcome::Rejected { .. } => Some(HistoryLegacyAttemptOutcome::Rejected),
+                AttemptOutcome::Cancelled { .. } => Some(HistoryLegacyAttemptOutcome::Cancelled),
+                AttemptOutcome::Failed(_) => Some(HistoryLegacyAttemptOutcome::Failed),
+                AttemptOutcome::Interrupted => Some(HistoryLegacyAttemptOutcome::Interrupted),
+            };
+            if let Some(outcome) = outcome {
                 terminal_attempts.insert(attempt.attempt_id.clone());
                 match read_billing(attempt, &effect)? {
-                    Some(report) => facts.billing.push(report),
-                    None => facts.attempts_without_billing += 1,
+                    Some(billing) => {
+                        coverage.with_accounting += 1;
+                        facts
+                            .billing
+                            .push(HistoryLegacyAttemptAccounting { billing, outcome });
+                    }
+                    None => {
+                        coverage.without_accounting += 1;
+                        facts.attempts_without_billing += 1;
+                    }
                 }
             }
         }
+    }
+    for (attempt_id, turn_id) in attempts {
+        if !terminal_attempts.contains(&attempt_id) {
+            facts.coverage.entry(turn_id).or_default().0.nonterminal += 1;
+        }
+    }
+    for (coverage, _) in facts.coverage.values_mut() {
+        coverage.source_fence = checkpoint.history_fence;
+    }
+    let inbox_head = u64::try_from(facts.inbox.len())?;
+    ensure!(
+        (checkpoint.state.inbox_sequence == 0 || checkpoint.state.inbox_sequence == inbox_head)
+            && checkpoint.state.consumed_messages <= inbox_head,
+        "旧 inbox 受理或消费水位不一致"
+    );
+    for record in checkpoint.state.inbox.iter() {
+        let index = inbox_ids
+            .get(&record.message.id)
+            .context("旧 pending inbox 缺少原始受理")?;
+        let mut original = record.clone();
+        tool_result_upgrade::restore_opaque_for_digest(&mut original.message.context);
+        ensure!(
+            facts.inbox[*index].0 == original,
+            "旧 pending inbox 与原受理不一致"
+        );
+    }
+    for identity in checkpoint.state.consumed_message_identities.iter() {
+        let index = inbox_ids
+            .get(&identity.id)
+            .context("旧已消费 inbox 缺少原始受理")?;
+        ensure!(
+            MessageIdentity::from_record(&facts.inbox[*index].0) == *identity,
+            "旧已消费 inbox 与原受理不一致"
+        );
     }
     let pending = inputs
         .values()

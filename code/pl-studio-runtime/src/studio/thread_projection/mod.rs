@@ -55,7 +55,7 @@ mod inputs;
 mod observation_parts;
 mod responses;
 pub(in crate::studio) mod tools;
-mod turns;
+pub(crate) mod turns;
 mod user_input;
 #[cfg(test)]
 mod user_input_history;

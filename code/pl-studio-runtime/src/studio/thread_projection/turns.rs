@@ -7,7 +7,7 @@ use pl_core::thread::{
 };
 
 struct Stamp {
-    started_at: i64,
+    started_at: Option<i64>,
     updated_at: i64,
     revision: u64,
 }
@@ -20,8 +20,26 @@ pub(super) fn project_turn(
     updated_at: i64,
     revision: u64,
 ) -> Result<Turn, ProjectionError> {
+    project_saved_turn(
+        thread_id,
+        snapshot,
+        record,
+        Some(created_at),
+        updated_at,
+        revision,
+    )
+}
+
+pub(crate) fn project_saved_turn(
+    thread_id: &str,
+    snapshot: &ThreadSnapshot,
+    record: &TurnRecord,
+    started_at: Option<i64>,
+    updated_at: i64,
+    revision: u64,
+) -> Result<Turn, ProjectionError> {
     let stamp = Stamp {
-        started_at: created_at,
+        started_at,
         updated_at,
         revision,
     };
@@ -49,7 +67,7 @@ pub(in crate::studio) fn project_active_turn(
         return Ok(None);
     };
     let stamp = Stamp {
-        started_at: updated_at,
+        started_at: Some(updated_at),
         updated_at,
         revision: snapshot.commit_sequence,
     };
@@ -68,11 +86,13 @@ fn state(
     record: &TurnRecord,
     stamp: &Stamp,
 ) -> Result<TurnState, ProjectionError> {
-    let started = Some(stamp.started_at);
+    let started = stamp.started_at;
     let at = stamp.updated_at;
     Ok(match &record.state {
         CoreTurnState::Running => TurnState::Running(crate::RunningTurnState::new(
-            stamp.started_at,
+            started.ok_or_else(|| {
+                ProjectionError::History("running turn has no observed start".into())
+            })?,
             phase(snapshot, &record.turn_id),
         )),
         CoreTurnState::Finished(CoreTurnOutcome::Completed) => TurnState::Completed(

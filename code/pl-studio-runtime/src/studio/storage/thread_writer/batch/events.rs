@@ -248,7 +248,7 @@ pub(in crate::studio) async fn prepare_effect_events(
     for record in effect.inbox.iter() {
         events.push(crate::history::inbox_receipt_event(
             record,
-            run,
+            Some(run),
             recorded_at,
             database_id,
         )?);

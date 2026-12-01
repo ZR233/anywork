@@ -55,7 +55,7 @@ impl HistoryInboxReceipt {
 
 pub(crate) fn inbox_receipt_event(
     record: &InboxRecord,
-    run: &str,
+    run: Option<&str>,
     recorded_at: i64,
     database_id: &str,
 ) -> Result<HistoryEvent> {
@@ -73,7 +73,7 @@ pub(crate) fn inbox_receipt_event(
         HistoryTimelineRole::Hidden,
         recorded_at,
     );
-    event.run_id = Some(run.into());
+    event.run_id = run.map(str::to_owned);
     event.entity_id = Some(entity_id(&receipt.message_id));
     event.message_id = Some(receipt.message_id.clone());
     event.source = Some(HistorySource::InboxMessage {

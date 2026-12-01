@@ -10,12 +10,13 @@ use crate::{
         HistoryEventKind, HistoryLimits, HistoryReader, HistorySource, HistoryStore,
         HistoryTimelineRole, PendingBody,
         body::{BusinessEnvelope, BusinessFactEnvelope},
-        milliseconds_from_seconds, pack_bodies, read_event_body_bytes,
+        inbox_receipt_event, legacy_attempt_coverage_event, legacy_attempt_event,
+        legacy_input_event, milliseconds_from_seconds, pack_bodies, read_event_body_bytes,
     },
     studio::storage::thread_writer::batch::events::turn_event,
 };
 
-use super::facts::ValidatedFacts;
+use super::{facts::ValidatedFacts, presentation::text_event};
 
 const EFFECT_BODY: &str = "canonical_payload";
 
@@ -38,7 +39,7 @@ pub(super) async fn write(
     let expected_head = written?;
     closed?;
     let reader = HistoryStore::open_reader(&path, thread_id, HistoryLimits::default()).await?;
-    let verified = verify(&reader, effects, expected_head).await;
+    let verified = verify(&reader, effects, facts, expected_head).await;
     reader.close().await;
     verified?;
     Ok(HistoryReceipt {
@@ -80,16 +81,52 @@ async fn append(
         })?;
         history.accept_batch(&[event]).await?;
     }
-    for turn in facts.turns.values() {
+    let mut details = facts.turn_details.values().collect::<Vec<_>>();
+    details.sort_by_key(|detail| detail.revision);
+    for detail in details {
+        let turn = facts
+            .turns
+            .get(&detail.id)
+            .context("缺少已验证的旧 Turn head")?;
         let event = turn_event(
             format!("legacy:schema12:turn:{}", turn.turn_id),
             turn,
-            None,
+            Some(detail),
             turn.updated_at,
             true,
             database_id,
         )?;
         history.accept_batch(&[event]).await?;
+    }
+    for (index, text) in facts.text.iter().enumerate() {
+        history
+            .accept_batch(&[text_event(
+                history.thread_id(),
+                text,
+                u64::try_from(index)? + 1,
+                database_id,
+            )?])
+            .await?;
+    }
+    for (record, at) in &facts.inbox {
+        history
+            .accept_batch(&[inbox_receipt_event(record, None, *at, database_id)?])
+            .await?;
+    }
+    for (head, at) in facts.input_heads.values() {
+        history
+            .accept_batch(&[legacy_input_event(head, *at)?])
+            .await?;
+    }
+    for billing in &facts.billing {
+        history
+            .accept_batch(&[legacy_attempt_event(billing)?])
+            .await?;
+    }
+    for (turn_id, (coverage, at)) in &facts.coverage {
+        history
+            .accept_batch(&[legacy_attempt_coverage_event(turn_id, coverage, *at)?])
+            .await?;
     }
     let costs = verified_costs(facts)?;
     for ((purpose, currency), (cost, at)) in costs {
@@ -127,7 +164,8 @@ type CostTotals = BTreeMap<(String, String), (f64, i64)>;
 
 fn verified_costs(facts: &ValidatedFacts) -> Result<CostTotals> {
     let mut totals = CostTotals::new();
-    for billing in &facts.billing {
+    for entry in &facts.billing {
+        let billing = &entry.billing;
         for cost in billing.accounting.estimated_costs() {
             let at = milliseconds_from_seconds(billing.committed_at)?;
             let total = totals
@@ -141,7 +179,12 @@ fn verified_costs(facts: &ValidatedFacts) -> Result<CostTotals> {
     Ok(totals)
 }
 
-async fn verify(reader: &HistoryReader, effects: &[Vec<u8>], expected_head: u64) -> Result<()> {
+async fn verify(
+    reader: &HistoryReader,
+    effects: &[Vec<u8>],
+    facts: &ValidatedFacts,
+    expected_head: u64,
+) -> Result<()> {
     ensure!(
         reader.head().await? == expected_head,
         "History 回读水位与导入不符"
@@ -154,6 +197,27 @@ async fn verify(reader: &HistoryReader, effects: &[Vec<u8>], expected_head: u64)
             .await?
             .context("History 回读缺少原始 effect 正文")?;
         ensure!(restored == *bytes, "History 回读的原始 effect 字节不一致");
+    }
+    for (record, _) in &facts.inbox {
+        let receipt = reader
+            .inbox_receipt(&record.message.id)
+            .await?
+            .context("回读缺少旧 inbox 收据")?;
+        ensure!(
+            receipt.sequence == record.sequence,
+            "回读的旧 inbox 序号不一致"
+        );
+        receipt.verify_message(&record.message)?;
+    }
+    for (head, _) in facts.input_heads.values() {
+        ensure!(
+            reader
+                .legacy_input_head(&head.input_id, None)
+                .await?
+                .as_ref()
+                == Some(head),
+            "回读的旧输入不一致"
+        );
     }
     Ok(())
 }
