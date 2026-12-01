@@ -320,10 +320,10 @@ impl Owner {
     }
 
     pub(super) fn start_immediate_work(&mut self) -> Result<bool, ThreadError> {
-        if self.execution_hold.is_some()
+        if !self.continuation_ready()
+            || self.execution_hold.is_some()
             || self.state.lifecycle != ThreadLifecycle::Open
             || self.interrupt.is_closing()
-            || !self.continuation_ready()
         {
             return Ok(false);
         }

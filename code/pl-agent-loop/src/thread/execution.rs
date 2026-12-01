@@ -78,11 +78,18 @@ impl RunReply {
     }
 }
 
+pub(super) struct StepRecovery {
+    pub(super) error: Option<Arc<ModelError>>,
+    pub(super) forced: bool,
+    pub(super) compaction_applied: bool,
+}
+
 pub(super) enum RunPhase {
     Starting,
     NextStep {
         content: Vec<ContextContent>,
         retry_of: Option<String>,
+        recovery: Option<StepRecovery>,
     },
     Preparing,
     RequestReady(Box<StepWork>),
@@ -97,6 +104,7 @@ pub(super) struct ActiveRun {
     pub(super) step_preempt: CancellationToken,
     pub(super) preempt_triggers: Vec<String>,
     pub(super) current_step_inputs: Vec<String>,
+    pub(super) queue_driven_only: bool,
     pub(super) froze_queued_work: bool,
     pub(super) hold_action: Option<HeldRun>,
     pub(super) reply: RunReply,
@@ -258,6 +266,8 @@ fn clone_close_error(error: &ThreadError) -> ThreadError {
             actual: *actual,
         },
         ThreadError::StaleRuntimeBundle => ThreadError::StaleRuntimeBundle,
+        ThreadError::ExecutionHeld => ThreadError::ExecutionHeld,
+        ThreadError::StaleExecutionHold => ThreadError::StaleExecutionHold,
         ThreadError::RuntimeInstallation(inner) => ThreadError::RuntimeInstallation(inner.clone()),
         ThreadError::InvalidOutput => ThreadError::InvalidOutput,
         ThreadError::TaskNotFound { task_id } => ThreadError::TaskNotFound {
@@ -465,6 +475,7 @@ impl Owner {
                     self.interrupt.begin_close();
                 }
                 self.cancel_auxiliary_model_calls();
+                self.execution_hold = None;
                 self.reject_pending_bundle(ThreadError::Closed);
                 self.retry_retired_runtime_models();
                 if !deleting {
@@ -533,6 +544,7 @@ impl Owner {
                 run.phase = RunPhase::NextStep {
                     content: Vec::new(),
                     retry_of: None,
+                    recovery: None,
                 };
                 self.publish_snapshot();
             }
@@ -543,7 +555,11 @@ impl Owner {
         }
     }
 
-    fn soft_preempt_preparing_step(&mut self, step: StepWork) -> Result<(), ThreadError> {
+    fn soft_preempt_preparing_step(
+        &mut self,
+        step: StepWork,
+        forced: bool,
+    ) -> Result<(), ThreadError> {
         let mut run = self.active.take().ok_or(ThreadError::InvalidIdentity)?;
         let trigger_input_ids = run.reset_step_preempt();
         run.current_step_inputs.clear();
@@ -558,9 +574,19 @@ impl Owner {
                 partial_record_id: None,
             });
         }
+        let recovery = if step.recovery_error.is_some() || forced || step.compaction_applied {
+            Some(StepRecovery {
+                error: step.recovery_error,
+                forced,
+                compaction_applied: step.compaction_applied,
+            })
+        } else {
+            None
+        };
         run.phase = RunPhase::NextStep {
             content: step.input.content,
             retry_of: step.retry_of,
+            recovery,
         };
         self.active = Some(run);
         self.finish_step(&attempt_id);
@@ -594,6 +620,7 @@ impl Owner {
         run.phase = RunPhase::NextStep {
             content: input.content,
             retry_of,
+            recovery: None,
         };
     }
 
@@ -700,6 +727,7 @@ impl Owner {
                 .requests_background(&pending.call.arguments)
         });
         let result = (|| {
+            self.check_execution_hold(None)?;
             if !self.storage_admission_ready() {
                 return Err(ThreadError::StoragePressure);
             }
@@ -1132,6 +1160,9 @@ impl Owner {
             cancellation: step_preempt.clone(),
         };
         self.begin_current_step(&first, &self.tools.freeze());
+        let queue_driven_only = matches!(reply, RunReply::Driver)
+            && input.content.is_empty()
+            && self.parked_tool_batch.is_none();
         self.active = Some(ActiveRun {
             input,
             primary_input_id,
@@ -1139,6 +1170,7 @@ impl Owner {
             step_preempt,
             preempt_triggers: Vec::new(),
             current_step_inputs: Vec::new(),
+            queue_driven_only,
             froze_queued_work: false,
             hold_action: None,
             reply,
@@ -1225,6 +1257,7 @@ impl Owner {
                     RunPhase::NextStep {
                         content: std::mem::take(&mut run.input.content),
                         retry_of: None,
+                        recovery: None,
                     }
                 };
                 self.active = Some(run);
@@ -1237,9 +1270,17 @@ impl Owner {
                 self.publish()?;
                 Ok(true)
             }
-            RunPhase::NextStep { content, retry_of } => {
+            RunPhase::NextStep {
+                content,
+                retry_of,
+                recovery,
+            } => {
                 if !self.storage_admission_ready() {
-                    run.phase = RunPhase::NextStep { content, retry_of };
+                    run.phase = RunPhase::NextStep {
+                        content,
+                        retry_of,
+                        recovery,
+                    };
                     self.active = Some(run);
                     return Ok(false);
                 }
@@ -1262,14 +1303,24 @@ impl Owner {
                     cancellation: run.step_preempt.clone(),
                 };
                 self.active = Some(run);
-                let step = self.freeze_step(input, self.tools.freeze(), retry_of)?;
-                self.start_preparing_step(step, false)?;
+                let forced = recovery.as_ref().is_some_and(|recovery| recovery.forced);
+                let repair = recovery
+                    .as_ref()
+                    .and_then(|recovery| recovery.error.clone());
+                let mut step = self
+                    .freeze_step(input, self.tools.freeze(), retry_of)
+                    .map_err(|error| super::model_step::with_model_repair(repair, error))?;
+                if let Some(recovery) = recovery {
+                    step.recovery_error = recovery.error;
+                    step.compaction_applied = recovery.compaction_applied;
+                }
+                self.start_preparing_step(step, forced)?;
                 Ok(self.primary.is_none())
             }
             RunPhase::RequestReady(step) => {
                 if run.is_step_preempted(self.interrupt.is_closing()) {
                     self.active = Some(run);
-                    self.soft_preempt_preparing_step(*step)?;
+                    self.soft_preempt_preparing_step(*step, false)?;
                     return Ok(true);
                 }
                 if !self.storage_admission_ready() {
@@ -1354,6 +1405,7 @@ impl Owner {
                         None => RunPhase::NextStep {
                             content: Vec::new(),
                             retry_of: None,
+                            recovery: None,
                         },
                     };
                     self.active = Some(run);
@@ -1380,6 +1432,7 @@ impl Owner {
                     run.phase = RunPhase::NextStep {
                         content: Vec::new(),
                         retry_of: None,
+                        recovery: None,
                     };
                     self.active = Some(run);
                     return Ok(true);
@@ -1480,7 +1533,7 @@ impl Owner {
                         .as_ref()
                         .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
                 {
-                    self.soft_preempt_preparing_step(step)?;
+                    self.soft_preempt_preparing_step(step, forced)?;
                     return Ok(());
                 }
                 if !has_compaction_candidate
@@ -1498,9 +1551,19 @@ impl Owner {
                     if forced && !compacted {
                         return Err(step.repair_failure(ThreadError::InvalidContext));
                     }
+                    if compacted {
+                        step.compaction_applied = true;
+                    }
                     if forced && step.retry_of.is_some() {
                         step.retry_of = None;
-                        step.compaction_applied = true;
+                        if self
+                            .active
+                            .as_ref()
+                            .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
+                        {
+                            self.soft_preempt_preparing_step(step, false)?;
+                            return Ok(());
+                        }
                         self.start_preparing_step(step, false)?;
                         return Ok(());
                     }
@@ -1519,7 +1582,7 @@ impl Owner {
                         .as_ref()
                         .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
                     {
-                        self.soft_preempt_preparing_step(step)?;
+                        self.soft_preempt_preparing_step(step, false)?;
                     } else {
                         self.stage_model_request(step)?;
                     }
@@ -1536,11 +1599,27 @@ impl Owner {
                     .as_ref()
                     .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
                 {
-                    self.soft_preempt_preparing_step(step)?;
+                    self.soft_preempt_preparing_step(step, false)?;
                     return Ok(());
                 }
                 if step.input.cancellation.is_cancelled() {
                     return Err(ThreadError::Cancelled);
+                }
+                if self.execution_hold.is_some()
+                    && (!step.pending_input_ids.is_empty()
+                        || step.consumed_messages > self.state.consumed_messages)
+                {
+                    if self.active.as_ref().is_some_and(|run| {
+                        run.queue_driven_only && run.steps == 0 && run.operation_id.is_none()
+                    }) {
+                        if let Some(run) = self.active.as_mut() {
+                            run.hold_action = Some(HeldRun::ReturnToQueue);
+                        }
+                        self.finish_step(&step.input.attempt_id);
+                        return Err(ThreadError::ExecutionHeld);
+                    }
+                    self.soft_preempt_preparing_step(step, false)?;
+                    return Ok(());
                 }
                 match result {
                     Ok(prepared) => {
@@ -1607,6 +1686,7 @@ impl Owner {
             run.phase = RunPhase::NextStep {
                 content: Vec::new(),
                 retry_of: None,
+                recovery: None,
             };
             self.active = Some(run);
             return Ok(());
@@ -1636,6 +1716,7 @@ impl Owner {
                         run.phase = RunPhase::NextStep {
                             content: Vec::new(),
                             retry_of: None,
+                            recovery: None,
                         };
                     } else {
                         run.phase = RunPhase::Settling(Ok(TurnCompletion {
@@ -1656,6 +1737,7 @@ impl Owner {
                         text: Arc::from(reason.correction_feedback()),
                     }],
                     retry_of: Some(step.input.attempt_id),
+                    recovery: None,
                 };
             }
             Err(ThreadError::Model(error))
@@ -1718,7 +1800,10 @@ impl Owner {
         result: Result<TurnCompletion, ThreadError>,
     ) -> Result<(), ThreadError> {
         let was_deferred = run.hold_action == Some(HeldRun::ReturnToQueue)
-            && matches!(result, Err(ThreadError::Cancelled))
+            && matches!(
+                result,
+                Err(ThreadError::Cancelled | ThreadError::ExecutionHeld)
+            )
             && self.interrupt.stops() == run.start_stops
             && !self.interrupt.is_closing();
         let result = if was_deferred {
@@ -1739,7 +1824,7 @@ impl Owner {
         {
             self.finish_step(&attempt_id);
         }
-        if run.restored && result.is_err() && !run.suspended_plan {
+        if run.restored && result.is_err() && !run.suspended_plan && !was_deferred {
             self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
             self.pause_execution();
             if run.source_plan_turn.is_some()

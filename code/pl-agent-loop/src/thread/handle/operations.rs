@@ -434,6 +434,8 @@ impl ThreadHandle {
                 ThreadError::Closed => ThreadError::Closed,
                 ThreadError::InputRequiresIdle => ThreadError::InputRequiresIdle,
                 ThreadError::StaleRuntimeBundle => ThreadError::StaleRuntimeBundle,
+                ThreadError::ExecutionHeld => ThreadError::ExecutionHeld,
+                ThreadError::StaleExecutionHold => ThreadError::StaleExecutionHold,
                 _ => ThreadError::RuntimeInstallation(error),
             })
     }

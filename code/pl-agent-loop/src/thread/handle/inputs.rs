@@ -70,7 +70,8 @@ impl ThreadHandle {
     /// Enables execution of pending immediate inputs after recovery, pause or failure.
     ///
     /// # Errors
-    /// Returns a closed owner error without consuming pending input.
+    /// Returns [`ThreadError::Closed`] or [`ThreadError::ExecutionHeld`] without consuming
+    /// pending input.
     pub async fn drive_pending(
         &self,
         options: input::InputDriverOptions,

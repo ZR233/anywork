@@ -1,5 +1,5 @@
 //! Owner-confirmed holds on the admission of new execution and queued work.
-use super::execution::{RunPhase, RunReply};
+use super::execution::RunPhase;
 use super::*;
 
 /// An opaque receipt for the latest execution hold of one live Thread owner.
@@ -37,10 +37,9 @@ impl Owner {
         {
             // An automatically selected queue item still belongs to the queue until its first
             // model admission. Do not dispatch an empty Turn in its place.
-            if matches!(run.reply, RunReply::Driver)
+            if run.queue_driven_only
                 && run.steps == 0
                 && run.operation_id.is_none()
-                && !run.restored
                 && matches!(
                     run.phase,
                     RunPhase::Starting
@@ -66,10 +65,10 @@ impl Owner {
         &mut self,
         hold: ExecutionHold,
     ) -> Result<(), ThreadError> {
-        self.check_execution_hold(Some(hold))?;
         if self.interrupt.is_closing() || self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
+        self.check_execution_hold(Some(hold))?;
         self.execution_hold = None;
         self.reject_pending_bundle(ThreadError::StaleExecutionHold);
         self.publish_snapshot();
@@ -81,10 +80,10 @@ impl Owner {
         hold: ExecutionHold,
         options: input::InputDriverOptions,
     ) -> Result<(), ThreadError> {
-        self.check_execution_hold(Some(hold))?;
         if self.interrupt.is_closing() || self.state.lifecycle != ThreadLifecycle::Open {
             return Err(ThreadError::Closed);
         }
+        self.check_execution_hold(Some(hold))?;
         self.driver.wake_restored(options);
         self.publish_snapshot();
         Ok(())

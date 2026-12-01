@@ -12,23 +12,29 @@ impl Owner {
     }
 
     pub(super) fn ensure_held_runtime_idle(&self) -> Result<(), ThreadError> {
-        if self.primary.is_some()
+        self.ensure_idle_with_queue(QueuedInput::Preserve)
+    }
+
+    fn has_live_execution_resources(&self) -> bool {
+        self.current_model_running
+            || self.primary.is_some()
             || self.active.is_some()
             || self.state.execution.is_some()
             || self.suspending_wait.is_some()
             || !self.auxiliary_model_calls.is_empty()
+            || self.parked_tool_batch.is_some()
+            || !self.pending.is_empty()
+            || !self.executing_authorities.is_empty()
+            || !self.nested_plans.is_empty()
+            || !self.background.is_empty()
             || self.state.tasks.values().any(|task| {
                 task.status == task::TaskStatus::Running
                     && self.executions.token(&task.id).is_some()
             })
-        {
-            return Err(ThreadError::InputRequiresIdle);
-        }
-        self.ensure_idle_with_queue(QueuedInput::Preserve)
     }
 
     fn ensure_idle_with_queue(&self, queued: QueuedInput) -> Result<(), ThreadError> {
-        if self.current_model_running {
+        if self.has_live_execution_resources() {
             return Err(ThreadError::InputRequiresIdle);
         }
         // A newly loaded current has pending logical work but owns no executing resources. The
@@ -36,12 +42,11 @@ impl Owner {
         if self.current_saved_lifecycle.is_some() && !self.interrupt.is_closing() {
             return Ok(());
         }
-        if self.active.is_some()
-            || self
-                .state
-                .turns
-                .iter()
-                .any(|turn| turn.state == TurnState::Running)
+        if self
+            .state
+            .turns
+            .iter()
+            .any(|turn| turn.state == TurnState::Running)
             || (matches!(queued, QueuedInput::RequireEmpty)
                 && self
                     .state
@@ -53,15 +58,16 @@ impl Owner {
                 .tasks
                 .values()
                 .any(|task| task.status == task::TaskStatus::Running)
-            || !self.pending.is_empty()
         {
             return Err(ThreadError::InputRequiresIdle);
         }
-        if self
-            .state
-            .interactions
-            .values()
-            .any(|record| record.state == interactions::InteractionState::Pending)
+        let pending_interaction = matches!(queued, QueuedInput::RequireEmpty)
+            && self
+                .state
+                .interactions
+                .values()
+                .any(|record| record.state == interactions::InteractionState::Pending);
+        if pending_interaction
             || self
                 .state
                 .permissions

@@ -601,6 +601,7 @@ impl ThreadSnapshot {
         self.tool_progress.clear();
         self.model_available = false;
         self.input_execution = Default::default();
+        self.execution_hold = None;
         self.persistence = Default::default();
     }
 

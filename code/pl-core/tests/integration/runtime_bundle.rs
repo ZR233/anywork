@@ -988,3 +988,486 @@ async fn execution_hold_rebuilds_unadmitted_step_of_an_existing_turn() {
     assert!(records.iter().any(|id| id == "input:frozen"));
     thread.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn execution_hold_does_not_report_quiescent_or_deadlock_on_suspended_tool_batch() {
+    use pl_core::thread::ExecutionHoldState;
+
+    struct TwoStepToolModel(std::sync::atomic::AtomicBool);
+    impl ModelSession for TwoStepToolModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let calls = if self.0.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                vec![
+                    ModelToolCall {
+                        call_id: "call-1".into(),
+                        tool_id: "first".into(),
+                        arguments: OpaquePayload::text("one"),
+                        rejection: None,
+                        presentation_contract: None,
+                    },
+                    ModelToolCall {
+                        call_id: "call-2".into(),
+                        tool_id: "second".into(),
+                        arguments: OpaquePayload::text("two"),
+                        rejection: None,
+                        presentation_contract: None,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            Ok(PreparedModelCall::new(async move {
+                Ok(support::response(&request, calls))
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct GateTool {
+        started: Arc<Notify>,
+        release: Arc<Notify>,
+    }
+    impl pl_agent_tool::Tool for GateTool {
+        type Input = OpaquePayload;
+        type Context = CallContext;
+        type Output = ToolOutput;
+        type Error = ToolError;
+
+        fn definition(&self) -> &pl_agent_tool::ToolDefinition {
+            static DEFINITION: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
+                std::sync::LazyLock::new(|| {
+                    pl_agent_tool::ToolDefinition::text("GateTool", "Gate fixture").unwrap()
+                });
+            &DEFINITION
+        }
+
+        async fn execute(
+            &self,
+            _input: OpaquePayload,
+            _context: CallContext,
+        ) -> Result<ToolOutput, ToolError> {
+            self.started.notify_one();
+            self.release.notified().await;
+            Ok(ToolOutput::from_data(
+                serde_json::Value::Null,
+                vec![support::text("done")],
+            ))
+        }
+    }
+
+    let thread = ThreadHandle::start(
+        "held-suspended-batch".into(),
+        DynModelSession::new(TwoStepToolModel(std::sync::atomic::AtomicBool::new(true))),
+    )
+    .unwrap();
+    let authority = ToolAuthorization::unique();
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let second_calls = Arc::new(Mutex::new(Vec::new()));
+    let old_bundle = bundle(
+        &thread,
+        "old",
+        vec![
+            prepare_text("first", "first")
+                .unwrap()
+                .attach(RuntimeTool::new(GateTool {
+                    started: started.clone(),
+                    release: release.clone(),
+                }))
+                .guard_authorization(&authority),
+            tool_support::tool("second", &second_calls)
+                .foreground_coexisting()
+                .guard_authorization(&authority),
+        ],
+    );
+    installed(thread.install_runtime_bundle(old_bundle).await.unwrap()).await;
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(support::turn("batch-turn")).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), started.notified())
+        .await
+        .unwrap();
+    let exec_id = thread.snapshot().execution.expect("active execution").id;
+    assert!(thread.interrupt_execution(exec_id).await.unwrap());
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(5), running)
+        .await
+        .unwrap();
+    // Let the already-running parallel tool finish while the parked foreground call stays pending.
+    release.notify_one();
+    let mut updates = thread.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while let Some(snapshot) = updates.next().await {
+            if snapshot.execution.is_none()
+                && !snapshot
+                    .tasks
+                    .values()
+                    .any(|task| task.status == pl_core::thread::task::TaskStatus::Running)
+            {
+                return;
+            }
+        }
+    })
+    .await
+    .unwrap();
+
+    let hold = thread.hold_execution().await.unwrap();
+    assert_eq!(
+        thread.snapshot().execution_hold,
+        Some(ExecutionHoldState::Draining),
+        "suspended tool batch still retains old frozen tool calls and must not report Quiescent"
+    );
+    assert!(matches!(
+        thread
+            .install_runtime_bundle_held(&hold, bundle(&thread, "too-early", Vec::new()))
+            .await,
+        Err(ThreadError::InputRequiresIdle)
+    ));
+
+    // Draining cancels the suspended batch and releases old pending calls.
+    thread.drain_execution().await.unwrap();
+    quiescent(&thread).await;
+    authority.revoke();
+    thread.runtime_binding().authorization_changed();
+    let new_calls = Arc::new(Mutex::new(Vec::new()));
+    let state = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        thread
+            .install_runtime_bundle_held(
+                &hold,
+                bundle(&thread, "new", vec![tool_support::tool("new", &new_calls)]),
+            )
+            .await
+            .unwrap()
+            .installed(),
+    )
+    .await
+    .expect("held bundle installation must not deadlock after draining suspended batch")
+    .unwrap();
+    assert_eq!(state.execution_hold, Some(ExecutionHoldState::Quiescent));
+    assert_eq!(binding(&thread.runtime_binding()), Some("new"));
+    assert!(second_calls.lock().unwrap().is_empty());
+    thread.release_execution_hold(&hold).await.unwrap();
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execution_hold_reaches_quiescent_and_installs_bundle_with_pending_interaction() {
+    use pl_core::thread::{
+        ExecutionHoldState,
+        interactions::{InteractionRequest, InteractionState},
+    };
+
+    let thread = ThreadHandle::start_current("held-interaction".into(), None).unwrap();
+    thread
+        .request_interaction(InteractionRequest {
+            id: "ask-1".into(),
+            turn_id: "turn-1".into(),
+            payload: OpaquePayload::text("need user answer"),
+        })
+        .await
+        .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    assert_eq!(
+        thread.snapshot().execution_hold,
+        Some(ExecutionHoldState::Quiescent),
+        "durable pending interaction holds no runtime execution resource"
+    );
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let state = thread
+        .install_runtime_bundle_held(
+            &hold,
+            bundle(&thread, "new", vec![tool_support::tool("new", &calls)]),
+        )
+        .await
+        .unwrap()
+        .installed()
+        .await
+        .unwrap();
+    assert_eq!(binding(&thread.runtime_binding()), Some("new"));
+    assert_eq!(
+        state.interactions.get("ask-1").map(|record| &record.state),
+        Some(&InteractionState::Pending)
+    );
+    thread.release_execution_hold(&hold).await.unwrap();
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execution_hold_defers_cold_restored_driver_selection_and_preserves_context_limit_recovery()
+{
+    // Part A: cold-restored thread picking up a queued input via driver must defer back to queue
+    // instead of dispatching an empty Turn to the old bundle.
+    let initial = ThreadHandle::start_current("held-restored".into(), None).unwrap();
+    let saved = initial
+        .capture_current(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    initial.close().await.unwrap();
+
+    let (requests, mut seen) = mpsc::unbounded_channel();
+    let entered = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+    let model = HoldProbe {
+        requests,
+        first: Some((HoldPoint::Preparing, entered.clone(), proceed.clone())),
+    };
+    let thread = ThreadHandle::restore_current(saved, Some(DynModelSession::new(model))).unwrap();
+    let old_calls = Arc::new(Mutex::new(Vec::new()));
+    installed(
+        thread
+            .install_runtime_bundle(bundle(
+                &thread,
+                "old",
+                vec![tool_support::tool("old", &old_calls)],
+            ))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let queued = thread
+        .submit_input(queued_input("restored-selected"), Some(input_driver()))
+        .await
+        .unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    proceed.notify_one();
+    quiescent(&thread).await;
+    assert!(
+        seen.try_recv().is_err(),
+        "cold-restored queue-driven run must not dispatch an empty Turn to the old bundle"
+    );
+    assert_eq!(thread.snapshot().inputs.as_ref(), &[queued]);
+    let new_calls = Arc::new(Mutex::new(Vec::new()));
+    installed(
+        thread
+            .install_runtime_bundle_held(
+                &hold,
+                bundle(&thread, "new", vec![tool_support::tool("new", &new_calls)]),
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+    thread.release_execution_hold(&hold).await.unwrap();
+    let (records, tools) = tokio::time::timeout(std::time::Duration::from_secs(5), seen.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(tools, ["new"]);
+    assert!(records.iter().any(|id| id == "input:restored-selected"));
+    thread.close().await.unwrap();
+
+    // Part B: RestartStep during ContextLimit forced compaction must preserve forced recovery.
+    struct CompactOnceModel {
+        seen: mpsc::UnboundedSender<Vec<String>>,
+    }
+    impl ModelSession for CompactOnceModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let has_compacted = request
+                .context
+                .records
+                .iter()
+                .any(|record| record.id == "compacted");
+            if !has_compacted {
+                return Err(ModelError {
+                    context_recovery: None,
+                    kind: ModelFailureKind::ContextLimit,
+                    details: None,
+                    usage: Default::default(),
+                    source: None,
+                });
+            }
+            let seen = self.seen.clone();
+            Ok(PreparedModelCall::new(async move {
+                seen.send(
+                    request
+                        .context
+                        .records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .collect(),
+                )
+                .unwrap();
+                Ok(support::response(&request, Vec::new()))
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Debug)]
+    struct PausingCompactor {
+        entered: Arc<Notify>,
+        proceed: Arc<Notify>,
+        first_forced: std::sync::atomic::AtomicBool,
+    }
+    impl ContextPreparationHook for PausingCompactor {
+        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
+            if !request.force_compaction {
+                return ContextPreparation::Unchanged;
+            }
+            if self
+                .first_forced
+                .swap(false, std::sync::atomic::Ordering::AcqRel)
+            {
+                self.entered.notify_one();
+                self.proceed.notified().await;
+                return ContextPreparation::Unchanged;
+            }
+            ContextPreparation::Prepared {
+                excluded_tool_ids: Vec::new(),
+                inputs: Default::default(),
+                instruction_binding: None,
+                mutations: Vec::new(),
+                rejected_mutations: Vec::new(),
+                replacement: Some(pl_core::thread::ReplaceContext {
+                    expected_revision: request.committed_context.revision,
+                    reason: pl_core::thread::ContextReplacementReason::Compaction,
+                    records: vec![pl_core::context::ContextRecord {
+                        id: "compacted".into(),
+                        turn_id: None,
+                        source: ContextSource::Runtime {
+                            source_id: "summary".into(),
+                        },
+                        content: vec![support::text("compacted")],
+                        tool_data: Default::default(),
+                        tool_calls: Vec::new(),
+                    }],
+                }),
+                facts: request.current_facts.to_vec(),
+            }
+        }
+    }
+
+    let (seen_tx, mut seen_rx) = mpsc::unbounded_channel();
+    let entered = Arc::new(Notify::new());
+    let proceed = Arc::new(Notify::new());
+    let seed_records = vec![pl_core::context::ContextRecord {
+        id: "seed-long".into(),
+        turn_id: None,
+        source: ContextSource::User,
+        content: vec![support::text(&"a".repeat(512))],
+        tool_data: Default::default(),
+        tool_calls: Vec::new(),
+    }];
+    let thread = ThreadHandle::start(
+        "held-recovery".into(),
+        DynModelSession::new(CompactOnceModel { seen: seen_tx }),
+    )
+    .unwrap();
+    thread
+        .replace_context(pl_core::thread::ReplaceContext {
+            expected_revision: thread.snapshot().context.revision,
+            reason: pl_core::thread::ContextReplacementReason::Rebuild,
+            records: seed_records,
+        })
+        .await
+        .unwrap();
+    thread
+        .set_context_preparation(Some(ContextPreparer::new(PausingCompactor {
+            entered: entered.clone(),
+            proceed: proceed.clone(),
+            first_forced: std::sync::atomic::AtomicBool::new(true),
+        })))
+        .await
+        .unwrap();
+    let queued = thread
+        .submit_input(queued_input("frozen-recovery"), None)
+        .await
+        .unwrap();
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(support::turn("recover-turn")).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    proceed.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(5), running)
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("RestartStep must preserve forced compaction recovery instead of burning recovery budget");
+    quiescent(&thread).await;
+    let records = seen_rx.try_recv().unwrap();
+    assert!(records.iter().any(|id| id == "compacted"));
+    assert!(!records.iter().any(|id| id == "input:frozen-recovery"));
+    assert_eq!(thread.snapshot().inputs.as_ref(), &[queued]);
+    thread.release_execution_hold(&hold).await.unwrap();
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn execution_hold_preserves_driver_visibility_blocks_low_level_mutations_and_clears_on_close()
+{
+    use pl_core::thread::input::InputExecution;
+
+    #[derive(Debug)]
+    struct NoopResources;
+    impl pl_core::context::ResourceReader for NoopResources {
+        async fn read(
+            &self,
+            _reference: pl_core::context::ResourceReference,
+            _cancellation: tokio_util::sync::CancellationToken,
+        ) -> Result<Arc<[u8]>, pl_core::context::ResourceReadError> {
+            Err(pl_core::context::ResourceReadError::Cancelled)
+        }
+    }
+
+    let thread = ThreadHandle::start_current("held-guards".into(), None).unwrap();
+    thread.drive_pending(input_driver()).await.unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    assert!(
+        matches!(thread.snapshot().input_execution, InputExecution::Ready),
+        "host execution hold must not alias an active driver as user-paused"
+    );
+    thread.pause_execution().await.unwrap();
+    assert!(matches!(
+        thread.snapshot().input_execution,
+        InputExecution::Paused
+    ));
+
+    assert!(matches!(
+        thread.set_context_preparation(None).await,
+        Err(ThreadError::ExecutionHeld)
+    ));
+    assert!(matches!(
+        thread
+            .set_resources(pl_core::context::ResourceAccess::new(NoopResources))
+            .await,
+        Err(ThreadError::ExecutionHeld)
+    ));
+    assert!(matches!(
+        thread
+            .execute_tool("missing".into(), tokio_util::sync::CancellationToken::new())
+            .await,
+        Err(ThreadError::ExecutionHeld)
+    ));
+
+    let mut ephemeral = thread.snapshot();
+    ephemeral.clear_ephemeral();
+    assert_eq!(ephemeral.execution_hold, None);
+
+    thread.close().await.unwrap();
+    assert_eq!(thread.snapshot().execution_hold, None);
+    assert!(matches!(
+        thread.release_execution_hold(&hold).await,
+        Err(ThreadError::Closed)
+    ));
+}

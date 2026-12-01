@@ -1025,8 +1025,16 @@ impl Owner {
                 let _ = reply.send(self.wake_accepted_message(&id, sequence, options));
             }
             LoopEvent::ContextPreparation(preparation, reply) => {
-                self.context_preparation = preparation;
-                let _ = reply.send(Ok(()));
+                let result = if self.state.lifecycle != ThreadLifecycle::Open
+                    || self.interrupt.is_closing()
+                {
+                    Err(ThreadError::Closed)
+                } else {
+                    self.check_execution_hold(None).map(|()| {
+                        self.context_preparation = preparation;
+                    })
+                };
+                let _ = reply.send(result);
             }
             LoopEvent::Reveal(ids, reply) => {
                 let result = self
@@ -1047,15 +1055,16 @@ impl Owner {
             }
             LoopEvent::Resources(resources, reply) => {
                 let result = if self.state.lifecycle == ThreadLifecycle::Open {
-                    if !self
-                        .resources
-                        .as_ref()
-                        .is_some_and(|current| current.same_service(&resources))
-                    {
-                        self.retry_plan = None;
-                    }
-                    self.resources = Some(resources);
-                    Ok(())
+                    self.check_execution_hold(None).map(|()| {
+                        if !self
+                            .resources
+                            .as_ref()
+                            .is_some_and(|current| current.same_service(&resources))
+                        {
+                            self.retry_plan = None;
+                        }
+                        self.resources = Some(resources);
+                    })
                 } else {
                     Err(ThreadError::Closed)
                 };
@@ -1200,7 +1209,6 @@ impl Owner {
         }) {
             input::InputExecution::Running { input_id }
         } else if self.driver.options().is_some()
-            && snapshot.execution_hold.is_none()
             && self.state.lifecycle == ThreadLifecycle::Open
             && !self.interrupt.is_closing()
         {
