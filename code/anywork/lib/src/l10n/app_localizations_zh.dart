@@ -879,40 +879,16 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsTitle => '飞书机器人';
 
   @override
-  String get settingsBotsSubtitle => '本地配置、真实连接和入站授权是三件独立事实。';
-
-  @override
   String get settingsBotsAdd => '添加机器人';
 
   @override
   String get settingsBotsEmptyTitle => '还没有机器人';
 
   @override
-  String get settingsBotsEmptyBody =>
-      '可以扫码创建飞书中国版应用，或连接已有应用。Secret 只在保存前停留在内存。';
+  String get settingsBotsSetupTitle => '添加飞书机器人';
 
   @override
-  String get settingsBotsSelectTitle => '选择机器人';
-
-  @override
-  String get settingsBotsSelectBody => '选择一台机器人查看配置、连接和授权。';
-
-  @override
-  String get settingsBotsSetupTitle => '首次配置';
-
-  @override
-  String get settingsBotsSetupClose => '关闭配置';
-
-  @override
-  String get settingsBotsRisk =>
-      '远程消息可能触发本机智能体工具。当前策略为 full-access。关联项目不是操作系统沙箱。';
-
-  @override
-  String get settingsBotsPermissions =>
-      '申请范围（preset=false）：im:message:send_as_bot、im:message.p2p_msg:readonly、im:message.group_at_msg:readonly、im:chat:readonly、im:message:readonly、im:resource、cardkit:card:write。事件：im.message.receive_v1。保留图片与文件接收，新增流式卡片创建与更新。已有应用需由管理员补充卡片权限并发布；声明权限不等于已获批准。';
-
-  @override
-  String get settingsBotsName => '名称';
+  String get settingsBotsName => '机器人名称';
 
   @override
   String get settingsBotsNoProject => '不关联项目';
@@ -921,13 +897,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsProject => '关联项目';
 
   @override
-  String get settingsBotsRiskAck => '我理解远程消息可能以 full-access 运行本机工具';
+  String get settingsBotsRiskAck => '远程消息可能以 full-access 调用本机工具';
 
   @override
-  String get settingsBotsScan => '创建并连接飞书应用';
+  String get settingsBotsScan => '扫码创建飞书应用';
 
   @override
-  String get settingsBotsManual => '连接已有应用';
+  String get settingsBotsManual => '接入已有应用';
 
   @override
   String get settingsBotsAppId => 'App ID';
@@ -945,13 +921,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsPendingPreparing => '正在准备凭据';
 
   @override
-  String get settingsBotsPendingUncertain => '保存需要本地核实';
+  String get settingsBotsPendingUncertain => '保存状态待核实';
 
   @override
-  String get settingsBotsPendingCleanup => '清理未完成';
+  String get settingsBotsPendingCleanup => '待清理旧凭据';
 
   @override
-  String get settingsBotsPendingCleanupCommitted => '配置已生效，清理仍待完成';
+  String get settingsBotsPendingCleanupCommitted => '配置已保存，旧凭据待清理';
 
   @override
   String get settingsBotsPendingIdle => '空闲';
@@ -960,99 +936,68 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsVerify => '核实原操作';
 
   @override
-  String get settingsBotsFactConfig => '配置';
-
-  @override
-  String get settingsBotsFactConnection => '连接';
-
-  @override
-  String get settingsBotsFactAuth => '授权';
-
-  @override
-  String get settingsBotsFactMissing => '尚无可用配置';
-
-  @override
   String get settingsBotsConnectionConnected => '已连接';
 
   @override
   String get settingsBotsConnectionConnecting => '连接中';
 
   @override
-  String get settingsBotsConnectionFailed => '失败';
+  String get settingsBotsConnectionFailed => '连接失败';
 
   @override
-  String get settingsBotsConnectionIdle => '未连接';
+  String get settingsBotsConnectionIdle => '未启用';
 
   @override
-  String get settingsBotsAuthGranted => '已有本地入站授权';
+  String get settingsBotsCredentialStored => '凭据已保存';
 
   @override
-  String get settingsBotsAuthPending => '配对待批准';
+  String get settingsBotsCredentialSession => '凭据仅本次会话';
 
   @override
-  String get settingsBotsAuthNone => '尚无入站信任';
+  String get settingsBotsCredentialMissing => '缺少凭据';
 
   @override
-  String get settingsBotsCredentialStored => '已持久保存';
-
-  @override
-  String get settingsBotsCredentialSession => '仅当前进程';
-
-  @override
-  String get settingsBotsCredentialMissing => '缺失';
-
-  @override
-  String get settingsBotsCredentialUnavailable => '不可用';
+  String get settingsBotsCredentialUnavailable => '凭据不可用';
 
   @override
   String settingsBotsRegistrationStatus(String status) {
-    return '注册状态：$status';
+    return '$status';
   }
 
   @override
-  String get settingsBotsOpenLink => '在浏览器中继续';
+  String get settingsBotsOpenLink => '浏览器继续';
 
   @override
   String get settingsBotsOpenFeishu => '打开飞书继续';
 
   @override
-  String get settingsBotsContinueHint => '在飞书中确认创建应用，此页会自动更新注册结果。';
+  String get settingsBotsOpenLinkFailed => '无法打开链接，请扫码或复制链接继续';
 
   @override
-  String get settingsBotsScanOnlyHint => '用手机飞书扫描二维码并确认创建应用，此页会自动更新注册结果。';
+  String get settingsBotsOpenChat => '在飞书中打开';
 
   @override
-  String get settingsBotsScanHint => '也可用手机飞书扫码。若客户端未打开，请使用浏览器入口或扫码继续。';
+  String get settingsBotsOpenChatBrowser => '网页版飞书';
 
   @override
-  String get settingsBotsOpenLinkFailed => '无法打开链接。请扫码继续，或尝试浏览器入口。';
+  String get settingsBotsPolicyDenied => '飞书组织访问策略拒绝了该应用的 API 请求';
 
   @override
-  String get settingsBotsOpenChat => '在飞书中打开聊天';
-
-  @override
-  String get settingsBotsOpenChatBrowser => '通过浏览器打开';
-
-  @override
-  String get settingsBotsPolicyDenied => '飞书访问控制策略拒绝了此应用的 API 请求。';
-
-  @override
-  String get settingsBotsPolicyDeniedHint =>
-      '应用已创建不代表 API 访问已获准。请联系所属组织管理员检查应用访问策略，确认允许后再重试连接。';
+  String get settingsBotsPolicyDeniedHint => '请联系组织管理员放行应用访问策略后再重试';
 
   @override
   String settingsBotsPlatformCode(String code) {
-    return '飞书错误码：$code';
+    return '错误码 $code';
   }
 
   @override
   String get settingsBotsCopyLink => '复制链接';
 
   @override
-  String get settingsBotsRegistrationBusy => '本地保存正在提交。此时取消会返回忙碌，不会显示已取消。';
+  String get settingsBotsRegistrationBusy => '正在写入本地配置，当前无法取消';
 
   @override
-  String get settingsBotsCancelRegistration => '取消注册';
+  String get settingsBotsCancelRegistration => '取消';
 
   @override
   String get settingsBotsRegIdle => '空闲';
@@ -1064,10 +1009,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsRegWaiting => '等待飞书确认';
 
   @override
-  String get settingsBotsRegSlowDown => '降频等待';
+  String get settingsBotsRegSlowDown => '等待飞书确认';
 
   @override
-  String get settingsBotsRegCommitting => '提交中';
+  String get settingsBotsRegCommitting => '正在保存配置';
 
   @override
   String get settingsBotsRegCompleted => '已完成';
@@ -1082,13 +1027,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsRegCancelled => '已取消';
 
   @override
-  String get settingsBotsRegFailed => '失败';
+  String get settingsBotsRegFailed => '注册失败';
 
   @override
-  String get settingsBotsQrFailed => '无法生成验证二维码。请使用当前可信链接的本地打开或复制入口。';
+  String get settingsBotsQrFailed => '二维码生成失败，请使用链接继续';
 
   @override
-  String get settingsBotsAppIdLocked => '已有平台会话或持久记录后，不能原地更改 App ID。';
+  String get settingsBotsAppIdLocked => '已产生记录，不可修改';
 
   @override
   String get settingsBotsEnabled => '启用连接';
@@ -1097,17 +1042,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsRetryConnection => '重试连接';
 
   @override
-  String get settingsBotsTools => '允许项目工具';
-
-  @override
-  String get settingsBotsToolsHint =>
-      '只控制关联项目根 Thread 的四项工具。本地所有者查询/发送和原会话自动回复不受此开关额外限制。';
+  String get settingsBotsTools => '允许关联项目调用机器人工具';
 
   @override
   String get settingsBotsTrustedUsers => '可信用户';
 
   @override
-  String get settingsBotsTrustedChats => '授权群';
+  String get settingsBotsTrustedChats => '授权群聊';
 
   @override
   String get settingsBotsRevoke => '撤销';
@@ -1116,32 +1057,28 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsApprove => '批准';
 
   @override
-  String get settingsBotsPairingHint => '未知私聊不会触发模型。批准后请对方重发；旧消息不会自动执行。';
+  String get settingsBotsClearPairing => '忽略';
 
   @override
-  String get settingsBotsClearPairing => '清理请求';
+  String get settingsBotsClearPairingHint => '仅清除待处理请求，不改动当前信任状态';
 
   @override
-  String get settingsBotsClearPairingHint =>
-      '只清理这条本地配对请求，该用户当前的信任设置保持不变，旧消息也不会执行。';
+  String get settingsBotsNoTrustedUsers => '暂无可信用户';
 
   @override
-  String get settingsBotsNoTrustedUsers => '还没有可信用户。手工接入初始信任列表为空。';
+  String get settingsBotsNoTrustedChats => '暂无授权群聊';
 
   @override
-  String get settingsBotsNoTrustedChats => '群默认关闭。需要授权群，并且用户真正 @ 当前机器人。';
-
-  @override
-  String get settingsBotsConversations => '会话';
+  String get settingsBotsConversations => '最近会话';
 
   @override
   String get settingsBotsRefreshConversations => '刷新';
 
   @override
-  String get settingsBotsMessages => '消息';
+  String get settingsBotsMessages => '历史消息';
 
   @override
-  String get settingsBotsSendHint => '以机器人身份发送';
+  String get settingsBotsSendHint => '输入 Markdown 消息内容';
 
   @override
   String get settingsBotsSend => '发送';
@@ -1164,67 +1101,40 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsDismiss => '取消';
 
   @override
-  String get settingsBotsPreserveSecret => '留空保留原有凭据，不会回显已保存的 Secret。';
+  String get settingsBotsPreserveSecret => '留空则保留原 Secret';
 
   @override
-  String get settingsBotsClearSecret => '移除已保存的凭据';
+  String get settingsBotsClearSecret => '清除已保存的 Secret';
 
   @override
-  String get settingsBotsOperationFailed =>
-      '操作未能完成，请核对当前状态后明确重试；结果未知的发送不可安全重放。';
+  String get settingsBotsOperationFailed => '操作未能完成，请核对当前状态后重试';
 
   @override
-  String get settingsBotsModelReady => '简洁模式的模型路由及凭据已配置；这不代表已实时验证模型连通性。';
-
-  @override
-  String get settingsBotsModelMissing =>
-      '请先在账号和模式中配置完整的简洁模式模型路由与凭据，再期待远程消息执行。保存飞书应用不会验证模型连通性。';
-
-  @override
-  String get settingsBotsManualGuide =>
-      '在飞书中国版开发者后台开启机器人和长连接事件接收，订阅 im.message.receive_v1，申请上方列出的权限，并发布应用、确认可用范围。租户管理员可能需要审核权限。在这里保存后再启用连接。';
-
-  @override
-  String get settingsBotsFirstMessageGuide =>
-      '真实连接后，请在飞书向机器人发送消息。未知发送者只会产生配对请求：在本机批准后，请对方重新发送。群执行还需要本机授权该群，并由用户真正 @ 当前机器人，@全体成员不算。';
+  String get settingsBotsModelMissing => '尚未配置默认模型，远程消息需配置模型后才能回复';
 
   @override
   String get settingsBotsApproveGroup => '授权此群';
 
   @override
-  String get settingsBotsNextPage => '下一页';
+  String get settingsBotsNextPage => '加载更多';
 
   @override
-  String get settingsBotsRefreshMessages => '应用时间范围 / 刷新消息';
-
-  @override
-  String get settingsBotsStartTime => '起始时间（Unix 秒，可空）';
-
-  @override
-  String get settingsBotsEndTime => '结束时间（Unix 秒，可空）';
-
-  @override
-  String get settingsBotsHistoryPermissions =>
-      '仅显示应用有权访问的历史。群历史可能额外需要 im:message.group_msg，须在飞书单独开通；不会自动申请，也不会切换为用户身份兜底。';
+  String get settingsBotsRefreshMessages => '刷新';
 
   @override
   String get settingsBotsOpenConsole => '打开飞书开发者后台';
 
   @override
-  String get settingsBotsOpenConsoleHint =>
-      '打开飞书中国版官方开发者后台页面。进入后请选择与当前 App ID 对应的应用并打开权限管理；权限仍须管理员审核，应用也须发布并确认可用范围，这里不会自动申请或代替授权。';
-
-  @override
-  String get settingsBotsOpenConsoleFailed => '打开开发者后台失败，请重试。';
+  String get settingsBotsOpenConsoleFailed => '无法打开开发者后台，请重试';
 
   @override
   String get settingsBotsConnectionReconnecting => '重连中';
 
   @override
-  String get settingsBotsSendOperation => '发送操作';
+  String get settingsBotsSendOperation => '操作 ID';
 
   @override
-  String get settingsBotsNoReplay => '部分消息可能已经送达。结果会保留，不会自动重放发送。';
+  String get settingsBotsNoReplay => '部分内容可能已送达，结果已保留且不会自动重放';
 
   @override
   String get settingsBotsSendSucceeded => '全部送达';
@@ -1233,7 +1143,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get settingsBotsSendPartial => '部分送达';
 
   @override
-  String get settingsBotsSendRejected => '明确拒绝';
+  String get settingsBotsSendRejected => '已拒绝';
 
   @override
   String get settingsBotsSendUnknown => '结果未知';
@@ -5221,31 +5131,158 @@ class AppLocalizationsZh extends AppLocalizations {
   String get acpAuthCommandUnavailable => '请求未能完成。';
 
   @override
-  String get botsOverviewHint => '把会话带到飞书，随时查询、协作与传递文件。';
+  String get botsPlatformFeishu => '飞书';
 
   @override
-  String get botsPlatformFeishu => '飞书';
+  String get botsPlatformFeishuChina => '飞书中国版';
 
   @override
   String get botsModelTitle => '模型与思考';
 
   @override
-  String get botsModelHint => '应用于这个机器人的所有聊天，从下一轮开始生效。';
+  String get botsAccessTitle => '访问授权';
 
   @override
-  String get botsAccessTitle => '联系人与群授权';
-
-  @override
-  String get botsAccessHint => '只有已授权的联系人和群可以使用机器人。';
-
-  @override
-  String get botsConnectionSettings => '连接与设置';
+  String get botsConnectionSettings => '应用与高级设置';
 
   @override
   String get botsWorkspace => '专用工作目录';
 
   @override
-  String get botsPlatformTools => '飞书消息与测试发送';
+  String get botsPlatformTools => '消息与测试发送';
+
+  @override
+  String get botsBackToList => '返回机器人列表';
+
+  @override
+  String get botsSearchHint => '搜索机器人或 App ID';
+
+  @override
+  String botsCountLabel(int count) {
+    return '共 $count 个';
+  }
+
+  @override
+  String botsPendingPairingCount(int count) {
+    return '$count 个待批准';
+  }
+
+  @override
+  String get botsUnconfiguredModel => '未选模型';
+
+  @override
+  String get botsEmptySearchTitle => '没有匹配的机器人';
+
+  @override
+  String get botsClearSearch => '清空搜索';
+
+  @override
+  String get botsSetupRecommended => '推荐';
+
+  @override
+  String get botsSetupScanTag => '自动配置权限与事件';
+
+  @override
+  String get botsSetupManualTag => '使用 App ID 与 App Secret';
+
+  @override
+  String get botsNameHint => '例如：研发助手';
+
+  @override
+  String get botsScanStartAction => '生成飞书二维码';
+
+  @override
+  String get botsPermissionsExpandTitle => '应用权限与事件（7 项权限 · 1 个事件）';
+
+  @override
+  String get botsCopyPermissionsJson => '复制权限 JSON';
+
+  @override
+  String get botsCopyEventName => '复制事件名';
+
+  @override
+  String get botsCopied => '已复制';
+
+  @override
+  String get botsManualStep1Title => '在飞书后台准备应用';
+
+  @override
+  String get botsManualStep1ItemCapability => '添加「机器人」能力';
+
+  @override
+  String get botsManualStep1ItemPermissions => '权限管理 → 批量导入权限 JSON';
+
+  @override
+  String get botsManualStep1ItemCredentials =>
+      '凭证与基础信息 → 复制 App ID 与 App Secret';
+
+  @override
+  String get botsManualStep2Title => '填入凭证并保存';
+
+  @override
+  String get botsManualStep3Title => '建立长连接后再订阅事件并发布';
+
+  @override
+  String get botsManualStep3OrderNote => '飞书要求本地长连接在线时，才可保存「使用长连接接收事件」';
+
+  @override
+  String get botsManualStep3ItemConnect => '保存后在详情页开启连接至「已连接」';
+
+  @override
+  String get botsManualStep3ItemEvent =>
+      '事件与回调 → 使用长连接接收事件 → 添加 im.message.receive_v1';
+
+  @override
+  String get botsManualStep3ItemPublish => '版本管理与发布 → 确认可用范围并发布';
+
+  @override
+  String get botsSaveAndContinue => '保存并进入配置';
+
+  @override
+  String get botsScanPhoneCaption => '手机飞书扫码';
+
+  @override
+  String get botsChecklistTitle => '飞书接入清单';
+
+  @override
+  String get botsChecklistStep1 => '开启长连接';
+
+  @override
+  String get botsChecklistStep2 => '配置长连接事件 im.message.receive_v1';
+
+  @override
+  String get botsChecklistStep3 => '发布版本并在飞书发首条消息';
+
+  @override
+  String get botsGroupAuthorizedBadge => '已授权';
+
+  @override
+  String get botsEmptyConversations => '暂无会话记录';
+
+  @override
+  String get botsPairingTitle => '待批准配对请求';
+
+  @override
+  String get botsPairingResendNote => '批准后需对方重新发送消息';
+
+  @override
+  String get botsCredentialLabel => '凭据状态';
+
+  @override
+  String get botsEditorBasicSection => '基础信息';
+
+  @override
+  String get botsEditorCredentialsSection => '飞书应用凭证';
+
+  @override
+  String get botsTestSendTitle => '测试发送';
+
+  @override
+  String get botsEmptyMessages => '暂无可读取的历史消息';
+
+  @override
+  String get botsGroupHistoryPermissionTip =>
+      '读取群历史可能需在飞书后台单独开通 im:message.group_msg';
 
   @override
   String get settingsSshNextPage => '下一页';

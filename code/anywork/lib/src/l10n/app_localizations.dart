@@ -1721,12 +1721,6 @@ abstract class AppLocalizations {
   /// **'Feishu bots'**
   String get settingsBotsTitle;
 
-  /// No description provided for @settingsBotsSubtitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Local configuration, live connection, and inbound authorization are three separate facts.'**
-  String get settingsBotsSubtitle;
-
   /// No description provided for @settingsBotsAdd.
   ///
   /// In en, this message translates to:
@@ -1739,52 +1733,16 @@ abstract class AppLocalizations {
   /// **'No bots yet'**
   String get settingsBotsEmptyTitle;
 
-  /// No description provided for @settingsBotsEmptyBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Scan to create a Feishu China app, or connect an existing app. Secrets stay in memory until you save.'**
-  String get settingsBotsEmptyBody;
-
-  /// No description provided for @settingsBotsSelectTitle.
-  ///
-  /// In en, this message translates to:
-  /// **'Select a bot'**
-  String get settingsBotsSelectTitle;
-
-  /// No description provided for @settingsBotsSelectBody.
-  ///
-  /// In en, this message translates to:
-  /// **'Choose a bot to inspect configuration, connection, and authorization.'**
-  String get settingsBotsSelectBody;
-
   /// No description provided for @settingsBotsSetupTitle.
   ///
   /// In en, this message translates to:
-  /// **'First-time setup'**
+  /// **'Add Feishu bot'**
   String get settingsBotsSetupTitle;
-
-  /// No description provided for @settingsBotsSetupClose.
-  ///
-  /// In en, this message translates to:
-  /// **'Close setup'**
-  String get settingsBotsSetupClose;
-
-  /// No description provided for @settingsBotsRisk.
-  ///
-  /// In en, this message translates to:
-  /// **'Remote messages can start this computer\'s agent tools. The current policy is full-access. Linking a project is not an OS sandbox.'**
-  String get settingsBotsRisk;
-
-  /// No description provided for @settingsBotsPermissions.
-  ///
-  /// In en, this message translates to:
-  /// **'Requested scopes (preset=false): im:message:send_as_bot, im:message.p2p_msg:readonly, im:message.group_at_msg:readonly, im:chat:readonly, im:message:readonly, im:resource, cardkit:card:write. Event: im.message.receive_v1. Image and file reception is retained; streaming cards add creation and update access. Existing apps need an administrator to grant card access and publish the app. Declaring permissions does not mean they are approved.'**
-  String get settingsBotsPermissions;
 
   /// No description provided for @settingsBotsName.
   ///
   /// In en, this message translates to:
-  /// **'Name'**
+  /// **'Bot name'**
   String get settingsBotsName;
 
   /// No description provided for @settingsBotsNoProject.
@@ -1802,13 +1760,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsRiskAck.
   ///
   /// In en, this message translates to:
-  /// **'I understand remote messages can run local tools with full-access'**
+  /// **'Remote messages can run local tools with full-access'**
   String get settingsBotsRiskAck;
 
   /// No description provided for @settingsBotsScan.
   ///
   /// In en, this message translates to:
-  /// **'Create and connect Feishu app'**
+  /// **'Scan to create Feishu app'**
   String get settingsBotsScan;
 
   /// No description provided for @settingsBotsManual.
@@ -1826,19 +1784,19 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsSecret.
   ///
   /// In en, this message translates to:
-  /// **'App secret'**
+  /// **'App Secret'**
   String get settingsBotsSecret;
 
   /// No description provided for @settingsBotsSave.
   ///
   /// In en, this message translates to:
-  /// **'Save configuration'**
+  /// **'Save'**
   String get settingsBotsSave;
 
   /// No description provided for @settingsBotsPendingTitle.
   ///
   /// In en, this message translates to:
-  /// **'Unfinished local save'**
+  /// **'Pending local save'**
   String get settingsBotsPendingTitle;
 
   /// No description provided for @settingsBotsPendingPreparing.
@@ -1850,7 +1808,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsPendingUncertain.
   ///
   /// In en, this message translates to:
-  /// **'Save needs local verification'**
+  /// **'Commit needs verification'**
   String get settingsBotsPendingUncertain;
 
   /// No description provided for @settingsBotsPendingCleanup.
@@ -1862,7 +1820,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsPendingCleanupCommitted.
   ///
   /// In en, this message translates to:
-  /// **'Config saved; cleanup still pending'**
+  /// **'Saved; cleanup pending'**
   String get settingsBotsPendingCleanupCommitted;
 
   /// No description provided for @settingsBotsPendingIdle.
@@ -1874,32 +1832,8 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsVerify.
   ///
   /// In en, this message translates to:
-  /// **'Verify original operation'**
+  /// **'Verify'**
   String get settingsBotsVerify;
-
-  /// No description provided for @settingsBotsFactConfig.
-  ///
-  /// In en, this message translates to:
-  /// **'Configuration'**
-  String get settingsBotsFactConfig;
-
-  /// No description provided for @settingsBotsFactConnection.
-  ///
-  /// In en, this message translates to:
-  /// **'Connection'**
-  String get settingsBotsFactConnection;
-
-  /// No description provided for @settingsBotsFactAuth.
-  ///
-  /// In en, this message translates to:
-  /// **'Authorization'**
-  String get settingsBotsFactAuth;
-
-  /// No description provided for @settingsBotsFactMissing.
-  ///
-  /// In en, this message translates to:
-  /// **'No available configuration'**
-  String get settingsBotsFactMissing;
 
   /// No description provided for @settingsBotsConnectionConnected.
   ///
@@ -1922,121 +1856,85 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsConnectionIdle.
   ///
   /// In en, this message translates to:
-  /// **'Not connected'**
+  /// **'Disabled'**
   String get settingsBotsConnectionIdle;
-
-  /// No description provided for @settingsBotsAuthGranted.
-  ///
-  /// In en, this message translates to:
-  /// **'Local inbound grants exist'**
-  String get settingsBotsAuthGranted;
-
-  /// No description provided for @settingsBotsAuthPending.
-  ///
-  /// In en, this message translates to:
-  /// **'Pairing pending'**
-  String get settingsBotsAuthPending;
-
-  /// No description provided for @settingsBotsAuthNone.
-  ///
-  /// In en, this message translates to:
-  /// **'No inbound trust'**
-  String get settingsBotsAuthNone;
 
   /// No description provided for @settingsBotsCredentialStored.
   ///
   /// In en, this message translates to:
-  /// **'Stored'**
+  /// **'Secret saved'**
   String get settingsBotsCredentialStored;
 
   /// No description provided for @settingsBotsCredentialSession.
   ///
   /// In en, this message translates to:
-  /// **'Session only'**
+  /// **'Session-only secret'**
   String get settingsBotsCredentialSession;
 
   /// No description provided for @settingsBotsCredentialMissing.
   ///
   /// In en, this message translates to:
-  /// **'Missing'**
+  /// **'Secret missing'**
   String get settingsBotsCredentialMissing;
 
   /// No description provided for @settingsBotsCredentialUnavailable.
   ///
   /// In en, this message translates to:
-  /// **'Unavailable'**
+  /// **'Secret unavailable'**
   String get settingsBotsCredentialUnavailable;
 
   /// No description provided for @settingsBotsRegistrationStatus.
   ///
   /// In en, this message translates to:
-  /// **'Registration: {status}'**
+  /// **'{status}'**
   String settingsBotsRegistrationStatus(String status);
 
   /// No description provided for @settingsBotsOpenLink.
   ///
   /// In en, this message translates to:
-  /// **'Continue in browser'**
+  /// **'Open in browser'**
   String get settingsBotsOpenLink;
 
   /// No description provided for @settingsBotsOpenFeishu.
   ///
   /// In en, this message translates to:
-  /// **'Continue in Feishu'**
+  /// **'Open in Feishu'**
   String get settingsBotsOpenFeishu;
-
-  /// No description provided for @settingsBotsContinueHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Confirm app creation in Feishu. This page will update automatically when registration completes.'**
-  String get settingsBotsContinueHint;
-
-  /// No description provided for @settingsBotsScanOnlyHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Scan the QR code with Feishu on your phone and confirm app creation. This page will update automatically.'**
-  String get settingsBotsScanOnlyHint;
-
-  /// No description provided for @settingsBotsScanHint.
-  ///
-  /// In en, this message translates to:
-  /// **'You can also scan with Feishu on your phone. If the client does not open, continue in your browser or scan the code.'**
-  String get settingsBotsScanHint;
 
   /// No description provided for @settingsBotsOpenLinkFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not open the link. Scan the QR code to continue, or try the browser option.'**
+  /// **'Could not open link; scan QR or copy link'**
   String get settingsBotsOpenLinkFailed;
 
   /// No description provided for @settingsBotsOpenChat.
   ///
   /// In en, this message translates to:
-  /// **'Open chat in Feishu'**
+  /// **'Open in Feishu'**
   String get settingsBotsOpenChat;
 
   /// No description provided for @settingsBotsOpenChatBrowser.
   ///
   /// In en, this message translates to:
-  /// **'Open through browser'**
+  /// **'Open in web'**
   String get settingsBotsOpenChatBrowser;
 
   /// No description provided for @settingsBotsPolicyDenied.
   ///
   /// In en, this message translates to:
-  /// **'Feishu\'s access control policy denied this app\'s API request.'**
+  /// **'Feishu access policy denied API requests for this app'**
   String get settingsBotsPolicyDenied;
 
   /// No description provided for @settingsBotsPolicyDeniedHint.
   ///
   /// In en, this message translates to:
-  /// **'Creating an app does not grant API access. Contact your organization\'s administrator to check the app\'s access policy, then retry once access is allowed.'**
+  /// **'Ask your org admin to allow this app\'s access policy, then retry'**
   String get settingsBotsPolicyDeniedHint;
 
   /// No description provided for @settingsBotsPlatformCode.
   ///
   /// In en, this message translates to:
-  /// **'Feishu error code: {code}'**
+  /// **'Code {code}'**
   String settingsBotsPlatformCode(String code);
 
   /// No description provided for @settingsBotsCopyLink.
@@ -2048,13 +1946,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsRegistrationBusy.
   ///
   /// In en, this message translates to:
-  /// **'Local save is committing. Cancel is busy and does not mean cancelled.'**
+  /// **'Committing local configuration; cannot cancel now'**
   String get settingsBotsRegistrationBusy;
 
   /// No description provided for @settingsBotsCancelRegistration.
   ///
   /// In en, this message translates to:
-  /// **'Cancel registration'**
+  /// **'Cancel'**
   String get settingsBotsCancelRegistration;
 
   /// No description provided for @settingsBotsRegIdle.
@@ -2072,19 +1970,19 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsRegWaiting.
   ///
   /// In en, this message translates to:
-  /// **'Waiting for confirmation in Feishu'**
+  /// **'Waiting for Feishu'**
   String get settingsBotsRegWaiting;
 
   /// No description provided for @settingsBotsRegSlowDown.
   ///
   /// In en, this message translates to:
-  /// **'Slow down'**
+  /// **'Waiting (rate limited)'**
   String get settingsBotsRegSlowDown;
 
   /// No description provided for @settingsBotsRegCommitting.
   ///
   /// In en, this message translates to:
-  /// **'Committing'**
+  /// **'Saving configuration'**
   String get settingsBotsRegCommitting;
 
   /// No description provided for @settingsBotsRegCompleted.
@@ -2120,13 +2018,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsQrFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not encode the verification QR code. Use the local open or copy action for the current trusted link.'**
+  /// **'QR code unavailable; use the links to continue'**
   String get settingsBotsQrFailed;
 
   /// No description provided for @settingsBotsAppIdLocked.
   ///
   /// In en, this message translates to:
-  /// **'App ID cannot change after platform conversations or durable records exist.'**
+  /// **'Locked after activity'**
   String get settingsBotsAppIdLocked;
 
   /// No description provided for @settingsBotsEnabled.
@@ -2138,20 +2036,14 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsRetryConnection.
   ///
   /// In en, this message translates to:
-  /// **'Retry connection'**
+  /// **'Retry'**
   String get settingsBotsRetryConnection;
 
   /// No description provided for @settingsBotsTools.
   ///
   /// In en, this message translates to:
-  /// **'Allow project tools'**
+  /// **'Allow project bot tools'**
   String get settingsBotsTools;
-
-  /// No description provided for @settingsBotsToolsHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Only the four tools on the linked project root Thread. Local owner query/send and original auto-replies are not gated by this switch.'**
-  String get settingsBotsToolsHint;
 
   /// No description provided for @settingsBotsTrustedUsers.
   ///
@@ -2177,34 +2069,28 @@ abstract class AppLocalizations {
   /// **'Approve'**
   String get settingsBotsApprove;
 
-  /// No description provided for @settingsBotsPairingHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Unknown DMs do not run the model. After approval, ask the user to resend; old messages are not executed.'**
-  String get settingsBotsPairingHint;
-
   /// No description provided for @settingsBotsClearPairing.
   ///
   /// In en, this message translates to:
-  /// **'Clear request'**
+  /// **'Dismiss'**
   String get settingsBotsClearPairing;
 
   /// No description provided for @settingsBotsClearPairingHint.
   ///
   /// In en, this message translates to:
-  /// **'Clears only this local pairing request. This user\'s current trust setting stays unchanged, and their old messages are not executed.'**
+  /// **'Clears request only without changing trust'**
   String get settingsBotsClearPairingHint;
 
   /// No description provided for @settingsBotsNoTrustedUsers.
   ///
   /// In en, this message translates to:
-  /// **'No trusted users yet. Manual apps start with an empty trust list.'**
+  /// **'No trusted users'**
   String get settingsBotsNoTrustedUsers;
 
   /// No description provided for @settingsBotsNoTrustedChats.
   ///
   /// In en, this message translates to:
-  /// **'Groups are off by default. Authorize a group plus the real @mention of this bot.'**
+  /// **'No trusted groups'**
   String get settingsBotsNoTrustedChats;
 
   /// No description provided for @settingsBotsConversations.
@@ -2222,13 +2108,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsMessages.
   ///
   /// In en, this message translates to:
-  /// **'Messages'**
+  /// **'Message history'**
   String get settingsBotsMessages;
 
   /// No description provided for @settingsBotsSendHint.
   ///
   /// In en, this message translates to:
-  /// **'Send as this bot'**
+  /// **'Write a Markdown message'**
   String get settingsBotsSendHint;
 
   /// No description provided for @settingsBotsSend.
@@ -2246,19 +2132,19 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsSourceGroup.
   ///
   /// In en, this message translates to:
-  /// **'Group chat'**
+  /// **'Group'**
   String get settingsBotsSourceGroup;
 
   /// No description provided for @settingsBotsSourceDirect.
   ///
   /// In en, this message translates to:
-  /// **'Direct chat'**
+  /// **'Direct'**
   String get settingsBotsSourceDirect;
 
   /// No description provided for @settingsBotsEdit.
   ///
   /// In en, this message translates to:
-  /// **'Edit configuration'**
+  /// **'Edit'**
   String get settingsBotsEdit;
 
   /// No description provided for @settingsBotsDismiss.
@@ -2270,97 +2156,55 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsPreserveSecret.
   ///
   /// In en, this message translates to:
-  /// **'Leave blank to keep the existing secret. It is never displayed.'**
+  /// **'Leave blank to keep existing secret'**
   String get settingsBotsPreserveSecret;
 
   /// No description provided for @settingsBotsClearSecret.
   ///
   /// In en, this message translates to:
-  /// **'Remove the saved secret'**
+  /// **'Remove saved secret'**
   String get settingsBotsClearSecret;
 
   /// No description provided for @settingsBotsOperationFailed.
   ///
   /// In en, this message translates to:
-  /// **'The operation could not finish. Check the current state and retry explicitly; an unknown send is not safe to replay.'**
+  /// **'Operation failed; check current state and retry'**
   String get settingsBotsOperationFailed;
-
-  /// No description provided for @settingsBotsModelReady.
-  ///
-  /// In en, this message translates to:
-  /// **'The Simple mode model route and its credential are configured. This is not a live model connectivity check.'**
-  String get settingsBotsModelReady;
 
   /// No description provided for @settingsBotsModelMissing.
   ///
   /// In en, this message translates to:
-  /// **'Configure an account and a complete Simple mode model route before expecting remote messages to run. Saving this app does not check model connectivity.'**
+  /// **'No model configured yet; set a model before expecting remote replies'**
   String get settingsBotsModelMissing;
-
-  /// No description provided for @settingsBotsManualGuide.
-  ///
-  /// In en, this message translates to:
-  /// **'In the Feishu China developer console, enable the bot and long-connection event delivery, subscribe to im.message.receive_v1, request the scopes listed above, then publish the app and confirm its availability. Tenant administrators may need to approve permissions. Save here, then enable the connection.'**
-  String get settingsBotsManualGuide;
-
-  /// No description provided for @settingsBotsFirstMessageGuide.
-  ///
-  /// In en, this message translates to:
-  /// **'After a real connection, send the bot a message in Feishu. An unknown sender only creates a pairing request: approve it locally and ask them to send again. Group execution needs local group authorization and a user\'s actual @mention of this bot; @all is not sufficient.'**
-  String get settingsBotsFirstMessageGuide;
 
   /// No description provided for @settingsBotsApproveGroup.
   ///
   /// In en, this message translates to:
-  /// **'Authorize this group'**
+  /// **'Authorize group'**
   String get settingsBotsApproveGroup;
 
   /// No description provided for @settingsBotsNextPage.
   ///
   /// In en, this message translates to:
-  /// **'Next page'**
+  /// **'Load more'**
   String get settingsBotsNextPage;
 
   /// No description provided for @settingsBotsRefreshMessages.
   ///
   /// In en, this message translates to:
-  /// **'Apply range / refresh messages'**
+  /// **'Refresh'**
   String get settingsBotsRefreshMessages;
-
-  /// No description provided for @settingsBotsStartTime.
-  ///
-  /// In en, this message translates to:
-  /// **'Start time (Unix seconds; optional)'**
-  String get settingsBotsStartTime;
-
-  /// No description provided for @settingsBotsEndTime.
-  ///
-  /// In en, this message translates to:
-  /// **'End time (Unix seconds; optional)'**
-  String get settingsBotsEndTime;
-
-  /// No description provided for @settingsBotsHistoryPermissions.
-  ///
-  /// In en, this message translates to:
-  /// **'Only permitted history is available. Group history may additionally require im:message.group_msg, granted separately in Feishu. This app never requests it automatically or switches to a user identity.'**
-  String get settingsBotsHistoryPermissions;
 
   /// No description provided for @settingsBotsOpenConsole.
   ///
   /// In en, this message translates to:
-  /// **'Open Feishu developer console'**
+  /// **'Open Feishu Console'**
   String get settingsBotsOpenConsole;
-
-  /// No description provided for @settingsBotsOpenConsoleHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Opens the official Feishu China developer console page. There, choose the app matching the current App ID and open its permission management; permissions still require administrator approval and the app must stay published with its availability. Nothing is requested or approved automatically here.'**
-  String get settingsBotsOpenConsoleHint;
 
   /// No description provided for @settingsBotsOpenConsoleFailed.
   ///
   /// In en, this message translates to:
-  /// **'Could not open the developer console. Please try again.'**
+  /// **'Could not open Feishu Console'**
   String get settingsBotsOpenConsoleFailed;
 
   /// No description provided for @settingsBotsConnectionReconnecting.
@@ -2372,13 +2216,13 @@ abstract class AppLocalizations {
   /// No description provided for @settingsBotsSendOperation.
   ///
   /// In en, this message translates to:
-  /// **'Send operation'**
+  /// **'Operation'**
   String get settingsBotsSendOperation;
 
   /// No description provided for @settingsBotsNoReplay.
   ///
   /// In en, this message translates to:
-  /// **'Some messages may already have been delivered. This result is retained and will not be replayed automatically.'**
+  /// **'Some content may have been delivered; retained without auto-replay'**
   String get settingsBotsNoReplay;
 
   /// No description provided for @settingsBotsSendSucceeded.
@@ -9885,59 +9729,299 @@ abstract class AppLocalizations {
   /// **'The request could not be completed.'**
   String get acpAuthCommandUnavailable;
 
-  /// No description provided for @botsOverviewHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Bring your sessions to Feishu to search, collaborate, and share files.'**
-  String get botsOverviewHint;
-
   /// No description provided for @botsPlatformFeishu.
   ///
   /// In en, this message translates to:
   /// **'Feishu'**
   String get botsPlatformFeishu;
 
+  /// No description provided for @botsPlatformFeishuChina.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu China'**
+  String get botsPlatformFeishuChina;
+
   /// No description provided for @botsModelTitle.
   ///
   /// In en, this message translates to:
-  /// **'Model and reasoning'**
+  /// **'Model & reasoning'**
   String get botsModelTitle;
-
-  /// No description provided for @botsModelHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Applies to all chats with this bot from the next turn.'**
-  String get botsModelHint;
 
   /// No description provided for @botsAccessTitle.
   ///
   /// In en, this message translates to:
-  /// **'People and group access'**
+  /// **'Access control'**
   String get botsAccessTitle;
-
-  /// No description provided for @botsAccessHint.
-  ///
-  /// In en, this message translates to:
-  /// **'Only approved people and groups can use this bot.'**
-  String get botsAccessHint;
 
   /// No description provided for @botsConnectionSettings.
   ///
   /// In en, this message translates to:
-  /// **'Connection and settings'**
+  /// **'App & advanced'**
   String get botsConnectionSettings;
 
   /// No description provided for @botsWorkspace.
   ///
   /// In en, this message translates to:
-  /// **'Dedicated workspace'**
+  /// **'Workspace'**
   String get botsWorkspace;
 
   /// No description provided for @botsPlatformTools.
   ///
   /// In en, this message translates to:
-  /// **'Feishu messages and test sending'**
+  /// **'Messages & test send'**
   String get botsPlatformTools;
+
+  /// No description provided for @botsBackToList.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to bots'**
+  String get botsBackToList;
+
+  /// No description provided for @botsSearchHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Search bots or App ID'**
+  String get botsSearchHint;
+
+  /// No description provided for @botsCountLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} total'**
+  String botsCountLabel(int count);
+
+  /// No description provided for @botsPendingPairingCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count} pending'**
+  String botsPendingPairingCount(int count);
+
+  /// No description provided for @botsUnconfiguredModel.
+  ///
+  /// In en, this message translates to:
+  /// **'No model'**
+  String get botsUnconfiguredModel;
+
+  /// No description provided for @botsEmptySearchTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching bots'**
+  String get botsEmptySearchTitle;
+
+  /// No description provided for @botsClearSearch.
+  ///
+  /// In en, this message translates to:
+  /// **'Clear search'**
+  String get botsClearSearch;
+
+  /// No description provided for @botsSetupRecommended.
+  ///
+  /// In en, this message translates to:
+  /// **'Recommended'**
+  String get botsSetupRecommended;
+
+  /// No description provided for @botsSetupScanTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Auto-configures scopes & events'**
+  String get botsSetupScanTag;
+
+  /// No description provided for @botsSetupManualTag.
+  ///
+  /// In en, this message translates to:
+  /// **'Use App ID & App Secret'**
+  String get botsSetupManualTag;
+
+  /// No description provided for @botsNameHint.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Dev Assistant'**
+  String get botsNameHint;
+
+  /// No description provided for @botsScanStartAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Generate Feishu QR code'**
+  String get botsScanStartAction;
+
+  /// No description provided for @botsPermissionsExpandTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'App scopes & event (7 scopes · 1 event)'**
+  String get botsPermissionsExpandTitle;
+
+  /// No description provided for @botsCopyPermissionsJson.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy permissions JSON'**
+  String get botsCopyPermissionsJson;
+
+  /// No description provided for @botsCopyEventName.
+  ///
+  /// In en, this message translates to:
+  /// **'Copy event'**
+  String get botsCopyEventName;
+
+  /// No description provided for @botsCopied.
+  ///
+  /// In en, this message translates to:
+  /// **'Copied'**
+  String get botsCopied;
+
+  /// No description provided for @botsManualStep1Title.
+  ///
+  /// In en, this message translates to:
+  /// **'Prepare app in Feishu Console'**
+  String get botsManualStep1Title;
+
+  /// No description provided for @botsManualStep1ItemCapability.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable Bot capability'**
+  String get botsManualStep1ItemCapability;
+
+  /// No description provided for @botsManualStep1ItemPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Permissions → Batch import JSON'**
+  String get botsManualStep1ItemPermissions;
+
+  /// No description provided for @botsManualStep1ItemCredentials.
+  ///
+  /// In en, this message translates to:
+  /// **'Credentials → Copy App ID & Secret'**
+  String get botsManualStep1ItemCredentials;
+
+  /// No description provided for @botsManualStep2Title.
+  ///
+  /// In en, this message translates to:
+  /// **'Save credentials'**
+  String get botsManualStep2Title;
+
+  /// No description provided for @botsManualStep3Title.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect first, then subscribe & publish'**
+  String get botsManualStep3Title;
+
+  /// No description provided for @botsManualStep3OrderNote.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu requires an active local WebSocket connection before saving long-connection events'**
+  String get botsManualStep3OrderNote;
+
+  /// No description provided for @botsManualStep3ItemConnect.
+  ///
+  /// In en, this message translates to:
+  /// **'Enable connection on details until Connected'**
+  String get botsManualStep3ItemConnect;
+
+  /// No description provided for @botsManualStep3ItemEvent.
+  ///
+  /// In en, this message translates to:
+  /// **'Events → Long connection → Add im.message.receive_v1'**
+  String get botsManualStep3ItemEvent;
+
+  /// No description provided for @botsManualStep3ItemPublish.
+  ///
+  /// In en, this message translates to:
+  /// **'Version & Release → Set availability & publish'**
+  String get botsManualStep3ItemPublish;
+
+  /// No description provided for @botsSaveAndContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Save & continue'**
+  String get botsSaveAndContinue;
+
+  /// No description provided for @botsScanPhoneCaption.
+  ///
+  /// In en, this message translates to:
+  /// **'Scan with Feishu'**
+  String get botsScanPhoneCaption;
+
+  /// No description provided for @botsChecklistTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu setup checklist'**
+  String get botsChecklistTitle;
+
+  /// No description provided for @botsChecklistStep1.
+  ///
+  /// In en, this message translates to:
+  /// **'Connect long connection'**
+  String get botsChecklistStep1;
+
+  /// No description provided for @botsChecklistStep2.
+  ///
+  /// In en, this message translates to:
+  /// **'Subscribe im.message.receive_v1 via long connection'**
+  String get botsChecklistStep2;
+
+  /// No description provided for @botsChecklistStep3.
+  ///
+  /// In en, this message translates to:
+  /// **'Publish version & send first message'**
+  String get botsChecklistStep3;
+
+  /// No description provided for @botsGroupAuthorizedBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Authorized'**
+  String get botsGroupAuthorizedBadge;
+
+  /// No description provided for @botsEmptyConversations.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations yet'**
+  String get botsEmptyConversations;
+
+  /// No description provided for @botsPairingTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Pairing requests'**
+  String get botsPairingTitle;
+
+  /// No description provided for @botsPairingResendNote.
+  ///
+  /// In en, this message translates to:
+  /// **'After approval, ask the sender to resend'**
+  String get botsPairingResendNote;
+
+  /// No description provided for @botsCredentialLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Secret'**
+  String get botsCredentialLabel;
+
+  /// No description provided for @botsEditorBasicSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Basic'**
+  String get botsEditorBasicSection;
+
+  /// No description provided for @botsEditorCredentialsSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Feishu credentials'**
+  String get botsEditorCredentialsSection;
+
+  /// No description provided for @botsTestSendTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Test send'**
+  String get botsTestSendTitle;
+
+  /// No description provided for @botsEmptyMessages.
+  ///
+  /// In en, this message translates to:
+  /// **'No readable messages'**
+  String get botsEmptyMessages;
+
+  /// No description provided for @botsGroupHistoryPermissionTip.
+  ///
+  /// In en, this message translates to:
+  /// **'Group history may require im:message.group_msg in Feishu Console'**
+  String get botsGroupHistoryPermissionTip;
 
   /// No description provided for @settingsSshNextPage.
   ///

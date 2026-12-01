@@ -935,42 +935,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsTitle => 'Feishu bots';
 
   @override
-  String get settingsBotsSubtitle =>
-      'Local configuration, live connection, and inbound authorization are three separate facts.';
-
-  @override
   String get settingsBotsAdd => 'Add bot';
 
   @override
   String get settingsBotsEmptyTitle => 'No bots yet';
 
   @override
-  String get settingsBotsEmptyBody =>
-      'Scan to create a Feishu China app, or connect an existing app. Secrets stay in memory until you save.';
+  String get settingsBotsSetupTitle => 'Add Feishu bot';
 
   @override
-  String get settingsBotsSelectTitle => 'Select a bot';
-
-  @override
-  String get settingsBotsSelectBody =>
-      'Choose a bot to inspect configuration, connection, and authorization.';
-
-  @override
-  String get settingsBotsSetupTitle => 'First-time setup';
-
-  @override
-  String get settingsBotsSetupClose => 'Close setup';
-
-  @override
-  String get settingsBotsRisk =>
-      'Remote messages can start this computer\'s agent tools. The current policy is full-access. Linking a project is not an OS sandbox.';
-
-  @override
-  String get settingsBotsPermissions =>
-      'Requested scopes (preset=false): im:message:send_as_bot, im:message.p2p_msg:readonly, im:message.group_at_msg:readonly, im:chat:readonly, im:message:readonly, im:resource, cardkit:card:write. Event: im.message.receive_v1. Image and file reception is retained; streaming cards add creation and update access. Existing apps need an administrator to grant card access and publish the app. Declaring permissions does not mean they are approved.';
-
-  @override
-  String get settingsBotsName => 'Name';
+  String get settingsBotsName => 'Bot name';
 
   @override
   String get settingsBotsNoProject => 'No associated project';
@@ -980,10 +954,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsBotsRiskAck =>
-      'I understand remote messages can run local tools with full-access';
+      'Remote messages can run local tools with full-access';
 
   @override
-  String get settingsBotsScan => 'Create and connect Feishu app';
+  String get settingsBotsScan => 'Scan to create Feishu app';
 
   @override
   String get settingsBotsManual => 'Connect existing app';
@@ -992,44 +966,31 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsAppId => 'App ID';
 
   @override
-  String get settingsBotsSecret => 'App secret';
+  String get settingsBotsSecret => 'App Secret';
 
   @override
-  String get settingsBotsSave => 'Save configuration';
+  String get settingsBotsSave => 'Save';
 
   @override
-  String get settingsBotsPendingTitle => 'Unfinished local save';
+  String get settingsBotsPendingTitle => 'Pending local save';
 
   @override
   String get settingsBotsPendingPreparing => 'Preparing credentials';
 
   @override
-  String get settingsBotsPendingUncertain => 'Save needs local verification';
+  String get settingsBotsPendingUncertain => 'Commit needs verification';
 
   @override
   String get settingsBotsPendingCleanup => 'Cleanup pending';
 
   @override
-  String get settingsBotsPendingCleanupCommitted =>
-      'Config saved; cleanup still pending';
+  String get settingsBotsPendingCleanupCommitted => 'Saved; cleanup pending';
 
   @override
   String get settingsBotsPendingIdle => 'Idle';
 
   @override
-  String get settingsBotsVerify => 'Verify original operation';
-
-  @override
-  String get settingsBotsFactConfig => 'Configuration';
-
-  @override
-  String get settingsBotsFactConnection => 'Connection';
-
-  @override
-  String get settingsBotsFactAuth => 'Authorization';
-
-  @override
-  String get settingsBotsFactMissing => 'No available configuration';
+  String get settingsBotsVerify => 'Verify';
 
   @override
   String get settingsBotsConnectionConnected => 'Connected';
@@ -1041,73 +1002,52 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsConnectionFailed => 'Failed';
 
   @override
-  String get settingsBotsConnectionIdle => 'Not connected';
+  String get settingsBotsConnectionIdle => 'Disabled';
 
   @override
-  String get settingsBotsAuthGranted => 'Local inbound grants exist';
+  String get settingsBotsCredentialStored => 'Secret saved';
 
   @override
-  String get settingsBotsAuthPending => 'Pairing pending';
+  String get settingsBotsCredentialSession => 'Session-only secret';
 
   @override
-  String get settingsBotsAuthNone => 'No inbound trust';
+  String get settingsBotsCredentialMissing => 'Secret missing';
 
   @override
-  String get settingsBotsCredentialStored => 'Stored';
-
-  @override
-  String get settingsBotsCredentialSession => 'Session only';
-
-  @override
-  String get settingsBotsCredentialMissing => 'Missing';
-
-  @override
-  String get settingsBotsCredentialUnavailable => 'Unavailable';
+  String get settingsBotsCredentialUnavailable => 'Secret unavailable';
 
   @override
   String settingsBotsRegistrationStatus(String status) {
-    return 'Registration: $status';
+    return '$status';
   }
 
   @override
-  String get settingsBotsOpenLink => 'Continue in browser';
+  String get settingsBotsOpenLink => 'Open in browser';
 
   @override
-  String get settingsBotsOpenFeishu => 'Continue in Feishu';
-
-  @override
-  String get settingsBotsContinueHint =>
-      'Confirm app creation in Feishu. This page will update automatically when registration completes.';
-
-  @override
-  String get settingsBotsScanOnlyHint =>
-      'Scan the QR code with Feishu on your phone and confirm app creation. This page will update automatically.';
-
-  @override
-  String get settingsBotsScanHint =>
-      'You can also scan with Feishu on your phone. If the client does not open, continue in your browser or scan the code.';
+  String get settingsBotsOpenFeishu => 'Open in Feishu';
 
   @override
   String get settingsBotsOpenLinkFailed =>
-      'Could not open the link. Scan the QR code to continue, or try the browser option.';
+      'Could not open link; scan QR or copy link';
 
   @override
-  String get settingsBotsOpenChat => 'Open chat in Feishu';
+  String get settingsBotsOpenChat => 'Open in Feishu';
 
   @override
-  String get settingsBotsOpenChatBrowser => 'Open through browser';
+  String get settingsBotsOpenChatBrowser => 'Open in web';
 
   @override
   String get settingsBotsPolicyDenied =>
-      'Feishu\'s access control policy denied this app\'s API request.';
+      'Feishu access policy denied API requests for this app';
 
   @override
   String get settingsBotsPolicyDeniedHint =>
-      'Creating an app does not grant API access. Contact your organization\'s administrator to check the app\'s access policy, then retry once access is allowed.';
+      'Ask your org admin to allow this app\'s access policy, then retry';
 
   @override
   String settingsBotsPlatformCode(String code) {
-    return 'Feishu error code: $code';
+    return 'Code $code';
   }
 
   @override
@@ -1115,10 +1055,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsBotsRegistrationBusy =>
-      'Local save is committing. Cancel is busy and does not mean cancelled.';
+      'Committing local configuration; cannot cancel now';
 
   @override
-  String get settingsBotsCancelRegistration => 'Cancel registration';
+  String get settingsBotsCancelRegistration => 'Cancel';
 
   @override
   String get settingsBotsRegIdle => 'Idle';
@@ -1127,13 +1067,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsRegPreparing => 'Preparing';
 
   @override
-  String get settingsBotsRegWaiting => 'Waiting for confirmation in Feishu';
+  String get settingsBotsRegWaiting => 'Waiting for Feishu';
 
   @override
-  String get settingsBotsRegSlowDown => 'Slow down';
+  String get settingsBotsRegSlowDown => 'Waiting (rate limited)';
 
   @override
-  String get settingsBotsRegCommitting => 'Committing';
+  String get settingsBotsRegCommitting => 'Saving configuration';
 
   @override
   String get settingsBotsRegCompleted => 'Completed';
@@ -1152,24 +1092,19 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsBotsQrFailed =>
-      'Could not encode the verification QR code. Use the local open or copy action for the current trusted link.';
+      'QR code unavailable; use the links to continue';
 
   @override
-  String get settingsBotsAppIdLocked =>
-      'App ID cannot change after platform conversations or durable records exist.';
+  String get settingsBotsAppIdLocked => 'Locked after activity';
 
   @override
   String get settingsBotsEnabled => 'Enable connection';
 
   @override
-  String get settingsBotsRetryConnection => 'Retry connection';
+  String get settingsBotsRetryConnection => 'Retry';
 
   @override
-  String get settingsBotsTools => 'Allow project tools';
-
-  @override
-  String get settingsBotsToolsHint =>
-      'Only the four tools on the linked project root Thread. Local owner query/send and original auto-replies are not gated by this switch.';
+  String get settingsBotsTools => 'Allow project bot tools';
 
   @override
   String get settingsBotsTrustedUsers => 'Trusted users';
@@ -1184,23 +1119,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsApprove => 'Approve';
 
   @override
-  String get settingsBotsPairingHint =>
-      'Unknown DMs do not run the model. After approval, ask the user to resend; old messages are not executed.';
-
-  @override
-  String get settingsBotsClearPairing => 'Clear request';
+  String get settingsBotsClearPairing => 'Dismiss';
 
   @override
   String get settingsBotsClearPairingHint =>
-      'Clears only this local pairing request. This user\'s current trust setting stays unchanged, and their old messages are not executed.';
+      'Clears request only without changing trust';
 
   @override
-  String get settingsBotsNoTrustedUsers =>
-      'No trusted users yet. Manual apps start with an empty trust list.';
+  String get settingsBotsNoTrustedUsers => 'No trusted users';
 
   @override
-  String get settingsBotsNoTrustedChats =>
-      'Groups are off by default. Authorize a group plus the real @mention of this bot.';
+  String get settingsBotsNoTrustedChats => 'No trusted groups';
 
   @override
   String get settingsBotsConversations => 'Conversations';
@@ -1209,10 +1138,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsBotsRefreshConversations => 'Refresh';
 
   @override
-  String get settingsBotsMessages => 'Messages';
+  String get settingsBotsMessages => 'Message history';
 
   @override
-  String get settingsBotsSendHint => 'Send as this bot';
+  String get settingsBotsSendHint => 'Write a Markdown message';
 
   @override
   String get settingsBotsSend => 'Send';
@@ -1223,83 +1152,56 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get settingsBotsSourceGroup => 'Group chat';
+  String get settingsBotsSourceGroup => 'Group';
 
   @override
-  String get settingsBotsSourceDirect => 'Direct chat';
+  String get settingsBotsSourceDirect => 'Direct';
 
   @override
-  String get settingsBotsEdit => 'Edit configuration';
+  String get settingsBotsEdit => 'Edit';
 
   @override
   String get settingsBotsDismiss => 'Cancel';
 
   @override
   String get settingsBotsPreserveSecret =>
-      'Leave blank to keep the existing secret. It is never displayed.';
+      'Leave blank to keep existing secret';
 
   @override
-  String get settingsBotsClearSecret => 'Remove the saved secret';
+  String get settingsBotsClearSecret => 'Remove saved secret';
 
   @override
   String get settingsBotsOperationFailed =>
-      'The operation could not finish. Check the current state and retry explicitly; an unknown send is not safe to replay.';
-
-  @override
-  String get settingsBotsModelReady =>
-      'The Simple mode model route and its credential are configured. This is not a live model connectivity check.';
+      'Operation failed; check current state and retry';
 
   @override
   String get settingsBotsModelMissing =>
-      'Configure an account and a complete Simple mode model route before expecting remote messages to run. Saving this app does not check model connectivity.';
+      'No model configured yet; set a model before expecting remote replies';
 
   @override
-  String get settingsBotsManualGuide =>
-      'In the Feishu China developer console, enable the bot and long-connection event delivery, subscribe to im.message.receive_v1, request the scopes listed above, then publish the app and confirm its availability. Tenant administrators may need to approve permissions. Save here, then enable the connection.';
+  String get settingsBotsApproveGroup => 'Authorize group';
 
   @override
-  String get settingsBotsFirstMessageGuide =>
-      'After a real connection, send the bot a message in Feishu. An unknown sender only creates a pairing request: approve it locally and ask them to send again. Group execution needs local group authorization and a user\'s actual @mention of this bot; @all is not sufficient.';
+  String get settingsBotsNextPage => 'Load more';
 
   @override
-  String get settingsBotsApproveGroup => 'Authorize this group';
+  String get settingsBotsRefreshMessages => 'Refresh';
 
   @override
-  String get settingsBotsNextPage => 'Next page';
+  String get settingsBotsOpenConsole => 'Open Feishu Console';
 
   @override
-  String get settingsBotsRefreshMessages => 'Apply range / refresh messages';
-
-  @override
-  String get settingsBotsStartTime => 'Start time (Unix seconds; optional)';
-
-  @override
-  String get settingsBotsEndTime => 'End time (Unix seconds; optional)';
-
-  @override
-  String get settingsBotsHistoryPermissions =>
-      'Only permitted history is available. Group history may additionally require im:message.group_msg, granted separately in Feishu. This app never requests it automatically or switches to a user identity.';
-
-  @override
-  String get settingsBotsOpenConsole => 'Open Feishu developer console';
-
-  @override
-  String get settingsBotsOpenConsoleHint =>
-      'Opens the official Feishu China developer console page. There, choose the app matching the current App ID and open its permission management; permissions still require administrator approval and the app must stay published with its availability. Nothing is requested or approved automatically here.';
-
-  @override
-  String get settingsBotsOpenConsoleFailed =>
-      'Could not open the developer console. Please try again.';
+  String get settingsBotsOpenConsoleFailed => 'Could not open Feishu Console';
 
   @override
   String get settingsBotsConnectionReconnecting => 'Reconnecting';
 
   @override
-  String get settingsBotsSendOperation => 'Send operation';
+  String get settingsBotsSendOperation => 'Operation';
 
   @override
   String get settingsBotsNoReplay =>
-      'Some messages may already have been delivered. This result is retained and will not be replayed automatically.';
+      'Some content may have been delivered; retained without auto-replay';
 
   @override
   String get settingsBotsSendSucceeded => 'Delivered';
@@ -5504,34 +5406,165 @@ class AppLocalizationsEn extends AppLocalizations {
   String get acpAuthCommandUnavailable => 'The request could not be completed.';
 
   @override
-  String get botsOverviewHint =>
-      'Bring your sessions to Feishu to search, collaborate, and share files.';
-
-  @override
   String get botsPlatformFeishu => 'Feishu';
 
   @override
-  String get botsModelTitle => 'Model and reasoning';
+  String get botsPlatformFeishuChina => 'Feishu China';
 
   @override
-  String get botsModelHint =>
-      'Applies to all chats with this bot from the next turn.';
+  String get botsModelTitle => 'Model & reasoning';
 
   @override
-  String get botsAccessTitle => 'People and group access';
+  String get botsAccessTitle => 'Access control';
 
   @override
-  String get botsAccessHint =>
-      'Only approved people and groups can use this bot.';
+  String get botsConnectionSettings => 'App & advanced';
 
   @override
-  String get botsConnectionSettings => 'Connection and settings';
+  String get botsWorkspace => 'Workspace';
 
   @override
-  String get botsWorkspace => 'Dedicated workspace';
+  String get botsPlatformTools => 'Messages & test send';
 
   @override
-  String get botsPlatformTools => 'Feishu messages and test sending';
+  String get botsBackToList => 'Back to bots';
+
+  @override
+  String get botsSearchHint => 'Search bots or App ID';
+
+  @override
+  String botsCountLabel(int count) {
+    return '$count total';
+  }
+
+  @override
+  String botsPendingPairingCount(int count) {
+    return '$count pending';
+  }
+
+  @override
+  String get botsUnconfiguredModel => 'No model';
+
+  @override
+  String get botsEmptySearchTitle => 'No matching bots';
+
+  @override
+  String get botsClearSearch => 'Clear search';
+
+  @override
+  String get botsSetupRecommended => 'Recommended';
+
+  @override
+  String get botsSetupScanTag => 'Auto-configures scopes & events';
+
+  @override
+  String get botsSetupManualTag => 'Use App ID & App Secret';
+
+  @override
+  String get botsNameHint => 'e.g. Dev Assistant';
+
+  @override
+  String get botsScanStartAction => 'Generate Feishu QR code';
+
+  @override
+  String get botsPermissionsExpandTitle =>
+      'App scopes & event (7 scopes · 1 event)';
+
+  @override
+  String get botsCopyPermissionsJson => 'Copy permissions JSON';
+
+  @override
+  String get botsCopyEventName => 'Copy event';
+
+  @override
+  String get botsCopied => 'Copied';
+
+  @override
+  String get botsManualStep1Title => 'Prepare app in Feishu Console';
+
+  @override
+  String get botsManualStep1ItemCapability => 'Enable Bot capability';
+
+  @override
+  String get botsManualStep1ItemPermissions =>
+      'Permissions → Batch import JSON';
+
+  @override
+  String get botsManualStep1ItemCredentials =>
+      'Credentials → Copy App ID & Secret';
+
+  @override
+  String get botsManualStep2Title => 'Save credentials';
+
+  @override
+  String get botsManualStep3Title => 'Connect first, then subscribe & publish';
+
+  @override
+  String get botsManualStep3OrderNote =>
+      'Feishu requires an active local WebSocket connection before saving long-connection events';
+
+  @override
+  String get botsManualStep3ItemConnect =>
+      'Enable connection on details until Connected';
+
+  @override
+  String get botsManualStep3ItemEvent =>
+      'Events → Long connection → Add im.message.receive_v1';
+
+  @override
+  String get botsManualStep3ItemPublish =>
+      'Version & Release → Set availability & publish';
+
+  @override
+  String get botsSaveAndContinue => 'Save & continue';
+
+  @override
+  String get botsScanPhoneCaption => 'Scan with Feishu';
+
+  @override
+  String get botsChecklistTitle => 'Feishu setup checklist';
+
+  @override
+  String get botsChecklistStep1 => 'Connect long connection';
+
+  @override
+  String get botsChecklistStep2 =>
+      'Subscribe im.message.receive_v1 via long connection';
+
+  @override
+  String get botsChecklistStep3 => 'Publish version & send first message';
+
+  @override
+  String get botsGroupAuthorizedBadge => 'Authorized';
+
+  @override
+  String get botsEmptyConversations => 'No conversations yet';
+
+  @override
+  String get botsPairingTitle => 'Pairing requests';
+
+  @override
+  String get botsPairingResendNote =>
+      'After approval, ask the sender to resend';
+
+  @override
+  String get botsCredentialLabel => 'Secret';
+
+  @override
+  String get botsEditorBasicSection => 'Basic';
+
+  @override
+  String get botsEditorCredentialsSection => 'Feishu credentials';
+
+  @override
+  String get botsTestSendTitle => 'Test send';
+
+  @override
+  String get botsEmptyMessages => 'No readable messages';
+
+  @override
+  String get botsGroupHistoryPermissionTip =>
+      'Group history may require im:message.group_msg in Feishu Console';
 
   @override
   String get settingsSshNextPage => 'Next page';

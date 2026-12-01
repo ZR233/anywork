@@ -11,7 +11,7 @@ import '../../features/settings/accounts/connectors/account_model_connector.dart
 import '../../features/settings/accounts/connectors/account_navigation.dart';
 import '../../features/settings/accounts/state/account_presentations.dart';
 import '../../features/settings/accounts/state/account_view_state.dart';
-import '../../features/settings/settings_bots_tab.dart' show BotDetailsPage;
+import '../../features/settings/bots/bots.dart' show BotDetailsPage;
 import '../../features/settings/settings_page.dart';
 import '../../features/settings/settings_section.dart';
 import '../../features/shell/studio_shell.dart';
