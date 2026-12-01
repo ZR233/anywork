@@ -226,25 +226,6 @@ class _EmptyOnboarding extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scanCard = _OnboardingMethodCard(
-      icon: Icons.qr_code_scanner_rounded,
-      title: context.l10n.settingsBotsScan,
-      tag: context.l10n.botsSetupScanTag,
-      recommended: true,
-      actionLabel: context.l10n.botsScanStartAction,
-      primary: true,
-      onPressed: busy ? null : onStartScan,
-    );
-    final manualCard = _OnboardingMethodCard(
-      icon: Icons.key_outlined,
-      title: context.l10n.settingsBotsManual,
-      tag: context.l10n.botsSetupManualTag,
-      recommended: false,
-      actionLabel: context.l10n.settingsBotsManual,
-      primary: false,
-      onPressed: busy ? null : onStartManual,
-    );
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -270,7 +251,28 @@ class _EmptyOnboarding extends StatelessWidget {
         const SizedBox(height: 24),
         LayoutBuilder(
           builder: (context, constraints) {
-            if (constraints.maxWidth < 620) {
+            final equalHeight = constraints.maxWidth >= 620;
+            final scanCard = _OnboardingMethodCard(
+              icon: Icons.qr_code_scanner_rounded,
+              title: context.l10n.settingsBotsScan,
+              tag: context.l10n.botsSetupScanTag,
+              recommended: true,
+              actionLabel: context.l10n.botsScanStartAction,
+              primary: true,
+              equalHeight: equalHeight,
+              onPressed: busy ? null : onStartScan,
+            );
+            final manualCard = _OnboardingMethodCard(
+              icon: Icons.key_outlined,
+              title: context.l10n.settingsBotsManual,
+              tag: context.l10n.botsSetupManualTag,
+              recommended: false,
+              actionLabel: context.l10n.settingsBotsManual,
+              primary: false,
+              equalHeight: equalHeight,
+              onPressed: busy ? null : onStartManual,
+            );
+            if (!equalHeight) {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [scanCard, const SizedBox(height: 12), manualCard],
@@ -301,6 +303,7 @@ class _OnboardingMethodCard extends StatelessWidget {
     required this.recommended,
     required this.actionLabel,
     required this.primary,
+    required this.equalHeight,
     required this.onPressed,
   });
 
@@ -310,6 +313,7 @@ class _OnboardingMethodCard extends StatelessWidget {
   final bool recommended;
   final String actionLabel;
   final bool primary;
+  final bool equalHeight;
   final VoidCallback? onPressed;
 
   @override
@@ -360,7 +364,7 @@ class _OnboardingMethodCard extends StatelessWidget {
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),
           const SizedBox(height: 20),
-          const Spacer(),
+          if (equalHeight) const Spacer(),
           if (primary)
             FilledButton(onPressed: onPressed, child: Text(actionLabel))
           else

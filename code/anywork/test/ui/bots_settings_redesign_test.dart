@@ -8,8 +8,13 @@ import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
-Widget _host(Widget child, {Size size = const Size(1024, 900)}) {
-  return MaterialApp(
+Widget _host(
+  Widget child, {
+  Size size = const Size(1024, 900),
+  double textScale = 1,
+  bool outerNavigator = false,
+}) {
+  final app = MaterialApp(
     locale: const Locale('zh'),
     theme: pureStudioTheme(locale: const Locale('zh')),
     localizationsDelegates: [
@@ -17,11 +22,17 @@ Widget _host(Widget child, {Size size = const Size(1024, 900)}) {
       ...GlobalMaterialLocalizations.delegates,
     ],
     supportedLocales: AppLocalizations.supportedLocales,
+    builder: (context, child) => MediaQuery(
+      data: MediaQuery.of(context)
+          .copyWith(textScaler: TextScaler.linear(textScale)),
+      child: child!,
+    ),
     home: MediaQuery(
       data: MediaQueryData(size: size),
       child: Scaffold(body: child),
     ),
   );
+  return outerNavigator ? MaterialApp(home: app) : app;
 }
 
 BotSnapshot _sampleBot({
@@ -66,6 +77,49 @@ BotSnapshot _sampleBot({
 }
 
 void main() {
+  testWidgets(
+    'BotDeleteDialog keeps long target and dangerous action usable at narrow width and large text',
+    (tester) async {
+      tester.view.physicalSize = const Size(360, 640);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const name = '研发与线上故障响应助手 · Research / Operations / Release';
+      bool? confirmed;
+      await tester.pumpWidget(
+        _host(
+          Builder(
+            builder: (context) => TextButton(
+              onPressed: () async {
+                confirmed = await showDialog<bool>(
+                  context: context,
+                  builder: (_) => const BotDeleteDialog(name: name),
+                );
+              },
+              child: const Text('open'),
+            ),
+          ),
+          size: const Size(360, 640),
+          textScale: 1.5,
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      final dialog = find.byKey(StudioDriverKeys.botsDeleteDialog);
+      expect(
+        find.descendant(of: dialog, matching: find.textContaining(name)),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+      final action = find.byKey(StudioDriverKeys.botsDeleteConfirm);
+      await tester.ensureVisible(action);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(confirmed, isTrue);
+      expect(dialog, findsNothing);
+    },
+  );
+
   testWidgets(
     'BotsOverviewView shows empty onboarding options and filters by name or App ID',
     (tester) async {
@@ -259,7 +313,7 @@ void main() {
   );
 
   testWidgets(
-    'BotDetailsView renders 21001 policy error, independent diagnostic, pairing actions, and checklist',
+    'BotDetailsView renders diagnostics and pairing actions and keeps delete dialog in localized navigator',
     (tester) async {
       tester.view.physicalSize = const Size(1024, 1400);
       tester.view.devicePixelRatio = 1.0;
@@ -268,6 +322,7 @@ void main() {
 
       String? approvedOpenId;
       String? clearedOpenId;
+      BotSnapshot? deletionTarget;
       final bot = _sampleBot(
         connection: const BotConnectionFailed(
           code: 'policy',
@@ -314,6 +369,7 @@ void main() {
             modelWidget: const Text('model-slot'),
             onBack: () {},
             onEdit: () {},
+            onDelete: (target) async => deletionTarget = target,
             onEnabled: (_) {},
             onRetry: () {},
             onTools: (_) {},
@@ -330,6 +386,7 @@ void main() {
             onOpenBotBrowser: () {},
           ),
           size: const Size(1024, 1400),
+          outerNavigator: true,
         ),
       );
       await tester.pumpAndSettle();
@@ -350,6 +407,35 @@ void main() {
       );
       expect(approvedOpenId, 'ou_pending_user');
       expect(clearedOpenId, 'ou_pending_user');
+
+      final more = find.byKey(StudioDriverKeys.botsMore);
+      await tester.ensureVisible(more);
+      await tester.pumpAndSettle();
+      final detailsContext = tester.element(more);
+      final navigator = Navigator.of(detailsContext);
+      final l10n = AppLocalizations.of(detailsContext);
+      final colors = Theme.of(detailsContext).colorScheme;
+      expect(
+        navigator,
+        isNot(same(Navigator.of(detailsContext, rootNavigator: true))),
+      );
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(StudioDriverKeys.botsDelete));
+      await tester.pumpAndSettle();
+      final dialog = find.byKey(StudioDriverKeys.botsDeleteDialog);
+      expect(dialog, findsOneWidget);
+      final dialogContext = tester.element(dialog);
+      expect(Navigator.of(dialogContext), same(navigator));
+      expect(AppLocalizations.of(dialogContext), same(l10n));
+      expect(Localizations.localeOf(dialogContext), const Locale('zh'));
+      expect(Theme.of(dialogContext).colorScheme, colors);
+      expect(find.text(l10n.botsDeleteConfigTitle(bot.name)), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byKey(StudioDriverKeys.botsDeleteConfirm));
+      await tester.pumpAndSettle();
+      expect(dialog, findsNothing);
+      expect(deletionTarget, same(bot));
     },
   );
 

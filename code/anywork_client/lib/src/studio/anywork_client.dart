@@ -139,6 +139,11 @@ class AnyworkClient {
     _scope.observe(
       bots.source.watch((value) {
         if (!value.loaded) return;
+        final botIds = {
+          for (final bot in value.value?.bots ?? const <BotSnapshot>[]) bot.id,
+        };
+        botsQueries.retainBots(botIds);
+        botsCommands.retainBots(botIds);
         observeResource('bots', value.revision);
         for (final bot in value.value?.bots ?? const <BotSnapshot>[]) {
           observeResource('bot:${bot.id}', bot.configRevision);

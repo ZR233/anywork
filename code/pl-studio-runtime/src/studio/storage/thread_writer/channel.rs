@@ -80,6 +80,7 @@ impl HistoryStage {
 pub(super) struct Progress {
     pub(super) stopped: bool,
     pub(super) deleting: bool,
+    isolated_projection_failed: bool,
     /// Highest effect sequence whose History transaction completed.
     pub(super) durable: u64,
     /// Admitted effects awaiting their ordered History transaction.
@@ -240,6 +241,7 @@ pub(crate) struct HistoryStatus {
     pub(crate) committed_sequence: u64,
     pub(crate) queued_records: u64,
     pub(crate) queued_bytes: u64,
+    isolated_projection_failed: bool,
 }
 
 /// What the writer loop has to do next.
@@ -626,6 +628,48 @@ impl HistoryChannel {
         }
     }
 
+    /// An isolated owner's preserving close may retry the original writer's latched fault.
+    /// Wait for that attempt's real result, even if its old error is still published.
+    pub(crate) async fn drain_isolated_for_close(&self, id: &str) -> Result<()> {
+        let mut updates = self.subscribe();
+        let initial = updates.borrow_and_update().clone();
+        self.request_flush(initial.admitted_sequence);
+        let retry_generation = if initial.error.is_some() && !initial.isolated_projection_failed {
+            self.retry(initial.fault_generation)?;
+            Some(initial.fault_generation)
+        } else {
+            None
+        };
+        let drained = async {
+            loop {
+                {
+                    let status = updates.borrow_and_update();
+                    if let Some(error) = &status.error {
+                        ensure!(
+                            !status.isolated_projection_failed
+                                && retry_generation == Some(status.fault_generation),
+                            "Thread {id} history close failed: {error}"
+                        );
+                    } else if status.committed_sequence >= initial.admitted_sequence {
+                        return Ok(());
+                    }
+                }
+                tokio::select! {
+                    biased;
+                    changed = updates.changed() => changed.context("Thread history progress channel closed")?,
+                    () = self.stopping.cancelled() => anyhow::bail!(
+                        "Thread {id} history stopped before the preserving close drained its facts"
+                    ),
+                }
+            }
+        };
+        tokio::time::timeout(NO_PROGRESS_WINDOW, drained)
+            .await
+            .with_context(|| {
+                format!("Thread {id} history close did not settle its pending facts")
+            })?
+    }
+
     pub(super) fn request_flush(&self, sequence: u64) {
         let mut progress = self
             .progress
@@ -973,12 +1017,22 @@ impl HistoryChannel {
     /// on every owner snapshot, so re-publishing the identical status would wake its own status
     /// watcher and turn the failure into a busy loop instead of a paused, fail-closed Thread.
     pub(crate) fn fail_projection(&self, sequence: u64, message: String) {
+        self.record_projection_failure(sequence, message, false);
+    }
+
+    pub(super) fn fail_isolated_projection(&self, sequence: u64, message: String) {
+        self.record_projection_failure(sequence, message, true);
+    }
+
+    fn record_projection_failure(&self, sequence: u64, message: String, isolated: bool) {
         let published = {
             let mut progress = self
                 .progress
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let published = progress.error.as_deref() != Some(message.as_str());
+            let published = progress.error.as_deref() != Some(message.as_str())
+                || (isolated && !progress.isolated_projection_failed);
+            progress.isolated_projection_failed |= isolated;
             if progress.error.is_none() {
                 progress.fault_generation = progress.fault_generation.saturating_add(1);
                 progress.retry_requested = false;
@@ -1010,6 +1064,7 @@ impl HistoryChannel {
             fault_generation: progress.fault_generation,
             fault: progress.fault,
             error: progress.error.clone(),
+            isolated_projection_failed: progress.isolated_projection_failed,
             admitted_sequence: progress
                 .effects
                 .back()

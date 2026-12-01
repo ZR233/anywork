@@ -385,7 +385,16 @@ pub struct CancelBotRegistrationRequest {
     pub attempt_id: String,
 }
 
-/// 启停或重试连接。
+/// 删除本地机器人配置及其专用凭据。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteBotRequest {
+    pub operation_id: String,
+    pub bot_id: String,
+    pub expected_config_revision: u64,
+}
+
+/// 启停机器人。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetBotEnabledRequest {

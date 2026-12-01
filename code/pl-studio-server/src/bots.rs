@@ -2,9 +2,10 @@ use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use pl_studio_runtime::{
-    CancelBotRegistrationRequest, ListBotConversationsRequest, ReadBotMessagesRequest,
-    RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest, SetBotEnabledRequest,
-    SetBotTrustedChatRequest, SetBotTrustedUserRequest, StartBotRegistrationRequest,
+    CancelBotRegistrationRequest, DeleteBotRequest, ListBotConversationsRequest,
+    ReadBotMessagesRequest, RetryBotConnectionRequest, SaveBotRequest, SendBotMessageRequest,
+    SetBotEnabledRequest, SetBotTrustedChatRequest, SetBotTrustedUserRequest,
+    StartBotRegistrationRequest,
 };
 use utoipa_axum::routes;
 
@@ -16,6 +17,7 @@ pub(crate) fn bot_routes() -> utoipa_axum::router::OpenApiRouter<AppState> {
     utoipa_axum::router::OpenApiRouter::new()
         .routes(routes!(read_bots))
         .routes(routes!(save_bot))
+        .routes(routes!(delete_bot))
         .routes(routes!(start_bot_registration))
         .routes(routes!(cancel_bot_registration))
         .routes(routes!(set_bot_enabled))
@@ -43,6 +45,20 @@ async fn save_bot(
         state
             .runtime
             .save_bot(request)
+            .await
+            .map_err(ApiError::from)?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/bots/delete", operation_id = "bots.delete", request_body = DeleteBotRequest, responses(StudioApiErrors, (status = 200)))]
+async fn delete_bot(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<DeleteBotRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .delete_bot(request)
             .await
             .map_err(ApiError::from)?,
     ))

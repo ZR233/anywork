@@ -85,11 +85,13 @@ class BotsOverviewPreviewScenario extends StatefulWidget {
     required this.snapshot,
     required this.record,
     this.canOpenFeishu = true,
+    this.onSelectBot,
   });
 
   final BotsStateSnapshot snapshot;
   final ValueChanged<String> record;
   final bool canOpenFeishu;
+  final ValueChanged<String>? onSelectBot;
 
   @override
   State<BotsOverviewPreviewScenario> createState() =>
@@ -121,7 +123,8 @@ class _BotsOverviewPreviewScenarioState
       onAddBot: () => widget.record('add bot'),
       onStartScanSetup: () => widget.record('start scan setup'),
       onStartManualSetup: () => widget.record('start manual setup'),
-      onSelectBot: (id) => widget.record('select bot: $id'),
+      onSelectBot:
+          widget.onSelectBot ?? (id) => widget.record('select bot: $id'),
       onRetryPending: (id) => widget.record('verify pending: $id'),
       onCancelRegistration: (id) => widget.record('cancel reg: $id'),
       onOpenRegistrationLink: (url) => widget.record('open browser'),
@@ -191,11 +194,15 @@ class BotDetailsPreviewScenario extends StatelessWidget {
     required this.bot,
     required this.conversationPage,
     required this.record,
+    this.onDelete,
+    this.onBack,
   });
 
   final BotSnapshot bot;
   final BotConversationPage conversationPage;
   final ValueChanged<String> record;
+  final Future<void> Function(BotSnapshot)? onDelete;
+  final VoidCallback? onBack;
 
   @override
   Widget build(BuildContext context) {
@@ -227,8 +234,9 @@ class BotDetailsPreviewScenario extends StatelessWidget {
           Icon(Icons.unfold_more, color: scheme.onSurfaceVariant),
         ],
       ),
-      onBack: () => record('back'),
+      onBack: onBack ?? () => record('back'),
       onEdit: () => record('edit'),
+      onDelete: onDelete ?? (bot) async => record('delete ${bot.id}'),
       onEnabled: (v) => record('enabled: $v'),
       onRetry: () => record('retry'),
       onTools: (v) => record('tools: $v'),
@@ -242,6 +250,62 @@ class BotDetailsPreviewScenario extends StatelessWidget {
       onOpenBot: () => record('open bot'),
       onOpenBotBrowser: () => record('open bot browser'),
       onCopy: (text) async => record('copied'),
+    );
+  }
+}
+
+/// 合成数据只提供环境；菜单、确认框、详情和列表全部来自生产 View。
+class BotDeletePreviewScenario extends StatefulWidget {
+  const BotDeletePreviewScenario({
+    super.key,
+    required this.record,
+    this.lastBot = false,
+  });
+
+  final ValueChanged<String> record;
+  final bool lastBot;
+
+  @override
+  State<BotDeletePreviewScenario> createState() =>
+      _BotDeletePreviewScenarioState();
+}
+
+class _BotDeletePreviewScenarioState extends State<BotDeletePreviewScenario> {
+  late List<BotSnapshot> _bots = widget.lastBot
+      ? [BotsPreviewFixtures.healthyBot]
+      : [...BotsPreviewFixtures.overviewSnapshot.bots];
+  String? _selectedId = BotsPreviewFixtures.healthyBot.id;
+  int _revision = 10;
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = _bots.where((bot) => bot.id == _selectedId).firstOrNull;
+    if (selected != null) {
+      return BotDetailsPreviewScenario(
+        bot: selected,
+        conversationPage: BotConversationPage(
+          botId: selected.id,
+          conversations: const [],
+        ),
+        record: widget.record,
+        onBack: () => setState(() => _selectedId = null),
+        onDelete: (confirmed) async {
+          setState(() {
+            _bots = _bots.where((bot) => bot.id != confirmed.id).toList();
+            _revision++;
+            _selectedId = null;
+          });
+        },
+      );
+    }
+    return BotsOverviewPreviewScenario(
+      snapshot: BotsStateSnapshot(
+        revision: _revision,
+        updatedAt: 1776000000,
+        bots: _bots,
+      ),
+      record: widget.record,
+      onSelectBot: (id) => setState(() => _selectedId = id),
     );
   }
 }

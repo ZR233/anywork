@@ -2147,6 +2147,24 @@ abstract class AppLocalizations {
   /// **'Edit'**
   String get settingsBotsEdit;
 
+  /// No description provided for @botsDeleteConfig.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete configuration'**
+  String get botsDeleteConfig;
+
+  /// No description provided for @botsDeleteConfigTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete configuration for {name}?'**
+  String botsDeleteConfigTitle(String name);
+
+  /// No description provided for @botsDeleteConfigBody.
+  ///
+  /// In en, this message translates to:
+  /// **'This disconnects the bot and removes its local credentials. Saved conversations and the Feishu app are kept.'**
+  String get botsDeleteConfigBody;
+
   /// No description provided for @settingsBotsDismiss.
   ///
   /// In en, this message translates to:

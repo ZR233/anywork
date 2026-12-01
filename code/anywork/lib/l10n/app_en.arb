@@ -509,6 +509,14 @@
   "settingsBotsSourceGroup": "Group",
   "settingsBotsSourceDirect": "Direct",
   "settingsBotsEdit": "Edit",
+  "botsDeleteConfig": "Delete configuration",
+  "botsDeleteConfigTitle": "Delete configuration for {name}?",
+  "@botsDeleteConfigTitle": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "botsDeleteConfigBody": "This disconnects the bot and removes its local credentials. Saved conversations and the Feishu app are kept.",
   "settingsBotsDismiss": "Cancel",
   "settingsBotsPreserveSecret": "Leave blank to keep existing secret",
   "settingsBotsClearSecret": "Remove saved secret",

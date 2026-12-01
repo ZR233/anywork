@@ -28,6 +28,10 @@ pub(crate) struct RegistrationSave {
 
 pub(crate) enum BotMutation {
     Save(SaveBotRequest),
+    Delete {
+        operation_id: String,
+        expected_config_revision: u64,
+    },
     SetEnabled {
         operation_id: String,
         expected_config_revision: u64,
@@ -69,6 +73,26 @@ impl BotOperationOwner {
 }
 
 impl ConnectorManager {
+    pub async fn delete_bot(
+        &self,
+        operation_id: String,
+        bot_id: String,
+        expected_config_revision: u64,
+        owner_epoch: &str,
+    ) -> Result<BotsCommandReply, FeishuError> {
+        self.reject_if_sealed()?;
+        validate_bot_id(&bot_id)?;
+        self.submit(
+            bot_id,
+            BotMutation::Delete {
+                operation_id,
+                expected_config_revision,
+            },
+            owner_epoch,
+        )
+        .await
+    }
+
     pub async fn save_bot(
         &self,
         request: SaveBotRequest,
@@ -190,6 +214,16 @@ impl ConnectorManager {
         let dir = self.inner.paths.bot_dir(bot_id);
         let loaded = coordinator::load_config_for_recovery(&dir)?;
         if loaded.is_none() && !has_credential_journal(&dir) {
+            let retired = match coordinator::recover_removed_config(&dir, bot_id) {
+                Ok(retired) => retired,
+                Err(error) => {
+                    tracing::warn!(bot_id, kind = ?error.kind(), "could not finish retired bot config cleanup");
+                    true
+                }
+            };
+            if retired {
+                self.recover_retired_legacy_store(bot_id).await;
+            }
             return Ok(());
         }
         let owner = self.ensure_record(bot_id).await?;

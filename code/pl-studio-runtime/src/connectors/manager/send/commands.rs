@@ -212,6 +212,7 @@ impl ConnectorManager {
             return Ok(result);
         }
         // 首次意图：真实来源授权、目标实时可见性与 token 准备都在此完成。
+        managed.reject_if_deleting()?;
         let config = managed.config.lock().await.clone();
         let membership = self
             .prepare_chat_access(&managed, &config, &chat_id)
@@ -286,10 +287,9 @@ impl ConnectorManager {
                 bot_id: &bot_id,
                 chat_id: &chat_id,
                 operation_id: &operation_id,
-                store: &managed.store,
+                managed: &managed,
                 plan,
                 facts: planned,
-                rate: &managed.send_rate,
             })
             .await?
         };

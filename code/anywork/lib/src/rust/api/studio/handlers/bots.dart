@@ -14,6 +14,11 @@ Future<BridgeBotsCommandReply> saveBot({
   required BridgeSaveBotRequest request,
 }) => RustLib.instance.api.crateApiStudioHandlersBotsSaveBot(request: request);
 
+Future<BridgeBotsCommandReply> deleteBot({
+  required BridgeDeleteBotRequest request,
+}) =>
+    RustLib.instance.api.crateApiStudioHandlersBotsDeleteBot(request: request);
+
 Future<BridgeBotsCommandReply> startBotRegistration({
   required BridgeStartBotRegistrationRequest request,
 }) => RustLib.instance.api.crateApiStudioHandlersBotsStartBotRegistration(

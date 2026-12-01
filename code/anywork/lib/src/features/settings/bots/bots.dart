@@ -5,5 +5,6 @@ export 'views/bot_platform_tools_view.dart';
 export 'views/bot_setup_view.dart';
 export 'views/bots_overview_view.dart';
 export 'widgets/bot_editor_dialog.dart';
+export 'widgets/bot_delete_dialog.dart';
 export 'widgets/bot_registration_card.dart';
 export 'widgets/bot_status_widgets.dart';

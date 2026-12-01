@@ -1280,6 +1280,7 @@ class DemoStudioTransport extends StudioTransport
   String? _selectedThreadId;
   DateTime? _fixtureNow;
   int _botsRevision = 0;
+  int _nextBotSequence = 1;
   final List<BotSnapshot> _bots = [];
   BotRegistrationAttempt? _registration;
   final List<BotPendingCredentialOperation> _pendingCredentialOps = [];
@@ -6450,7 +6451,7 @@ class DemoStudioTransport extends StudioTransport
         correlationId: request.operationId,
       );
     }
-    final id = request.botId ?? 'bot-${_bots.length + 1}';
+    final id = request.botId ?? 'bot-${_nextBotSequence++}';
     final credential = switch (request.secret) {
       BotSecretReplace() => BotCredentialAvailability.stored,
       BotSecretClear() => BotCredentialAvailability.missing,
@@ -6521,6 +6522,32 @@ class DemoStudioTransport extends StudioTransport
         completedBotId: current.completedBotId,
       );
     }
+    return _botsReply(OperationId(request.operationId), changed: true);
+  }
+
+  @override
+  Future<BotsCommandReply> deleteBot(DeleteBotRequest request) async {
+    final existing = _findBot(request.botId);
+    if (existing == null) {
+      throw StudioFailure(
+        code: StudioFailureCode.notFound,
+        message: 'Bot not found',
+        retryable: false,
+        correlationId: request.operationId,
+      );
+    }
+    if (existing.configRevision != request.expectedConfigRevision) {
+      throw StudioFailure(
+        code: StudioFailureCode.staleRevision,
+        message: 'Bot config revision conflict',
+        retryable: true,
+        correlationId: request.operationId,
+      );
+    }
+    _bots.remove(existing);
+    _pendingCredentialOps.removeWhere(
+      (pending) => pending.botId == existing.id,
+    );
     return _botsReply(OperationId(request.operationId), changed: true);
   }
 

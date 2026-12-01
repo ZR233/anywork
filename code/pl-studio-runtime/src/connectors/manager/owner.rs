@@ -108,7 +108,22 @@ pub(crate) struct ManagedBot {
     pub(crate) file_delivery: Mutex<()>,
     pub(crate) admission: tokio::sync::Mutex<()>,
     pub(crate) admission_closed: AtomicBool,
+    pub(super) deleting: AtomicBool,
     pub(crate) submitting: AtomicBool,
+}
+
+impl ManagedBot {
+    pub(super) fn reject_if_deleting(&self) -> Result<(), FeishuError> {
+        if self.deleting.load(Ordering::Acquire) {
+            return Err(FeishuError::new(
+                FeishuErrorKind::Conflict,
+                "bot deletion is in progress; refresh and retry deletion",
+                true,
+                None,
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Clone for ConnectorManager {
@@ -288,16 +303,23 @@ impl ConnectorManager {
     }
 
     pub(crate) async fn is_legacy_session(&self, thread_id: &str) -> Result<bool, FeishuError> {
-        let bots: Vec<_> = self
-            .inner
-            .bots
-            .lock()
-            .await
-            .values()
-            .filter_map(|item| item.published.clone())
-            .collect();
+        let (bots, retired): (Vec<_>, Vec<_>) = {
+            let registry = self.inner.bots.lock().await;
+            (
+                registry
+                    .values()
+                    .filter_map(|item| item.published.clone())
+                    .collect(),
+                registry.retired_legacy_stores().cloned().collect(),
+            )
+        };
         for bot in bots {
             if bot.store.owns_legacy_thread(thread_id).await? {
+                return Ok(true);
+            }
+        }
+        for store in retired {
+            if store.owns_legacy_thread(thread_id).await? {
                 return Ok(true);
             }
         }
@@ -514,6 +536,7 @@ pub(super) enum ReceiptDurability {
 impl ConnectorManager {
     pub(super) fn reject_closed_admission(&self, managed: &ManagedBot) -> Result<(), FeishuError> {
         if managed.admission_closed.load(Ordering::Acquire)
+            || managed.deleting.load(Ordering::Acquire)
             || managed.submitting.load(Ordering::Acquire)
             || self.inner.sealed.load(Ordering::SeqCst) != 0
         {

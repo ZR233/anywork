@@ -1,4 +1,8 @@
 //! Owns the prepare, admission gate, durable commit and recovery decisions.
+#[path = "delete.rs"]
+mod delete;
+pub(super) use delete::recover_removed_config;
+
 use super::diagnostics::*;
 use super::{BotMutation, BotOperationOwner, RegistrationSave};
 use crate::connectors::manager::config::{BotConfigFile, try_load_config};
@@ -88,6 +92,13 @@ impl BotOperationOwner {
     ) -> Result<BotsCommandReply, FeishuError> {
         match mutation {
             BotMutation::Save(request) => self.execute_save(request, &owner_epoch).await,
+            BotMutation::Delete {
+                operation_id,
+                expected_config_revision,
+            } => {
+                self.execute_delete(operation_id, expected_config_revision, &owner_epoch)
+                    .await
+            }
             BotMutation::SetEnabled {
                 operation_id,
                 expected_config_revision,
@@ -184,6 +195,11 @@ impl BotOperationOwner {
         } else if expected_config_revision != 0 {
             return Err(stale_revision_error());
         }
+        if let Some(managed) = &published {
+            managed.reject_if_deleting()?;
+        } else {
+            self.reject_retired_id()?;
+        }
         // 未收束的清理/停连义务先拒绝，不进入占用查询、候选准备或任何外部 IO。
         self.runtime.reject_unsettled_obligation(&bot_id).await?;
         if let Some(previous) = &previous
@@ -256,6 +272,7 @@ impl BotOperationOwner {
         if previous.config_revision != expected_config_revision {
             return Err(stale_revision_error());
         }
+        managed.reject_if_deleting()?;
         let mut candidate = previous.clone();
         mutate(&mut candidate);
         candidate.bump();
@@ -278,6 +295,9 @@ impl BotOperationOwner {
         operation_id: String,
         owner_epoch: &str,
     ) -> Result<BotsCommandReply, FeishuError> {
+        if let Some(managed) = self.published().await {
+            managed.reject_if_deleting()?;
+        }
         let dir = self.runtime.inner.paths.bot_dir(&self.bot_id);
         let loaded = match load_config_for_recovery(&dir) {
             Ok(loaded) => loaded,
@@ -379,6 +399,7 @@ impl BotOperationOwner {
         &self,
         request: RegistrationSave,
     ) -> Result<CredentialCommit, FeishuError> {
+        self.reject_retired_id()?;
         // 注册本地保存在构造候选、claimApp、prepare 或任何外部 IO 之前同样先
         // 拒绝未收束义务；显式 Retry 不经过这里。
         self.runtime
@@ -724,9 +745,20 @@ impl BotOperationOwner {
                 .await;
         }
         self.write_commit_facts(&managed, commit, previous).await;
-        if stopped && !commit.config.enabled {
-            self.runtime.inner.lanes.close_connector(&self.bot_id).await;
-        }
+        let conversation_error = if stopped && !commit.config.enabled {
+            let error = self.close_conversations().await.err();
+            if let Some(error) = &error {
+                self.set_managed_diagnostic(
+                    &managed,
+                    DiagnosticSlot::Connection,
+                    error.diagnostic(),
+                )
+                .await;
+            }
+            error
+        } else {
+            None
+        };
         self.clear_pending_if_published(&commit.operation, commit.diagnostic.clone())
             .await;
         if commit.decision == CredentialDecision::Applied
@@ -734,13 +766,13 @@ impl BotOperationOwner {
         {
             self.clear_pairing_after_commit(&open_id).await;
         }
-        let can_open = claim_ok && stop_error.is_none();
+        let can_open = claim_ok && stop_error.is_none() && conversation_error.is_none();
         if can_open {
             self.open_admission(&managed).await;
         }
         let start_new = options.start_connection
             && (commit.decision == CredentialDecision::Applied || options.coordinate_connection);
-        let mut connection_error = stop_error;
+        let mut connection_error = stop_error.or(conversation_error);
         if can_open && start_new {
             connection_error = self.start_determined_connection(&managed, commit).await;
         } else if can_open && !commit.config.enabled {
@@ -1046,10 +1078,29 @@ impl BotOperationOwner {
         }
     }
 
+    async fn close_conversations(&self) -> Result<(), FeishuError> {
+        self.runtime
+            .inner
+            .lanes
+            .close_connector(&self.bot_id)
+            .await
+            .map_err(|error| {
+                FeishuError::new(
+                    FeishuErrorKind::Unavailable,
+                    "bot conversation close failed",
+                    true,
+                    None,
+                )
+                .with_source(error)
+            })
+    }
+
     async fn open_admission(&self, managed: &Arc<ManagedBot>) {
         {
             let _admission = managed.admission.lock().await;
-            managed.admission_closed.store(false, Ordering::Release);
+            if !managed.deleting.load(Ordering::Acquire) {
+                managed.admission_closed.store(false, Ordering::Release);
+            }
             managed.submitting.store(false, Ordering::Release);
         }
     }
@@ -1079,6 +1130,7 @@ impl BotOperationOwner {
             file_delivery: Mutex::new(()),
             admission: Mutex::new(()),
             admission_closed: AtomicBool::new(false),
+            deleting: AtomicBool::new(false),
             submitting: AtomicBool::new(false),
         });
         {
@@ -1123,6 +1175,8 @@ impl BotOperationOwner {
             ));
         };
         if let Some(managed) = self.published().await {
+            let _admission = managed.admission.lock().await;
+            managed.reject_if_deleting()?;
             let current = managed.config.lock().await.clone();
             if current.id != config.id
                 || current.feishu().app_id != config.feishu().app_id

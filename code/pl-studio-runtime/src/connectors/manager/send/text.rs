@@ -1,10 +1,13 @@
-use super::plan::{SendPlan, SendRate};
+use super::plan::SendPlan;
+use crate::connectors::manager::owner::ManagedBot;
 use crate::connectors::manager::storage::{
     BotStateStore, SendRecord, SendRecordStatus, SendSegmentFact,
 };
-use crate::connectors::platforms::feishu::protocol::error::FeishuError;
+use crate::connectors::platforms::feishu::protocol::error::{FeishuError, FeishuErrorKind};
 use crate::connectors::platforms::feishu::protocol::http::FeishuHttp;
 use crate::connectors::platforms::feishu::protocol::im::FeishuIm;
+use std::future::{Future, poll_fn};
+use std::sync::atomic::Ordering;
 
 pub struct ClaimedSend<'a> {
     pub http: &'a FeishuHttp,
@@ -12,10 +15,9 @@ pub struct ClaimedSend<'a> {
     pub bot_id: &'a str,
     pub chat_id: &'a str,
     pub operation_id: &'a str,
-    pub store: &'a BotStateStore,
+    pub managed: &'a ManagedBot,
     pub plan: SendPlan,
     pub facts: Vec<SendSegmentFact>,
-    pub rate: &'a SendRate,
 }
 
 pub async fn send_text(claimed: ClaimedSend<'_>) -> Result<crate::BotSendResult, FeishuError> {
@@ -25,10 +27,9 @@ pub async fn send_text(claimed: ClaimedSend<'_>) -> Result<crate::BotSendResult,
         bot_id,
         chat_id,
         operation_id,
-        store,
+        managed,
         plan,
         mut facts,
-        rate,
     } = claimed;
     let im = FeishuIm::new(http.clone());
     let mut segments = Vec::new();
@@ -48,11 +49,32 @@ pub async fn send_text(claimed: ClaimedSend<'_>) -> Result<crate::BotSendResult,
         };
     let mut status = None;
     for (index, segment) in plan.segments.iter().enumerate() {
-        rate.acquire().await.start();
-        match im
-            .send_markdown(token, chat_id, segment, &plan.uuids[index])
+        let rate = managed.send_rate.acquire().await;
+        let admission = managed.admission.lock().await;
+        let outcome = if managed.deleting.load(Ordering::Acquire) {
+            drop(admission);
+            drop(rate);
+            Err(FeishuError::new(
+                FeishuErrorKind::Rejected,
+                "bot deletion stopped this segment before submission",
+                false,
+                None,
+            ))
+        } else {
+            rate.start();
+            let request = im.send_markdown(token, chat_id, segment, &plan.uuids[index]);
+            let mut request = std::pin::pin!(request);
+            let mut admission = Some(admission);
+            // Submit to the HTTP client before releasing the deletion admission gate.
+            // Response I/O and ledger settlement stay with the original send.
+            poll_fn(|cx| {
+                let outcome = request.as_mut().poll(cx);
+                drop(admission.take());
+                outcome
+            })
             .await
-        {
+        };
+        match outcome {
             Ok(outcome) => {
                 ids.push(outcome.message_id.clone());
                 segments.push(crate::BotSendSegment {
@@ -88,8 +110,10 @@ pub async fn send_text(claimed: ClaimedSend<'_>) -> Result<crate::BotSendResult,
             }
         }
         // Persist after every segment so a crash never loses which platform messages exist.
-        status =
-            Some(persist_send_progress(store, &progress(&ids, &facts, unknown, rejected)).await?);
+        status = Some(
+            persist_send_progress(&managed.store, &progress(&ids, &facts, unknown, rejected))
+                .await?,
+        );
         if unknown || rejected {
             break;
         }
@@ -97,7 +121,10 @@ pub async fn send_text(claimed: ClaimedSend<'_>) -> Result<crate::BotSendResult,
     // The last iteration already wrote the terminal record; only an empty plan still needs one.
     let status = match status {
         Some(status) => status,
-        None => persist_send_progress(store, &progress(&ids, &facts, unknown, rejected)).await?,
+        None => {
+            persist_send_progress(&managed.store, &progress(&ids, &facts, unknown, rejected))
+                .await?
+        }
     };
     Ok(crate::BotSendResult {
         operation_id: operation_id.to_string(),
