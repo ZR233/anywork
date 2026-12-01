@@ -364,19 +364,18 @@ impl TurnObserver {
         );
         if let Some(attempt) = &effect.attempt
             && attempt.turn_id == *turn_id
+            && let AttemptOutcome::Committed(output) = &attempt.outcome
         {
-            if let AttemptOutcome::Committed(output) = &attempt.outcome {
-                self.call_ids
-                    .extend(output.tool_calls.iter().map(|call| call.call_id.clone()));
-                self.text = output
-                    .content
-                    .iter()
-                    .filter_map(|part| match part {
-                        ContextContent::Text { text } => Some(text.as_ref()),
-                        _ => None,
-                    })
-                    .collect();
-            }
+            self.call_ids
+                .extend(output.tool_calls.iter().map(|call| call.call_id.clone()));
+            self.text = output
+                .content
+                .iter()
+                .filter_map(|part| match part {
+                    ContextContent::Text { text } => Some(text.as_ref()),
+                    _ => None,
+                })
+                .collect();
         }
         let billing = commit
             .billing_for_turn(turn_id)
