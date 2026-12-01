@@ -1,5 +1,7 @@
 use futures::{SinkExt, StreamExt};
-use pl_provider_fixture::{FixtureServer, Protocol, Reply, Step, responses_text};
+use pl_provider_fixture::{
+    FixtureServer, Protocol, Reply, Step, gui_tool_scroll_script, responses_text,
+};
 use serde_json::json;
 
 #[tokio::test]
@@ -342,4 +344,120 @@ async fn chat_lua_running_receipt_returns_a_chat_wait_call() {
     let report = fixture.shutdown().await.unwrap();
     assert_eq!(report.consumed_steps, 0);
     assert!(report.requests[0].accepted);
+}
+
+#[tokio::test]
+async fn tool_scroll_requires_terminal_results_for_both_exact_calls() {
+    let fixture = FixtureServer::start(gui_tool_scroll_script(false, false))
+        .await
+        .unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("{}/responses", fixture.base_url());
+    let post = |input| {
+        client
+            .post(&url)
+            .json(&json!({"stream": true, "input": input}))
+    };
+    let prompt = json!({"role":"user","content":"Tool scroll short"});
+    let calls = post(json!([prompt])).send().await.unwrap();
+    assert_eq!(calls.status(), reqwest::StatusCode::OK);
+    let calls = calls.text().await.unwrap();
+    assert!(calls.contains("\"call_id\":\"scroll-call-short\""));
+    assert!(calls.contains("\"call_id\":\"scroll-call-read-second\""));
+    let initial_steps = fixture.live_status().consumed_steps;
+
+    let short = json!({"type":"function_call_output","call_id":"scroll-call-short","output":[
+        {"type":"input_text","text":"Command task:attempt:short exited with code 0."},
+        {"type":"input_text","text":"stdout:\nfirst read\n"}
+    ]});
+    let second = json!({"type":"function_call_output","call_id":"scroll-call-read-second","output":[
+        {"type":"input_text","text":"Command task:attempt:second exited with code -1."},
+        {"type":"input_text","text":"stdout:\nsecond read\n"}
+    ]});
+    let mut wrong_id = second.clone();
+    wrong_id["call_id"] = json!("scroll-call-read-second-other");
+    let mut missing_id = second.clone();
+    missing_id.as_object_mut().unwrap().remove("call_id");
+    for (case, item) in [
+        ("missing call ID", missing_id),
+        ("wrong call ID", wrong_id),
+        (
+            "missing task ID in status line",
+            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
+                "output":"Command exited with code 0.\nstdout:\nsecond read\n"}),
+        ),
+        (
+            "empty task ID in status line",
+            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
+                "output":"Command task: exited with code 0."}),
+        ),
+        (
+            "status line inside stdout",
+            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
+                "output":"stdout:\nCommand task:attempt:second exited with code 0."}),
+        ),
+        (
+            "non-numeric exit code",
+            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
+                "output":"Command task:attempt:second exited with code zero."}),
+        ),
+    ] {
+        let reply = post(json!([prompt, short, item])).send().await.unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::BAD_REQUEST, "{case}");
+    }
+    assert_eq!(fixture.live_status().consumed_steps, initial_steps);
+
+    // A legacy foreground result can accompany a running sibling. Only that
+    // sibling's receipt supplies the task ID for wait, even after another wakes it.
+    let running = json!({"type":"function_call_output","call_id":"scroll-call-read-second",
+        "output":"{\"taskId\":\"task:attempt:second\",\"toolName\":\"exec_command\",\"status\":\"running\"}"});
+    let running_call = json!({"type":"function_call","call_id":"scroll-call-read-second",
+        "name":"exec_command","arguments":"{}"});
+    let other_delivery = json!({"role":"user","content":
+        "Task task:attempt:other for tool exec_command finished: Succeeded."});
+    for legacy in [
+        "{\"exitCode\":0}",
+        "result:\n{\"state\":{\"kind\":\"final\",\"data\":{\"result\":{\"kind\":\"failed\"}}}}",
+    ] {
+        let finished =
+            json!({"type":"function_call_output","call_id":"scroll-call-short","output":legacy});
+        let reply = post(json!([
+            prompt,
+            finished,
+            running_call,
+            running,
+            other_delivery
+        ]))
+        .send()
+        .await
+        .unwrap();
+        assert_eq!(reply.status(), reqwest::StatusCode::OK);
+        let wire = reply.text().await.unwrap();
+        let wait = wire
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok())
+            .find(|event| {
+                event["type"] == "response.output_item.done" && event["item"]["name"] == "wait"
+            })
+            .unwrap();
+        let arguments: serde_json::Value =
+            serde_json::from_str(wait["item"]["arguments"].as_str().unwrap()).unwrap();
+        assert_eq!(arguments["taskIds"], json!(["task:attempt:second"]));
+        assert_eq!(fixture.live_status().consumed_steps, initial_steps);
+    }
+
+    let reply = post(json!([prompt, short, second])).send().await.unwrap();
+    let status = reply.status();
+    let wire = reply.text().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::OK,
+        "two foreground results: {wire}"
+    );
+    assert!(wire.contains("Tool scroll short following paragraph 0."));
+    assert_eq!(
+        fixture.shutdown().await.unwrap().consumed_steps,
+        initial_steps + 1
+    );
 }
