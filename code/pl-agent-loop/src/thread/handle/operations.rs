@@ -230,7 +230,7 @@ impl ThreadHandle {
             permission_leases: Default::default(),
             stopping_turn: None,
             driver: if resumed {
-                input::ExecutionDriver::Stopped
+                input::ExecutionDriver::Restored
             } else {
                 input::ExecutionDriver::Idle
             },

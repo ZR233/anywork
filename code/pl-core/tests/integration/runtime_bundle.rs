@@ -617,6 +617,69 @@ async fn quiescent(thread: &ThreadHandle) {
 }
 
 #[tokio::test]
+async fn held_wake_reconciles_a_restored_queue_and_retains_an_explicit_pause() {
+    let old = ThreadHandle::start_current("restore-held".into(), None).unwrap();
+    old.submit_input(queued_input("saved"), None).await.unwrap();
+    let current = old
+        .capture_current(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    old.close().await.unwrap();
+
+    let (requests, mut seen) = mpsc::unbounded_channel();
+    let thread = ThreadHandle::restore_current(
+        current,
+        Some(DynModelSession::new(HoldProbe {
+            requests,
+            first: None,
+        })),
+    )
+    .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    thread.pause_execution().await.unwrap();
+    thread
+        .wake_execution_held(&hold, input_driver())
+        .await
+        .unwrap();
+    thread.release_execution_hold(&hold).await.unwrap();
+    assert!(matches!(
+        thread.snapshot().input_execution,
+        pl_core::thread::input::InputExecution::Paused
+    ));
+
+    // 再次从停服前的 Current 装配，复用原输入身份与下一代运行包。
+    let current = thread
+        .capture_current(tokio_util::sync::CancellationToken::new())
+        .await
+        .unwrap();
+    thread.close().await.unwrap();
+    let (requests, mut resumed) = mpsc::unbounded_channel();
+    let thread = ThreadHandle::restore_current(
+        current,
+        Some(DynModelSession::new(HoldProbe {
+            requests,
+            first: None,
+        })),
+    )
+    .unwrap();
+    let hold = thread.hold_execution().await.unwrap();
+    thread
+        .wake_execution_held(&hold, input_driver())
+        .await
+        .unwrap();
+    quiescent(&thread).await;
+    assert!(seen.try_recv().is_err());
+    assert!(resumed.try_recv().is_err());
+    thread.release_execution_hold(&hold).await.unwrap();
+    let (records, _) = tokio::time::timeout(std::time::Duration::from_secs(5), resumed.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(records.iter().any(|id| id == "input:saved"));
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn execution_hold_keeps_both_queues_out_of_the_old_bundle() {
     use pl_core::thread::{ExecutionHoldState, RuntimeApplication, extensions::ApplicationUpdate};
 

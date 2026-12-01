@@ -26,6 +26,21 @@ impl ThreadHandle {
         response.await.map_err(|_| ThreadError::Closed)?
     }
 
+    /// Prepares a newly restored owner's driver to process its saved queue after this hold
+    /// releases. The hold still fences execution, and an explicit user stop is preserved.
+    pub async fn wake_execution_held(
+        &self,
+        hold: &ExecutionHold,
+        options: input::InputDriverOptions,
+    ) -> Result<(), ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.user_commands
+            .send(UserCommand::WakeExecutionHeld(*hold, options, reply))
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
     /// Accepts a typed, idempotent Resume control without manufacturing user input.
     pub async fn resume_execution(
         &self,

@@ -49,6 +49,11 @@ pub(in crate::thread) enum UserCommand {
     ),
     PauseExecution(oneshot::Sender<()>),
     HoldExecution(oneshot::Sender<Result<ExecutionHold, ThreadError>>),
+    WakeExecutionHeld(
+        ExecutionHold,
+        input::InputDriverOptions,
+        oneshot::Sender<Result<(), ThreadError>>,
+    ),
     ReleaseExecutionHold(ExecutionHold, oneshot::Sender<Result<(), ThreadError>>),
     /// Pauses queued work, stops any active execution (including Preparing), and settles once idle.
     DrainExecution(oneshot::Sender<Result<(), ThreadError>>),
@@ -106,7 +111,9 @@ impl UserCommand {
                 let _ = reply.send(());
             }
             Self::HoldExecution(reply) => closed(reply),
-            Self::ReleaseExecutionHold(_, reply) | Self::DrainExecution(reply) => closed(reply),
+            Self::ReleaseExecutionHold(_, reply)
+            | Self::WakeExecutionHeld(_, _, reply)
+            | Self::DrainExecution(reply) => closed(reply),
             Self::BeginIdleClose { admitted, .. } => {
                 let _ = admitted.send(false);
             }

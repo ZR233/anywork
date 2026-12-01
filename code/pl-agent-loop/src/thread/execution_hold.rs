@@ -76,6 +76,20 @@ impl Owner {
         Ok(())
     }
 
+    pub(super) fn wake_execution_held(
+        &mut self,
+        hold: ExecutionHold,
+        options: input::InputDriverOptions,
+    ) -> Result<(), ThreadError> {
+        self.check_execution_hold(Some(hold))?;
+        if self.interrupt.is_closing() || self.state.lifecycle != ThreadLifecycle::Open {
+            return Err(ThreadError::Closed);
+        }
+        self.driver.wake_restored(options);
+        self.publish_snapshot();
+        Ok(())
+    }
+
     pub(super) fn check_execution_hold(
         &self,
         hold: Option<ExecutionHold>,
