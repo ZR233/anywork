@@ -14,6 +14,12 @@ use super::definition::{
 static CATALOG: OnceLock<std::result::Result<Vec<BuiltinAgentDefinition>, AgentCatalogError>> =
     OnceLock::new();
 
+const MAIN_INSTRUCTIONS: &str = concat!(
+    include_str!("prompts/main_role.md"),
+    "\n",
+    include_str!("prompts/main.md")
+);
+
 const DECLARATIONS: [Declaration; 6] = [
     Declaration {
         id: "executor",
@@ -62,7 +68,7 @@ const DECLARATIONS: [Declaration; 6] = [
         display_name: "主智能体",
         description: "接收用户请求并对整体任务负责。",
         when_to_use: "普通 Studio 会话的用户入口。",
-        instructions: include_str!("prompts/main.md"),
+        instructions: MAIN_INSTRUCTIONS,
         workspace_mode: None,
     },
     Declaration {

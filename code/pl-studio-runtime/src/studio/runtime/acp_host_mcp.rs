@@ -130,6 +130,10 @@ fn instruction_base(
             "root"
         },
     );
+    if identity.parent_agent_id.is_none() {
+        text.push('\n');
+        text.push_str(include_str!("../../agent/prompts/main_role.md"));
+    }
     for block in [&config.base_override, &config.developer, &config.user] {
         if !block.trim().is_empty() {
             text.push('\n');
@@ -440,7 +444,9 @@ impl HostMcp {
         instructions.push_str(
             "\nBefore dispatch, call `anywork_list_agent_profiles` for the enabled Profile IDs \
              and their backends. Use the exact ID as `profileId` in `anywork_spawn_agent`. \
-             Provide a short `taskSummary` (1–80 characters) and the complete `message`. \
+             Provide a short `taskSummary` (1–80 characters) and a `message` stating the goal \
+             and constraints; detailed context may be in a file whose purpose and version are \
+             clear and that the recipient can access. \
              For an ACP Profile, set options through `acpConfig` only when needed. \
              A fixed Native Profile uses its configured route without `modelSelection`.\n",
         );
