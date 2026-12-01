@@ -233,6 +233,7 @@ pub enum InputExecution {
 pub(super) enum ExecutionDriver {
     Idle,
     Active(InputDriverOptions),
+    Restored,
     Stopped,
     Failed(Arc<ThreadError>),
 }
@@ -241,7 +242,7 @@ impl ExecutionDriver {
     pub(super) fn options(&self) -> Option<InputDriverOptions> {
         match self {
             Self::Active(options) => Some(*options),
-            Self::Idle | Self::Stopped | Self::Failed(_) => None,
+            Self::Idle | Self::Restored | Self::Stopped | Self::Failed(_) => None,
         }
     }
 
@@ -257,9 +258,19 @@ impl ExecutionDriver {
     }
 
     pub(super) fn wake(&mut self, options: InputDriverOptions) {
-        if matches!(self, Self::Idle | Self::Active(_)) {
+        if self.allows_immediate_work() {
             self.enable(options);
         }
+    }
+
+    pub(super) fn wake_restored(&mut self, options: InputDriverOptions) {
+        if matches!(self, Self::Restored) {
+            self.enable(options);
+        }
+    }
+
+    pub(super) fn allows_immediate_work(&self) -> bool {
+        matches!(self, Self::Idle | Self::Active(_))
     }
 
     pub(super) fn stop(&mut self) {

@@ -528,10 +528,7 @@ impl Owner {
                 if reopen_settling
                     && !matches!(run.reply, RunReply::Step(_))
                     && completion.outcome == TurnOutcome::Completed
-                    && !matches!(
-                        self.driver,
-                        input::ExecutionDriver::Stopped | input::ExecutionDriver::Failed(_)
-                    ) =>
+                    && self.driver.allows_immediate_work() =>
             {
                 run.phase = RunPhase::NextStep {
                     content: Vec::new(),
@@ -1375,10 +1372,7 @@ impl Owner {
                     )
                     && !self.interrupt.is_closing()
                     && self.stopping_turn.is_none()
-                    && !matches!(
-                        self.driver,
-                        input::ExecutionDriver::Stopped | input::ExecutionDriver::Failed(_)
-                    )
+                    && self.driver.allows_immediate_work()
                     && !run.input.max_model_steps.reached(run.steps)
                     && self.has_pending_immediate_inputs()
                     && !self.has_pending_model_switch()
@@ -1635,10 +1629,7 @@ impl Owner {
                     && output.turn_action == crate::model::ModelTurnAction::Finish
                 {
                     if !run.input.max_model_steps.reached(run.steps)
-                        && !matches!(
-                            self.driver,
-                            input::ExecutionDriver::Stopped | input::ExecutionDriver::Failed(_)
-                        )
+                        && self.driver.allows_immediate_work()
                         && self.has_pending_immediate_inputs()
                         && !self.has_pending_model_switch()
                     {

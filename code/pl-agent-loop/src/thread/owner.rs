@@ -675,6 +675,9 @@ impl Owner {
             UserCommand::HoldExecution(reply) => {
                 let _ = reply.send(self.hold_execution());
             }
+            UserCommand::WakeExecutionHeld(hold, options, reply) => {
+                let _ = reply.send(self.wake_execution_held(hold, options));
+            }
             UserCommand::ReleaseExecutionHold(hold, reply) => {
                 let _ = reply.send(self.release_execution_hold(hold));
             }
