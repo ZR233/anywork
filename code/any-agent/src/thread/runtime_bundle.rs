@@ -690,8 +690,24 @@ mod tests {
 
     #[tokio::test]
     async fn assigned_installation_failure_does_not_fail_another_candidates_waiter() {
+        assert_waiter_keeps_its_own_candidate(false).await;
+    }
+
+    #[tokio::test]
+    async fn first_restored_turn_does_not_lose_another_candidates_waiter() {
+        assert_waiter_keeps_its_own_candidate(true).await;
+    }
+
+    async fn assert_waiter_keeps_its_own_candidate(restored: bool) {
         tokio::time::timeout(Duration::from_secs(5), async {
             let host = AgentHost::start_current("candidate-queue".into(), None).unwrap();
+            let host = if restored {
+                let saved = host.export_state().await.unwrap();
+                host.close().await.unwrap();
+                AgentHost::restore_current(saved.into_current(), None).unwrap()
+            } else {
+                host
+            };
             let first = HeldOpen::default();
             let second = HeldOpen::default();
             let first_receipt = host
@@ -749,6 +765,12 @@ mod tests {
                         snapshot.input_execution,
                         input::InputExecution::Failed { .. }
                     ));
+                    if restored {
+                        assert!(matches!(
+                            snapshot.input_execution,
+                            input::InputExecution::Paused
+                        ));
+                    }
                     break;
                 }
             }

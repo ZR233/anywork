@@ -220,6 +220,40 @@ struct TurnObserver {
     done: bool,
 }
 
+fn pending_input_error(snapshot: &ThreadSnapshot, input_id: &str) -> Option<TurnStreamError> {
+    if snapshot.lifecycle != ThreadLifecycle::Open
+        || !snapshot
+            .inputs
+            .iter()
+            .any(|input| input.input.id == input_id && input.state == InputState::Pending)
+    {
+        return None;
+    }
+    let source = match snapshot.input_installations.get(input_id) {
+        Some(InputInstallation::Failed(error)) => Some(error),
+        // The candidate can settle even if a restored Turn put the input driver back on pause.
+        Some(InputInstallation::Waiting { .. }) => return None,
+        None => match &snapshot.input_execution {
+            InputExecution::Failed { error } => Some(error),
+            _ => None,
+        },
+    };
+    if let Some(source) = source {
+        Some(TurnStreamError::InputBlocked {
+            input_id: input_id.to_owned(),
+            source: source.clone(),
+        })
+    } else if matches!(snapshot.input_execution, InputExecution::Paused)
+        && snapshot.execution.is_none()
+    {
+        Some(TurnStreamError::InputPaused {
+            input_id: input_id.to_owned(),
+        })
+    } else {
+        None
+    }
+}
+
 impl TurnObserver {
     async fn next(&mut self) -> Option<Result<TurnStreamItem, TurnStreamError>> {
         loop {
@@ -278,38 +312,8 @@ impl TurnObserver {
     }
 
     fn observe_input(&mut self, snapshot: &ThreadSnapshot) {
-        self.blocked = None;
-        if snapshot.lifecycle != ThreadLifecycle::Open
-            || !snapshot
-                .inputs
-                .iter()
-                .any(|input| input.input.id == self.input_id && input.state == InputState::Pending)
-        {
-            return;
-        }
-        let source = match snapshot.input_installations.get(&self.input_id) {
-            Some(InputInstallation::Failed(error)) => Some(error),
-            Some(InputInstallation::Waiting { .. }) => None,
-            None => match &snapshot.input_execution {
-                InputExecution::Failed { error } => Some(error),
-                _ => None,
-            },
-        };
-        let error = if let Some(source) = source {
-            TurnStreamError::InputBlocked {
-                input_id: self.input_id.clone(),
-                source: source.clone(),
-            }
-        } else if matches!(snapshot.input_execution, InputExecution::Paused)
-            && snapshot.execution.is_none()
-        {
-            TurnStreamError::InputPaused {
-                input_id: self.input_id.clone(),
-            }
-        } else {
-            return;
-        };
-        self.blocked = Some((snapshot.commit_sequence, error));
+        self.blocked = pending_input_error(snapshot, &self.input_id)
+            .map(|error| (snapshot.commit_sequence, error));
     }
 
     fn commit(&mut self, commit: &AgentCommittedEvent) -> Result<(), TurnStreamError> {
@@ -470,5 +474,52 @@ impl TurnObserver {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod input_wait_tests {
+    use super::*;
+    use crate::{
+        context::OpaquePayload,
+        thread::input::{InputPurpose, ThreadInput},
+    };
+
+    #[test]
+    fn pending_candidate_outlives_restored_driver_pause_and_delivers_its_failure() {
+        let id = "waiting-for-restored-route";
+        let mut snapshot = ThreadSnapshot {
+            input_execution: InputExecution::Paused,
+            inputs: Arc::from([InputRecord {
+                accepted_sequence: 1,
+                input: ThreadInput {
+                    id: id.into(),
+                    purpose: InputPurpose::Queued,
+                    payload: OpaquePayload::text(id),
+                    context: Vec::new(),
+                },
+                ordinal: 1,
+                revision: 1,
+                state: InputState::Pending,
+            }]),
+            input_installations: Arc::new(
+                [(id.into(), InputInstallation::Waiting { generation: 2 })].into(),
+            ),
+            ..Default::default()
+        };
+        assert!(pending_input_error(&snapshot, id).is_none());
+        let failure = Arc::new(ThreadError::StaleRuntimeBundle);
+        Arc::make_mut(&mut snapshot.input_installations)
+            .insert(id.into(), InputInstallation::Failed(failure.clone()));
+        assert!(matches!(
+            pending_input_error(&snapshot, id),
+            Some(TurnStreamError::InputBlocked { input_id, source })
+                if input_id == id && Arc::ptr_eq(&source, &failure)
+        ));
+        Arc::make_mut(&mut snapshot.input_installations).clear();
+        assert!(matches!(
+            pending_input_error(&snapshot, id),
+            Some(TurnStreamError::InputPaused { input_id }) if input_id == id
+        ));
     }
 }
