@@ -1,4 +1,5 @@
 import '../support/test_app_lifecycle.dart';
+import '../support/pump_client_future.dart';
 
 import 'dart:async';
 
@@ -27,7 +28,7 @@ Finder _historyTrigger() => find.byKey(
 void main() {
   testWidgets('仅打开面板显式读取一次，列表显示对端原值', (tester) async {
     final harness = await _HistoryHarness.create(listSessions: true);
-    addTearDown(harness.close);
+    addTearDown(() => harness.close(tester));
     harness.port.listValue = AcpListSessionsResponseView(
       sessions: [
         AcpSessionInfoView(
@@ -67,7 +68,7 @@ void main() {
 
   testWidgets('无 listSessions 能力不请求；未知能力说明可见', (tester) async {
     final harness = await _HistoryHarness.create(listSessions: false);
-    addTearDown(harness.close);
+    addTearDown(() => harness.close(tester));
     await tester.pumpWidget(harness.scope(operations: harness.operations()));
     await tester.pumpAndSettle();
     expect(
@@ -83,7 +84,7 @@ void main() {
       listSessions: true,
       initialize: false,
     );
-    addTearDown(harness.close);
+    addTearDown(() => harness.close(tester));
     await tester.pumpWidget(harness.scope(operations: harness.operations()));
     await tester.pumpAndSettle();
     expect(
@@ -128,7 +129,7 @@ void main() {
 
   testWidgets('Owner Provider异步完成后按钮启用但不自动读取', (tester) async {
     final harness = await _HistoryHarness.create(listSessions: true);
-    addTearDown(harness.close);
+    addTearDown(() => harness.close(tester));
     final owner = Completer<AcpConversationSession>();
     await tester.pumpWidget(
       harness.scope(
@@ -156,7 +157,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
 
     final harness = await _HistoryHarness.create(listSessions: true);
-    addTearDown(harness.close);
+    addTearDown(() => harness.close(tester));
     harness.port.listValue = AcpListSessionsResponseView(
       sessions: [
         AcpSessionInfoView(
@@ -215,12 +216,19 @@ void main() {
 }
 
 final class _HistoryHarness {
-  _HistoryHarness(this.client, this.port, this.owner, this.source);
+  _HistoryHarness(
+    this.client,
+    this.port,
+    this.owner,
+    this.source,
+    this._transport,
+  );
 
   final AnyworkClient client;
   final ControlledAcpBusinessPort port;
   final AcpConversationSession owner;
   final ControlledAcpObservation source;
+  final TestConversationTransport _transport;
   final openCalls = <(String, AcpRemoteSessionId, bool, String?)>[];
   final listCalls = <(String, String?)>[];
 
@@ -277,8 +285,9 @@ final class _HistoryHarness {
       ],
     ]);
     final port = ControlledAcpBusinessPort()..sources.add(source);
+    final transport = TestConversationTransport();
     final client = testAnyworkClient(
-      transport: TestConversationTransport(),
+      transport: transport,
       clientId: 'external-history-test',
       acpBusinessPort: port,
     );
@@ -296,7 +305,7 @@ final class _HistoryHarness {
         (state) => state.ready || state.error != null || state.observationEnded,
       );
     }
-    return _HistoryHarness(client, port, owner, source);
+    return _HistoryHarness(client, port, owner, source, transport);
   }
 
   void emit(AcpSessionEventView event) {
@@ -338,5 +347,23 @@ final class _HistoryHarness {
     ),
   );
 
-  void close() => source.requestClose();
+  Future<void> close(WidgetTester tester) async {
+    await tester.pumpWidget(const SizedBox.shrink());
+    final budget = testCloseBudget();
+    final clientReport = await pumpClientFuture(
+      tester,
+      client.close(budget: budget),
+      'close external history Client',
+    );
+    final rootReport = await pumpClientFuture(
+      tester,
+      _transport.lifecycleScope.close(budget: budget),
+      'close external history lifecycle root',
+    );
+    final details =
+        'Client:\n${describeTestCloseReport(clientReport)}\n'
+        'Lifecycle root:\n${describeTestCloseReport(rootReport)}';
+    expect(clientReport.complete, isTrue, reason: details);
+    expect(rootReport.complete, isTrue, reason: details);
+  }
 }
