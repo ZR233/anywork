@@ -18,8 +18,6 @@ class TimelineImageView extends StatefulWidget {
     required this.active,
     required this.imageIdentity,
     this.bytes,
-    this.width,
-    this.height,
     this.error,
     this.onRetry,
   });
@@ -30,8 +28,6 @@ class TimelineImageView extends StatefulWidget {
   final bool active;
   final Object imageIdentity;
   final Uint8List? bytes;
-  final int? width;
-  final int? height;
   final Object? error;
   final VoidCallback? onRetry;
 
@@ -49,6 +45,11 @@ class _TimelineImageViewState extends State<TimelineImageView> {
     size: _compactSize,
     child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
   );
+  static const _loading = SizedBox.square(
+    dimension: 120,
+    child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+  );
+  static const _pendingFrame = Center(child: Icon(Icons.image_outlined));
 
   MemoryImage? _imageProvider;
 
@@ -89,38 +90,25 @@ class _TimelineImageViewState extends State<TimelineImageView> {
       );
     }
     final provider = _imageProvider;
-    final width = widget.width;
-    final height = widget.height;
     final compact = TimelineToolItemScope.usesCompactImageResult(
       context,
       itemId: widget.itemId,
     );
-    if (provider == null || width == null || height == null) {
-      return compact
-          ? _compactLoading
-          : const SizedBox.square(
-              dimension: 120,
-              child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
-            );
-    }
+    if (provider == null) return compact ? _compactLoading : _loading;
     if (compact) return _compactThumbnail(context, provider);
-    // Thumbnail states own the bounded image cell. Errors above are text, not
-    // thumbnails, and must grow within the attachment Wrap's available width.
+    // The read and the first decoded frame share the same footprint.
     return SizedBox.square(
       dimension: 120,
       child: InkWell(
         key: StudioDriverKeys.viewImageThumbnail(widget._displayId),
         onTap: widget.active ? () => _showOriginal(context, provider) : null,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxHeight: 360),
-          child: Image(
-            key: ValueKey(widget.imageIdentity),
-            image: ResizeImage.resizeIfNeeded(720, null, provider),
-            fit: BoxFit.contain,
-            width: width.toDouble(),
-            height: height.toDouble(),
-            errorBuilder: _decodeFailure,
-          ),
+        child: Image(
+          key: ValueKey(widget.imageIdentity),
+          image: ResizeImage.resizeIfNeeded(720, null, provider),
+          fit: BoxFit.contain,
+          errorBuilder: _decodeFailure,
+          frameBuilder: (context, child, frame, _) =>
+              frame == null ? _pendingFrame : child,
         ),
       ),
     );
@@ -136,7 +124,7 @@ class _TimelineImageViewState extends State<TimelineImageView> {
           toolPathBasename(widget.attachment.filename) ??
           context.l10n.timelineToolNameViewImage,
       errorBuilder: _decodeFailure,
-      frameBuilder: (context, child, _, _) => SizedBox.fromSize(
+      frameBuilder: (context, child, frame, _) => SizedBox.fromSize(
         size: _compactSize,
         child: Material(
           color: colors.surfaceContainerLow,
@@ -151,7 +139,7 @@ class _TimelineImageViewState extends State<TimelineImageView> {
             onTap: widget.active
                 ? () => _showOriginal(context, provider)
                 : null,
-            child: child,
+            child: frame == null ? _pendingFrame : child,
           ),
         ),
       ),

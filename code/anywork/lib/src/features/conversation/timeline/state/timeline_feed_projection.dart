@@ -294,8 +294,18 @@ ChatItemPresentation _payload(
     return _fallback(id, error.message, raw, time);
   }
   final bodies = {for (final body in decoded.bodies) body.key: body};
+  final stored = {for (final ref in refs) (ref.bodyId, ref.bodyKey): ref};
+  final bound = <BodyRef>{};
+  for (final body in decoded.bodies) {
+    // Migrated history may store a different physical key for the same field.
+    // Keep the manifest key for presentation and the typed ref for reads.
+    if (stored[body.storedBodyIdentity] case final ref?) {
+      bodies[body.key] = _body(ref, key: body.key);
+      bound.add(ref);
+    }
+  }
   for (final ref in refs) {
-    bodies[ref.bodyKey] = _body(ref);
+    if (!bound.contains(ref)) bodies[ref.bodyKey] = _body(ref);
   }
   for (final entry in inline.entries) {
     if (bodies[entry.key]?.hasInline != true &&

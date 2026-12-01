@@ -1,20 +1,26 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/theme/material3_theme.dart';
+import 'package:anywork/src/domain/models/timeline_commands.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/connectors/completion_run_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/live_status/live_status_bar.dart';
 import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.dart';
+import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../support/conversation_feed_fixtures.dart';
+import '../support/chat_fixtures.dart';
 import '../support/pump_client_future.dart';
 import '../support/recording_demo_transport.dart';
 import '../support/test_app_lifecycle.dart';
@@ -352,6 +358,47 @@ void main() {
         if (!member.isCompleted) member.complete(const []);
       });
       feed.onLoadMembers = (_, _) => member.future;
+      final receipt = jsonEncode([
+        {
+          'fileDisplay': {
+            'caption': 'Delivery files',
+            'files': [
+              {
+                'status': 'ready',
+                'filename': 'notes.md',
+                'modality': 'file',
+                'resource': {
+                  'id': 'artifact-notes',
+                  'contentDigest': 'sha256:${'0' * 64}',
+                  'byteLen': 8,
+                  'mediaType': 'text/markdown',
+                },
+                'origin': {'kind': 'archive'},
+              },
+            ],
+          },
+        },
+      ]);
+      final file = chatPresentation(
+        'msg:4',
+        type: 'tool',
+        contract: 'anywork.event/1',
+        data: {
+          'invocation': {
+            'toolCallId': 'file-call',
+            'name': 'show_files',
+            'presentationContract': 'builtin.show_files@1',
+          },
+          'state': {'kind': 'succeeded'},
+        },
+        bodies: [
+          {
+            'key': 'tool.output-artifacts',
+            'byteLength': utf8.encode(receipt).length,
+            'inlineText': receipt,
+          },
+        ],
+      );
       feed.emit(
         ConversationTimeline(
           patch: TimelineAppend(
@@ -366,9 +413,20 @@ void main() {
                 summary: 'Completed work',
                 status: WorkGroupStatus.completed,
               ),
+              TimelineStandaloneTool(
+                id: 'msg:4',
+                seq: 4,
+                callId: 'file-call',
+                toolName: 'show_files',
+                presentationContract: 'builtin.show_files@1',
+                state: 'succeeded',
+                summary: 'Show files',
+                payloadJson: file.raw!,
+                bodies: const [],
+              ),
               feedAssistant(
-                'msg:4',
-                4,
+                'msg:5',
+                5,
                 'Final answer from turn 1',
                 turnId: 'turn-1',
               ),
@@ -379,17 +437,44 @@ void main() {
       status(const LiveStatusIdle());
       await pumpClientUntil(
         tester,
-        () => find.byType(CompletionRunView).evaluate().isNotEmpty,
-        'sealed work rendered',
+        () => find
+            .byKey(StudioDriverKeys.timelineRow('msg:4'))
+            .evaluate()
+            .isNotEmpty,
+        'file row inserted alongside the sealed work group',
       );
+      expect(find.byType(CompletionRunView), findsOneWidget);
+      expect(find.text('notes.md'), findsOneWidget);
+      expect(feed.bodyRequests, isEmpty);
       expect(lease.controller.messages.map((row) => row.id), [
         'msg:1',
         'work:2',
         'msg:4',
+        'msg:5',
       ]);
       expect(lease.controller.messages.first, same(input));
       expect(lease.appliedSets, 1);
       expect(feed.memberRequests, isEmpty);
+      final fileContent = find.descendant(
+        of: find.byKey(StudioDriverKeys.timelineRow('msg:4')),
+        matching: find.byType(ChatItemView),
+      );
+      final renderedFile = tester.widget<ChatItemView>(fileContent);
+      await pumpClientFuture(
+        tester,
+        graph.timeline.enterHistory(_threadId),
+        'pause live following',
+      );
+      final timeline = find.byType(TimelineView);
+      await pumpClientUntil(
+        tester,
+        () =>
+            tester.widget<TimelineView>(timeline).view.mode ==
+            TimelineDisplayMode.history,
+        'published history mode',
+      );
+      expect(tester.widget<ChatItemView>(fileContent), same(renderedFile));
+      expect(find.text('notes.md'), findsOneWidget);
 
       final disclosure = find.byKey(
         const ValueKey('completion-run-header:work:2'),

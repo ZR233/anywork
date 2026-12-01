@@ -778,8 +778,88 @@ mod tool_data_tests {
 #[cfg(test)]
 mod file_display_wire_tests {
     use super::*;
+    use crate::history::{
+        HistoryEvent, HistoryEventKind, HistoryTimelineRole, decode_event_envelope,
+    };
+    use crate::studio::runtime::chat_item::{atom, build_event_from_draft, completion_draft};
     use pl_agent_tool::{ToolData, ToolResult};
     use pl_core::{context::ContextContent, tool::ToolOutput};
+    use serde_json::json;
+
+    #[test]
+    fn file_display_delivers_small_receipts_with_the_timeline_row() -> anyhow::Result<()> {
+        for (message, inline) in [
+            ("unavailable".to_owned(), true),
+            ("长".repeat(crate::history::INLINE_BODY_MAX_BYTES), false),
+        ] {
+            let detail = json!({
+                "fileDisplay": {
+                    "caption": "交付文件",
+                    "files": [{"status": "failed", "filename": "notes.md", "message": message}]
+                }
+            });
+            let delivery = ToolDelivery {
+                target: Default::default(),
+                call_id: "show-files-call".into(),
+                tool_id: "show_files".into(),
+                output: ToolOutput::new(
+                    ToolResult::new(ToolData::Absent, Vec::new()).with_details(detail.clone()),
+                ),
+                delivered_context: Vec::new(),
+                outcome: ToolOutcome::Succeeded,
+                cancellation_cause: None,
+            };
+            let state = terminal(&delivery, 42)?;
+            let item = ExecutionItem::new(
+                "show-files-item".into(),
+                crate::ItemStamp {
+                    thread_id: "thread".into(),
+                    turn_id: "turn".into(),
+                    ordinal: 1,
+                    revision: 1,
+                    created_at: 1,
+                    updated_at: 42,
+                },
+                ExecutionShape::Tool(ThreadToolItem::new(
+                    ThreadToolInvocation::new(delivery.call_id, delivery.tool_id, "{}".into())
+                        .with_presentation_contract(Some(
+                            pl_tool::file_display::FILE_DISPLAY_PRESENTATION.into(),
+                        )),
+                    state,
+                )),
+            );
+            let draft = completion_draft(&item, 1, "database", None)?;
+            let mut event = HistoryEvent::new(
+                "finished-file-display",
+                HistoryEventKind::ToolCompleted,
+                HistoryTimelineRole::Boundary,
+                42000,
+            );
+            build_event_from_draft(&mut event, &atom(&item), &draft, "database", Vec::new())?;
+            let envelope = decode_event_envelope(&event.to_record())?;
+            let receipt = envelope
+                .bodies
+                .iter()
+                .find(|body| body.key == "tool.output-artifacts")
+                .expect("the file receipt belongs to the completed event");
+            assert_eq!(receipt.reference.is_none(), inline);
+            let text = if let Some(text) = receipt.inline_text.as_deref() {
+                text
+            } else {
+                let body = event
+                    .bodies
+                    .iter()
+                    .find(|body| body.body_key == "tool.output-artifacts")
+                    .expect("the large receipt is stored as a body");
+                std::str::from_utf8(&body.bytes)?
+            };
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(text)?,
+                json!([detail])
+            );
+        }
+        Ok(())
+    }
 
     #[test]
     fn file_display_rust_fixture_survives_product_projection() {

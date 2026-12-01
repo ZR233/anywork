@@ -1,23 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
 import 'package:anywork_client/models.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../platform/local_file_dialogs.dart';
-import '../state/timeline_file_presentation.dart';
-import '../state/timeline_display_unit.dart';
-import 'file_reading_panel.dart';
-import 'timeline_feed_body_connector.dart';
-import '../state/timeline_image_resources.dart';
 import '../state/chat_item_presentation.dart';
+import '../state/timeline_display_unit.dart';
+import '../state/timeline_file_presentation.dart';
+import '../state/timeline_image_resources.dart';
 import '../tools/tool_item_registry.dart';
 import '../widgets/content_layout_witness.dart';
 import '../widgets/timeline_attachments_view.dart';
 import '../widgets/timeline_image_view.dart';
+import 'file_reading_panel.dart';
+import 'timeline_feed_body_connector.dart';
 
 /// Mounted media borrows a lease-owned attempt. The item reference ledger, not
 /// widget mount/unmount, determines when shared bytes are released.
@@ -45,7 +45,7 @@ class TimelineImageConnector extends StatefulWidget {
 
 class _TimelineImageConnectorState extends State<TimelineImageConnector> {
   late TimelineImageResource _resource;
-  Future<(Uint8List, int, int)>? _read;
+  late Future<Uint8List> _read;
 
   ThreadAttachmentView get _attachment => widget.attachment;
   bool get _isTool => widget.isTool;
@@ -86,7 +86,7 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     });
   }
 
-  Future<(Uint8List, int, int)> _startThumbnail() {
+  Future<Uint8List> _startThumbnail() {
     final read = _thumbnail();
     // Retry may fail before the next frame installs FutureBuilder's listener.
     // Observe immediately without changing the future/error presented by UI.
@@ -94,7 +94,7 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     return read;
   }
 
-  Future<(Uint8List, int, int)> _thumbnail() async {
+  Future<Uint8List> _thumbnail() async {
     final isActive = widget.isActive;
     final resource = _resource;
     if (!isActive()) {
@@ -105,20 +105,7 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
     if (!isActive() || !resource.owns(attempt)) {
       throw StateError('The image read no longer belongs to this display');
     }
-    final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
-    try {
-      final descriptor = await ui.ImageDescriptor.encoded(buffer);
-      try {
-        if (!isActive() || !resource.owns(attempt)) {
-          throw StateError('The decoded image is no longer current');
-        }
-        return (bytes, descriptor.width, descriptor.height);
-      } finally {
-        descriptor.dispose();
-      }
-    } finally {
-      buffer.dispose();
-    }
+    return bytes;
   }
 
   void _retry() {
@@ -128,20 +115,16 @@ class _TimelineImageConnectorState extends State<TimelineImageConnector> {
 
   @override
   Widget build(BuildContext context) {
-    _read ??= _startThumbnail();
-    return FutureBuilder<(Uint8List, int, int)>(
+    return FutureBuilder<Uint8List>(
       future: _read,
       builder: (context, snapshot) {
-        final image = snapshot.data;
         return TimelineImageView(
           itemId: widget.itemId,
           attachment: _attachment,
           isTool: _isTool,
           active: widget.isActive(),
           imageIdentity: (widget.resources.threadId, _attachment.id),
-          bytes: image?.$1,
-          width: image?.$2,
-          height: image?.$3,
+          bytes: snapshot.data,
           error: snapshot.error,
           onRetry: _retry,
         );
@@ -178,16 +161,100 @@ class _TimelineAttachmentsConnectorState
   bool _loading = false;
   final Set<String> _busyIds = {};
   final Map<String, String> _operationErrors = {};
+  ({TimelineImageResources resources, String itemId, String? callId})?
+  _itemBinding;
+  late Object _source;
   int _generation = 0;
-  TimelineFeedContent? _content;
+  TimelineFeedBodyReader? _reader;
   TimelineExpansionIntent? _group;
-  ChatBodyPresentation? _deferredBody;
-  int? _deferredGeneration;
+  Object? _groupGeneration;
   bool _deferredStarted = false;
-  @override
-  void initState() {
-    super.initState();
-    _bind();
+
+  static Object _mediaSource(ChatItemPresentation item) {
+    try {
+      if (timelineToolItemRegistry
+          .resolveForChatItem(item)
+          .usesFileArtifactsMedia) {
+        final body = item.body('tool.output-artifacts');
+        return body?.inlineText ??
+            body?.inline ??
+            body?.feedReference ??
+            const FormatException('缺少文件展示回执');
+      }
+      return item.attachments;
+    } on FormatException catch (error) {
+      return error;
+    }
+  }
+
+  static Object _attachmentValue(ThreadAttachmentView attachment) => (
+    attachment.id,
+    attachment.modality,
+    attachment.mediaType,
+    attachment.byteSize,
+    attachment.filename,
+    attachment.width,
+    attachment.height,
+  );
+
+  static bool _sameSource(Object previous, Object next) {
+    if (previous == next) return true;
+    return switch ((previous, next)) {
+      (Uint8List left, Uint8List right) => listEquals(left, right),
+      (List<ThreadAttachmentView> left, List<ThreadAttachmentView> right) =>
+        left.length == right.length &&
+            left.indexed.every(
+              (entry) =>
+                  _attachmentValue(entry.$2) ==
+                  _attachmentValue(right[entry.$1]),
+            ),
+      (FormatException left, FormatException right) =>
+        left.message == right.message,
+      _ => false,
+    };
+  }
+
+  void _updateBinding() {
+    final item = widget.item;
+    final binding = (
+      resources: widget.resources,
+      itemId: item.id,
+      callId: item.toolCallId,
+    );
+    final source = _mediaSource(item);
+    final reader = TimelineFeedContent.of(context)?.bodyReader;
+    final group = TimelineGroupBodyIntent.of(context);
+    final groupGeneration = group?.bodyGeneration;
+    final changed =
+        _itemBinding != binding ||
+        !identical(_reader?.identity, reader?.identity) ||
+        _reader?.generation != reader?.generation ||
+        !identical(_group, group) ||
+        !identical(_groupGeneration, groupGeneration) ||
+        !_sameSource(_source, source);
+    final previousResources = _itemBinding?.resources;
+    if (!identical(previousResources, binding.resources)) {
+      previousResources?.dropItem(_imageOwner);
+    }
+    if (!identical(_group, group)) {
+      _group?.removeListener(_groupChanged);
+      group?.addListener(_groupChanged);
+    }
+    _itemBinding = binding;
+    _source = source;
+    _reader = reader;
+    _group = group;
+    _groupGeneration = groupGeneration;
+    if (changed) _bind();
+  }
+
+  void _groupChanged() {
+    // Group disclosure can change while an ancestor is building or disposing.
+    scheduleMicrotask(() {
+      if (mounted && !identical(_groupGeneration, _group?.bodyGeneration)) {
+        setState(() {});
+      }
+    });
   }
 
   void _bind() {
@@ -196,97 +263,62 @@ class _TimelineAttachmentsConnectorState
     _operationErrors.clear();
     _files = null;
     _error = null;
-    _loading = false;
-    _deferredBody = null;
-    _deferredGeneration = null;
+    _loading = _source is BodyRef;
     _deferredStarted = false;
-    if (timelineToolItemRegistry
-        .resolveForChatItem(widget.item)
-        .usesFileArtifactsMedia) {
-      final body = widget.item.body('tool.output-artifacts');
-      if (body?.hasInline == true) {
-        try {
-          _acceptFiles(body!.text!);
-        } catch (error) {
-          _error = error;
-        }
-      } else if (body?.hasReference ?? false) {
-        _loading = true;
-        _deferredBody = body;
-        _deferredGeneration = _generation;
-        _startDeferred();
-      } else {
-        _error = const FormatException('缺少文件展示回执');
-      }
-      return;
-    }
     try {
-      _attachments = widget.item.attachments;
-      widget.resources.retainItem(_imageOwner, _attachments);
-      _error = null;
-    } on FormatException catch (error) {
+      switch (_source) {
+        case String text:
+          _acceptFiles(text);
+        case Uint8List bytes:
+          _acceptFiles(utf8.decode(bytes));
+        case List<ThreadAttachmentView> attachments:
+          _setAttachments(attachments);
+        case FormatException error:
+          _error = error;
+      }
+    } catch (error) {
       _error = error;
     }
   }
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    final next = context
-        .dependOnInheritedWidgetOfExactType<TimelineFeedContent>();
-    final group = TimelineGroupBodyIntent.of(context);
-    final changed = !identical(next, _content) || !identical(group, _group);
-    _content = next;
-    _group = group;
-    if (changed && _deferredBody != null) _bind();
-    _startDeferred();
-  }
-
-  void _startDeferred() {
-    final reference = _deferredBody?.feedReference;
-    final generation = _deferredGeneration;
-    final content = _content;
-    if (reference == null ||
-        generation == null ||
-        _deferredStarted ||
-        content == null) {
+  void _scheduleDeferred(bool Function() current) {
+    final reference = _source;
+    final reader = _reader;
+    if (reference is! BodyRef || reader == null || _deferredStarted) {
       return;
     }
-    _deferredStarted = true;
-    unawaited(_loadFiles(reference, generation, content));
+    // Reconcile the item and inherited qualification in the same build before
+    // dispatching a read. A retiring binding can no longer start or publish.
+    scheduleMicrotask(() {
+      if (_deferredStarted || !current()) return;
+      _deferredStarted = true;
+      unawaited(_loadFiles(reference, reader, current));
+    });
   }
 
   void _acceptFiles(String artifacts) {
     final files = TimelineFilesPresentation.fromArtifacts(artifacts);
+    _setAttachments([for (final file in files.files) ?file.attachment]);
     _files = files;
-    _attachments = [for (final file in files.files) ?file.attachment];
-    widget.resources.retainItem(_imageOwner, _attachments);
+  }
+
+  void _setAttachments(List<ThreadAttachmentView> attachments) {
+    widget.resources.retainItem(_imageOwner, attachments);
+    _attachments = attachments;
   }
 
   Future<void> _loadFiles(
     BodyRef reference,
-    int generation,
-    TimelineFeedContent content,
+    TimelineFeedBodyReader reader,
+    bool Function() current,
   ) async {
-    final group = _group;
-    final groupGeneration = group?.bodyGeneration;
-    bool current() =>
-        mounted &&
-        generation == _generation &&
-        widget.isActive() &&
-        identical(content, _content) &&
-        identical(group, _group) &&
-        (group == null ||
-            group.bodyActive &&
-                identical(groupGeneration, group.bodyGeneration));
     try {
-      if (!current()) return;
       final bytes = BytesBuilder(copy: false);
       while (bytes.length < reference.byteLength) {
         final offset = bytes.length;
         final remaining = reference.byteLength - offset;
         final limit = remaining < 65536 ? remaining : 65536;
-        final window = await content.readBodyWindow(
+        final window = await reader.readBodyWindow(
           reference,
           offset: offset,
           maxBytes: limit,
@@ -319,42 +351,44 @@ class _TimelineAttachmentsConnectorState
   }
 
   @override
-  void didUpdateWidget(covariant TimelineAttachmentsConnector oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.resources, widget.resources) ||
-        oldWidget.item.id != widget.item.id ||
-        oldWidget.item.toolCallId != widget.item.toolCallId ||
-        oldWidget.item.body('tool.output-artifacts')?.feedReference !=
-            widget.item.body('tool.output-artifacts')?.feedReference ||
-        (widget.item.raw == null && !identical(oldWidget.item, widget.item)) ||
-        oldWidget.item.raw != widget.item.raw) {
-      if (!identical(oldWidget.resources, widget.resources)) {
-        oldWidget.resources.dropItem(_imageOwner);
-      }
-      // Equal immutable envelopes retain receipt reads, save operations and the
-      // original image ledger even when a parent decodes a fresh value object.
-      _bind();
-    }
-  }
-
-  @override
   void dispose() {
     ++_generation;
-    widget.resources.dropItem(_imageOwner);
-    _attachments = const [];
+    _group?.removeListener(_groupChanged);
+    _itemBinding?.resources.dropItem(_imageOwner);
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (_loading) return const Center(child: CircularProgressIndicator());
+    _updateBinding();
+    final generation = _generation;
+    final reader = _reader;
+    final group = _group;
+    final groupGeneration = _groupGeneration;
+    final isActive = widget.isActive;
+    bool active() =>
+        isActive() &&
+        (reader?.isActive() ?? true) &&
+        (group == null ||
+            group.bodyActive &&
+                identical(group.bodyGeneration, groupGeneration));
+    bool current() => mounted && generation == _generation && active();
+
+    if (_loading) {
+      _scheduleDeferred(current);
+      return const Center(child: CircularProgressIndicator());
+    }
     if (_error != null) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('附件读取失败：$_error'),
           TextButton(
-            onPressed: widget.isActive() ? () => setState(_bind) : null,
+            onPressed: current()
+                ? () {
+                    if (current()) setState(_bind);
+                  }
+                : null,
             child: const Text('重试'),
           ),
         ],
@@ -369,25 +403,24 @@ class _TimelineAttachmentsConnectorState
         final id? when id.isNotEmpty => 'call:$id',
         _ => null,
       },
-      isActive: widget.isActive,
+      isActive: current,
       busyIds: _busyIds,
       errors: _operationErrors,
       networkImageBuilder: (file) => TimelineRemoteImageConnector(
         url: file.networkImageUrl!,
         filename: file.filename,
-        isActive: widget.isActive,
+        isActive: current,
       ),
       onOpen: FileReadingScope.maybeOf(context) == null
           ? null
           : (file) {
               final read = widget.readAttachment;
               final attachment = file.attachment;
-              if (read == null || attachment == null || !widget.isActive()) {
+              if (read == null || attachment == null || !current()) {
                 return;
               }
               // The panel borrows the original attachment authority, not the
               // widget mount (virtualization may remove this row while reading).
-              final active = widget.isActive;
               FileReadingScope.maybeOf(context)!.onOpen(
                 FileReadingRequest(
                   identity: (
@@ -403,8 +436,8 @@ class _TimelineAttachmentsConnectorState
             },
       onSave: widget.readAttachment == null
           ? null
-          : (file) => _operate(file, false),
-      onReveal: (file) => _operate(file, true),
+          : (file) => _operate(file, false, current),
+      onReveal: (file) => _operate(file, true, current),
       imageBuilder: (attachment) {
         final read = widget.readAttachment;
         if (read == null) return const Text('图片读取尚未就绪');
@@ -415,18 +448,19 @@ class _TimelineAttachmentsConnectorState
           isTool: widget.item.type == 'tool',
           resources: widget.resources,
           readBytes: () => read(attachment.id),
-          isActive: widget.isActive,
+          isActive: current,
         );
       },
     );
   }
 
-  Future<void> _operate(TimelineFileEntry file, bool reveal) async {
+  Future<void> _operate(
+    TimelineFileEntry file,
+    bool reveal,
+    bool Function() current,
+  ) async {
     final id = file.attachment?.id;
-    if (id == null || _busyIds.contains(id) || !widget.isActive()) return;
-    final generation = _generation;
-    final active = widget.isActive;
-    bool current() => mounted && generation == _generation && active();
+    if (id == null || _busyIds.contains(id) || !current()) return;
     setState(() {
       _busyIds.add(id);
       _operationErrors.remove(id);

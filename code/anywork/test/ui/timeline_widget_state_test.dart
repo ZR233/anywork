@@ -127,8 +127,6 @@ void main() {
               active: active,
               imageIdentity: identity,
               bytes: bytes,
-              width: 1,
-              height: 1,
             ),
           );
 
