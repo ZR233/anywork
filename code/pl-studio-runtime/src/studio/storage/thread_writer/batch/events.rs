@@ -244,6 +244,15 @@ pub(in crate::studio) async fn prepare_effect_events(
         }
     }
 
+    // 原始受理收据和同一 effect 的其余事实一起提交，不依赖正文投影或桌面父子目录。
+    for record in effect.inbox.iter() {
+        events.push(crate::history::inbox_receipt_event(
+            record,
+            run,
+            recorded_at,
+            database_id,
+        )?);
+    }
     if let Some(report) = &prepared.parent_report {
         events.push(delivery_event(
             history.thread_id(),

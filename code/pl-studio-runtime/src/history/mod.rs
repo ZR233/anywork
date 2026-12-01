@@ -7,6 +7,8 @@
 
 pub mod body;
 mod db;
+mod inbox;
+pub(crate) use inbox::inbox_receipt_event;
 pub(crate) mod import;
 mod reader;
 mod schema;

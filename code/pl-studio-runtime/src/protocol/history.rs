@@ -59,6 +59,7 @@ event_kinds! {
     PlanResolved => "plan_resolved",
     TurnReceiptRecorded => "turn_receipt_recorded",
     InboxMessageReceived => "inbox_message_received",
+    InboxReceiptRecorded => "inbox_receipt_recorded",
     ToolCalled => "tool_called",
     ToolWaitingApproval => "tool_waiting_approval",
     ToolBackgrounded => "tool_backgrounded",
@@ -446,6 +447,17 @@ pub enum HistoryEventsQuery {
     Call { call_id: String },
     Originals { scope: ChatScope },
     TextOriginals,
+}
+
+/// 同一 History writer 保存的 inbox 原始受理身份，不含可见正文。
+/// sequence 是原 inbox 序号，不能与 History 事件 seq 互换。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HistoryInboxReceipt {
+    pub message_id: String,
+    pub source_id: String,
+    pub sequence: u64,
+    pub digest: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
