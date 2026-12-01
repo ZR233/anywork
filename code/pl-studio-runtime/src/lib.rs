@@ -17,6 +17,10 @@ mod tool_json;
 mod account_usage;
 pub mod agent;
 mod agent_host;
+pub use agent_host::session::{
+    NativeCallLedgerCoverage, NativeCallLedgerEntry, NativeCallLedgerQuery, NativeSession,
+    NativeSessionHost, NativeSessionOptions, NativeSessionStart,
+};
 pub(crate) mod approval;
 pub(crate) mod channel_output;
 pub mod config;

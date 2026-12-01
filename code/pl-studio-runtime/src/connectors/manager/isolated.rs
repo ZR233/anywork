@@ -7,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{ConnectorManager, owner::ManagedBot};
 use crate::{
-    agent_host::{configured_model, session::ComposedAgentSession},
+    agent_host::{configured_model, session::NativeSession},
     connectors::{
         platforms::feishu::{
             protocol::error::{FeishuError, FeishuErrorKind},
@@ -388,7 +388,7 @@ impl ConnectorManager {
         drop(host);
         if lane.resident.is_none() {
             let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
-            let agent = ComposedAgentSession::open(
+            let agent = NativeSession::open_connector(
                 id,
                 directory,
                 self.inner.lanes.history_budget.clone(),

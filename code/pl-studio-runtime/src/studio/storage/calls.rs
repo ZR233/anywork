@@ -45,6 +45,7 @@ use crate::studio::thread_projection::merge_runtime_costs as merge_costs;
 mod event;
 mod log;
 mod native;
+pub use native::{NativeCallLedgerCoverage, NativeCallLedgerEntry};
 pub(crate) use native::{NativeCallSink, fold_receipt};
 #[cfg(feature = "benchmarks")]
 pub(crate) mod observation;
@@ -246,8 +247,8 @@ struct CallsWriter {
     observation: Arc<observation::Observation>,
     log: tokio::sync::Mutex<CallLog>,
     queue: Mutex<MutationQueue>,
-    native_tx: tokio::sync::mpsc::Sender<native::NativeCall>,
-    native_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<native::NativeCall>>,
+    native_tx: tokio::sync::mpsc::Sender<native::NativeQueueEntry>,
+    native_rx: tokio::sync::Mutex<tokio::sync::mpsc::Receiver<native::NativeQueueEntry>>,
     native_gap: AtomicBool,
     work_notify: Notify,
     retry_notify: Notify,

@@ -10,7 +10,7 @@ use pl_core::{
     },
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicU64},
 };
 use tokio_util::sync::CancellationToken;
@@ -19,8 +19,10 @@ use super::{
     current_file::{CurrentFile, CurrentRead},
     current_writer::{CurrentSource, CurrentWriter},
 };
+pub use crate::studio::storage::calls::{NativeCallLedgerCoverage, NativeCallLedgerEntry};
+
 use crate::{
-    history::{HistoryLimits, HistoryStore},
+    history::{HistoryLimits, HistoryReader, HistoryStore},
     resource_store::FileResourceStore,
     studio::storage::{
         calls::CallsStore,
@@ -29,15 +31,92 @@ use crate::{
     thread_assembler::{ClosePurpose, StudioThreadTools},
 };
 
-pub(crate) struct ComposedAgentSession {
+/// 创建共享原生会话的宿主。调用账本和历史预算由宿主持有。
+#[derive(Clone)]
+pub struct NativeSessionHost {
+    calls: CallsStore,
+    history_budget: Arc<AtomicU64>,
+}
+
+impl NativeSessionHost {
+    /// 打开指定目录下的调用库。在关闭宿主前，先关闭该宿主创建的所有会话。
+    pub async fn open(directory: &Path) -> Result<Self> {
+        Ok(Self {
+            calls: CallsStore::open(&directory.join("calls.sqlite")).await?,
+            history_budget: Arc::default(),
+        })
+    }
+
+    /// 创建或从已保存的 Current 恢复原生会话。
+    ///
+    /// 恢复出的 owner 处于暂停状态。宿主在安装模型和工具后决定是否恢复执行。
+    pub async fn open_session(&self, options: NativeSessionOptions) -> Result<NativeSession> {
+        NativeSession::open(options, self.history_budget.clone(), &self.calls, None).await
+    }
+
+    /// 等待观察点之前接收的调用事实落盘，或报告统计覆盖缺口。
+    ///
+    /// 调用者先确认目标执行已结束，之后仍在执行的请求不属于这一观察点。
+    pub async fn flush_call_ledger(&self) -> Result<NativeCallLedgerCoverage> {
+        self.calls.flush_native().await
+    }
+
+    /// 按记录时间和结算身份读取一页供应商调用。以末条位置读取下一页。
+    pub async fn call_ledger(
+        &self,
+        query: NativeCallLedgerQuery<'_>,
+    ) -> Result<Vec<NativeCallLedgerEntry>> {
+        self.calls
+            .list_native_ledger(query.thread_id, None, query.after)
+            .await
+    }
+
+    /// 等待调用库 writer 停止，并释放账本连接。
+    pub async fn close(&self) -> Result<()> {
+        self.calls.close().await
+    }
+}
+
+/// 会话账本的分页位置。查询可以在会话关闭后使用。
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCallLedgerQuery<'a> {
+    pub thread_id: &'a str,
+    pub after: Option<&'a (i64, String)>,
+}
+
+/// 打开会话时允许的 Current 状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeSessionStart {
+    Fresh,
+    Restore,
+    CreateOrRestore,
+}
+
+/// 外部宿主确定的会话身份、目录和资源读取能力。
+#[derive(Debug, Clone)]
+pub struct NativeSessionOptions {
+    pub thread_id: String,
+    pub root_thread_id: String,
+    pub directory: PathBuf,
+    pub start: NativeSessionStart,
+    /// 缺省使用会话目录下的共享文件资源存储。自定义读取口也用于 Current 校验。
+    pub resources: Option<ResourceAccess>,
+}
+
+/// 单个 Thread 的执行 owner、Current writer 与 History writer。
+///
+/// 宿主通过 Core 端口安装其模型和工具，并负责按产品身份串行发布和关闭会话。
+#[derive(Debug)]
+pub struct NativeSession {
     thread: ThreadHandle,
     current: Arc<CurrentWriter>,
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
+    restored: bool,
 }
 
-impl ComposedAgentSession {
-    pub(crate) async fn open(
+impl NativeSession {
+    pub(crate) async fn open_connector(
         id: String,
         directory: PathBuf,
         history_budget: Arc<AtomicU64>,
@@ -45,19 +124,61 @@ impl ComposedAgentSession {
         resources: FileResourceStore,
         files: tokio::sync::mpsc::UnboundedSender<FileDisplayFact>,
     ) -> Result<Self> {
-        let current_file = CurrentFile::new(directory.clone(), id.clone());
+        let options = NativeSessionOptions {
+            thread_id: id.clone(),
+            root_thread_id: id,
+            directory,
+            start: NativeSessionStart::CreateOrRestore,
+            resources: Some(ResourceAccess::new(resources)),
+        };
+        Self::open(options, history_budget, calls, Some(files)).await
+    }
+
+    async fn open(
+        options: NativeSessionOptions,
+        history_budget: Arc<AtomicU64>,
+        calls: &CallsStore,
+        files: Option<tokio::sync::mpsc::UnboundedSender<FileDisplayFact>>,
+    ) -> Result<Self> {
+        let NativeSessionOptions {
+            thread_id: id,
+            root_thread_id,
+            directory,
+            start,
+            resources,
+        } = options;
+        ensure!(
+            !id.is_empty() && !root_thread_id.is_empty(),
+            "empty native session identity"
+        );
+        let current_file =
+            CurrentFile::new(directory.clone(), id.clone()).with_resource_access(resources.clone());
         let checkpoint = current_file.read(CurrentRead::Strict).await?;
+        match start {
+            NativeSessionStart::Fresh => {
+                ensure!(checkpoint.is_none(), "native session already exists")
+            }
+            NativeSessionStart::Restore => {
+                ensure!(checkpoint.is_some(), "native session Current is missing")
+            }
+            NativeSessionStart::CreateOrRestore => {}
+        }
         let history = HistoryStore::open(
             directory.join("history.sqlite"),
             &id,
             HistoryLimits::default(),
         )
         .await?;
+        let restored = checkpoint.is_some();
+        if !restored && history.reader().head().await? != 0 {
+            history.close().await?;
+            anyhow::bail!("native session Current is missing");
+        }
         let thread = match checkpoint {
             Some(checkpoint) => ThreadHandle::restore_current(checkpoint, None)?,
             None => ThreadHandle::start_current(id.clone(), None)?,
         };
-        thread.install_api_call_sink(Arc::new(calls.native_call_sink(&id, &id, None)));
+        thread.install_api_call_sink(Arc::new(calls.native_call_sink(&root_thread_id, &id, None)));
         let current = CurrentWriter::with_saved_hook(current_file, || {}, |_| {});
         let epoch = thread.runtime_epoch();
         if let Err(error) = current
@@ -86,16 +207,31 @@ impl ComposedAgentSession {
             current,
             history,
             channel,
+            restored,
         };
-        if let Err(error) = session
-            .thread
-            .set_resources(ResourceAccess::new(resources))
-            .await
-        {
+        let resources = resources.unwrap_or_else(|| {
+            ResourceAccess::new(FileResourceStore::new(directory.join("resources")))
+        });
+        if let Err(error) = session.thread.set_resources(resources).await {
             session.close().await?;
             return Err(error.into());
         }
         Ok(session)
+    }
+
+    /// 返回同一 owner 的 Core 入口，供宿主配置执行和观察。
+    pub fn thread(&self) -> &ThreadHandle {
+        &self.thread
+    }
+
+    /// 返回实际使用的历史读取口。
+    pub fn history(&self) -> HistoryReader {
+        self.history.reader()
+    }
+
+    /// 此 owner 是否从经过校验的 Current 恢复。
+    pub fn restored(&self) -> bool {
+        self.restored
     }
 
     pub(crate) fn subscribe(&self) -> pl_core::thread::LoopEventSubscription {
@@ -225,18 +361,25 @@ impl ComposedAgentSession {
         }
     }
 
-    pub(crate) fn id(&self) -> &str {
+    /// 获取原生会话的持久身份。
+    pub fn id(&self) -> &str {
         self.history.thread_id()
     }
 
-    pub(crate) async fn flush_turn(&self) -> Result<()> {
+    /// 等待已受理的历史和当前工作状态落盘。
+    pub async fn flush(&self) -> Result<()> {
+        self.flush_history().await?;
+        self.current.flush(self.thread.runtime_epoch()).await?;
+        Ok(())
+    }
+
+    /// 等待 Core 已受理的历史落盘。宿主可在依赖历史事实的外部操作前使用此边界。
+    pub async fn flush_history(&self) -> Result<()> {
         self.thread.flush().await?;
         let history = self.channel.subscribe().borrow().admitted_sequence;
         self.channel
             .await_admitted_durable(self.id(), history)
-            .await?;
-        self.current.flush(self.thread.runtime_epoch()).await?;
-        Ok(())
+            .await
     }
 
     pub(crate) async fn stop_failed_history(&self) -> Result<()> {
@@ -245,7 +388,8 @@ impl ComposedAgentSession {
         Ok(())
     }
 
-    pub(crate) async fn close(&self) -> Result<()> {
+    /// 停止执行并等待 Current 与 History 的原生所有者结束。
+    pub async fn close(&self) -> Result<()> {
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;

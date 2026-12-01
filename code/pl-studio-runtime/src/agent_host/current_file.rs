@@ -12,7 +12,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result, ensure};
 use futures::future::BoxFuture;
 use pl_core::{
-    context::{ContextContent, ResourceReader, ResourceReference},
+    context::{ContextContent, ResourceAccess, ResourceReader, ResourceReference},
     thread::current::{CURRENT_SCHEMA_VERSION, RuntimeEpoch, ThreadCurrent},
 };
 use tokio_util::sync::CancellationToken;
@@ -104,6 +104,7 @@ pub(crate) struct CurrentFile {
     directory: PathBuf,
     thread_id: String,
     write: CurrentWrite,
+    resources: Option<ResourceAccess>,
 }
 
 impl std::fmt::Debug for CurrentFile {
@@ -121,7 +122,13 @@ impl CurrentFile {
             directory,
             thread_id,
             write: Arc::new(|path, bytes| Box::pin(write_current_file(path, bytes))),
+            resources: None,
         }
+    }
+
+    pub(super) fn with_resource_access(mut self, resources: Option<ResourceAccess>) -> Self {
+        self.resources = resources;
+        self
     }
 
     #[cfg(test)]
@@ -284,7 +291,14 @@ impl CurrentFile {
         cancellation: CancellationToken,
     ) -> Result<()> {
         let resources = FileResourceStore::new(self.directory.join("resources"));
-        verify_recovery_resources(current, &resources, verified, cancellation).await
+        verify_recovery_resources(
+            current,
+            &resources,
+            self.resources.as_ref(),
+            verified,
+            cancellation,
+        )
+        .await
     }
 
     /// Encoding and the complete write are owned by the writer until they finish.
@@ -321,6 +335,7 @@ async fn write_current_file(path: PathBuf, bytes: Vec<u8>) -> Result<()> {
 async fn verify_recovery_resources(
     current: &ThreadCurrent,
     resources: &FileResourceStore,
+    custom_resources: Option<&ResourceAccess>,
     verified: &mut VerifiedResources,
     cancellation: CancellationToken,
 ) -> Result<()> {
@@ -361,14 +376,17 @@ async fn verify_recovery_resources(
     verified.retain(|key| referenced.contains_key(key));
     for (key, reference) in referenced {
         if !verified.contains(&key) {
-            // FileResourceStore validates length and digest in its ResourceReader implementation;
-            // calling ResourceAccess here would hash the same bytes a second time.
-            resources
-                .read(reference.clone(), cancellation.clone())
-                .await
-                .with_context(|| {
-                    format!("current requires retained resource {}", reference.id())
-                })?;
+            let bytes = match custom_resources {
+                Some(access) => access.read(&reference, cancellation.clone()).await,
+                None => {
+                    resources
+                        .read(reference.clone(), cancellation.clone())
+                        .await
+                }
+            };
+            bytes.with_context(|| {
+                format!("current requires retained resource {}", reference.id())
+            })?;
             verified.insert(key);
         }
     }

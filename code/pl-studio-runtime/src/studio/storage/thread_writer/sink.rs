@@ -273,14 +273,14 @@ impl ThreadStorageSink {
         history: HistoryStore,
         thread: &pl_core::thread::ThreadHandle,
         budget: Arc<AtomicU64>,
-        files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,
+        files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
     ) -> Result<Arc<HistoryChannel>> {
         let channel = Arc::new(HistoryChannel::new(budget));
         let sink = Self::start(
             history,
             channel.clone(),
             None,
-            Some((thread.runtime_epoch(), Some(files))),
+            Some((thread.runtime_epoch(), files)),
         )
         .await?;
         if let Err(error) = thread

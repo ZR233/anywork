@@ -57,7 +57,7 @@ pub(crate) async fn execute(
         .await
     }
     .await;
-    let flushed = session.flush_turn().await;
+    let flushed = session.flush().await;
     let result = async {
         flushed?;
         let Some(mut text) = output? else {
@@ -92,7 +92,7 @@ pub(crate) async fn execute(
 mod tests {
     use super::*;
     use crate::{
-        agent_host::{configured_model, session::ComposedAgentSession},
+        agent_host::{configured_model, session::NativeSession},
         channel_output::{
             ChannelDeliveryResult, ChannelOutputBinding, ChannelOutputPort, ChannelTarget,
             FileDelivery,
@@ -241,7 +241,7 @@ mod tests {
             &[("first", "first message"), ("second", "next message")][..],
         ] {
             let (file_tx, files) = tokio::sync::mpsc::unbounded_channel();
-            let agent = ComposedAgentSession::open(
+            let agent = NativeSession::open_connector(
                 "memory-session".into(),
                 session_dir.clone(),
                 Arc::new(AtomicU64::new(0)),

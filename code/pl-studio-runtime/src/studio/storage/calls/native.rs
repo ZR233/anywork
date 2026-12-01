@@ -10,6 +10,11 @@ pub(super) struct NativeCall {
     receipt: ApiCallEvent,
 }
 
+pub(super) enum NativeQueueEntry {
+    Call(NativeCall),
+    Cut(tokio::sync::oneshot::Sender<u64>),
+}
+
 #[derive(Clone)]
 pub(crate) struct NativeCallSink {
     root_thread_id: Arc<str>,
@@ -35,16 +40,32 @@ impl ApiCallEventSink for NativeCallSink {
             run_id: self.run_id.clone(),
             receipt,
         };
-        if self.writer.native_tx.try_send(event).is_err() {
+        if self
+            .writer
+            .native_tx
+            .try_send(NativeQueueEntry::Call(event))
+            .is_err()
+        {
             self.writer.native_gap.store(true, Ordering::Release);
             self.writer.work_notify.notify_one();
         }
     }
 }
 
-pub(crate) struct RunLedgerEntry {
-    pub(crate) position: (i64, String),
-    pub(crate) receipt: pl_model::runtime::ModelSubAttemptReceipt,
+/// 一条已持久化的供应商请求结算记录。
+#[derive(Debug)]
+pub struct NativeCallLedgerEntry {
+    pub position: (i64, String),
+    pub receipt: pl_model::runtime::ModelSubAttemptReceipt,
+}
+
+/// 观察点之前调用事实的持久化覆盖范围。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeCallLedgerCoverage {
+    /// 账本已处理调用方创建观察点之前交给 writer 的全部事实。
+    Complete,
+    /// writer 观测到有事实未能保存。已保存条目仍可查阅。
+    Incomplete,
 }
 
 impl CallsStore {
@@ -62,6 +83,42 @@ impl CallsStore {
         }
     }
 
+    pub(crate) async fn flush_native(&self) -> Result<NativeCallLedgerCoverage> {
+        ensure!(
+            !self.writer.stopping.load(Ordering::Acquire),
+            "calls writer is stopping"
+        );
+        let (acknowledge, cut) = tokio::sync::oneshot::channel();
+        self.writer
+            .native_tx
+            .send(NativeQueueEntry::Cut(acknowledge))
+            .await
+            .context("native calls writer stopped before admitting the cut")?;
+        let target = cut
+            .await
+            .context("native calls writer stopped before observing the cut")?;
+        let mut progress = self.writer.materials.subscribe();
+        loop {
+            let state = progress.borrow_and_update().clone();
+            if state.processed_ticket >= target {
+                return Ok(
+                    if state.statistics_gap || self.writer.native_gap.load(Ordering::Acquire) {
+                        NativeCallLedgerCoverage::Incomplete
+                    } else {
+                        NativeCallLedgerCoverage::Complete
+                    },
+                );
+            }
+            if let Some(error) = state.last_error {
+                anyhow::bail!("native call ledger could not reach its cut: {error}");
+            }
+            progress
+                .changed()
+                .await
+                .context("native call ledger writer stopped")?;
+        }
+    }
+
     pub(crate) async fn thread_usage(
         &self,
         thread_id: &str,
@@ -74,16 +131,31 @@ impl CallsStore {
         thread_id: &str,
         run_id: &str,
         after: Option<&(i64, String)>,
-    ) -> Result<Vec<RunLedgerEntry>> {
-        const SELECT: &str = "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger
-            WHERE thread_id=? AND run_id=?";
+    ) -> Result<Vec<NativeCallLedgerEntry>> {
+        self.list_native_ledger(thread_id, Some(run_id), after)
+            .await
+    }
+
+    pub(crate) async fn list_native_ledger(
+        &self,
+        thread_id: &str,
+        run_id: Option<&str>,
+        after: Option<&(i64, String)>,
+    ) -> Result<Vec<NativeCallLedgerEntry>> {
+        let mut select = String::from(
+            "SELECT recorded_at,inference_id,billing_json FROM api_call_ledger WHERE thread_id=?",
+        );
+        if run_id.is_some() {
+            select.push_str(" AND run_id=?");
+        }
         const ORDER: &str = "ORDER BY recorded_at,inference_id LIMIT 64";
-        let mut params = vec![thread_id.into(), run_id.into()];
+        let mut params = vec![thread_id.into()];
+        params.extend(run_id.map(sea_orm::Value::from));
         let sql = if let Some((recorded_at, inference_id)) = after {
             params.extend([(*recorded_at).into(), inference_id.as_str().into()]);
-            format!("{SELECT} AND (recorded_at,inference_id) > (?,?) {ORDER}")
+            format!("{select} AND (recorded_at,inference_id) > (?,?) {ORDER}")
         } else {
-            format!("{SELECT} {ORDER}")
+            format!("{select} {ORDER}")
         };
         self.writer
             .db
@@ -98,7 +170,7 @@ impl CallsStore {
                     receipt.billing.inference_id == inference_id,
                     "run ledger receipt identity mismatch"
                 );
-                Ok(RunLedgerEntry {
+                Ok(NativeCallLedgerEntry {
                     position: (row.try_get("", "recorded_at")?, inference_id),
                     receipt,
                 })
@@ -231,7 +303,14 @@ impl NativeCall {
     }
 }
 
-pub(super) fn accept_native(shared: &CallsWriter, event: NativeCall) {
+pub(super) fn accept_native(shared: &CallsWriter, entry: NativeQueueEntry) {
+    let event = match entry {
+        NativeQueueEntry::Call(event) => event,
+        NativeQueueEntry::Cut(reply) => {
+            let _ = reply.send(shared.admitted_ticket.load(Ordering::Acquire));
+            return;
+        }
+    };
     let record = match event.prepare() {
         Ok(record) => record,
         Err(error) => {

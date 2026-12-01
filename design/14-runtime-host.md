@@ -130,6 +130,20 @@ Studio 统一装配根会话、子会话与冷恢复的工具及物理服务。�
 
 实时状态订阅消费 `CurrentReader` 的 tiny snapshot/watch；History 通过独立 `HistoryReader` 直接读取 schema 25，即使执行 owner 已关闭仍可查询已 flush facts。启用命令行运行归档（见 [29.6](./29-cli-harbor.md#296-运行轨迹用量与关闭结果导出)）时，`RunExporter` 使用登记时保留的 HistoryReader cut，从 canonical originals 读取；它不重建 current 或激活执行 owner。Current/History writer 的失败与未保存事实分别可见，目录写入器不代理会话 History、Current 或通用 Core checkpoint。
 
+### 14.6.1 独立原生会话宿主
+
+`NativeSessionHost` 为独立产品提供同一套 Current 与 History 装配，调用库和历史容量由宿主管理。
+调用方提供持久 Thread 身份、归属根、会话目录和可选资源读取口，在返回的 Core owner 上安装模型、工具
+及产品运行绑定。恢复阶段使用相同读取口校验 Current 引用。冷恢复不执行输入，宿主明确选择何时续跑。
+
+`NativeSession::flush` 等待 Core 已受理的历史和 Current 保存。冷历史使用 `HistoryReader` 读取，
+实时订阅使用 Core 事件。宿主为每个 Thread 串行发布一个 owner，关闭时先停止并等待该 owner，再关闭
+共享调用库。独立连接器与其他宿主复用同一套会话装配。
+
+调用库使用同一入队通道承接模型结算与宿主观察点。观察点在更早的请求事实获得写入 ticket 后返回，
+调用方等待处理水位并取得统计覆盖状态。观察点不等待之后的请求，已知拒绝或丢失的事实以覆盖不全
+返回。Review 等业务应先确认目标执行结束，再将覆盖状态和已保存结算作为自身归档的输入。
+
 ## 14.7 交互与业务状态的宿主侧路由
 
 Studio 从内核通用的交互与权限快照（`interaction`/`permission` snapshot）投影产品层提问卡片，并依据编码了会话归属的不透明交互 ID 路由用户回答。计划（Plan）与工作流（workflow）状态由 Studio 负责解释，状态更新采用扩展 CAS 机制；用户回答、扩展状态变更、模型可见上下文投影与续接输入（`continuation` input）在同一内核提交中原子生效。重复提交相同回答仅返回幂等回执，不重复入队或自动触发驱动。

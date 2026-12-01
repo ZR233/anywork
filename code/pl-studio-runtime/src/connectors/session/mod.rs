@@ -10,9 +10,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{
-    agent_host::session::ComposedAgentSession, studio::storage::thread_writer::FileDisplayFact,
-};
+use crate::{agent_host::session::NativeSession, studio::storage::thread_writer::FileDisplayFact};
 use anyhow::{Result, ensure};
 use tokio::sync::mpsc;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -29,7 +27,7 @@ type Work =
     Box<dyn for<'a> FnOnce(&'a mut LaneSession, CancellationToken) -> WorkFuture<'a> + Send>;
 
 pub(crate) struct ResidentSession {
-    pub(crate) agent: ComposedAgentSession,
+    pub(crate) agent: NativeSession,
     pub(crate) files: mpsc::UnboundedReceiver<FileDisplayFact>,
 }
 
