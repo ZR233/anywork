@@ -12,6 +12,7 @@ pub(super) struct MemberEffects {
     pub(super) started: Arc<[crate::model::ModelStartedMember]>,
     pub(super) content_available: Vec<crate::model::ModelContentAvailableMember>,
     pub(super) connections: Arc<[crate::model::ModelConnectionEvent]>,
+    pub(super) auxiliary_settlements: Arc<[crate::model::ApiCallEvent]>,
 }
 
 pub(super) struct MemberCall {

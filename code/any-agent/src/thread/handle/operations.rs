@@ -252,6 +252,7 @@ impl AgentHost {
             pending_context_compactions: Vec::new(),
             model_progress: None,
             call_events: call_events.clone(),
+            auxiliary_settlements: Default::default(),
             auxiliary_model_calls: Default::default(),
             effect_window: effect_window.clone(),
             permission_leases: Default::default(),

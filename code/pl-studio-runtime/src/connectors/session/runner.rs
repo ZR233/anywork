@@ -34,7 +34,7 @@ pub(crate) async fn execute(
     let mut reply = platform.begin_reply().await?;
     let file_binding = platform.file_output();
     while resident.files.try_recv().is_ok() {}
-    let session = &resident.agent;
+    let session = &mut resident.agent;
     let NativeTurn {
         input_id,
         content,
@@ -44,6 +44,7 @@ pub(crate) async fn execute(
     } = turn;
     let output = async {
         session.configure(model, tools, facts).await?;
+        let previews = session.subscribe();
         observe_turn(
             session.run(
                 input_id.clone(),
@@ -51,7 +52,7 @@ pub(crate) async fn execute(
                 ModelStepLimit::Limited(NonZeroU32::new(32).expect("positive turn limit")),
                 cancel.clone(),
             ),
-            session.subscribe(),
+            previews,
             &mut reply,
         )
         .await

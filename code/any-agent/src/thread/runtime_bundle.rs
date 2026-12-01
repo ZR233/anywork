@@ -489,10 +489,10 @@ impl Owner {
             self.revoked_runtime_tools = false;
             self.retry_plan = None;
         }
-        if let Some(model) = pending.model.take()
-            && let Some(update) = pending.update.model.take()
-        {
-            if let Some(previous) = self.model.replace(model) {
+        if let Some(update) = pending.update.model.take() {
+            if let Some(model) = pending.model.take()
+                && let Some(previous) = self.model.replace(model)
+            {
                 self.retire_runtime_model(previous);
             }
             state.runtime_bundle.model_identity = Some(Arc::from(update.identity.as_str()));

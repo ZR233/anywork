@@ -234,6 +234,210 @@ async fn requests_see_whole_installed_bundles_and_stale_opening_is_retired() {
 }
 
 #[tokio::test]
+async fn replacing_input_waiting_for_model_installation_commits_its_terminal_turn() {
+    use any_agent::thread::{
+        TurnOutcome, TurnState,
+        input::{InputDriverOptions, InputPurpose, ThreadInput},
+    };
+    use std::time::Duration;
+
+    let host = AgentHost::start_current("starting-turn".into(), None).unwrap();
+    let (closed, _closes) = mpsc::unbounded_channel();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let model = ProbeModel {
+        label: "model",
+        reader: host.runtime_binding(),
+        requests: Default::default(),
+        closed,
+        open: Some((entered.clone(), release.clone())),
+        fails: false,
+    };
+    let mut candidate = probe_bundle(&host, &model);
+    candidate.wait_for_model_before_input = true;
+    let receipt = host.apply_runtime_update(candidate).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+
+    let submit = |id: &str, purpose| {
+        host.submit_input(
+            ThreadInput {
+                id: id.into(),
+                purpose,
+                payload: OpaquePayload::text(id),
+                context: vec![support::text(id)],
+            },
+            Some(InputDriverOptions {
+                max_model_steps: support::turn(id).max_model_steps,
+            }),
+        )
+    };
+    let (_, mut events) = host.observe();
+    let mut snapshots = host.subscribe();
+    submit("first", InputPurpose::Message).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = snapshots.next().await.unwrap();
+            if snapshot.execution.is_some() {
+                assert!(snapshot.turns.is_empty());
+                break;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    submit("replacement", InputPurpose::Interrupt)
+        .await
+        .unwrap();
+    release.notify_one();
+    installed(receipt).await;
+
+    let turns = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut turns = Vec::new();
+        while turns.len() < 2 {
+            let event = events.next().await.unwrap().unwrap();
+            if let Some(turn) = &event.effect.turn
+                && turn.state != TurnState::Running
+            {
+                turns.push(turn.clone());
+            }
+        }
+        turns
+    })
+    .await
+    .unwrap();
+    assert_eq!(turns[0].input_id.as_deref(), Some("first"));
+    assert!(matches!(
+        turns[0].state,
+        TurnState::Cancelled | TurnState::Interrupted
+    ));
+    assert_eq!(turns[0].model_steps, 0);
+    assert_eq!(turns[1].input_id.as_deref(), Some("replacement"));
+    assert_eq!(turns[1].state, TurnState::Finished(TurnOutcome::Completed));
+    assert_eq!(*model.requests.lock().unwrap(), ["model"]);
+    host.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn same_route_installs_new_preparation_with_new_facts_without_reopening_model() {
+    let host = AgentHost::start_current("same-route".into(), None).unwrap();
+    let (closed, mut closes) = mpsc::unbounded_channel();
+    let original = ProbeModel {
+        label: "model",
+        reader: host.runtime_binding(),
+        requests: Default::default(),
+        closed,
+        open: None,
+        fails: false,
+    };
+    installed(
+        host.apply_runtime_update(probe_bundle(&host, &original))
+            .await
+            .unwrap(),
+    )
+    .await;
+    let tool = tool_support::tool("model", &Arc::new(Mutex::new(Vec::new())));
+    let mut next = bundle(&host, "new-policy", vec![tool]);
+    let tools = next.tools.as_mut().unwrap();
+    tools.binding = RuntimeBinding::new(Binding("model"));
+    next.model = Some(RuntimeModel::new(
+        "model".into(),
+        ModelFactory::new(ProbeModel {
+            fails: true,
+            ..original.clone()
+        }),
+        Some(ContextPreparer::new(ProbeFacts("new-policy"))),
+    ));
+    installed(host.apply_runtime_update(next).await.unwrap()).await;
+    host.run_turn(support::turn("new-policy")).await.unwrap();
+    assert!(closes.try_recv().is_err());
+    assert_eq!(*original.requests.lock().unwrap(), ["model"]);
+    host.close().await.unwrap();
+    assert_eq!(closes.try_recv().unwrap(), "model");
+}
+
+#[tokio::test]
+async fn second_close_retries_the_retired_model_that_failed_during_shutdown() {
+    struct FailsOnceOnClose {
+        first: bool,
+        entered: Arc<Notify>,
+        release: Arc<Notify>,
+        attempts: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl ModelSession for FailsOnceOnClose {
+        async fn prepare(&mut self, _: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+            unreachable!("the probe only closes")
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            self.attempts
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if std::mem::take(&mut self.first) {
+                self.entered.notify_one();
+                self.release.notified().await;
+                Err(ModelError {
+                    context_recovery: None,
+                    kind: ModelFailureKind::Unavailable,
+                    details: None,
+                    usage: Box::default(),
+                    source: None,
+                })
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let host = AgentHost::start_current(
+        "close-retirement".into(),
+        Some(DynModelSession::new(FailsOnceOnClose {
+            first: true,
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            attempts: Arc::clone(&attempts),
+        })),
+    )
+    .unwrap();
+    let (closed, mut close_events) = mpsc::unbounded_channel();
+    let next = ProbeModel {
+        label: "replacement",
+        reader: host.runtime_binding(),
+        requests: Default::default(),
+        closed,
+        open: None,
+        fails: false,
+    };
+    installed(
+        host.apply_runtime_update(probe_bundle(&host, &next))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        entered.notified().await;
+        let closing = host.clone();
+        let close = tokio::spawn(async move { closing.close().await });
+        let mut snapshots = host.subscribe();
+        while snapshots.next().await.unwrap().lifecycle
+            != any_agent::thread::ThreadLifecycle::Closing
+        {}
+        release.notify_one();
+        assert!(matches!(close.await.unwrap(), Err(ThreadError::Model(_))));
+        host.close().await.unwrap();
+        assert_eq!(close_events.try_recv().unwrap(), "replacement");
+    })
+    .await
+    .unwrap();
+    assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
 async fn close_joins_a_late_opened_candidate_without_publishing_it() {
     let thread = AgentHost::start_current("join-opening".into(), None).unwrap();
     let reader = thread.runtime_binding();

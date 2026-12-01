@@ -227,7 +227,9 @@ async fn configured_compaction_reduces_committed_history_before_the_next_prompt(
         Some(ContextCompactionOutcome::Changed { .. })
     ));
     assert_eq!(turn.text, "Beta remains selected.");
-    assert_eq!(turn.billing.len(), 1);
+    assert_eq!(turn.billing.len(), 2);
+    assert_eq!(turn.billing[0].purpose.as_deref(), Some("compaction"));
+    assert_ne!(turn.billing[0].inference_id, turn.billing[1].inference_id);
     assert_eq!(requests.len(), 3);
     assert!(!requests[1].body.to_string().contains(second));
     assert!(requests[2].body.to_string().contains("Decision: beta."));
@@ -282,4 +284,232 @@ async fn failed_tool_preparation_retains_its_instance_if_close_fails() {
     failures[0].retry_close().await.unwrap();
     failures[0].retry_close().await.unwrap();
     assert_eq!(closes.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn restored_interaction_blocks_only_the_accepted_input() {
+    use any_agent::{
+        CurrentError, ThreadError, TurnStreamError,
+        context::OpaquePayload,
+        thread::{input::InputState, interactions::InteractionRequest},
+    };
+
+    let seed = Agent::start_without_model("paused-with-interaction".into()).unwrap();
+    seed.host()
+        .request_interaction(InteractionRequest {
+            id: "question".into(),
+            turn_id: "saved-turn".into(),
+            payload: OpaquePayload::new("text/plain", 1, "waiting for an answer").unwrap(),
+        })
+        .await
+        .unwrap();
+    let state = seed.export_state().await.unwrap();
+    seed.close().await.unwrap();
+
+    let fixture = FixtureServer::start(Vec::new()).await.unwrap();
+    let agent = Agent::restore(state, target(&fixture)).await.unwrap();
+    let mut stream = agent
+        .prompt("queue behind the saved question")
+        .stream()
+        .await
+        .unwrap();
+    let Some(Ok(TurnStreamItem::InputAccepted(accepted))) = stream.next().await else {
+        panic!("expected the accepted input receipt");
+    };
+    let got = tokio::time::timeout(DEADLINE, stream.next()).await.unwrap();
+    assert!(
+        matches!(got, Some(Err(TurnStreamError::InputBlocked {input_id, source}))
+        if input_id == accepted.input.id && matches!(source.as_ref(),
+            ThreadError::CurrentResume(reason) if matches!(reason.as_ref(), CurrentError::PendingInteraction)))
+    );
+    assert!(stream.next().await.is_none());
+    assert!(
+        agent
+            .host()
+            .snapshot()
+            .inputs
+            .iter()
+            .any(|input| input.input.id == accepted.input.id && input.state == InputState::Pending)
+    );
+    agent.close().await.unwrap();
+    assert!(fixture.finish().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn driver_failure_preserves_committed_turn_and_reports_later_queued_input() {
+    use any_agent::{
+        StepHook, ThreadError, TurnStreamError,
+        model::{CancellationToken, ModelError, ModelFailureKind},
+        thread::{
+            context_preparation::{ContextPreparation, ContextPreparationRequest},
+            input::InputExecution,
+        },
+    };
+
+    #[derive(Debug)]
+    struct FailFirst {
+        started: CancellationToken,
+        release: CancellationToken,
+    }
+    impl StepHook for FailFirst {
+        async fn before_step(&self, _: ContextPreparationRequest) -> ContextPreparation {
+            self.started.cancel();
+            self.release.cancelled().await;
+            ContextPreparation::Failed {
+                error: ModelError {
+                    context_recovery: None,
+                    details: None,
+                    kind: ModelFailureKind::Unavailable,
+                    usage: Box::default(),
+                    source: Some(Box::new(std::io::Error::other("preparation refused"))),
+                },
+                mutations: Vec::new(),
+            }
+        }
+    }
+
+    let fixture = FixtureServer::start(Vec::new()).await.unwrap();
+    let started = CancellationToken::new();
+    let release = CancellationToken::new();
+    let agent = Agent::builder(target(&fixture))
+        .step_hook(FailFirst {
+            started: started.clone(),
+            release: release.clone(),
+        })
+        .build()
+        .await
+        .unwrap();
+    let mut snapshots = agent.host().subscribe();
+    let mut first = agent.prompt("fail at preparation").stream().await.unwrap();
+    let Some(Ok(TurnStreamItem::InputAccepted(first_input))) = first.next().await else {
+        panic!("expected the first input receipt");
+    };
+    tokio::time::timeout(DEADLINE, started.cancelled())
+        .await
+        .unwrap();
+    let mut queued = agent
+        .prompt("still queued after failure")
+        .stream()
+        .await
+        .unwrap();
+    let Some(Ok(TurnStreamItem::InputAccepted(queued_input))) = queued.next().await else {
+        panic!("expected the second input receipt");
+    };
+    release.cancel();
+    tokio::time::timeout(DEADLINE, async {
+        while let Some(snapshot) = snapshots.next().await {
+            if matches!(snapshot.input_execution, InputExecution::Failed { .. }) {
+                return;
+            }
+        }
+        panic!("owner closed before reporting the driver failure");
+    })
+    .await
+    .unwrap();
+
+    let terminal = tokio::time::timeout(DEADLINE, async {
+        while let Some(item) = first.next().await {
+            if let TurnStreamItem::Completed(turn) = item.unwrap() {
+                return turn;
+            }
+        }
+        panic!("the first input needs its real terminal Turn");
+    })
+    .await
+    .unwrap();
+    assert_eq!(terminal.input_id, first_input.input.id);
+    assert!(matches!(terminal.state, TurnState::Failed { .. }));
+    let blocked = tokio::time::timeout(DEADLINE, queued.next()).await.unwrap();
+    assert!(
+        matches!(blocked, Some(Err(TurnStreamError::InputBlocked {input_id, source}))
+        if input_id == queued_input.input.id && matches!(source.as_ref(), ThreadError::Model(_)))
+    );
+    assert!(queued.next().await.is_none());
+    agent.close().await.unwrap();
+    assert!(fixture.finish().await.unwrap().is_empty());
+}
+
+#[derive(Default, Clone)]
+struct GatedInvalidTool {
+    closes: Arc<AtomicUsize>,
+    entered: any_agent::model::CancellationToken,
+    release: any_agent::model::CancellationToken,
+    closed: any_agent::model::CancellationToken,
+}
+
+impl TypedTool for GatedInvalidTool {
+    const NAME: &'static str = "";
+    const DESCRIPTION: &'static str = "Tool with an invalid declaration";
+    type Args = serde_json::Value;
+    type Context = ();
+    type Output = ();
+    type Error = std::io::Error;
+
+    async fn execute(&self, _: Self::Args, _: ()) -> Result<(), Self::Error> {
+        panic!("an invalid declaration cannot execute");
+    }
+
+    async fn close(&self) -> Result<(), Self::Error> {
+        let calls = self.closes.fetch_add(1, Ordering::Relaxed);
+        self.entered.cancel();
+        self.release.cancelled().await;
+        if calls == 0 {
+            Err(std::io::Error::other("first close failed"))
+        } else {
+            self.closed.cancel();
+            Ok(())
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_convenience_build_finishes_and_retries_inflight_cleanup() {
+    let tool = GatedInvalidTool::default();
+    let mut build = Box::pin(
+        Agent::builder(ModelTarget::openai("fixture-token", MODEL))
+            .tool(tool.clone())
+            .build(),
+    );
+    assert!(futures::poll!(&mut build).is_pending());
+    tokio::time::timeout(DEADLINE, tool.entered.cancelled())
+        .await
+        .unwrap();
+    drop(build);
+    tool.release.cancel();
+    tokio::time::timeout(DEADLINE, tool.closed.cancelled())
+        .await
+        .unwrap();
+    assert_eq!(tool.closes.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn explicit_build_wait_can_withdraw_and_recover_the_failed_cleanup() {
+    let tool = GatedInvalidTool::default();
+    let mut operation = Agent::builder(ModelTarget::openai("fixture-token", MODEL))
+        .tool(tool.clone())
+        .start_build();
+    let mut wait = Box::pin(operation.wait());
+    assert!(futures::poll!(&mut wait).is_pending());
+    tokio::time::timeout(DEADLINE, tool.entered.cancelled())
+        .await
+        .unwrap();
+    drop(wait);
+    tool.release.cancel();
+    let error = tokio::time::timeout(DEADLINE, operation.wait())
+        .await
+        .unwrap()
+        .unwrap_err();
+    let AgentBuildError::UnregisteredToolCleanup {
+        initialization,
+        mut failures,
+    } = error
+    else {
+        panic!("expected the operation's cleanup obligation: {error:?}");
+    };
+    assert!(matches!(*initialization, AgentBuildError::Tool(_)));
+    assert_eq!(tool.closes.load(Ordering::Relaxed), 1);
+    assert!(!tool.closed.is_cancelled());
+    failures[0].retry_close().await.unwrap();
+    assert!(tool.closed.is_cancelled());
+    assert_eq!(tool.closes.load(Ordering::Relaxed), 2);
 }

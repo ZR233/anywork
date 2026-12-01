@@ -30,11 +30,11 @@ mod receipt;
 pub use media::{
     ToolAttachment, attachment_content, decode_attachment, validate_attachment_content,
 };
+pub(super) use receipt::requested_service_tier;
 pub use receipt::{
     ModelCallBinding, ModelFailureReceipt, ModelRequestReceipt, ModelResponseReceipt,
     model_failure_receipt, model_request_receipt, model_response_receipt,
 };
-pub(super) use receipt::{REQUEST_RECEIPT_VERSION, requested_service_tier};
 
 /// Model factory sharing clients while creating a private physical session for each Thread.
 #[derive(Debug, Clone)]

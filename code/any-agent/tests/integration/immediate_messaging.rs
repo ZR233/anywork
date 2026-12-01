@@ -165,6 +165,30 @@ async fn interrupting_input_starts_its_own_turn_before_queued_input() {
 }
 
 #[tokio::test]
+async fn stale_targeted_interrupt_does_not_pause_the_input_driver() {
+    let (model, _) = support::ScriptedModel::new(&[]);
+    let host =
+        AgentHost::start_current("stale-interrupt".into(), Some(DynModelSession::new(model)))
+            .unwrap();
+    host.drive_pending(driver()).await.unwrap();
+    assert!(matches!(
+        host.snapshot().input_execution,
+        InputExecution::Ready
+    ));
+    assert!(
+        !host
+            .interrupt_turn(Some("ended-turn".into()))
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        host.snapshot().input_execution,
+        InputExecution::Ready
+    ));
+    host.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn streaming_soft_preemption_preserves_partial_text_and_keeps_same_turn() {
     struct StreamingPreemptModel {
         requests: Arc<Mutex<Vec<ContextSnapshot>>>,

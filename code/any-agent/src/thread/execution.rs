@@ -934,9 +934,13 @@ impl Owner {
                     machine.purpose = owner::ClosePurpose::Delete;
                     self.interrupt.begin_delete();
                 }
+                let retrying = machine.paused_on_error;
                 machine.paused_on_error = false;
                 if let Some(reply) = reply {
                     machine.waiters.push(reply);
+                }
+                if retrying {
+                    self.retry_retired_runtime_models();
                 }
                 return;
             }
@@ -1749,17 +1753,8 @@ impl Owner {
         } else {
             result
         };
-        let mut turns = self.state.turns.to_vec();
-        if let Some(turn) = turns.iter_mut().find(|t| &t.turn_id == turn_id) {
-            turn.elapsed_ms = Some(
-                run.started
-                    .elapsed()
-                    .as_millis()
-                    .try_into()
-                    .unwrap_or(u64::MAX),
-            );
-            turn.model_steps = run.steps;
-            turn.state = match &result {
+        if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
+            let state = match &result {
                 Ok(completion) => TurnState::Finished(completion.outcome),
                 Err(ThreadError::Cancelled)
                     if run.suspended_plan || self.stopping_turn.as_ref() == Some(turn_id) =>
@@ -1769,8 +1764,27 @@ impl Owner {
                 Err(ThreadError::Cancelled) => TurnState::Cancelled,
                 Err(error) => super::turn::failed_turn(error),
             };
+            let terminal = TurnRecord {
+                turn_id: turn_id.clone(),
+                input_id: run.primary_input_id.clone(),
+                state,
+                model_steps: run.steps,
+                elapsed_ms: Some(
+                    run.started
+                        .elapsed()
+                        .as_millis()
+                        .try_into()
+                        .unwrap_or(u64::MAX),
+                ),
+            };
+            let mut turns = self.state.turns.to_vec();
+            if let Some(turn) = turns.iter_mut().find(|turn| &turn.turn_id == turn_id) {
+                *turn = terminal;
+            } else {
+                turns.push(terminal);
+            }
+            self.state.turns = turns.into();
         }
-        self.state.turns = turns.into();
         if let Some(reason) = self.turn_continuation_reason(&result) {
             self.form_continuation(reason, Some(turn_id.clone()), &format!("turn:{turn_id}"));
         }

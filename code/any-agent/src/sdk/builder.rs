@@ -4,7 +4,7 @@ use futures::future::BoxFuture;
 use pl_model::{PureError, runtime::HostedTool};
 
 use super::compaction::{CompactionHook, CompactionOptions};
-use super::{Agent, AgentState, ModelTarget, RunLimits, runtime_fact};
+use super::{Agent, AgentBuildOperation, AgentState, ModelTarget, RunLimits, runtime_fact};
 use crate::{
     binding::{BindingError, ToolContext, ToolOptions, prepare_registration, prepare_tool},
     context::{ContextContent, ContextRecord, ContextSource},
@@ -40,6 +40,10 @@ impl From<&str> for InstructionBlock {
 /// A failure to assemble the execution owner and its initial resources.
 #[derive(Debug, thiserror::Error)]
 pub enum AgentBuildError {
+    #[error("agent build task did not complete: {0}")]
+    BuildTask(#[from] tokio::task::JoinError),
+    #[error("the agent build result was already taken")]
+    BuildResultTaken,
     #[error("configure either automatic compaction or a custom step hook")]
     ConflictingStepPreparation,
     #[error(transparent)]
@@ -247,13 +251,25 @@ impl AgentBuilder {
         self
     }
 
+    /// Builds an agent. If this wait is dropped, unclaimed resources are closed on a best-effort
+    /// basis. Use [`Self::start_build`] to keep the build result across cancellation of a wait.
     pub async fn build(self) -> Result<Agent, AgentBuildError> {
-        self.install(None).await
+        self.start_build().wait().await
+    }
+
+    /// Starts an initialization whose wait can be cancelled independently.
+    pub fn start_build(self) -> AgentBuildOperation {
+        AgentBuildOperation::start(self.id.clone(), self.install(None))
     }
 
     /// Uses the saved instruction prefix and leaves the owner paused.
     pub async fn restore(self, state: AgentState) -> Result<Agent, AgentBuildError> {
-        self.install(Some(state)).await
+        self.start_restore(state).wait().await
+    }
+
+    /// Starts paused restoration with the saved instructions.
+    pub fn start_restore(self, state: AgentState) -> AgentBuildOperation {
+        AgentBuildOperation::start(state.id().to_owned(), self.install(Some(state)))
     }
 
     async fn install(self, state: Option<AgentState>) -> Result<Agent, AgentBuildError> {

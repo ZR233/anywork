@@ -555,7 +555,7 @@ impl Owner {
         let call = super::model_members::MemberCall::new(receiver, &input, sender.registry());
         let sender = sender.into_model_observer(
             None,
-            self.model_call_port(source_turn, input.attempt_id.clone()),
+            self.auxiliary_call_port(source_turn, input.attempt_id.clone()),
         );
         self.model_members = Some(call);
         self.compaction_call

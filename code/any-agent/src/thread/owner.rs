@@ -128,6 +128,7 @@ pub(super) struct Owner {
     pub(super) pending_effects: std::collections::VecDeque<PendingEffect>,
     pub(super) memory_history_bytes: u64,
     pub(super) memory_history_evicted: bool,
+    pub(super) auxiliary_settlements: Arc<super::model_calls::AuxiliarySettlements>,
     pub(super) cold: Option<cold::StorageHandle>,
     pub(super) cold_error: Option<Arc<cold::ColdStoreError>>,
     /// `(fault_generation, durability fence)` a latched storage fault must be recovered to, fixed
@@ -396,6 +397,7 @@ impl Owner {
         let mut pressure_updates = self.subscribe_pressure();
         let mut pressure_subscribed = self.cold.is_some();
         let mut user_open = true;
+        let settlements = Arc::clone(&self.auxiliary_settlements);
         loop {
             let drained_full = self.drain_ready(&mut user_rx, &mut event_rx);
             if !pressure_subscribed && self.cold.is_some() {
@@ -453,6 +455,11 @@ impl Owner {
                 },
                 // Tier 2: internal runtime, model, tool, inbox events
                 event = event_rx.recv(), if !event_rx.is_closed() || !event_rx.is_empty() => if let Some(event) = event { self.handle_loop_event(event); },
+                () = settlements.ready.notified() => {
+                    if let Err(error) = self.publish() {
+                        self.fail_owner_work(error);
+                    }
+                },
                 completion = async { match self.primary.as_mut() { Some(work) => (&mut work.future).await, None => std::future::pending().await } } => {
                     self.primary = None;
                     if let Err(error) = self.accept_primary(completion) { self.fail_owner_work(error); }
@@ -599,11 +606,7 @@ impl Owner {
                     Some(expected) => match running_turn {
                         Some(turn_id) if expected != turn_id => Err(ThreadError::InvalidIdentity),
                         Some(_) => self.apply_execution_stop(super::execution::StopScope::Turn),
-                        None => {
-                            self.pause_execution();
-                            self.publish_snapshot();
-                            Ok(false)
-                        }
+                        None => Ok(false),
                     },
                     None => self.apply_execution_stop(super::execution::StopScope::Turn),
                 };
@@ -1309,6 +1312,7 @@ impl Owner {
                 started: std::mem::take(&mut self.pending_model_member_starts).into(),
                 content_available: std::mem::take(&mut self.pending_model_member_content_available),
                 connections: std::mem::take(&mut self.pending_model_connection_events).into(),
+                auxiliary_settlements: self.auxiliary_settlements.take(),
             },
             std::mem::take(&mut self.pending_context_compactions).into(),
             std::mem::take(&mut self.pending_step_preemptions).into(),

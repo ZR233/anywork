@@ -2,9 +2,10 @@ use std::{
     collections::{BTreeSet, VecDeque},
     future::IntoFuture,
     num::NonZeroU32,
+    sync::Arc,
 };
 
-use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
+use futures::{FutureExt, StreamExt, future::BoxFuture, stream::BoxStream};
 use pl_model::completion::InferenceBillingRecord;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -15,8 +16,8 @@ use crate::{
     thread::{
         AgentCommittedEvent, AttemptOutcome, CommittedEvents, ContextCompactionEvent, CoreEvent,
         CoreLiveEvent, EventReadError, LoopEventSubscription, ModelStepLimit, ThreadError,
-        ToolDelivery, TurnRecord, TurnState,
-        input::{InputChange, InputDriverOptions, InputRecord, InputState},
+        ThreadLifecycle, ThreadSnapshot, ThreadSubscription, ToolDelivery, TurnRecord, TurnState,
+        input::{InputChange, InputDriverOptions, InputExecution, InputRecord, InputState},
         interactions::{InteractionRecord, InteractionState},
         permissions::{PermissionRecord, PermissionState},
         task::{TaskRecord, TaskStatus},
@@ -90,6 +91,14 @@ pub enum TurnStreamError {
     Model(#[source] Box<ModelError>),
     #[error("input {input_id} was discarded before execution")]
     Discarded { input_id: String },
+    #[error("input {input_id} is still queued because execution is paused")]
+    InputPaused { input_id: String },
+    #[error("input {input_id} is still queued because the execution driver stopped: {source}")]
+    InputBlocked {
+        input_id: String,
+        #[source]
+        source: Arc<ThreadError>,
+    },
     #[error("the owner closed before input {input_id} reached a terminal Turn")]
     Closed { input_id: String },
     #[error("Turn {} did not finish successfully", .0.turn_id)]
@@ -111,11 +120,16 @@ impl<'a> Prompt<'a> {
     /// Submits the prompt and starts observing from before its admission. Dropping the stream
     /// stops observation. Once admitted, execution continues under the owner's normal rules.
     pub async fn stream(self) -> Result<TurnStream, TurnStreamError> {
-        let (_, commits) = self.agent.host.observe();
+        let (start, commits) = self.agent.host.observe();
         let live = self.agent.host.subscribe_events();
+        let snapshots = self.agent.host.subscribe();
         let accepted = self.agent.queue(self.text).await?;
         let observer = TurnObserver {
             commits,
+            cursor: start.cursor,
+            snapshots,
+            snapshots_open: true,
+            blocked: None,
             live,
             live_open: true,
             input_id: accepted.input.id.clone(),
@@ -186,6 +200,10 @@ impl futures::Stream for TurnStream {
 
 struct TurnObserver {
     commits: CommittedEvents,
+    cursor: u64,
+    snapshots: ThreadSubscription,
+    snapshots_open: bool,
+    blocked: Option<(u64, TurnStreamError)>,
     live: LoopEventSubscription,
     live_open: bool,
     input_id: String,
@@ -208,11 +226,36 @@ impl TurnObserver {
             if self.done {
                 return None;
             }
+            // A driver failure may be published right after this input's terminal commit.
+            // Honor the original journal record before interpreting a coalescing snapshot.
+            if self.turn_id.is_none()
+                && self
+                    .blocked
+                    .as_ref()
+                    .is_some_and(|(through, _)| self.cursor >= *through)
+            {
+                if let Some(Some(latest)) = self.snapshots.next().now_or_never() {
+                    self.observe_input(&latest);
+                    continue;
+                }
+                self.done = true;
+                return self.blocked.take().map(|(_, error)| Err(error));
+            }
             let result = tokio::select! {
                 commit = self.commits.next() => match commit {
-                    Ok(Some(commit)) => self.commit(&commit),
+                    Ok(Some(commit)) => {
+                        self.cursor = commit.sequence();
+                        self.commit(&commit)
+                    }
                     Ok(None) => Err(TurnStreamError::Closed { input_id: self.input_id.clone() }),
                     Err(error) => Err(error.into()),
+                },
+                snapshot = self.snapshots.next(), if self.snapshots_open && self.turn_id.is_none() => {
+                    match snapshot {
+                        Some(snapshot) => self.observe_input(&snapshot),
+                        None => self.snapshots_open = false,
+                    }
+                    Ok(())
                 },
                 live = self.live.receiver.recv(), if self.live_open && self.turn_id.is_some() => {
                     match live {
@@ -229,6 +272,31 @@ impl TurnObserver {
                 return Some(Err(error));
             }
         }
+    }
+
+    fn observe_input(&mut self, snapshot: &ThreadSnapshot) {
+        self.blocked = None;
+        if snapshot.lifecycle != ThreadLifecycle::Open
+            || !snapshot
+                .inputs
+                .iter()
+                .any(|input| input.input.id == self.input_id && input.state == InputState::Pending)
+        {
+            return;
+        }
+        let error = match &snapshot.input_execution {
+            InputExecution::Failed { error } => TurnStreamError::InputBlocked {
+                input_id: self.input_id.clone(),
+                source: error.clone(),
+            },
+            InputExecution::Paused if snapshot.execution.is_none() => {
+                TurnStreamError::InputPaused {
+                    input_id: self.input_id.clone(),
+                }
+            }
+            _ => return,
+        };
+        self.blocked = Some((snapshot.commit_sequence, error));
     }
 
     fn commit(&mut self, commit: &AgentCommittedEvent) -> Result<(), TurnStreamError> {
@@ -309,15 +377,15 @@ impl TurnObserver {
                     })
                     .collect();
             }
-            let billing = commit
-                .billing()
-                .map_err(|error| TurnStreamError::Model(Box::new(error)))?;
-            self.billing.extend(
-                billing
-                    .into_iter()
-                    .filter(|record| self.inference_ids.insert(record.inference_id.clone())),
-            );
         }
+        let billing = commit
+            .billing_for_turn(turn_id)
+            .map_err(|error| TurnStreamError::Model(Box::new(error)))?;
+        self.billing.extend(
+            billing
+                .into_iter()
+                .filter(|record| self.inference_ids.insert(record.inference_id.clone())),
+        );
         for task in effect.tasks.iter().filter(|task| task.turn_id == *turn_id) {
             self.call_ids.insert(task.call_id.clone());
             if task.status == TaskStatus::Running && task.revision == 1 {

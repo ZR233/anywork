@@ -64,14 +64,34 @@ fn tiny_png() -> Vec<u8> {
 
 #[tokio::test]
 async fn provider_reported_usage_is_committed_to_core_effects() {
+    use any_agent::thread::AgentCommittedEvent;
+    use pl_model::completion::InferenceAttemptOutcome;
+    use pl_model::runtime::{model_response_receipt, model_saved_sub_attempt_receipt};
+
+    let failed = json!({
+        "type": "response.failed",
+        "response": {
+            "id": "unmeasured-attempt",
+            "status": "failed",
+            "error": {"code": "upstream_error", "message": "transient", "retry_after_ms": 1}
+        }
+    });
     let mut events = responses_text("cross-crate answer", "thread-response", "core-fixture");
     events.last_mut().unwrap()["response"]["usage"]["total_tokens"] = json!(16);
-    let fixture = FixtureServer::start(vec![Step::prompt(
-        Protocol::ResponsesHttp,
-        "cross-crate request",
-        0,
-        Reply::Sse(events),
-    )])
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "cross-crate request",
+            0,
+            Reply::Sse(vec![failed]),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "cross-crate request",
+            1,
+            Reply::Sse(events),
+        ),
+    ])
     .await
     .unwrap();
     let runtime = pl_model::runtime::new_with_account_id(
@@ -98,11 +118,16 @@ async fn provider_reported_usage_is_committed_to_core_effects() {
         .await
         .unwrap();
     let effects = thread.effects().await.unwrap();
-    let attempt = effects
+    let effect = effects
         .iter()
-        .filter_map(|effect| effect.attempt.as_ref())
-        .find(|attempt| matches!(attempt.outcome, AttemptOutcome::Committed(_)))
+        .find(|effect| {
+            matches!(
+                effect.attempt.as_ref().map(|attempt| &attempt.outcome),
+                Some(AttemptOutcome::Committed(_))
+            )
+        })
         .unwrap();
+    let attempt = effect.attempt.as_ref().unwrap();
     let AttemptOutcome::Committed(output) = &attempt.outcome else {
         unreachable!()
     };
@@ -112,19 +137,93 @@ async fn provider_reported_usage_is_committed_to_core_effects() {
         .unwrap();
     assert_eq!(billing.accounting.usage.total_tokens, Some(16));
     assert!(billing.attempt.as_ref().unwrap().usage_is_terminal);
+    let event = AgentCommittedEvent {
+        effect: effect.clone(),
+    };
+    let original = model_response_receipt(output).unwrap().unwrap();
+    let expected: Vec<_> = original
+        .response
+        .settlements
+        .iter()
+        .map(|payload| model_saved_sub_attempt_receipt(payload).unwrap().billing)
+        .collect();
+    let records = event.billing().unwrap();
+    assert_eq!(records, expected);
+    let [first, last] = records.as_slice() else {
+        panic!("expected one failed generation and one successful generation");
+    };
+    assert_eq!(first.attempt.as_ref().unwrap().generation, 0);
+    assert_eq!(
+        first.attempt.as_ref().unwrap().outcome,
+        InferenceAttemptOutcome::Failed
+    );
+    assert_eq!(first.accounting.usage, Default::default());
+    assert_eq!(last.attempt.as_ref().unwrap().generation, 1);
+    assert_eq!(*last, billing);
 
-    let mut changed = attempt.clone();
+    let mut changed_binding = event.clone();
     let frozen = attempt.request_metadata.as_ref().unwrap();
     let mut metadata: Value = serde_json::from_str(frozen.content()).unwrap();
     metadata["binding"]["accountId"] = json!("another-account");
+    let changed = Arc::make_mut(&mut changed_binding.effect)
+        .attempt
+        .as_mut()
+        .unwrap();
     changed.request_metadata =
         Some(OpaquePayload::new(frozen.format(), frozen.version(), metadata.to_string()).unwrap());
-    let error = any_agent::thread::model_committed_sub_attempt_billing(&changed).unwrap_err();
+    let error = changed_binding.billing().unwrap_err();
     assert_eq!(
         error.kind,
         any_agent::model::ModelFailureKind::UnsupportedContent
     );
     assert!(error.to_string().contains("frozen request binding"));
+
+    let mut changed_usage = event.clone();
+    let attempt = Arc::make_mut(&mut changed_usage.effect)
+        .attempt
+        .as_mut()
+        .unwrap();
+    let AttemptOutcome::Committed(output) = &mut attempt.outcome else {
+        unreachable!()
+    };
+    output.usage.total_tokens = Some(17);
+    assert!(
+        changed_usage
+            .billing()
+            .unwrap_err()
+            .to_string()
+            .contains("committed response")
+    );
+
+    let mut changed_terminal = event;
+    let attempt = Arc::make_mut(&mut changed_terminal.effect)
+        .attempt
+        .as_mut()
+        .unwrap();
+    let AttemptOutcome::Committed(output) = &mut attempt.outcome else {
+        unreachable!()
+    };
+    let frame = output
+        .content
+        .iter_mut()
+        .find_map(|content| match content {
+            ContextContent::Opaque { payload } if payload.format() == "pl.model.assistant" => {
+                Some(payload)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mut decoded: Value = serde_json::from_str(frame.content()).unwrap();
+    assert_eq!(decoded["receipt"]["response"]["usageIsTerminal"], true);
+    decoded["receipt"]["response"]["usageIsTerminal"] = json!(false);
+    *frame = OpaquePayload::new(frame.format(), frame.version(), decoded.to_string()).unwrap();
+    assert!(
+        changed_terminal
+            .billing()
+            .unwrap_err()
+            .to_string()
+            .contains("committed response")
+    );
     thread.close().await.unwrap();
     fixture.finish().await.unwrap();
 }
@@ -1123,15 +1222,11 @@ async fn unknown_tool_batch_is_corrected_without_replaying_rejected_calls() {
         assert_eq!(completion.outcome, TurnOutcome::Completed);
         assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
         let effects = thread.effects().await.unwrap();
-        let output = effects
+        let (rejected_effect, output) = effects
             .iter()
-            .filter_map(|e| e.attempt.as_ref())
-            .find_map(|a| {
-                if let AttemptOutcome::Rejected { output, .. } = &a.outcome {
-                    Some(output)
-                } else {
-                    None
-                }
+            .find_map(|effect| match &effect.attempt.as_ref()?.outcome {
+                AttemptOutcome::Rejected { output, .. } => Some((effect, output)),
+                _ => None,
             })
             .unwrap();
         let rejected_call = output
@@ -1179,6 +1274,20 @@ async fn unknown_tool_batch_is_corrected_without_replaying_rejected_calls() {
         let receipt = pl_model::runtime::model_response_receipt(output)
             .unwrap()
             .unwrap();
+        let records = any_agent::thread::AgentCommittedEvent {
+            effect: rejected_effect.clone(),
+        }
+        .billing()
+        .unwrap();
+        let original = pl_model::runtime::model_saved_sub_attempt_receipt(
+            receipt.response.settlements.first().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            original.billing.attempt.as_ref().unwrap().outcome,
+            pl_model::completion::InferenceAttemptOutcome::Succeeded
+        );
+        assert_eq!(records, [original.billing]);
         let raw_call = receipt
             .response
             .tool_calls
@@ -2154,6 +2263,31 @@ async fn provider_context_overflow_is_typed_and_keeps_the_original_receipt() {
         );
         let receipt = decoded.unwrap().unwrap();
         assert_eq!(receipt.accounting.pricing, PricingOutcome::NoCharge);
+        let effects = thread.effects().await.unwrap();
+        let effect = effects
+            .iter()
+            .find(|effect| {
+                matches!(
+                    effect.attempt.as_ref().map(|attempt| &attempt.outcome),
+                    Some(AttemptOutcome::Failed(_))
+                )
+            })
+            .unwrap();
+        let records = any_agent::thread::AgentCommittedEvent {
+            effect: effect.clone(),
+        }
+        .billing()
+        .unwrap();
+        let original = pl_model::runtime::model_saved_sub_attempt_receipt(
+            receipt.settlements.first().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            original.billing.attempt.as_ref().unwrap().outcome,
+            pl_model::completion::InferenceAttemptOutcome::Failed
+        );
+        assert_eq!(original.billing.accounting.usage, Default::default());
+        assert_eq!(records, [original.billing]);
         let failure = receipt.provider_failure.unwrap();
         assert_eq!(failure.kind, pl_protocol::ProviderFailureKind::ContextLimit);
         assert_eq!(failure.code.as_deref(), Some("context_length_exceeded"));

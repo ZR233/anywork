@@ -1,6 +1,7 @@
 //! Writer startup, Core callbacks and ordered durable processing.
 
 use super::*;
+use crate::agent_host::session::ConnectorCompletion;
 
 /// How long one writer incarnation may keep retrying a transient storage conflict before it must
 /// report it.
@@ -41,6 +42,13 @@ pub(super) struct Inner {
     pub(super) channel: Arc<HistoryChannel>,
     pub(super) changed: Arc<tokio::sync::Notify>,
     history_observer_stop: tokio::sync::watch::Sender<bool>,
+    connector_completion: Option<Arc<ConnectorCompletion>>,
+}
+
+pub(super) struct IsolatedHistory {
+    pub(super) epoch: any_agent::thread::current::RuntimeEpoch,
+    pub(super) files: Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
+    pub(super) completion: Option<Arc<ConnectorCompletion>>,
 }
 
 impl Inner {
@@ -274,13 +282,18 @@ impl ThreadStorageSink {
         thread: &any_agent::thread::AgentHost,
         budget: Arc<AtomicU64>,
         files: tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>,
+        completion: Arc<ConnectorCompletion>,
     ) -> Result<Arc<HistoryChannel>> {
         let channel = Arc::new(HistoryChannel::new(budget));
         let sink = Self::start(
             history,
             channel.clone(),
             None,
-            Some((thread.runtime_epoch(), Some(files))),
+            Some(IsolatedHistory {
+                epoch: thread.runtime_epoch(),
+                files: Some(files),
+                completion: Some(completion),
+            }),
         )
         .await?;
         if let Err(error) = thread
@@ -302,21 +315,18 @@ impl ThreadStorageSink {
             DesktopHistory,
             super::super::coordinator::HistoryWriterRegistration,
         )>,
-        standalone: Option<(
-            any_agent::thread::current::RuntimeEpoch,
-            Option<tokio::sync::mpsc::UnboundedSender<super::FileDisplayFact>>,
-        )>,
+        standalone: Option<IsolatedHistory>,
     ) -> Result<Self> {
         ensure!(
             desktop.is_some() != standalone.is_some(),
             "history must have exactly one projection owner"
         );
-        let standalone = standalone
-            .map(|(epoch, files)| {
-                super::projection::bind(&history, &channel, epoch)
-                    .map(|projection| (projection, files))
-            })
+        let projection = standalone
+            .as_ref()
+            .map(|setup| super::projection::bind(&history, &channel, setup.epoch))
             .transpose()?;
+        let (files, connector_completion) =
+            standalone.map_or((None, None), |setup| (setup.files, setup.completion));
         let (desktop, registration) = desktop.unzip();
         let mut workers = channel.workers.lock().await;
         ensure!(
@@ -334,6 +344,7 @@ impl ThreadStorageSink {
             changed: channel.changed.clone(),
             channel: channel.clone(),
             history_observer_stop,
+            connector_completion,
         });
         let mut history_updates = channel.subscribe();
         // Report the shared queue only after this incarnation has initialized its durable fence.
@@ -466,7 +477,7 @@ impl ThreadStorageSink {
                 }
             }
         }));
-        if let Some((projection, files)) = standalone {
+        if let Some(projection) = projection {
             workers.push(tokio::spawn(super::projection::run(
                 inner.thread_id.clone(),
                 channel.clone(),
@@ -1044,6 +1055,10 @@ impl ThreadStorageSink {
             progress.admit_saved_at(write.effect.committed_at);
             self.0.channel.commit_residents(&progress, &index);
             drop(index);
+            // Notify before the writer can acknowledge this commit and the owner can release it.
+            if let Some(completion) = &self.0.connector_completion {
+                completion.admitted(&write);
+            }
         }
         progress.pressure_paused = write.state.persistence.pressure_paused;
         report(&self.0, &progress);

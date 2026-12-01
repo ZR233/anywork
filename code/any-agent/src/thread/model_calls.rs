@@ -1,10 +1,57 @@
 //! A provider-owned call receipt and the lifetime of auxiliary model work.
 use super::*;
-use crate::model::ModelMemberError;
+use crate::model::{ApiCallEvent, ModelMemberError};
 
 pub use crate::model::{ApiCallEventSink, ModelCallPort};
 
 pub(super) type CallEvents = Arc<std::sync::OnceLock<Arc<dyn ApiCallEventSink>>>;
+
+#[derive(Debug, Default)]
+pub(super) struct AuxiliarySettlements {
+    pending: std::sync::Mutex<Vec<ApiCallEvent>>,
+    pub(super) ready: tokio::sync::Notify,
+}
+
+impl AuxiliarySettlements {
+    pub(super) fn take(&self) -> Arc<[ApiCallEvent]> {
+        std::mem::take(
+            &mut *self
+                .pending
+                .lock()
+                .expect("auxiliary settlements are not poisoned"),
+        )
+        .into()
+    }
+}
+
+#[derive(Debug)]
+struct AuxiliaryCallSink {
+    pending: Arc<AuxiliarySettlements>,
+    host_sink: CallEvents,
+    published: std::sync::Mutex<std::collections::BTreeSet<u32>>,
+}
+
+impl ApiCallEventSink for AuxiliaryCallSink {
+    fn publish(&self, event: ApiCallEvent) {
+        if !self
+            .published
+            .lock()
+            .expect("auxiliary call generations are not poisoned")
+            .insert(event.generation)
+        {
+            return;
+        }
+        if let Some(host) = self.host_sink.get() {
+            host.publish(event.clone());
+        }
+        self.pending
+            .pending
+            .lock()
+            .expect("auxiliary settlements are not poisoned")
+            .push(event);
+        self.pending.ready.notify_one();
+    }
+}
 
 impl Owner {
     pub(super) fn model_call_port(
@@ -18,6 +65,19 @@ impl Owner {
             attempt_id,
             self.call_events.clone(),
         )
+    }
+
+    pub(super) fn auxiliary_call_port(
+        &self,
+        turn_id: Option<String>,
+        attempt_id: String,
+    ) -> ModelCallPort {
+        let sink: Arc<dyn ApiCallEventSink> = Arc::new(AuxiliaryCallSink {
+            pending: Arc::clone(&self.auxiliary_settlements),
+            host_sink: Arc::clone(&self.call_events),
+            published: Default::default(),
+        });
+        ModelCallPort::new(self.id.clone(), turn_id, attempt_id, Arc::new(sink.into()))
     }
 
     pub(super) fn open_auxiliary_model_call(
@@ -52,7 +112,7 @@ impl Owner {
             turn_id
         };
         let attempt = format!("auxiliary:{}", uuid::Uuid::new_v4());
-        let port = self.model_call_port(turn_id, attempt.clone());
+        let port = self.auxiliary_call_port(turn_id, attempt.clone());
         let stop = CancellationToken::new();
         self.auxiliary_model_calls
             .insert(attempt.clone(), stop.clone());

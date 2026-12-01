@@ -1331,7 +1331,11 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         history.clone(),
         channel.clone(),
         None,
-        Some((thread.runtime_epoch(), None)),
+        Some(IsolatedHistory {
+            epoch: thread.runtime_epoch(),
+            files: None,
+            completion: None,
+        }),
     )
     .await?;
     thread.attach_history(HistorySinkHandle::new(sink)).await?;
@@ -1384,7 +1388,11 @@ async fn history_writer_persists_a_projected_input_without_a_desktop_catalog() -
         history.clone(),
         channel.clone(),
         None,
-        Some((restored.runtime_epoch(), None)),
+        Some(IsolatedHistory {
+            epoch: restored.runtime_epoch(),
+            files: None,
+            completion: None,
+        }),
     )
     .await?;
     restored

@@ -1,15 +1,9 @@
 //! A coalescing view and a replayable stream from the original commit window.
 
 use super::loop_events::LoopEventBus;
-use super::{
-    AttemptOutcome, EffectWindow, LoopEventSubscription, ThreadEffectBatch, ThreadSnapshot,
-    WindowPage,
-};
-use crate::model::{ApiCallEvent, ModelError};
-use pl_model::{
-    completion::InferenceBillingRecord,
-    runtime::{model_failure_receipt, model_response_receipt, model_sub_attempt_receipt},
-};
+use super::{EffectWindow, LoopEventSubscription, ThreadEffectBatch, ThreadSnapshot, WindowPage};
+use crate::model::ModelError;
+use pl_model::{completion::InferenceBillingRecord, runtime::model_sub_attempt_receipt};
 use std::{num::NonZeroUsize, sync::Arc};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -31,55 +25,40 @@ impl AgentCommittedEvent {
         self.effect.sequence
     }
 
-    /// Returns original settlement records from this model attempt, in physical generation order.
-    /// A generation can carry unknown usage, including when the turn or its response was rejected.
+    /// Returns the original settlement records in this commit.
+    /// A generation can carry unknown usage, including when its response was rejected.
     pub fn billing(&self) -> Result<Vec<InferenceBillingRecord>, ModelError> {
-        let Some(attempt) = &self.effect.attempt else {
-            return Ok(Vec::new());
-        };
-        let result = match &attempt.outcome {
-            AttemptOutcome::Running | AttemptOutcome::Interrupted => return Ok(Vec::new()),
-            AttemptOutcome::Committed(output) | AttemptOutcome::Rejected { output, .. } => {
-                Ok(output)
-            }
-            AttemptOutcome::Cancelled { result } => result.as_ref(),
-            AttemptOutcome::Failed(error) => Err(error),
-        };
-        let settlements = match result {
-            Ok(output) => {
-                model_response_receipt(output)?.map(|receipt| receipt.response.settlements)
-            }
-            Err(error)
-                if error
-                    .details
-                    .as_ref()
-                    .is_some_and(|details| details.format() == "pl.model.failure") =>
-            {
-                model_failure_receipt(error)?.map(|receipt| receipt.settlements)
-            }
-            Err(_) => None,
-        };
-        settlements
-            .unwrap_or_default()
-            .into_iter()
-            .enumerate()
-            .map(|(generation, payload)| {
-                let generation = u32::try_from(generation).map_err(|source| ModelError {
-                    context_recovery: None,
-                    details: None,
-                    kind: crate::model::ModelFailureKind::UnsupportedContent,
-                    usage: Box::default(),
-                    source: Some(Box::new(source)),
-                })?;
-                model_sub_attempt_receipt(&ApiCallEvent {
-                    turn_id: Some(attempt.turn_id.clone()),
-                    attempt_id: attempt.attempt_id.clone(),
-                    generation,
-                    payload,
-                })
-                .map(|receipt| receipt.billing)
-            })
-            .collect()
+        self.selected_billing(None)
+    }
+
+    pub(crate) fn billing_for_turn(
+        &self,
+        turn_id: &str,
+    ) -> Result<Vec<InferenceBillingRecord>, ModelError> {
+        self.selected_billing(Some(turn_id))
+    }
+
+    fn selected_billing(
+        &self,
+        turn_id: Option<&str>,
+    ) -> Result<Vec<InferenceBillingRecord>, ModelError> {
+        let matches = |candidate: Option<&str>| turn_id.is_none() || turn_id == candidate;
+        let mut records = self
+            .effect
+            .auxiliary_settlements
+            .iter()
+            .filter(|event| matches(event.turn_id.as_deref()))
+            .map(|event| model_sub_attempt_receipt(event).map(|receipt| receipt.billing))
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(attempt) = self
+            .effect
+            .attempt
+            .as_ref()
+            .filter(|attempt| matches(Some(&attempt.turn_id)))
+        {
+            records.extend(super::accounting::model_attempt_billing(attempt)?);
+        }
+        Ok(records)
     }
 }
 

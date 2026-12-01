@@ -18,9 +18,9 @@ pub use pl_agent_tool::__macro_support;
 pub use pl_agent_tool::{Tool, ToolDefinition, tool, tool_args};
 use pl_model_types::__error_record as error_record;
 pub use sdk::{
-    Agent, AgentBuildError, AgentBuilder, AgentState, CompactionOptions, CompactionStrategy,
-    InstructionBlock, MessageReceipt, ModelTarget, Prompt, RunLimits, Turn, TurnStream,
-    TurnStreamError, TurnStreamItem, UnregisteredToolCleanup, WakePolicy,
+    Agent, AgentBuildError, AgentBuildOperation, AgentBuilder, AgentState, CompactionOptions,
+    CompactionStrategy, InstructionBlock, MessageReceipt, ModelTarget, Prompt, RunLimits, Turn,
+    TurnStream, TurnStreamError, TurnStreamItem, UnregisteredToolCleanup, WakePolicy,
 };
 pub use thread::{
     AgentCommittedEvent, AgentHost, AgentSnapshot, CommittedEvents, ContinuationOperation,

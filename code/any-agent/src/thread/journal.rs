@@ -112,6 +112,9 @@ pub struct ThreadEffectBatch {
     /// Canonical model transport disconnect/reconnect boundary events admitted during the attempt.
     #[serde(default)]
     pub model_connection_events: Arc<[crate::model::ModelConnectionEvent]>,
+    /// Original settlements for owner-admitted calls outside the main model attempt.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub auxiliary_settlements: Arc<[crate::model::ApiCallEvent]>,
     /// Reliable start/end facts; a replaceable execution-phase snapshot is not their source.
     #[serde(default)]
     pub context_compactions: Arc<[ContextCompactionEvent]>,
@@ -193,6 +196,7 @@ impl ThreadEffectBatch {
             started: model_member_starts,
             content_available: model_member_content_available,
             connections: model_connection_events,
+            auxiliary_settlements,
         } = members;
         let context = if previous.context == current.context {
             None
@@ -333,6 +337,7 @@ impl ThreadEffectBatch {
             && model_member_starts.is_empty()
             && model_member_content_available.is_empty()
             && model_connection_events.is_empty()
+            && auxiliary_settlements.is_empty()
             && context_compactions.is_empty()
             && step_preemptions.is_empty()
             && continuations.is_empty()
@@ -368,6 +373,7 @@ impl ThreadEffectBatch {
             model_member_starts,
             model_member_content_available,
             model_connection_events,
+            auxiliary_settlements,
             context_compactions,
             step_preemptions,
             continuations,

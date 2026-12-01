@@ -4,16 +4,18 @@ use any_agent::{
     Agent,
     context::{ContextContent, ContextSource, OpaquePayload, ResourceAccess},
     thread::{
-        AgentHost, CoreEvent, ModelStepLimit, RuntimeBinding, RuntimeBundle, RuntimeModel,
-        RuntimeTools, TurnOutcome, TurnState,
+        AgentHost, EventReadError, HistoryExport, ModelStepLimit, RuntimeBinding, RuntimeBundle,
+        RuntimeModel, RuntimeTools, ThreadEffectBatch, TurnOutcome, TurnRecord, TurnState,
         input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
 };
 use anyhow::{Context, Result, ensure};
 use std::{
+    num::NonZeroUsize,
     path::PathBuf,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, Mutex, atomic::AtomicU64},
 };
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -35,6 +37,54 @@ pub(crate) struct ComposedAgentSession {
     current: Arc<CurrentWriter>,
     history: HistoryStore,
     channel: Arc<HistoryChannel>,
+    completion: Arc<ConnectorCompletion>,
+}
+
+struct PendingCompletion {
+    input_id: String,
+    reply: oneshot::Sender<Arc<HistoryExport>>,
+}
+
+/// A single connector invocation can retain its exact terminal export through History handoff.
+#[derive(Default)]
+pub(crate) struct ConnectorCompletion(Mutex<Option<PendingCompletion>>);
+
+impl ConnectorCompletion {
+    fn register(&self, input_id: String) -> Result<oneshot::Receiver<Arc<HistoryExport>>> {
+        let mut pending = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure!(
+            pending.as_ref().is_none_or(|entry| entry.reply.is_closed()),
+            "connector session already has a pending turn"
+        );
+        let (reply, receipt) = oneshot::channel();
+        *pending = Some(PendingCompletion { input_id, reply });
+        Ok(receipt)
+    }
+
+    pub(crate) fn admitted(&self, export: &Arc<HistoryExport>) {
+        if export
+            .effect
+            .turn
+            .as_ref()
+            .is_none_or(|turn| turn.state == TurnState::Running)
+        {
+            return;
+        }
+        let mut pending = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending
+            .as_ref()
+            .is_some_and(|entry| terminal_turn(&export.effect, &entry.input_id).is_some())
+            && let Some(entry) = pending.take()
+        {
+            let _ = entry.reply.send(export.clone());
+        }
+    }
 }
 
 impl ComposedAgentSession {
@@ -70,11 +120,13 @@ impl ComposedAgentSession {
             current.close(epoch, ClosePurpose::Preserve).await?;
             return Err(error);
         }
+        let completion = Arc::new(ConnectorCompletion::default());
         let channel = match ThreadStorageSink::attach_isolated(
             history.clone(),
             &thread,
             history_budget,
             files,
+            completion.clone(),
         )
         .await
         {
@@ -89,6 +141,7 @@ impl ComposedAgentSession {
             current,
             history,
             channel,
+            completion,
         };
         if let Err(error) = session
             .thread
@@ -131,7 +184,7 @@ impl ComposedAgentSession {
     }
 
     pub(crate) async fn run(
-        &self,
+        &mut self,
         input_id: String,
         content: Vec<ContextContent>,
         max_model_steps: ModelStepLimit,
@@ -148,17 +201,18 @@ impl ComposedAgentSession {
         // A real platform message authorizes the standard Core input driver. This driver also
         // reconciles saved execution before taking the first input after a cold restore.
         let mut views = self.thread.subscribe();
-        let mut events = self.thread.subscribe_events();
-        let already_admitted = events
+        let (initial, mut events) = self.thread.observe();
+        let already_admitted = initial
             .view
             .inputs
             .iter()
             .any(|record| record.input.id == input_id)
-            || events
+            || initial
                 .view
                 .terminal_inputs
                 .iter()
                 .any(|receipt| receipt.id == input_id);
+        let mut completion = self.completion.register(input_id.clone())?;
         let admission = self
             .thread
             .submit_input(
@@ -175,7 +229,7 @@ impl ComposedAgentSession {
             return Ok(None);
         }
         loop {
-            let batch = tokio::select! {
+            let event = tokio::select! {
                 biased;
                 () = cancellation.cancelled() => {
                     self.thread.interrupt_turn(None).await?;
@@ -186,7 +240,11 @@ impl ComposedAgentSession {
                     }
                     anyhow::bail!("connector turn cancelled");
                 }
-                batch = events.receiver.recv() => batch.context("observe connector turn completion")?,
+                export = &mut completion => return terminal_text(
+                    export.context("connector terminal handoff closed")?.as_ref(),
+                    &input_id,
+                ),
+                event = events.next() => event,
                 snapshot = views.next() => {
                     let snapshot = snapshot.context("connector Core owner closed")?;
                     if let InputExecution::Failed { error } = snapshot.input_execution {
@@ -195,35 +253,46 @@ impl ComposedAgentSession {
                     continue;
                 }
             };
-            // Terminal turns leave resident state as soon as their commit is admitted.
-            if let Some(turn) = batch.events.iter().find_map(|event| {
-                let CoreEvent::Durable(commit) = event else {
-                    return None;
-                };
-                commit.export.effect.turn.as_ref().filter(|turn| {
-                    turn.input_id.as_deref() == Some(input_id.as_str())
-                        && turn.state != TurnState::Running
-                })
-            }) {
-                ensure!(
-                    turn.state == TurnState::Finished(TurnOutcome::Completed),
-                    "connector turn ended: {:?}",
-                    turn.state
-                );
-                let text = batch
-                    .view
-                    .context
-                    .records
-                    .iter()
-                    .rev()
-                    .find(|record| {
-                        record.turn_id.as_deref() == Some(turn.turn_id.as_str())
-                            && record.source == ContextSource::Assistant
-                            && record.tool_calls.is_empty()
-                    })
-                    .map(|record| text_content(&record.content))
-                    .unwrap_or_default();
-                return Ok(Some(text));
+            match event {
+                Ok(Some(event)) if terminal_turn(&event.effect, &input_id).is_some() => {
+                    // Use the original context cut. A concurrent History release can remove it
+                    // between reads, but only after this invocation has received that same export.
+                    let sequence = event.sequence();
+                    let after = sequence - 1;
+                    let export = match self.thread.history_export_page(after, NonZeroUsize::MIN) {
+                        Ok(exports) => exports.into_iter().next().context(
+                            "connector terminal export missing from the retained window",
+                        )?,
+                        Err(error) => completion.try_recv().map_err(|_| {
+                            if let Some(next_available) = self.thread.effect_window_start()
+                                && next_available > sequence
+                            {
+                                return anyhow::Error::from(EventReadError::EventGap {
+                                    after,
+                                    next_available,
+                                });
+                            }
+                            error.into()
+                        })?,
+                    };
+                    ensure!(
+                        export.effect.sequence == sequence,
+                        "connector terminal export commit mismatch"
+                    );
+                    return terminal_text(&export, &input_id);
+                }
+                Ok(Some(_)) => {}
+                Ok(None) => anyhow::bail!("connector owner closed before committing the turn"),
+                Err(gap @ EventReadError::EventGap { next_available, .. }) => {
+                    let released = next_available - 1;
+                    if self.channel.subscribe().borrow().committed_sequence < released {
+                        return Err(gap.into());
+                    }
+                    // Every commit in this durable prefix passed through the isolated sink.
+                    // Any matching terminal was transferred to `completion` before retirement.
+                    events.seek(released);
+                }
+                Err(error) => return Err(error.into()),
             }
         }
     }
@@ -262,6 +331,36 @@ impl ComposedAgentSession {
     }
 }
 
+fn terminal_turn<'a>(effect: &'a ThreadEffectBatch, input_id: &str) -> Option<&'a TurnRecord> {
+    effect.turn.as_ref().filter(|turn| {
+        turn.input_id.as_deref() == Some(input_id) && turn.state != TurnState::Running
+    })
+}
+
+fn terminal_text(export: &HistoryExport, input_id: &str) -> Result<Option<String>> {
+    let turn =
+        terminal_turn(&export.effect, input_id).context("connector terminal input mismatch")?;
+    ensure!(
+        turn.state == TurnState::Finished(TurnOutcome::Completed),
+        "connector turn ended: {:?}",
+        turn.state
+    );
+    let text = export
+        .state
+        .context
+        .records
+        .iter()
+        .rev()
+        .find(|record| {
+            record.turn_id.as_deref() == Some(turn.turn_id.as_str())
+                && record.source == ContextSource::Assistant
+                && record.tool_calls.is_empty()
+        })
+        .map(|record| text_content(&record.content))
+        .unwrap_or_default();
+    Ok(Some(text))
+}
+
 fn text_content(content: &[ContextContent]) -> String {
     content
         .iter()
@@ -271,4 +370,132 @@ fn text_content(content: &[ContextContent]) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use any_agent::{
+        model::{
+            DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
+            ModelStepOutput, PreparedModelCall,
+        },
+        thread::CoreEvent,
+    };
+    use std::{sync::atomic::Ordering, time::Duration};
+
+    #[derive(Clone, Default)]
+    struct HeldModel {
+        started: CancellationToken,
+        release: CancellationToken,
+        calls: Arc<AtomicU64>,
+    }
+
+    impl Model for HeldModel {
+        async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+            Ok(DynModelSession::new(self.clone()))
+        }
+    }
+
+    impl ModelSession for HeldModel {
+        async fn prepare(
+            &mut self,
+            request: ModelRequest,
+        ) -> Result<PreparedModelCall, ModelError> {
+            let model = self.clone();
+            Ok(PreparedModelCall::new(async move {
+                model.calls.fetch_add(1, Ordering::Relaxed);
+                model.started.cancel();
+                model.release.cancelled().await;
+                Ok(ModelStepOutput {
+                    turn_action: Default::default(),
+                    attempt_id: request.attempt_id,
+                    base_context_revision: request.context.revision,
+                    content: vec![ContextContent::Text {
+                        text: "original reply".into(),
+                    }],
+                    tool_calls: vec![],
+                    private_context: None,
+                    usage: Default::default(),
+                })
+            }))
+        }
+
+        async fn close(&mut self) -> Result<(), ModelError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn connector_receives_exact_terminal_after_history_releases_window() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let calls = CallsStore::open(&directory.path().join("calls.sqlite")).await?;
+        let resources = FileResourceStore::new(directory.path().join("resources"));
+        let (file_tx, _files) = tokio::sync::mpsc::unbounded_channel();
+        let mut session = ComposedAgentSession::open(
+            "held-session".into(),
+            directory.path().to_owned(),
+            Arc::default(),
+            &calls,
+            resources.clone(),
+            file_tx,
+        )
+        .await?;
+        let model = HeldModel::default();
+        session
+            .configure(
+                RuntimeModel::new("held-model".into(), ModelFactory::new(model.clone()), None),
+                StudioThreadTools::selected(resources, vec![]),
+                vec![],
+            )
+            .await?;
+        let thread = session.thread.clone();
+        let channel = session.channel.clone();
+        let (initial, mut behind) = thread.observe();
+        let mut published = thread.subscribe_events();
+        let input_id = "original-input";
+        let result = tokio::time::timeout(Duration::from_secs(10), async {
+            let turn = session.run(
+                input_id.into(),
+                vec![ContextContent::Text { text: "original prompt".into() }],
+                ModelStepLimit::Unlimited,
+                CancellationToken::new(),
+            );
+            tokio::pin!(turn);
+            tokio::select! {
+                () = model.started.cancelled() => {},
+                result = &mut turn => anyhow::bail!("turn returned before model release: {result:?}"),
+            }
+            // Leave `run` unpolled while the model commits and the real writer persists the cut.
+            model.release.cancel();
+            let terminal = loop {
+                let batch = published.receiver.recv().await?;
+                if let Some(sequence) = batch.events.iter().find_map(|event| match event {
+                    CoreEvent::Durable(commit) if terminal_turn(&commit.export.effect, input_id).is_some() => {
+                        Some(commit.sequence)
+                    }
+                    _ => None,
+                }) {
+                    break sequence;
+                }
+            };
+            channel.await_admitted_durable("held-session", terminal).await?;
+            thread.release_history_through(terminal)?;
+            assert!(matches!(
+                behind.next().await,
+                Err(EventReadError::EventGap { after, next_available })
+                    if after == initial.cursor && next_available > terminal
+            ));
+            assert_eq!(turn.await?.as_deref(), Some("original reply"));
+            assert_eq!(model.calls.load(Ordering::Relaxed), 1);
+            Ok::<_, anyhow::Error>(())
+        }).await;
+        model.release.cancel();
+        let closed = session.close().await;
+        let calls_closed = calls.close().await;
+        result??;
+        closed?;
+        calls_closed?;
+        Ok(())
+    }
 }

@@ -1,3 +1,4 @@
+mod build_operation;
 mod builder;
 mod compaction;
 pub(crate) mod model_exports;
@@ -19,6 +20,7 @@ use crate::{
     },
 };
 
+pub use build_operation::AgentBuildOperation;
 pub use builder::{AgentBuildError, AgentBuilder, InstructionBlock, UnregisteredToolCleanup};
 pub use compaction::{CompactionOptions, CompactionStrategy};
 pub use model_target::ModelTarget;

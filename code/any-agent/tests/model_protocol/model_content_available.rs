@@ -526,14 +526,31 @@ async fn cancellation_during_completed_member_handoff_preserves_full_item_in_ori
         );
         let terminal = writes
             .iter()
-            .filter_map(|write| write.effect.attempt.as_ref())
+            .filter(|write| write.effect.attempt.is_some())
             .next_back()
             .unwrap();
-        let AttemptOutcome::Cancelled { result: Err(error) } = &terminal.outcome else {
+        let AttemptOutcome::Cancelled { result: Err(error) } =
+            &terminal.effect.attempt.as_ref().unwrap().outcome
+        else {
             panic!("pre-send cancellation must preserve its original typed outcome: {terminal:?}");
         };
         assert_eq!(error.kind, any_agent::model::ModelFailureKind::Cancelled);
         let failure = model_failure_receipt(error).unwrap().unwrap();
+        let records = any_agent::thread::AgentCommittedEvent {
+            effect: terminal.effect.clone(),
+        }
+        .billing()
+        .unwrap();
+        let original = pl_model::runtime::model_saved_sub_attempt_receipt(
+            failure.settlements.first().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            original.billing.attempt.as_ref().unwrap().outcome,
+            pl_model::completion::InferenceAttemptOutcome::Cancelled
+        );
+        assert_eq!(original.billing.accounting.usage, Default::default());
+        assert_eq!(records, [original.billing]);
         assert_eq!(failure.presentation_items.len(), 1);
         assert_eq!(failure.presentation_items[0].provider_item_id, "part");
         assert_eq!(
