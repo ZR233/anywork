@@ -144,8 +144,14 @@ final class AgyRemoteWorkspace {
       'with anywork_get_tool_task and resultCursor=0. If anywork_wait itself '
       'returns a pending receipt, keep querying the original operation taskId '
       'until it is terminal. Do not replay spawn or a pending wait_agent. '
-      'Close that child with '
-      'anywork_close_agent only after reading its report. '
+      'After reading the report, call anywork_close_agent exactly once for '
+      'that child. If close returns status=running, retain its original taskId, '
+      'call anywork_wait for that exact ID and read anywork_get_tool_task '
+      'with that same ID and resultCursor=0 until task.status=succeeded and '
+      'the original result page is complete. If anywork_wait returns its own '
+      'pending receipt, keep querying the original close ID. Decode '
+      'result.content and read result.data.value from the original HostResult. '
+      'Do not call close again. Confirm executionClosed=true for that child. '
       'Do not start the shutdown task in this phase. '
       'Reply with exactly $marker and nothing else.';
 

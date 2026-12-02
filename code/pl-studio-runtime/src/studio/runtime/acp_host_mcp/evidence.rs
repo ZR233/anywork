@@ -5,8 +5,8 @@
 //! to null. The outer record still identifies the invocation and its outcome.
 
 use super::{
-    HostResult, SPAWN_AGENT, WAIT_AGENT, collaboration_evidence, command_task_query_evidence,
-    command_terminal_evidence,
+    CLOSE_AGENT, HostResult, SPAWN_AGENT, WAIT_AGENT, collaboration_evidence,
+    command_task_query_evidence, command_terminal_evidence,
 };
 use any_agent::thread::task::TaskStatus;
 use serde::Deserialize;
@@ -20,13 +20,17 @@ const LIST_TASKS: &str = "anywork_list_tool_tasks";
 const GET_TASK: &str = "anywork_get_tool_task";
 const CANCEL_TASK: &str = "anywork_cancel_tool_task";
 const WAIT: &str = "anywork_wait";
-const CLOSE_AGENT: &str = "anywork_close_agent";
 const LIST_AGENTS: &str = "anywork_list_agents";
 const FIXTURE_CHILD_PROFILE: &str = "agy-live-acceptance-child";
 pub(super) const VERSION: u32 = 2;
 
 pub(super) fn domain(id: &str) -> Option<&str> {
     matches!(id, "workspace" | "host").then_some(id)
+}
+
+/// Admit the synthetic AGY child Profile in arguments and original receipts.
+pub(super) fn fixture_child_profile_id(value: &Value) -> Option<&'static str> {
+    (value.as_str() == Some(FIXTURE_CHILD_PROFILE)).then_some(FIXTURE_CHILD_PROFILE)
 }
 
 fn one_of<'a>(value: &'a Value, options: &[&str]) -> Option<&'a str> {
@@ -52,7 +56,10 @@ fn agent_id(value: &Value) -> Option<&str> {
 }
 
 fn tracked_tool(value: &Value) -> Option<&str> {
-    one_of(value, &[EXEC, "exec", SPAWN_AGENT, WAIT_AGENT, WAIT])
+    one_of(
+        value,
+        &[EXEC, "exec", SPAWN_AGENT, WAIT_AGENT, CLOSE_AGENT, WAIT],
+    )
 }
 
 fn keep<T: Into<Value>>(fields: &mut Fields, key: &str, value: Option<T>) {
@@ -127,7 +134,7 @@ pub(super) fn arguments(tool: &str, input: &Value, continued: bool) -> Value {
             keep(
                 &mut out,
                 "profileId",
-                one_of(&input["profileId"], &[FIXTURE_CHILD_PROFILE]),
+                fixture_child_profile_id(&input["profileId"]),
             );
             for (key, fact) in [
                 ("message", "messageBytes"),
@@ -198,6 +205,28 @@ fn task_row(row: &Value) -> Option<Value> {
     Some(projected)
 }
 
+pub(super) fn close_agent_result(value: &Value, arguments: Option<&Value>) -> Option<Value> {
+    let target = agent_id(&value["target"])?;
+    if arguments.is_some_and(|input| input["target"] != target) {
+        return None;
+    }
+    let agents = value["agents"]
+        .as_array()?
+        .iter()
+        .map(|row| {
+            Some(json!({
+                "agentId": agent_id(&row["agentId"])?,
+                "executionClosed": row["executionClosed"].as_bool()?,
+            }))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(json!({
+        "target": target,
+        "agents": agents,
+        "errorPresent": !value.get("error")?.is_null(),
+    }))
+}
+
 /// Select facts from the original reply. Unknown tools and errors contribute
 /// only the enclosing call record. An accepted pending ID comes from HostCall.
 pub(super) fn data(
@@ -213,7 +242,7 @@ pub(super) fn data(
     let value = result.result.data()?;
     match tool {
         GET_TASK => command_task_query_evidence(input, value),
-        SPAWN_AGENT | WAIT_AGENT => collaboration_evidence(tool, result, Some(input)),
+        SPAWN_AGENT | WAIT_AGENT | CLOSE_AGENT => collaboration_evidence(tool, result, Some(input)),
         EXEC => match input["action"].as_str() {
             Some("write") => Some(json!({"writtenBytes": value["writtenBytes"].as_u64()?})),
             Some("close") => Some(json!({"closed": value["closed"].as_bool()?})),
@@ -248,23 +277,6 @@ pub(super) fn data(
                     "observedToolCalls": row["hostMcp"]["observedToolCalls"].as_u64()?,
                 },
             }]))
-        }
-        CLOSE_AGENT if value["target"] == input["target"] => {
-            let agents = value["agents"]
-                .as_array()?
-                .iter()
-                .map(|row| {
-                    Some(json!({
-                        "agentId": agent_id(&row["agentId"])?,
-                        "executionClosed": row["executionClosed"].as_bool()?,
-                    }))
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(json!({
-                "target": agent_id(&value["target"])?,
-                "agents": agents,
-                "errorPresent": !value.get("error")?.is_null(),
-            }))
         }
         _ => None,
     }

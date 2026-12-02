@@ -9,6 +9,7 @@ const agyTrackedTools = {
   'anywork_exec',
   'anywork_spawn_agent',
   'anywork_wait_agent',
+  'anywork_close_agent',
   'anywork_wait',
 };
 const agyHostDomains = {'workspace', 'host'};

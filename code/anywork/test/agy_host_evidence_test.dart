@@ -851,6 +851,22 @@ void main() {
         },
       ),
     ];
+    final originalSpawn = rows[1];
+    expect(
+      () => AgyHostRecord.parse(
+        {
+          ...originalSpawn,
+          'data': {
+            ...originalSpawn['data'] as Map<String, dynamic>,
+            'profileId': 'acp-child',
+          },
+        },
+        gui,
+        'studio.log',
+        1,
+      ),
+      throwsStateError,
+    );
     final children = [
       rec('c1', 'anywork_exec', {}, {
         'taskId': 'task:acp-call-123-7',
@@ -932,7 +948,7 @@ void main() {
     );
   });
   test(
-    'pending spawn and wait_agent use their own complete original pages',
+    'pending spawn, wait and close use their own complete original pages',
     () async {
       const spawnId = 'task:acp-call-123-3',
           reportId = 'task:acp-call-123-4',
@@ -1074,6 +1090,8 @@ void main() {
       final verified = calls.verifyChild(agyChildProfile, childMarker, root);
       expect(verified['spawnTaskId'], spawnId);
       expect(verified['waitAgentTaskId'], reportId);
+      expect(verified.containsKey('closeTaskId'), isFalse);
+      expect(verified['executionClosed'], isTrue);
       expect(verified['cursor'], 'cursor-original');
       expect(verified['agentId'], child);
       r.bindCaller(verified['agentId'] as String);
@@ -1088,6 +1106,122 @@ void main() {
             for (final (index, event) in events.indexed)
               AgyHostRecord.parse(event, gui, 'studio.log', index + 1),
           ]);
+      const closeAgent = 'anywork_close_agent';
+      const closeId = 'task:acp-call-123-8';
+      final closeValue = rows.last['data'] as Map<String, dynamic>;
+      final closePending = {
+        ...rows.last,
+        'data': {'taskId': closeId, 'status': 'running'},
+      };
+      final closeWait = rec(
+        'r10',
+        'anywork_wait',
+        {
+          'taskIds': [closeId],
+        },
+        {
+          'timedOut': false,
+          'tasks': [taskRow(closeId, 'succeeded', tool: closeAgent)],
+        },
+      );
+      final closeRead = rec('r11', 'anywork_get_tool_task', {
+        'taskId': closeId,
+        'resultCursor': 0,
+      }, archived(closeId, closeAgent, closeValue));
+      final closePhase = [
+        ...rows.take(rows.length - 1),
+        closePending,
+        closeWait,
+      ];
+      final pendingClosed = projected([...closePhase, closeRead])
+          .verifyChild(agyChildProfile, childMarker, root);
+      expect(pendingClosed['closeTaskId'], closeId);
+      expect(pendingClosed['agentId'], child);
+      expect(pendingClosed['executionClosed'], isTrue);
+      for (final (label, trailing) in [
+        ('wait with no original page', <Map<String, dynamic>>[]),
+        ('replayed close', [closeRead, closePending]),
+        (
+          'observer page in place of close',
+          [
+            {
+              ...closeRead,
+              'data': archived(observerId, closeAgent, closeValue),
+            },
+          ],
+        ),
+        for (final (label, value) in [
+          ('different target', {...closeValue, 'target': 'thread-123-9'}),
+          ('close reported an error', {...closeValue, 'errorPresent': true}),
+          ('private close error body', {...closeValue, 'error': secret}),
+          (
+            'different closed member',
+            {
+              ...closeValue,
+              'agents': [
+                {'agentId': 'thread-123-9', 'executionClosed': true},
+              ],
+            },
+          ),
+          (
+            'extra closed member',
+            {
+              ...closeValue,
+              'agents': [
+                ...(closeValue['agents'] as List),
+                {'agentId': 'thread-123-9', 'executionClosed': true},
+              ],
+            },
+          ),
+          (
+            'member still running',
+            {
+              ...closeValue,
+              'agents': [
+                {'agentId': child, 'executionClosed': false},
+              ],
+            },
+          ),
+        ])
+          (
+            label,
+            [
+              {...closeRead, 'data': archived(closeId, closeAgent, value)},
+            ],
+          ),
+        (
+          'incomplete close page',
+          [
+            {
+              ...closeRead,
+              'data': {
+                ...archived(closeId, closeAgent, closeValue),
+                'result': {...page, 'nextCursor': 640},
+              },
+            },
+          ],
+        ),
+      ]) {
+        expect(
+          () =>
+              projected([...closePhase, ...trailing])
+                  .verifyChild(agyChildProfile, childMarker, root),
+          throwsA(anyOf(isA<TestFailure>(), isA<StateError>())),
+          reason: label,
+        );
+      }
+      expect(
+        () => projected([
+          {
+            ...rows[3],
+            'data': archived(spawnId, spawn, {
+              ...spawnValue,
+              'profileId': 'acp-child',
+            }),
+          },
+        ]),
+        throwsStateError,
+      );
       for (final (label, altered) in [
         (
           'observer page in place of original',

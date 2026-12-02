@@ -161,7 +161,8 @@ bool _isDataProjection(
   return switch (tool) {
     'anywork_get_tool_task' => _isTaskReadProjection(value),
     'anywork_spawn_agent' ||
-    'anywork_wait_agent' => _isCollaborationResult(tool, value),
+    'anywork_wait_agent' ||
+    'anywork_close_agent' => _isCollaborationResult(tool, value),
     'anywork_exec' => switch (args['action']) {
       'write' =>
         _exactFields(value, const {'writtenBytes'}) &&
@@ -190,17 +191,6 @@ bool _isDataProjection(
           _exactFields(value.single, const {'id', 'hostMcp'}) &&
           value.single['id'] == caller &&
           _isHostCounter(value.single['hostMcp']),
-    'anywork_close_agent' =>
-      _exactFields(value, const {'target', 'agents', 'errorPresent'}) &&
-          agyIsHostAgentId(value['target']) &&
-          value['errorPresent'] is bool &&
-          value['agents'] is List &&
-          (value['agents'] as List).every(
-            (agent) =>
-                _exactFields(agent, const {'agentId', 'executionClosed'}) &&
-                agyIsHostAgentId(agent['agentId']) &&
-                agent['executionClosed'] is bool,
-          ),
     _ => false,
   };
 }
@@ -241,6 +231,7 @@ bool _isTaskReadProjection(dynamic data) {
         'exec',
         'anywork_spawn_agent',
         'anywork_wait_agent',
+        'anywork_close_agent',
       }.contains(tool)) {
     return false;
   }
@@ -260,7 +251,9 @@ bool _isTaskReadProjection(dynamic data) {
   final terminal = data['terminal'];
   if (terminal == null) return true;
   if (page == null || terminal is! Map<String, dynamic>) return false;
-  if (tool == 'anywork_spawn_agent' || tool == 'anywork_wait_agent') {
+  if (tool == 'anywork_spawn_agent' ||
+      tool == 'anywork_wait_agent' ||
+      tool == 'anywork_close_agent') {
     return terminal.length == 2 &&
         terminal['isError'] is bool &&
         _isCollaborationResult(tool, terminal['value']);
@@ -338,9 +331,21 @@ bool _isCollaborationResult(Object? tool, dynamic value) {
           }.contains,
         ) &&
         value['agentId'] is String &&
-        value['profileId'] is String &&
+        value['profileId'] == agyChildProfile &&
         value['messageAccepted'] is bool &&
         (value['messageSequence'] == null || value['messageSequence'] is int);
+  }
+  if (tool == 'anywork_close_agent') {
+    return _exactFields(value, const {'target', 'agents', 'errorPresent'}) &&
+        agyIsHostAgentId(value['target']) &&
+        value['errorPresent'] is bool &&
+        value['agents'] is List &&
+        (value['agents'] as List).every(
+          (agent) =>
+              _exactFields(agent, const {'agentId', 'executionClosed'}) &&
+              agyIsHostAgentId(agent['agentId']) &&
+              agent['executionClosed'] is bool,
+        );
   }
   if (!_exactFields(value, const {
         'target',

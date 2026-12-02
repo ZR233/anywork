@@ -359,7 +359,8 @@ abstract class AgyCallValidator<C> {
     expect(cursor, isNotEmpty);
     final close = named('anywork_close_agent').single;
     expect(input(close)['target'], id);
-    final closed = _object(output(close), 'close_agent result');
+    final closeResult = _collaborationResult(close, 'anywork_close_agent');
+    final closed = closeResult.value;
     // AgentCloseOutcome is serialized by pl-tool/collaboration/control.rs;
     // per-member facts are in agents, never flattened into the outcome.
     final errorKey = collaborationIsProjected ? 'errorPresent' : 'error';
@@ -376,6 +377,7 @@ abstract class AgyCallValidator<C> {
       'agentId': id,
       'spawnTaskId': ?spawned.taskId,
       'waitAgentTaskId': ?waitAgentTaskId,
+      'closeTaskId': ?closeResult.taskId,
       'profileId': profile,
       'messageSequence': receipt['messageSequence'],
       'generation': original['generation'],

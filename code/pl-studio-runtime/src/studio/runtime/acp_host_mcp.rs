@@ -43,6 +43,7 @@ const SERVER_NAME: &str = "anywork";
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
 const SPAWN_AGENT: &str = "anywork_spawn_agent";
 const WAIT_AGENT: &str = "anywork_wait_agent";
+const CLOSE_AGENT: &str = "anywork_close_agent";
 
 /// Read diagnostic facts from the complete, original task result.
 fn command_task_query_evidence(arguments: &Value, reply: &Value) -> Option<Value> {
@@ -50,7 +51,10 @@ fn command_task_query_evidence(arguments: &Value, reply: &Value) -> Option<Value
     let task_id = task["taskId"].as_str().filter(|id| !id.is_empty())?;
     let tool_id = task["toolId"].as_str()?;
     if arguments["taskId"] != task_id
-        || !matches!(tool_id, pl_tool::exec::TOOL_EXEC | SPAWN_AGENT | WAIT_AGENT)
+        || !matches!(
+            tool_id,
+            pl_tool::exec::TOOL_EXEC | SPAWN_AGENT | WAIT_AGENT | CLOSE_AGENT
+        )
     {
         return None;
     }
@@ -134,7 +138,7 @@ fn collaboration_evidence(
     let data = original.result.data()?;
     match tool_id {
         SPAWN_AGENT => {
-            let profile_id = data["profileId"].as_str()?;
+            let profile_id = evidence::fixture_child_profile_id(&data["profileId"])?;
             if arguments.is_some_and(|input| input["profileId"] != profile_id) {
                 return None;
             }
@@ -174,6 +178,7 @@ fn collaboration_evidence(
                 "current": nullable(current, wait_current_evidence)?,
             }))
         }
+        CLOSE_AGENT => evidence::close_agent_result(data, arguments),
         _ => None,
     }
 }
@@ -2390,9 +2395,10 @@ mod tests {
     fn collaboration_evidence_projects_direct_and_archived_wire_results() -> Result<()> {
         use pl_tool::collaboration::control::SpawnReceipt;
 
+        const FIXTURE_PROFILE: &str = "agy-live-acceptance-child";
         let spawn = serde_json::to_value(SpawnReceipt {
             agent_id: "child-agent".into(),
-            profile_id: "agy-profile".into(),
+            profile_id: FIXTURE_PROFILE.into(),
             model: None,
             delegation: Default::default(),
             workspace: None,
@@ -2400,24 +2406,32 @@ mod tests {
             message_sequence: None,
         })?;
         assert!(spawn.get("messageSequence").is_none());
+        let mut other_spawn = spawn.clone();
+        other_spawn["profileId"] = json!(NON_FIXTURE_PROFILE_ID);
         let run = json!({"instance": 7, "sequence": 3});
         let cases = [
             (
                 super::SPAWN_AGENT,
-                json!({"profileId": "agy-profile"}),
+                json!({"profileId": FIXTURE_PROFILE}),
                 spawn,
-                json!({
+                Some(json!({
                     "agentId": "child-agent",
-                    "profileId": "agy-profile",
+                    "profileId": FIXTURE_PROFILE,
                     "messageAccepted": true,
                     "messageSequence": null,
-                }),
+                })),
+            ),
+            (
+                super::SPAWN_AGENT,
+                json!({"profileId": NON_FIXTURE_PROFILE_ID}),
+                other_spawn,
+                None,
             ),
             (
                 super::WAIT_AGENT,
                 json!({"target": "child-agent"}),
                 wait_wire_result(&format!("{PRIVATE_REPORT}\nCompleted `{CHILD_MARKER}`."))?,
-                json!({
+                Some(json!({
                     "target": "child-agent",
                     "gap": false,
                     "timedOut": false,
@@ -2439,7 +2453,7 @@ mod tests {
                         "hostMcp": {"injected": true, "observedToolCalls": 2},
                         "lastCompleted": {"run": run, "completionSequence": 6, "succeeded": true},
                     },
-                }),
+                })),
             ),
         ];
         let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
@@ -2467,14 +2481,75 @@ mod tests {
                         "totalBytes": content_bytes,
                         "contentBytes": content_bytes,
                     },
-                    "terminal": {"isError": false, "value": expected},
+                    "terminal": expected.as_ref().map(|value| json!({"isError": false, "value": value})),
                 })
             );
             assert_eq!(
                 super::evidence::data(tool, "caller", &input, &original, false),
-                Some(expected)
+                expected
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn close_agent_evidence_projects_original_terminal_page_without_private_fields() -> Result<()> {
+        use pl_tool::collaboration::control::{
+            AgentCloseOutcome, AgentCloseResult, AgentWorktreeCleanup,
+        };
+
+        const CHILD: &str = "thread-abc-1";
+        let mut wire = serde_json::to_value(AgentCloseOutcome {
+            target: CHILD.into(),
+            agents: vec![AgentCloseResult {
+                agent_id: CHILD.into(),
+                execution_closed: true,
+                worktree_cleanup: AgentWorktreeCleanup::Removed {
+                    path: PRIVATE_REPORT.into(),
+                },
+            }],
+            error: None,
+        })?;
+        let expected = json!({
+            "target": CHILD,
+            "agents": [{"agentId": CHILD, "executionClosed": true}],
+            "errorPresent": false,
+        });
+        let tool = super::CLOSE_AGENT;
+        let input = json!({"target": CHILD});
+        let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
+        let original = super::HostResult::json(wire.clone(), false);
+        assert_eq!(
+            super::evidence::data(tool, "caller", &input, &original, false),
+            Some(expected.clone())
+        );
+        let wrong_target = json!({"target": "thread-abc-2"});
+        assert!(super::evidence::data(tool, "caller", &wrong_target, &original, false).is_none());
+        let mut reply = collaboration_task_reply(tool, &original)?;
+        let archived = super::command_task_query_evidence(&query, &reply)
+            .context("original close archive evidence")?;
+        assert_eq!(archived["task"]["toolId"], tool);
+        assert_eq!(
+            archived["terminal"],
+            json!({"isError": false, "value": expected})
+        );
+        assert!(!archived.to_string().contains(PRIVATE_REPORT));
+
+        reply["result"]["nextCursor"] = json!(1);
+        let partial = super::command_task_query_evidence(&query, &reply)
+            .context("partial close archive evidence")?;
+        assert!(partial["terminal"].is_null());
+
+        wire["error"] =
+            json!({"code": "close_incomplete", "message": PRIVATE_REPORT, "retryable": true});
+        let failed = super::HostResult::json(wire, true);
+        assert!(super::evidence::data(tool, "caller", &input, &failed, false).is_none());
+        let failed = collaboration_task_reply(tool, &failed)?;
+        let archived = super::command_task_query_evidence(&query, &failed)
+            .context("failed close archive metadata")?;
+        assert_eq!(archived["task"]["status"], "failed");
+        assert!(archived["terminal"].is_null());
+        assert!(!archived.to_string().contains(PRIVATE_REPORT));
         Ok(())
     }
 
@@ -3035,12 +3110,13 @@ mod tests {
     }
 
     const PRIVATE_PROFILE_DESCRIPTION: &str = "SYNTHETIC-PRIVATE-PROFILE-DESCRIPTION";
+    const NON_FIXTURE_PROFILE_ID: &str = "acp-child";
 
     fn save_acp_child_profile(fixture: &Fixture) -> Result<()> {
         fixture.runtime.save_user_agent_profile(
             "save-http-acp-child".into(),
             None,
-            "acp-child",
+            NON_FIXTURE_PROFILE_ID,
             &crate::config::UserAgentProfile {
                 enabled: true,
                 display_name: "ACP child".into(),
@@ -6262,7 +6338,7 @@ mod tests {
                 .as_array()
                 .context("Profile-specific input branches")?
                 .iter()
-                .find(|branch| branch["properties"]["profileId"]["const"] == "acp-child")
+                .find(|branch| branch["properties"]["profileId"]["const"] == NON_FIXTURE_PROFILE_ID)
                 .context("ACP child Profile branch")?;
             assert!(schema["properties"].get("acpConfig").is_some());
             assert!(child["properties"].get("acpConfig").is_none());
@@ -6274,7 +6350,7 @@ mod tests {
                 .request(
                     "tools/call",
                     json!({"name": "anywork_spawn_agent", "arguments": {
-                        "profileId": "acp-child",
+                        "profileId": NON_FIXTURE_PROFILE_ID,
                         "taskSummary": PRIVATE_SPAWN_SUMMARY,
                         "message": PRIVATE_SPAWN_MESSAGE,
                     }}),
@@ -6284,13 +6360,21 @@ mod tests {
             let spawn_task = legacy_pending_task(&reply["result"])
                 .context("gated spawn did not return its original pending receipt")?;
             let spawned = client.task_result(spawn_task).await?;
-            ensure!(spawned["profileId"] == "acp-child" && spawned["messageAccepted"] == true);
+            ensure!(
+                spawned["profileId"] == NON_FIXTURE_PROFILE_ID
+                    && spawned["messageAccepted"] == true,
+                "formal archive must retain the selected Profile ID"
+            );
+            check_private_text_absent(
+                &evidence,
+                &[PRIVATE_SPAWN_MESSAGE, PRIVATE_SPAWN_SUMMARY, NON_FIXTURE_PROFILE_ID],
+            )?;
             let records = evidence_records(&evidence)?;
-            let mut records = records
+            let mut spawn_records = records
                 .iter()
                 .filter(|row| row["toolId"] == "anywork_spawn_agent");
-            let record = records.next().context("original spawn trace")?;
-            ensure!(records.next().is_none());
+            let record = spawn_records.next().context("original spawn trace")?;
+            ensure!(spawn_records.next().is_none());
             ensure!(record["data"] == json!({"taskId":spawn_task,"status":"running"}));
             ensure!(
                 record["arguments"]
@@ -6300,7 +6384,24 @@ mod tests {
                         "taskSummaryBytes": PRIVATE_SPAWN_SUMMARY.len(),
                     })
             );
-            check_private_text_absent(&evidence, &[PRIVATE_SPAWN_MESSAGE, PRIVATE_SPAWN_SUMMARY])?;
+            let query = records
+                .iter()
+                .find(|row| {
+                    row["toolId"] == "anywork_get_tool_task"
+                        && row["arguments"] == json!({"taskId": spawn_task, "resultCursor": 0})
+                })
+                .context("original spawn archive read trace")?;
+            let facts = &query["data"];
+            let page = &facts["result"];
+            ensure!(facts["task"] == json!({
+                "taskId": spawn_task, "toolId": "anywork_spawn_agent", "status": "succeeded",
+            }));
+            ensure!(facts["archiveErrorPresent"] == false);
+            ensure!(page["format"] == "pl.host.tool-result" && page["version"] == 1);
+            ensure!(page.get("nextCursor") == Some(&Value::Null));
+            ensure!(page["contentBytes"].as_u64().is_some_and(|bytes| bytes > 0)
+                && page["totalBytes"] == page["contentBytes"]);
+            ensure!(facts.get("terminal") == Some(&Value::Null));
             let child_id = spawned["agentId"]
                 .as_str()
                 .context("spawn result agent id")?
