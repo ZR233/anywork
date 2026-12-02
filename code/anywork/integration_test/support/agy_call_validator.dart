@@ -3,9 +3,10 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'agy_host_arguments.dart';
+
 // Matches the marker constructed by acp_agy_conversation_test.dart and Phase B.
 final _phaseBChildMarker = RegExp(r'^ACP284LIVEOK[0-9]{13}B-child$');
-const agyChildMarkerDigestLimit = 8;
 
 // One set of business assertions; adapters retain their own real origins.
 abstract class AgyCallValidator<C> {
@@ -14,6 +15,15 @@ abstract class AgyCallValidator<C> {
   dynamic output(C call);
 
   bool get collaborationIsProjected => false;
+
+  bool commandMatches(Map<String, dynamic> args, String expected) =>
+      args['command'] == expected;
+
+  bool stdinMatches(Map<String, dynamic> args, String expected) =>
+      args['data'] == expected;
+
+  bool hasNonAcpSpawnOptions(Map<String, dynamic> args) =>
+      agySpawnNonAcpOptions.any((key) => args[key] != null);
 
   bool archiveHasError(Map<String, dynamic> response) =>
       response['archiveError'] != null;
@@ -156,7 +166,8 @@ abstract class AgyCallValidator<C> {
   String _commandTask(String expectedCommand, {bool interactive = false}) {
     final exec = named('anywork_exec').singleWhere((call) {
       final args = input(call);
-      return !args.containsKey('action') && args['command'] == expectedCommand;
+      return !args.containsKey('action') &&
+          commandMatches(args, expectedCommand);
     });
     final args = input(exec);
     expect(args['cwd'], '.');
@@ -195,7 +206,7 @@ abstract class AgyCallValidator<C> {
     ], reason: 'Write exactly once before sending EOF to the original PID');
     final request = input(pipeCalls.first);
     expect(
-      request['data'] == '$marker-stdin\n',
+      stdinMatches(request, '$marker-stdin\n'),
       isTrue,
       reason: 'STDIN text differs; body private',
     );
@@ -254,14 +265,7 @@ abstract class AgyCallValidator<C> {
     final spawn = named('anywork_spawn_agent').single;
     final args = input(spawn);
     expect(args['profileId'], profile);
-    for (final forbidden in [
-      'modelSelection',
-      'writablePaths',
-      'reviewTargetAgentId',
-      'reviewFeedback',
-    ]) {
-      expect(args[forbidden], isNull);
-    }
+    expect(hasNonAcpSpawnOptions(args), isFalse);
     final spawned = _collaborationResult(spawn, 'anywork_spawn_agent');
     final receipt = spawned.value;
     final agentId = receipt['agentId'];
@@ -320,7 +324,7 @@ abstract class AgyCallValidator<C> {
         throw StateError('Invalid Phase B fixture marker format');
       }
       final expected = sha256.convert(utf8.encode(childMarker)).toString();
-      expect(original['summaryChildMarkerSha256'], contains(expected));
+      expect(original['summaryChildMarkerSha256'], expected);
     } else {
       final success = _object(source['result'], 'ACP source result')['ok'];
       expect(success, isNotNull);
@@ -358,9 +362,10 @@ abstract class AgyCallValidator<C> {
     final closed = _object(output(close), 'close_agent result');
     // AgentCloseOutcome is serialized by pl-tool/collaboration/control.rs;
     // per-member facts are in agents, never flattened into the outcome.
-    expect(closed.keys, containsAll(['target', 'agents', 'error']));
+    final errorKey = collaborationIsProjected ? 'errorPresent' : 'error';
+    expect(closed.keys, containsAll(['target', 'agents', errorKey]));
     expect(closed['target'], id);
-    expect(closed['error'], isNull);
+    expect(closed[errorKey], collaborationIsProjected ? false : isNull);
     expect(closed['agents'], isA<List>());
     final closeFacts = closed['agents'] as List;
     expect(closeFacts, hasLength(1), reason: 'Ordinary ACP child close scope');

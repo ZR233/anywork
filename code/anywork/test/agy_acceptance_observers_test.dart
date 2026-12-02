@@ -270,19 +270,23 @@ void main() {
     );
     final diagnostics = trace.diagnostics(safeCommands: {}, markers: {});
     expect(
-      diagnostics.take(2).every((r) => r.containsKey('rawOutput')),
+      diagnostics
+          .take(2)
+          .every((r) => r.containsKey('agyMcpArgumentsProjection')),
       isTrue,
     );
     expect(
       diagnostics
           .skip(2)
           .every(
-            (r) => !r.containsKey('rawOutput') && r['canonicalName'] == null,
+            (r) =>
+                !r.containsKey('agyMcpArgumentsProjection') &&
+                r['canonicalName'] == null,
           ),
       isTrue,
     );
   });
-  test('diagnostics preserve task/report identity and redact arbitrary stdout, secrets and MCP env', () async {
+  test('formal ACP output preserves task/report identity and diagnostics omit arbitrary payloads', () async {
     final f = await Fixture.open();
     final payload = {
       'taskId': 'task:fixture',
@@ -318,7 +322,8 @@ void main() {
       ),
     ]);
     final d = trace.diagnostics(safeCommands: {}, markers: {}).single;
-    final output = (d['rawOutput'] as Map)['structuredContent'] as Map;
+    expect(d.containsKey('rawOutput'), isFalse);
+    final output = trace.output(trace.calls.single) as Map;
     expect(output['taskId'], 'task:fixture');
     expect(output['targetTaskId'], 'task:target');
     expect(output['cursor'], 'cursor-fixture');
@@ -328,8 +333,11 @@ void main() {
     expect(report['completionSequence'], 3);
     expect(jsonEncode(d).contains(secret), isFalse);
     expect(jsonEncode(d).contains('secret.invalid'), isFalse);
-    expect(output.containsKey('env'), isFalse);
-    expect(output.containsKey('authorization'), isFalse);
+    expect(
+      equals(payload).matches(output, {}),
+      isTrue,
+      reason: 'Reading formal ACP output preserves the entire peer payload',
+    );
   });
   test('unknown provider wrapper stays opaque instead of recursively supplying a receipt', () async {
     final f = await Fixture.open();
@@ -763,13 +771,10 @@ void _defineToolContentTests() {
       'type': 'AcpToolContentView',
       'contentType': 'AcpResourceLinkView',
     });
-    final json = shape[4]['jsonProjection'] as Map;
-    expect(json['taskId'], 'task:identity');
-    expect(json['targetTaskId'], 'task:parent');
-    expect((json['reports'] as List).single['run'], {
-      'instance': 1,
-      'sequence': 2,
-    });
+    expect(shape[4]['jsonType'], 'object');
+    expect(shape[4]['jsonContainerCandidate'], isTrue);
+    expect((shape[4] as Map).containsKey('jsonProjection'), isFalse);
+    expect((shape[4] as Map).containsKey('sha256'), isFalse);
     expect(jsonEncode(d).contains(secret), isFalse);
     expect(jsonEncode(d).contains('secret.invalid'), isFalse);
   });

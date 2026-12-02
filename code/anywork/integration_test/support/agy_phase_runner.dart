@@ -154,10 +154,7 @@ final class _Phases {
       'watchErrorType': watchError?.runtimeType.toString(),
       'userInputEvidence': submission?.diagnostics(),
       'hostEvidenceReadErrorType': hostEvidenceReadErrorType,
-      'lastCompleteHostLogSnapshot': hostEvidence?.diagnostics(
-        safeCommands,
-        markers,
-      ),
+      'lastCompleteHostLogSnapshot': hostEvidence?.diagnostics(),
     };
     await File(p.join(scene.harness.artifacts.path, '$name.json'))
         .writeAsString(
@@ -278,10 +275,7 @@ final class _Phases {
         final trace = AgyHostTrace(owner.state.content);
         evidence['finalHostToolCalls'] = trace.verifyCompletedHostCalls();
         final domain = AgyHostCalls(rootDomainCalls)..verifyGeneratedResults();
-        evidence['finalHostDomainCalls'] = domain.diagnostics(
-          safeCommands,
-          markers,
-        );
+        evidence['finalHostDomainCalls'] = domain.diagnostics();
         evidence['finalTasks'] = domain.verifyTasks(
           '${marker}A',
           remote!.processCommand,
@@ -557,7 +551,7 @@ final class _Phases {
         );
         rootDomainCalls.addAll(domain.records);
         result['hostCollectionMatch'] = domain.collectionEvidence;
-        result['hostDomainCalls'] = domain.diagnostics(safeCommands, markers);
+        result['hostDomainCalls'] = domain.diagnostics();
         domain.verifyGeneratedResults();
         switch (spec.id) {
           case 'A':
@@ -580,10 +574,7 @@ final class _Phases {
               child['childObservedHostToolCalls'] as int,
             );
             childDomainCalls[childId] = childCalls.records;
-            result['childHostDomainCalls'] = childCalls.diagnostics(
-              safeCommands,
-              markers,
-            );
+            result['childHostDomainCalls'] = childCalls.diagnostics();
             childCalls.verifyGeneratedResults();
             result['readback'] = await remote!.verifyPhaseB(spec.marker);
           case 'C':

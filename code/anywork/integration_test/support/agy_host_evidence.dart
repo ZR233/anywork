@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'agy_call_validator.dart';
+import 'agy_host_arguments.dart';
 import 'agy_host_trace.dart';
 import 'agy_json_evidence.dart';
 
@@ -62,7 +63,7 @@ final class AgyHostRecord {
         !data.keys.every(keys.contains) ||
         data['kind'] != 'acp_host_call_result' ||
         data['version'] is! int ||
-        data['version'] != 1 ||
+        data['version'] != 2 ||
         data['pid'] is! int ||
         data['pid'] != expectedPid ||
         expectedPid <= 0 ||
@@ -87,24 +88,28 @@ final class AgyHostRecord {
     )) {
       throw StateError('Host domain argument conflicts with agy toolSummary');
     }
-    final tool = data['toolId'];
+    final tool = data['toolId'] as String;
+    final arguments = data['arguments'] as Map<String, dynamic>;
+    if (!agyIsHostArguments(tool, arguments)) {
+      throw StateError('Invalid projected Host arguments');
+    }
     final payload = data['data'];
-    if (payload != null) {
-      if (tool == 'anywork_get_tool_task' && !_isTaskReadProjection(payload)) {
-        throw StateError('Invalid redacted Host task read projection');
-      }
-      if ((tool == 'anywork_spawn_agent' || tool == 'anywork_wait_agent') &&
-          !_isCollaborationResult(tool, payload) &&
-          !_isPendingReceipt(payload)) {
-        throw StateError('Invalid redacted Host collaboration projection');
-      }
+    if (payload != null &&
+        (data['isError'] == true ||
+            !_isDataProjection(
+              tool,
+              arguments,
+              payload,
+              data['callerAgentId'],
+            ))) {
+      throw StateError('Invalid projected Host result');
     }
     return AgyHostRecord._(
       expectedPid,
       data['callerAgentId'],
       data['hostCallId'],
       data['toolId'],
-      _freeze(data['arguments']) as Map<String, dynamic>,
+      _freeze(arguments) as Map<String, dynamic>,
       _freeze(payload),
       _freeze(data['content']) as List<dynamic>,
       data['isError'],
@@ -113,38 +118,107 @@ final class AgyHostRecord {
     );
   }
 
-  Map<String, Object?> diagnostic(Set<String> commands, Set<String> markers) =>
-      {
-        'origin': 'host-domain-trace',
-        'pid': pid,
-        'callerAgentId': caller,
-        'hostCallId': hostCallId,
-        'toolId': toolId,
-        'isError': isError,
-        'file': file,
-        'line': line,
-        'argumentsFingerprint': agyArgumentsFingerprint(arguments),
-        'arguments': agyEvidenceDiagnostic(
-          arguments,
-          safeCommands: commands,
-          markers: markers,
-        ),
-        'data': agyEvidenceDiagnostic(
-          data,
-          safeCommands: commands,
-          markers: markers,
-        ),
-        'content': content,
-      };
+  Map<String, Object?> diagnostic() => {
+    'origin': 'host-domain-trace',
+    'pid': pid,
+    'callerAgentId': caller,
+    'hostCallId': hostCallId,
+    'toolId': toolId,
+    'isError': isError,
+    'file': file,
+    'line': line,
+    'arguments': arguments,
+    'data': data,
+    'content': content,
+  };
 }
 
 bool _isContentSummary(dynamic entry) => switch (entry) {
   {'contentType': 'text', 'bytes': final int bytes} =>
     entry.length == 2 && bytes >= 0,
-  {'contentType': 'image', 'mimeType': final String mimeType} =>
-    entry.length == 2 && RegExp(r'^image/[a-zA-Z0-9.+-]+$').hasMatch(mimeType),
+  {'contentType': 'image'} => entry.length == 1,
   _ => false,
 };
+
+const _taskStatuses = {
+  'queued',
+  'running',
+  'cancelling',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'timedOut',
+  'interrupted',
+};
+
+bool _isDataProjection(
+  String tool,
+  Map<String, dynamic> args,
+  dynamic value,
+  String caller,
+) {
+  if (_isPendingReceipt(value)) return true;
+  return switch (tool) {
+    'anywork_get_tool_task' => _isTaskReadProjection(value),
+    'anywork_spawn_agent' ||
+    'anywork_wait_agent' => _isCollaborationResult(tool, value),
+    'anywork_exec' => switch (args['action']) {
+      'write' =>
+        _exactFields(value, const {'writtenBytes'}) &&
+            agyIsUnsigned(value['writtenBytes']),
+      'close' =>
+        _exactFields(value, const {'closed'}) && value['closed'] is bool,
+      _ => _isCommandTerminal(value),
+    },
+    'anywork_list_tool_tasks' => value is List && value.every(_isTaskRow),
+    'anywork_wait' =>
+      _exactFields(value, const {'timedOut', 'tasks'}) &&
+          value['timedOut'] is bool &&
+          value['tasks'] is List &&
+          (value['tasks'] as List).every(_isTaskRow),
+    'anywork_cancel_tool_task' =>
+      _exactFields(value, const {'taskId', 'cancellation'}) &&
+          agyIsHostTaskId(value['taskId']) &&
+          const {
+            'requested',
+            'alreadyRequested',
+            'alreadyFinished',
+          }.contains(value['cancellation']),
+    'anywork_list_agents' =>
+      value is List &&
+          value.length == 1 &&
+          _exactFields(value.single, const {'id', 'hostMcp'}) &&
+          value.single['id'] == caller &&
+          _isHostCounter(value.single['hostMcp']),
+    'anywork_close_agent' =>
+      _exactFields(value, const {'target', 'agents', 'errorPresent'}) &&
+          agyIsHostAgentId(value['target']) &&
+          value['errorPresent'] is bool &&
+          value['agents'] is List &&
+          (value['agents'] as List).every(
+            (agent) =>
+                _exactFields(agent, const {'agentId', 'executionClosed'}) &&
+                agyIsHostAgentId(agent['agentId']) &&
+                agent['executionClosed'] is bool,
+          ),
+    _ => false,
+  };
+}
+
+bool _isHostCounter(dynamic value) =>
+    _exactFields(value, const {'injected', 'observedToolCalls'}) &&
+    value['injected'] is bool &&
+    agyIsUnsigned(value['observedToolCalls']);
+
+bool _isTaskRow(dynamic row) =>
+    row is Map<String, dynamic> &&
+    row.keys.every(
+      const {'taskId', 'status', 'cancelRequested', 'toolId'}.contains,
+    ) &&
+    agyIsHostTaskId(row['taskId']) &&
+    _taskStatuses.contains(row['status']) &&
+    row['cancelRequested'] is bool &&
+    (row['toolId'] == null || agyTrackedTools.contains(row['toolId']));
 
 bool _isTaskReadProjection(dynamic data) {
   if (data is! Map<String, dynamic> ||
@@ -156,9 +230,8 @@ bool _isTaskReadProjection(dynamic data) {
   }
   final task = data['task'];
   if (task is! Map<String, dynamic> ||
-      task['taskId'] is! String ||
-      (task['taskId'] as String).isEmpty ||
-      task['status'] is! String ||
+      !agyIsHostTaskId(task['taskId']) ||
+      !_taskStatuses.contains(task['status']) ||
       !task.keys.every(const {'taskId', 'status', 'toolId'}.contains)) {
     return false;
   }
@@ -175,8 +248,8 @@ bool _isTaskReadProjection(dynamic data) {
   if (page != null) {
     if (page is! Map<String, dynamic> ||
         page.length != 5 ||
-        page['format'] is! String ||
-        page['version'] is! int ||
+        page['format'] != 'pl.host.tool-result' ||
+        page['version'] != 1 ||
         !page.containsKey('nextCursor') ||
         (page['nextCursor'] != null && page['nextCursor'] is! int) ||
         page['totalBytes'] is! int ||
@@ -192,18 +265,51 @@ bool _isTaskReadProjection(dynamic data) {
         terminal['isError'] is bool &&
         _isCollaborationResult(tool, terminal['value']);
   }
-  return terminal.length == 7 &&
-      terminal['isError'] is bool &&
-      terminal['pid'] is String &&
-      terminal['status'] is String &&
-      terminal['cancelRequested'] is bool &&
-      terminal.containsKey('code') &&
-      (terminal['code'] == null || terminal['code'] is int) &&
-      terminal.containsKey('signal') &&
-      (terminal['signal'] == null || terminal['signal'] is int) &&
-      terminal.containsKey('errorCode') &&
-      (terminal['errorCode'] == null || terminal['errorCode'] is String);
+  return _isCommandTerminal(terminal);
 }
+
+bool _isCommandTerminal(dynamic terminal) =>
+    _exactFields(terminal, const {
+      'isError',
+      'pid',
+      'domain',
+      'status',
+      'cancelRequested',
+      'code',
+      'signal',
+      'errorCode',
+    }) &&
+    terminal['isError'] is bool &&
+    agyIsHostTaskId(terminal['pid']) &&
+    (terminal['domain'] == null ||
+        agyHostDomains.contains(terminal['domain'])) &&
+    const {
+      'starting',
+      'running',
+      'exited',
+      'signaled',
+      'timed_out',
+      'failed',
+      'interrupted',
+    }.contains(terminal['status']) &&
+    terminal['cancelRequested'] is bool &&
+    (terminal['code'] == null || terminal['code'] is int) &&
+    (terminal['signal'] == null || terminal['signal'] is int) &&
+    (terminal['errorCode'] == null ||
+        const {
+          'invalid_argument',
+          'not_found',
+          'permission_denied',
+          'domain_mismatch',
+          'domain_unavailable',
+          'stale_cursor',
+          'capacity_unavailable',
+          'not_available',
+          'cancelled',
+          'timed_out',
+          'interrupted',
+          'execution_failed',
+        }.contains(terminal['errorCode']));
 
 bool _exactFields(dynamic data, Set<String> fields) =>
     data is Map<String, dynamic> &&
@@ -213,8 +319,7 @@ bool _exactFields(dynamic data, Set<String> fields) =>
 bool _isPendingReceipt(dynamic data) =>
     _exactFields(data, const {'taskId', 'status'}) &&
     data['status'] == 'running' &&
-    data['taskId'] is String &&
-    (data['taskId'] as String).isNotEmpty;
+    agyIsHostTaskId(data['taskId']);
 
 bool _isRun(dynamic run) =>
     _exactFields(run, const {'instance', 'sequence'}) &&
@@ -265,16 +370,13 @@ bool _isCollaborationResult(Object? tool, dynamic value) {
       }) ||
       current['id'] is! String ||
       (current['parentId'] != null && current['parentId'] is! String) ||
-      current['backend'] is! String ||
+      !const {'acp', 'native'}.contains(current['backend']) ||
       (current['activeRun'] != null && !_isRun(current['activeRun']))) {
     return false;
   }
   final host = current['hostMcp'];
   final latest = current['lastCompleted'];
-  return (host == null ||
-          (_exactFields(host, const {'injected', 'observedToolCalls'}) &&
-              host['injected'] is bool &&
-              host['observedToolCalls'] is int)) &&
+  return (host == null || _isHostCounter(host)) &&
       (latest == null ||
           (_exactFields(latest, const {
                 'run',
@@ -285,17 +387,6 @@ bool _isCollaborationResult(Object? tool, dynamic value) {
               latest['completionSequence'] is int &&
               latest['succeeded'] is bool));
 }
-
-final _sha256Hex = RegExp(r'^[0-9a-f]{64}$');
-
-bool _isChildMarkerDigests(dynamic data) =>
-    data is List &&
-    data.length <= agyChildMarkerDigestLimit &&
-    data.every(
-      (hash) =>
-          hash is String && hash.length == 64 && _sha256Hex.hasMatch(hash),
-    ) &&
-    data.toSet().length == data.length;
 
 bool _isReportProjection(dynamic report) =>
     _exactFields(report, const {
@@ -313,7 +404,8 @@ bool _isReportProjection(dynamic report) =>
     report['truncated'] is bool &&
     report['summaryMatchesCurrent'] is bool &&
     report['resultMatchesCurrent'] is bool &&
-    _isChildMarkerDigests(report['summaryChildMarkerSha256']);
+    (report['summaryChildMarkerSha256'] == null ||
+        agyIsFixtureDigest(report['summaryChildMarkerSha256']));
 
 final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
   AgyHostCalls(Iterable<AgyHostRecord> records, {this.collectionEvidence})
@@ -322,6 +414,21 @@ final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
   final Map<String, Object?>? collectionEvidence;
   @override
   bool get collaborationIsProjected => true;
+  @override
+  bool commandMatches(Map<String, dynamic> args, String expected) {
+    final kind = agyFixtureCommandKind(expected);
+    return kind != null && args['fixtureCommand'] == kind;
+  }
+
+  @override
+  bool stdinMatches(Map<String, dynamic> args, String expected) {
+    final digest = agyFixtureStdinDigest(expected);
+    return digest != null && args['fixtureStdinSha256'] == digest;
+  }
+
+  @override
+  bool hasNonAcpSpawnOptions(Map<String, dynamic> args) =>
+      args['hasNonAcpOptions'] != false;
   @override
   List<AgyHostRecord> named(String name) =>
       records.where((r) => r.toolId == name).toList();
@@ -373,10 +480,9 @@ final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
     return value;
   }
 
-  List<Map<String, Object?>> diagnostics(
-    Set<String> commands,
-    Set<String> markers,
-  ) => [for (final r in records) r.diagnostic(commands, markers)];
+  List<Map<String, Object?>> diagnostics() => [
+    for (final r in records) r.diagnostic(),
+  ];
   void verifyGeneratedResults() {
     expect(records, isNotEmpty, reason: 'Missing Host domain return records');
     for (final call in records) {
@@ -442,13 +548,10 @@ final class AgyHostEvidenceLog {
   List<AgyHostRecord> _records = [];
   bool pendingTail = false;
   String fingerprint = '';
-  List<Map<String, Object?>> diagnostics(
-    Set<String> commands,
-    Set<String> markers,
-  ) => [
+  List<Map<String, Object?>> diagnostics() => [
     for (final r in _records)
       {
-        ...r.diagnostic(commands, markers),
+        ...r.diagnostic(),
         'claimed': _claimed.contains(r.hostCallId),
         'boundCaller': _callers.contains(r.caller),
       },
@@ -638,7 +741,12 @@ final class AgyHostEvidenceLog {
     final expected = <String, int>{};
     for (final call in acp.calls) {
       final name = AgyHostTrace.canonicalName(call.fields.name);
-      if (name != null) _add(expected, _key(name, acp.mcpArguments(call)));
+      if (name != null) {
+        _add(
+          expected,
+          _key(name, agyProjectHostArguments(name, acp.mcpArguments(call))),
+        );
+      }
     }
     if (expected.isEmpty) throw StateError('Missing formal ACP Host calls');
     final expires = DateTime.now().add(timeout);
@@ -652,7 +760,9 @@ final class AgyHostEvidenceLog {
         _add(actual, _key(call.toolId, call.arguments));
       }
       if (actual.entries.any((e) => e.value > (expected[e.key] ?? 0))) {
-        throw StateError('Extra Host call/arguments in phase multiset');
+        throw StateError(
+          'Extra Host call/projected arguments in phase multiset',
+        );
       }
       if (!pendingTail && _same(expected, actual)) {
         _claimed.addAll(available.map((r) => r.hostCallId));
@@ -672,7 +782,8 @@ final class AgyHostEvidenceLog {
             'argumentsMultisetSha256': sha256
                 .convert(utf8.encode(jsonEncode(agyCanonicalJson(expected))))
                 .toString(),
-            'pairing': 'multiset equality only; no ID-to-ID mapping',
+            'pairing':
+                'projected argument multiset equality; no ID-to-ID mapping',
           },
         );
       }

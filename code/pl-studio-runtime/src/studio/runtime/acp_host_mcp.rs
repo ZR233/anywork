@@ -1,5 +1,6 @@
 //! Instance-owned ACP Host MCP transport. Domain authority remains in StudioAgentHost.
 mod calls;
+mod evidence;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -113,6 +114,7 @@ fn command_terminal_evidence(task_id: &str, original: &HostResult) -> Option<Val
     Some(json!({
         "isError": original.is_error,
         "pid": process.info.pid,
+        "domain": evidence::domain(&process.info.domain),
         "status": process.info.status,
         "code": process.info.code,
         "signal": process.info.signal,
@@ -211,7 +213,7 @@ fn wait_current_evidence(current: &Value) -> Option<Value> {
     Some(json!({
         "id": current["id"].as_str()?,
         "parentId": nullable(&current["parentId"], Value::as_str)?,
-        "backend": current["backend"].as_str()?,
+        "backend": pl_protocol::AgentBackendKind::deserialize(&current["backend"]).ok()?,
         "activeRun": nullable(&current["activeRun"], wait_run_evidence)?,
         "hostMcp": host_mcp,
         "lastCompleted": last_completed,
@@ -241,19 +243,17 @@ fn wait_report_evidence(report: &Value, current: &Value) -> Option<Value> {
         "truncated": report["truncated"].as_bool()?,
         "summaryMatchesCurrent": summary_matches,
         "resultMatchesCurrent": result_matches,
-        "summaryChildMarkerSha256": summary.map_or_else(Vec::new, child_marker_digests),
+        "summaryChildMarkerSha256": summary.and_then(child_marker_digest),
     }))
 }
 
-fn child_marker_digests(summary: &str) -> Vec<String> {
+fn child_marker_digest(summary: &str) -> Option<String> {
     const PREFIX: &str = "ACP284LIVEOK";
     const DIGITS: usize = 13;
     const SUFFIX: &str = "B-child";
     const MARKER_LEN: usize = PREFIX.len() + DIGITS + SUFFIX.len();
-    const LIMIT: usize = 8;
-
     let in_token = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-');
-    let mut digests = Vec::new();
+    let mut found = None;
     for (start, _) in summary.match_indices(PREFIX) {
         let end = start + MARKER_LEN;
         let Some(marker) = summary.get(start..end) else {
@@ -268,36 +268,12 @@ fn child_marker_digests(summary: &str) -> Vec<String> {
         {
             continue;
         }
-        let digest = hex::encode(Sha256::digest(marker));
-        if !digests.contains(&digest) {
-            digests.push(digest);
-            if digests.len() == LIMIT {
-                break;
-            }
+        if found.is_some_and(|previous| previous != marker) {
+            return None;
         }
+        found = Some(marker);
     }
-    digests
-}
-
-fn host_call_data_evidence(
-    tool_id: &str,
-    arguments: &Value,
-    result: &HostResult,
-    continued: bool,
-) -> Option<Value> {
-    match (continued, tool_id) {
-        (true, _)
-        | (
-            _,
-            "anywork_request_user_input" | "anywork_plan_transition" | "anywork_interaction_status",
-        ) => None,
-        (_, "anywork_get_tool_task") if result.is_error => None,
-        (_, "anywork_get_tool_task") => {
-            command_task_query_evidence(arguments, result.result.data()?)
-        }
-        (_, SPAWN_AGENT | WAIT_AGENT) => collaboration_evidence(tool_id, result, Some(arguments)),
-        _ => result.result.data().cloned(),
-    }
+    found.map(|marker| hex::encode(Sha256::digest(marker)))
 }
 
 /// All references held by the protocol callback are weak with respect to its owner.
@@ -1815,12 +1791,17 @@ impl HostTools for Handler {
             call_id: crate::studio::ids::new_id("acp-call"),
             cancellation,
         };
-        // Normal calls retain no payload copy; this evidence is explicitly opt-in.
+        // The raw arguments move into dispatch. Only allowlisted facts reach the trace.
         let evidence = tracing::enabled!(
             target: "pl_studio_runtime::acp_host_call_evidence",
             tracing::Level::TRACE
         )
-        .then(|| (arguments.clone(), context.call_id.clone()));
+        .then(|| {
+            (
+                evidence::arguments(&request.tool_id, &arguments, continued),
+                context.call_id.clone(),
+            )
+        });
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
         // this transport boundary, rather than inlining them through rmcp's request poll
         // frames. This changes allocation, not operation ownership or cancellation.
@@ -1855,15 +1836,16 @@ impl HostTools for Handler {
                     HostContent::Text(text) => {
                         serde_json::json!({"contentType": "text", "bytes": text.len()})
                     }
-                    HostContent::Image { mime_type, .. } => {
-                        serde_json::json!({"contentType": "image", "mimeType": mime_type})
+                    HostContent::Image { .. } => {
+                        serde_json::json!({"contentType": "image"})
                     }
                 })
                 .collect();
             let data = pending_task.map_or_else(
                 || {
-                    host_call_data_evidence(
+                    evidence::data(
                         &request.tool_id,
+                        self.caller.as_str(),
                         &arguments,
                         evidence_result?,
                         continued,
@@ -1875,7 +1857,7 @@ impl HostTools for Handler {
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
                     "kind": "acp_host_call_result",
-                    "version": 1,
+                    "version": evidence::VERSION,
                     "pid": std::process::id(),
                     "callerAgentId": self.caller.as_str(),
                     "hostCallId": host_call_id,
@@ -2269,6 +2251,15 @@ mod tests {
             .collect()
     }
 
+    fn check_private_text_absent(buffer: &EvidenceBuffer, sentinels: &[&str]) -> Result<()> {
+        let raw = String::from_utf8(buffer.0.lock().unwrap().clone())?;
+        ensure!(
+            sentinels.iter().all(|sentinel| !raw.contains(sentinel)),
+            "private text reached the original tracing output"
+        );
+        Ok(())
+    }
+
     #[test]
     fn command_query_evidence_reads_the_original_terminal_page_without_logging_its_body()
     -> Result<()> {
@@ -2310,6 +2301,7 @@ mod tests {
             json!({
                 "pid": task_id,
                 "isError": true,
+                "domain": "workspace",
                 "status": "failed",
                 "code": null,
                 "signal": null,
@@ -2437,7 +2429,7 @@ mod tests {
                         "truncated": false,
                         "summaryMatchesCurrent": true,
                         "resultMatchesCurrent": true,
-                        "summaryChildMarkerSha256": [CHILD_MARKER_DIGEST],
+                        "summaryChildMarkerSha256": CHILD_MARKER_DIGEST,
                     }],
                     "current": {
                         "id": "child-agent",
@@ -2454,8 +2446,9 @@ mod tests {
         for (tool, input, wire, expected) in cases {
             let original = super::host_result(Ok(any_agent::tool::ToolOutput::json(wire)));
             let reply = collaboration_task_reply(tool, &original)?;
-            let evidence = super::host_call_data_evidence(
+            let evidence = super::evidence::data(
                 "anywork_get_tool_task",
+                "caller",
                 &query,
                 &super::HostResult::json(reply, false),
                 false,
@@ -2478,7 +2471,7 @@ mod tests {
                 })
             );
             assert_eq!(
-                super::host_call_data_evidence(tool, &input, &original, false),
+                super::evidence::data(tool, "caller", &input, &original, false),
                 Some(expected)
             );
         }
@@ -2557,8 +2550,14 @@ mod tests {
         assert!(evidence["terminal"].is_null());
         assert!(!evidence.to_string().contains(PRIVATE_REPORT));
         assert!(
-            super::host_call_data_evidence(tool, &json!({"target": "child-agent"}), &failed, false)
-                .is_none()
+            super::evidence::data(
+                tool,
+                "caller",
+                &json!({"target": "child-agent"}),
+                &failed,
+                false
+            )
+            .is_none()
         );
         Ok(())
     }
@@ -2588,12 +2587,12 @@ mod tests {
                 }
             }
             let original = super::HostResult::json(wire.clone(), false);
-            let evidence = super::host_call_data_evidence(tool, &input, &original, false)
+            let evidence = super::evidence::data(tool, "caller", &input, &original, false)
                 .context("redacted mismatched current result")?;
             let report = &evidence["reports"][0];
             assert_eq!(report["summaryMatchesCurrent"], false);
             assert_eq!(report["resultMatchesCurrent"], false);
-            assert_eq!(report["summaryChildMarkerSha256"], json!([]));
+            assert_eq!(report["summaryChildMarkerSha256"], Value::Null);
             assert!(!evidence.to_string().contains(PRIVATE_REPORT));
         }
         for path in ["/current/id", "/reports/0/target", "/target"] {
@@ -2605,39 +2604,32 @@ mod tests {
             }
             let original = super::HostResult::json(invalid, false);
             assert!(
-                super::host_call_data_evidence(tool, &input, &original, false).is_none(),
+                super::evidence::data(tool, "caller", &input, &original, false).is_none(),
                 "{path}"
             );
         }
-        let markers = (0..=8)
-            .map(|index| format!("ACP284LIVEOK{:013}B-child", 1_700_000_000_000u64 + index))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let wire = wait_wire_result(&format!("{CHILD_MARKER} {markers} {CHILD_MARKER}"))?;
-        let evidence = super::host_call_data_evidence(
-            tool,
-            &input,
-            &super::HostResult::json(wire, false),
-            false,
-        )
-        .context("bounded marker evidence")?;
-        let digests = evidence["reports"][0]["summaryChildMarkerSha256"]
-            .as_array()
-            .context("marker digests")?;
-        assert_eq!(digests.len(), 8);
-        assert_eq!(digests[0], CHILD_MARKER_DIGEST);
-        assert_eq!(
-            digests[1],
-            "c3efe89ab4816a8302a9dd0376227dd83485fa61ac0b6b2e13fde9e0c5dea7c4"
-        );
-        assert_eq!(
-            digests
-                .iter()
-                .filter(|value| **value == CHILD_MARKER_DIGEST)
-                .count(),
-            1
-        );
-        assert!(!evidence.to_string().contains(CHILD_MARKER));
+        for (summary, expected) in [
+            (
+                format!("{CHILD_MARKER} {CHILD_MARKER}"),
+                json!(CHILD_MARKER_DIGEST),
+            ),
+            (
+                format!("{CHILD_MARKER} ACP284LIVEOK1700000000001B-child"),
+                Value::Null,
+            ),
+        ] {
+            let wire = wait_wire_result(&summary)?;
+            let evidence = super::evidence::data(
+                tool,
+                "caller",
+                &input,
+                &super::HostResult::json(wire, false),
+                false,
+            )
+            .context("single marker evidence")?;
+            assert_eq!(evidence["reports"][0]["summaryChildMarkerSha256"], expected);
+            assert!(!evidence.to_string().contains(CHILD_MARKER));
+        }
         Ok(())
     }
 
@@ -2650,7 +2642,10 @@ mod tests {
         is_error: bool,
     ) -> Result<()> {
         ensure!(record.as_object().context("evidence object")?.len() == 10);
-        ensure!(record["kind"] == "acp_host_call_result" && record["version"] == 1);
+        ensure!(
+            record["kind"] == "acp_host_call_result"
+                && record["version"] == super::evidence::VERSION
+        );
         ensure!(record["pid"] == std::process::id());
         ensure!(record["callerAgentId"] == caller);
         ensure!(
@@ -3039,6 +3034,8 @@ mod tests {
         .then_some(task)
     }
 
+    const PRIVATE_PROFILE_DESCRIPTION: &str = "SYNTHETIC-PRIVATE-PROFILE-DESCRIPTION";
+
     fn save_acp_child_profile(fixture: &Fixture) -> Result<()> {
         fixture.runtime.save_user_agent_profile(
             "save-http-acp-child".into(),
@@ -3047,7 +3044,7 @@ mod tests {
             &crate::config::UserAgentProfile {
                 enabled: true,
                 display_name: "ACP child".into(),
-                description: "Ordinary ACP task".into(),
+                description: PRIVATE_PROFILE_DESCRIPTION.into(),
                 when_to_use: "External coding task".into(),
                 binding: crate::AgentBinding::Acp(crate::AcpAgentConfig {
                     account_id: "business-peer".into(),
@@ -4237,6 +4234,15 @@ mod tests {
     async fn ssh_workspace_mcp_isolates_owned_tasks_and_retains_command_output() -> Result<()> {
         use any_agent::context::ResourceReader;
 
+        const PRIVATE_COMMAND: &str = "SYNTHETIC-PRIVATE-COMMAND";
+        const PRIVATE_STDIN: &str = "SYNTHETIC-PRIVATE-STDIN";
+        const PRIVATE_PATCH: &str = "SYNTHETIC-PRIVATE-PATCH";
+        let evidence = EvidenceBuffer::default();
+        let _baseline = capture_evidence(evidence.clone(), "warn");
+        let _capture = capture_evidence(
+            evidence.clone(),
+            "warn,pl_studio_runtime::acp_host_call_evidence=trace",
+        );
         with_ssh_workspace(|h| Box::pin(async move {
             let mut peer = h.start_default().await?;
             let catalog = peer.request("tools/list", json!({})).await?;
@@ -4271,7 +4277,7 @@ mod tests {
             let mut files_peer = h.start_default().await?;
             let command = peer.request("tools/call", json!({
                 "name":"anywork_exec",
-                "arguments":{"command":"printf ready; cat; printf done","interactive":true}
+                "arguments":{"command":format!("printf {PRIVATE_COMMAND}; cat; printf done"),"interactive":true}
             })).await?;
             let task = legacy_pending_task(&command["result"])
                 .context("interactive command did not return a running receipt")?
@@ -4282,12 +4288,39 @@ mod tests {
             ensure!(foreign["result"]["isError"] == true, "another task owner accepted an original receipt from this instance");
             let wrong = files_peer.completed_tool("anywork_exec", json!({"action":"write","pid":task,"data":"do-not-send"})).await?;
             ensure!(wrong.is_error, "foreign task stdin succeeded");
-            let input = peer.completed_value("anywork_exec", json!({"action":"write","pid":task,"data":"input\n"})).await?;
-            ensure!(input["writtenBytes"] == 6, "stdin did not accept the full input: {input}");
+            let input = peer.completed_value("anywork_exec", json!({"action":"write","pid":task,"data":format!("{PRIVATE_STDIN}\n")})).await?;
+            ensure!(input["writtenBytes"] == PRIVATE_STDIN.len() + 1, "stdin did not accept the full input");
             let close = peer.completed_value("anywork_exec", json!({"action":"close","pid":task})).await?;
             ensure!(close["closed"] == true);
             let result = peer.task_result(&task).await?;
-            ensure!(result["pid"] == task && result["stdout"] == "readyinput\ndone" && result["code"] == 0);
+            ensure!(result["pid"] == task && result["stdout"] == format!("{PRIVATE_COMMAND}{PRIVATE_STDIN}\ndone") && result["code"] == 0);
+            let patch = peer.completed_value("anywork_apply_patch", json!({
+                "input":format!("*** Begin Patch\n*** Add File: {PRIVATE_PATCH}\n+synthetic\n*** End Patch"),
+            })).await?;
+            ensure!(patch["changedFiles"] == json!([PRIVATE_PATCH]));
+            let records = evidence_records(&evidence)?;
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_exec"
+                    && row["arguments"] == json!({"interactive":true})
+                    && row["data"] == json!({"taskId":task,"status":"running"})
+            ));
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_exec"
+                    && row["arguments"] == json!({"action":"write","pid":task,"stdinBytes":PRIVATE_STDIN.len() + 1})
+                    && row["data"] == json!({"writtenBytes":PRIVATE_STDIN.len() + 1})
+            ));
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_get_tool_task"
+                    && row["arguments"] == json!({"taskId":task,"resultCursor":0})
+                    && row["data"]["terminal"]["pid"] == task
+                    && row["data"]["terminal"]["status"] == "exited"
+            ));
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_apply_patch"
+                    && row["arguments"] == json!({})
+                    && row["data"].is_null()
+            ));
+            check_private_text_absent(&evidence, &[PRIVATE_COMMAND, PRIVATE_STDIN, PRIVATE_PATCH])?;
             let same = json!({"command":"printf 'run\\n' >> identical-runs; cat","interactive":true});
             peer.discard_tool_response("anywork_exec", same.clone()).await?;
             let second = peer.tool("anywork_exec", same).await?;
@@ -4702,6 +4735,15 @@ mod tests {
                 !profiles.is_error && profiles.result.data().is_some_and(Value::is_object),
                 "profile domain query failed"
             );
+            ensure!(
+                profiles
+                    .result
+                    .data()
+                    .context("profile data")?
+                    .to_string()
+                    .contains(PRIVATE_PROFILE_DESCRIPTION),
+                "formal response lost the original profile description"
+            );
             let records = evidence_records(&evidence)?;
             ensure!(
                 records.len() == 1,
@@ -4712,15 +4754,16 @@ mod tests {
                 &open.target.agent_id,
                 "anywork_list_agent_profiles",
                 &json!({}),
-                profiles.result.data().context("profile data")?,
+                &Value::Null,
                 profiles.is_error,
             )?;
+            const PRIVATE_INPUT: &str = "SYNTHETIC-IPC-PRIVATE-INPUT";
             let forged = json!({
                 "callerAgentId":"forged-caller",
                 "hostCallId":"forged-host-call",
                 "requestId":"forged-mcp-request",
                 "toolCallId":"forged-acp-tool",
-                "nested":{"text":"first\n第二行","items":[1,true,null]}
+                "nested":{"text":PRIVATE_INPUT,"items":[1,true,null]}
             });
             let failed = ipc
                 .invoke(
@@ -4738,6 +4781,7 @@ mod tests {
                 "invalid original domain arguments unexpectedly succeeded"
             );
             let records = evidence_records(&evidence)?;
+            check_private_text_absent(&evidence, &[PRIVATE_INPUT, PRIVATE_PROFILE_DESCRIPTION])?;
             ensure!(
                 records.len() == 2,
                 "two enabled IPC calls must emit two records"
@@ -4746,8 +4790,8 @@ mod tests {
                 &records[1],
                 &open.target.agent_id,
                 "anywork_list_agents",
-                &forged,
-                failed.result.data().unwrap_or(&Value::Null),
+                &json!({}),
+                &Value::Null,
                 failed.is_error,
             )?;
             ensure!(records[0]["hostCallId"] != records[1]["hostCallId"]);
@@ -4957,7 +5001,7 @@ mod tests {
                 &target.agent_id,
                 "anywork_list_agent_profiles",
                 &json!({}),
-                &profiles["result"]["structuredContent"]["result"],
+                &Value::Null,
                 false,
             )?;
 
@@ -6152,6 +6196,14 @@ mod tests {
     async fn http_spawn_wait_cancellation_and_service_close_preserve_child_run() -> Result<()> {
         use std::time::Duration;
 
+        const PRIVATE_SPAWN_MESSAGE: &str = "SYNTHETIC-PRIVATE-SPAWN-MESSAGE";
+        const PRIVATE_SPAWN_SUMMARY: &str = "SYNTHETIC-PRIVATE-SPAWN-SUMMARY";
+        let evidence = EvidenceBuffer::default();
+        let _baseline = capture_evidence(evidence.clone(), "warn");
+        let _capture = capture_evidence(
+            evidence.clone(),
+            "warn,pl_studio_runtime::acp_host_call_evidence=trace",
+        );
         let fixture = Fixture::new("prompt-hold").await?;
         let mut root_target = None;
         let mut host_service = None;
@@ -6217,16 +6269,38 @@ mod tests {
             assert!(child["properties"].get("message").is_none());
             assert!(child["properties"].get("taskSummary").is_none());
 
-            let spawned = client
-                .completed_value(
-                    "anywork_spawn_agent",
-                    json!({
+            let spawn_gate = owner.agent_operation(&open.target.thread_id).await;
+            let reply = client
+                .request(
+                    "tools/call",
+                    json!({"name": "anywork_spawn_agent", "arguments": {
                         "profileId": "acp-child",
-                        "taskSummary": "Complete the held ACP task",
-                        "message": "Run the held task"
-                    }),
+                        "taskSummary": PRIVATE_SPAWN_SUMMARY,
+                        "message": PRIVATE_SPAWN_MESSAGE,
+                    }}),
                 )
                 .await?;
+            drop(spawn_gate);
+            let spawn_task = legacy_pending_task(&reply["result"])
+                .context("gated spawn did not return its original pending receipt")?;
+            let spawned = client.task_result(spawn_task).await?;
+            ensure!(spawned["profileId"] == "acp-child" && spawned["messageAccepted"] == true);
+            let records = evidence_records(&evidence)?;
+            let mut records = records
+                .iter()
+                .filter(|row| row["toolId"] == "anywork_spawn_agent");
+            let record = records.next().context("original spawn trace")?;
+            ensure!(records.next().is_none());
+            ensure!(record["data"] == json!({"taskId":spawn_task,"status":"running"}));
+            ensure!(
+                record["arguments"]
+                    == json!({
+                        "hasNonAcpOptions": false,
+                        "messageBytes": PRIVATE_SPAWN_MESSAGE.len(),
+                        "taskSummaryBytes": PRIVATE_SPAWN_SUMMARY.len(),
+                    })
+            );
+            check_private_text_absent(&evidence, &[PRIVATE_SPAWN_MESSAGE, PRIVATE_SPAWN_SUMMARY])?;
             let child_id = spawned["agentId"]
                 .as_str()
                 .context("spawn result agent id")?

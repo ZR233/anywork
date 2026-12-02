@@ -7,14 +7,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
 import 'support/acp_acceptance_fixture.dart' as f;
+import '../integration_test/support/agy_host_arguments.dart';
 import '../integration_test/support/agy_host_evidence.dart';
 import '../integration_test/support/agy_host_trace.dart';
-import '../integration_test/support/agy_json_evidence.dart';
 
 const gui = 4242,
-    root = 'fixture-agent',
-    child = 'fixture-child',
-    marker = 'PROBE_A';
+    root = 'agent-123-1',
+    child = 'thread-123-2',
+    marker = 'ACP284LIVEOK1770000000000A';
 const secret = 'SYNTHETIC-SECRET-DO-NOT-EXPORT';
 Map<String, dynamic> rec(
   String id,
@@ -26,7 +26,7 @@ Map<String, dynamic> rec(
   int pid = gui,
 }) => {
   'kind': 'acp_host_call_result',
-  'version': 1,
+  'version': 2,
   'pid': pid,
   'callerAgentId': caller,
   'hostCallId': id,
@@ -62,11 +62,32 @@ Future<AgyHostTrace> acp(List<Map<String, dynamic>> rows) async {
         index,
         id: 'fixture-call-$index',
         name: 'mcp_anywork_${row['toolId']}',
-        rawInput: f.raw(row['arguments']),
+        rawInput: f.raw(
+          peerArguments(row['arguments'] as Map<String, dynamic>),
+        ),
         rawOutput: const AcpJsonNull(),
       ),
   ]);
 }
+
+// Projected records and the peer's arguments come from different sources.
+Map<String, dynamic> peerArguments(Map<String, dynamic> projected) {
+  final args = Map<String, dynamic>.of(projected);
+  if (args.remove('fixtureCommand') case final String kind) {
+    args['command'] = agyProcessCommand(kind);
+  }
+  if (args.remove('stdinBytes') != null) args['data'] = '$marker-stdin\n';
+  args.remove('fixtureStdinSha256');
+  args.remove('hasNonAcpOptions');
+  return args;
+}
+
+Map<String, Object?> taskRow(String id, String status, {String? tool}) => {
+  'taskId': id,
+  'status': status,
+  'cancelRequested': status == 'cancelled',
+  'toolId': ?tool,
+};
 
 Map<String, dynamic> taskRead(
   String id,
@@ -85,6 +106,7 @@ Map<String, dynamic> taskRead(
   'terminal': {
     'isError': status != 'succeeded',
     'pid': id,
+    'domain': 'workspace',
     'code': null,
     'signal': null,
     'cancelRequested': false,
@@ -98,7 +120,7 @@ void main() {
       AgyHostRecord.parse(
         rec('counter-call', 'anywork_list_agents', {}, [
           {
-            'id': root,
+            'id': actor,
             'hostMcp': {'injected': true, 'observedToolCalls': count},
           },
         ], caller: actor),
@@ -115,10 +137,7 @@ void main() {
     );
   });
   test('exact logger header and schema only; trusted top caller cannot be forged by args', () {
-    final data = rec('h1', 'anywork_list_tool_tasks', {
-      'callerAgentId': child,
-      'requestId': 1,
-    }, []);
+    final data = rec('h1', 'anywork_list_tool_tasks', {}, []);
     final parsed = AgyHostEvidenceLog.parseLine(
       frame(data).trimRight(),
       gui,
@@ -126,7 +145,19 @@ void main() {
       1,
     )!;
     expect(parsed.caller, root);
-    expect(parsed.arguments['callerAgentId'], child);
+    expect(parsed.arguments, isEmpty);
+    expect(
+      () => AgyHostRecord.parse(
+        {
+          ...data,
+          'arguments': {'callerAgentId': child},
+        },
+        gui,
+        'studio.log',
+        1,
+      ),
+      throwsStateError,
+    );
     expect(
       AgyHostEvidenceLog.parseLine(
         'TRACE other: host_mcp_call_result record_json=${jsonEncode(data)}',
@@ -147,7 +178,7 @@ void main() {
     );
     expect(
       () => AgyHostEvidenceLog.parseLine(
-        frame({...data, 'version': 2}).trimRight(),
+        frame({...data, 'version': 1}).trimRight(),
         gui,
         'studio.log',
         1,
@@ -186,7 +217,7 @@ void main() {
     final record = rec('summary', 'anywork_exec', {}, null);
     final summaries = [
       {'contentType': 'text', 'bytes': 15},
-      {'contentType': 'image', 'mimeType': 'image/png'},
+      {'contentType': 'image'},
     ];
     final parsed = AgyHostRecord.parse(
       {...record, 'content': summaries},
@@ -195,7 +226,7 @@ void main() {
       1,
     );
     expect(parsed.content, summaries);
-    expect(parsed.diagnostic({}, {})['content'], summaries);
+    expect(parsed.diagnostic()['content'], summaries);
     expect(
       () => AgyHostRecord.parse(
         {
@@ -229,7 +260,7 @@ void main() {
       expect(calls.records.map((v) => v.hostCallId), ['z-host', 'a-host']);
       expect(
         calls.collectionEvidence!['pairing'],
-        'multiset equality only; no ID-to-ID mapping',
+        'projected argument multiset equality; no ID-to-ID mapping',
       );
       expect(
         () => r.claimChild(child, 2, timeout: Duration.zero),
@@ -246,13 +277,16 @@ void main() {
   );
   test('fake caller in args does not route a root record to child', () async {
     final h = await home();
-    final data = rec('h1', 'anywork_list_tool_tasks', {
-      'callerAgentId': child,
-    }, []);
+    final data = rec('h1', 'anywork_list_tool_tasks', {}, []);
     await log(h).writeAsString(frame(data));
     final r = reader(h);
     r.bindCaller(child);
-    final t = await acp([data]);
+    final t = await acp([
+      {
+        ...data,
+        'arguments': {'callerAgentId': child},
+      },
+    ]);
     await expectLater(
       r.matchPhase(t, child, timeout: Duration.zero),
       throwsStateError,
@@ -263,8 +297,8 @@ void main() {
   test(
     'missing, extra and mismatched arguments fail rather than guessed pairing',
     () async {
-      final a = rec('h1', 'anywork_list_tool_tasks', {'x': 1}, []),
-          b = rec('h2', 'anywork_list_tool_tasks', {'x': 1}, []);
+      final a = rec('h1', 'anywork_list_tool_tasks', {'scope': 'turn'}, []),
+          b = rec('h2', 'anywork_list_tool_tasks', {'scope': 'turn'}, []);
       final h = await home();
       await log(h).writeAsString(frame(a));
       await expectLater(
@@ -282,7 +316,7 @@ void main() {
           await acp([
             {
               ...a,
-              'arguments': {'x': 2},
+              'arguments': {'scope': 'session'},
             },
           ]),
           root,
@@ -291,25 +325,9 @@ void main() {
         throwsStateError,
       );
       final distinctions = <(Map<String, dynamic>, Map<String, dynamic>)>[
-        ({'x': null}, {}),
-        ({}, {'x': null}),
-        (
-          {
-            'x': [1, 2],
-          },
-          {
-            'x': [2, 1],
-          },
-        ),
-        (
-          {
-            'x': [1],
-          },
-          {
-            'x': [1, 1],
-          },
-        ),
-        ({'x': 1}, {'x': 1, 'other': 0}),
+        ({'scope': 'turn'}, {}),
+        ({}, {'scope': 'session'}),
+        ({'toolId': 'anywork_exec'}, {'toolId': 'anywork_wait_agent'}),
       ];
       for (final (hostArgs, peerArgs) in distinctions) {
         final host = rec('strict', 'anywork_list_tool_tasks', hostArgs, []);
@@ -356,17 +374,11 @@ void main() {
       expect(projection['origin'], 'agy-acceptance-mcp-arguments');
       expect(projection['hasKnownToolSummary'], isTrue);
       expect(projection['knownToolSummaryType'], 'string');
-      expect(projection['argumentsFingerprint'], agyArgumentsFingerprint({}));
-      expect(
-        diagnostic[i]['rawInputFingerprint'],
-        agyArgumentsFingerprint({'toolSummary': summaries[i]}),
-      );
+      expect(projection['arguments'], isEmpty);
+      expect(diagnostic[i].containsKey('rawInputFingerprint'), isFalse);
       expect(jsonEncode(diagnostic).contains(summaries[i]), isFalse);
     }
-    expect(
-      diagnostic[0]['rawInputFingerprint'],
-      isNot(diagnostic[1]['rawInputFingerprint']),
-    );
+
     final h = await home();
     final a = rec('first', 'anywork_list_tool_tasks', {}, []);
     final b = rec('second', 'anywork_list_tool_tasks', {}, []);
@@ -407,10 +419,10 @@ void main() {
       final diagnostic = trace
           .diagnostics(safeCommands: {}, markers: {})
           .single;
-      expect(diagnostic['rawInputFingerprint'], agyArgumentsFingerprint(args));
+      expect(diagnostic.containsKey('rawInputFingerprint'), isFalse);
       final projection = diagnostic['agyMcpArgumentsProjection'] as Map;
       expect(projection['state'], 'invalid-toolSummary-type');
-      expect(projection.containsKey('argumentsFingerprint'), isFalse);
+      expect(projection.containsKey('arguments'), isFalse);
       expect(jsonEncode(diagnostic).contains('PRIVATE_METADATA_BODY'), isFalse);
       final h = await home();
       await log(h)
@@ -504,7 +516,7 @@ void main() {
     final r = reader(h);
     await r.read();
     expect(r.pendingTail, isTrue);
-    expect(r.diagnostics({}, {}), isEmpty);
+    expect(r.diagnostics(), isEmpty);
     await expectLater(
       r.matchPhase(await acp([a]), root, timeout: Duration.zero),
       throwsStateError,
@@ -589,7 +601,7 @@ void main() {
   test(
     'pending receipts and redacted terminal facts prove STDIN and cancellation',
     () async {
-      const stdin = 'task:stdin', cancel = 'task:cancel';
+      const stdin = 'task:acp-call-123-1', cancel = 'task:acp-call-123-2';
       var n = 0;
       Map<String, dynamic> row(
         String tool,
@@ -600,19 +612,24 @@ void main() {
         row(
           'anywork_exec',
           {
-            'command': 'probe-stdin',
+            'fixtureCommand': 'stdin',
             'interactive': true,
             'cwd': '.',
             'timeoutMs': 300000,
           },
           {'taskId': stdin, 'status': 'running'},
         ),
-        row('anywork_list_tool_tasks', {}, [
-          {'taskId': stdin},
-        ]),
+        row('anywork_list_tool_tasks', {}, [taskRow(stdin, 'running')]),
         row(
           'anywork_exec',
-          {'action': 'write', 'pid': stdin, 'data': '$marker-stdin\n'},
+          {
+            'action': 'write',
+            'pid': stdin,
+            'stdinBytes': utf8.encode('$marker-stdin\n').length,
+            'fixtureStdinSha256': sha256
+                .convert(utf8.encode('$marker-stdin\n'))
+                .toString(),
+          },
           {'writtenBytes': utf8.encode('$marker-stdin\n').length},
         ),
         row(
@@ -627,9 +644,7 @@ void main() {
           },
           {
             'timedOut': false,
-            'tasks': [
-              {'taskId': stdin, 'status': 'succeeded'},
-            ],
+            'tasks': [taskRow(stdin, 'succeeded')],
           },
         ),
         row(
@@ -644,12 +659,10 @@ void main() {
         ),
         row(
           'anywork_exec',
-          {'command': 'probe-cancel', 'cwd': '.', 'timeoutMs': 300000},
+          {'fixtureCommand': 'cancel', 'cwd': '.', 'timeoutMs': 300000},
           {'taskId': cancel, 'status': 'running'},
         ),
-        row('anywork_list_tool_tasks', {}, [
-          {'taskId': cancel},
-        ]),
+        row('anywork_list_tool_tasks', {}, [taskRow(cancel, 'running')]),
         row(
           'anywork_cancel_tool_task',
           {'taskId': cancel},
@@ -662,9 +675,7 @@ void main() {
           },
           {
             'timedOut': false,
-            'tasks': [
-              {'taskId': cancel, 'status': 'cancelled'},
-            ],
+            'tasks': [taskRow(cancel, 'cancelled')],
           },
         ),
         row(
@@ -683,19 +694,36 @@ void main() {
       final r = reader(h);
       final calls = await r.matchPhase(await acp(rows), root);
       calls.verifyGeneratedResults();
-      final result = calls.verifyTasks(marker, (kind) => 'probe-$kind');
+      final result = calls.verifyTasks(marker, agyProcessCommand);
       expect(result['stdinTaskId'], stdin);
       expect(result['cancelTaskId'], cancel);
       expect(calls.records.first.hostCallId, isNot(stdin));
       expect(calls.records.first.content, isEmpty);
+      for (final (index, key, value) in [
+        (0, 'command', '${agyProcessCommand('stdin')}\n$secret'),
+        (2, 'data', 'ACP284LIVEOK1770000000001A-stdin\n'),
+      ]) {
+        final peerArgs = peerArguments(
+          rows[index]['arguments'] as Map<String, dynamic>,
+        )..[key] = value;
+        await expectLater(
+          reader(h).matchPhase(
+            await acp([
+              for (final (i, row) in rows.indexed)
+                if (i == index) {...row, 'arguments': peerArgs} else row,
+            ]),
+            root,
+            timeout: Duration.zero,
+          ),
+          throwsStateError,
+        );
+      }
       expect(
-        calls
-            .diagnostics({}, {})
-            .any(
-              (d) =>
-                  d['toolId'] == 'anywork_get_tool_task' &&
-                  (d['data'] as Map)['archiveErrorPresent'] == false,
-            ),
+        calls.diagnostics().any(
+          (d) =>
+              d['toolId'] == 'anywork_get_tool_task' &&
+              (d['data'] as Map)['archiveErrorPresent'] == false,
+        ),
         isTrue,
       );
 
@@ -737,7 +765,7 @@ void main() {
           ),
         ]);
         expect(
-          () => invalid.verifyTasks(marker, (kind) => 'probe-$kind'),
+          () => invalid.verifyTasks(marker, agyProcessCommand),
           throwsA(anyOf(isA<TestFailure>(), isA<StateError>())),
         );
       }
@@ -769,19 +797,19 @@ void main() {
       'truncated': false,
       'summaryMatchesCurrent': true,
       'resultMatchesCurrent': true,
-      'summaryChildMarkerSha256': [
-        sha256.convert(utf8.encode('$childMarker-child')).toString(),
-      ],
+      'summaryChildMarkerSha256': sha256
+          .convert(utf8.encode('$childMarker-child'))
+          .toString(),
     };
     final rows = [
-      rec('r1', 'anywork_list_agent_profiles', {}, []),
+      rec('r1', 'anywork_list_agent_profiles', {}, null),
       rec(
         'r2',
         'anywork_spawn_agent',
-        {'profileId': 'profile', 'callerAgentId': 'forged'},
+        {'profileId': agyChildProfile, 'hasNonAcpOptions': false},
         {
           'agentId': child,
-          'profileId': 'profile',
+          'profileId': agyChildProfile,
           'messageAccepted': true,
           'messageSequence': 1,
         },
@@ -817,31 +845,18 @@ void main() {
         {
           'target': child,
           'agents': [
-            {
-              'agentId': child,
-              'executionClosed': true,
-              'worktreeCleanup': {'kind': 'notApplicable'},
-            },
+            {'agentId': child, 'executionClosed': true},
           ],
-          'error': null,
+          'errorPresent': false,
         },
       ),
     ];
     final children = [
-      rec(
-        'c1',
-        'anywork_exec',
-        {'command': 'cat input-token.txt'},
-        {'taskId': 'task:child'},
-        caller: child,
-      ),
-      rec(
-        'c2',
-        'anywork_write_file',
-        {'path': 'child-result.txt', 'content': secret},
-        {'bytesWritten': 33},
-        caller: child,
-      ),
+      rec('c1', 'anywork_exec', {}, {
+        'taskId': 'task:acp-call-123-7',
+        'status': 'running',
+      }, caller: child),
+      rec('c2', 'anywork_write_file', {}, null, caller: child),
     ];
     final h = await home();
     await log(h).writeAsString(
@@ -855,7 +870,7 @@ void main() {
     );
     final r = reader(h);
     final calls = await r.matchPhase(await acp(rows), root);
-    final actual = calls.verifyChild('profile', childMarker, root);
+    final actual = calls.verifyChild(agyChildProfile, childMarker, root);
     expect(actual['agentId'], child);
     r.bindCaller(actual['agentId'] as String);
     final owned = await r.claimChild(
@@ -868,12 +883,12 @@ void main() {
     final fact = (outcome['agents'] as List).single as Map<String, dynamic>;
     for (final invalid in [
       {'agentId': child, 'executionClosed': true},
-      {...outcome, 'target': 'other-child'},
+      {...outcome, 'target': 'thread-123-9'},
       {...outcome, 'agents': []},
       {
         ...outcome,
         'agents': [
-          {...fact, 'agentId': 'other-child'},
+          {...fact, 'agentId': 'thread-123-9'},
         ],
       },
       {
@@ -882,12 +897,9 @@ void main() {
           {...fact, 'executionClosed': false},
         ],
       },
-      {
-        ...outcome,
-        'error': {'code': 'synthetic.close.failure'},
-      },
+      {...outcome, 'errorPresent': true},
     ]) {
-      final invalidCalls = AgyHostCalls([
+      AgyHostCalls invalidCalls() => AgyHostCalls([
         for (var i = 0; i < rows.length; i++)
           AgyHostRecord.parse(
             i == rows.length - 1 ? {...rows[i], 'data': invalid} : rows[i],
@@ -897,8 +909,8 @@ void main() {
           ),
       ]);
       expect(
-        () => invalidCalls.verifyChild('profile', childMarker, root),
-        throwsA(isA<TestFailure>()),
+        () => invalidCalls().verifyChild(agyChildProfile, childMarker, root),
+        throwsA(anyOf(isA<TestFailure>(), isA<StateError>())),
       );
     }
     expect(
@@ -922,9 +934,9 @@ void main() {
   test(
     'pending spawn and wait_agent use their own complete original pages',
     () async {
-      const spawnId = 'task:spawn',
-          reportId = 'task:report',
-          observerId = 'task:observer';
+      const spawnId = 'task:acp-call-123-3',
+          reportId = 'task:acp-call-123-4',
+          observerId = 'task:acp-call-123-5';
       const spawn = 'anywork_spawn_agent', waitAgent = 'anywork_wait_agent';
       const childMarker = 'ACP284LIVEOK1770000000000B';
       const run = {'instance': 2, 'sequence': 1};
@@ -933,7 +945,7 @@ void main() {
           .toString();
       final spawnValue = {
         'agentId': child,
-        'profileId': 'profile',
+        'profileId': agyChildProfile,
         'messageAccepted': true,
         'messageSequence': null,
       };
@@ -944,7 +956,7 @@ void main() {
         'truncated': false,
         'summaryMatchesCurrent': true,
         'resultMatchesCurrent': true,
-        'summaryChildMarkerSha256': [markerDigest],
+        'summaryChildMarkerSha256': markerDigest,
       };
       final current = {
         'id': child,
@@ -990,11 +1002,11 @@ void main() {
       };
       final archivedReport = archived(reportId, waitAgent, waitValue);
       final rows = [
-        rec('r1', 'anywork_list_agent_profiles', {}, []),
+        rec('r1', 'anywork_list_agent_profiles', {}, null),
         rec(
           'r2',
           spawn,
-          {'profileId': 'profile'},
+          {'profileId': agyChildProfile, 'hasNonAcpOptions': false},
           {'taskId': spawnId, 'status': 'running'},
         ),
         rec(
@@ -1005,7 +1017,7 @@ void main() {
           },
           {
             'timedOut': false,
-            'tasks': [task(spawnId, spawn)],
+            'tasks': [taskRow(spawnId, 'succeeded', tool: spawn)],
           },
         ),
         rec('r4', 'anywork_get_tool_task', {
@@ -1045,19 +1057,13 @@ void main() {
             'agents': [
               {'agentId': child, 'executionClosed': true},
             ],
-            'error': null,
+            'errorPresent': false,
           },
         ),
       ];
       final children = [
-        rec(
-          'c1',
-          'anywork_exec',
-          {'command': 'cat input-token.txt'},
-          {},
-          caller: child,
-        ),
-        rec('c2', 'anywork_apply_patch', {}, {}, caller: child),
+        rec('c1', 'anywork_exec', {}, null, caller: child),
+        rec('c2', 'anywork_apply_patch', {}, null, caller: child),
       ];
       final h = await home();
       await log(h).writeAsString(
@@ -1065,7 +1071,7 @@ void main() {
       );
       final r = reader(h);
       final calls = await r.matchPhase(await acp(rows), root);
-      final verified = calls.verifyChild('profile', childMarker, root);
+      final verified = calls.verifyChild(agyChildProfile, childMarker, root);
       expect(verified['spawnTaskId'], spawnId);
       expect(verified['waitAgentTaskId'], reportId);
       expect(verified['cursor'], 'cursor-original');
@@ -1108,7 +1114,7 @@ void main() {
           archived(reportId, waitAgent, {
             ...waitValue,
             'reports': [
-              {...report, 'summaryChildMarkerSha256': []},
+              {...report, 'summaryChildMarkerSha256': null},
             ],
           }),
         ),
@@ -1144,7 +1150,7 @@ void main() {
           rows.last,
         ]);
         expect(
-          () => invalid.verifyChild('profile', childMarker, root),
+          () => invalid.verifyChild(agyChildProfile, childMarker, root),
           throwsA(isA<TestFailure>()),
           reason: label,
         );
@@ -1168,12 +1174,18 @@ void main() {
         ],
       ]) {
         expect(
-          () => projected(invalid).verifyChild('profile', childMarker, root),
+          () =>
+              projected(invalid)
+                  .verifyChild(agyChildProfile, childMarker, root),
           throwsA(anyOf(isA<TestFailure>(), isA<StateError>())),
         );
       }
       expect(
-        () => calls.verifyChild('profile', 'ACP284LIVEOK1770000000000_B', root),
+        () => calls.verifyChild(
+          agyChildProfile,
+          'ACP284LIVEOK1770000000000_B',
+          root,
+        ),
         throwsA(
           isA<StateError>().having(
             (error) => error.message,
@@ -1225,24 +1237,22 @@ void main() {
         rec(
           's1',
           'anywork_exec',
-          {'command': 'probe-shutdown', 'cwd': '.', 'timeoutMs': 300000},
-          {'taskId': 'task:shutdown', 'status': 'running'},
+          {'fixtureCommand': 'shutdown', 'cwd': '.', 'timeoutMs': 300000},
+          {'taskId': 'task:acp-call-123-6', 'status': 'running'},
         ),
         rec('s2', 'anywork_list_tool_tasks', {}, [
-          {'taskId': 'task:shutdown'},
+          taskRow('task:acp-call-123-6', 'running'),
         ]),
         rec(
           's3',
           'anywork_wait',
           {
-            'taskIds': ['task:shutdown'],
+            'taskIds': ['task:acp-call-123-6'],
             'timeoutMs': 1,
           },
           {
             'timedOut': true,
-            'tasks': [
-              {'taskId': 'task:shutdown', 'status': 'running'},
-            ],
+            'tasks': [taskRow('task:acp-call-123-6', 'running')],
           },
         ),
       ];
@@ -1251,71 +1261,85 @@ void main() {
       final r = reader(h);
       final calls = await r.matchPhase(await acp(rows), root);
       expect(
-        calls.verifyShutdown('probe-shutdown')['statusAtRootCompletion'],
+        calls.verifyShutdown(
+          agyProcessCommand('shutdown'),
+        )['statusAtRootCompletion'],
         'running',
       );
       await r.verifyDrained();
     },
   );
-  test('errors do not become success; diagnostics omit command/result/env/header secrets', () async {
-    final data = rec(
-      'private-host',
-      'anywork_exec',
-      {
-        'command': secret,
-        'env': {'TOKEN': secret},
-        'callerAgentId': 'forged',
-      },
-      {
-        'stdout': {'content': secret},
-        'summary': secret,
-        'env': {'TOKEN': secret},
-        'headers': {'Authorization': secret},
-      },
-      error: true,
-    );
-    final h = await home();
-    await log(h).writeAsString(frame(data));
-    final r = reader(h);
-    final calls = await r.matchPhase(await acp([data]), root);
-    expect(calls.verifyGeneratedResults, throwsA(isA<TestFailure>()));
-    final d = calls.diagnostics({}, {});
-    expect(jsonEncode(d).contains(secret), isFalse);
-    expect(d.single['callerAgentId'], root);
-    expect(d.single['hostCallId'], 'private-host');
-  });
-  test('failed-call diagnostics retain only the fixed workspace cwd', () {
-    for (final cwd in [
-      '.',
-      '/private/$secret',
-      '../$secret',
-      'private-$secret',
-    ]) {
+  test(
+    'Host v2 rejects arbitrary result, command, cwd or credentials',
+    () async {
       final data = rec(
-        'failed-cwd',
+        'private-host',
         'anywork_exec',
-        {'command': 'synthetic command', 'cwd': cwd},
-        {
-          'diagnostic': {'cwd': cwd},
-        },
+        {'cwd': '.'},
+        null,
         error: true,
       );
-      final calls = AgyHostCalls([
-        AgyHostRecord.parse(data, gui, 'studio.log', 1),
-      ]);
-      final diagnostic = calls.diagnostics({}, {}).single;
-      final arguments = diagnostic['arguments'] as Map;
-      final value = diagnostic['data'] as Map;
-      final expected = cwd == '.'
-          ? '.'
-          : {'redacted': true, 'length': cwd.length};
-      expect(arguments['cwd'], expected);
-      expect((value['diagnostic'] as Map)['cwd'], expected);
-      expect(jsonEncode(diagnostic).contains(secret), isFalse);
-      expect(calls.records.single.arguments['cwd'], cwd);
-      expect(calls.verifyGeneratedResults, throwsA(isA<TestFailure>()));
-    }
-  });
+      final accepted = AgyHostRecord.parse(data, gui, 'studio.log', 1);
+      expect(
+        AgyHostCalls([accepted]).verifyGeneratedResults,
+        throwsA(isA<TestFailure>()),
+      );
+      for (final invalid in [
+        {
+          ...data,
+          'data': {'stdout': secret},
+        },
+        {
+          ...data,
+          'arguments': {'command': secret},
+        },
+        {
+          ...data,
+          'arguments': {'cwd': '/private/$secret'},
+        },
+        {
+          ...data,
+          'arguments': {'domain': secret},
+        },
+        {
+          ...data,
+          'arguments': {
+            'env': {'TOKEN': secret},
+          },
+        },
+        {
+          ...data,
+          'toolId': 'anywork_unknown',
+          'arguments': {},
+          'data': {'value': secret},
+          'isError': false,
+        },
+      ]) {
+        expect(
+          () => AgyHostRecord.parse(invalid, gui, 'studio.log', 1),
+          throwsStateError,
+        );
+      }
+      final h = await home();
+      await log(h).writeAsString(frame(data));
+      final r = reader(h);
+      final calls = await r.matchPhase(
+        await acp([
+          {
+            ...data,
+            'arguments': {
+              'cwd': '.',
+              'command': secret,
+              'env': {'TOKEN': secret},
+            },
+          },
+        ]),
+        root,
+      );
+      expect(calls.records.single.arguments, {'cwd': '.'});
+      expect(jsonEncode(calls.diagnostics()).contains(secret), isFalse);
+    },
+  );
   test(
     'unclaimed late calls and changed content after claim fail final drain',
     () async {
@@ -1335,7 +1359,7 @@ void main() {
       await log(changedHome).writeAsString(
         frame({
           ...a,
-          'data': {'changed': true},
+          'data': [taskRow('task:acp-call-123-6', 'running')],
         }),
       );
       await expectLater(changedReader.verifyDrained(), throwsStateError);

@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'support/acp_acceptance_fixture.dart' as f;
@@ -9,7 +8,7 @@ import '../integration_test/support/agy_host_evidence.dart';
 import '../integration_test/support/agy_json_evidence.dart';
 
 void main() {
-  test('parameter fingerprints share exact canonical key ordering', () {
+  test('canonical projected arguments ignore object key ordering', () {
     final arguments = <String, dynamic>{
       'z': [
         {'b': 2, 'a': null},
@@ -25,120 +24,102 @@ void main() {
       ],
     };
     final before = jsonEncode(arguments);
-    final fingerprint = agyArgumentsFingerprint(arguments);
-    expect(fingerprint, agyArgumentsFingerprint(reversed));
-    final bytes = utf8.encode(jsonEncode(agyCanonicalJson(arguments)));
-    expect(fingerprint['sha256'], sha256.convert(bytes).toString());
-    expect(fingerprint['utf8Bytes'], bytes.length);
-    expect(fingerprint['topLevelFieldCount'], 2);
     expect(
-      (fingerprint['fields'] as List).first['keySha256'],
-      sha256.convert(utf8.encode('a')).toString(),
+      jsonEncode(agyCanonicalJson(arguments)),
+      jsonEncode(agyCanonicalJson(reversed)),
     );
     expect(jsonEncode(arguments), before);
   });
 
-  test(
-    'parameter fingerprints retain field value and collection distinctions',
-    () {
-      final differences = <(Map<String, dynamic>, Map<String, dynamic>)>[
-        ({'x': 1}, {'x': 2}),
-        ({}, {'x': null}),
-        ({'x': null}, {'x': false}),
-        (
-          {
-            'x': [1, 2],
-          },
-          {
-            'x': [2, 1],
-          },
-        ),
-        (
-          {
-            'x': [1],
-          },
-          {
-            'x': [1, 1],
-          },
-        ),
-        ({'x': 1}, {'x': 1.0}),
-        ({'cwd': '.'}, {'cwd': './'}),
-      ];
-      for (final (left, right) in differences) {
-        expect(
-          agyArgumentsFingerprint(left)['sha256'],
-          isNot(agyArgumentsFingerprint(right)['sha256']),
-        );
-      }
-      final integer = agyArgumentsFingerprint({'x': 1});
-      final decimal = agyArgumentsFingerprint({'x': 1.0});
-      expect((integer['fields'] as List).single['valueJsonType'], 'integer');
-      expect((decimal['fields'] as List).single['valueJsonType'], 'decimal');
-    },
-  );
-
-  test(
-    'ACP and failed Host diagnostics hash unchanged arguments without secrets',
-    () async {
-      const secretKey = 'PRIVATE_FIELD_NAME_DO_NOT_EXPORT';
-      const secretValue = 'PRIVATE_PARAMETER_VALUE_DO_NOT_EXPORT';
-      const cwd = '/private/PRIVATE_CWD_DO_NOT_EXPORT';
-      final arguments = <String, dynamic>{
-        secretKey: {'nested': secretValue},
-        'cwd': cwd,
-        'command': secretValue,
-      };
-      final before = jsonEncode(arguments);
-      final fixture = await f.Fixture.open();
-      final trace = await fixture.calls([
-        f.tool(
-          0,
-          id: 'fixture-call-0',
-          name: 'anywork_exec',
-          rawInput: f.raw(arguments),
-          rawOutput: const AcpJsonNull(),
-        ),
-      ]);
-      final record = AgyHostRecord.parse(
+  test('canonical JSON preserves field and collection distinctions', () {
+    final differences = <(Map<String, dynamic>, Map<String, dynamic>)>[
+      ({'x': 1}, {'x': 2}),
+      ({}, {'x': null}),
+      ({'x': null}, {'x': false}),
+      (
         {
-          'kind': 'acp_host_call_result',
-          'version': 1,
-          'pid': 4242,
-          'callerAgentId': 'fixture-agent',
-          'hostCallId': 'original-host-call',
-          'toolId': 'anywork_exec',
-          'arguments': arguments,
-          'content': <Object?>[],
-          'data': {
-            'diagnostic': {'cwd': cwd},
-          },
-          'isError': true,
+          'x': [1, 2],
         },
-        4242,
-        'studio.log',
-        1,
-      );
-      final host = AgyHostCalls([record]);
-      final acpDiagnostic = trace
-          .diagnostics(safeCommands: {}, markers: {})
-          .single;
-      final hostDiagnostic = host.diagnostics({}, {}).single;
+        {
+          'x': [2, 1],
+        },
+      ),
+      (
+        {
+          'x': [1],
+        },
+        {
+          'x': [1, 1],
+        },
+      ),
+      ({'x': 1}, {'x': 1.0}),
+      ({'cwd': '.'}, {'cwd': './'}),
+    ];
+    for (final (left, right) in differences) {
       expect(
-        acpDiagnostic['rawInputFingerprint'],
-        hostDiagnostic['argumentsFingerprint'],
+        jsonEncode(agyCanonicalJson(left)),
+        isNot(jsonEncode(agyCanonicalJson(right))),
       );
-      for (final diagnostic in [acpDiagnostic, hostDiagnostic]) {
-        final encoded = jsonEncode(diagnostic);
-        for (final secret in [secretKey, secretValue, cwd]) {
-          expect(encoded.contains(secret), isFalse);
-        }
+    }
+  });
+
+  test('ACP and failed Host diagnostics keep projected facts and exclude private arguments', () async {
+    const secretKey = 'PRIVATE_FIELD_NAME_DO_NOT_EXPORT';
+    const secretValue = 'PRIVATE_PARAMETER_VALUE_DO_NOT_EXPORT';
+    const cwd = '/private/PRIVATE_CWD_DO_NOT_EXPORT';
+    final arguments = <String, dynamic>{
+      secretKey: {'nested': secretValue},
+      'cwd': cwd,
+      'command': secretValue,
+    };
+    final before = jsonEncode(arguments);
+    final fixture = await f.Fixture.open();
+    final trace = await fixture.calls([
+      f.tool(
+        0,
+        id: 'fixture-call-0',
+        name: 'anywork_exec',
+        rawInput: f.raw(arguments),
+        rawOutput: const AcpJsonNull(),
+      ),
+    ]);
+    final record = AgyHostRecord.parse(
+      {
+        'kind': 'acp_host_call_result',
+        'version': 2,
+        'pid': 4242,
+        'callerAgentId': 'fixture-agent',
+        'hostCallId': 'original-host-call',
+        'toolId': 'anywork_exec',
+        'arguments': <String, dynamic>{},
+        'content': <Object?>[],
+        'data': null,
+        'isError': true,
+      },
+      4242,
+      'studio.log',
+      1,
+    );
+    final host = AgyHostCalls([record]);
+    final acpDiagnostic = trace
+        .diagnostics(safeCommands: {}, markers: {})
+        .single;
+    final hostDiagnostic = host.diagnostics().single;
+    expect(
+      (acpDiagnostic['agyMcpArgumentsProjection'] as Map)['arguments'],
+      hostDiagnostic['arguments'],
+    );
+    for (final diagnostic in [acpDiagnostic, hostDiagnostic]) {
+      final encoded = jsonEncode(diagnostic);
+      for (final secret in [secretKey, secretValue, cwd]) {
+        expect(encoded.contains(secret), isFalse);
       }
-      expect(trace.input(trace.calls.single), arguments);
-      expect(record.arguments, arguments);
-      expect(jsonEncode(arguments), before);
-      expect(host.verifyGeneratedResults, throwsA(isA<TestFailure>()));
-    },
-  );
+    }
+    expect(trace.input(trace.calls.single), arguments);
+    expect(record.arguments, isEmpty);
+    expect(jsonEncode(arguments), before);
+    expect(host.verifyGeneratedResults, throwsA(isA<TestFailure>()));
+  });
 
   test(
     'non-object or unrepresentable raw input remains diagnosable without hash',

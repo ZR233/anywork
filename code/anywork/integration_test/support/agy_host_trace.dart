@@ -1,11 +1,10 @@
 import 'dart:convert';
 
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'agy_call_validator.dart';
-import 'agy_json_evidence.dart';
+import 'agy_host_arguments.dart';
 
 // Decode only formal ACP raw values or one same-call JSON content container,
 // followed by the existing single MCP structuredContent envelope.
@@ -118,16 +117,11 @@ final class AgyHostTrace extends AgyCallValidator<AcpConversationToolItem> {
         'status': call.fields.status?.name,
         'rawOutputState': _rawOutputState(call.fields.rawOutput),
         'rawOutputType': call.fields.rawOutput?.runtimeType.toString(),
-        ..._contentDiagnostics(call, safeCommands, markers),
-        if (canonicalName(call.fields.name) != null) ...{
-          ..._inputDiagnostics(call.fields.rawInput, safeCommands, markers),
+        ..._contentDiagnostics(call, markers),
+        if (canonicalName(call.fields.name) case final String tool) ...{
+          ..._inputDiagnostics(call.fields.rawInput, tool, safeCommands),
           if (call.fields.status == AcpToolCallStatusView.failed)
             'peerFailure': _peerFailureDiagnostic(call),
-          'rawOutput': _diagnosticJson(
-            _value(call.fields.rawOutput),
-            safeCommands,
-            markers,
-          ),
         },
       },
   ];
@@ -239,8 +233,8 @@ final _peerFailurePatterns = [
 
 Map<String, Object?> _inputDiagnostics(
   AcpJsonValue? raw,
+  String tool,
   Set<String> safeCommands,
-  Set<String> markers,
 ) {
   dynamic value;
   try {
@@ -251,7 +245,6 @@ Map<String, Object?> _inputDiagnostics(
     return {
       'rawInputState': 'unrepresentable',
       'rawInputType': raw.runtimeType.toString(),
-      'rawInput': {'unsupportedType': raw.runtimeType.toString()},
     };
   }
   return {
@@ -261,11 +254,12 @@ Map<String, Object?> _inputDiagnostics(
         ? 'null'
         : 'present',
     'rawInputType': _jsonType(value),
-    'rawInput': _diagnosticJson(value, safeCommands, markers),
     if (value is Map<String, dynamic>)
-      'rawInputFingerprint': agyArgumentsFingerprint(value),
-    if (value is Map<String, dynamic>)
-      'agyMcpArgumentsProjection': _mcpProjectionDiagnostic(value),
+      'agyMcpArgumentsProjection': _mcpProjectionDiagnostic(
+        tool,
+        value,
+        safeCommands,
+      ),
   };
 }
 
@@ -277,18 +271,23 @@ Map<String, dynamic> _agyMcpArguments(Map<String, dynamic> original) {
   return Map<String, dynamic>.of(original)..remove('toolSummary');
 }
 
-Map<String, Object?> _mcpProjectionDiagnostic(Map<String, dynamic> original) {
+Map<String, Object?> _mcpProjectionDiagnostic(
+  String tool,
+  Map<String, dynamic> original,
+  Set<String> safeCommands,
+) {
   final present = original.containsKey('toolSummary');
   final valid = !present || original['toolSummary'] is String;
+  final command = original['command'];
   return {
     'origin': 'agy-acceptance-mcp-arguments',
     'hasKnownToolSummary': present,
     if (present) 'knownToolSummaryType': _jsonType(original['toolSummary']),
     'state': valid ? 'available' : 'invalid-toolSummary-type',
     if (valid)
-      'argumentsFingerprint': agyArgumentsFingerprint(
-        _agyMcpArguments(original),
-      ),
+      'arguments': agyProjectHostArguments(tool, _agyMcpArguments(original)),
+    if (tool == 'anywork_exec' && command is String && safeCommands.isNotEmpty)
+      'matchesExpectedCommand': safeCommands.contains(command),
   };
 }
 
@@ -345,7 +344,6 @@ Map<String, Object?> _outputOrigin(
 
 Map<String, Object?> _contentDiagnostics(
   AcpConversationToolItem call,
-  Set<String> safeCommands,
   Set<String> markers,
 ) {
   final blocks = <Map<String, Object?>>[];
@@ -365,17 +363,11 @@ Map<String, Object?> _contentDiagnostics(
         data.addAll({
           'utf16Length': text.length,
           'utf8Bytes': utf8.encode(text).length,
-          'sha256': sha256.convert(utf8.encode(text)).toString(),
           'jsonDecodable': decoded.decodable,
           'jsonType': decoded.decodable ? _jsonType(decoded.value) : null,
           'jsonContainerCandidate': isContainer,
-          if (isContainer &&
-              AgyHostTrace.canonicalName(call.fields.name) != null)
-            'jsonProjection': _diagnosticJson(
-              decoded.value,
-              safeCommands,
-              markers,
-            ),
+          if (markers.isNotEmpty)
+            'expectedMarkerPresent': markers.any(text.contains),
         });
       }
     }
@@ -398,212 +390,6 @@ String _jsonType(dynamic value) => switch (value) {
   num() => 'number',
   _ => throw StateError('Unsupported decoded JSON type'),
 };
-
-// Share the same whitelist between ACP diagnostics and Host domain evidence.
-dynamic agyEvidenceDiagnostic(
-  dynamic value, {
-  required Set<String> safeCommands,
-  required Set<String> markers,
-}) => _diagnosticJson(value, safeCommands, markers);
-
-// Keep formal task/report identities and state, not arbitrary tool text. This
-// whitelist deliberately excludes MCP launch env, headers, authorization,
-// capabilities, URLs, raw summaries and provider login messages.
-const _diagnosticKeys = {
-  'taskId',
-  'taskIds',
-  'targetTaskId',
-  'toolId',
-  'status',
-  'cancelRequested',
-  'command',
-  'cwd',
-  'interactive',
-  'maxOutputBytes',
-  'pid',
-  'domain',
-  'action',
-  'writtenBytes',
-  'closed',
-  'outcome',
-  'processStarted',
-  'exitCode',
-  'signal',
-  'state',
-  'kind',
-  'data',
-  'stdout',
-  'stderr',
-  'originalBytes',
-  'displayedBytes',
-  'wasTruncated',
-  'captureStatus',
-  'archiveStatus',
-  'diagnostic',
-  'code',
-  'task',
-  'tasks',
-  'result',
-  'resultCursor',
-  'nextCursor',
-  'totalBytes',
-  'contentBytes',
-  'archiveErrorPresent',
-  'terminal',
-  'errorCode',
-  'summaryMatchesCurrent',
-  'resultMatchesCurrent',
-  'summaryChildMarkerSha256',
-  'succeeded',
-  'format',
-  'version',
-  'content',
-  'value',
-  'output',
-  'is_error',
-  'isError',
-  'structuredContent',
-  'cancellation',
-  'timedOut',
-  'messagesReady',
-  'target',
-  'after',
-  'timeoutMs',
-  'cursor',
-  'reports',
-  'current',
-  'gap',
-  'generation',
-  'run',
-  'instance',
-  'sequence',
-  'completionSequence',
-  'lastCompleted',
-  'activeRun',
-  'summary',
-  'truncated',
-  'ok',
-  'Ok',
-  'stopReason',
-  'id',
-  'agentId',
-  'parentId',
-  'profileId',
-  'receipt',
-  'messageAccepted',
-  'messageSequence',
-  'executionClosed',
-  'backend',
-  'hostMcp',
-  'injected',
-  'observedToolCalls',
-  'force',
-};
-
-dynamic _diagnosticJson(
-  dynamic value,
-  Set<String> safeCommands,
-  Set<String> markers, [
-  String? key,
-]) {
-  if (value == null || value is num || value is bool) return value;
-  if (value is String) {
-    if (key == 'cwd') {
-      return value == '.' ? value : {'redacted': true, 'length': value.length};
-    }
-    if (key == 'command') {
-      return safeCommands.contains(value)
-          ? value
-          : {'redacted': true, 'length': value.length};
-    }
-    if (key == 'summary' ||
-        key == 'content' ||
-        key == 'stdout' ||
-        key == 'stderr' ||
-        key == 'data') {
-      return {
-        'redacted': true,
-        'length': value.length,
-        'expectedMarkerPresent': markers.any(value.contains),
-      };
-    }
-    if (key == null) {
-      if (value.length > 128 * 1024) {
-        return {'redacted': true, 'length': value.length};
-      }
-      try {
-        return _diagnosticJson(jsonDecode(value), safeCommands, markers);
-      } on FormatException {
-        return {'redacted': true, 'length': value.length};
-      }
-    }
-    if (value.contains('://') ||
-        value.contains('Bearer ') ||
-        value.length > 4096) {
-      return {'redacted': true, 'length': value.length};
-    }
-    if (key == 'value' ||
-        key == 'output' ||
-        key == 'result' ||
-        key == 'structuredContent') {
-      return {'redacted': true, 'length': value.length};
-    }
-    // Other admitted fields are typed IDs, cursors or enums.
-    return value;
-  }
-  if (value is List) {
-    return value
-        .map((item) => _diagnosticJson(item, safeCommands, markers, key))
-        .toList();
-  }
-  if (value is Map) {
-    final result = <String, Object?>{};
-    for (final name in ['error', 'archiveError', 'messageError']) {
-      if (value.containsKey(name)) {
-        result['${name}Present'] = value[name] != null;
-      }
-    }
-    for (final entry in value.entries) {
-      final name = entry.key.toString();
-      if (!_diagnosticKeys.contains(name)) continue;
-      if (name == 'content' && entry.value is List) {
-        // MCP TextContent is formal protocol data, not assistant prose. Only
-        // decode JSON and retain the same whitelist, never arbitrary text.
-        result['mcpContent'] = [
-          for (final block in entry.value as List)
-            if (block is Map &&
-                block['type'] == 'text' &&
-                block['text'] is String)
-              _diagnosticJson(block['text'], safeCommands, markers),
-        ];
-      } else if (name == 'content' &&
-          value['format'] == 'pl.host.tool-result' &&
-          entry.value is String) {
-        try {
-          result['decodedContent'] = _diagnosticJson(
-            jsonDecode(entry.value as String),
-            safeCommands,
-            markers,
-          );
-        } on FormatException {
-          result['content'] = {
-            'redacted': true,
-            'length': (entry.value as String).length,
-          };
-        }
-      } else {
-        result[name] = _diagnosticJson(
-          entry.value,
-          safeCommands,
-          markers,
-          name,
-        );
-      }
-    }
-    return result;
-  }
-  return {'unsupportedType': value.runtimeType.toString()};
-}
 
 Map<String, dynamic> _object(dynamic value, String label) {
   if (value is! Map<String, dynamic>) {

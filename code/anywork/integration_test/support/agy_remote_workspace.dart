@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:anywork_client/studio_client.dart';
 import 'package:path/path.dart' as p;
 
+import 'agy_host_arguments.dart';
+
 // An independent SSH observer, not a replacement for Studio's remote executor.
 // Only the explicitly provisioned synthetic fixture is read here. Business
 // writes/commands must go through the live ACP agent's anywork_ tools.
@@ -162,15 +164,7 @@ final class AgyRemoteWorkspace {
       'independent process reclamation checks. Do not poll or delegate. Reply '
       'with exactly $marker and nothing else.';
 
-  String processCommand(String kind) {
-    final script = kind == 'stdin'
-        ? 'cat /proc/\$\$/stat > stdin.proc; '
-              'cat > stdin-value.txt; printf "eof\\n" > stdin-eof.txt'
-        : 'cat /proc/\$\$/stat > $kind.proc; '
-              'sleep 300 & child=\$!; '
-              'cat /proc/\$child/stat > $kind-child.proc; wait "\$child"';
-    return 'sh -c ${_quote(script)}';
-  }
+  String processCommand(String kind) => agyProcessCommand(kind);
 
   Future<Map<String, Object?>> verifyPhaseA(String marker) async {
     if (await _read('cat result.txt') != '$_challenge\n$marker\n') {
