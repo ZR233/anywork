@@ -119,14 +119,48 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         if record.status.is_terminal()
             && let Some(resources) = &self.resources
         {
-            let delivery = self.terminal_delivery(&record).await?;
-            let page = read_retained(&record, &delivery, fd, options.clone(), resources).await?;
-            self.authorize_process(pid, options.domain.as_deref())
-                .await?;
+            return self.archived_page(&record, fd, options, resources).await;
+        }
+        let page = self
+            .processes
+            .read_if_registered(pid, fd, options.clone())
+            .await?;
+        let record = self
+            .authorize_process(pid, options.domain.as_deref())
+            .await?;
+        if let Some(page) = page {
             return Ok(page);
         }
-        let page = self.processes.read(pid, fd, options.clone()).await?;
-        self.authorize_process(pid, options.domain.as_deref())
+        if record.status.is_terminal() {
+            return match &self.resources {
+                Some(resources) => self.archived_page(&record, fd, options, resources).await,
+                None => Err(CommandProcessManager::<B>::missing_process()),
+            };
+        }
+        // The Owner has accepted the PID, but the backend had no registered capture at lookup.
+        crate::command::process_manager::capture_page(
+            pid,
+            fd,
+            options,
+            crate::command::CommandCapturePage {
+                bytes: Vec::new(),
+                available_bytes: 0,
+            },
+            false,
+            false,
+        )
+    }
+
+    async fn archived_page(
+        &self,
+        record: &TaskRecord,
+        fd: u8,
+        options: ProcessReadOptions,
+        resources: &any_agent::context::ResourceAccess,
+    ) -> Result<ProcessReadPage, ProcessError> {
+        let delivery = self.terminal_delivery(record).await?;
+        let page = read_retained(record, &delivery, fd, options, resources).await?;
+        self.authorize_process(&record.id, record.process_domain.as_deref())
             .await?;
         Ok(page)
     }
@@ -284,7 +318,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
             )
         })?;
         self.authorize_domain(domain)?;
-        self.processes.authorize_retained_process(&record.id).await
+        self.processes.authorize_bound_process(&record.id, domain)
     }
 
     fn authorize_domain(&self, domain: &str) -> Result<(), ProcessError> {

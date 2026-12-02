@@ -9,6 +9,7 @@ use any_agent::{
         AgentHost, ModelStepLimit, ThreadEffectBatch, ToolDelivery, ToolOutcome,
         task::{LifetimeOwner, TaskKind, TaskStatus},
     },
+    tool::execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
     tool::opaque::{Registration, ToolAuthorization, ToolError, ToolExposure},
 };
 use pl_agent_tool::ToolHandle;
@@ -136,15 +137,25 @@ impl Processes {
         model: impl ModelSession,
         extra: impl IntoIterator<Item = Registration>,
     ) -> AgentHost {
+        self.start_with_exec(id, model, self.exec_registration(), extra)
+            .await
+    }
+
+    fn exec_registration(&self) -> Registration {
         let definition = self.domains.exec_definition();
         let prepared =
             prepare_registration("exec", &definition, ToolCallPolicy::DirectOnly).unwrap();
-        let exec = ThreadExecTool::from_process_manager(
-            self.manager.clone(),
-            self.domains.clone(),
-            definition,
-        )
-        .registration(prepared);
+        ThreadExecTool::from_process_manager(self.manager.clone(), self.domains.clone(), definition)
+            .registration(prepared)
+    }
+
+    async fn start_with_exec(
+        &self,
+        id: &str,
+        model: impl ModelSession,
+        exec: Registration,
+        extra: impl IntoIterator<Item = Registration>,
+    ) -> AgentHost {
         let lua = LuaTool::new().with_processes(
             self.manager.clone(),
             self.domains.clone(),
@@ -242,6 +253,129 @@ fn result(delivery: &ToolDelivery) -> &Value {
     let body = delivery.output.data().unwrap();
     assert!(body["error"].is_null(), "{body}");
     body
+}
+
+#[derive(Debug)]
+struct HoldingApproval {
+    entered: CancellationToken,
+    release: CancellationToken,
+}
+
+impl ExecutionPolicy for HoldingApproval {
+    async fn authorize(
+        &self,
+        _: &any_agent::context::OpaquePayload,
+        context: &any_agent::tool::opaque::CallContext,
+    ) -> Result<ExecutionGrant, ToolError> {
+        self.entered.cancel();
+        tokio::select! {
+            () = context.cancellation.cancelled() => {
+                Err(ToolError::new(any_agent::thread::ThreadError::Cancelled))
+            }
+            () = self.release.cancelled() => Ok(ExecutionGrant::default()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn accepted_pid_reads_empty_streams_while_approval_blocks_physical_start() {
+    let root = tempfile::tempdir().unwrap();
+    let processes = Processes::local(root.path());
+    let entered = CancellationToken::new();
+    let release = CancellationToken::new();
+    let exec = processes
+        .exec_registration()
+        .with_execution_policy(ExecutionPolicyHandle::new(HoldingApproval {
+            entered: entered.clone(),
+            release: release.clone(),
+        }));
+    let model = calls([program(
+        r#"
+        local pid = tools.exec({command="touch started"})
+        assert(proc.ps({pid=pid}).status=='starting')
+        for fd=1,2 do
+            local options = fd==2 and {cursor=0, encoding='base64'} or nil
+            local ok, page = pcall(proc.read, pid, fd, options)
+            assert(ok, json.encode(page))
+            assert(page.pid==pid and page.fd==fd)
+            assert(page.data=='' and page.cursor==0 and page.nextCursor==0)
+            assert(page.eof==false and page.truncated==false)
+            local ok, err = pcall(proc.read, pid, fd, {cursor=1})
+            assert(not ok and err.code=='stale_cursor', json.encode(err))
+        end
+        local ok, err = pcall(proc.read, pid, 0)
+        assert(not ok and err.code=='invalid_argument', json.encode(err))
+        local ok, err = pcall(proc.read, pid, 1, {domain='host'})
+        assert(not ok and err.code=='domain_mismatch', json.encode(err))
+        return pid
+        "#,
+        json!({}),
+    )]);
+    let thread = processes
+        .start_with_exec("starting-read", model, exec, [])
+        .await;
+    let mut snapshots = thread.subscribe();
+    let running = tokio::spawn({
+        let thread = thread.clone();
+        async move { run(&thread, "starting-read").await }
+    });
+    tokio::time::timeout(TEST_TIMEOUT, entered.cancelled())
+        .await
+        .expect("exec must reach the approval barrier");
+    let at_barrier = tokio::time::timeout(TEST_TIMEOUT, async {
+        loop {
+            let snapshot = snapshots.next().await.unwrap();
+            if let Some(task) = snapshot
+                .terminal_tasks
+                .iter()
+                .find(|task| task.kind == TaskKind::Program)
+            {
+                break task.id.clone();
+            }
+        }
+    })
+    .await
+    .expect("Lua must complete while physical startup is blocked");
+    let pid = thread
+        .snapshot()
+        .tasks
+        .values()
+        .find(|task| task.kind == TaskKind::Process)
+        .unwrap()
+        .id
+        .clone();
+    assert!(processes.manager.process_metadata(&pid).await.is_none());
+    assert!(!root.path().join("started").exists());
+    let foreign = processes
+        .start(
+            "foreign-starting",
+            calls([program(
+                r#"
+                local ok, err = pcall(proc.read, args.pid, 1)
+                assert(not ok and err.code=='not_found', json.encode(err))
+                return true
+                "#,
+                json!({"pid":pid}),
+            )]),
+            [],
+        )
+        .await;
+    run(&foreign, "foreign-starting").await.unwrap();
+    let foreign_effects = foreign.effects().await.unwrap();
+    foreign.close().await.unwrap();
+    release.cancel();
+    let run_result = running.await.unwrap();
+    let effects = thread.effects().await.unwrap();
+    processes.close(&thread).await;
+    run_result.unwrap();
+    let program = deliveries(&effects)
+        .find(|delivery| format!("task:{}", delivery.call_id) == at_barrier)
+        .unwrap();
+    assert_eq!(result(program)["output"], pid);
+    let foreign_program = deliveries(&foreign_effects)
+        .find(|delivery| delivery.tool_id == "run_code")
+        .unwrap();
+    assert_eq!(result(foreign_program)["output"], "true");
 }
 
 #[tokio::test]

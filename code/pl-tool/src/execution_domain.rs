@@ -596,6 +596,12 @@ pub(crate) struct CommandTarget<B> {
 }
 
 impl<B> CommandTarget<B> {
+    pub(crate) fn authorization(&self) -> Option<&ToolAuthorization> {
+        self.admission
+            .as_ref()
+            .map(|admission| &admission.authorization)
+    }
+
     pub(crate) fn check_authority(&self) -> Result<(), ExecutionDomainError> {
         if let Some(admission) = &self.admission {
             admission.check_authority()?;

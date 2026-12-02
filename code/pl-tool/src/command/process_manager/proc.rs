@@ -4,13 +4,36 @@ use base64::Engine;
 use pl_tool_command::process::MAX_MODEL_BODY_BYTES;
 
 impl<B: CommandBackend> CommandProcessManager<B> {
-    pub(crate) async fn authorize_retained_process(&self, pid: &str) -> Result<(), ProcessError> {
-        if let Some(entry) = self.entry(pid).await {
-            entry.target.check_authority().map_err(|error| {
-                ProcessError::new(ProcessErrorCode::PermissionDenied, error.to_string())
-            })?;
+    pub(crate) fn authorize_bound_process(
+        &self,
+        pid: &str,
+        domain: &str,
+    ) -> Result<(), ProcessError> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let authorization = match state.entries.get(pid) {
+            Some(entry) => entry.target.authorization(),
+            None => state
+                .occupied
+                .get(pid)
+                .and_then(|reservation| reservation.authorization.as_ref()),
+        };
+        if authorization.is_some_and(|authorization| !authorization.is_active()) {
+            return Err(ProcessError::new(
+                ProcessErrorCode::PermissionDenied,
+                format!("execution domain {domain:?} permission was revoked"),
+            ));
         }
         Ok(())
+    }
+
+    pub(crate) fn missing_process() -> ProcessError {
+        ProcessError::new(
+            ProcessErrorCode::NotFound,
+            "process is not resident in this Thread",
+        )
     }
 
     async fn proc_entry(
@@ -18,12 +41,19 @@ impl<B: CommandBackend> CommandProcessManager<B> {
         pid: &str,
         domain: Option<&str>,
     ) -> Result<Arc<CommandProcessEntry<B>>, ProcessError> {
-        let entry = self.entry(pid).await.ok_or_else(|| {
-            ProcessError::new(
-                ProcessErrorCode::NotFound,
-                "process is not resident in this Thread",
-            )
-        })?;
+        self.find_proc_entry(pid, domain)
+            .await?
+            .ok_or_else(Self::missing_process)
+    }
+
+    async fn find_proc_entry(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+    ) -> Result<Option<Arc<CommandProcessEntry<B>>>, ProcessError> {
+        let Some(entry) = self.entry(pid).await else {
+            return Ok(None);
+        };
         if domain.is_some_and(|domain| domain != entry.execution.domain) {
             return Err(ProcessError::new(
                 ProcessErrorCode::DomainMismatch,
@@ -33,7 +63,7 @@ impl<B: CommandBackend> CommandProcessManager<B> {
         entry.target.check_authority().map_err(|error| {
             ProcessError::new(ProcessErrorCode::PermissionDenied, error.to_string())
         })?;
-        Ok(entry)
+        Ok(Some(entry))
     }
 
     /// Immutable original connection metadata; never resolve the pid through a fresh catalog.
@@ -77,50 +107,13 @@ impl<B: CommandBackend> CommandProcessManager<B> {
             &snapshot,
         ))
     }
-}
-
-impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
-    async fn ps(
-        &self,
-        pid: Option<&str>,
-        domain: Option<&str>,
-    ) -> Result<Vec<ProcessInfo>, ProcessError> {
-        if let Some(pid) = pid {
-            return Ok(vec![self.process_result(pid, domain, 0).await?.info]);
-        }
-        let mut entries: Vec<_> = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .values()
-            .cloned()
-            .collect();
-        entries.sort_by_key(|entry| entry.started_sequence);
-        let mut results = Vec::new();
-        for entry in entries {
-            if domain.is_some_and(|domain| domain != entry.execution.domain) {
-                continue;
-            }
-            // Revoked entries must not leak through broad listing.
-            if entry.target.check_authority().is_err() {
-                continue;
-            }
-            let (snapshot, _) = entry.snapshot(0).await;
-            results.push(
-                ProcessResult::from_snapshot(&entry.process_id, &entry.execution.domain, &snapshot)
-                    .info,
-            );
-        }
-        Ok(results)
-    }
-
-    async fn read(
+    /// An empty slot is distinct from any error of the original capture backend.
+    pub(crate) async fn read_if_registered(
         &self,
         pid: &str,
         fd: u8,
         options: ProcessReadOptions,
-    ) -> Result<ProcessReadPage, ProcessError> {
+    ) -> Result<Option<ProcessReadPage>, ProcessError> {
         let stream = match fd {
             1 => super::super::CommandCaptureStream::Stdout,
             2 => super::super::CommandCaptureStream::Stderr,
@@ -145,7 +138,9 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
                 "cursor must be a nonnegative safe integer",
             ));
         }
-        let entry = self.proc_entry(pid, options.domain.as_deref()).await?;
+        let Some(entry) = self.find_proc_entry(pid, options.domain.as_deref()).await? else {
+            return Ok(None);
+        };
         let mut page = entry
             .target
             .backend
@@ -195,6 +190,55 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
             terminal && capture_finished && extent_complete,
             failed,
         )
+        .map(Some)
+    }
+}
+
+impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
+    async fn ps(
+        &self,
+        pid: Option<&str>,
+        domain: Option<&str>,
+    ) -> Result<Vec<ProcessInfo>, ProcessError> {
+        if let Some(pid) = pid {
+            return Ok(vec![self.process_result(pid, domain, 0).await?.info]);
+        }
+        let mut entries: Vec<_> = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .values()
+            .cloned()
+            .collect();
+        entries.sort_by_key(|entry| entry.started_sequence);
+        let mut results = Vec::new();
+        for entry in entries {
+            if domain.is_some_and(|domain| domain != entry.execution.domain) {
+                continue;
+            }
+            // Revoked entries must not leak through broad listing.
+            if entry.target.check_authority().is_err() {
+                continue;
+            }
+            let (snapshot, _) = entry.snapshot(0).await;
+            results.push(
+                ProcessResult::from_snapshot(&entry.process_id, &entry.execution.domain, &snapshot)
+                    .info,
+            );
+        }
+        Ok(results)
+    }
+
+    async fn read(
+        &self,
+        pid: &str,
+        fd: u8,
+        options: ProcessReadOptions,
+    ) -> Result<ProcessReadPage, ProcessError> {
+        self.read_if_registered(pid, fd, options)
+            .await?
+            .ok_or_else(Self::missing_process)
     }
 
     async fn write(

@@ -17,7 +17,7 @@ use super::backend::{
 };
 use super::head_tail_buffer::HeadTailBuffer;
 use crate::{execution_domain::CommandTarget, invocation::WorkspaceInvocation, tool_error};
-use any_agent::model::ToolExecutionMetadata;
+use any_agent::{model::ToolExecutionMetadata, tool::opaque::ToolAuthorization};
 
 mod lifecycle;
 mod snapshot;
@@ -97,7 +97,13 @@ pub struct CommandProcessLimits {
 struct CommandProcessManagerState<B> {
     lifecycle: ProcessManagerLifecycle,
     entries: HashMap<String, Arc<CommandProcessEntry<B>>>,
-    occupied: HashMap<String, String>,
+    occupied: HashMap<String, ReservedProcess>,
+}
+
+#[derive(Debug)]
+struct ReservedProcess {
+    endpoint: String,
+    authorization: Option<ToolAuthorization>,
 }
 
 struct StartReservation<B> {
@@ -401,7 +407,11 @@ where
         task_id: &str,
     ) -> Result<PreparedCommandAdmission<B>, CommandAdmissionError> {
         target.check_available()?;
-        let (reservation, startup) = self.reserve_start(task_id, &target.stable_endpoint)?;
+        let (reservation, startup) = self.reserve_start(
+            task_id,
+            &target.stable_endpoint,
+            target.authorization().cloned(),
+        )?;
         Ok(PreparedCommandAdmission {
             target,
             thread_id: thread_id.to_owned(),
@@ -709,6 +719,7 @@ where
         &self,
         task_id: &str,
         endpoint: &str,
+        authorization: Option<ToolAuthorization>,
     ) -> Result<(StartReservation<B>, TaskTrackerToken), CommandAdmissionError> {
         let mut state = self
             .state
@@ -732,14 +743,20 @@ where
                 state
                     .occupied
                     .values()
-                    .filter(|occupied| occupied.as_str() == endpoint)
+                    .filter(|occupied| occupied.endpoint == endpoint)
                     .count()
                     >= *limit
             })
         {
             return Err(CommandAdmissionError::Capacity);
         }
-        state.occupied.insert(id.clone(), endpoint.to_owned());
+        state.occupied.insert(
+            id.clone(),
+            ReservedProcess {
+                endpoint: endpoint.to_owned(),
+                authorization,
+            },
+        );
         Ok((
             StartReservation {
                 state: Arc::downgrade(&self.state),
@@ -933,21 +950,23 @@ mod admission_tests {
                 total: Some(2),
                 per_endpoint: BTreeMap::from([("endpoint-a".into(), 1)]),
             });
-        let proc = manager.reserve_start("pid:original", "endpoint-a").unwrap();
+        let proc = manager
+            .reserve_start("pid:original", "endpoint-a", None)
+            .unwrap();
         assert_eq!(proc.0.id, "pid:original");
         assert!(matches!(
-            manager.reserve_start("pid:a", "endpoint-a"),
+            manager.reserve_start("pid:a", "endpoint-a", None),
             Err(CommandAdmissionError::Capacity)
         ));
-        let task = manager.reserve_start("pid:b", "endpoint-b").unwrap();
+        let task = manager.reserve_start("pid:b", "endpoint-b", None).unwrap();
         assert!(matches!(
-            manager.reserve_start("pid:c", "endpoint-c"),
+            manager.reserve_start("pid:c", "endpoint-c", None),
             Err(CommandAdmissionError::Capacity)
         ));
         drop(proc);
-        let task_a = manager.reserve_start("pid:a", "endpoint-a").unwrap();
+        let task_a = manager.reserve_start("pid:a", "endpoint-a", None).unwrap();
         assert!(matches!(
-            manager.reserve_start("pid:other", "endpoint-a"),
+            manager.reserve_start("pid:other", "endpoint-a", None),
             Err(CommandAdmissionError::Capacity)
         ));
         let mut close = Box::pin(manager.close());
@@ -955,11 +974,33 @@ mod admission_tests {
             futures::poll!(close.as_mut()).is_pending(),
             "close waits for admitted starts"
         );
-        assert!(manager.reserve_start("pid:c", "endpoint-c").is_err());
+        assert!(manager.reserve_start("pid:c", "endpoint-c", None).is_err());
         drop(task_a);
         drop(task);
         close.await;
         assert_eq!(manager.lifecycle(), ProcessManagerLifecycle::Closed);
+    }
+
+    #[test]
+    fn reserved_pid_keeps_original_domain_authority_before_registration() {
+        let manager = CommandProcessManager::<ExecutorCommandBackend>::unbound();
+        let original = ToolAuthorization::unique();
+        let _reservation = manager
+            .reserve_start("pid:starting", "endpoint-a", Some(original.clone()))
+            .unwrap();
+        assert!(
+            manager
+                .authorize_bound_process("pid:starting", "workspace")
+                .is_ok()
+        );
+        original.revoke();
+        assert_eq!(
+            manager
+                .authorize_bound_process("pid:starting", "workspace")
+                .unwrap_err()
+                .code,
+            ProcessErrorCode::PermissionDenied,
+        );
     }
 }
 
