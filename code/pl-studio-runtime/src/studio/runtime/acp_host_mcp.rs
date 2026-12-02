@@ -2739,15 +2739,18 @@ mod tests {
                     let reply = modern.request("tasks/get", json!({"taskId":task})).await?;
                     let queried: rmcp::model::GetTaskResult =
                         serde_json::from_value(reply["result"].clone())?;
-                    let rmcp::model::TaskPayload::Completed { result } = queried.task.payload
+                    let rmcp::model::TaskPayload::Completed { mut result } = queried.task.payload
                     else {
                         anyhow::bail!(
                             "standard query did not return completed task {task}: {reply}"
                         );
                     };
+                    // rmcp omits this discriminator on the legacy tools/call response.
+                    ensure!(result.remove("resultType") == Some(json!("complete")));
+                    let queried = Value::Object(result);
                     ensure!(
-                        first == &Value::Object(result),
-                        "first reply and original task projection differ for {task}"
+                        first == &queried,
+                        "first reply and original task projection differ for {task}: {first} vs {queried}"
                     );
                 }
 
