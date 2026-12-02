@@ -31,8 +31,7 @@ flowchart TD
 
 - **`timeline_role = 2`（`Boundary`，直接展示与天然隔断）**：用户输入（`input_accepted`）、助手可见完成正文（`text_completed`）、上下文压缩完成（`compaction_completed`）、计划公开决议（`plan_resolved`）、模型或 SSH 连接状态迁移（`connection_disconnected` / `connection_reconnected`）、轮次异常/中断回执（`turn_receipt_recorded`）以及具备独立展示资格的终态工具（问答回执、媒体展示等）。
 - **`timeline_role = 1`（`Work`，折叠工作项）**：工具生命周期（`tool_called` / `tool_waiting_approval` / `tool_backgrounded` / `tool_cancel_requested` / `tool_completed`）、推理终态（`reasoning_completed`）、子智能体终态（`agent_completed`）与等待/技能/文件过程事件。不直接推送给主时间线。
-- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、以及立即消息与软抢占元事件 `input_consumed`、`input_discarded`、`step_preempted`（记录 `inputId` / `ordinal` / `contextRecordId` / `injectedMidTurn` 与软抢占阶段、`triggerInputIds`、`partialRecordId`）。不进入主时间线，也不触发封组，均沿用 Schema 27。
-- **软抢占部分正文的零中断回退**：模型流式阶段被立即消息触发步级软抢占时，若存在非空已生成正文（`{attempt_id}:partial`），产品投影将其以 `completed` 状态的非终局 `Commentary` `TextCompleted`（`is_final_turn_delivery = false`）持久化，同时抑制虚假的 `TurnReceiptRecorded`（`interrupted`）或取消提示，保证热内存视图与冷重启数据库重建完全一致。
+- **`timeline_role = 0`（`Hidden`，内部审计与控制）**：`run_*`、`turn_*`、`source_*`、`parent_report_recorded`、`review_delivery_recorded`、`input_consumed`、`input_discarded` 等事件不进入主时间线，也不触发封组。旧历史中的 `step_preempted` 及其非终局 `Commentary` 正文沿用原读取规则。
 
 工作组稳定身份使用组内**第一条工作事件的单调序号 `work:<first_work_seq>`**，边界事件使用 `msg:<seq>`。实时和历史都以接下来的 `Boundary` 封组。最新边界之后尚未封口的工作保留为待封组事件，重开或重启时继续等待下一条边界。分页接缝按同一边界归属分组。
 
@@ -64,7 +63,7 @@ stateDiagram-v2
     Working --> Idle : TurnEnded / RunEnded / TurnReceiptRecorded / RunActivity(None)
 
     StreamingText --> StreamingText : TextStreamDelta (16ms 节拍合并增量)
-    StreamingText --> Working : TextStreamEnded / Boundary / StepPreempted (Turn 仍活跃 & 非 Stopping -> 清空旧流与推理缓冲并开新思考容器)
+    StreamingText --> Working : TextStreamEnded / Boundary (Turn 仍活跃 & 非 Stopping -> 清空旧流与推理缓冲并开新思考容器)
     StreamingText --> Compacting : CompactionStarted
     StreamingText --> Reconnecting : ModelRecovery(Repairing/Waiting/Retrying)
     StreamingText --> Stopping : RunActivity(Stopping)
@@ -87,7 +86,9 @@ Flutter 侧只依据上述快照配合当前交互与存储状态投影为一个
 
 通用工具和终端命令的成功状态统一为「已完成」。终端命令将操作对象放在行首，失败时显示失败状态及可用退出码。
 
-运行时根据 `exec` 实际调用和返回的结果判断外层输出是否可以收起。仅转交子调用结果的成功 `exec` 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均在同一组、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
+运行时根据 `run_code` 实际调用和返回的结果判断外层输出是否可以收起。仅转交子调用结果的成功 Program 可在终态输出描述中提供 `forwardedCallIds`。实时与历史工作组共用展示规则。对应调用均在同一组、都已结束且可展示时，外层详情收进显示顺序里的第一项操作。每项操作保留自己的行与状态。独立输出、失败、进行中、跨组或缺少可靠关联的外层记录有自己的条目。工具调用及原始结果仍各自保存。
+
+敏感问答的公开回执保留题目、普通答案和敏感回答的已隐藏状态。Rust 在生成公开正文清单、预览、事件详情与分段读取结果时，过滤内部 Native 任务回执以及问答的完整答案副本。Program 终态证明透传了原敏感问答时，公开投影省略父结果中的重复正文和附件，各子调用沿自身公开规则显示。旧正文引用按原归属校验同一规则。运行时按原权限读取可靠回执，继续使用完整答案。
 
 终端命令与补丁调用在具备真实执行证据时展示执行域标识（如 `workspace` / `host` 或扩展域 ID）与目标工作目录：实时运行与后台任务消费冻结目标后提交的结构化执行元数据（不混入 `ToolProgress` 文本预览），终态与历史记录消费与模型程序值同源的冻结执行事实；`apply_patch` 的 Diff 展示剥离 `*** Domain:` 路由头并单独呈现执行域。历史旧记录若缺失目标执行域证据，一律隐藏徽章或显示未知，禁止根据当前工作区配置反向猜测。终端命令的展开详情按执行顺序呈现：顶部用可选择、可横向滚动的等宽代码块呈现完整命令，输出区只显示实际存在的标准输出、标准错误、诊断和读取状态。标准错误单独标识，退出码在摘要与详情之间避免重复。命令本身的换行和空格保留。纯文本结果保持原样，只有工具明确交付的结构化值用于拆分流，文本窗口中的 JSON 字样仍是普通输出。历史与实时沿用有界、按需的正文读取。折叠在实际操作下的外层 `exec` 仍可展开查看原编排和独有信息，已展示的命令结果保留可按需读取的原始详情。
 
