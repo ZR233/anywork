@@ -20,7 +20,9 @@ use crate::history::{HistoryEventKind, HistoryEventRecord, HistoryTimelineRole};
 
 use super::member_decoder::{decode_work_group_member, merge_work_group_member};
 use super::models::{LiveAttention, LiveStatusPhase, LiveStatusSnapshot, WorkGroupMember};
-use super::public_tool_history::{ToolBodyVisibility, ToolCompletion, tool_completion};
+use super::public_tool_history::{
+    ToolBodyVisibility, ToolCompletion, ToolCompletionOrigin, tool_completion,
+};
 
 pub const STREAMING_TEXT_COALESCE_INTERVAL: Duration = Duration::from_millis(16);
 const REASONING_PREVIEW_LIMIT: usize = 240;
@@ -63,7 +65,7 @@ struct State {
     attentions: Vec<LiveAttention>,
     suppressed_by_interaction: bool,
     // A question boundary clears the working container before its Program completes.
-    sensitive_question_calls: BTreeMap<String, String>,
+    sensitive_question_calls: BTreeMap<String, ToolCompletionOrigin>,
 }
 
 impl State {
@@ -827,18 +829,30 @@ impl LiveStatusDataLayer {
 
         let tool_visibility = match tool_completion(record).ok()? {
             ToolCompletion::SensitiveQuestion => {
-                if let (Some(call), Some(turn)) = (&record.call_id, &record.turn_id) {
-                    state
-                        .sensitive_question_calls
-                        .insert(call.clone(), turn.clone());
+                if let Some(call) = &record.call_id
+                    && let Some(origin) = ToolCompletionOrigin::from_record(record, call)
+                {
+                    state.sensitive_question_calls.insert(call.clone(), origin);
                 }
                 ToolBodyVisibility::SensitiveQuestion
             }
-            ToolCompletion::ForwardedCall(call)
-                if state.sensitive_question_calls.get(&call) == record.turn_id.as_ref()
-                    && record.turn_id.is_some() =>
-            {
-                ToolBodyVisibility::SensitiveForwarder
+            ToolCompletion::ForwardedCalls(calls) => {
+                let parent = record
+                    .call_id
+                    .as_deref()
+                    .and_then(|call| ToolCompletionOrigin::from_record(record, call));
+                if parent.is_some_and(|parent| {
+                    calls.iter().any(|call| {
+                        state
+                            .sensitive_question_calls
+                            .get(call)
+                            .is_some_and(|child| child.precedes_in_original_run(&parent))
+                    })
+                }) {
+                    ToolBodyVisibility::SensitiveForwarder
+                } else {
+                    ToolBodyVisibility::Ordinary
+                }
             }
             _ => ToolBodyVisibility::Ordinary,
         };

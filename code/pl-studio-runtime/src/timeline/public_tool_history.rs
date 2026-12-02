@@ -1,11 +1,14 @@
 //! Public visibility for tool history bodies. The immutable producer receipts retain all bytes.
 
+use std::collections::BTreeSet;
+
 use serde_json::Value;
 
 use crate::history::{HistoryError, HistoryEventKind, HistoryEventRecord, Result};
 use crate::studio::{
     runtime::chat_item::{TOOL_OUTPUT_ARTIFACTS_FIELD, TOOL_RESULT_FIELD},
     storage::tool_task::BODY_KEY as PRIVATE_RECEIPT,
+    thread_projection::order::tool_id,
 };
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -66,7 +69,44 @@ impl ToolBodyVisibility {
 pub(crate) enum ToolCompletion {
     Other,
     SensitiveQuestion,
-    ForwardedCall(String),
+    ForwardedCalls(Vec<String>),
+}
+
+#[derive(Debug)]
+pub(crate) struct ToolCompletionOrigin {
+    turn: String,
+    run: String,
+    seq: u64,
+}
+
+impl ToolCompletionOrigin {
+    pub(crate) fn from_record(record: &HistoryEventRecord, call: &str) -> Option<Self> {
+        let original = tool_id(call);
+        if record.kind != HistoryEventKind::ToolCompleted
+            || record.call_id.as_deref() != Some(call)
+            || record.event_id != original
+            || record.entity_id.as_deref() != Some(original.as_str())
+        {
+            return None;
+        }
+        Some(Self {
+            turn: record.turn_id.as_ref().filter(|id| !id.is_empty())?.clone(),
+            run: record.run_id.as_ref().filter(|id| !id.is_empty())?.clone(),
+            seq: record.seq,
+        })
+    }
+
+    pub(crate) fn precedes_in_original_run(&self, parent: &Self) -> bool {
+        self.run == parent.run
+            && self.turn == parent.turn
+            // Prepared events have no SQLite sequence yet. Live compares only child records
+            // already observed before this parent in the prepared effect stream.
+            && if self.seq == 0 {
+                parent.seq == 0
+            } else {
+                self.seq < parent.seq
+            }
+    }
 }
 
 pub(crate) fn tool_completion(record: &HistoryEventRecord) -> Result<ToolCompletion> {
@@ -93,17 +133,26 @@ pub(crate) fn tool_completion(record: &HistoryEventRecord) -> Result<ToolComplet
         Some(pl_tool::lua::TOOL_RUN_CODE) => {
             let payload = event_payload(record)?;
             let state = &payload["data"]["state"];
-            // Lua sets this provenance only for a successful, complete return of nested results
-            // without independent prints or non-text output. For a single returned question the
-            // standalone receipt carries all public answers, so neither duplicate output body
-            // is needed. Other Programs keep their own produced output.
+            // Lua obtains these identities from the Program's own TaskAccess after proving
+            // transparent forwarding. The children own their individual public results.
             if payload["meta"]["presentationContract"] == pl_tool::lua::PRESENTATION_CONTRACT
                 && state["kind"] == "succeeded"
+                && let Some(parent) = record.call_id.as_deref()
                 && let Some(ids) = state["output"]["forwardedCallIds"].as_array()
-                && let [id] = ids.as_slice()
-                && let Some(id) = id.as_str().filter(|id| !id.is_empty())
+                && !ids.is_empty()
             {
-                return Ok(ToolCompletion::ForwardedCall(id.to_owned()));
+                let mut unique = BTreeSet::new();
+                let mut calls = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let Some(id) = id
+                        .as_str()
+                        .filter(|id| !id.is_empty() && *id != parent && unique.insert(*id))
+                    else {
+                        return Ok(ToolCompletion::Other);
+                    };
+                    calls.push(id.to_owned());
+                }
+                return Ok(ToolCompletion::ForwardedCalls(calls));
             }
         }
         _ => {}

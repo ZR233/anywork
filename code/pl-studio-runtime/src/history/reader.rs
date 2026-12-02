@@ -9,7 +9,9 @@ use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use tracing::Instrument;
 
 use crate::studio::thread_projection::order::tool_id;
-use crate::timeline::public_tool_history::{ToolBodyVisibility, ToolCompletion, tool_completion};
+use crate::timeline::public_tool_history::{
+    ToolBodyVisibility, ToolCompletion, ToolCompletionOrigin, tool_completion,
+};
 
 use super::{
     body::decode_business_head_from_record,
@@ -1146,22 +1148,28 @@ async fn public_body_visibility(
 ) -> Result<ToolBodyVisibility> {
     let visibility = match tool_completion(record)? {
         ToolCompletion::SensitiveQuestion => ToolBodyVisibility::SensitiveQuestion,
-        ToolCompletion::ForwardedCall(call) => {
-            // The producer's forwarding proof names the original child. Resolve it by exact
-            // identity in the same read transaction, including for older committed rows.
-            let child = db::event(tx, &tool_id(&call)).await?;
-            if let Some(child) = child.map(|child| child.record)
-                && child.call_id.as_deref() == Some(&call)
-                && child.seq < record.seq
-                && child.turn_id.is_some()
-                && child.turn_id == record.turn_id
-                && child.run_id == record.run_id
-                && matches!(tool_completion(&child)?, ToolCompletion::SensitiveQuestion)
-            {
-                ToolBodyVisibility::SensitiveForwarder
-            } else {
-                ToolBodyVisibility::Ordinary
+        ToolCompletion::ForwardedCalls(calls) => {
+            let Some(parent) = record
+                .call_id
+                .as_deref()
+                .and_then(|call| ToolCompletionOrigin::from_record(record, call))
+            else {
+                return Ok(ToolBodyVisibility::Ordinary);
+            };
+            // The producer's forwarding proof already associates these exact child calls
+            // with this Program. Resolve each immutable original in the same transaction.
+            let mut visibility = ToolBodyVisibility::Ordinary;
+            for call in calls {
+                let child = db::event(tx, &tool_id(&call)).await?;
+                if let Some(child) = child.map(|child| child.record)
+                    && ToolCompletionOrigin::from_record(&child, &call)
+                        .is_some_and(|origin| origin.precedes_in_original_run(&parent))
+                    && matches!(tool_completion(&child)?, ToolCompletion::SensitiveQuestion)
+                {
+                    visibility = ToolBodyVisibility::SensitiveForwarder;
+                }
             }
+            visibility
         }
         ToolCompletion::Other => ToolBodyVisibility::Ordinary,
     };
