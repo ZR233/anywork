@@ -264,7 +264,7 @@ pub struct ThreadRuntimeLiveUsage {
     pub observation_sequence: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadModelRouteSnapshot {
     pub account_id: String,

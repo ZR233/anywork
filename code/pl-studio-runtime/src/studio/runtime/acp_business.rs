@@ -2,6 +2,7 @@
 mod agy_telemetry;
 mod api;
 
+mod agent_info;
 mod observation;
 mod projection;
 mod resources;

@@ -196,7 +196,9 @@ impl AcpResources {
         if let Some(service) = host_mcp.as_mut() {
             match tokio::time::timeout_at(self.cleanup.deadline(), service.close()).await {
                 Ok(Ok(())) => {
-                    self.mcp_injected.store(false, Ordering::Release);
+                    if let Some(mcp) = self.mounted_mcp.get() {
+                        mcp.injected.store(false, Ordering::Release);
+                    }
                 }
                 Ok(Err(error)) => {
                     owned.driver_error = Some(error.to_string());

@@ -2056,6 +2056,45 @@ class DemoStudioTransport extends StudioTransport
   }
 
   @override
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async {
+    final row = _readMetadataFrame(threadId).row;
+    if (row == null || row.backend is! NativeAgentBackendView) {
+      throw StateError('No demo Native thread for $threadId');
+    }
+    final resident = _workspaces[threadId];
+    return NativeAgentInfoSnapshot(
+      threadId: row.threadId,
+      role: row.role,
+      isChild: row.isChildRow,
+      parentThreadId: _demoAllRows()
+          .where((candidate) => candidate.agentId == row.parentAgentId)
+          .firstOrNull
+          ?.threadId,
+      mode: row.mode == null ? null : AgentModeSummary(modeId: row.mode!.id),
+      modelRoute: resident?.modelRoute,
+      modelRouteFrozen: row.isChildRow,
+      workspace: AgentWorkspaceSummary(
+        mode: row.workspaceMode.name,
+        workspaceRoot: row.workspacePath,
+        readOnlyWithinProject: false,
+      ),
+      prompt: NativePromptInfo(
+        status: resident == null
+            ? NativePromptStatus.unavailableCold
+            : NativePromptStatus.notInitialized,
+        charCount: 0,
+        byteCount: 0,
+        trustedBlocks: const [],
+        userContextBlocks: const [],
+      ),
+      activeSkills: resident?.runtime.activeSkills ?? const [],
+      activeMcpServers: resident?.runtime.activeMcpServers ?? const [],
+      activeLspServers: resident?.runtime.activeLspServers ?? const [],
+      snapshotAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+    );
+  }
+
+  @override
   Future<WorkflowRuntimeGraphSnapshotView?> getThreadWorkflowGraph(
     String threadId,
   ) async {

@@ -229,6 +229,10 @@ class TestConversationTransport extends StudioTransport
   final Map<ProductTopic, StreamController<ProductTopicFrame>> _topicStreams =
       {};
   @override
+  Future<NativeAgentInfoSnapshot> readThreadAgentInfo(String threadId) async =>
+      throw UnsupportedError('No Native agent info response for $threadId');
+
+  @override
   Future<ConversationFeedHandle> openConversationFeed(
     String threadId, {
     int initialLimit = 50,

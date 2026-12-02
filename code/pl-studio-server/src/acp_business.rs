@@ -127,6 +127,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(permission))
         .routes(routes!(list))
         .routes(routes!(snapshot))
+        .routes(routes!(agent_info))
         .routes(routes!(close))
 }
 
@@ -354,6 +355,16 @@ async fn snapshot(
     ApiJson(target): ApiJson<AcpSessionTarget>,
 ) -> Result<Json<AcpBusinessSnapshot>, AcpApiError> {
     Ok(Json(state.runtime.acp_session_snapshot(target).await?))
+}
+
+#[utoipa::path(post, path = "/api/v1/acp/sessions/agent-info", operation_id = "acpSessions.agentInfo",
+    request_body = AcpSessionTarget,
+    responses(StudioApiErrors, (status = 200, body = AcpAgentInfoSnapshot), (status = 502, body = AcpBusinessFailure)))]
+async fn agent_info(
+    State(state): State<AppState>,
+    ApiJson(target): ApiJson<AcpSessionTarget>,
+) -> Result<Json<AcpAgentInfoSnapshot>, AcpApiError> {
+    Ok(Json(state.runtime.read_acp_agent_info(target).await?))
 }
 
 #[utoipa::path(post, path = "/api/v1/acp/sessions/close", operation_id = "acpSessions.close",

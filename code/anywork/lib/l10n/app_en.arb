@@ -4303,5 +4303,100 @@
         "type": "String"
       }
     }
+  },
+  "statusAgentInfoEntry": "Agent information",
+  "agentInfoRoot": "Root agent",
+  "agentInfoChild": "Child agent",
+  "agentInfoRefresh": "Refresh information",
+  "agentInfoModel": "Model",
+  "agentInfoEffort": "Reasoning effort",
+  "agentInfoModeAndContext": "Mode and context",
+  "agentInfoMode": "Mode",
+  "agentInfoContextUsage": "Context usage",
+  "agentInfoHostMode": "Host Mode",
+  "agentInfoPeerMode": "Peer Mode",
+  "agentInfoUnavailable": "Unavailable",
+  "agentInfoNotSpecified": "Not specified",
+  "agentInfoNotReported": "Not reported",
+  "agentInfoRouteFrozen": "Route frozen",
+  "agentInfoModelUnavailable": "Model unavailable",
+  "agentInfoLatestRun": "Latest run",
+  "agentInfoContextWindow": "Context window",
+  "agentInfoMaximum": "Maximum context window",
+  "agentInfoAutoCompact": "Auto compact threshold",
+  "agentInfoPrompt": "Final system prompt",
+  "agentInfoHostInstructions": "Studio host instructions",
+  "agentInfoMerged": "Merged",
+  "agentInfoSearch": "Search prompt",
+  "agentInfoShowRaw": "Show raw text",
+  "agentInfoShowMarkdown": "Show Markdown",
+  "agentInfoCopy": "Copy",
+  "agentInfoCopied": "Copied",
+  "agentInfoHash": "Hash",
+  "agentInfoColdUnreadable": "Unavailable in cold session",
+  "agentInfoPromptNotInitialized": "Not initialized",
+  "agentInfoPromptUnavailable": "No content",
+  "agentInfoUserContext": "Project and user context",
+  "agentInfoWorkspace": "Workspace and permissions",
+  "agentInfoWorkspaceRoot": "Workspace root",
+  "agentInfoProjectRoot": "Project root",
+  "agentInfoWorkspaceMode": "Workspace mode",
+  "agentInfoWritablePaths": "Writable scope",
+  "agentInfoWritableScopeUnnarrowed": "Writable scope is not narrowed",
+  "agentInfoProjectReadOnly": "Read-only within the project",
+  "agentInfoActiveTools": "Active services",
+  "agentInfoSkills": "Skills",
+  "agentInfoDelegation": "Auto delegation",
+  "agentInfoHostState": "Latest host state",
+  "agentInfoConfigOptions": "Peer configuration",
+  "agentInfoNoOptions": "No options",
+  "agentInfoCapabilities": "Protocol capabilities",
+  "agentInfoServerInfo": "Server",
+  "agentInfoWorkspaceAndHost": "Workspace and Host MCP",
+  "agentInfoBusinessRoot": "Business workspace root",
+  "agentInfoRemoteTarget": "SSH remote target",
+  "agentInfoProtocolCwd": "ACP local cwd",
+  "agentInfoHostMcp": "Host MCP",
+  "agentInfoInjected": "Injected",
+  "agentInfoNotInjected": "Not injected",
+  "agentInfoInstructionsSent": "Sent",
+  "agentInfoInstructionsPending": "Pending first turn",
+  "agentInfoRetry": "Retry",
+  "agentInfoSource": "Source",
+  "agentInfoScope": "Scope",
+  "agentInfoRevision": "Revision",
+  "agentInfoServiceKind": "Service kind",
+  "agentInfoPeerSession": "Peer session",
+  "agentInfoCompletedTurns": "Completed turns",
+  "agentInfoStopReason": "Stop reason",
+  "agentInfoSources": "{count} sources",
+  "@agentInfoSources": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoCharacterCount": "{count} characters",
+  "@agentInfoCharacterCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoMatches": "{count} matches",
+  "@agentInfoMatches": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoToolCount": "{count} tools",
+  "@agentInfoToolCount": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
+  },
+  "agentInfoObservedCalls": "{count} calls observed",
+  "@agentInfoObservedCalls": {
+    "placeholders": {
+      "count": { "type": "int" }
+    }
   }
 }

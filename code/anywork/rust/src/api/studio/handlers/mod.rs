@@ -2,6 +2,7 @@ pub mod acp;
 pub mod acp_business;
 pub mod acp_detection;
 pub mod acp_install;
+pub mod agent_info;
 pub mod agent_profiles;
 pub mod attachment;
 pub mod bots;

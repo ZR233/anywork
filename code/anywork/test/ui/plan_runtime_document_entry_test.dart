@@ -145,10 +145,12 @@ void main() {
     expect(find.text('等待确认'), findsNothing);
     expect(find.byKey(const ValueKey('plan-approve')), findsNothing);
     expect(
-      tester
-          .widget<Text>(find.byKey(StudioDriverKeys.rightSidebarTab('plan')))
-          .data,
-      '实施计划',
+      find.descendant(
+        of: find.byKey(StudioDriverKeys.rightSidebarTab('plan')),
+        matching: find.text('实施计划'),
+        matchRoot: true,
+      ),
+      findsOneWidget,
       reason: '导航标题不再重复 Markdown 文档标题',
     );
 
