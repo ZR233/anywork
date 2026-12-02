@@ -366,6 +366,115 @@ async fn upgrade_required_falls_back_immediately_only_when_http_is_declared() {
 }
 
 #[tokio::test]
+async fn official_responses_http_retries_unstructured_502() {
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "recover",
+            0,
+            Reply::JsonStatus {
+                status: 502,
+                body: json!({"message":"Bad Gateway"}),
+            },
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "recover",
+            1,
+            Reply::Sse(responses_text("recovered", "http", "recovery-model")),
+        ),
+    ])
+    .await
+    .unwrap();
+    let runtime = runtime_with_profile(&fixture, ModelTransportProfile::responses_http());
+    assert_gateway_recovery(fixture, runtime, ["POST", "POST"]).await;
+}
+
+#[tokio::test]
+async fn compatible_chat_http_retries_unstructured_502() {
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::Chat,
+            "recover",
+            0,
+            Reply::JsonStatus {
+                status: 502,
+                body: json!({"message":"Bad Gateway"}),
+            },
+        ),
+        Step::prompt(
+            Protocol::Chat,
+            "recover",
+            1,
+            Reply::Sse(vec![
+                json!({"id":"chat","choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}),
+            ]),
+        ),
+    ])
+    .await
+    .unwrap();
+    let mut model = ModelDefinition::compatible("recovery-model");
+    model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::chat_completions_http());
+    let runtime = pl_model::runtime::new_with_account_id(
+        "fixture",
+        pl_model::protocol::providers::openai::compatible_endpoint("fixture", fixture.base_url()),
+        model,
+    )
+    .unwrap();
+    assert_gateway_recovery(fixture, runtime, ["POST", "POST"]).await;
+}
+
+#[tokio::test]
+async fn official_responses_websocket_retries_502_handshake() {
+    let fixture = FixtureServer::start(vec![
+        Step::exact(
+            Protocol::ResponsesWebSocket,
+            serde_json::Value::Null,
+            Reply::WebSocketHandshake { status: 502 },
+        ),
+        Step::prompt(
+            Protocol::ResponsesWebSocket,
+            "recover",
+            1,
+            Reply::WebSocket(responses_text("recovered", "ws", "recovery-model")),
+        ),
+    ])
+    .await
+    .unwrap();
+    let runtime = runtime(&fixture);
+    assert_gateway_recovery(fixture, runtime, ["GET", "WS"]).await;
+}
+
+async fn assert_gateway_recovery(
+    fixture: FixtureServer,
+    runtime: ModelRuntime,
+    expected_methods: [&str; 2],
+) {
+    let session = ModelSession::default();
+    let result = runtime
+        .complete(
+            request("recover"),
+            ModelInvocationContext::new(session.clone()),
+        )
+        .await;
+    session.close().await.unwrap();
+    let response = result.unwrap();
+    assert_eq!(response.content.as_deref(), Some("recovered"));
+    assert_eq!(response.orchestration.transport_attempts, 2);
+    let records = fixture.finish().await.unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .map(|record| record.method.as_str())
+            .collect::<Vec<_>>(),
+        expected_methods,
+    );
+}
+
+#[tokio::test]
 async fn websocket_only_budget_exhaustion_keeps_last_typed_cause_and_failed_observations() {
     let fixture = FixtureServer::start(
         (0..6)
