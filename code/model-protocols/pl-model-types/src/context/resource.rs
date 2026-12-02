@@ -1,8 +1,9 @@
 //! Injected resource reads with content verification, independent of filesystems and providers.
 use super::{ResourceError, ResourceReference};
 use futures::future::BoxFuture;
-use std::{fmt, future::Future, sync::Arc};
-use tokio_util::sync::CancellationToken;
+use std::{fmt, future::Future, pin::Pin, sync::Arc};
+use tokio::io::AsyncRead;
+pub use tokio_util::sync::CancellationToken;
 
 /// Reads retained binary material. The implementation owns storage and physical location policy.
 pub trait ResourceReader: Send + Sync + fmt::Debug + 'static {
@@ -12,6 +13,80 @@ pub trait ResourceReader: Send + Sync + fmt::Debug + 'static {
         reference: ResourceReference,
         cancellation: CancellationToken,
     ) -> impl Future<Output = Result<Arc<[u8]>, ResourceReadError>> + Send;
+
+    /// Opens a fresh lease over the verified, immutable bytes named by `reference`.
+    /// The default keeps existing storage readers usable through their buffered read.
+    fn open_stream(
+        &self,
+        reference: ResourceReference,
+        cancellation: CancellationToken,
+    ) -> impl Future<Output = Result<VerifiedSource, ResourceReadError>> + Send {
+        async move {
+            let bytes = self.read(reference.clone(), cancellation).await?;
+            reference.verify(&bytes)?;
+            Ok(VerifiedSource::from_verified_reader(
+                reference,
+                std::io::Cursor::new(bytes),
+            ))
+        }
+    }
+}
+
+/// An owned, one-shot stream of previously verified immutable material.
+/// Obtain a new lease from `ResourceAccess` to reopen the same resource.
+pub struct VerifiedSource {
+    reference: ResourceReference,
+    reader: Pin<Box<dyn AsyncRead + Send + 'static>>,
+}
+
+impl VerifiedSource {
+    /// Creates a lease over immutable bytes already owned by the caller.
+    pub fn from_bytes(
+        id: String,
+        media_type: String,
+        bytes: Arc<[u8]>,
+    ) -> Result<Self, ResourceError> {
+        let reference = ResourceReference::new(
+            id,
+            super::content_hash(&bytes),
+            bytes.len() as u64,
+            media_type,
+        )?;
+        Ok(Self::from_verified_reader(
+            reference,
+            std::io::Cursor::new(bytes),
+        ))
+    }
+
+    /// The storage owner must establish that this reader yields exactly the bytes named by
+    /// `reference` and that the lease prevents replacement for as long as it can be read.
+    pub fn from_verified_reader(
+        reference: ResourceReference,
+        reader: impl AsyncRead + Send + 'static,
+    ) -> Self {
+        Self {
+            reference,
+            reader: Box::pin(reader),
+        }
+    }
+
+    pub fn byte_len(&self) -> u64 {
+        self.reference.byte_len()
+    }
+    pub fn digest(&self) -> &str {
+        self.reference.content_digest()
+    }
+    pub fn into_reader(self) -> Pin<Box<dyn AsyncRead + Send + 'static>> {
+        self.reader
+    }
+}
+
+impl fmt::Debug for VerifiedSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("VerifiedSource")
+            .field("byte_len", &self.byte_len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Resource availability and integrity errors cannot be replaced with empty/default content.
@@ -34,6 +109,11 @@ trait ErasedReader: Send + Sync + fmt::Debug {
         reference: ResourceReference,
         cancellation: CancellationToken,
     ) -> BoxFuture<'_, Result<Arc<[u8]>, ResourceReadError>>;
+    fn open_stream(
+        &self,
+        reference: ResourceReference,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'_, Result<VerifiedSource, ResourceReadError>>;
 }
 impl<T: ResourceReader> ErasedReader for T {
     fn read(
@@ -42,6 +122,13 @@ impl<T: ResourceReader> ErasedReader for T {
         cancellation: CancellationToken,
     ) -> BoxFuture<'_, Result<Arc<[u8]>, ResourceReadError>> {
         Box::pin(ResourceReader::read(self, reference, cancellation))
+    }
+    fn open_stream(
+        &self,
+        reference: ResourceReference,
+        cancellation: CancellationToken,
+    ) -> BoxFuture<'_, Result<VerifiedSource, ResourceReadError>> {
+        Box::pin(ResourceReader::open_stream(self, reference, cancellation))
     }
 }
 
@@ -77,5 +164,23 @@ impl ResourceAccess {
         }
         reference.verify(&content)?;
         Ok(content)
+    }
+
+    /// Acquires a stream carrying the exact requested resource identity.
+    pub async fn open_stream(
+        &self,
+        reference: &ResourceReference,
+        cancellation: CancellationToken,
+    ) -> Result<VerifiedSource, ResourceReadError> {
+        reference.validate()?;
+        let source = tokio::select! {
+            biased;
+            _ = cancellation.cancelled() => return Err(ResourceReadError::Cancelled),
+            source = self.0.open_stream(reference.clone(), cancellation.clone()) => source?,
+        };
+        if &source.reference != reference {
+            return Err(ResourceError::ContentMismatch.into());
+        }
+        Ok(source)
     }
 }

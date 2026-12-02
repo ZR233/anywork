@@ -2434,6 +2434,75 @@ mod tests {
     }
 
     impl SshWorkspaceMcp<'_> {
+        fn transfer_binding(
+            &self,
+            pause: Option<Arc<crate::studio::transfer::TestPause>>,
+        ) -> Result<PreparedAcpWorkspace> {
+            use crate::studio::{
+                transfer::{Remote, TransferBinding},
+                worktree::worktree_lease::{WorkspaceEndpoint, WorkspaceIdentity},
+            };
+            let mut binding = self.binding.clone();
+            let remote = binding.remote.as_ref().context("test SSH binding")?;
+            binding.transfer = Some(TransferBinding {
+                store: self.fixture.runtime.store.clone(),
+                thread_id: self.target.thread_id.clone(),
+                workspace: binding.workspace.clone(),
+                identity: WorkspaceIdentity::canonical(
+                    WorkspaceEndpoint::from_profile(Some(&remote.profile)),
+                    self.root.to_str().context("business root")?.into(),
+                )?,
+                host: pl_remote_helper::Executor::local()?,
+                shutdown: self.cancellation.clone(),
+                remote: Remote::Test {
+                    executor: Arc::new(tokio::sync::RwLock::new(self.executor.clone())),
+                    host_root: self
+                        .fixture
+                        .runtime
+                        .store
+                        .paths()
+                        .home()
+                        .join("transfer-host"),
+                    pause,
+                    drop_checkpoint_ack: None,
+                    cancel_after_bind: None,
+                },
+            });
+            Ok(binding)
+        }
+
+        async fn authorize_transfer_source(&self, path: &std::path::Path) -> Result<String> {
+            use crate::studio::store::attachment::authority::FileVersion;
+            self.fixture
+                .runtime
+                .commit_acp_draft(self.target.clone(), "Transfer test")
+                .await?;
+            let path = tokio::fs::canonicalize(path).await?;
+            let file = tokio::fs::File::open(&path).await?;
+            let version = FileVersion::read(&file).await?;
+            let filename = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("filename")?
+                .into();
+            let authorization = crate::HostAttachmentAuthorization::new(
+                &self.target.session_id,
+                &self.target.thread_id,
+                "attachment-transfer-test",
+                path,
+                filename,
+                &version,
+            )?;
+            let id = authorization.authorization_id.clone();
+            let _publication = self
+                .fixture
+                .runtime
+                .store
+                .record_attachments(&self.target.thread_id, Vec::new(), vec![authorization])
+                .await?;
+            Ok(id)
+        }
+
         async fn start(
             &mut self,
             config: &crate::config::StudioConfig,
@@ -2473,6 +2542,676 @@ mod tests {
         async fn start_default(&mut self) -> Result<HttpMcp> {
             self.start(&self.config.clone(), self.binding.clone()).await
         }
+    }
+
+    #[tokio::test]
+    async fn native_transfer_uses_the_thread_factory_registration_and_authoritative_result()
+    -> Result<()> {
+        use any_agent::{
+            model::{
+                DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
+                ModelToolCall, PreparedModelCall,
+            },
+            thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome},
+        };
+        struct TransferModel(Value);
+        impl ModelSession for TransferModel {
+            async fn prepare(
+                &mut self,
+                request: ModelRequest,
+            ) -> Result<PreparedModelCall, ModelError> {
+                assert!(
+                    request
+                        .tools
+                        .iter()
+                        .any(|tool| tool.tool_id == "transfer_file")
+                );
+                let arguments = any_agent::context::OpaquePayload::new(
+                    "application/json",
+                    1,
+                    self.0.to_string(),
+                )
+                .expect("valid input");
+                Ok(PreparedModelCall::new(async move {
+                    Ok(ModelStepOutput {
+                        attempt_id: request.attempt_id,
+                        base_context_revision: request.context.revision,
+                        tool_calls: vec![ModelToolCall {
+                            call_id: "transfer".into(),
+                            tool_id: "transfer_file".into(),
+                            arguments,
+                            presentation_contract: None,
+                            rejection: None,
+                        }],
+                        content: vec![],
+                        turn_action: Default::default(),
+                        private_context: None,
+                        usage: Default::default(),
+                    })
+                }))
+            }
+            async fn close(&mut self) -> Result<(), ModelError> {
+                Ok(())
+            }
+        }
+        with_ssh_workspace(|h| Box::pin(async move {
+            let source = h.fixture.home.path().join("native-source.txt");
+            let bytes = b"native catalog transfer";
+            tokio::fs::write(&source, bytes).await?;
+            let id = h.authorize_transfer_source(&source).await?;
+            let binding = h.transfer_binding(None)?.transfer.context("Native transfer binding")?;
+            let mut registrations = Vec::new();
+            crate::studio::thread_factory::bind_native_transfer(
+                &mut registrations, binding, any_agent::tool::opaque::ToolAuthorization::unique(),
+            )?;
+            let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(json!({
+                "action": "start", "source": {"kind":"attached_source", "authorization_id":id},
+                "destination": {"domain":"workspace", "path":"native-delivery.txt"},
+            }))))?;
+            let outcome = async {
+                host.register_tools(registrations).await?;
+                host.step(StepInput { turn_id: "native-transfer".into(), attempt_id: "start".into(), content: vec![],
+                    cancellation: CancellationToken::new() }).await?;
+                let value = match host.execute_tool("transfer".into(), CancellationToken::new()).await? {
+                    ToolDispatch::Completed(result) => result.data().cloned().context("Native transfer receipt")?,
+                    ToolDispatch::Running(task) => {
+                        let result = host.wait_task(&task.id, CancellationToken::new()).await?;
+                        ensure!(matches!(result.outcome, ToolOutcome::Succeeded), "Native transfer failed: {:?}", result.outcome);
+                        result.output.data().cloned().context("Native transfer receipt")?
+                    }
+                };
+                ensure!(value["bytes"] == bytes.len().to_string());
+                ensure!(tokio::fs::read(h.root.join("native-delivery.txt")).await? == bytes);
+                Ok::<_, anyhow::Error>(())
+            }.await;
+            let close = host.close().await;
+            outcome?;
+            close?;
+            Ok(())
+        })).await
+    }
+
+    #[tokio::test]
+    async fn an_independent_mcp_owner_cannot_use_foreign_transfer_authorizations_or_ids()
+    -> Result<()> {
+        with_ssh_workspace(|h| Box::pin(async move {
+            let source = h.fixture.home.path().join("owned.txt");
+            tokio::fs::write(&source, b"first owner's file").await?;
+            let authorization = h.authorize_transfer_source(&source).await?;
+            let config = h.config.clone();
+            let binding = h.transfer_binding(None)?;
+            let mut first = h.start(&config, binding).await?;
+            let args = json!({"action":"start", "source":{"kind":"attached_source","authorization_id":authorization},
+                "destination":{"domain":"workspace","path":"owned.txt"}});
+            let completed = first.completed_value("anywork_transfer_file", args.clone()).await?;
+            let id = completed["transfer_id"].as_str().context("transfer ID")?.to_owned();
+            with_ssh_workspace(move |other| Box::pin(async move {
+                other.fixture.runtime.commit_acp_draft(other.target.clone(), "Independent owner").await?;
+                let config = other.config.clone();
+                let binding = other.transfer_binding(None)?;
+                let mut foreign = other.start(&config, binding).await?;
+                for request in [args, json!({"action":"resume","transfer_id":id})] {
+                    ensure!(foreign.completed_tool("anywork_transfer_file", request).await?.is_error);
+                }
+                ensure!(!other.root.join("owned.txt").exists());
+                Ok(())
+            })).await
+        })).await
+    }
+
+    #[tokio::test]
+    async fn ssh_workspace_mcp_transfer_uses_authority_and_both_default_upload_paths() -> Result<()>
+    {
+        use sha2::{Digest, Sha256};
+        with_ssh_workspace(|h| Box::pin(async move {
+            let source = h.fixture.home.path().join("authorized.txt");
+            let bytes = b"verified cross-domain payload";
+            tokio::fs::write(&source, bytes).await?;
+            let id = h.authorize_transfer_source(&source).await?;
+            let binding = h.transfer_binding(None)?;
+            let config = h.config.clone();
+            let mut peer = h.start(&config, binding.clone()).await?;
+            let incoming = json!({"action":"start",
+                "source":{"kind":"attached_source","authorization_id":id},
+                "destination":{"domain":"workspace"}});
+            let uploaded = peer.completed_value("anywork_transfer_file", incoming.clone()).await?;
+            let path = h.root.join(SessionFiles::new(&h.target.thread_id).uploads()).join("authorized.txt");
+            ensure!(uploaded["destination"] == path.to_str().context("uploaded path")?);
+            ensure!(uploaded["sha256"] == hex::encode(Sha256::digest(bytes)));
+            ensure!(uploaded["bytes"] == bytes.len().to_string());
+            ensure!(tokio::fs::read(&path).await? == bytes);
+            let downloaded = peer.completed_value("anywork_transfer_file", json!({
+                "action":"start","source":{"kind":"session_path","domain":"workspace","path":path},
+                "destination":{"domain":"host"}
+            })).await?;
+            let host = h.fixture.runtime.store.paths().home().join("transfer-host/temp/uploads/authorized.txt");
+            ensure!(downloaded["destination"] == host.to_str().context("host path")?);
+            ensure!(downloaded["sha256"] == uploaded["sha256"]);
+            ensure!(tokio::fs::read(&host).await? == bytes);
+            let alias = h.root.join("file-alias");
+            tokio::fs::hard_link(&source, &alias).await?;
+            for rejected in [
+                json!({"action":"start","source":{"kind":"session_path","domain":"host","path":source},
+                    "destination":{"domain":"workspace","path":"unauthorized"}}),
+                json!({"action":"start","source":{"kind":"session_path","domain":"workspace","path":path},
+                    "destination":{"domain":"host","path":source},"collision":"replace_atomic"}),
+                json!({"action":"start","source":incoming["source"],
+                    "destination":{"domain":"workspace","path":alias},"collision":"replace_atomic"}),
+                json!({"action":"start","source":incoming["source"],
+                    "destination":{"domain":"workspace","path":".anywork/sessions/another-thread/temp/injected"}}),
+            ] {
+                ensure!(peer.completed_tool("anywork_transfer_file", rejected).await?.is_error);
+            }
+            ensure!(tokio::fs::read(&source).await? == bytes);
+            ensure!(!h.root.join("unauthorized").try_exists()?);
+                for workspace in [
+                    AgentWorkspace::confined(
+                        &h.root,
+                        pl_tool::workspace::WorkspaceMutability::ReadOnly,
+                    ),
+                    AgentWorkspace::local(&h.root).with_writable_paths(Some(Vec::new())),
+                ] {
+                    let mut restricted = binding.clone();
+                    let workspace = ToolWorkspace::new(
+                        workspace.with_session_files(SessionFiles::new(&h.target.thread_id)),
+                    );
+                    restricted.workspace = workspace.clone();
+                    restricted.transfer.as_mut().context("transfer binding")?.workspace = workspace;
+                    let mut restricted = h.start(&config, restricted).await?;
+                    let denied = restricted.completed_tool("anywork_transfer_file", json!({
+                        "action":"start","source":incoming["source"],
+                        "destination":{"domain":"workspace","path":"business-write"}
+                    })).await?;
+                    ensure!(denied.is_error, "restricted Workspace accepted a transfer write");
+                }
+                ensure!(!h.root.join("business-write").try_exists()?);
+            Ok(())
+        })).await
+    }
+
+    #[tokio::test]
+    async fn ssh_workspace_mcp_transfer_resumes_over_a_new_executor_and_cancels_owned_work()
+    -> Result<()> {
+        use crate::studio::transfer::{Remote, TestPause, TestPauseAt};
+        use pl_remote_helper::fs::transfer::{CHECKPOINT_BYTES, StatusRequest, TransferState};
+        use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        with_ssh_workspace(|h| {
+            Box::pin(async move {
+                let source = h.fixture.home.path().join("large.bin");
+                let bytes = vec![0x5a; CHECKPOINT_BYTES as usize + 513];
+                tokio::fs::write(&source, &bytes).await?;
+                let id = h.authorize_transfer_source(&source).await?;
+                let pause = Arc::new(TestPause {
+                    at: TestPauseAt::DurableOffset(0),
+                    reached: Default::default(),
+                    release: Default::default(),
+                    used: Default::default(),
+                });
+                let mut binding = h.transfer_binding(Some(pause.clone()))?;
+                let arm = Arc::new(AtomicBool::new(false));
+                let (faulty, relay, target) =
+                    transfer_relay_connection(TransferRelayFault::DropCheckpointAck(arm.clone()))
+                        .await?;
+                let transfer_binding = binding.transfer.as_mut().context("transfer binding")?;
+                let Remote::Test {
+                    executor,
+                    drop_checkpoint_ack,
+                    ..
+                } = &mut transfer_binding.remote
+                else {
+                    anyhow::bail!("test executor provider missing");
+                };
+                *executor.write().await = faulty.clone();
+                *drop_checkpoint_ack = Some(arm);
+                let config = h.config.clone();
+                let mut peer = h.start(&config, binding.clone()).await?;
+                let incoming = json!({"action":"start",
+                "source":{"kind":"attached_source","authorization_id":id},
+                "destination":{"domain":"workspace","path":"large.bin"}});
+                let pending = peer.tool("anywork_transfer_file", incoming.clone()).await?;
+                let task = pending["taskId"]
+                    .as_str()
+                    .context("handoff transfer task")?;
+                ensure!(pending["status"] == "running");
+                tokio::time::timeout(Duration::from_secs(30), pause.reached.notified()).await?;
+                let progress = peer
+                    .tool("anywork_get_tool_task", json!({"taskId":task}))
+                    .await?;
+                ensure!(
+                    progress["task"]["taskId"] == task && progress["task"]["status"] == "running",
+                    "transfer progress did not use the original running task: {progress}"
+                );
+                let transfer = progress["transferProgress"]["transferId"]
+                    .as_str()
+                    .context("transfer progress ID")?;
+                pause.release.notify_one();
+                let wait = peer
+                    .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                    .await?;
+                ensure!(
+                    wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "failed",
+                    "interrupted task: {wait}"
+                );
+                let terminal = peer
+                    .tool(
+                        "anywork_get_tool_task",
+                        json!({"taskId":task,"resultCursor":0}),
+                    )
+                    .await?;
+                ensure!(
+                    terminal["task"]["taskId"] == task
+                        && terminal["task"]["status"] == "failed"
+                        && terminal.get("transferProgress").is_none()
+                        && terminal["result"]["content"].is_string(),
+                    "interrupted transfer lost its original paged result: {terminal}"
+                );
+                ensure!(!h.root.join("large.bin").try_exists()?);
+                ensure!(
+                    tokio::time::timeout(Duration::from_secs(10), relay).await???,
+                    "fixture did not discard the checkpoint response headers"
+                );
+                tokio::time::timeout(Duration::from_secs(10), target).await???;
+
+                let writer_pause = Arc::new(WriterAcquirePause {
+                    transfer_id: transfer.into(),
+                    reached: Default::default(),
+                    release: Default::default(),
+                });
+                let (fresh, relay, helper) = transfer_relay_connection(
+                    TransferRelayFault::PauseWriterAcquire(writer_pause.clone()),
+                )
+                .await?;
+                ensure!(fresh.id() != faulty.id());
+                let transfer_binding = binding.transfer.as_mut().context("transfer binding")?;
+                let Remote::Test { executor, .. } = &transfer_binding.remote else {
+                    anyhow::bail!("test executor provider missing");
+                };
+                *executor.write().await = fresh.clone();
+                let result = async {
+                    let staging = h
+                        .root
+                        .join(SessionFiles::new(&h.target.thread_id).temp())
+                        .join(".anywork-transfer-staging");
+                    let locator = pl_remote_helper::fs::transfer::TransferLocator {
+                        staging_root: staging.to_str().context("transfer staging")?.into(),
+                        transfer_id: transfer.into(),
+                    };
+                    let interrupted = fresh
+                        .fs()
+                        .transfer_status(StatusRequest {
+                            locator: locator.clone(),
+                            acquire_writer: false,
+                        })
+                        .await?;
+                    ensure!(
+                        interrupted.durable_offset == CHECKPOINT_BYTES,
+                        "the discarded ACK did not cover a durable checkpoint"
+                    );
+                    let resume_pause = Arc::new(TestPause {
+                        at: TestPauseAt::ResumePreparation,
+                        reached: Default::default(),
+                        release: Default::default(),
+                        used: Default::default(),
+                    });
+                    let cancel_on_bind = Arc::new(AtomicBool::new(false));
+                    let mut resume_binding = binding.clone();
+                    if let Some(transfer) = &mut resume_binding.transfer
+                        && let Remote::Test { pause, cancel_after_bind, .. } = &mut transfer.remote
+                    {
+                        *pause = Some(resume_pause.clone());
+                        *cancel_after_bind = Some(cancel_on_bind.clone());
+                    }
+                    let mut resume_peer = h.start(&config, resume_binding).await?;
+                    let resume = json!({"action":"resume","transfer_id":transfer});
+                    let mut writer_epoch = interrupted.writer_epoch;
+                    for (stage, reached, release, writer_should_advance, cancel_after_bind) in [
+                        ("before request", &resume_pause.reached, &resume_pause.release, false, false),
+                        ("request held", &writer_pause.reached, &writer_pause.release, true, false),
+                        ("bind completed before forwarding", &resume_pause.reached, &resume_pause.release, true, true),
+                    ] {
+                        if cancel_after_bind {
+                            resume_pause.used.store(false, Ordering::Relaxed);
+                            cancel_on_bind.store(true, Ordering::Relaxed);
+                        }
+                        let pending = resume_peer.tool("anywork_transfer_file", resume.clone()).await?;
+                        let task = pending["taskId"].as_str().context("preparation task")?;
+                        ensure!(pending["status"] == "running");
+                        tokio::time::timeout(Duration::from_secs(15), reached.notified())
+                            .await
+                            .with_context(|| format!("resume did not pause {stage}"))?;
+                        let held = h.executor.fs().transfer_status(StatusRequest {
+                            locator: locator.clone(),
+                            acquire_writer: false,
+                        }).await?;
+                        ensure!(
+                            held.writer_epoch == writer_epoch
+                                && held.durable_offset == CHECKPOINT_BYTES,
+                            "{stage}: writer acquisition took effect before release: {held:?}"
+                        );
+                        if !cancel_after_bind {
+                            let cancel = resume_peer
+                                .completed_value("anywork_cancel_tool_task", json!({"taskId":task}))
+                                .await?;
+                            ensure!(
+                                cancel["taskId"] == task && cancel["cancellation"] == "requested",
+                                "{stage}: cancellation was not registered while paused: {cancel}"
+                            );
+                        }
+                        release.notify_one();
+                        let wait = resume_peer
+                            .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                            .await?;
+                        ensure!(
+                            wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "cancelled",
+                            "{stage}: resume did not cancel: {wait}"
+                        );
+                        let terminal = resume_peer
+                            .tool("anywork_get_tool_task", json!({"taskId":task,"resultCursor":0}))
+                            .await?;
+                        ensure!(
+                            terminal["task"]["taskId"] == task
+                                && terminal["task"]["status"] == "cancelled"
+                                && terminal["task"]["cancelRequested"] == true
+                                && terminal.get("archiveError").is_none(),
+                            "{stage}: cancelled resume lost its original archived task: {terminal}"
+                        );
+                        let retained = fresh
+                            .fs()
+                            .transfer_status(StatusRequest {
+                                locator: locator.clone(),
+                                acquire_writer: false,
+                            })
+                            .await?;
+                        ensure!(
+                            retained.state == TransferState::InProgress
+                                && retained.durable_offset == CHECKPOINT_BYTES,
+                            "{stage}: cancelled resume lost the confirmed checkpoint: {retained:?}"
+                        );
+                        let epoch_matches = if writer_should_advance {
+                            retained.writer_epoch > writer_epoch
+                        } else {
+                            retained.writer_epoch == writer_epoch
+                        };
+                        ensure!(
+                            epoch_matches,
+                            "{stage}: unexpected writer epoch after cancellation: {retained:?}"
+                        );
+                        writer_epoch = retained.writer_epoch;
+                        let archived_json = terminal["result"]["content"]
+                            .as_str()
+                            .context("archived resume result")?;
+                        let archived: pl_studio_mcp::HostResult = serde_json::from_str(archived_json)?;
+                        ensure!(
+                            archived.is_error
+                                && archived.result.data() == Some(&json!({"transfer_id":transfer,"status":"resumable"})),
+                            "{stage}: cancelled resume lost its recoverable transfer ID: {archived_json}"
+                        );
+                        ensure!(!h.root.join("large.bin").try_exists()?);
+                    }
+                    let result = peer
+                        .completed_value("anywork_transfer_file", resume)
+                        .await?;
+                    ensure!(
+                        result["transfer_id"] == transfer
+                            && result["sha256"] == hex::encode(Sha256::digest(&bytes))
+                    );
+                    ensure!(tokio::fs::read(h.root.join("large.bin")).await? == bytes);
+                    let status = fresh
+                        .fs()
+                        .transfer_status(StatusRequest {
+                            locator,
+                            acquire_writer: false,
+                        })
+                        .await?;
+                    ensure!(
+                        status.recovery_bytes_read == 0
+                            && status.durable_offset == bytes.len() as u64
+                    );
+
+                    let transfer = binding.transfer.as_mut().context("transfer binding")?;
+                    let cancel_pause = Arc::new(TestPause {
+                        at: TestPauseAt::DurableOffset(0),
+                        reached: Default::default(),
+                        release: Default::default(),
+                        used: Default::default(),
+                    });
+                    if let Remote::Test { pause, .. } = &mut transfer.remote {
+                        *pause = Some(cancel_pause.clone());
+                    }
+                    let mut other = h.start(&config, binding.clone()).await?;
+                    let mut input = incoming;
+                    input["destination"]["path"] = "cancelled.bin".into();
+                    let pending = other.tool("anywork_transfer_file", input.clone()).await?;
+                    let task = pending["taskId"]
+                        .as_str()
+                        .context("cancellable transfer task")?;
+                    tokio::time::timeout(Duration::from_secs(30), cancel_pause.reached.notified())
+                        .await?;
+                    other
+                        .tool("anywork_cancel_tool_task", json!({"taskId":task}))
+                        .await?;
+                    let wait = other
+                        .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                        .await?;
+                    ensure!(
+                        wait["tasks"][0]["status"] == "cancelled",
+                        "cancelled task: {wait}"
+                    );
+                    ensure!(!h.root.join("cancelled.bin").try_exists()?);
+
+                    let owner_pause = Arc::new(TestPause {
+                        at: TestPauseAt::DurableOffset(CHECKPOINT_BYTES),
+                        reached: Default::default(),
+                        release: Default::default(),
+                        used: Default::default(),
+                    });
+                    if let Some(transfer) = &mut binding.transfer
+                        && let Remote::Test { pause, .. } = &mut transfer.remote
+                    {
+                        *pause = Some(owner_pause.clone());
+                    }
+                    let mut closing = h.start(&config, binding).await?;
+                    input["destination"]["path"] = "owner-closing.bin".into();
+                    let pending = closing.tool("anywork_transfer_file", input).await?;
+                    let task = pending["taskId"]
+                        .as_str()
+                        .context("owner-closing transfer task")?;
+                    tokio::time::timeout(Duration::from_secs(30), owner_pause.reached.notified())
+                        .await?;
+                    let progress = closing
+                        .tool("anywork_get_tool_task", json!({"taskId":task}))
+                        .await?;
+                    let id = progress["transferProgress"]["transferId"]
+                        .as_str()
+                        .context("owner-closing transfer ID")?;
+                    let (_, owner) = h.services.last().context("closing owner")?;
+                    tokio::time::timeout(Duration::from_secs(10), owner.close()).await??;
+                    let closed = fresh
+                        .fs()
+                        .transfer_status(StatusRequest {
+                            locator: pl_remote_helper::fs::transfer::TransferLocator {
+                                staging_root: staging.to_str().context("staging")?.into(),
+                                transfer_id: id.into(),
+                            },
+                            acquire_writer: false,
+                        })
+                        .await?;
+                    ensure!(
+                        closed.state == pl_remote_helper::fs::transfer::TransferState::InProgress
+                            && closed.durable_offset == CHECKPOINT_BYTES
+                    );
+                    ensure!(
+                        staging.join(id).join("data.part").is_file()
+                            && !h.root.join("owner-closing.bin").exists()
+                    );
+                    Ok::<_, anyhow::Error>(())
+                }
+                .await;
+                writer_pause.release.notify_one();
+                let close = fresh.close().await;
+                let relayed = tokio::time::timeout(Duration::from_secs(5), relay).await;
+                let served = tokio::time::timeout(Duration::from_secs(5), helper).await;
+                result?;
+                close?;
+                ensure!(!relayed???, "the replacement relay discarded a response");
+                served???;
+                Ok(())
+            })
+        })
+        .await
+    }
+
+    enum TransferRelayFault {
+        DropCheckpointAck(Arc<std::sync::atomic::AtomicBool>),
+        PauseWriterAcquire(Arc<WriterAcquirePause>),
+    }
+
+    struct WriterAcquirePause {
+        transfer_id: String,
+        reached: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    /// Relay real h2 streams while withholding the selected request or response frame.
+    async fn transfer_relay_connection(
+        fault: TransferRelayFault,
+    ) -> Result<(
+        pl_remote_helper::Executor,
+        tokio::task::JoinHandle<Result<bool>>,
+        tokio::task::JoinHandle<Result<(), pl_remote_helper::ServerError>>,
+    )> {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (author, front) = tokio::io::duplex(64 * 1024);
+        let (back, helper) = tokio::io::duplex(64 * 1024);
+        let target = tokio::spawn(pl_remote_helper::serve_connection(helper));
+        let relay = tokio::spawn(async move {
+            let (mut from_author, to_author) = tokio::io::split(front);
+            let (from_target, mut to_target) = tokio::io::split(back);
+            let mut preface = [0; 24];
+            from_author.read_exact(&mut preface).await?;
+            to_target.write_all(&preface).await?;
+            let stream = AtomicU32::new(0);
+            let (drop_ack, pause_writer) = match &fault {
+                TransferRelayFault::DropCheckpointAck(arm) => (Some(arm), None),
+                TransferRelayFault::PauseWriterAcquire(pause) => (None, Some(pause.as_ref())),
+            };
+            let outgoing = forward_h2_frames(
+                from_author,
+                to_target,
+                |ty, id| {
+                    if ty == 1 && drop_ack.is_some_and(|arm| arm.swap(false, Ordering::AcqRel)) {
+                        stream.store(id, Ordering::Release);
+                    }
+                    false
+                },
+                pause_writer,
+            );
+            let incoming = forward_h2_frames(
+                from_target,
+                to_author,
+                |ty, id| ty == 1 && id != 0 && id == stream.load(Ordering::Acquire),
+                None,
+            );
+            tokio::select! { result = outgoing => result, result = incoming => result }
+        });
+        Ok((
+            pl_remote_helper::Executor::remote(author).await?,
+            relay,
+            target,
+        ))
+    }
+
+    async fn forward_h2_frames(
+        mut from: impl tokio::io::AsyncRead + Unpin,
+        mut to: impl tokio::io::AsyncWrite + Unpin,
+        discard: impl Fn(u8, u32) -> bool,
+        mut pause_writer: Option<&WriterAcquirePause>,
+    ) -> Result<bool> {
+        use pl_remote_helper::fs::transfer::StatusRequest;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut header = [0u8; 9];
+        let mut payload = Vec::new();
+        loop {
+            match from.read_exact(&mut header).await {
+                Ok(_) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Ok(false);
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let stream_id = u32::from_be_bytes(header[5..].try_into()?) & 0x7fff_ffff;
+            if discard(header[3], stream_id) {
+                return Ok(true);
+            }
+            let len = u32::from_be_bytes([0, header[0], header[1], header[2]]) as usize;
+            payload.resize(len, 0);
+            from.read_exact(&mut payload).await?;
+            // The control request fits in a single DATA frame. The helper dispatches
+            // only after receiving its body, which the relay still owns here.
+            if header[3] == 0
+                && let Some(pause) = pause_writer
+                && serde_json::from_slice::<StatusRequest>(&payload).is_ok_and(|request| {
+                    request.acquire_writer && request.locator.transfer_id == pause.transfer_id
+                })
+            {
+                pause_writer = None;
+                pause.reached.notify_one();
+                pause.release.notified().await;
+            }
+            to.write_all(&header).await?;
+            to.write_all(&payload).await?;
+        }
+    }
+
+    #[tokio::test]
+    async fn transfer_rechecks_destination_file_identity_before_replace() -> Result<()> {
+        use crate::studio::transfer::{TestPause, TestPauseAt};
+        with_ssh_workspace(|h| {
+            Box::pin(async move {
+                let source = h.fixture.home.path().join("immutable.txt");
+                let bytes = b"source must survive";
+                tokio::fs::write(&source, bytes).await?;
+                let id = h.authorize_transfer_source(&source).await?;
+                let alias = h.root.join("replacement.txt");
+                tokio::fs::write(&alias, b"previous target").await?;
+                let pause = Arc::new(TestPause {
+                    at: TestPauseAt::DurableOffset(bytes.len() as u64),
+                    reached: Default::default(),
+                    release: Default::default(),
+                    used: Default::default(),
+                });
+                let config = h.config.clone();
+                let binding = h.transfer_binding(Some(pause.clone()))?;
+                let mut peer = h.start(&config, binding).await?;
+                let receipt = peer.tool("anywork_transfer_file", json!({
+                "action":"start", "source":{"kind":"attached_source","authorization_id":id},
+                "destination":{"domain":"workspace","path":"replacement.txt"},
+                "collision":"replace_atomic",
+            })).await?;
+                let task = receipt["taskId"].as_str().context("prepublication task")?;
+                tokio::time::timeout(Duration::from_secs(15), pause.reached.notified()).await?;
+                tokio::fs::remove_file(&alias).await?;
+                tokio::fs::hard_link(&source, &alias).await?;
+                pause.release.notify_one();
+                let wait = peer
+                    .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
+                    .await?;
+                ensure!(
+                    wait["tasks"][0]["status"] == "failed",
+                    "prepublication alias check: {wait}"
+                );
+                use std::os::unix::fs::MetadataExt;
+                ensure!(
+                    tokio::fs::metadata(&alias).await?.ino()
+                        == tokio::fs::metadata(&source).await?.ino()
+                );
+                ensure!(tokio::fs::read(source).await? == bytes);
+                Ok(())
+            })
+        })
+        .await
     }
 
     async fn with_ssh_workspace(
@@ -2560,6 +3299,7 @@ mod tests {
                     .runtime
                     .store
                     .session_scratch_dir_for(&fixture.workspace.id, &open.target.thread_id)?,
+                transfer: None,
             };
             let mut workspace = SshWorkspaceMcp {
                 fixture: &fixture,

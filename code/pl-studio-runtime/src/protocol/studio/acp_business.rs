@@ -68,6 +68,59 @@ pub struct AcpRunId {
     pub sequence: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcpSubmitComposerRequest {
+    pub target: AcpSessionTarget,
+    pub operation_id: String,
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<crate::ComposerAttachmentSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpComposerReceipt {
+    pub operation_id: String,
+    /// Studio observation incarnation. `run.instance` belongs to the ACP SDK.
+    pub target_instance: u64,
+    pub run: AcpRunId,
+    pub submitted_presentation: Vec<AcpSubmittedAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSubmittedAttachment {
+    pub slot: usize,
+    pub filename: String,
+    pub media_type: String,
+    pub delivery: AcpAttachmentDelivery,
+    pub fallback_reason: Option<AcpAttachmentFallbackReason>,
+    pub preview_attachment_id: Option<String>,
+    /// Present for both location delivery methods.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<crate::AttachmentDomain>,
+    /// The display path from the verified attachment location.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpAttachmentDelivery {
+    Direct,
+    LocationLink,
+    LocationText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpAttachmentFallbackReason {
+    Unsupported,
+    UnsafeInlineSource,
+    Budget,
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct AcpPermissionId {
@@ -287,6 +340,9 @@ pub enum AcpEntryChange {
         part: u64,
         #[serde(rename = "entryKind")]
         kind: AcpEntryKind,
+        /// Composer operation that admitted the original local user entry.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_id: Option<String>,
         #[schema(value_type = Vec<Object>)]
         chunks: Vec<acp_schema::ContentChunk>,
     },

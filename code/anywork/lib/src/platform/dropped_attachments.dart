@@ -1,50 +1,61 @@
 import 'dart:io';
 
+import 'package:anywork_client/models.dart';
+
 import 'dropped_file.dart';
 
-/// Keep platform transfers alive until Rust has copied each file into a draft.
-Future<void> admitDroppedAttachments(
+/// Only one-shot virtual streams are captured. Their platform borrow remains
+/// active until the stream has been written and draft ownership has transferred.
+Future<void> captureDroppedAttachments(
   Iterable<DroppedFileTransfer> files,
-  Future<void> Function(List<String> paths) admit,
+  Future<void> Function(List<AttachmentSource> sources) accept,
 ) async {
-  Directory? staging;
+  final sources = <AttachmentSource>[];
+  final captures = <AttachmentFileLease>[];
+  final captureOwner = Object();
   try {
-    final paths = <String>[];
     for (final item in files) {
-      final localPath = item.localPath;
-      if (localPath != null && localPath.isNotEmpty) {
-        paths.add(localPath);
+      final path = item.localPath;
+      if (path != null && path.isNotEmpty) {
+        sources.add(AttachmentSource.localFile(path));
         continue;
       }
-
+      final openRead = item.openRead;
+      if (openRead == null) {
+        throw const FormatException('Dropped file has no readable content.');
+      }
+      final directory = await Directory.systemTemp.createTemp('anywork-drop-');
+      final lease = AttachmentFileLease(
+        dispose: () async {
+          if (await directory.exists()) await directory.delete(recursive: true);
+        },
+      )..retain(captureOwner);
+      captures.add(lease);
       final name = item.name
-          .split(RegExp(r'[/\\]'))
+          .replaceAll('\\', '/')
+          .split('/')
           .last
           .replaceAll(RegExp(r'[<>:"|?*\x00-\x1f]'), '_');
       if (name.isEmpty || name == '.' || name == '..') {
         throw const FormatException('Dropped file has no valid filename.');
       }
-      staging ??= await Directory.systemTemp.createTemp('anywork-drop-');
-      final directory = await staging.createTemp('file-');
-      final destination = File(
-        '${directory.path}${Platform.pathSeparator}$name',
-      );
-      final output = await destination.open(mode: FileMode.write);
+      final file = File('${directory.path}${Platform.pathSeparator}$name');
+      final sink = file.openWrite();
       try {
-        final openRead = item.openRead;
-        if (openRead == null) {
-          throw const FormatException('Dropped file has no readable content.');
+        await sink.addStream(openRead());
+      } catch (error, stack) {
+        try {
+          await sink.close();
+        } catch (_) {
+          // addStream can already have closed the sink after its source failed.
         }
-        await for (final chunk in openRead()) {
-          await output.writeFrom(chunk);
-        }
-      } finally {
-        await output.close();
+        Error.throwWithStackTrace(error, stack);
       }
-      paths.add(destination.path);
+      await sink.close();
+      sources.add(AttachmentSource.localFile(file.path, lease: lease));
     }
-    if (paths.isNotEmpty) await admit(paths);
+    if (sources.isNotEmpty) await accept(sources);
   } finally {
-    await staging?.delete(recursive: true);
+    await Future.wait(captures.map((lease) => lease.release(captureOwner)));
   }
 }

@@ -13,10 +13,12 @@ abstract interface class ComposerDraftOwner {
   void updateDraft(String value);
   void reportFailure(Object error);
   Future<void> addLocalAttachments(List<String> paths);
+  Future<void> addAttachmentSources(List<AttachmentSource> sources);
   Future<void> addRemoteAttachment(String url);
   Future<void> addClipboardImage(Uint8List pngBytes);
   Future<void> removeAttachment(String draftId);
   Future<void> submit();
+  Future<void> cancelSubmission();
   Future<void> retrySubmission(String inputId);
   Future<void> removeSubmission(String inputId);
   void markInputsPresented(Iterable<String> inputIds);
@@ -43,6 +45,7 @@ abstract interface class StartSessionDraftOwner {
   void setEffortIntent(ThreadModeId mode, String effort);
   void setServiceTierIntent(ThreadModeId mode, String? serviceTier);
   Future<bool> submit(String workspaceId);
+  Future<void> cancelSubmission(String workspaceId);
   Future<bool> retrySubmission(String workspaceId, String inputId);
   Future<void> removeSubmission(String workspaceId, String inputId);
   void markInputsPresented(Iterable<String> inputIds);
@@ -51,14 +54,14 @@ abstract interface class StartSessionDraftOwner {
   Future<void> close();
 }
 
-abstract interface class AttachmentDraftsOwner {
-  AttachmentDraftBoard get state;
-  ValueObservation<AttachmentDraftBoard> get source;
+abstract interface class AttachmentReferencesOwner {
+  AttachmentReferenceBoard get state;
+  ValueObservation<AttachmentReferenceBoard> get source;
   void seedNewThreadIfEmpty(String workspaceId, ComposerThreadState incoming);
   Future<void> admitNewThread({
     required String workspaceId,
     required ThreadModeId mode,
-    required List<AttachmentDraftSource> sources,
+    required List<AttachmentSource> sources,
   });
   Future<void> removeNewThreadDraft(String workspaceId, String draftId);
   Future<void> addNewThreadRemote({
@@ -73,8 +76,5 @@ abstract interface class AttachmentDraftsOwner {
   });
   void reportNewThreadFailure(String workspaceId, Object error);
   Future<void> discardProject(String workspaceId);
-  List<String> get unresolvedAttachmentIds;
-  List<String> get unresolvedStagingPaths;
-  Future<void> retryCleanup();
   Future<void> close();
 }

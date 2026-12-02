@@ -259,7 +259,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
             input: StudioPromptInput {
                 input_id: "turn-1".into(),
                 text: "plan and restart".into(),
-                attachment_draft_ids: Vec::new(),
+                attachments: Vec::new(),
             },
             mode: ThreadModeId::auto().to_string(),
             route: NewThreadModelRoute {
@@ -340,7 +340,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
             input: StudioPromptInput {
                 input_id: "turn-2".into(),
                 text: "continue workflow".into(),
-                attachment_draft_ids: Vec::new(),
+                attachments: Vec::new(),
             },
             options: StudioSubmitPromptOptions::default(),
         })

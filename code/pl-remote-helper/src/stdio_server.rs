@@ -35,6 +35,7 @@ where
     let tasks = TaskTracker::new();
     let closing = CancellationToken::new();
     let processes: Processes = Default::default();
+    let transfers = Arc::new(tokio::sync::Semaphore::new(4));
     let mut connection = h2::server::Builder::new()
         .initial_window_size(stream::WINDOW)
         .initial_connection_window_size(stream::CONNECTION_WINDOW)
@@ -111,6 +112,27 @@ where
                 tasks.clone(),
                 closing.clone(),
             ));
+        } else if method == http::Method::POST
+            && (path == "/fs/read-range" || path == "/fs/transfer/write-chunk")
+        {
+            match transfers.clone().try_acquire_owned() {
+                Ok(permit) => {
+                    let executor = executor.clone();
+                    let closing = closing.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        crate::fs::transfer::transport::serve(
+                            path,
+                            request.into_body(),
+                            response,
+                            executor,
+                            closing,
+                        )
+                        .await;
+                    });
+                }
+                Err(_) => response.send_reset(h2::Reason::REFUSED_STREAM),
+            }
         } else if method == http::Method::POST && path == "/fs/apply-patch" {
             tasks.spawn(apply_patch(
                 request.into_body(),
@@ -350,6 +372,10 @@ async fn filesystem(
         let bytes = stream::collect(input, stream::DESCRIPTOR_LIMIT)
             .await
             .map_err(|error| ExecutionError::io("filesystem descriptor", error))?;
+        if path.starts_with("/fs/transfer/") {
+            let result = crate::fs::transfer::transport::control(&path, &bytes, &executor).await?;
+            return Ok((Some(result), None, None));
+        }
         if path == "/fs/mutate" {
             let request = serde_json::from_slice(&bytes)
                 .map_err(|error| ExecutionError::InvalidInput(error.to_string()))?;

@@ -251,6 +251,20 @@ impl TaskAccess {
             .map(|_| ())
     }
 
+    pub(super) async fn automatic_handoff(&self) -> Result<(), ThreadError> {
+        let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
+        let (reply, response) = oneshot::channel();
+        commands
+            .send(handle::LoopEvent::AutomaticHandoff {
+                caller: self.caller.clone(),
+                executor: self.executor.clone(),
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
     pub(crate) async fn validate_execution_with_discovery(
         &self,
         discovery: Option<crate::tool::opaque::DiscoveryPlan>,

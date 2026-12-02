@@ -18,7 +18,7 @@ SSH EOF、SSH 退出、h2 致命错误或 Disconnect 使 owner 一次进入 Clos
 
 ## 22.2 传输、流控与文件
 
-一次 Hello 精确核对私有 wire 版本 **2**、helper 构建、目标 OS/arch、home、初始目录和 shell；不传完整环境或恢复身份。版本不符在业务请求前失败，不降级。一次登录 shell 环境采集用于目标 PATH 与工具链初始化，与已删除的 session attach listener 无关。每条命令继承目标执行器冻结环境，再施加 `env_clear/env/env_remove`；不复制桌面环境，不改变全局 cwd 或环境。
+一次 Hello 精确核对私有 wire 版本 **3**、helper 构建、目标 OS/arch、home、初始目录和 shell；不传完整环境或恢复身份。版本不符在业务请求前失败，不降级。一次登录 shell 环境采集用于目标 PATH 与工具链初始化，与已删除的 session attach listener 无关。每条命令继承目标执行器冻结环境，再施加 `env_clear/env/env_remove`；不复制桌面环境，不改变全局 cwd 或环境。
 
 进程启动及根退出使用一条主流，stdin/stdout/stderr 各用独立原始字节流，kill 使用独立控制请求。h2 负责多路复用和流控；普通准入 240、控制保留 16，server 同时流上限 256，每流窗口 64 KiB，连接窗口 32 MiB。真实 reader、writer、pump 与未归还流控引用持有许可，EOS 不提前释放未读 reader。公开 AsyncRead 实际交付字节后归还已 poll 的 credit。慢输出、文件或 HTTP 消费不阻塞另一进程的根退出和终止请求。
 
@@ -27,6 +27,8 @@ SSH EOF、SSH 退出、h2 致命错误或 Disconnect 使 owner 一次进入 Clos
 文件元数据与小型描述有界，内容使用双向原始字节流。read/read_dir 增量返回，目录项支持换行等 UTF-8 名称，非 UTF-8 明确失败。宿主浏览游标持有真实 reader 与至多一个待交付条目；server 不设工作区或游标服务。取消 next 不丢失已读取但尚未交付的条目。
 
 write 必须显式 finish 才校验长度、flush 和发布；flush 不发布，shutdown 返回 Unsupported。ReplaceAtomic 与 CreateNew 使用同目录临时文件，分别原子替换或排他发布；取消或不完整传输保留旧目标。Append 允许留下已写前缀。响应丢失可能发生在发布之后，只报告未知。单执行器复制一次在目标端完成，递归复制不跟随符号链接，复制链接项本身；其他重解析点明确拒绝；跨执行器由产品泵送 reader 到 writer。Overwrite 合并目录并保留无关目标项；FailIfExists 在目标 OS 发布时排他拒绝已有目标，rename 跨设备明确失败，不降级为复制再删除。排他重命名复用目标系统能力：[Linux renameat2](https://man7.org/linux/man-pages/man2/rename.2.html)、[Apple RENAME_EXCL](https://developer.apple.com/documentation/foundation/urlresourcekey/volumesupportsexclusiverenamingkey)、[Windows MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)，底层不支持时保留原始错误。
+
+wire v3 为跨执行域大文件断点续传新增窄目标端原语（`begin/status`、`read-range`、`write-chunk`、`commit/abort`），全部长度与偏移使用 checked `u64` 支持任意大小文件（>4 GiB / 10 GB+）：单写者按 `{transferId, writerEpoch, expectedOffset, length}` 向受控私有 staging 顺序写入并分批持久化检查点（与目标端 `sha2 0.11.1` 可序列化 `Sha256` 内部状态绑定，正常提交 O(1) 校验标准整文件 SHA-256 免重读 10 GB）；同卷排他发布前写入可校验意图、发布后记录 `Published` 回执，丢 ACK 核对身份重建回执或返回 `UnknownPublication`；仅允许目标端文件事务元数据落盘，helper 仍不保存 Thread、凭据、业务授权或独立后台任务。文件 DATA 传输窗口与并发配额独立于普通控制流缓冲，确保不饥饿并发 MCP/LSP/进程控制。
 
 补丁文本由工具层在单一入口提取可选 `*** Domain: <domain>` 路由头并剥离后，将不含路由头的干净补丁一次送至目标执行器，由共享 `pl-patch` 算法按顺序执行；`pl-remote-helper` 等单目标执行后端收到任何 `*** Domain:` 路由头必须显式拒绝（不升级 helper 线协议版本，不静默忽略或二次路由）。16 MiB 请求和 1 MiB 报告分别预检；不提供跨文件事务。产品按 `(stable_endpoint_identity, canonical_target_path)` 持有协同写锁（并观察取消），预检 Add/Delete/Update 和 Move 两端的只读约束及显式 `writablePaths`（不因路径位于工作区外而跳过 `writablePaths` 检查），返回有序报告或结构化部分失败，并仅向绑定同一物理执行器且匹配订阅根目录的 LSP 监听器发送变更通知，不重放。已经开始的 native I/O 由登记任务持有并等待，取消观察不丢弃在途系统操作。
 

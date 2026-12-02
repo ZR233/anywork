@@ -19,6 +19,7 @@ final class ThreadAttachmentView {
     this.filename,
     this.width,
     this.height,
+    this.storage = const SnapshotAttachmentStorage(),
   });
 
   final String id;
@@ -27,7 +28,8 @@ final class ThreadAttachmentView {
   final String? filename;
   final int? width;
   final int? height;
-  final int byteSize;
+  final int? byteSize;
+  final AttachmentStorage storage;
 }
 
 /// 内容字段身份（与后端 `BridgeContentField` 一一对应）。

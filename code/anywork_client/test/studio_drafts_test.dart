@@ -3,6 +3,9 @@ import 'support/conversation_delivery.dart';
 import 'support/sdk_conversation_page_lifecycle.dart';
 
 import 'dart:async';
+import 'dart:io';
+
+import 'package:anywork_client/src/drafts/data/attachment_drafts_impl.dart';
 
 import 'support/product_topic_owner.dart';
 
@@ -74,7 +77,7 @@ final class _DraftTransport extends AccountsTestTransport
   int activateProjectCalls = 0;
   int recoveryRetryCalls = 0;
   final resumedThreads = <String>[];
-  final List<String> removed = [];
+  int attachmentRpcCalls = 0;
   int promptCalls = 0;
   int compactCalls = 0;
 
@@ -83,14 +86,33 @@ final class _DraftTransport extends AccountsTestTransport
   int? promptRouteRevision;
   int? canonicalRouteRevision;
   final List<int> submittedRouteRevisions = [];
-  int admissionCalls = 0;
-  final List<AttachmentAdmissionContext> admissionContexts = [];
-  Object? admissionFailure;
   int settingsWrites = 0;
-  bool removeSucceeds = true;
-  Completer<void>? removeAttachmentEntered;
-  Completer<void>? removeAttachmentGate;
-  Object? removeAttachmentFailure;
+  final cancelledOperationIds = <String>[];
+  Completer<bool>? cancellationReply;
+  @override
+  Future<bool> cancelComposerOperation(String operationId) async {
+    cancelledOperationIds.add(operationId);
+    attachmentRpcCalls++;
+    return cancellationReply == null ? true : await cancellationReply!.future;
+  }
+
+  @override
+  Future<List<AttachmentRecordView>> listThreadAttachmentRecords(
+    String threadId,
+  ) async {
+    attachmentRpcCalls++;
+    return const [];
+  }
+
+  @override
+  Future<Uint8List> readThreadAttachment(
+    String threadId,
+    String attachmentId,
+  ) async {
+    attachmentRpcCalls++;
+    return Uint8List(0);
+  }
+
   @override
   Future<ConversationFeedHandle> openConversationFeed(
     String threadId, {
@@ -301,37 +323,6 @@ final class _DraftTransport extends AccountsTestTransport
   }
 
   @override
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
-  ) async {
-    admissionCalls += 1;
-    admissionContexts.add(context);
-    if (admissionFailure case final failure?) throw failure;
-    return [
-      for (var index = 0; index < sources.length; index += 1)
-        AttachmentDraftView(
-          id: 'attachment-$admissionCalls-$index',
-          modality: AttachmentModalityView.file,
-          mediaType: 'application/octet-stream',
-          filename: 'sample.bin',
-          byteSize: 3,
-        ),
-    ];
-  }
-
-  @override
-  Future<bool> removeAttachmentDraft(String draftId) async {
-    if (removeAttachmentEntered case final entered?) {
-      if (!entered.isCompleted) entered.complete();
-    }
-    await removeAttachmentGate?.future;
-    if (removeAttachmentFailure case final failure?) throw failure;
-    if (removeSucceeds) removed.add(draftId);
-    return removeSucceeds;
-  }
-
-  @override
   Future<SettingsCommandReply> applySettingsField(
     SettingsFieldCommand command, {
     required OperationId operationId,
@@ -468,8 +459,6 @@ ChildInteractionSummary _childInteractionSummary(String childThreadId) =>
 Future<AnyworkClient> _client(
   _DraftTransport transport, {
   String id = 'client',
-  Future<String?> Function(Uint8List)? stage,
-  Future<void> Function(String)? cleanup,
 }) async {
   final coordinator = SettingsWriteCoordinator();
   final board = MutationBoard(clientId: id);
@@ -495,8 +484,6 @@ Future<AnyworkClient> _client(
     settingsWrites: coordinator,
     mutationBoard: board,
     accountDomains: domains,
-    clipboardImageStager: stage,
-    clipboardImageCleanup: cleanup,
   );
   client.project.applyProjectDirectory(
     ProjectDirectoryState(values: [_project], revision: 1),
@@ -593,6 +580,236 @@ StudioTurnView _inputTurn(
 );
 
 void main() {
+  test('confirmed Native cancellation settles an earlier unknown transport failure and releases its echo', () async {
+    final transport = _DraftTransport()..cancellationReply = Completer<bool>();
+    final client = await _client(transport);
+    await client.conversations.session('thread').deliverWorkspace(_workspace());
+    final owner = client.drafts.composer('thread');
+    owner.updateDraft('cancel confirmation arrives after transport failure');
+    final sending = owner.submit();
+    final input = await transport.promptEntered.future;
+    final cancel = owner.cancelSubmission();
+    expect(transport.cancelledOperationIds, [input.inputId]);
+    transport.promptReply.completeError(
+      StateError('connection closed by cancellation'),
+    );
+    await sending;
+    expect(
+      owner.submissions.value.single.phase,
+      ComposerSubmissionPhase.unknownOutcome,
+    );
+    transport.cancellationReply!.complete(true);
+    await cancel;
+    expect(owner.submissions.value, isEmpty);
+  });
+
+  test('failed managed file deletion retains cleanup responsibility for explicit retry', () async {
+    final client = await _client(_DraftTransport());
+    final refs = client.drafts.attachments as AttachmentReferencesImpl;
+    var disposals = 0;
+    final lease = AttachmentFileLease(
+      dispose: () async {
+        disposals++;
+        if (disposals == 1) throw FileSystemException('temporarily busy');
+      },
+    );
+    await refs.admitNewThread(
+      workspaceId: _project.id,
+      mode: ThreadModeId.auto,
+      sources: [
+        AttachmentSource.localFile('/managed/source.bin', lease: lease),
+      ],
+    );
+    final id = refs.state.newThread(_project.id).attachments.single.id;
+    final operation = OperationId('retry-managed-release');
+    refs.retainFrozen(
+      operationId: operation,
+      binding: refs.newThreadBinding(_project.id),
+      attachmentIds: [id],
+    );
+    await refs.removeNewThreadDraft(_project.id, id);
+    await expectLater(
+      refs.completeFrozen(
+        operationId: operation,
+        accepted: false,
+        clearCurrent: false,
+        workspaceId: _project.id,
+        threadId: null,
+      ),
+      throwsA(isA<FileSystemException>()),
+    );
+    await refs.completeFrozen(
+      operationId: operation,
+      accepted: false,
+      clearCurrent: false,
+      workspaceId: _project.id,
+      threadId: null,
+    );
+    expect(disposals, 2);
+    await refs.close();
+    expect(disposals, 2);
+  });
+
+  test('Native preparation cancels its frozen operation before the queued transport is entered', () async {
+    final transport = _DraftTransport()..compactGate = Completer<void>();
+    final client = await _client(transport);
+    await client.conversations.session('thread').deliverWorkspace(_workspace());
+    final held = client.threadCommands.compactThread('lane-holder');
+    await transport.compactEntered.future;
+    final owner = client.drafts.composer('thread');
+    owner.updateDraft('cancel frozen preparation');
+    await owner.addLocalAttachments(['/keep-source.bin']);
+    final sending = owner.submit();
+    final id = owner.submissions.value.single.inputId;
+    final cancel = owner.cancelSubmission();
+    expect(transport.cancelledOperationIds, [id]);
+    expect(transport.promptCalls, 0);
+    transport.compactGate!.complete();
+    await held;
+    await sending;
+    await cancel;
+    expect(transport.promptCalls, 0);
+    expect(owner.submissions.value, isEmpty);
+  });
+
+  test(
+    'managed capture survives draft removal until the frozen send releases it',
+    () async {
+      final client = await _client(_DraftTransport());
+      final dir = await Directory.systemTemp.createTemp('managed-capture-');
+      addTearDown(() async {
+        if (await dir.exists()) await dir.delete(recursive: true);
+      });
+      final file = File('${dir.path}/virtual.txt');
+      await file.writeAsString('captured');
+      final capture = Object();
+      final lease = AttachmentFileLease(
+        dispose: () async {
+          await dir.delete(recursive: true);
+        },
+      )..retain(capture);
+      final owner = client.drafts.attachments as AttachmentReferencesImpl;
+      await owner.admitNewThread(
+        workspaceId: _project.id,
+        mode: ThreadModeId.auto,
+        sources: [AttachmentSource.localFile(file.path, lease: lease)],
+      );
+      await lease.release(capture);
+      final id = owner.state.newThread(_project.id).attachments.single.id;
+      final op = OperationId('managed-send');
+      owner.retainFrozen(
+        operationId: op,
+        binding: owner.newThreadBinding(_project.id),
+        attachmentIds: [id],
+      );
+      await owner.removeNewThreadDraft(_project.id, id);
+      expect(await file.exists(), isTrue);
+      await owner.completeFrozen(
+        operationId: op,
+        accepted: false,
+        clearCurrent: false,
+        workspaceId: _project.id,
+        threadId: null,
+      );
+      expect(await dir.exists(), isFalse);
+    },
+  );
+  for (final close in [false, true]) {
+    test(
+      'managed capture deletes on ${close ? 'destruction' : 'clear'}',
+      () async {
+        final client = await _client(_DraftTransport());
+        final dir = await Directory.systemTemp.createTemp('managed-clear-');
+        addTearDown(() async {
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+        final file = File('${dir.path}/virtual.txt');
+        await file.writeAsString('one');
+        final capture = Object();
+        final lease = AttachmentFileLease(
+          dispose: () async {
+            await dir.delete(recursive: true);
+          },
+        )..retain(capture);
+        final owner = client.drafts.attachments;
+        await owner.admitNewThread(
+          workspaceId: _project.id,
+          mode: ThreadModeId.auto,
+          sources: [AttachmentSource.localFile(file.path, lease: lease)],
+        );
+        await lease.release(capture);
+        if (close) {
+          await owner.close();
+        } else {
+          await owner.discardProject(_project.id);
+        }
+        expect(await dir.exists(), isFalse);
+      },
+    );
+  }
+  test(
+    'clipboard raw magic determines filename and MIME without RPC',
+    () async {
+      final transport = _DraftTransport();
+      final client = await _client(transport);
+      for (final sample in <(List<int>, String, String)>[
+        ([137, 80, 78, 71, 13, 10, 26, 10], 'png', 'image/png'),
+        ([255, 216, 255, 224], 'jpg', 'image/jpeg'),
+        ([71, 73, 70, 56, 57, 97], 'gif', 'image/gif'),
+        ([82, 73, 70, 70, 0, 0, 0, 0, 87, 69, 66, 80], 'webp', 'image/webp'),
+        ([66, 77, 0, 0], 'bmp', 'image/bmp'),
+      ]) {
+        final bytes = Uint8List.fromList(sample.$1);
+        await client.drafts.attachments.addNewThreadClipboard(
+          workspaceId: _project.id,
+          mode: ThreadModeId.auto,
+          pngBytes: bytes,
+        );
+        final ref = client.drafts.attachments.state
+            .newThread(_project.id)
+            .attachments
+            .last;
+        expect(ref.filename, 'clipboard-image.${sample.$2}');
+        expect(ref.mediaType, sample.$3);
+        expect((ref.source as BytesAttachmentSource).bytes, same(bytes));
+      }
+      expect(transport.attachmentRpcCalls, 0);
+    },
+  );
+
+  test('adding, pasting and removing references performs zero attachment RPC or capability admission', () async {
+    final transport = _DraftTransport();
+    final client = await _client(transport);
+    final attachments = client.drafts.attachments;
+    await attachments.admitNewThread(
+      workspaceId: _project.id,
+      mode: ThreadModeId.auto,
+      sources: const [
+        AttachmentSource.localFile('/missing/huge-video.mp4'),
+        AttachmentSource.remoteUrl('https://example.invalid/resource.bin'),
+      ],
+    );
+    final bytes = Uint8List.fromList([0, 1, 2]);
+    await attachments.addNewThreadClipboard(
+      workspaceId: _project.id,
+      mode: ThreadModeId.auto,
+      pngBytes: bytes,
+    );
+    final refs = attachments.state.newThread(_project.id).attachments;
+    expect(refs.map((item) => item.filename), [
+      'huge-video.mp4',
+      'resource.bin',
+      'clipboard-image.bin',
+    ]);
+    expect(refs.first.localPath, '/missing/huge-video.mp4');
+    expect((refs.last.source as BytesAttachmentSource).bytes, same(bytes));
+    expect(transport.attachmentRpcCalls, 0);
+    expect(transport.attachmentRpcCalls, 0);
+    await attachments.removeNewThreadDraft(_project.id, refs.first.id);
+    expect(attachments.state.newThread(_project.id).attachments, hasLength(2));
+    expect(transport.attachmentRpcCalls, 0);
+  });
+
   test(
     'pre-dispatch input and storage evidence survives until receipt',
     () async {
@@ -960,7 +1177,7 @@ void main() {
     await owner.submit();
     await owner.addLocalAttachments(['/child.bin']);
     expect(transport.promptCalls, 0);
-    expect(transport.admissionCalls, 0);
+    expect(transport.attachmentRpcCalls, 0);
     expect(owner.state.draft, '  子会话只读\n');
     expect(owner.state.attachments, isEmpty);
     expect(owner.state.isSubmissionPending, isFalse);
@@ -1079,80 +1296,6 @@ void main() {
     }
   });
 
-  test('new Thread attachments freeze the selected route and recover after rejection', () async {
-    final transport = _DraftTransport();
-    final staged = Completer<String?>();
-    final cleaned = <String>[];
-    final client = await _client(
-      transport,
-      stage: (_) => staged.future,
-      cleanup: (path) async => cleaned.add(path),
-    );
-    final owner = client.drafts.startDraft;
-    owner.updateDraft(_project.id, 'keep this draft');
-    owner.setModelIntent(ThreadModeId.auto, 'account', 'beta');
-    await client.drafts.attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/first.bin')],
-    );
-    await client.drafts.attachments.addNewThreadRemote(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      url: 'https://example.invalid/second.bin',
-    );
-    final paste = client.drafts.attachments.addNewThreadClipboard(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      pngBytes: Uint8List.fromList([1, 2, 3]),
-    );
-    owner.setModelIntent(ThreadModeId.auto, 'account', 'alpha');
-    staged.complete('/clipboard.png');
-    await paste;
-    expect(
-      transport.admissionContexts.map((context) {
-        final route = (context as NewThreadAttachmentAdmissionContext).route;
-        return (route.accountId, route.modelId, route.effort);
-      }),
-      List.filled(3, ('account', 'beta', 'high')),
-      reason: 'All sources use the selection at admission intent, including before staging',
-    );
-    expect(cleaned, ['/clipboard.png']);
-    final admitted = client.drafts.attachments.state
-        .newThread(_project.id)
-        .attachments;
-    transport.admissionFailure = const StudioFailure(
-      code: StudioFailureCode.invalidArgument,
-      message: 'Unsupported file media type',
-      retryable: false,
-      correlationId: 'rejected-file',
-    );
-    await client.drafts.attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/unsupported.bin')],
-    );
-    final rejected = client.drafts.attachments.state.newThread(_project.id);
-    expect(rejected.error, contains('Unsupported file media type'));
-    expect(rejected.attachments, admitted);
-    expect(owner.state.forProject(_project.id).text, 'keep this draft');
-    transport.admissionFailure = null;
-    await client.drafts.attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/supported.bin')],
-    );
-    final recovered = client.drafts.attachments.state.newThread(_project.id);
-    expect(recovered.error, isNull);
-    expect(recovered.attachments.length, 4);
-    final last =
-        transport.admissionContexts.last as NewThreadAttachmentAdmissionContext;
-    expect(last.route.modelId, 'alpha');
-    expect(transport.settingsWrites, 0);
-    await owner.discardProject(_project.id);
-    await _close(client, transport);
-  });
-
   test('actual composer preserves revision 9 text and attachments after revision 8 ACK', () async {
     final transport = _DraftTransport();
     final client = await _client(transport);
@@ -1187,13 +1330,11 @@ void main() {
 
     expect(input.text, '  submitted text\n');
     expect(transport.promptRouteRevision, 1);
-    expect(input.attachmentDraftIds, ['attachment-1-0']);
+    expect(input.attachmentIds.toList(), ['attachment-1-0']);
     expect(owner.state.draft, 'new text typed during submission');
     expect(owner.state.attachments.map((item) => item.id), ['attachment-2-0']);
     expect(owner.state.isSubmissionPending, isFalse);
-    expect(transport.removed, [
-      'attachment-1-0',
-    ], reason: 'Only the submitted attachment leaves staging after acceptance');
+    expect(transport.attachmentRpcCalls, 0);
     final operation = client.mutations.operations.single;
     expect(operation.observed, isTrue);
     expect(
@@ -1222,10 +1363,7 @@ void main() {
     expect(client.mutations.operations.single.effective, isTrue);
     expect(client.mutations.operations.single.durable, isFalse);
     await owner.discard();
-    expect(
-      transport.removed,
-      unorderedEquals(['attachment-1-0', 'attachment-2-0']),
-    );
+    expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
 
@@ -1343,7 +1481,7 @@ void main() {
 
     final input = await transport.promptEntered.future;
     expect(input.text, frozen.text);
-    expect(input.attachmentDraftIds, [frozen.attachments.single.id]);
+    expect(input.attachmentIds.toList(), [frozen.attachments.single.id]);
     transport.promptReply.complete(
       SubmitPromptReceipt(
         threadId: 'thread',
@@ -1371,7 +1509,8 @@ void main() {
       inputId: 'input',
       text: 'preview',
       attachments: [
-        AttachmentDraftView(
+        AttachmentRef(
+          source: const AttachmentSource.localFile('/fixture/file.png'),
           id: 'attachment',
           modality: AttachmentModalityView.image,
           mediaType: 'image/png',
@@ -1414,7 +1553,7 @@ void main() {
     final input = await transport.promptEntered.future;
     expect(input.inputId, isNot(failed.inputId));
     expect(input.text, 'frozen request');
-    expect(input.attachmentDraftIds, ['attachment-1-0']);
+    expect(input.attachmentIds.toList(), ['attachment-1-0']);
     expect(owner.state.draft, 'new editor text');
     expect(owner.submissions.value.single.inputId, input.inputId);
     transport.promptReply.complete(
@@ -1432,230 +1571,6 @@ void main() {
     );
     await _close(client, transport);
   });
-
-  test('closing immediately after attachment retry releases both owners once without dispatch', () async {
-    final transport = _DraftTransport();
-    final client = await _client(transport);
-    await client.conversations.session('thread').deliverWorkspace(_workspace());
-    final owner = client.drafts.composer('thread')
-      ..updateDraft('retry then close');
-    await owner.addLocalAttachments(['/retry-close.bin']);
-    await _rejectComposerSubmission(owner, transport);
-    final failed = owner.submissions.value.single;
-    final retry = owner.retrySubmission(failed.inputId);
-    final closing = owner.close();
-    await expectLater(retry, completes);
-    await closing;
-    expect(transport.promptCalls, 1);
-    expect(transport.removed, ['attachment-1-0']);
-  });
-
-  test(
-    'removing a failed echo releases only its frozen attachment owner',
-    () async {
-      final transport = _DraftTransport();
-      final client = await _client(transport);
-      await client.conversations
-          .session('thread')
-          .deliverWorkspace(_workspace());
-      final owner = client.drafts.composer('thread')
-        ..updateDraft('failed payload');
-      await owner.addLocalAttachments(['/same-path.bin']);
-      await _rejectComposerSubmission(owner, transport);
-      final failed = owner.submissions.value.single;
-      owner.updateDraft('new payload');
-      await owner.addLocalAttachments(['/same-path.bin']);
-      await owner.removeSubmission(failed.inputId);
-      expect(owner.submissions.value, isEmpty);
-      expect(owner.state.draft, 'new payload');
-      expect(owner.state.attachments.map((item) => item.id), [
-        'attachment-2-0',
-      ]);
-      expect(transport.removed, ['attachment-1-0']);
-      await _close(client, transport);
-    },
-  );
-
-  test(
-    'composer close joins a removal before the echo-removal callback',
-    () async {
-      final transport = _DraftTransport()
-        ..removeAttachmentEntered = Completer<void>()
-        ..removeAttachmentGate = Completer<void>()
-        ..removeAttachmentFailure = StateError('remove transport failed');
-      final client = await _client(transport);
-      await client.conversations
-          .session('thread')
-          .deliverWorkspace(_workspace());
-      final owner = client.drafts.composer('thread')
-        ..updateDraft('known failed payload');
-      await owner.addLocalAttachments(['/remove-close.bin']);
-      await _rejectComposerSubmission(owner, transport);
-      final inputId = owner.submissions.value.single.inputId;
-      Future<void>? closing;
-      var closeFinished = false;
-      final watch = owner.submissions.watch((items) {
-        if (items.isEmpty && closing == null) {
-          closing = owner.close().then((_) {
-            closeFinished = true;
-          });
-        }
-      });
-      final removal = owner.removeSubmission(inputId);
-      await transport.removeAttachmentEntered!.future;
-      expect(closing, isNotNull);
-      expect(closeFinished, isFalse);
-      transport.removeAttachmentGate!.complete();
-      await expectLater(removal, throwsA(isA<AttachmentCleanupUnresolved>()));
-      await expectLater(closing!, throwsA(isA<AttachmentCleanupUnresolved>()));
-      watch.cancel();
-      transport
-        ..removeAttachmentFailure = null
-        ..removeSucceeds = true;
-      await client.drafts.attachments.retryCleanup();
-    },
-  );
-
-  test('StartDraft close joins a removal registered before synchronous publication', () async {
-    final transport = _DraftTransport()
-      ..removeAttachmentEntered = Completer<void>()
-      ..removeAttachmentGate = Completer<void>();
-    final client = await _client(transport);
-    final owner = client.drafts.startDraft;
-    owner.updateDraft(_project.id, 'failed new-thread payload');
-    await client.drafts.attachments.admitNewThread(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      sources: [
-        const AttachmentDraftSource.localFile('/start-remove-close.bin'),
-      ],
-    );
-    final submitted = owner.submit(_project.id);
-    final request = await transport.startEntered.future;
-    transport.startEvents.add(
-      const NewThreadStartFailed(
-        StudioFailure(
-          code: StudioFailureCode.internal,
-          message: 'known creation failure',
-          retryable: false,
-          correlationId: 'start-remove-close',
-        ),
-      ),
-    );
-    expect(await submitted, isFalse);
-    Future<void>? closing;
-    var closeFinished = false;
-    final watch = owner.submissions.watch((values) {
-      if (values.isEmpty && closing == null) {
-        closing = owner.close().then((_) {
-          closeFinished = true;
-        });
-      }
-    });
-    final inputId = owner.submissions.value[_project.id]!.single.inputId;
-    final removal = owner.removeSubmission(_project.id, inputId);
-    await transport.removeAttachmentEntered!.future;
-    expect(closing, isNotNull);
-    expect(closeFinished, isFalse);
-    transport.removeAttachmentGate!.complete();
-    await removal;
-    await closing;
-    expect(closeFinished, isTrue);
-    watch.cancel();
-    await _close(client, transport);
-    expect(request.input.text, 'failed new-thread payload');
-  });
-
-  test('composer close joins a removal started before synchronous echo notification', () async {
-    final transport = _DraftTransport()
-      ..removeAttachmentEntered = Completer<void>()
-      ..removeAttachmentGate = Completer<void>()
-      ..removeAttachmentFailure = StateError('delete failed');
-    final client = await _client(transport);
-    await client.conversations.session('thread').deliverWorkspace(_workspace());
-    final owner = client.drafts.composer('thread')
-      ..updateDraft('removable failed input');
-    await owner.addLocalAttachments(['/remove-close.bin']);
-    await _rejectComposerSubmission(owner, transport);
-    final inputId = owner.submissions.value.single.inputId;
-    Future<void>? closing;
-    var closeFinished = false;
-    final watch = owner.submissions.watch((items) {
-      if (items.isEmpty && closing == null) {
-        closing = owner.close().then((_) {
-          closeFinished = true;
-        });
-      }
-    });
-    final removal = owner.removeSubmission(inputId);
-    await transport.removeAttachmentEntered!.future;
-    expect(closing, isNotNull);
-    expect(closeFinished, isFalse);
-    transport.removeAttachmentGate!.complete();
-    await expectLater(removal, throwsA(isA<AttachmentCleanupUnresolved>()));
-    await expectLater(closing!, throwsA(isA<AttachmentCleanupUnresolved>()));
-    expect(closeFinished, isFalse);
-    watch.cancel();
-    transport
-      ..removeAttachmentFailure = null
-      ..removeSucceeds = true;
-    await client.drafts.attachments.retryCleanup();
-    await expectLater(
-      _close(client, transport),
-      throwsA(isA<AttachmentCleanupUnresolved>()),
-    );
-  });
-
-  test(
-    'start close joins a failed echo removal registered before publication',
-    () async {
-      final transport = _DraftTransport()
-        ..removeAttachmentEntered = Completer<void>()
-        ..removeAttachmentGate = Completer<void>();
-      final client = await _client(transport);
-      final owner = client.drafts.startDraft;
-      owner.updateDraft(_project.id, 'new thread failed input');
-      await client.drafts.attachments.admitNewThread(
-        workspaceId: _project.id,
-        mode: ThreadModeId.auto,
-        sources: [const AttachmentDraftSource.localFile('/start-remove.bin')],
-      );
-      final submission = owner.submit(_project.id);
-      final request = await transport.startEntered.future;
-      transport.startEvents.add(
-        const NewThreadStartFailed(
-          StudioFailure(
-            code: StudioFailureCode.internal,
-            message: 'known creation failure',
-            retryable: false,
-            correlationId: 'start-remove-failure',
-          ),
-        ),
-      );
-      expect(await submission, isFalse);
-      Future<void>? closing;
-      var closeFinished = false;
-      final watch = owner.submissions.watch((values) {
-        if (values.isEmpty && closing == null) {
-          closing = owner.close().then((_) {
-            closeFinished = true;
-          });
-        }
-      });
-      final inputId = owner.submissions.value[_project.id]!.single.inputId;
-      final removal = owner.removeSubmission(_project.id, inputId);
-      await transport.removeAttachmentEntered!.future;
-      expect(closing, isNotNull);
-      expect(closeFinished, isFalse);
-      transport.removeAttachmentGate!.complete();
-      await removal;
-      await closing;
-      expect(closeFinished, isTrue);
-      watch.cancel();
-      await _close(client, transport);
-      expect(request.input.text, 'new thread failed input');
-    },
-  );
 
   test(
     'independent composer drafts submit through the existing lane in order',
@@ -1696,7 +1611,7 @@ void main() {
         'second payload',
       ]);
       expect(secondInput.inputId, isNot(firstInput.inputId));
-      expect(secondInput.attachmentDraftIds, ['attachment-2-0']);
+      expect(secondInput.attachmentIds.toList(), ['attachment-2-0']);
       expect(owner.state.draft, isEmpty);
 
       transport.secondPromptReply!.complete(
@@ -1830,7 +1745,7 @@ void main() {
     await client.drafts.attachments.admitNewThread(
       workspaceId: _project.id,
       mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/one.bin')],
+      sources: [const AttachmentSource.localFile('/one.bin')],
     );
     final submission = owner.submit(_project.id);
     owner.setServiceTierIntent(ThreadModeId.auto, null);
@@ -1888,7 +1803,7 @@ void main() {
     await client.drafts.attachments.admitNewThread(
       workspaceId: _project.id,
       mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/two.bin')],
+      sources: [const AttachmentSource.localFile('/two.bin')],
     );
     final thread = _thread('new-thread');
     transport.startReply.complete(
@@ -1905,7 +1820,7 @@ void main() {
     expect(owner.state.preparations, isEmpty);
 
     expect(request.input.text, 'first request');
-    expect(request.input.attachmentDraftIds, ['attachment-1-0']);
+    expect(request.input.attachmentIds.toList(), ['attachment-1-0']);
     expect(
       (request.delegationMode, request.delegationPreference),
       (DelegationMode.automatic, DelegationPreference.fast),
@@ -1959,12 +1874,9 @@ void main() {
           .map((item) => item.id),
       ['attachment-2-0'],
     );
-    expect(transport.removed, ['attachment-1-0']);
+    expect(transport.attachmentRpcCalls, 0);
     await owner.discardProject(_project.id);
-    expect(
-      transport.removed,
-      unorderedEquals(['attachment-1-0', 'attachment-2-0']),
-    );
+    expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
 
@@ -2496,7 +2408,7 @@ void main() {
           input: const StudioPromptInput(
             inputId: 'standalone-worktree',
             text: 'must not enter a worktree',
-            attachmentDraftIds: [],
+            attachments: [],
           ),
           mode: ThreadModeId.auto,
           workspaceMode: 'worktree',
@@ -2531,7 +2443,7 @@ void main() {
     await client.drafts.attachments.admitNewThread(
       workspaceId: _project.id,
       mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/one.bin')],
+      sources: [const AttachmentSource.localFile('/one.bin')],
     );
     final submitted = owner.submit(_project.id);
     final request = await transport.startEntered.future;
@@ -2596,9 +2508,7 @@ void main() {
       owner.submissions.value[_project.id]!.single.inputId,
     );
     await owner.discardProject(_project.id);
-    expect(transport.removed, [
-      'attachment-1-0',
-    ], reason: 'removing the failed echo releases its frozen attachment owner');
+    expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
 
@@ -2820,7 +2730,7 @@ void main() {
     const blockerInput = StudioPromptInput(
       inputId: 'earlier-input',
       text: 'earlier command',
-      attachmentDraftIds: [],
+      attachments: [],
     );
     final blocker = client.threadCommands.submitComposer(
       'thread',
@@ -2867,7 +2777,7 @@ void main() {
       owner.submissions.value.single.attachments.single.id,
       'attachment-1-0',
     );
-    expect(transport.removed, isEmpty);
+    expect(transport.attachmentRpcCalls, 0);
     await owner.discard();
     await _close(client, transport);
   });
@@ -2893,7 +2803,7 @@ void main() {
     final input = await transport.promptEntered.future;
     expect(input.inputId, echo.inputId);
     expect(input.text, 'send without display observation');
-    expect(input.attachmentDraftIds, ['attachment-1-0']);
+    expect(input.attachmentIds.toList(), ['attachment-1-0']);
     transport.promptReply.complete(
       SubmitPromptReceipt(
         threadId: 'thread',
@@ -2939,7 +2849,7 @@ void main() {
     final submission = owner.retrySubmission(failedInputId);
     final input = await transport.promptEntered.future;
     expect(transport.promptCalls, 2);
-    expect(input.attachmentDraftIds, ['attachment-1-0']);
+    expect(input.attachmentIds.toList(), ['attachment-1-0']);
     transport.promptReply.complete(
       SubmitPromptReceipt(
         threadId: 'thread',
@@ -2977,77 +2887,19 @@ void main() {
     expect(transport.promptCalls, 1);
     await owner.discard();
     expect(
-      transport.removed,
-      isEmpty,
+      transport.attachmentRpcCalls,
+      0,
       reason: 'Discarding the visible draft cannot release an unknown submission owner',
     );
     await owner.close();
     await _close(client, transport);
   });
 
-  test('actual attachment cleanup failure retains ownership until explicit successful retry', () async {
-    final transport = _DraftTransport();
-    final client = await _client(transport);
-    await client.conversations.session('thread').deliverWorkspace(_workspace());
-    final owner = client.drafts.composer('thread');
-    await owner.addLocalAttachments(['/payload.bin']);
-    transport.removeSucceeds = false;
-    await owner.discard();
-    expect(client.drafts.attachments.unresolvedAttachmentIds, [
-      'attachment-1-0',
-    ]);
-    transport.removeSucceeds = true;
-    await client.drafts.attachments.retryCleanup();
-    expect(client.drafts.attachments.unresolvedAttachmentIds, isEmpty);
-    await _close(client, transport);
-  });
-
-  test('closed actual attachment owner retries cleanup without reopening admissions', () async {
-    final transport = _DraftTransport();
-    var staged = 0;
-    final client = await _client(
-      transport,
-      stage: (_) async {
-        staged += 1;
-        return '/unexpected-staging.png';
-      },
-    );
-    await client.conversations.session('thread').deliverWorkspace(_workspace());
-    final owner = client.drafts.composer('thread');
-    await owner.addLocalAttachments(['/payload.bin']);
-    transport.removeSucceeds = false;
-    await owner.discard();
-    final closing = client.drafts.attachments.close();
-    await expectLater(closing, throwsA(isA<AttachmentCleanupUnresolved>()));
-    expect(identical(closing, client.drafts.attachments.close()), isTrue);
-
-    transport.removeSucceeds = true;
-    await client.drafts.attachments.retryCleanup();
-    expect(client.drafts.attachments.unresolvedAttachmentIds, isEmpty);
-    await owner.addLocalAttachments(['/forbidden.bin']);
-    await owner.addClipboardImage(Uint8List.fromList([1, 2, 3]));
-    expect(transport.admissionCalls, 1);
-    expect(staged, 0);
-    expect(
-      identical(closing, client.drafts.attachments.close()),
-      isTrue,
-      reason: 'Explicit cleanup does not rewrite the original close result',
-    );
-    await client.close(budget: ClientCloseBudget(const Duration(seconds: 30)));
-  });
-
   test(
     'sealing attachment admissions preserves frozen submission completion',
     () async {
       final transport = _DraftTransport();
-      var staged = 0;
-      final client = await _client(
-        transport,
-        stage: (_) async {
-          staged += 1;
-          return '/unexpected-staging.png';
-        },
-      );
+      final client = await _client(transport);
       final session = client.conversations.session('thread');
       await session.deliverWorkspace(_workspace());
       final owner = client.drafts.composer('thread');
@@ -3058,8 +2910,7 @@ void main() {
       await client.drafts.attachments.close();
       await owner.addLocalAttachments(['/forbidden.bin']);
       await owner.addClipboardImage(Uint8List.fromList([1, 2, 3]));
-      expect(transport.admissionCalls, 1);
-      expect(staged, 0);
+      expect(transport.attachmentRpcCalls, 0);
 
       await session.deliverWorkspace(
         _workspace(
@@ -3084,172 +2935,10 @@ void main() {
       await submission;
       expect(owner.state.draft, isEmpty);
       expect(owner.state.attachments, isEmpty);
-      expect(transport.removed, ['attachment-1-0']);
+      expect(transport.attachmentRpcCalls, 0);
       await _close(client, transport);
     },
   );
-
-  test('Client cleanup retry preserves a pending attachment close with empty failure maps', () async {
-    final transport = _DraftTransport();
-    final stageEntered = Completer<void>();
-    final staged = Completer<String?>();
-    final cleanupEntered = Completer<String>();
-    final cleaned = Completer<void>();
-    final client = await _client(
-      transport,
-      stage: (_) {
-        stageEntered.complete();
-        return staged.future;
-      },
-      cleanup: (path) {
-        cleanupEntered.complete(path);
-        return cleaned.future;
-      },
-    );
-    final admission = client.drafts.attachments.addNewThreadClipboard(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      pngBytes: Uint8List.fromList([1, 2, 3]),
-    );
-    addTearDown(() async {
-      final attachmentClosing = client.drafts.attachments.close();
-      if (!staged.isCompleted) staged.complete('/clipboard-staging.png');
-      if (!cleaned.isCompleted) cleaned.complete();
-      await admission;
-      await attachmentClosing;
-      await client.close(
-        budget: ClientCloseBudget(const Duration(seconds: 30)),
-      );
-      await client.retryCleanup(
-        budget: ClientCloseBudget(const Duration(seconds: 30)),
-      );
-    });
-    await stageEntered.future;
-    expect(client.drafts.attachments.unresolvedAttachmentIds, isEmpty);
-    expect(client.drafts.attachments.unresolvedStagingPaths, isEmpty);
-
-    final exhaustedBudget = ClientCloseBudget(Duration.zero);
-    final closing = client.close(budget: exhaustedBudget);
-    final firstReport = await closing;
-    expect(firstReport.complete, isFalse);
-    expect(
-      firstReport.unresolved.map((entry) => entry.owner),
-      contains('drafts'),
-    );
-    expect(staged.isCompleted, isFalse);
-
-    // The retry's attachment task can return immediately because there are
-    // no recorded failures yet. It must still join the original staging task.
-    final pendingStageReport = await client.retryCleanup(
-      budget: exhaustedBudget,
-    );
-    expect(pendingStageReport.complete, isFalse);
-    expect(
-      pendingStageReport.unresolved.map((entry) => entry.owner),
-      contains('drafts'),
-    );
-    expect(client.drafts.attachments.unresolvedAttachmentIds, isEmpty);
-    expect(client.drafts.attachments.unresolvedStagingPaths, isEmpty);
-    expect(identical(closing, client.close(budget: exhaustedBudget)), isTrue);
-
-    staged.complete('/clipboard-staging.png');
-    expect(await cleanupEntered.future, '/clipboard-staging.png');
-    expect(
-      transport.admissionCalls,
-      0,
-      reason: 'Exit sealed native admissions before late staging completed',
-    );
-    final pendingCleanupReport = await client.retryCleanup(
-      budget: exhaustedBudget,
-    );
-    expect(pendingCleanupReport.complete, isFalse);
-    expect(
-      pendingCleanupReport.unresolved.map((entry) => entry.owner),
-      contains('drafts'),
-    );
-
-    cleaned.complete();
-    await admission;
-    final finalReport = await client.retryCleanup(
-      budget: ClientCloseBudget(const Duration(seconds: 30)),
-    );
-    expect(finalReport.complete, isTrue);
-    expect(client.unresolvedResources, isEmpty);
-    expect(
-      firstReport.complete,
-      isFalse,
-      reason: 'A later retry does not rewrite the original deadline report',
-    );
-  });
-
-  test(
-    'actual attachment close joins late clipboard staging and its file cleanup',
-    () async {
-      final transport = _DraftTransport();
-      final staged = Completer<String?>();
-      final cleanupStarted = Completer<String>();
-      final cleaned = Completer<void>();
-      final client = await _client(
-        transport,
-        stage: (_) => staged.future,
-        cleanup: (path) {
-          cleanupStarted.complete(path);
-          return cleaned.future;
-        },
-      );
-      final admission = client.drafts.attachments.addNewThreadClipboard(
-        workspaceId: _project.id,
-        mode: ThreadModeId.auto,
-        pngBytes: Uint8List.fromList([1, 2, 3]),
-      );
-      var closed = false;
-      final closing = client.drafts.attachments.close().then((_) {
-        closed = true;
-      });
-      expect(closed, isFalse);
-      staged.complete('/clipboard-staging.png');
-      expect(await cleanupStarted.future, '/clipboard-staging.png');
-      expect(
-        closed,
-        isFalse,
-        reason: 'Native clipboard staging cleanup is still in flight',
-      );
-      cleaned.complete();
-      await admission;
-      await closing;
-      expect(transport.admissionCalls, 0);
-      await _close(client, transport);
-    },
-  );
-
-  test('clipboard staging cleanup failure remains owned through close and explicit retry', () async {
-    final transport = _DraftTransport();
-    var cleanupSucceeds = false;
-    final client = await _client(
-      transport,
-      stage: (_) async => '/clipboard-staging.png',
-      cleanup: (path) async {
-        if (!cleanupSucceeds) throw StateError('staging file is still in use');
-      },
-    );
-    await client.drafts.attachments.addNewThreadClipboard(
-      workspaceId: _project.id,
-      mode: ThreadModeId.auto,
-      pngBytes: Uint8List.fromList([1, 2, 3]),
-    );
-    expect(client.drafts.attachments.unresolvedStagingPaths, [
-      '/clipboard-staging.png',
-    ]);
-    await client.drafts.attachments.discardProject(_project.id);
-    await expectLater(
-      client.drafts.attachments.close(),
-      throwsA(isA<AttachmentCleanupUnresolved>()),
-    );
-    cleanupSucceeds = true;
-    await client.drafts.attachments.retryCleanup();
-    expect(client.drafts.attachments.unresolvedStagingPaths, isEmpty);
-    await client.close(budget: ClientCloseBudget(const Duration(seconds: 30)));
-  });
 
   test('project recovery and exact child issues still permit healthy root selection, history and accepted submit', () async {
     final transport = _DraftTransport();
@@ -3430,7 +3119,7 @@ void main() {
         await client.drafts.attachments.admitNewThread(
           workspaceId: _project.id,
           mode: ThreadModeId.auto,
-          sources: [const AttachmentDraftSource.localFile('/retry.bin')],
+          sources: [const AttachmentSource.localFile('/retry.bin')],
         );
         final submit = owner.submit(_project.id);
         final attachedId =
@@ -3486,7 +3175,7 @@ void main() {
         final request = await transport.startEntered.future;
         expect(transport.startCalls, 1);
         expect(request.input.text, 'retry after queued recovery rejection');
-        expect(request.input.attachmentDraftIds, [attachedId]);
+        expect(request.input.attachmentIds.toList(), [attachedId]);
         final thread = _thread('recovered-start');
         transport.startReply.complete(
           StartNewThreadResult(
@@ -3571,7 +3260,7 @@ void main() {
     await client.drafts.attachments.admitNewThread(
       workspaceId: _project.id,
       mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/application.bin')],
+      sources: [const AttachmentSource.localFile('/application.bin')],
     );
     expect(await owner.submit(_project.id), isFalse);
     expect(transport.startCalls, 0);
@@ -3653,7 +3342,7 @@ void main() {
     await client.drafts.attachments.admitNewThread(
       workspaceId: _project.id,
       mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/request.bin')],
+      sources: [const AttachmentSource.localFile('/request.bin')],
     );
     final attachedId = client.drafts.attachments.state
         .newThread(_project.id)
@@ -3826,7 +3515,7 @@ void main() {
         const StudioPromptInput(
           inputId: 'blocked-command',
           text: 'must not reach the backend',
-          attachmentDraftIds: [],
+          attachments: [],
         ),
         expectedModelRouteRevision: 1,
       );
@@ -3909,7 +3598,7 @@ void main() {
             const StudioPromptInput(
               inputId: 'closed-input',
               text: 'never dispatched',
-              attachmentDraftIds: [],
+              attachments: [],
             ),
             expectedModelRouteRevision: 1,
           ),
@@ -3994,7 +3683,7 @@ void main() {
         const StudioPromptInput(
           inputId: 'storage-blocked-command',
           text: 'must remain unsubmitted',
-          attachmentDraftIds: [],
+          attachments: [],
         ),
         expectedModelRouteRevision: 1,
       );
@@ -4058,7 +3747,7 @@ void main() {
     final retry = owner.retrySubmission(failed.inputId);
     final input = await transport.promptEntered.future;
     expect(input.text, 'retry after storage resumes');
-    expect(input.attachmentDraftIds, [frozenAttachmentId]);
+    expect(input.attachmentIds.toList(), [frozenAttachmentId]);
     expect(transport.promptCalls, 1);
     await session.deliverWorkspace(
       _workspace(
@@ -4143,7 +3832,7 @@ void main() {
     expect(owner.submissions.value, isEmpty);
     expect(owner.state.draft, 'new local text');
     expect(owner.state.attachments, isEmpty);
-    expect(transport.removed, ['attachment-1-0']);
+    expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
 
@@ -4155,7 +3844,7 @@ void main() {
     await client.drafts.attachments.admitNewThread(
       workspaceId: _project.id,
       mode: ThreadModeId.auto,
-      sources: [const AttachmentDraftSource.localFile('/start-unknown.bin')],
+      sources: [const AttachmentSource.localFile('/start-unknown.bin')],
     );
     final submitted = owner.submit(_project.id);
     await transport.startEntered.future;
@@ -4173,7 +3862,7 @@ void main() {
       client.drafts.attachments.state.newThread(_project.id).attachments,
       isEmpty,
     );
-    expect(transport.removed, ['attachment-1-0']);
+    expect(transport.attachmentRpcCalls, 0);
     await _close(client, transport);
   });
 
@@ -4221,8 +3910,8 @@ void main() {
       StudioFailureReason.childThreadRequiresParentScheduling,
     );
     expect(
-      transport.removed,
-      isEmpty,
+      transport.attachmentRpcCalls,
+      0,
       reason: 'Rejected admission keeps the frozen attachment references',
     );
     await owner.discard();

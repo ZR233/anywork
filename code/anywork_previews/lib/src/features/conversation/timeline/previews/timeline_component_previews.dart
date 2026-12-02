@@ -658,6 +658,33 @@ Widget timelineAttachmentsPreview() => _timelinePreviewHost(
   ]),
 );
 
+@Preview(
+  name: '附件 / Snapshot 与 Location',
+  group: 'Timeline · 资源纯视图',
+  size: Size(720, 620),
+)
+@Preview(name: '附件 / 存储类型窄窗', group: 'Timeline · 资源纯视图', size: Size(360, 720))
+Widget timelineAttachmentStoragePreview() => _timelinePreviewHost(
+  SingleChildScrollView(
+    child: TimelineAttachmentsView(
+      attachments: [
+        TimelinePreviewFixtures.imageAttachment,
+        ...TimelinePreviewFixtures.locationAttachments,
+      ],
+      errors: const {'preview-workspace-location': '文件缺失或不可达'},
+      imageBuilder: (attachment) => TimelineImageView(
+        itemId: 'preview-storage',
+        attachment: attachment,
+        isTool: false,
+        active: true,
+        imageIdentity: ('preview-storage', attachment.id),
+        bytes: TimelinePreviewFixtures.imageBytes,
+      ),
+      onSave: (_) {},
+    ),
+  ),
+);
+
 @Preview(name: '正文 / Markdown', group: 'Timeline · 历史组件', size: Size(720, 320))
 Widget timelineMarkdownPreview() => _timelinePreviewHost(
   TimelineMarkdown(

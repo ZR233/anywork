@@ -22,6 +22,7 @@ class AcpConversationComposerView extends StatefulWidget {
     required this.onDraftChanged,
     required this.onSubmit,
     required this.onInterrupt,
+    this.onCancelPreparation,
     required this.onPickLocalAttachments,
     required this.onAddRemoteAttachment,
     required this.onRemoveAttachment,
@@ -35,6 +36,7 @@ class AcpConversationComposerView extends StatefulWidget {
   final ValueChanged<String> onDraftChanged;
   final VoidCallback onSubmit;
   final VoidCallback onInterrupt;
+  final VoidCallback? onCancelPreparation;
   final Future<void> Function(List<ModelInputCapabilityView>)
   onPickLocalAttachments;
   final Future<void> Function(String url) onAddRemoteAttachment;
@@ -204,19 +206,25 @@ class _AcpConversationComposerViewState
         buttonKey: ValueKey(
           AcpViewKeyValues.composerPrimaryAction(state.threadId),
         ),
-        state: state.submitting || state.interrupting
+        state: state.submitting && !state.isRunning
+            ? ComposerActionButtonState.stop
+            : state.submitting || state.interrupting
             ? ComposerActionButtonState.busy
             : state.isRunning
             ? ComposerActionButtonState.stop
             : ComposerActionButtonState.send,
-        tooltip: state.interrupting
+        tooltip: state.submitting && !state.isRunning
+            ? l10n.composerCancelPreparation
+            : state.interrupting
             ? l10n.acpStatusStopping
             : state.isRunning
             ? l10n.acpComposerInterruptTooltip
             : state.submitting
             ? l10n.acpComposerBlockerSending
             : blockerText ?? l10n.acpComposerSendTooltip,
-        onPressed: state.isRunning
+        onPressed: state.submitting && !state.isRunning
+            ? widget.onCancelPreparation
+            : state.isRunning
             ? state.canInterrupt
                   ? widget.onInterrupt
                   : null

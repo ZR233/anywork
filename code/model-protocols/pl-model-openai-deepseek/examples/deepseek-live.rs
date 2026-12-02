@@ -87,7 +87,11 @@ async fn main() -> ExampleResult {
                     endpoint: &endpoint,
                     model_headers: &Default::default(),
                     input: &input,
-                    bytes: &bytes,
+                    source: pl_model_wire::files::VerifiedSource::from_bytes(
+                        input.attachment_id.clone(),
+                        input.media_type.clone(),
+                        bytes,
+                    )?,
                     now: SystemTime::now()
                         .duration_since(UNIX_EPOCH)?
                         .as_secs()

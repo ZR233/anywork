@@ -2,7 +2,7 @@ import 'package:anywork_client/studio_client.dart';
 
 import '../../../../domain/models/composer_primary_action.dart';
 
-enum ComposerClipboardFailure { unsupportedImage, readFailed }
+enum ComposerClipboardFailure { readFailed }
 
 /// Immutable input projection. Execution facts and editable content have
 /// different owners; only this projection decides the meaning of the main action.
@@ -12,8 +12,6 @@ final class ComposerInputState {
     required this.enabled,
     this.draftText,
     this.inputCapabilities = const [],
-    this.targetDiagnostic,
-    this.additionalDiagnostics = const [],
     this.execution,
     this.continuation,
     this.continuationAccepted = false,
@@ -23,6 +21,7 @@ final class ComposerInputState {
     this.stopCommand,
     this.queuedStopStartedAtMs,
     this.submissionLocked = false,
+    this.preparingOperationId,
     required this.nowMs,
   });
 
@@ -31,8 +30,6 @@ final class ComposerInputState {
   String get text => draftText ?? composer.draft;
   final bool enabled;
   final List<ModelInputCapabilityView> inputCapabilities;
-  final ComposerTargetDiagnostic? targetDiagnostic;
-  final List<ComposerTargetDiagnostic> additionalDiagnostics;
   final AgentExecutionView? execution;
   final ContinuationView? continuation;
   final bool continuationAccepted;
@@ -42,6 +39,7 @@ final class ComposerInputState {
   final CommandStatus? stopCommand;
   final int? queuedStopStartedAtMs;
   final bool submissionLocked;
+  final String? preparingOperationId;
   final int nowMs;
 
   static const stopUnconfirmedAfter = Duration(seconds: 15);

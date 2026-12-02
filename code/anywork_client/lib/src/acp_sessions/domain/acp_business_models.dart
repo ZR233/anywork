@@ -480,11 +480,15 @@ final class AcpMessageEntryChangeView extends AcpEntryChangeView {
     required this.part,
     required this.kind,
     required Iterable<AcpContentChunkView> chunks,
+    this.operationId,
   }) : chunks = List.unmodifiable(chunks);
 
   final int part;
   final AcpEntryKindView kind;
   final List<AcpContentChunkView> chunks;
+
+  /// Identity of the local Composer command that created this user entry.
+  final String? operationId;
 }
 
 final class AcpToolEntryChangeView extends AcpEntryChangeView {

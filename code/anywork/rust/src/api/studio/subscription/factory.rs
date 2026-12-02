@@ -177,7 +177,7 @@ pub(crate) mod tests {
                         input: StudioPromptInput {
                             input_id: INITIAL_INPUT.into(),
                             text: INITIAL_PROMPT.into(),
-                            attachment_draft_ids: Vec::new(),
+                            attachments: Vec::new(),
                         },
                         mode: ThreadModeId::auto().as_str().into(),
                         route: NewThreadModelRoute {
@@ -237,7 +237,7 @@ pub(crate) mod tests {
                         input: StudioPromptInput {
                             input_id: FOLLOWUP_INPUT.into(),
                             text: FOLLOWUP_PROMPT.into(),
-                            attachment_draft_ids: Vec::new(),
+                            attachments: Vec::new(),
                         },
                         expected_model_route_revision: snapshot
                             .model_route

@@ -62,6 +62,16 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
           submissions: submissions,
           input: ComposerInputState(
             composer: thread.composer,
+            preparingOperationId:
+                submissions
+                    .where(
+                      (item) => item.phase == ComposerSubmissionPhase.sending,
+                    )
+                    .lastOrNull
+                    ?.inputId ??
+                (thread.composer.isSubmissionPending
+                    ? thread.composer.inputId
+                    : null),
             enabled:
                 owner != null &&
                 !thread.executionClosed &&
@@ -75,7 +85,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
             failure: thread.operationFailure,
             stopCommand: thread.stopCommand,
             queuedStopStartedAtMs: thread.queuedStopStartedAtMs,
-            targetDiagnostic: thread.targetDiagnostic,
             inputCapabilities: model?.inputCapabilities ?? const [],
             nowMs:
                 _expiredStopStartedAtMs == thread.stopCommand?.startedAtMs &&
@@ -120,11 +129,6 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
             draftText: start.draftText,
             enabled: start.canEdit,
             submissionLocked: start.submitting,
-            targetDiagnostic: start.targetDiagnostic,
-            additionalDiagnostics: [
-              for (final item in start.diagnostics)
-                if (item != start.targetDiagnostic) item,
-            ],
             blocker: start.recoveryIssue == null
                 ? null
                 : ComposerRecoveryBlocker(start.recoveryIssue!),
@@ -216,6 +220,17 @@ class ComposerViewModel extends _$ComposerViewModel implements ComposerActions {
         _run(() async {
           await owner.submit(workspaceId);
         });
+    }
+  }
+
+  @override
+  void cancelPreparation() {
+    switch (target) {
+      case ThreadComposerTarget(:final threadId):
+        final owner = _client.drafts.existingComposer(threadId);
+        if (owner != null) _run(owner.cancelSubmission);
+      case StartComposerTarget(:final workspaceId):
+        _run(() => _client.drafts.startDraft.cancelSubmission(workspaceId));
     }
   }
 

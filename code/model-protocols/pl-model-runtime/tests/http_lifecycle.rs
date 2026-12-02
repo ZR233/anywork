@@ -37,13 +37,13 @@ fn runtime_with_endpoint(endpoint: pl_model_wire::protocol::ProtocolEndpoint) ->
         .binding
         .set_transport(ModelTransportProfile::responses_http());
     model.extra.capabilities.web_search = true;
-    ModelRuntime::bind(
+    ModelRuntime::bind_with_files(
         "fixture",
         endpoint,
         model,
         &pl_model_openai_wire::OPENAI_WIRE_CODEC,
         pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-        None,
+        &pl_model_openai_wire::files::OpenAiFiles::new(),
     )
     .unwrap()
 }

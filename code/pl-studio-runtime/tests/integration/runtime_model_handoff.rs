@@ -142,7 +142,7 @@ async fn active_root_route_save_then_submit_summarizes_source_after_tool_cancell
                     input: StudioPromptInput {
                         input_id: format!("input-{NEW_INPUT}"),
                         text: NEW_INPUT.into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     expected_model_route_revision: selected.revision,
                 },

@@ -225,7 +225,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
                 input: StudioPromptInput {
                     input_id: "input-conflicting-worktree".into(),
                     text: "must not reach a model".into(),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
                 route: pl_studio_runtime::NewThreadModelRoute {
@@ -314,28 +314,7 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
             model_id: support::MODEL.into(),
             effort: None,
         };
-        let drafts = env
-            .runtime
-            .admit_attachment_drafts(pl_studio_runtime::AdmitAttachmentDraftsRequest {
-                context: pl_studio_runtime::StudioAttachmentAdmissionContext::NewThread {
-                    route: route.clone(),
-                },
-                sources: vec![
-                    pl_studio_runtime::StudioAttachmentDraftSource::LocalFile {
-                        path: source.to_string_lossy().into_owned(),
-                    },
-                ],
-            })
-            .await?;
-        let draft = drafts
-            .drafts
-            .first()
-            .context("admitted initial attachment")?;
-        std::fs::remove_file(
-            env.home
-                .join("data/temp/attachment-drafts")
-                .join(&draft.draft_id),
-        )?;
+        std::fs::remove_file(&source)?;
         let progress = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let recorded = progress.clone();
         let failure = env
@@ -347,7 +326,10 @@ async fn failed_root_preparation_preserves_original_resources_and_reports_cause(
                     input: StudioPromptInput {
                         input_id: "input-rejected-initial".into(),
                         text: "must not reach a model".into(),
-                        attachment_draft_ids: vec![draft.draft_id.clone()],
+                        attachments: vec![pl_studio_runtime::ComposerAttachmentSource::LocalFile {
+                            path: source,
+                            security_bookmark: None,
+                        }],
                     },
                     mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
                     route,
@@ -563,7 +545,7 @@ async fn parent_send_confirms_cold_clean_dirty_and_legacy_child_bindings() -> Re
                         input: StudioPromptInput {
                             input_id: "input-cold-resume-parent".into(),
                             text: "cold-resume-parent".into(),
-                            attachment_draft_ids: vec![],
+                            attachments: vec![],
                         },
                         expected_model_route_revision: parent
                             .model_route
@@ -974,7 +956,7 @@ async fn factory_missing_error_stays_typed_and_recovery_never_calls_missing_deta
                     input: StudioPromptInput {
                         input_id: "input-missing-identity-rejected".into(),
                         text: "must not execute in the missing workspace".into(),
-                        attachment_draft_ids: vec![],
+                        attachments: vec![],
                     },
                     expected_model_route_revision: original_snapshot
                         .model_route

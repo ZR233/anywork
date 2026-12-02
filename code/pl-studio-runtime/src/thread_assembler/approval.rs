@@ -70,7 +70,7 @@ pub(crate) fn execution_routes_authorize(
             pl_tool::exec::parse_and_validate_stdin_input(input.content())
                 .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
         }
-        pl_tool::workspace_file::TOOL_APPLY_PATCH => {}
+        pl_tool::workspace_file::TOOL_APPLY_PATCH | pl_tool_transfer::TRANSFER_FILE_TOOL => {}
         _ => return Ok(false),
     }
     Ok(true)

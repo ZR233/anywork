@@ -3,15 +3,12 @@ import 'dart:async';
 import 'package:anywork/src/app/app_graph.dart';
 import 'package:anywork/src/app/studio_startup_host.dart';
 import 'package:anywork/src/infrastructure/demo/studio_demo_api.dart';
-import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork_client/accounts_ports.dart';
 import 'package:anywork_client/acp_ports.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:anywork_client/statistics_ports.dart';
 import 'package:anywork_client/studio_client.dart';
-
-import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
@@ -140,7 +137,6 @@ AppGraph testAppGraph({
   AcpPort? acpPort,
   AcpBusinessPort? acpBusinessPort,
   StudioStartupHost? startupHost,
-  ClipboardImageStager? clipboardImageStager,
 }) {
   final root = _transportRoot(transport);
   return AppGraph(
@@ -158,7 +154,6 @@ AppGraph testAppGraph({
     acpPort: acpPort,
     acpBusinessPort: acpBusinessPort,
     startupHost: startupHost,
-    clipboardImageStager: clipboardImageStager,
   );
 }
 
@@ -169,8 +164,6 @@ AnyworkClient testAnyworkClient({
   MutationBoard? mutationBoard,
   AccountDomainResources? accountDomains,
   AcpBusinessPort? acpBusinessPort,
-  Future<String?> Function(Uint8List)? clipboardImageStager,
-  Future<void> Function(String)? clipboardImageCleanup,
   StudioUpdateApi? updateApi,
   bool updatesEnabled = false,
   int Function()? threadCommandsClock,
@@ -188,8 +181,6 @@ AnyworkClient testAnyworkClient({
     mutationBoard: mutationBoard,
     accountDomains: accountDomains,
     acpBusinessPort: acpBusinessPort,
-    clipboardImageStager: clipboardImageStager,
-    clipboardImageCleanup: clipboardImageCleanup,
     updateApi: updateApi,
     updatesEnabled: updatesEnabled,
     threadCommandsClock: threadCommandsClock,

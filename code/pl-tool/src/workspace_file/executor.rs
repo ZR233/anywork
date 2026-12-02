@@ -171,6 +171,17 @@ impl ExecutorWorkspaceFileBackend {
         }
         Ok(target)
     }
+    /// Resolves a confined write destination and enforces its frozen workspace write scope.
+    pub async fn resolve_write_path(
+        &self,
+        path: &str,
+    ) -> std::result::Result<TargetPath, WorkspaceFileError> {
+        let target = self.resolve_query_path(path, false).await?;
+        self.ensure_writable(&target)
+            .await
+            .map_err(|error| WorkspaceFileError::Policy(error.to_string()))?;
+        Ok(target)
+    }
     pub async fn inspect_path(
         &self,
         path: String,

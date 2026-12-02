@@ -21,11 +21,21 @@ pub struct ProtocolRegistry<'a> {
 impl<'a> ProtocolRegistry<'a> {
     pub fn new(adapters: &'a [&'static Adapter]) -> Result<Self> {
         let mut ids = std::collections::BTreeSet::new();
+        let mut upload_ids = std::collections::BTreeSet::new();
         for adapter in adapters {
             if !ids.insert(&adapter.id) {
                 return Err(PureError::ConfigError(format!(
                     "duplicate model protocol: {}",
                     adapter.id
+                )));
+            }
+            if let Some(service) = adapter.file_upload
+                && (service.id == pl_model_wire::protocol::FileUploadCapability::NONE
+                    || !upload_ids.insert(service.id.as_str()))
+            {
+                return Err(PureError::ConfigError(format!(
+                    "invalid or duplicate model file upload service: {}",
+                    service.id.as_str()
                 )));
             }
         }

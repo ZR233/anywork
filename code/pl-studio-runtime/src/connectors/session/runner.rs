@@ -263,7 +263,7 @@ mod tests {
                         NativeTurn {
                             input_id: id.into(),
                             content: vec![ContextContent::Text { text: text.into() }],
-                            model: configured_model(&route, &config, None, vec![])?,
+                            model: configured_model(&route, &config, None, vec![], None)?,
                             tools: StudioThreadTools::selected(store.clone(), vec![]),
                             facts: vec![],
                         },

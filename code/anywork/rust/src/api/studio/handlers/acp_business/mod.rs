@@ -50,6 +50,84 @@ pub async fn prompt_acp_session(
         .map(Into::into)
         .map_err(convert::business_error)
 }
+/// Reserves the exact operation before either sending or cancelling through the handle.
+pub async fn prepare_acp_composer(
+    target: BridgeAcpSessionTarget,
+    operation_id: String,
+) -> Result<BridgeAcpPreparedComposer, BridgeAcpBusinessError> {
+    let bridge = active_bridge().await?;
+    let prepared = bridge
+        .studio
+        .prepare_acp_composer(target.into(), operation_id)
+        .map_err(convert::business_error)?;
+    Ok(BridgeAcpPreparedComposer { prepared })
+}
+
+#[flutter_rust_bridge::frb(opaque)]
+pub struct BridgeAcpPreparedComposer {
+    prepared: pl_studio_runtime::PreparedAcpComposer,
+}
+
+impl BridgeAcpPreparedComposer {
+    pub async fn submit(
+        &self,
+        text: String,
+        attachments: Vec<BridgeComposerAttachmentSource>,
+    ) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
+        let receipt = self
+            .prepared
+            .submit(text, attachments.into_iter().map(Into::into).collect())
+            .await
+            .map_err(convert::business_error)?;
+        Ok(composer_receipt(receipt))
+    }
+
+    pub async fn cancel(&self) -> bool {
+        self.prepared.cancel()
+    }
+}
+
+fn composer_receipt(receipt: pl_studio_runtime::AcpComposerReceipt) -> BridgeAcpComposerReceipt {
+    use pl_studio_runtime::{AcpAttachmentDelivery, AcpAttachmentFallbackReason};
+    BridgeAcpComposerReceipt {
+        operation_id: receipt.operation_id,
+        target_instance: receipt.target_instance,
+        run: receipt.run.into(),
+        submitted_presentation: receipt
+            .submitted_presentation
+            .into_iter()
+            .map(|part| BridgeAcpSubmittedAttachment {
+                slot: part.slot as u32,
+                filename: part.filename,
+                media_type: part.media_type,
+                delivery: match part.delivery {
+                    AcpAttachmentDelivery::Direct => BridgeAcpAttachmentDelivery::Direct,
+                    AcpAttachmentDelivery::LocationLink => {
+                        BridgeAcpAttachmentDelivery::LocationLink
+                    }
+                    AcpAttachmentDelivery::LocationText => {
+                        BridgeAcpAttachmentDelivery::LocationText
+                    }
+                },
+                fallback_reason: part.fallback_reason.map(|reason| match reason {
+                    AcpAttachmentFallbackReason::Unsupported => {
+                        BridgeAcpAttachmentFallbackReason::Unsupported
+                    }
+                    AcpAttachmentFallbackReason::UnsafeInlineSource => {
+                        BridgeAcpAttachmentFallbackReason::UnsafeInlineSource
+                    }
+                    AcpAttachmentFallbackReason::Budget => {
+                        BridgeAcpAttachmentFallbackReason::Budget
+                    }
+                }),
+                preview_attachment_id: part.preview_attachment_id,
+                domain: part.domain.map(Into::into),
+                location: part.location,
+            })
+            .collect(),
+    }
+}
+
 pub async fn replace_acp_session(
     request: BridgeAcpReplaceRequest,
 ) -> Result<BridgeAcpRunId, BridgeAcpBusinessError> {

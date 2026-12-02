@@ -5,8 +5,10 @@ use crate::completion::{
 };
 use crate::model::PricingMode;
 use crate::model::{ModelCapabilities, ModelDefinition};
-use crate::protocol::{FileUploadCapability, ProtocolEndpoint, WireApi};
-use pl_model_wire::files::FileUploadService;
+use crate::protocol::{ProtocolEndpoint, WireApi};
+use pl_model_wire::files::{
+    LocationResolver, NativeFileIo, WirePart, attachment_delivery::BoundMethods,
+};
 use pl_model_wire::wire_codec::WireCodec;
 use pl_protocol::PureError;
 use pl_protocol::Result;
@@ -23,30 +25,28 @@ pub struct ModelRuntime {
     pub(super) error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
     pub(super) clock: Arc<dyn super::InferenceClock>,
     pub(super) pricing_mode: PricingMode,
-    pub(super) upload: Option<&'static FileUploadService>,
+    pub(super) files: Arc<BoundMethods<NativeFileIo, WirePart>>,
+    pub(super) location_resolver: Option<Arc<dyn LocationResolver>>,
     context: crate::model::ModelContextResolution,
     pub(super) service_tier: Option<String>,
 }
 
 impl ModelRuntime {
-    /// Constructs the selected account route and freezes its configured accounting policy.
-    ///
-    /// # Errors
-    /// Rejects invalid endpoint or model configuration.
-    pub fn bind_route(
+    /// Constructs a registered route with the protocol's frozen attachment policy.
+    pub fn bind_route_with_files(
         route: crate::config::ResolvedModelRoute,
         codec: &'static dyn WireCodec,
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
-        upload: Option<&'static FileUploadService>,
+        files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
         pl_model_wire::service_tiers::validate(&route.model, route.service_tier.as_deref())?;
-        let runtime = Self::bind(
+        let runtime = Self::bind_with_files(
             route.account_id.as_str(),
             route.endpoint,
             route.model,
             codec,
             error_policy,
-            upload,
+            files,
         )?
         .with_pricing_mode(route.pricing_mode);
         Ok(Self {
@@ -56,25 +56,32 @@ impl ModelRuntime {
         })
     }
 
-    /// Binds a route with its stable account identity.
-    /// # Errors
-    /// Returns invalid model or endpoint configuration.
-    pub fn bind(
+    pub fn with_location_resolver(mut self, resolver: Arc<dyn LocationResolver>) -> Self {
+        self.location_resolver = Some(resolver);
+        self
+    }
+
+    /// Binds an adapter's first-class file methods along with its codec and error policy.
+    pub fn bind_with_files(
         account_id: impl Into<String>,
         endpoint: ProtocolEndpoint,
         model: ModelDefinition,
         codec: &'static dyn WireCodec,
         error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
-        upload: Option<&'static FileUploadService>,
+        files: &dyn pl_model_wire::files::ProtocolFiles,
     ) -> Result<Self> {
-        if match upload {
-            Some(service) => service.id != endpoint.service_capabilities.files,
-            None => endpoint.service_capabilities.files != FileUploadCapability::NONE,
-        } {
-            return Err(PureError::ConfigError(
-                "endpoint declares file upload without a protocol implementation".into(),
-            ));
-        }
+        let files = files.bind(&endpoint, &model)?;
+        Self::bind_inner(account_id, endpoint, model, codec, error_policy, files)
+    }
+
+    fn bind_inner(
+        account_id: impl Into<String>,
+        endpoint: ProtocolEndpoint,
+        model: ModelDefinition,
+        codec: &'static dyn WireCodec,
+        error_policy: &'static dyn pl_model_wire::provider_error::ProviderErrorPolicy,
+        files: BoundMethods<NativeFileIo, WirePart>,
+    ) -> Result<Self> {
         model
             .validate()
             .map_err(|error| PureError::ConfigError(error.to_string()))?;
@@ -107,7 +114,8 @@ impl ModelRuntime {
             account_id,
             endpoint,
             http_client,
-            upload,
+            files: Arc::new(files),
+            location_resolver: None,
             model,
             codec,
             error_policy,
@@ -171,6 +179,18 @@ impl ModelRuntime {
         }
         let fingerprint = hasher.finish();
         if fingerprint == 0 { 1 } else { fingerprint }
+    }
+
+    pub(super) fn attachment_fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        self.account_id.hash(&mut hasher);
+        self.endpoint.connection_fingerprint().hash(&mut hasher);
+        // Upload services also receive the configured request headers.
+        let headers: std::collections::BTreeMap<_, _> =
+            self.model.extra.binding.request.headers.iter().collect();
+        headers.hash(&mut hasher);
+        hasher.finish()
     }
 
     pub fn context(&self) -> &crate::model::ModelContextResolution {
@@ -246,7 +266,7 @@ impl RemoteCompaction<'_> {
         report: &mut super::invocation::InvocationReport,
     ) -> std::result::Result<NativeCompactionCheckpoint, CompletionFailure> {
         if !request.attachments.is_empty()
-            || !request.prepared_content.is_empty()
+            || !request.wire_parts.is_empty()
             || request.temperature.is_some()
             || request.max_tokens.is_some()
             || request.tool_choice != "auto"

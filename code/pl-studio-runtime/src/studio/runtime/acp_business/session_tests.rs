@@ -768,7 +768,17 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(
         fixture
             .runtime
-            .acp_prompt_capabilities_for_thread("missing")
+            .acp_submit_composer(
+                crate::AcpSessionTarget {
+                    session_id: "missing".into(),
+                    agent_id: "missing".into(),
+                    thread_id: "missing".into(),
+                    instance: 0,
+                },
+                "missing-composer-operation".into(),
+                "hello".into(),
+                vec![],
+            )
             .await
             .is_err()
     );
@@ -781,26 +791,20 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     let observer = open.observation.as_mut().unwrap();
     let first = timeout(Duration::from_secs(15), observer.recv()).await?;
     assert!(
-        matches!(first, Some(AcpSessionEvent::Initialized { .. })),
+        matches!(first.as_ref(), Some(AcpSessionEvent::Initialized { capabilities, .. })
+            if capabilities.prompt_capabilities == pl_acp::session::schema::PromptCapabilities::default()),
         "initialize must precede replay: {first:?}"
     );
     let first = timeout(Duration::from_secs(15), observer.recv()).await?;
     assert!(
         matches!(first, Some(AcpSessionEvent::EntryPage { ref changes })
             if matches!(changes.as_slice(), [AcpEntryChange::Message {
-                index: 0, part: 0, kind: AcpEntryKind::Text, chunks
+                index: 0, part: 0, kind: AcpEntryKind::Text, operation_id: None, chunks
             }] if chunks.len() == 1)),
         "history must precede Ready: {first:?}"
     );
     Fixture::ready(&mut open).await?;
     let target = open.target.clone();
-    assert_eq!(
-        fixture
-            .runtime
-            .acp_prompt_capabilities_for_thread(&target.thread_id)
-            .await?,
-        pl_acp::session::schema::PromptCapabilities::default()
-    );
     assert_ne!(target.session_id, target.agent_id);
     assert_ne!(target.agent_id, target.thread_id);
     let owner = fixture
@@ -889,7 +893,12 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(
         fixture
             .runtime
-            .acp_prompt_capabilities_for_thread(&target.thread_id)
+            .acp_submit_composer(
+                target.clone(),
+                "closed-composer-operation".into(),
+                "hello".into(),
+                vec![],
+            )
             .await
             .is_err()
     );
@@ -900,7 +909,7 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
             .filter(|method| *method == "initialize")
             .count(),
         1,
-        "capability reads must never initialize or reopen a session"
+        "Composer calls must never initialize or reopen a missing session"
     );
     assert_eq!(
         methods
@@ -1001,10 +1010,12 @@ async fn formal_prompt_keeps_host_prefix_on_wire_and_only_user_input_in_entries(
                                 index,
                                 part,
                                 kind: AcpEntryKind::User,
+                                operation_id,
                                 chunks,
                             } = change
                             {
                                 assert_eq!((index, part), (0, 0));
+                                assert_eq!(operation_id, None);
                                 local_user.extend(chunks.into_iter().map(|chunk| chunk.content));
                             }
                         }
@@ -1176,6 +1187,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                             index,
                             part,
                             kind,
+                            operation_id: None,
                             chunks,
                         } = change
                         else {
@@ -1260,6 +1272,7 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                             index,
                             part,
                             kind,
+                            operation_id: None,
                             chunks,
                         } = change
                         else {

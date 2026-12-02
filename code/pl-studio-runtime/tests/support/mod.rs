@@ -121,7 +121,7 @@ async fn submit_turn(env: &Environment, id: &str, prompt: &str) -> Result<pl_stu
                 input: StudioPromptInput {
                     input_id: format!("input-{prompt}"),
                     text: prompt.to_owned(),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 expected_model_route_revision: revision,
             },
@@ -344,7 +344,7 @@ impl Environment {
                 input: StudioPromptInput {
                     input_id: format!("input-{prompt}"),
                     text: prompt.into(),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 mode: pl_studio_runtime::mode::ThreadModeId::auto().to_string(),
                 route: NewThreadModelRoute {

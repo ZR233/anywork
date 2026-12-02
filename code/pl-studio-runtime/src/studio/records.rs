@@ -528,15 +528,43 @@ pub struct AttachmentRecord {
     pub modality: crate::StudioAttachmentModality,
     pub media_type: String,
     pub filename: Option<String>,
-    /// POSIX blob reference relative to the owning session, never a host filesystem path.
-    /// Read bytes through `StudioStore` so the Thread identity selects the correct session root.
-    #[serde(rename = "storagePath")]
-    pub blob_relative_path: String,
-    pub byte_size: u64,
-    pub content_sha256: String,
+    pub storage: AttachmentStorage,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum AttachmentStorage {
+    /// Content-addressed reference rooted in the owning Thread's `resources/`.
+    Snapshot {
+        storage_path: String,
+        byte_size: u64,
+        content_sha256: String,
+    },
+    /// Historical position fact. Only the owning session can resolve its locator.
+    Location {
+        domain: crate::AttachmentDomain,
+        locator_id: String,
+        byte_size: Option<u64>,
+        origin_kind: crate::AttachmentOriginKind,
+        lifetime: crate::AttachmentLocationLifetime,
+    },
+}
+
+impl AttachmentStorage {
+    pub fn byte_size(&self) -> Option<u64> {
+        match self {
+            Self::Snapshot { byte_size, .. } => Some(*byte_size),
+            Self::Location { byte_size, .. } => *byte_size,
+        }
+    }
 }
 
 /// Product directory status; runtime state is projected from the Thread checkpoint.

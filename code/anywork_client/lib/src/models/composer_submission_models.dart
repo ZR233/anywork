@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'attachment_models.dart';
 
 enum ComposerSubmissionPhase { sending, accepted, failed, unknownOutcome }
@@ -9,7 +7,7 @@ final class ComposerSubmission {
   ComposerSubmission({
     required this.inputId,
     required this.text,
-    required Iterable<AttachmentDraftView> attachments,
+    required Iterable<AttachmentRef> attachments,
     required this.phase,
     this.error,
   }) : attachments = freezeAttachments(attachments);
@@ -24,7 +22,7 @@ final class ComposerSubmission {
 
   final String inputId;
   final String text;
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
   final ComposerSubmissionPhase phase;
   final Object? error;
 
@@ -41,23 +39,7 @@ final class ComposerSubmission {
     error: error,
   );
 
-  static List<AttachmentDraftView> freezeAttachments(
-    Iterable<AttachmentDraftView> attachments,
-  ) => List.unmodifiable(
-    attachments.map((attachment) {
-      final preview = attachment.previewBytes;
-      return AttachmentDraftView(
-        id: attachment.id,
-        modality: attachment.modality,
-        mediaType: attachment.mediaType,
-        filename: attachment.filename,
-        byteSize: attachment.byteSize,
-        width: attachment.width,
-        height: attachment.height,
-        previewBytes: preview == null
-            ? null
-            : Uint8List.fromList(preview).asUnmodifiableView(),
-      );
-    }),
-  );
+  static List<AttachmentRef> freezeAttachments(
+    Iterable<AttachmentRef> attachments,
+  ) => List.unmodifiable(attachments.map((attachment) => attachment.freeze()));
 }

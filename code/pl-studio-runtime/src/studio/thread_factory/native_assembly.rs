@@ -276,6 +276,7 @@ impl StudioThreadFactory {
     /// not replace it here.
     pub(super) fn bind_native_model(
         &self,
+        thread_id: &str,
         route: &ResolvedModelRoute,
         config: &crate::config::StudioConfig,
         hosted: Vec<pl_model::runtime::HostedTool>,
@@ -291,6 +292,7 @@ impl StudioThreadFactory {
                 config,
                 Some(self.services.thread_modes.clone()),
                 hosted,
+                Some(self.services.store.location_resolver(thread_id)),
             )
             .map(Some)
             .map_err(|error| resource_error("prepare Native model binding", error)),

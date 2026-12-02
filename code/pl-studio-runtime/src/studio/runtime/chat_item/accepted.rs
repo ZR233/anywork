@@ -371,19 +371,11 @@ mod tests {
     fn attachment_only_admission_keeps_the_original_attachment_manifest() -> Result<()> {
         let thread = crate::Thread::placeholder("thread");
         let mut record = input("attachment");
-        let attachment = crate::studio::AttachmentRecord {
-            id: "asset".into(),
-            thread_id: "thread".into(),
-            modality: crate::StudioAttachmentModality::Image,
-            media_type: "image/png".into(),
-            filename: Some("picture.png".into()),
-            blob_relative_path: "attachments/asset".into(),
-            byte_size: 31,
-            content_sha256: "original-digest".into(),
-            width: Some(2),
-            height: Some(3),
-            created_at: 123,
-        };
+        let attachment = serde_json::json!({
+            "id":"asset", "threadId":"thread", "modality":"image", "mediaType":"image/png",
+            "filename":"picture.png", "storagePath":"attachments/asset", "byteSize":31,
+            "contentSha256":"original-digest", "width":2, "height":3, "createdAt":123,
+        });
         record.input.payload = OpaquePayload::new(
             "pl.studio.prompt",
             1,

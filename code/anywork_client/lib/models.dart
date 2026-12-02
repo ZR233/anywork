@@ -1,6 +1,7 @@
 /// Canonical, SDK-only models shared by the Client and platform adapters.
 library;
 
+export 'src/models/acp_composer_models.dart';
 export 'src/models/agent_info_models.dart';
 export 'src/models/agent_models.dart';
 export 'src/models/agent_profile_models.dart';

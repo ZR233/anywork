@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod codec;
 pub mod endpoint;
 pub mod error;
+pub mod files;
 pub mod models;
 pub mod request;
 pub mod sse;

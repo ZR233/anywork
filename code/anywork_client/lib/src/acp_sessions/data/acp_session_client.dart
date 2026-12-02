@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:collection';
 
 import '../../models/agent_info_models.dart';
+import '../../models/attachment_models.dart';
 import '../../observation/latest_value.dart';
 import '../domain/acp_business_models.dart';
 import '../domain/acp_business_port.dart';
+import '../domain/acp_composer.dart';
 import '../domain/acp_content.dart';
 import '../domain/acp_session_payloads.dart';
 import '../domain/acp_updates.dart';

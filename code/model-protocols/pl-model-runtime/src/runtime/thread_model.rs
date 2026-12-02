@@ -28,7 +28,7 @@ pub mod migration;
 pub(crate) mod progress;
 mod receipt;
 pub use media::{
-    ToolAttachment, attachment_content, decode_attachment, validate_attachment_content,
+    ToolAttachment, attachment_content, decode_attachment, location_attachment_content,
 };
 pub(super) use receipt::requested_service_tier;
 pub use receipt::{
@@ -78,7 +78,7 @@ impl ThreadModel {
         self
     }
     /// One encoding path for execution, previews and reduction, including every tool and media.
-    async fn encode_request(&self, request: &ModelRequest) -> Result<EncodedRequest, ModelError> {
+    fn encode_request(&self, request: &ModelRequest) -> Result<EncodedRequest, ModelError> {
         self.validate_context_origin(&request.context)?;
         let mut encoded = codec::request(request, &self.runtime)?;
         encoded.reasoning = self.reasoning.clone();
@@ -134,7 +134,7 @@ impl ThreadModel {
             }
             encoded.tools.push(declaration);
         }
-        media::prepare(request, &mut encoded, self.runtime.model()).await?;
+        media::prepare(request, &mut encoded)?;
         encoded = self
             .runtime
             .prepare_request(encoded)
@@ -186,7 +186,7 @@ impl CoreModelSession for ThreadModelSession {
         let EncodedRequest {
             completion: encoded,
             tool_bindings: names,
-        } = configuration.encode_request(&request).await?;
+        } = configuration.encode_request(&request)?;
         let observed = self
             .observed
             .lock()
@@ -425,11 +425,11 @@ mod contract_tests {
         ));
         let selected = route.clone().with_service_tier(Some("priority")).unwrap();
         let frozen = ThreadModel::new(
-            ModelRuntime::bind_route(
+            ModelRuntime::bind_route_with_files(
                 selected,
                 &pl_model_openai_wire::OPENAI_WIRE_CODEC,
                 pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-                None,
+                &pl_model_openai_wire::files::OpenAiFiles::new(),
             )
             .unwrap(),
             None,
@@ -437,21 +437,21 @@ mod contract_tests {
         // A later UI/catalog selection changes another binding, not the already-bound Thread.
         route = route.with_service_tier(Some("ultrafast")).unwrap();
         let newer = ThreadModel::new(
-            ModelRuntime::bind_route(
+            ModelRuntime::bind_route_with_files(
                 route.clone(),
                 &pl_model_openai_wire::OPENAI_WIRE_CODEC,
                 pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-                None,
+                &pl_model_openai_wire::files::OpenAiFiles::new(),
             )
             .unwrap(),
             None,
         );
         let standard = ThreadModel::new(
-            ModelRuntime::bind_route(
+            ModelRuntime::bind_route_with_files(
                 route.with_service_tier(None).unwrap(),
                 &pl_model_openai_wire::OPENAI_WIRE_CODEC,
                 pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-                None,
+                &pl_model_openai_wire::files::OpenAiFiles::new(),
             )
             .unwrap(),
             None,
@@ -490,11 +490,11 @@ mod contract_tests {
             Err(pl_protocol::PureError::ConfigError(_))
         ));
         let unsupported = ThreadModel::new(
-            ModelRuntime::bind_route(
+            ModelRuntime::bind_route_with_files(
                 unsupported,
                 &pl_model_openai_wire::OPENAI_WIRE_CODEC,
                 pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-                None,
+                &pl_model_openai_wire::files::OpenAiFiles::new(),
             )
             .unwrap(),
             None,
@@ -505,7 +505,7 @@ mod contract_tests {
             (&standard, None, "standard"),
             (&unsupported, None, "notApplicable"),
         ] {
-            let encoded = model.encode_request(&request()).await.unwrap();
+            let encoded = model.encode_request(&request()).unwrap();
             assert_eq!(encoded.completion.service_tier.as_deref(), sent);
             let call = model
                 .open_session()
@@ -523,13 +523,13 @@ mod contract_tests {
     async fn ordinary_thread_model_exposes_the_current_producer_endpoint() {
         use pl_model_types::context::{ContextContent, ContextRecord, ContextSnapshot};
 
-        let runtime = ModelRuntime::bind(
+        let runtime = ModelRuntime::bind_with_files(
             "fixture",
             pl_model_openai::endpoint::compatible_endpoint("fixture", "http://127.0.0.1:1/v1"),
             crate::model::ModelDefinition::compatible("contract-model"),
             &pl_model_openai_wire::OPENAI_WIRE_CODEC,
             pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-            None,
+            &pl_model_openai_wire::files::OpenAiFiles::new(),
         )
         .expect("isolated model runtime");
         let mut session = ThreadModel::new(runtime, None)

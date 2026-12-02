@@ -50,6 +50,21 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
   }
 
   @override
+  Future<acp_business.AcpPreparedComposer> prepareComposer(
+    acp_business.AcpComposerRequest request,
+  ) async {
+    await ensureReady();
+    final handle = await _acpBusinessCall(
+      () => frb_acp_business.prepareAcpComposer(
+        target: acp_mapper.acpTargetToFrb(request.target),
+        operationId: request.operationId,
+      ),
+      command: 'prepareComposer',
+    );
+    return _FrbAcpPreparedComposer(handle, request);
+  }
+
+  @override
   Future<acp_business.AcpRunIdView> prompt(
     acp_business.AcpPromptRequestView request,
   ) async {
@@ -234,6 +249,82 @@ Object _acpBusinessError(frb_acp_types.BridgeAcpBusinessError error) =>
       frb_acp_types.BridgeAcpBusinessError_Unsupported(:final typeName) =>
         acp_business.AcpUnsupportedPayload(typeName),
     };
+
+final class _FrbAcpPreparedComposer
+    implements acp_business.AcpPreparedComposer {
+  _FrbAcpPreparedComposer(this._handle, this._request);
+
+  frb_acp_business.BridgeAcpPreparedComposer? _handle;
+  final acp_business.AcpComposerRequest _request;
+  bool _submitting = false;
+
+  @override
+  Future<acp_business.AcpComposerReceipt> submit() async {
+    final handle = _handle;
+    if (handle == null || _submitting) {
+      throw acp_business.AcpBusinessFailureView(
+        kind: acp_business.AcpBusinessFailureKindView.busy,
+        message: 'The prepared ACP submission is no longer available',
+      );
+    }
+    _submitting = true;
+    try {
+      final receipt = await _acpBusinessCall(
+        () => handle.submit(
+          text: _request.text,
+          attachments: _request.attachments.map(_bridgeAttachment).toList(),
+        ),
+        command: 'submitComposer',
+      );
+      return acp_business.AcpComposerReceipt(
+        operationId: receipt.operationId,
+        targetInstance: receipt.targetInstance,
+        run: acp_mapper.acpRunFromFrb(receipt.run),
+        submittedPresentation: [
+          for (final item in receipt.submittedPresentation)
+            acp_business.AcpSubmittedAttachment(
+              slot: item.slot,
+              filename: item.filename,
+              mediaType: item.mediaType,
+              delivery: acp_business
+                  .AcpAttachmentDelivery
+                  .values[item.delivery.index],
+              fallbackReason: item.fallbackReason == null
+                  ? null
+                  : acp_business.AcpAttachmentFallbackReason.values[item
+                        .fallbackReason!
+                        .index],
+              previewAttachmentId: item.previewAttachmentId,
+              domain: item.domain == null
+                  ? null
+                  : AttachmentDomain.values[item.domain!.index],
+              location: item.location,
+            ),
+        ],
+      );
+    } finally {
+      _dispose();
+    }
+  }
+
+  @override
+  Future<bool> cancel() async {
+    final handle = _handle;
+    if (handle == null) return false;
+    final cancelled = await _acpBusinessCall(
+      handle.cancel,
+      command: 'cancelComposer',
+    );
+    if (cancelled && !_submitting) _dispose();
+    return cancelled;
+  }
+
+  void _dispose() {
+    final handle = _handle;
+    _handle = null;
+    handle?.dispose();
+  }
+}
 
 Future<T> _acpBusinessCall<T>(
   Future<T> Function() call, {

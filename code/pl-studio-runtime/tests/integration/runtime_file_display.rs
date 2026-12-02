@@ -365,7 +365,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                     input: pl_studio_runtime::StudioPromptInput {
                         input_id: "input-again".into(),
                         text: "again".into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     expected_model_route_revision: revision,
                 },

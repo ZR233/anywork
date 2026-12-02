@@ -210,7 +210,7 @@ async fn seed_thread(runtime: &StudioRuntime, workspace_id: &str, index: usize) 
                         input: StudioPromptInput {
                             input_id: input_id.clone(),
                             text: format!("read-seed-{index}-{turn:02}"),
-                            attachment_draft_ids: Vec::new(),
+                            attachments: Vec::new(),
                         },
                         expected_model_route_revision: route_revision,
                     },
@@ -368,7 +368,7 @@ async fn create_seed_thread(
                 input: StudioPromptInput {
                     input_id: format!("read-input-{index}-00"),
                     text: format!("read-seed-{index}-00"),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 mode: ThreadModeId::auto().as_str().into(),
                 route: NewThreadModelRoute {

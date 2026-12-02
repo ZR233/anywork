@@ -1,12 +1,13 @@
 use pl_model_gemini::{GEMINI_WIRE_CODEC, bundled_definition, endpoint};
 use pl_model_wire::completion::{
-    AssistantReplay, AttachmentModality, AttachmentRepresentation, CompletionRequest,
-    CompletionResponse, ContentPart, Message, MessageContent, MessageRole, ModelContextItem,
-    ReasoningConfig, ResolvedAttachment, SystemPrompt, ThreadAttachment, ToolCall, ToolCallKind,
-    ToolMediaContext, ToolResultReceipt, ToolResultRecord, ToolSpec,
+    AssistantReplay, AttachmentModality, CompletionRequest, CompletionResponse, ContentPart,
+    Message, MessageContent, MessageRole, ModelContextItem, ReasoningConfig, SystemPrompt,
+    ThreadAttachment, ToolCall, ToolCallKind, ToolMediaContext, ToolResultReceipt,
+    ToolResultRecord, ToolSpec,
     stream::{event::ModelStreamEvent, replay::ReplayCollector},
 };
 use pl_model_wire::model::{InferenceAccounting, ModelDefinition, ModelProtocolOptions};
+use pl_model_wire::protocol::WireApi;
 use pl_model_wire::wire_codec::{EncodeHttpRequestInput, VisibleOutputProtocol, WireCodec};
 use serde_json::{Value, json};
 
@@ -326,26 +327,22 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
             metadata: Default::default(),
         },
     });
-    req.prepared_content = vec![
-        ResolvedAttachment {
-            attachment_id: "att-img".into(),
-            modality: AttachmentModality::Image,
-            media_type: "image/png".into(),
-            filename: Some("a.png".into()),
-            sources: vec![AttachmentRepresentation::DataUrl {
-                base64: "AAAA".into(),
-            }],
-        },
-        ResolvedAttachment {
-            attachment_id: "att-pdf".into(),
-            modality: AttachmentModality::File,
-            media_type: "application/pdf".into(),
-            filename: Some("b.pdf".into()),
-            sources: vec![AttachmentRepresentation::DataUrl {
-                base64: "BBBB".into(),
-            }],
-        },
-    ];
+    for (slot, part, mime, data) in [
+        (0, 1, "image/png", "AAAA"),
+        (1, 2, "application/pdf", "BBBB"),
+    ] {
+        req.wire_parts.insert(
+            (req.input.len() - 1, part),
+            pl_model_wire::files::WirePart::new(
+                slot,
+                WireApi::GeminiGenerateContent,
+                json!({"inlineData": {"mimeType": mime, "data": data}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        );
+    }
 
     let resp = CompletionResponse {
         response_id: Some("r1".into()),
@@ -464,6 +461,42 @@ fn request_encodes_multimodal_inline_data_and_coalesces_parallel_tool_results() 
     assert_eq!(fr_parts.len(), 2);
     assert_eq!(fr_parts[0]["functionResponse"]["id"], "call_1");
     assert!(fr_parts[1]["functionResponse"].get("id").is_none());
+
+    let encode = |request: &CompletionRequest| {
+        GEMINI_WIRE_CODEC.encode_http_request(EncodeHttpRequestInput {
+            endpoint: &ep,
+            model: &model,
+            request,
+            prompt_cache_key: None,
+            compaction_body: None,
+            is_compaction: false,
+        })
+    };
+    let prepared_image = req.wire_parts.remove(&(0, 1)).unwrap();
+    assert!(
+        encode(&req)
+            .unwrap_err()
+            .to_string()
+            .contains("no prepared wire part")
+    );
+    req.wire_parts.insert(
+        (0, 1),
+        pl_model_wire::files::WirePart::new(
+            0,
+            WireApi::Responses,
+            json!({"type": "input_image", "image_url": "https://example.com/image.png"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    );
+    assert!(
+        encode(&req)
+            .unwrap_err()
+            .to_string()
+            .contains("different wire codec")
+    );
+    req.wire_parts.insert((0, 1), prepared_image);
 
     let Some(ModelContextItem::ToolResult { message, .. }) = req.input.last_mut() else {
         panic!("expected a tool result");
@@ -686,13 +719,13 @@ async fn http_does_not_resend_a_complete_gemini_frame_with_an_invalid_finish_rea
         .into_iter()
         .next()
         .unwrap();
-    let runtime = ModelRuntime::bind(
+    let runtime = ModelRuntime::bind_with_files(
         "fixture",
         endpoint,
         model,
         ADAPTER.codec,
         ADAPTER.error_policy,
-        None,
+        ADAPTER.files,
     )
     .unwrap();
     let served = Arc::new(AtomicUsize::new(0));
@@ -1241,15 +1274,17 @@ fn tool_media_after_function_response_uses_separate_user_turn() {
             },
         }],
     });
-    req.prepared_content.push(ResolvedAttachment {
-        attachment_id: "att-sample-png".into(),
-        modality: AttachmentModality::Image,
-        media_type: "image/png".into(),
-        filename: Some("sample.png".into()),
-        sources: vec![AttachmentRepresentation::DataUrl {
-            base64: "iVBORw0KGgo=".into(),
-        }],
-    });
+    req.wire_parts.insert(
+        (req.input.len() - 1, 1),
+        pl_model_wire::files::WirePart::new(
+            0,
+            WireApi::GeminiGenerateContent,
+            json!({"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgo="}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    );
 
     let prepared = GEMINI_WIRE_CODEC
         .encode_http_request(EncodeHttpRequestInput {

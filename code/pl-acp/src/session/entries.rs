@@ -21,6 +21,8 @@ pub enum EntryChange {
         index: u64,
         part: u64,
         kind: EntryKind,
+        /// Host association of the original local user entry.
+        client_input_id: Option<Arc<str>>,
         chunks: Vec<ContentChunk>,
     },
     /// Insert or replace the complete tool call at its original position.
@@ -83,7 +85,11 @@ impl Part {
 }
 
 enum Entry {
-    User { part: Part, optimistic: bool },
+    User {
+        part: Part,
+        optimistic: bool,
+        client_input_id: Option<Arc<str>>,
+    },
     Assistant(Vec<Part>),
     Tool(Stamped<ToolCall>),
     Other(Stamped<SessionUpdate>),
@@ -108,6 +114,7 @@ pub(super) enum Item {
         index: usize,
         part: usize,
         kind: EntryKind,
+        client_input_id: Option<Arc<str>>,
         chunk: Arc<ContentChunk>,
     },
     Tool {
@@ -121,7 +128,12 @@ pub(super) enum Item {
 }
 
 impl Thread {
-    pub(super) fn prompt(&mut self, position: Position, blocks: Vec<ContentBlock>) {
+    pub(super) fn prompt(
+        &mut self,
+        position: Position,
+        blocks: Vec<ContentBlock>,
+        client_input_id: Option<Arc<str>>,
+    ) {
         if !blocks.is_empty() {
             self.entries.push(Entry::User {
                 part: Part {
@@ -133,6 +145,7 @@ impl Thread {
                         .collect(),
                 },
                 optimistic: true,
+                client_input_id,
             });
         }
     }
@@ -157,7 +170,9 @@ impl Thread {
             .then(|| self.entries.last_mut())
             .flatten();
         if kind == EntryKind::User {
-            if let Some(Entry::User { part, optimistic }) = tail
+            if let Some(Entry::User {
+                part, optimistic, ..
+            }) = tail
                 && part.accepts(id)
             {
                 if *optimistic
@@ -177,6 +192,7 @@ impl Thread {
             self.entries.push(Entry::User {
                 part: Part::new(kind, position, chunk),
                 optimistic: false,
+                client_input_id: None,
             });
         } else if let Some(Entry::Assistant(parts)) = tail {
             if let Some(part) = parts
@@ -244,9 +260,13 @@ impl Thread {
     pub(super) fn next(&self, mut cursor: Cursor) -> Option<(Position, Item, Cursor)> {
         loop {
             let index = cursor.entry;
-            let parts = match self.entries.get(index)? {
-                Entry::User { part, .. } => std::slice::from_ref(part),
-                Entry::Assistant(parts) => parts,
+            let (parts, client_input_id) = match self.entries.get(index)? {
+                Entry::User {
+                    part,
+                    client_input_id,
+                    ..
+                } => (std::slice::from_ref(part), client_input_id.clone()),
+                Entry::Assistant(parts) => (parts.as_slice(), None),
                 Entry::Tool(call) => {
                     return Some((call.position, self.tool_item(index), cursor.next_entry()));
                 }
@@ -266,6 +286,7 @@ impl Thread {
                     index,
                     part: cursor.part,
                     kind: parts[cursor.part].kind,
+                    client_input_id,
                     chunk: chunk.value.clone(),
                 };
                 cursor.chunk += 1;

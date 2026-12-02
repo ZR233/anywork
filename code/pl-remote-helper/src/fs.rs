@@ -15,6 +15,7 @@ pub(crate) mod mutate;
 mod patch;
 mod read;
 mod rename;
+pub mod transfer;
 mod write;
 
 #[derive(Debug, Clone)]

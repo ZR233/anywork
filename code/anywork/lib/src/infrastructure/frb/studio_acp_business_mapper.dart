@@ -820,6 +820,7 @@ AcpEntryChangeView _entryChange(b.BridgeAcpEntryChange value) =>
         :final index,
         part_: final part,
         :final kind,
+        :final operationId,
         :final chunks,
       ) =>
         AcpMessageEntryChangeView(
@@ -830,6 +831,7 @@ AcpEntryChangeView _entryChange(b.BridgeAcpEntryChange value) =>
             b.BridgeAcpEntryKind.text => AcpEntryKindView.text,
             b.BridgeAcpEntryKind.thought => AcpEntryKindView.thought,
           },
+          operationId: operationId,
           chunks: chunks.map(_chunk),
         ),
       b.BridgeAcpEntryChange_Tool(:final index, :final call) =>

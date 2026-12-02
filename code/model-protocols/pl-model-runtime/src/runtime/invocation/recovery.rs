@@ -653,28 +653,20 @@ impl ModelRuntime {
         request: &CompletionRequest,
         context: &ModelInvocationContext,
     ) -> bool {
-        use crate::completion::AttachmentRepresentation;
         let mut ids = request
-            .prepared_content
-            .iter()
-            .flat_map(|part| &part.sources)
-            .filter_map(|source| match source {
-                AttachmentRepresentation::ProviderFile { file_id } => Some(file_id),
-                _ => None,
-            });
+            .wire_parts
+            .values()
+            .filter_map(|part| part.provider_file_id());
         let Some(id) = ids.next() else {
             return false;
         };
         if ids.any(|other| other != id) {
             return false;
         }
-        let fingerprint = self.connection_fingerprint();
-        let mut files = context.session.uploaded_files.lock().await;
-        let before = files.len();
-        files.retain(|(owner, _), state| {
-            *owner != fingerprint || !matches!(state, crate::runtime::attachments::UploadState::Ready { id: cached, .. } if cached == id)
-        });
-        files.len() != before
+        context
+            .session
+            .uploaded_files
+            .expire(self.attachment_fingerprint(), id)
     }
 }
 

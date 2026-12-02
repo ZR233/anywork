@@ -32,6 +32,8 @@ pub(in crate::studio::runtime) struct WaitOutput {
 pub(in crate::studio::runtime) struct QueryOutput {
     pub task: TaskStatusView,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub transfer_progress: Option<crate::studio::transfer::ProgressView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub result: Option<ResultPage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub archive_error: Option<String>,

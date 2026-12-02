@@ -7,6 +7,7 @@ pub(super) fn entry_change(change: sdk::EntryChange) -> AcpEntryChange {
             index,
             part,
             kind,
+            client_input_id,
             chunks,
         } => AcpEntryChange::Message {
             index,
@@ -16,6 +17,7 @@ pub(super) fn entry_change(change: sdk::EntryChange) -> AcpEntryChange {
                 sdk::EntryKind::Text => AcpEntryKind::Text,
                 sdk::EntryKind::Thought => AcpEntryKind::Thought,
             },
+            operation_id: client_input_id.map(|id| id.to_string()),
             chunks,
         },
         sdk::EntryChange::Tool { index, call } => AcpEntryChange::Tool { index, call },
@@ -30,6 +32,7 @@ pub(super) fn failure(error: sdk::Error) -> AcpBusinessFailure {
         sdk::Error::NotReady => AcpBusinessFailureKind::NotReady,
         sdk::Error::Preparation(_) => AcpBusinessFailureKind::Preparation,
         sdk::Error::Closed => AcpBusinessFailureKind::Closed,
+        sdk::Error::Cancelled => AcpBusinessFailureKind::Cancelled,
         sdk::Error::Unsupported => AcpBusinessFailureKind::Unsupported,
         sdk::Error::UnsupportedVersion => AcpBusinessFailureKind::UnsupportedVersion,
         sdk::Error::ServerVersionMismatch => AcpBusinessFailureKind::ServerVersionMismatch,
@@ -384,6 +387,7 @@ mod tests {
                 index: u64::MAX,
                 part: 7,
                 kind: sdk::EntryKind::Thought,
+                client_input_id: None,
                 chunks: vec![chunk],
             })],
         };
@@ -394,6 +398,7 @@ mod tests {
         assert_eq!(change["entryKind"], "thought");
         assert_eq!(change["index"], u64::MAX);
         assert_eq!(change["part"], 7);
+        assert!(change.get("operationId").is_none());
         assert_eq!(change["chunks"][0]["content"]["text"], "raw text");
         assert_eq!(change["chunks"][0]["messageId"], "remote-message");
         assert_eq!(change["chunks"][0]["_meta"]["source"], "peer");

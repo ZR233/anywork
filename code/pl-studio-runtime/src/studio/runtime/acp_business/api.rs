@@ -6,6 +6,8 @@ use crate::{AcpSessionReference, AgentBackend};
 use anyhow::{Context, Result, ensure};
 use pl_acp::session as sdk;
 
+mod composer;
+pub use composer::PreparedAcpComposer;
 mod open;
 
 use open::{MemberOpen, PendingOpen};
@@ -75,16 +77,23 @@ impl StudioRuntime {
     }
 
     async fn begin_acp_open(&self, request: &OpenAcpSessionRequest) -> Result<OpenAttempt> {
-        let _lifecycle = self.thread_lifecycle_admission().await?;
         let recovering = matches!(request.intent, AcpOpenIntent::Recover { .. });
         if recovering && request.thread_id.is_none() {
             return Err(projection::preparation("ACP recovery requires a product member").into());
         }
+        ensure!(!self.shutdown_committed(), "Studio is shutting down");
         let project = self
             .store
             .read_project(&request.workspace_id)
             .await?
             .context("ACP workspace is missing")?;
+        // A new private root must register before project archive freezes its scope.
+        // Reopening an existing member is ordered by that member's own admission gate.
+        let _new_root_admission = if request.thread_id.is_none() {
+            Some(self.thread_lifecycle_admission().await?)
+        } else {
+            None
+        };
         self.ensure_project_thread_admission_open(&project.id)?;
         let mut _member_admission = None;
         let existing = request
@@ -100,13 +109,25 @@ impl StudioRuntime {
         let (mut session_record, previous, agent_id, thread_id) = if let Some((session, agent)) =
             existing
         {
-            let reference = validate_existing_member(request, &session, &agent)?;
+            validate_existing_member(request, &session, &agent)?;
             let owner = self
                 .sessions
                 .materialize(&crate::SessionId::new(session.session_id.clone())?)?;
             // The existing per-member admission permit serializes cold preparation
             // registration, not protocol open or product publication.
-            _member_admission = Some(owner.agent_operation(&agent.thread_id).await);
+            _member_admission = Some(tokio::select! {
+                biased;
+                () = self.shutdown_latch.committed() => return Err(projection::failure(sdk::Error::Closed).into()),
+                permit = owner.agent_operation(&agent.thread_id) => permit,
+            });
+            let (session, agent) = self
+                .agent_facility
+                .product_events
+                .directory_facts(&agent.thread_id)
+                .context("ACP product member is missing")?;
+            let reference = validate_existing_member(request, &session, &agent)?;
+            owner.ensure_acp_recovery_admitted(&agent.thread_id)?;
+            self.ensure_project_thread_admission_open(&project.id)?;
             let resident = owner.resident_acp(&agent.thread_id)?;
             if !recovering && let Some(acp) = &resident {
                 let observation = acp.take_observation().await;
@@ -138,7 +159,6 @@ impl StudioRuntime {
                     )
                     .into());
                 }
-                owner.ensure_acp_recovery_admitted(&agent.thread_id)?;
                 if let Some(acp) = resident {
                     return recover_resident(&session, &agent, owner, acp).await;
                 }
@@ -208,6 +228,8 @@ impl StudioRuntime {
             |agent| agent.role.clone(),
         );
         let title = previous.as_ref().and_then(|agent| agent.title.clone());
+        ensure!(!self.shutdown_committed(), "Studio is shutting down");
+        self.ensure_project_thread_admission_open(&project.id)?;
         let pending = business.begin_open(MemberOpen {
             owner,
             identity,
@@ -342,29 +364,15 @@ impl StudioRuntime {
         if !resources.association_published().await {
             return Err(projection::failure(sdk::Error::NotReady));
         }
-        let events = &self.agent_facility.product_events;
-        let first = events
-            .directory_facts(&target.thread_id)
-            .and_then(|(session, agent)| {
-                if !agent.is_root_agent()
-                    || session.acp_title?.label != AcpTitleLabel::AwaitingInput
-                {
-                    return None;
-                }
-                let AgentBackend::Acp { reference } = agent.backend else {
-                    return None;
-                };
-                Some(reference)
-            });
+        let first = self.acp_first_prompt_reference(&target);
         let Some(reference) = first else {
             return submit_acp_prompt(&resources, AcpPrompt::User(content))
                 .await
                 .map(projection::run);
         };
-
+        let events = self.agent_facility.product_events.clone();
         // The lifecycle worker owns first-input admission and its fallback label
-        // even if the caller stops waiting; it never waits for the remote run.
-        let events = events.clone();
+        // even if the caller stops waiting.
         self.run_thread_lifecycle_operation(async move {
             let title_prompt = content
                 .iter()
@@ -375,16 +383,15 @@ impl StudioRuntime {
                 .collect::<Vec<_>>()
                 .join("\n");
             let result = submit_acp_prompt(&resources, AcpPrompt::User(content)).await;
-            if result.is_ok()
-                && let Some(_gate) = resources.title_update_admission().await
-            {
-                events
-                    .record_acp_first_input_title(
-                        &target.thread_id,
-                        &reference,
-                        provisional_title(&title_prompt),
-                    )
-                    .await;
+            if result.is_ok() {
+                record_acp_prompt_title(
+                    &resources,
+                    &events,
+                    &target,
+                    Some(reference),
+                    &title_prompt,
+                )
+                .await;
             }
             Ok(result.map(projection::run))
         })
@@ -396,6 +403,23 @@ impl StudioRuntime {
                 projection::preparation(&error.to_string())
             }
         })?
+    }
+
+    fn acp_first_prompt_reference(&self, target: &AcpSessionTarget) -> Option<AcpSessionReference> {
+        self.agent_facility
+            .product_events
+            .directory_facts(&target.thread_id)
+            .and_then(|(session, agent)| {
+                if !agent.is_root_agent()
+                    || session.acp_title?.label != AcpTitleLabel::AwaitingInput
+                {
+                    return None;
+                }
+                match agent.backend {
+                    AgentBackend::Acp { reference } => Some(reference),
+                    _ => None,
+                }
+            })
     }
 
     pub async fn replace_acp_session(
@@ -597,39 +621,6 @@ impl StudioRuntime {
             })
             .map_err(projection::failure)
     }
-    pub(in crate::studio::runtime) async fn acp_prompt_capabilities_for_thread(
-        &self,
-        thread_id: &str,
-    ) -> Result<sdk::schema::PromptCapabilities> {
-        let (session, agent) = self
-            .agent_facility
-            .product_events
-            .directory_facts(thread_id)
-            .context("ACP product member is missing")?;
-        ensure!(
-            !session.archived
-                && !agent.explicitly_closed
-                && (agent.parent_agent_id.is_some() || session.root_agent_id == agent.agent_id)
-                && matches!(&agent.backend, AgentBackend::Acp { .. }),
-            "ACP product membership is not executable"
-        );
-        let id = crate::SessionId::new(session.session_id.clone())?;
-        let owner = self
-            .sessions
-            .get(&id)
-            .context("ACP session is not resident")?;
-        let acp = owner
-            .resident_acp(thread_id)?
-            .context("ACP member is not resident")?;
-        let target = target(&session, &agent, &acp);
-        let resources = self.business_resources(&target)?;
-        let snapshot = resources.session()?.snapshot().await?;
-        ensure!(
-            snapshot.ready && !snapshot.closing,
-            "ACP session is not ready for prompt"
-        );
-        Ok(snapshot.capabilities.prompt_capabilities)
-    }
     pub async fn close_acp_session(&self, target: AcpSessionTarget) -> Result<AcpBusinessClose> {
         let id = crate::SessionId::new(target.session_id)?;
         let owner = self
@@ -816,8 +807,35 @@ async fn workflow_host_context(
     Ok((Vec::new(), None))
 }
 
+async fn record_acp_prompt_title(
+    resources: &AcpResources,
+    events: &crate::studio::ProductEventBus,
+    target: &AcpSessionTarget,
+    first: Option<AcpSessionReference>,
+    title_prompt: &str,
+) {
+    if let Some(reference) = first
+        && let Some(_gate) = resources.title_update_admission().await
+    {
+        events
+            .record_acp_first_input_title(
+                &target.thread_id,
+                &reference,
+                provisional_title(title_prompt),
+            )
+            .await;
+    }
+}
+
 pub(super) enum AcpPrompt {
     User(Vec<ContentBlock>),
+    PreparedUser {
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+        host_state: Option<AcpLatestTurnHostState>,
+        operation_id: String,
+        admission: sdk::UserPromptAdmission,
+    },
     InteractionWakeup(Box<ContentBlock>),
 }
 
@@ -828,24 +846,37 @@ pub(super) async fn submit_acp_prompt(
     let session = resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
-    match prompt {
-        AcpPrompt::User(content) => {
-            let (host_context, host_state) = workflow_host_context(resources).await?;
-            session
-                .submit_with_admission(
-                    content,
-                    host_context,
-                    resources.retain_host_state_on_admission(host_state),
-                )
-                .await
-        }
+    let (content, (host_context, host_state), client_input_id, admission) = match prompt {
+        AcpPrompt::User(content) => (content, workflow_host_context(resources).await?, None, None),
+        AcpPrompt::PreparedUser {
+            content,
+            host_context,
+            host_state,
+            operation_id,
+            admission,
+        } => (
+            content,
+            (host_context, host_state),
+            Some(operation_id),
+            Some(admission),
+        ),
         AcpPrompt::InteractionWakeup(content) => {
-            session
+            return session
                 .submit_host_prompt(vec![*content], &resources.cancellation)
                 .await
+                .map_err(projection::failure);
         }
-    }
-    .map_err(projection::failure)
+    };
+    session
+        .submit_with_admission(
+            content,
+            host_context,
+            client_input_id,
+            admission,
+            resources.retain_host_state_on_admission(host_state),
+        )
+        .await
+        .map_err(projection::failure)
 }
 
 fn target(

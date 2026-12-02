@@ -22,6 +22,7 @@ pub(super) fn call_trace(port: &ModelCallPort) -> CompletionTraceContext {
 pub struct ModelInvocationContext {
     pub(super) session: ModelSession,
     pub(super) trace: Option<CompletionTraceContext>,
+    pub(super) location_resolver: Option<Arc<dyn pl_model_wire::files::LocationResolver>>,
     pub(super) cancellation: Option<tokio_util::sync::CancellationToken>,
     pub(super) prompt_cache_scope: Option<super::PromptCacheScope>,
     pub(super) progress: Option<pl_model_types::model::ModelProgressSender>,
@@ -115,6 +116,7 @@ impl ModelInvocationContext {
             billing_prompt: None,
             observer: None,
             trace: None,
+            location_resolver: None,
             cancellation: None,
             prompt_cache_scope: None,
             progress: None,
@@ -131,6 +133,15 @@ impl ModelInvocationContext {
         observer: impl Fn(u32, &ModelStreamEvent) + Send + Sync + 'static,
     ) -> Self {
         self.observer = Some(StreamObserver(Arc::new(observer)));
+        self
+    }
+
+    /// Binds request-scoped product authority for location fallbacks.
+    pub fn with_location_resolver(
+        mut self,
+        resolver: Arc<dyn pl_model_wire::files::LocationResolver>,
+    ) -> Self {
+        self.location_resolver = Some(resolver);
         self
     }
 

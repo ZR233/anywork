@@ -113,25 +113,22 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
             isRunning: session.isRunning,
           );
     final canAttach =
-        session.ready &&
-        !session.disconnected &&
-        !session.observationEnded &&
-        (session.imageCap || session.embeddedCap);
+        session.ready && !session.disconnected && !session.observationEnded;
 
     final localCapabilities = <ModelInputCapabilityView>[
-      if (canAttach && session.imageCap)
+      if (canAttach)
         const ModelInputCapabilityView(
           modality: ModelModalityView.image,
           sources: [ModelInputSourceView.local],
         ),
-      if (canAttach && session.embeddedCap)
+      if (canAttach)
         const ModelInputCapabilityView(
           modality: ModelModalityView.file,
           sources: [ModelInputSourceView.local],
         ),
     ];
     final remoteCapabilities = <ModelInputCapabilityView>[
-      if (canAttach && session.embeddedCap)
+      if (canAttach)
         const ModelInputCapabilityView(
           modality: ModelModalityView.file,
           sources: [ModelInputSourceView.remoteUrl],
@@ -144,7 +141,7 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       attachments: draft.attachments,
       localCapabilities: localCapabilities,
       remoteCapabilities: remoteCapabilities,
-      supportsImagePaste: canAttach && session.imageCap,
+      supportsImagePaste: canAttach,
       canSend:
           (blocker == null || canRecover) &&
           !draft.isSubmissionPending &&
@@ -201,6 +198,12 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       draft.reportFailure(error);
     }
   }
+
+  Future<void> cancelPreparation() => ref
+      .read(anyworkClientProvider)
+      .drafts
+      .composer(threadId)
+      .cancelSubmission();
 
   Future<void> interrupt() async {
     if (!state.canInterrupt ||
@@ -262,6 +265,12 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
       original.reportFailure(error);
     }
   }
+
+  Future<void> addAttachmentSources(List<AttachmentSource> sources) => ref
+      .read(anyworkClientProvider)
+      .drafts
+      .composer(threadId)
+      .addAttachmentSources(sources);
 
   Future<void> addRemoteAttachment(String url) async {
     final original = ref.read(anyworkClientProvider).drafts.composer(threadId);

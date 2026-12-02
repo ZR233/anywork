@@ -480,7 +480,7 @@ async fn switches_to_a_larger_model_and_reuses_handoff_after_target_failure() ->
             .await?,
         pl_model::runtime::ThreadCompactionDecision::Keep
     );
-    let model = crate::studio::model_binding::deferred_update(&target_route, &config, modes)?;
+    let model = crate::studio::model_binding::deferred_update(&target_route, &config, modes, None)?;
     let update = any_agent::thread::RuntimeBundle::model_only(&thread, &thread.snapshot(), model);
     thread
         .apply_runtime_update(update)

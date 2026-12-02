@@ -321,6 +321,7 @@ fn entry_page(items: Vec<Item>) -> Event {
                 index,
                 part,
                 kind,
+                client_input_id,
                 chunk,
             } => {
                 if let Some(EntryChange::Message {
@@ -338,6 +339,7 @@ fn entry_page(items: Vec<Item>) -> Event {
                     index: index as u64,
                     part: part as u64,
                     kind,
+                    client_input_id,
                     chunks: vec![(*chunk).clone()],
                 }
             }
@@ -540,8 +542,9 @@ impl Sender {
     pub(super) fn publish_prompt(
         &mut self,
         content: Vec<ContentBlock>,
-        send: impl FnOnce() -> Result<(), agent_client_protocol::Error>,
-    ) -> Result<(), agent_client_protocol::Error> {
+        client_input_id: Option<Arc<str>>,
+        send: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut feed = lock(&self.feed);
         if feed.probe.is_some() {
             drop(feed);
@@ -555,7 +558,7 @@ impl Sender {
         // Publish into the thread before dispatch. Readers cannot observe the
         // staged entry if the SDK fails to enqueue the request synchronously.
         let position = feed.next;
-        feed.thread.prompt(position, content);
+        feed.thread.prompt(position, content, client_input_id);
         if let Err(error) = send() {
             feed.thread.discard_unsent_prompt();
             return Err(error);
@@ -726,6 +729,7 @@ mod tests {
         assert!(
             matches!(observer.recv().await, Some(Event::EntryPage { changes }) if changes == [
                 EntryChange::Message { index: 1, part: 0, kind: EntryKind::Text,
+                    client_input_id: None,
                     chunks: vec![ContentChunk::new(ContentBlock::Text(TextContent::new("other entry")))] },
             ])
         );

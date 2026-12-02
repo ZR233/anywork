@@ -673,6 +673,7 @@ void main() {
               index: BigInt.from(9),
               part_: BigInt.from(2),
               kind: b.BridgeAcpEntryKind.user,
+              operationId: 'composer-operation',
               chunks: const [chunk],
             ),
             b.BridgeAcpEntryChange.message(
@@ -721,6 +722,11 @@ void main() {
         AcpEntryKindView.user,
         AcpEntryKindView.text,
         AcpEntryKindView.thought,
+      ]);
+      expect(messages.map((value) => value.operationId), [
+        'composer-operation',
+        null,
+        null,
       ]);
       expect(messages.first.chunks.single.messageId!.value, 'message');
       expectMeta(messages.first.chunks.single.meta);

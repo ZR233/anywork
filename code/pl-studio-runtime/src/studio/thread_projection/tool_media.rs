@@ -39,7 +39,8 @@ impl ArchivedToolMedia {
             // so no dimension is ever reported from it; unknown sizes stay unknown.
             width: None,
             height: None,
-            byte_size: self.reference.byte_len(),
+            byte_size: Some(self.reference.byte_len()),
+            storage: crate::AttachmentPresentationStorage::Snapshot,
         }
     }
 }

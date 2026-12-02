@@ -15,6 +15,8 @@ mod delegation_models;
 mod history_execution_facts;
 #[path = "integration/history_store.rs"]
 mod history_store;
+#[path = "integration/runtime_composer.rs"]
+mod runtime_composer;
 #[path = "integration/runtime_file_display.rs"]
 mod runtime_file_display;
 #[path = "integration/runtime_live_tool_skill.rs"]

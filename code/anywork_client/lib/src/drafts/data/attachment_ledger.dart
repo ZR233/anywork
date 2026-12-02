@@ -2,10 +2,17 @@ import '../../contracts/stamps.dart';
 
 /// Logical draft and submitted payloads each retain their own attachment owner.
 /// An old ACK can release only its submission's ownership, never a newer draft's.
-final class AttachmentDraftStore {
+final class AttachmentReferenceStore {
   final Map<String, _AttachmentEntry> _entries = {};
 
   int get retainedCount => _entries.length;
+  bool contains(String id) => _entries.containsKey(id);
+  void releaseDrafts() {
+    for (final entry in _entries.values) {
+      entry.owners.removeWhere((owner) => owner.startsWith('draft:'));
+    }
+    _entries.removeWhere((_, entry) => entry.owners.isEmpty);
+  }
 
   void adopt(String draftId, Iterable<String> attachmentIds) =>
       _retain('draft:$draftId', attachmentIds);

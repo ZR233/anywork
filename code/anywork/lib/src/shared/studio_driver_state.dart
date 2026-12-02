@@ -235,7 +235,7 @@ final class TimelineAttachmentFacts {
   final String id;
   final String modality;
   final String filename;
-  final int byteSize;
+  final int? byteSize;
   final String? source;
 }
 

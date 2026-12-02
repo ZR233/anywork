@@ -575,6 +575,7 @@ impl CallRegistry {
         };
         Ok(QueryOutput {
             task,
+            transfer_progress: None,
             result,
             archive_error: None,
             output_repairs: Vec::new(),

@@ -29,13 +29,13 @@ async fn complete(
     )));
     let mut model = ModelDefinition::compatible("fixture");
     model.extra.binding.set_transport(transport);
-    let runtime = ModelRuntime::bind(
+    let runtime = ModelRuntime::bind_with_files(
         "fixture",
         endpoint,
         model,
         ADAPTER.codec,
         ADAPTER.error_policy,
-        None,
+        ADAPTER.files,
     )
     .unwrap();
     let request = CompletionRequest::builder()

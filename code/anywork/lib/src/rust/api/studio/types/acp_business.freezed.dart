@@ -1516,10 +1516,10 @@ return other(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  List<BridgeAcpContentChunk> chunks)?  message,TResult Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpEntryChange_Message() when message != null:
-return message(_that.index,_that.part_,_that.kind,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
+return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
 return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other() when other != null:
 return other(_that.index,_that.update);case _:
   return orElse();
@@ -1539,10 +1539,10 @@ return other(_that.index,_that.update);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  List<BridgeAcpContentChunk> chunks)  message,required TResult Function( BigInt index,  BridgeAcpToolCall call)  tool,required TResult Function( BigInt index,  BridgeAcpSessionUpdate update)  other,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)  message,required TResult Function( BigInt index,  BridgeAcpToolCall call)  tool,required TResult Function( BigInt index,  BridgeAcpSessionUpdate update)  other,}) {final _that = this;
 switch (_that) {
 case BridgeAcpEntryChange_Message():
-return message(_that.index,_that.part_,_that.kind,_that.chunks);case BridgeAcpEntryChange_Tool():
+return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool():
 return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other():
 return other(_that.index,_that.update);}
 }
@@ -1558,10 +1558,10 @@ return other(_that.index,_that.update);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  List<BridgeAcpContentChunk> chunks)?  message,TResult? Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult? Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult? Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult? Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,}) {final _that = this;
 switch (_that) {
 case BridgeAcpEntryChange_Message() when message != null:
-return message(_that.index,_that.part_,_that.kind,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
+return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
 return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other() when other != null:
 return other(_that.index,_that.update);case _:
   return null;
@@ -1575,12 +1575,13 @@ return other(_that.index,_that.update);case _:
 
 
 class BridgeAcpEntryChange_Message extends BridgeAcpEntryChange {
-  const BridgeAcpEntryChange_Message({required this.index, required this.part_, required this.kind, required  List<BridgeAcpContentChunk> chunks}): _chunks = chunks,super._();
+  const BridgeAcpEntryChange_Message({required this.index, required this.part_, required this.kind, this.operationId, required  List<BridgeAcpContentChunk> chunks}): _chunks = chunks,super._();
 
 
 @override final  BigInt index;
  final  BigInt part_;
  final  BridgeAcpEntryKind kind;
+ final  String? operationId;
  final  List<BridgeAcpContentChunk> _chunks;
  List<BridgeAcpContentChunk> get chunks {
   if (_chunks is EqualUnmodifiableListView) return _chunks;
@@ -1599,18 +1600,18 @@ $BridgeAcpEntryChange_MessageCopyWith<BridgeAcpEntryChange_Message> get copyWith
 
 @override
 bool operator ==(Object other) {
-    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange_Message&&(identical(other.index, index) || other.index == index)&&(identical(other.part_, part_) || other.part_ == part_)&&(identical(other.kind, kind) || other.kind == kind)&&const DeepCollectionEquality().equals(other.chunks, _chunks));
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange_Message&&(identical(other.index, index) || other.index == index)&&(identical(other.part_, part_) || other.part_ == part_)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.operationId, operationId) || other.operationId == operationId)&&const DeepCollectionEquality().equals(other.chunks, _chunks));
 }
 
 
 @override
 int get hashCode {
-    return Object.hash(runtimeType,index,part_,kind,const DeepCollectionEquality().hash(_chunks));
+    return Object.hash(runtimeType,index,part_,kind,operationId,const DeepCollectionEquality().hash(_chunks));
 }
 
 @override
 String toString() {
-    return 'BridgeAcpEntryChange.message(index: $index, part_: $part_, kind: $kind, chunks: $chunks)';
+    return 'BridgeAcpEntryChange.message(index: $index, part_: $part_, kind: $kind, operationId: $operationId, chunks: $chunks)';
 }
 
 
@@ -1621,7 +1622,7 @@ abstract mixin class $BridgeAcpEntryChange_MessageCopyWith<$Res> implements $Bri
   factory $BridgeAcpEntryChange_MessageCopyWith(BridgeAcpEntryChange_Message value, $Res Function(BridgeAcpEntryChange_Message) _then) = _$BridgeAcpEntryChange_MessageCopyWithImpl;
 @override @useResult
 $Res call({
- BigInt index, BigInt part_, BridgeAcpEntryKind kind, List<BridgeAcpContentChunk> chunks
+ BigInt index, BigInt part_, BridgeAcpEntryKind kind, String? operationId, List<BridgeAcpContentChunk> chunks
 });
 
 
@@ -1638,12 +1639,13 @@ class _$BridgeAcpEntryChange_MessageCopyWithImpl<$Res>
 
 /// Create a copy of BridgeAcpEntryChange
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? index = null,Object? part_ = null,Object? kind = null,Object? chunks = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? index = null,Object? part_ = null,Object? kind = null,Object? operationId = freezed,Object? chunks = null,}) {
   return _then(BridgeAcpEntryChange_Message(
 index: null == index ? _self.index : index // ignore: cast_nullable_to_non_nullable
 as BigInt,part_: null == part_ ? _self.part_ : part_ // ignore: cast_nullable_to_non_nullable
 as BigInt,kind: null == kind ? _self.kind : kind // ignore: cast_nullable_to_non_nullable
-as BridgeAcpEntryKind,chunks: null == chunks ? _self._chunks : chunks // ignore: cast_nullable_to_non_nullable
+as BridgeAcpEntryKind,operationId: freezed == operationId ? _self.operationId : operationId // ignore: cast_nullable_to_non_nullable
+as String?,chunks: null == chunks ? _self._chunks : chunks // ignore: cast_nullable_to_non_nullable
 as List<BridgeAcpContentChunk>,
   ));
 }

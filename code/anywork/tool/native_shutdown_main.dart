@@ -54,7 +54,7 @@ Future<void> _prepareAndClose(AppGraph graph) async {
     input: StudioPromptInput(
       inputId: 'native-shutdown-setup',
       text: prompt,
-      attachmentDraftIds: const [],
+      attachments: const [],
     ),
     mode: ThreadModeId.auto,
     route: route,

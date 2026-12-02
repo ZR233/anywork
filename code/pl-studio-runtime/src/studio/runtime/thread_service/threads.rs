@@ -54,7 +54,7 @@ impl StudioRuntime {
         workspace_id: &str,
         title: &str,
     ) -> Result<ThreadRecord> {
-        let _lifecycle_guard = self.thread_lifecycle_admission().await?;
+        let lifecycle = self.thread_lifecycle_admission().await?;
         let thread_id = thread_id.into();
         let mut admission = crate::Thread::placeholder(&thread_id);
         admission.workspace_id = workspace_id.into();
@@ -70,8 +70,10 @@ impl StudioRuntime {
             );
             let protocol = crate::Thread::from(existing.clone());
             self.check_thread_read_access(&protocol)?;
+            drop(lifecycle);
             self.verify_thread_execution_preparation(&protocol, None)
                 .await?;
+            anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
             self.check_thread_execution_access(&protocol)?;
             return Ok(existing);
         }
@@ -125,6 +127,7 @@ impl StudioRuntime {
                 (id == agent.agent_id).then(|| agent.thread_id.clone())
             })?,
         );
+        drop(lifecycle);
         if let Err(error) = self.ensure_thread_owner(&thread.id).await {
             if let Some(exporter) = &self.agent_facility.run_export {
                 exporter
@@ -175,10 +178,6 @@ impl StudioRuntime {
         tracing::debug!(target: "thread_preparation", stage = "runtime_ready", "starting");
         self.ensure_prompt_runtime_ready()?;
         tracing::debug!(target: "thread_preparation", stage = "runtime_ready", elapsed_ms = ready_started.elapsed().as_millis() as u64, "completed");
-        let drafts = self
-            .attachment_drafts
-            .resolve(&request.input.attachment_draft_ids)
-            .await?;
         let config = self.config_runtime.read()?;
         let model = super::super::settings_api::validated_route(
             &config.config,
@@ -200,8 +199,6 @@ impl StudioRuntime {
                 crate::StudioError::invalid_argument("requested Thread Mode is unavailable")
             })?;
 
-        self.attachment_drafts
-            .validate_for_model(&route.model, &drafts)?;
         // 校验走内存目录 owner：open_project 的落库是异步跟随的。
         let projects = self.agent_facility.product_events.project_snapshot().await;
         let project = projects
@@ -336,37 +333,7 @@ impl StudioRuntime {
         // 目录事实已提交：owner Thread 行已存在，创建窗口收束。
         self.clear_creating_session_worktree(&session_lease);
         let thread = ThreadRecord::from_directory_thread(thread);
-        let activation_started = std::time::Instant::now();
-        tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "activation", "starting");
-        if let Err(error) = self.ensure_thread_owner(&thread.id).await {
-            if let Some(exporter) = &self.agent_facility.run_export {
-                exporter.unenroll_or_abort_root(&thread.id, "start_thread_activation_failed");
-            }
-            self.thread_factory.clear_initial_route(&thread.id);
-            // 目录事实已发布：必须先按未启动会话补偿（关闭并归档），不能留下无法激活的
-            // 已发布会话；会话自身 worktree 仍按 D6 只收束为 `preserved`。
-            let error = match self
-                .preserve_session_worktree(
-                    session_lease.take(),
-                    Some("the new session Thread could not be activated"),
-                )
-                .await
-            {
-                Ok(()) => error,
-                Err(retention) => error.context(format!(
-                    "failed to preserve new session worktree: {retention:#}"
-                )),
-            };
-            if let Err(cleanup_error) = self.compensate_unstarted_thread(&thread.id).await {
-                return Err(error.context(format!(
-                    "failed to compensate new Thread {}: {cleanup_error:#}",
-                    thread.id
-                )));
-            }
-            return Err(error);
-        }
-        tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "activation", elapsed_ms = activation_started.elapsed().as_millis() as u64, "completed");
-        self.thread_factory.clear_initial_route(&thread.id);
+        // Composer restores and prepares the owner outside the directory lifecycle lock.
         report(
             ThreadPreparationStage::SubmittingPrompt,
             Some(&thread.workspace_path),
@@ -374,20 +341,23 @@ impl StudioRuntime {
         );
         let submission_started = std::time::Instant::now();
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", "starting");
+        drop(_lifecycle_guard);
         let submission = self
-            .submit_prompt_for_owned_thread_with_lifecycle_lock(
-                StudioSubmitPromptRequest {
-                    thread_id: thread.id.clone(),
-                    input: request.input,
-                    options: request.options,
-                },
-                thread.clone(),
-            )
+            .submit_prompt(StudioSubmitPromptRequest {
+                thread_id: thread.id.clone(),
+                input: request.input,
+                options: request.options,
+            })
             .await;
+        self.thread_factory.clear_initial_route(&thread.id);
         tracing::debug!(target: "thread_preparation", thread_id = %thread.id, stage = "first_input", elapsed_ms = submission_started.elapsed().as_millis() as u64, success = submission.is_ok(), total_elapsed_ms = started.elapsed().as_millis() as u64, "completed");
         let submission = match submission {
             Ok(submission) => submission,
             Err(error) => {
+                let _lifecycle_guard = self.lifecycle_lock.lock().await;
+                if self.shutdown_committed() {
+                    return Err(error);
+                }
                 // 已发布 Thread 的补偿归档后，会话自身 worktree 仍按 D6 保留现场等待显式清理。
                 let error = match self
                     .preserve_session_worktree(
@@ -888,15 +858,18 @@ impl StudioRuntime {
     /// 此处只收束可见工作，不是准备资源、工具生产者或 writer 的最终 ACK；后续仍必须
     /// drain_archive_preparations 与 close_tree 成功，才能清理 temp。
     ///
-    /// 并发契约：`archive_thread` 与所有输入提交入口（`prompt_runner/submit.rs` 的
-    /// `submit_prompt*`、`threads.rs` 的 `start_new_thread`）都在同一把 `lifecycle_lock`
-    /// 下进入 owner mailbox，因此归档期间不会有并发新输入落入这棵树。
+    /// 归档先封闭本树准入，再通过各成员的操作许可结算已经越过准入点的输入，
+    /// 确保停止命令排在这些输入之后。
     pub(super) async fn end_thread_tree_work(&self, thread_ids: &[String]) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + ARCHIVE_TREE_SETTLE_TIMEOUT;
         for thread_id in thread_ids {
-            let Some(thread) = self
-                .session_of(thread_id)
-                .and_then(|session| session.observed_thread(thread_id))
-            else {
+            let Some(session) = self.session_of(thread_id) else {
+                continue;
+            };
+            let _operation = tokio::time::timeout_at(deadline, session.agent_operation(thread_id))
+                .await
+                .context("Thread inputs did not settle before archive")?;
+            let Some(thread) = session.observed_thread(thread_id) else {
                 // Cold history has no active work and must not be activated for archiving.
                 continue;
             };
@@ -906,7 +879,6 @@ impl StudioRuntime {
                 Err(error) => return Err(anyhow::Error::new(error)),
             }
         }
-        let deadline = tokio::time::Instant::now() + ARCHIVE_TREE_SETTLE_TIMEOUT;
         loop {
             let mut still_busy = None;
             for thread_id in thread_ids {

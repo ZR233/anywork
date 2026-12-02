@@ -15,6 +15,7 @@ pub static ADAPTER: Adapter = Adapter {
     discovery: CATALOG,
     discovery_query_params: &[],
     discovery_page_token_param: None,
+    files: &pl_model_openai_wire::files::OPENAI_FILES,
     file_upload: None,
     prepare_request: None,
     hosted_search_label: None,

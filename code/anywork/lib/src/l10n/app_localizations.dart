@@ -15645,6 +15645,90 @@ abstract class AppLocalizations {
   /// **'Activated skill · {name}'**
   String workGroupSkillActivated(String name);
 
+  /// No description provided for @composerCancelPreparation.
+  ///
+  /// In en, this message translates to:
+  /// **'Cancel preparation'**
+  String get composerCancelPreparation;
+
+  /// No description provided for @attachmentSnapshot.
+  ///
+  /// In en, this message translates to:
+  /// **'Snapshot'**
+  String get attachmentSnapshot;
+
+  /// No description provided for @attachmentLocation.
+  ///
+  /// In en, this message translates to:
+  /// **'Location'**
+  String get attachmentLocation;
+
+  /// No description provided for @attachmentLocationUnavailable.
+  ///
+  /// In en, this message translates to:
+  /// **'No accessible path is available'**
+  String get attachmentLocationUnavailable;
+
+  /// No description provided for @attachmentLocate.
+  ///
+  /// In en, this message translates to:
+  /// **'Show file location'**
+  String get attachmentLocate;
+
+  /// No description provided for @attachmentAwaitingReceipt.
+  ///
+  /// In en, this message translates to:
+  /// **'Awaiting confirmation'**
+  String get attachmentAwaitingReceipt;
+
+  /// No description provided for @attachmentSubmitted.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent'**
+  String get attachmentSubmitted;
+
+  /// No description provided for @attachmentFallbackUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct delivery is not supported by this model'**
+  String get attachmentFallbackUnsupported;
+
+  /// No description provided for @attachmentFallbackUnsafe.
+  ///
+  /// In en, this message translates to:
+  /// **'This source cannot be delivered directly'**
+  String get attachmentFallbackUnsafe;
+
+  /// No description provided for @attachmentFallbackBudget.
+  ///
+  /// In en, this message translates to:
+  /// **'Exceeds the direct delivery budget'**
+  String get attachmentFallbackBudget;
+
+  /// No description provided for @attachmentLocationChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Checking file location'**
+  String get attachmentLocationChecking;
+
+  /// No description provided for @attachmentLocationUnreachable.
+  ///
+  /// In en, this message translates to:
+  /// **'File is missing or unavailable on this device'**
+  String get attachmentLocationUnreachable;
+
+  /// No description provided for @attachmentLocationQueryFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not check file location'**
+  String get attachmentLocationQueryFailed;
+
+  /// No description provided for @attachmentLocationRevealFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not show file location'**
+  String get attachmentLocationRevealFailed;
+
   /// No description provided for @statusAgentInfoEntry.
   ///
   /// In en, this message translates to:

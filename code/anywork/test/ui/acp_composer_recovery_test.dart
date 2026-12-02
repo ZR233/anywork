@@ -225,14 +225,14 @@ void main() {
     );
     await pumpClientFuture(tester, changed, 'replacement owner Accepted');
     await tester.pump();
-    expect(button().onPressed, isNull);
+    expect(button().onPressed, isNotNull);
     expect(
       container.read(acpStatusBarViewModelProvider('thread')).phase,
       AcpSessionStatusPhase.connecting,
     );
     await tester.enterText(find.byType(TextField), 'later edit');
     await tester.pump();
-    expect(button().onPressed, isNull);
+    expect(button().onPressed, isNotNull);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(2));
     expect(h.port.calls.where((call) => call.$1 == 'prompt'), hasLength(1));
 
@@ -255,14 +255,13 @@ void main() {
     _push(replacement, const AcpSettledFrameView(AcpSuccessView<void>(null)));
     await pumpClientFuture(tester, sent, 'recovered prompt admission');
     await tester.pumpAndSettle();
-    final prompts = h.port.calls.where((call) => call.$1 == 'prompt').toList();
-    expect(prompts, hasLength(2));
-    final request = prompts.last.$2 as AcpPromptRequestView;
+    final prompts = h.port.calls
+        .where((call) => call.$1 == 'submitComposer')
+        .toList();
+    expect(prompts, hasLength(1));
+    final request = prompts.last.$2 as AcpComposerRequest;
     expect(request.target, nextTarget);
-    expect(
-      (request.content.single as AcpTextContentView).text,
-      'frozen recovery prompt',
-    );
+    expect(request.text, 'frozen recovery prompt');
     expect(draft.state.draft, 'later edit');
     expect(
       container.read(acpConversationStateProvider('thread')).value?.target,

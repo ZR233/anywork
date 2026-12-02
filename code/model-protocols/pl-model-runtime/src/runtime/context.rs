@@ -23,6 +23,7 @@ impl ModelRuntime {
         &self,
         request: crate::completion::CompletionRequest,
     ) -> Result<crate::completion::CompletionRequest> {
+        self.validate_file_plan(&request)?;
         project_request(
             self.endpoint(),
             self.model(),
@@ -97,6 +98,10 @@ pub(super) fn project_request(
         }
     }
 
-    request.validate_against(&model.base, &capabilities)?;
+    request.validate_with_attachment_policy(
+        &model.base,
+        &capabilities,
+        !request.attachments.is_empty(),
+    )?;
     Ok(request)
 }

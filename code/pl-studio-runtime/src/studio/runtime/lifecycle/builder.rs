@@ -7,7 +7,6 @@ use crate::studio::{ProductEventBus, StudioRuntimeState, StudioStore};
 use pl_tool::mcp::McpConnector;
 
 use super::super::StudioRuntime;
-use super::super::attachment_drafts::AttachmentDraftRuntime;
 use super::super::lsp::LspStateRuntime;
 use super::super::residency::ThreadResidency;
 use super::super::{
@@ -41,6 +40,7 @@ impl StudioRuntime {
             run_export,
             non_interactive,
         } = parts;
+        super::super::composer::staging::reap_previous_uploads(&store).await?;
         let local_executor = pl_remote_helper::Executor::local()?;
         let owner_epoch = crate::studio::ids::new_id("runtime");
         let (settings_updates, _) = tokio::sync::watch::channel(config_runtime.read()?);
@@ -87,7 +87,6 @@ impl StudioRuntime {
         );
         let updater = StudioUpdateRuntime::new(product_events.clone())?;
         let lsp_state = LspStateRuntime::new(product_events.clone());
-        let attachment_drafts = AttachmentDraftRuntime::new(store.attachment_drafts_dir())?;
         // The configuration owner established and loaded the one canonical Mode manager.
         let thread_modes = config_runtime.thread_mode_manager();
         let mcp_connector = McpConnector::default().with_executor(local_executor.clone());
@@ -197,7 +196,7 @@ impl StudioRuntime {
             model_performance,
             updater,
             activation: Default::default(),
-            attachment_drafts,
+            composer_staging: Default::default(),
             ssh_manager,
             service_stops: Default::default(),
             thread_lifecycle_task: Default::default(),

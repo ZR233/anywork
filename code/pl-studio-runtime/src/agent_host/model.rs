@@ -9,6 +9,7 @@ pub(crate) fn configured_model(
     config: &crate::StudioConfig,
     modes: Option<crate::mode::ThreadModeManager>,
     hosted: Vec<pl_model::runtime::HostedTool>,
+    locations: Option<std::sync::Arc<dyn pl_model::files::LocationResolver>>,
 ) -> Result<RuntimeModel> {
     // The key has the existing model-binding identity domain. It never enters model context/logs.
     let mut identity = serde_json::json!({
@@ -24,11 +25,12 @@ pub(crate) fn configured_model(
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
     }
     let key = crate::hash::canonical_json_hash(&identity);
-    let model = ThreadModel::new(
-        pl_model::runtime::from_route(route)?,
-        route.reasoning_config(),
-    )
-    .with_hosted_tools(hosted);
+    let runtime = pl_model::runtime::from_route(route)?;
+    let runtime = match locations {
+        Some(locations) => runtime.with_location_resolver(locations),
+        None => runtime,
+    };
+    let model = ThreadModel::new(runtime, route.reasoning_config()).with_hosted_tools(hosted);
     Ok(RuntimeModel::new(
         key,
         ModelFactory::new(model.clone()),

@@ -224,7 +224,7 @@ async fn seed_batches(
                 input: StudioPromptInput {
                     input_id: input_id(1),
                     text: gui_timeline_read_profile_seed_prompt(1),
-                    attachment_draft_ids: Vec::new(),
+                    attachments: Vec::new(),
                 },
                 mode: ThreadModeId::auto().as_str().into(),
                 route: NewThreadModelRoute {
@@ -274,7 +274,7 @@ async fn seed_batches(
                         input: StudioPromptInput {
                             input_id: input_id(batch),
                             text: gui_timeline_read_profile_seed_prompt(batch),
-                            attachment_draft_ids: Vec::new(),
+                            attachments: Vec::new(),
                         },
                         expected_model_route_revision: revision,
                     },

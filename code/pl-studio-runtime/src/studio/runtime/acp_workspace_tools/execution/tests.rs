@@ -29,6 +29,7 @@ fn binding(root: &Path) -> Result<PreparedAcpWorkspace> {
         skills: None,
         store: FileResourceStore::new(root.join("resources")),
         host_scratch: root.join("temp"),
+        transfer: None,
     })
 }
 

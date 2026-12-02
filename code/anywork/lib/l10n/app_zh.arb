@@ -39,7 +39,9 @@
   "accountsVisibleCount": "显示 {count} 个账号",
   "@accountsVisibleCount": {
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "accountsTemplateProtocol": "协议",
@@ -63,7 +65,9 @@
   "accountsBackToAccount": "返回 {accountName}",
   "@accountsBackToAccount": {
     "placeholders": {
-      "accountName": { "type": "String" }
+      "accountName": {
+        "type": "String"
+      }
     }
   },
   "accountsStateStale": "连接已变化。当前账号重新被观察前显示旧数据，并保留你的输入。",
@@ -150,13 +154,21 @@
   "shutdownUpdateHandoffFailed": "无法启动 {version} 版安装程序（{reason}）。请重新打开应用，通过「更新」入口重试。",
   "@shutdownUpdateHandoffFailed": {
     "placeholders": {
-      "version": {"type": "String"},
-      "reason": {"type": "String"}
+      "version": {
+        "type": "String"
+      },
+      "reason": {
+        "type": "String"
+      }
     }
   },
   "shutdownUpdateHandoffUnknown": "暂未确认 {version} 版的安装结果。请等待安装程序完成，再查看已安装的版本。",
   "@shutdownUpdateHandoffUnknown": {
-    "placeholders": {"version": {"type": "String"}}
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
   },
   "shutdownUpdateVersionUnknown": "未知",
   "shutdownUpdateNotReady": "已验证的更新包已不可用",
@@ -164,7 +176,11 @@
   "shutdownUpdateInstallerLaunchFailed": "系统无法启动安装程序",
   "shutdownUpdateInstallerWaiting": "{version} 版安装程序已启动，将等待应用退出。",
   "@shutdownUpdateInstallerWaiting": {
-    "placeholders": {"version": {"type": "String"}}
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
   },
   "shutdownIncomplete": "应用未能完成关停。",
   "shutdownFinalizing": "正在结束",
@@ -1252,7 +1268,13 @@
   "settingsAgentsAddUserProfile": "添加用户智能体配置",
   "settingsAgentsEditTooltip": "编辑",
   "settingsWorktreeRecoveryTitle": "工作目录检查（{count}）",
-  "@settingsWorktreeRecoveryTitle": {"placeholders": {"count": {"type": "int"}}},
+  "@settingsWorktreeRecoveryTitle": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "sidebarOriginalWorkspace": "查看原工作目录",
   "sidebarOriginalWorkspaceUnknown": "此会话未记录原工作目录。",
   "settingsWorktreeBase": "基线提交 {commit}",
@@ -1260,7 +1282,13 @@
   "settingsWorktreeHeadUnavailable": "当前提交暂不可用",
   "settingsWorktreeChangedFiles": "待提交文件：{files}",
   "settingsWorktreeIgnoredFiles": "版本管理忽略的本地文件：{files}",
-  "@settingsWorktreeIgnoredFiles": {"placeholders": {"files": {"type": "String"}}},
+  "@settingsWorktreeIgnoredFiles": {
+    "placeholders": {
+      "files": {
+        "type": "String"
+      }
+    }
+  },
   "@settingsWorktreeChangedFiles": {
     "placeholders": {
       "files": {
@@ -1795,7 +1823,9 @@
   "modeEditorDimmedEdges": "已淡化 {count} 条无关连线",
   "@modeEditorDimmedEdges": {
     "placeholders": {
-      "count": { "type": "int" }
+      "count": {
+        "type": "int"
+      }
     }
   },
   "modeEditorViewStage": "查看阶段",
@@ -2501,7 +2531,13 @@
   "timelineGroupUnfinished": "工作未完成",
   "timelineGroupRecord": "工作记录",
   "timelineGroupActiveCount": "{count} 进行中",
-  "@timelineGroupActiveCount": {"placeholders": {"count": {"type": "int"}}},
+  "@timelineGroupActiveCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "composerNoProject": "无项目",
   "composerProjectSearch": "搜索项目、路径或 SSH",
   "composerNewProject": "新建项目…",
@@ -2872,20 +2908,28 @@
   "timelineLspResultCountFiles": "{count} 处结果 · {files} 个文件",
   "@timelineLspResultCountFiles": {
     "placeholders": {
-      "count": {"type": "int"},
-      "files": {"type": "int"}
+      "count": {
+        "type": "int"
+      },
+      "files": {
+        "type": "int"
+      }
     }
   },
   "timelineLspResultCountOnly": "{count} 项结果",
   "@timelineLspResultCountOnly": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "timelineLspMaxResultsLimit": "上限 {limit}",
   "@timelineLspMaxResultsLimit": {
     "placeholders": {
-      "limit": {"type": "int"}
+      "limit": {
+        "type": "int"
+      }
     }
   },
   "timelineLspQueryKeywordLabel": "关键词",
@@ -2900,27 +2944,37 @@
   "timelineLspOmittedItems": "另有 {count} 项结果已省略",
   "@timelineLspOmittedItems": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "timelineLspPreviewTruncated": "结果预览已截断（省略 {size}）",
   "@timelineLspPreviewTruncated": {
     "placeholders": {
-      "size": {"type": "String"}
+      "size": {
+        "type": "String"
+      }
     }
   },
   "timelineLspCapabilitiesSummary": "{count} 个就绪语言服务",
   "@timelineLspCapabilitiesSummary": {
     "placeholders": {
-      "count": {"type": "int"}
+      "count": {
+        "type": "int"
+      }
     }
   },
   "timelineLspCapabilitiesEmpty": "当前工作区暂无就绪的语言服务器",
   "timelineLspStatusSummary": "{ready} 就绪 / 共 {total} 个服务",
   "@timelineLspStatusSummary": {
     "placeholders": {
-      "ready": {"type": "int"},
-      "total": {"type": "int"}
+      "ready": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
     }
   },
   "timelineLspStatusEmpty": "当前工作区未配置语言服务器",
@@ -3280,35 +3334,63 @@
   "timelineRecoveryRetryCount": "已重试 {count} 次，上限 {limit} 次",
   "@timelineRecoveryRetryCount": {
     "placeholders": {
-      "count": {"type": "int"},
-      "limit": {"type": "int"}
+      "count": {
+        "type": "int"
+      },
+      "limit": {
+        "type": "int"
+      }
     }
   },
   "timelineRecoveryRetryCountOnly": "已重试 {count} 次",
   "@timelineRecoveryRetryCountOnly": {
-    "placeholders": {"count": {"type": "int"}}
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
   },
   "timelineRecoveryRetryLimit": "重试上限 {limit} 次",
   "@timelineRecoveryRetryLimit": {
-    "placeholders": {"limit": {"type": "int"}}
+    "placeholders": {
+      "limit": {
+        "type": "int"
+      }
+    }
   },
   "timelineRecoveryWaitMillis": "{millis} 毫秒",
   "@timelineRecoveryWaitMillis": {
-    "placeholders": {"millis": {"type": "String"}}
+    "placeholders": {
+      "millis": {
+        "type": "String"
+      }
+    }
   },
   "timelineRecoveryWaitSeconds": "{seconds} 秒",
   "@timelineRecoveryWaitSeconds": {
-    "placeholders": {"seconds": {"type": "String"}}
+    "placeholders": {
+      "seconds": {
+        "type": "String"
+      }
+    }
   },
   "timelineRecoveryScheduledWait": "预计等待 {duration}",
   "@timelineRecoveryScheduledWait": {
-    "placeholders": {"duration": {"type": "String"}}
+    "placeholders": {
+      "duration": {
+        "type": "String"
+      }
+    }
   },
   "timelineRecoveryAttempt": "第 {count} 次重试，上限 {limit} 次",
   "@timelineRecoveryAttempt": {
     "placeholders": {
-      "count": {"type": "int"},
-      "limit": {"type": "int"}
+      "count": {
+        "type": "int"
+      },
+      "limit": {
+        "type": "int"
+      }
     }
   },
   "timelineRecoveryRepairing": "正在修复模型请求",
@@ -3628,6 +3710,20 @@
       }
     }
   },
+  "composerCancelPreparation": "取消发送准备",
+  "attachmentSnapshot": "快照",
+  "attachmentLocation": "位置引用",
+  "attachmentLocationUnavailable": "未提供可打开路径",
+  "attachmentLocate": "定位文件",
+  "attachmentAwaitingReceipt": "待确认",
+  "attachmentSubmitted": "已发送",
+  "attachmentFallbackUnsupported": "模型不支持直接接收",
+  "attachmentFallbackUnsafe": "来源不支持直接接收",
+  "attachmentFallbackBudget": "超过直接接收预算",
+  "attachmentLocationChecking": "正在核对文件位置",
+  "attachmentLocationUnreachable": "文件缺失或当前设备不可达",
+  "attachmentLocationQueryFailed": "无法核对文件位置",
+  "attachmentLocationRevealFailed": "无法定位文件",
   "statusAgentInfoEntry": "智能体信息",
   "agentInfoRoot": "根智能体",
   "agentInfoChild": "子智能体",

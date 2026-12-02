@@ -1,4 +1,8 @@
 import 'dart:async';
+
+import 'package:anywork_client/models.dart'
+    show ThreadAttachmentView, AttachmentModalityView, AcpSubmittedAttachment;
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -11,6 +15,7 @@ import '../../../../presentation/providers/client_provider.dart';
 import '../../timeline/connectors/file_reading_panel.dart';
 import '../../timeline/widgets/timeline_image_view.dart';
 import '../state/acp_view_state.dart';
+import '../widgets/acp_content_block_view.dart';
 import '../state/acp_timeline_row.dart';
 import '../widgets/acp_timeline_process_group_view.dart';
 import '../view_models/acp_content_view_model.dart';
@@ -92,6 +97,13 @@ class _AcpTimelineItemConnector extends ConsumerWidget {
     return switch (row) {
       AcpTimelineMessageRow(:final item) => AcpTimelineEntryView(
         item: item,
+        attachmentBuilder: (itemId, attachment, pending) =>
+            _AcpSubmittedAttachmentConnector(
+              threadId: threadId,
+              itemId: itemId,
+              attachment: attachment,
+              pending: pending,
+            ),
         isSafeLink: isSafeLink,
         onOpenLink: onOpenLink,
         imageBuilder: imageBuilder,
@@ -170,6 +182,56 @@ class _AcpDecodedImageConnector extends ConsumerWidget {
         context.l10n.acpMediaImageLoadFailed('$error'),
         style: Theme.of(context).textTheme.bodySmall
             ?.copyWith(color: Theme.of(context).colorScheme.error),
+      ),
+    );
+  }
+}
+
+class _AcpSubmittedAttachmentConnector extends ConsumerWidget {
+  const _AcpSubmittedAttachmentConnector({
+    required this.threadId,
+    required this.itemId,
+    required this.attachment,
+    required this.pending,
+  });
+  final String threadId;
+  final String itemId;
+  final AcpSubmittedAttachment attachment;
+  final bool pending;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final id = attachment.previewAttachmentId;
+    if (id == null) {
+      return AcpSubmittedAttachmentCard(
+        attachment: attachment,
+        pending: pending,
+      );
+    }
+    final preview = ref.watch(
+      acpSubmittedAttachmentPreviewProvider(threadId, id),
+    );
+    return AcpSubmittedAttachmentCard(
+      attachment: attachment,
+      pending: pending,
+      preview: preview.when(
+        data: (bytes) => TimelineImageView(
+          itemId: itemId,
+          attachment: ThreadAttachmentView(
+            id: id,
+            filename: attachment.filename,
+            modality: AttachmentModalityView.image,
+            mediaType: attachment.mediaType,
+            byteSize: bytes.length,
+          ),
+          isTool: false,
+          active: true,
+          imageIdentity: (threadId, id),
+          bytes: bytes,
+        ),
+        loading: () => const CircularProgressIndicator(strokeWidth: 2),
+        error: (error, _) =>
+            Text(context.l10n.acpMediaImageLoadFailed('$error')),
       ),
     );
   }

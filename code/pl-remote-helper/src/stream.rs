@@ -49,6 +49,7 @@ impl From<Reset> for ResetOwner {
 pub(crate) type Trailers = watch::Receiver<Option<Result<http::HeaderMap, String>>>;
 
 pub(crate) struct BodyReader {
+    pub(crate) transfer_quota: Option<tokio::sync::OwnedSemaphorePermit>,
     reader: Option<tokio::io::DuplexStream>,
     flow: Option<Arc<ReceiveCredit>>,
     done: Trailers,
@@ -107,6 +108,7 @@ impl AsyncRead for BodyReader {
                 self.flow.take();
                 self.reset.take();
                 self._permit.take();
+                self.transfer_quota.take();
                 return Poll::Ready(match terminal {
                     Some(Ok(trailers)) => match trailers.get("x-executor-error") {
                         Some(failure) => Err(
@@ -245,6 +247,7 @@ fn receive_inner(
     });
     (
         BodyReader {
+            transfer_quota: None,
             reader: Some(reader),
             flow: Some(flow),
             done: done.clone(),

@@ -57,6 +57,7 @@ class _LiveStatusAttachments extends ConsumerWidget {
       item: item,
       resources: lease.imageResources,
       readAttachment: (id) => owner.client.readAttachmentBytes(threadId, id),
+      readLocation: (id) => owner.client.threadAttachmentLocation(threadId, id),
       isActive: isActive,
     );
   }

@@ -25,6 +25,32 @@ use tokio_util::sync::CancellationToken;
 
 type TaskResult = Result<Arc<Completion>, ExecutionError>;
 
+struct TransferProgressRegistration<'a> {
+    owner: &'a WorkspaceTools,
+    task_id: &'a str,
+}
+
+impl<'a> TransferProgressRegistration<'a> {
+    fn new(owner: &'a WorkspaceTools, task_id: &'a str) -> Self {
+        owner
+            .transfer_progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(task_id.to_owned(), None);
+        Self { owner, task_id }
+    }
+}
+
+impl Drop for TransferProgressRegistration<'_> {
+    fn drop(&mut self) {
+        self.owner
+            .transfer_progress
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(self.task_id);
+    }
+}
+
 pub(super) struct Completion {
     status: TaskStatus,
     finished_at: SystemTime,
@@ -85,6 +111,8 @@ impl WorkspaceTools {
         let work = async move {
             let mut invocation = invocation;
             let output = async {
+                let _progress_cleanup = matches!(policy.domain, super::OperationDomain::Transfer)
+                    .then(|| TransferProgressRegistration::new(&owner, &task_port.current));
                 task_port.validate_execution().await?;
                 invocation.grant = owner.authorize(&name, &input, policy.domain).await?;
                 task_port.validate_execution().await?;
@@ -235,6 +263,16 @@ impl WorkspaceTools {
             return Ok(None);
         };
         let result = lease.result();
+        let transfer_progress = if result.is_none() {
+            self.transfer_progress
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(task_id)
+                .cloned()
+                .flatten()
+        } else {
+            None
+        };
         let output_repairs = self
             .repairs
             .lock()
@@ -257,6 +295,7 @@ impl WorkspaceTools {
         };
         Ok(Some(task_contract::QueryOutput {
             task,
+            transfer_progress,
             result,
             archive_error,
             output_repairs,

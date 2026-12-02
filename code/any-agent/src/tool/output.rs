@@ -42,6 +42,8 @@ pub struct ToolOutput {
     revealed_tools: Vec<String>,
     #[serde(default)]
     interaction: Option<OpaquePayload>,
+    #[serde(skip)]
+    committed_external_effect: bool,
 }
 
 impl ToolOutput {
@@ -53,6 +55,7 @@ impl ToolOutput {
             extension_mutations: Vec::new(),
             revealed_tools: Vec::new(),
             interaction: None,
+            committed_external_effect: false,
         }
     }
 
@@ -133,6 +136,21 @@ impl ToolOutput {
 
     pub fn result(&self) -> &ToolResult<ContextContent> {
         &self.result
+    }
+
+    /// Reports an external operation whose authoritative success receipt was already obtained.
+    /// This does not permit framework controls to survive cancellation.
+    pub fn with_committed_external_effect(mut self) -> Self {
+        self.committed_external_effect = true;
+        self
+    }
+
+    pub(crate) fn take_committed_external_effect(&mut self) -> bool {
+        std::mem::take(&mut self.committed_external_effect)
+            && self.control == ToolControl::Continue
+            && self.extension_mutations.is_empty()
+            && self.revealed_tools.is_empty()
+            && self.interaction.is_none()
     }
 
     pub fn data(&self) -> Option<&Value> {

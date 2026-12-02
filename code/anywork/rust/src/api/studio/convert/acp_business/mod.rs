@@ -387,6 +387,7 @@ fn entry_change(change: p::AcpEntryChange) -> R<BridgeAcpEntryChange> {
             index,
             part,
             kind,
+            operation_id,
             chunks,
         } => BridgeAcpEntryChange::Message {
             index,
@@ -396,6 +397,7 @@ fn entry_change(change: p::AcpEntryChange) -> R<BridgeAcpEntryChange> {
                 p::AcpEntryKind::Text => BridgeAcpEntryKind::Text,
                 p::AcpEntryKind::Thought => BridgeAcpEntryKind::Thought,
             },
+            operation_id,
             chunks: many(chunks, notification::chunk)?,
         },
         p::AcpEntryChange::Tool { index, call } => BridgeAcpEntryChange::Tool {
@@ -931,18 +933,21 @@ mod tests {
                         index: u64::MAX,
                         part: 4,
                         kind: p::AcpEntryKind::User,
+                        operation_id: Some("composer-operation".into()),
                         chunks: vec![first],
                     },
                     p::AcpEntryChange::Message {
                         index: 1,
                         part: 0,
                         kind: p::AcpEntryKind::Text,
+                        operation_id: None,
                         chunks: vec![answer.clone()],
                     },
                     p::AcpEntryChange::Message {
                         index: 1,
                         part: 1,
                         kind: p::AcpEntryKind::Thought,
+                        operation_id: None,
                         chunks: vec![answer],
                     },
                     p::AcpEntryChange::Tool { index: 2, call },
@@ -965,6 +970,7 @@ mod tests {
             index,
             part,
             kind,
+            operation_id,
             chunks,
         } = &changes[0]
         else {
@@ -974,6 +980,7 @@ mod tests {
             (*index, *part, *kind),
             (u64::MAX, 4, BridgeAcpEntryKind::User)
         );
+        assert_eq!(operation_id.as_deref(), Some("composer-operation"));
         assert_eq!(chunks[0].message_id.as_deref(), Some("question-message"));
         assert!(chunks[0].meta.is_some());
         assert!(

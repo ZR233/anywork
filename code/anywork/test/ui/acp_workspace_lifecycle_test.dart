@@ -280,14 +280,18 @@ void main() {
     harness.port.promptResult = admission;
     await tester.tap(primaryAction());
     await flushUi();
-    expect(sendButton().onPressed, isNull);
-    await tester.tap(primaryAction());
+    expect(sendButton().onPressed, isNotNull);
+    expect(sendButton().tooltip, '取消发送准备');
+    await tester.showKeyboard(find.byType(TextField));
+    await tester.testTextInput.receiveAction(TextInputAction.send);
     await flushUi();
-    final prompts = harness.port.calls.where((call) => call.$1 == 'prompt');
+    final prompts = harness.port.calls.where(
+      (call) => call.$1 == 'submitComposer',
+    );
     expect(prompts, hasLength(1));
-    final prompt = prompts.single.$2 as AcpPromptRequestView;
+    final prompt = prompts.single.$2 as AcpComposerRequest;
     expect(prompt.target, same(harness.owner.state.target));
-    expect((prompt.content.single as AcpTextContentView).text, 'ACP 消息');
+    expect(prompt.text, 'ACP 消息');
     admission.complete(run);
     await tester.pumpAndSettle();
     expect(draft.state.draft, isEmpty);

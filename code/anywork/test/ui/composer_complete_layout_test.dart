@@ -326,8 +326,6 @@ Widget completeComposerFixture({
         ),
       ],
       settingsLoaded: true,
-      targetDiagnostic: null,
-      additionalDiagnostics: const [],
     ),
   );
   // This fixture is a root test application, not a scoped production override.

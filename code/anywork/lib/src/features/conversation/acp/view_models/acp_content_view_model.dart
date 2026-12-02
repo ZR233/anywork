@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:anywork_client/acp_sessions.dart';
@@ -6,11 +7,20 @@ import 'package:anywork_client/models.dart';
 import 'package:diffutil_dart/diffutil.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../../presentation/providers/client_provider.dart';
 import '../../timeline/state/patch_presentation.dart';
 import '../../timeline/state/tool_presentation.dart';
 import '../state/acp_view_state.dart';
 
 part 'acp_content_view_model.g.dart';
+
+@riverpod
+Future<Uint8List> acpSubmittedAttachmentPreview(
+  Ref ref,
+  String threadId,
+  String attachmentId,
+) =>
+    ref.read(anyworkClientProvider).readAttachmentBytes(threadId, attachmentId);
 
 const int _maxSafeExternalUrlBytes = 8 * 1024;
 final RegExp _controlCharacters = RegExp(r'[\u0000-\u001F\u007F-\u009F]');
@@ -127,11 +137,25 @@ int _decodedBase64Length(String encoded) {
 List<AcpContentBlockPresentation> mapAcpMessageBlocks(
   AcpConversationMessageItem item, {
   required String itemId,
-}) => [
-  for (final (index, part) in item.parts.indexed)
-    if (part.kind != AcpEntryKindView.thought)
-      ..._mapAcpPartBlocks(part, itemId: '$itemId:$index'),
-];
+}) {
+  final submitted = item.submittedContent;
+  if (submitted != null) {
+    return [
+      for (final (index, block) in submitted.indexed)
+        mapAcpContentBlock(block, fallbackKey: '$itemId:block:$index'),
+      for (final attachment in item.submittedAttachments)
+        AcpContentBlockPresentation.submittedAttachment(
+          attachment: attachment,
+          pending: item.run == null,
+        ),
+    ];
+  }
+  return [
+    for (final (index, part) in item.parts.indexed)
+      if (part.kind != AcpEntryKindView.thought)
+        ..._mapAcpPartBlocks(part, itemId: '$itemId:$index'),
+  ];
+}
 
 /// Adjacent text chunks within a Rust-assigned part form one Markdown document.
 List<AcpContentBlockPresentation> _mapAcpPartBlocks(
@@ -494,10 +518,17 @@ AcpTimelineItemPresentation mapAcpTimelineItem({
   required AcpConversationContentItem item,
   required bool isLastAndRunning,
 }) {
-  final itemId = partIndex == 0
+  final itemId = item is AcpConversationMessageItem && item.operationId != null
+      ? '$threadId:composer:${item.targetInstance}:${item.operationId}'
+      : partIndex == 0
       ? '$threadId:$index'
       : '$threadId:$index:$partIndex';
   return switch (item) {
+    AcpConversationMessageItem(operationId: _?) =>
+      AcpTimelineItemPresentation.userMessage(
+        id: itemId,
+        blocks: mapAcpMessageBlocks(item, itemId: itemId),
+      ),
     AcpConversationMessageItem(:final parts) => _mapMessagePart(
       parts[partIndex],
       itemId,

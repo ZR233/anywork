@@ -24,9 +24,12 @@ mod acp_launch;
 mod acp_ops;
 mod acp_workspace_tools;
 mod agent_info;
-pub use acp_business::{AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen};
+pub use acp_business::{
+    AcpSessionCompletion, AcpSessionObservation, AcpSessionOpen, PreparedAcpComposer,
+};
 mod acp_worker;
-mod attachment_drafts;
+pub(in crate::studio) mod composer;
+pub use composer::ComposerAttachmentUpload;
 mod background_task;
 mod task_registry;
 
@@ -246,7 +249,7 @@ pub struct StudioRuntime {
     model_performance: ModelPerformanceOwner,
     updater: StudioUpdateRuntime,
     activation: ProjectActivationRuntime,
-    attachment_drafts: attachment_drafts::AttachmentDraftRuntime,
+    composer_staging: composer::AttachmentStaging,
     ssh_manager: std::sync::Arc<pl_tool::remote::SshManager>,
     /// 外部服务（MCP/LSP/SSH）关闭 job 的常驻槽位；跨阶段与跨重试保留，超时不丢句柄。
     service_stops: lifecycle::shutdown::ServiceStopSlots,

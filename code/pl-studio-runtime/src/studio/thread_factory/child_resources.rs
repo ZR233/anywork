@@ -393,6 +393,7 @@ impl StudioThreadFactory {
             .await;
         }
         let model = self.bind_native_model(
+            &request.id,
             &profile.route,
             &profile.config,
             prepared_tools.hosted,

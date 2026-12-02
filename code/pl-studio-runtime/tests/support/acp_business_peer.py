@@ -61,6 +61,8 @@ for line in sys.stdin:
             capabilities['sessionCapabilities']['resume'] = {}
         if mode == 'session-titles':
             capabilities['sessionCapabilities']['list'] = {}
+        if mode == 'composer-submit':
+            capabilities['promptCapabilities'] = {'embeddedContext': True, 'image': True}
         if mode == 'agent-info-append':
             capabilities['sessionCapabilities']['systemPrompt'] = {}
         version_path=root / 'server-version'
@@ -194,6 +196,21 @@ for line in sys.stdin:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
         prompt_mode = (root / 'mode').read_text()
+        if prompt_mode == 'composer-submit':
+            with (root / 'composer-prompts').open('a') as log:
+                log.write(json.dumps(msg['params']['prompt']) + '\n')
+            for content in msg['params']['prompt']:
+                audience = content.get('annotations', {}).get('audience')
+                if audience is not None and 'user' not in audience:
+                    continue
+                emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
+                    'update':{'sessionUpdate':'user_message_chunk','content':content,
+                              'messageId':'composer-entry'}}})
+            continuation = root / 'composer-entry-echo.json'
+            if continuation.exists():
+                emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
+                    'update':{'sessionUpdate':'user_message_chunk','messageId':'composer-entry',
+                              **json.loads(continuation.read_text())}}})
         if prompt_mode == 'interaction-echo':
             interaction_echo(sid)
         if prompt_mode.startswith('agent-info-'):

@@ -441,8 +441,11 @@ impl StudioRuntime {
             let latest_revision = latest.clone();
             let preparation = async {
                 let session = self.require_session(id)?;
-                let configuration =
-                    NativeModelConfiguration::resolve(&self.config_runtime, &snapshot)?;
+                let configuration = NativeModelConfiguration::resolve(
+                    &self.config_runtime,
+                    &snapshot,
+                    self.store.location_resolver(id),
+                )?;
                 let identity = format!("{}:{fingerprint}", configuration.desired()).into();
                 configuration
                     .prepare_bundle(
