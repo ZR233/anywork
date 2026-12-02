@@ -21,9 +21,18 @@ pub(super) struct AttachmentCatalogLocks {
     by_thread: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     #[cfg(test)]
     write_pause: crate::studio::io_pause::IoPause,
+    #[cfg(test)]
+    write_fault: Mutex<Option<(String, AttachmentWriteFault)>>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[cfg(test)]
+#[derive(Clone, Copy)]
+pub(in crate::studio) enum AttachmentWriteFault {
+    BeforeReplace,
+    AfterReplace { fail_restore: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(in crate::studio) struct AttachmentCatalog {
     pub(in crate::studio) schema_version: u32,
@@ -41,6 +50,15 @@ pub(in crate::studio) struct AttachmentPublication<'a> {
     _gate: tokio::sync::OwnedMutexGuard<()>,
 }
 
+/// The catalog may still contain the attempted publication. Callers must retain its objects.
+#[derive(Debug, thiserror::Error)]
+#[error("attachment catalog write failed and restoration could not be confirmed")]
+pub(in crate::studio) struct AttachmentPublicationUncertain {
+    #[source]
+    write: anyhow::Error,
+    recovery: anyhow::Error,
+}
+
 impl AttachmentPublication<'_> {
     pub(in crate::studio) async fn rollback(self) -> Result<()> {
         self.store.save_attachment_catalog(&self.previous).await
@@ -51,6 +69,21 @@ impl StudioStore {
     #[cfg(test)]
     pub(in crate::studio) fn attachment_write_pause(&self) -> &crate::studio::io_pause::IoPause {
         &self.attachment_locks.write_pause
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio) fn fail_attachment_write(
+        &self,
+        thread_id: &str,
+        fault: AttachmentWriteFault,
+    ) {
+        let previous = self
+            .attachment_locks
+            .write_fault
+            .lock()
+            .unwrap()
+            .replace((thread_id.into(), fault));
+        assert!(previous.is_none());
     }
 
     async fn lock_attachment_catalog(&self, thread_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -161,7 +194,29 @@ impl StudioStore {
         let mut catalog = previous.clone();
         catalog.records.extend(records);
         catalog.host_authorizations.extend(authorizations);
-        self.save_attachment_catalog(&catalog).await?;
+        if let Err(write) = self.save_attachment_catalog(&catalog).await {
+            // A directory sync error can follow replacement. Resolve the installed contents
+            // under this same gate before the caller releases any of the new objects.
+            let recovery = match self.load_attachment_catalog(thread_id).await {
+                Ok(observed) if observed == previous => return Err(write),
+                Ok(observed) if observed == catalog => {
+                    match self.save_attachment_catalog(&previous).await {
+                        Ok(()) => return Err(write),
+                        Err(restore) => restore.context("restore previous attachment catalog"),
+                    }
+                }
+                Ok(_) => anyhow::anyhow!("attachment catalog changed outside the publication"),
+                Err(observe) => observe.context("verify installed attachment catalog"),
+            };
+            let error = AttachmentPublicationUncertain { write, recovery };
+            tracing::error!(
+                %thread_id,
+                write = %format_args!("{:#}", error.write),
+                recovery = %format_args!("{:#}", error.recovery),
+                "Attachment catalog write could not be settled"
+            );
+            return Err(error.into());
+        }
         Ok(Some(AttachmentPublication {
             store: self,
             previous,
@@ -324,7 +379,43 @@ impl StudioStore {
         let session = self.registered_session_paths(&catalog.thread_id)?;
         self.validate_attachments(&session, catalog).await?;
         tokio::fs::create_dir_all(session.root()).await?;
-        write_migrated_attachment_catalog(&session.attachments_catalog(), catalog).await
+        #[cfg(test)]
+        let fault = self.take_attachment_write_fault(&catalog.thread_id);
+        #[cfg(test)]
+        if matches!(fault, Some(AttachmentWriteFault::BeforeReplace)) {
+            return Err(std::io::Error::other(
+                "injected attachment catalog failure before replace",
+            )
+            .into());
+        }
+        write_migrated_attachment_catalog(&session.attachments_catalog(), catalog).await?;
+        #[cfg(test)]
+        if matches!(fault, Some(AttachmentWriteFault::AfterReplace { .. })) {
+            return Err(std::io::Error::other(
+                "injected attachment catalog directory sync failure",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn take_attachment_write_fault(&self, thread_id: &str) -> Option<AttachmentWriteFault> {
+        let mut faults = self.attachment_locks.write_fault.lock().unwrap();
+        let (owner, fault) = faults.as_mut()?;
+        if owner.as_str() != thread_id {
+            return None;
+        }
+        let fault = *fault;
+        if matches!(
+            fault,
+            AttachmentWriteFault::AfterReplace { fail_restore: true }
+        ) {
+            *faults = Some((thread_id.into(), AttachmentWriteFault::BeforeReplace));
+        } else {
+            *faults = None;
+        }
+        Some(fault)
     }
 }
 

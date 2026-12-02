@@ -1,13 +1,13 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 use anyhow::{Context, Result, ensure};
 use tempfile::TempPath;
-use tokio::io::AsyncWriteExt;
+use tokio::{io::AsyncWriteExt, time::Instant};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 use crate::{ComposerAttachmentSource, StagedAttachmentRef, StudioError, StudioRuntime};
@@ -27,6 +27,7 @@ pub(in crate::studio::runtime) struct AttachmentStaging {
 #[derive(Default)]
 struct Stage {
     active: bool,
+    revoked_until: Option<Instant>,
     cancellation: CancellationToken,
     acp_admission: Option<pl_acp::session::UserPromptAdmission>,
     slots: HashMap<usize, Slot>,
@@ -85,12 +86,36 @@ impl Operation {
 impl Drop for Operation {
     fn drop(&mut self) {
         self.cancellation.cancel();
-        let removed = self.staging.operations.lock().unwrap().remove(&self.id);
-        drop(removed);
+        let mut stages = self.staging.operations.lock().unwrap();
+        if let Some(stage) = stages.get_mut(&self.id).filter(|stage| {
+            stage
+                .revoked_until
+                .is_some_and(|until| until > Instant::now())
+        }) {
+            stage.active = false;
+            stage.bytes = 0;
+            let slots = std::mem::take(&mut stage.slots);
+            drop(stages);
+            drop(slots);
+        } else {
+            let removed = stages.remove(&self.id);
+            drop(stages);
+            drop(removed);
+        }
     }
 }
 
 impl AttachmentStaging {
+    fn lock_live_stages(&self) -> MutexGuard<'_, HashMap<String, Stage>> {
+        let mut stages = self.operations.lock().unwrap();
+        let now = Instant::now();
+        // Revocations hold no files after cleanup. Reclaim expired identities on
+        // entry so the synchronous cancellation API needs no background task.
+        stages
+            .retain(|_, stage| stage.active || stage.revoked_until.is_none_or(|until| until > now));
+        stages
+    }
+
     pub(in crate::studio::runtime) fn begin(
         &self,
         id: &str,
@@ -123,9 +148,17 @@ impl AttachmentStaging {
             inputs.len() <= MAX_COMPOSER_ATTACHMENTS,
             StudioError::invalid_argument("该操作的附件数超出限制。")
         );
-        let mut stages = self.operations.lock().unwrap();
+        let mut stages = self.lock_live_stages();
         ensure!(!self.publications.is_closed(), "Studio is shutting down");
         let candidate = stages.get(id);
+        ensure!(
+            candidate.is_none_or(|stage| stage.revoked_until.is_none()),
+            any_agent::thread::ThreadError::Cancelled
+        );
+        ensure!(
+            candidate.is_some() || stages.len() < MAX_STAGED_OPERATIONS,
+            StudioError::invalid_argument("暂存操作已达到上限。")
+        );
         let referenced = inputs
             .iter()
             .enumerate()
@@ -166,7 +199,7 @@ impl AttachmentStaging {
             slot < MAX_COMPOSER_ATTACHMENTS,
             StudioError::invalid_argument("附件槽位超出限制。")
         );
-        let mut stages = self.operations.lock().unwrap();
+        let mut stages = self.lock_live_stages();
         ensure!(!self.publications.is_closed(), "Studio is shutting down");
         let count = stages.len();
         let stage = match stages.entry(id.clone()) {
@@ -203,7 +236,7 @@ impl AttachmentStaging {
             }
         };
         ensure!(
-            !stage.active && !stage.slots.contains_key(&slot),
+            !stage.active && stage.revoked_until.is_none() && !stage.slots.contains_key(&slot),
             StudioError::invalid_argument("该附件操作槽位已登记。")
         );
         stage.slots.insert(slot, Slot::Receiving(0));
@@ -217,9 +250,23 @@ impl AttachmentStaging {
     }
 
     fn cancel(&self, id: &str, source_ref: Option<&str>) -> bool {
-        let mut stages = self.operations.lock().unwrap();
-        let Some(stage) = stages.get(id) else {
+        if validate_operation_id(id).is_err() {
             return false;
+        }
+        let mut stages = self.lock_live_stages();
+        let count = stages.len();
+        let stage = match stages.entry(id.to_owned()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                // Only the trusted local entry point can revoke an operation before it arrives.
+                if source_ref.is_some()
+                    || self.publications.is_closed()
+                    || count >= MAX_STAGED_OPERATIONS
+                {
+                    return false;
+                }
+                entry.insert(Stage::default())
+            }
         };
         if source_ref.is_some_and(|token| {
             !stage
@@ -229,17 +276,21 @@ impl AttachmentStaging {
         }) {
             return false;
         }
+        if stage.revoked_until.is_some() {
+            return true;
+        }
         if !stage.cancel() {
             return false;
         }
-        // Keep the active identity reserved until its owner finishes cleanup.
-        let removed = if !stage.active {
-            stages.remove(id)
-        } else {
+        stage.revoked_until = Some(Instant::now() + TTL);
+        let slots = if stage.active {
             None
+        } else {
+            stage.bytes = 0;
+            Some(std::mem::take(&mut stage.slots))
         };
         drop(stages);
-        drop(removed);
+        drop(slots);
         true
     }
 
@@ -275,6 +326,32 @@ impl AttachmentStaging {
     pub(in crate::studio::runtime) async fn close_and_wait_for_publications(&self) {
         self.close();
         self.publications.wait().await;
+    }
+}
+
+#[cfg(test)]
+mod revocation_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn early_cancellations_are_bounded_and_expire_with_staging() -> Result<()> {
+        let staging = AttachmentStaging::default();
+        for index in 0..MAX_STAGED_OPERATIONS {
+            assert!(staging.cancel(&format!("early-{index}"), None));
+        }
+        assert!(!staging.cancel("overflow", None));
+        assert!(staging.cancel("early-0", None));
+        assert!(matches!(
+            staging
+                .begin_acp("early-0", &[])
+                .err()
+                .and_then(|error| error.downcast::<any_agent::thread::ThreadError>().ok()),
+            Some(any_agent::thread::ThreadError::Cancelled)
+        ));
+        tokio::time::advance(TTL).await;
+        let (operation, _) = staging.begin_acp("early-0", &[])?;
+        assert!(!operation.cancellation.is_cancelled());
+        Ok(())
     }
 }
 
@@ -398,7 +475,7 @@ impl StudioRuntime {
         })
     }
 
-    /// Revokes all staged sources for an operation and signals in-flight preparation.
+    /// Trusted local cancellation, including submission that has yet to enter the runtime.
     pub fn cancel_composer_operation(&self, operation_id: &str) -> bool {
         self.composer_staging.cancel(operation_id, None)
     }
@@ -530,6 +607,8 @@ mod tests {
         );
         let previous = registry.reserve("reused-operation".into(), 0)?;
         assert!(registry.cancel("reused-operation", None));
+        assert!(registry.reserve("reused-operation".into(), 0).is_err());
+        tokio::time::advance(TTL).await;
         let current = registry.reserve("reused-operation".into(), 0)?;
         assert!(previous.reserve_bytes(1).is_err());
         drop(previous);

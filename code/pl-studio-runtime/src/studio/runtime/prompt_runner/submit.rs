@@ -264,10 +264,21 @@ impl StudioRuntime {
         ensure_live(fence.caller_cancel.as_ref())?;
         ensure_live(Some(&fence.operation_cancel))?;
         anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
-        let publication = self
+        let publication = match self
             .store
             .record_attachments(thread_id, attachments, authorities)
-            .await?;
+            .await
+        {
+            Ok(publication) => publication,
+            Err(error) => {
+                if error.is::<crate::studio::store::attachment::AttachmentPublicationUncertain>() {
+                    for upload in uploads {
+                        let _kept = upload.keep();
+                    }
+                }
+                return Err(error);
+            }
+        };
         let input = any_agent::thread::input::ThreadInput {
             purpose: any_agent::thread::input::InputPurpose::Message,
             id: fence.identity.id.clone(),

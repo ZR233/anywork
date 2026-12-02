@@ -12,7 +12,7 @@ use crate::{
             source::{PreparedSource, input_fingerprint, sources},
             staging::Operation,
         },
-        store::attachment::authority::ComposerDestination,
+        store::attachment::{AttachmentPublicationUncertain, authority::ComposerDestination},
     },
 };
 
@@ -146,6 +146,17 @@ impl Drop for SubmissionWaiter {
 }
 
 fn composer_failure(error: anyhow::Error) -> AcpBusinessFailure {
+    if let Some(error) = error.downcast_ref::<AttachmentPublicationUncertain>() {
+        let mut failure = projection::preparation(&error.to_string());
+        failure.kind = AcpBusinessFailureKind::Publication;
+        return failure;
+    }
+    if matches!(
+        error.downcast_ref::<any_agent::thread::ThreadError>(),
+        Some(any_agent::thread::ThreadError::Cancelled)
+    ) {
+        return projection::failure(sdk::Error::Cancelled);
+    }
     error
         .downcast::<AcpBusinessFailure>()
         .unwrap_or_else(|error| projection::preparation(&format!("{error:#}")))
@@ -296,10 +307,17 @@ impl ComposerChannel for AcpChannel<'_> {
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     prepared = workflow_host_context(&resources) => prepared?,
                 };
-                let publication = studio
-                    .store
-                    .record_attachments(&target.thread_id, records, authorities)
-                    .await?;
+                let publication = match studio.store.record_attachments(&target.thread_id, records, authorities).await {
+                    Ok(publication) => publication,
+                    Err(error) => {
+                        if error.is::<AttachmentPublicationUncertain>() {
+                            for upload in uploads {
+                                let _kept = upload.keep();
+                            }
+                        }
+                        return Err(error);
+                    }
+                };
                 let first = studio.acp_first_prompt_reference(&target);
                 let run = async {
                     let current_capabilities = tokio::select! {

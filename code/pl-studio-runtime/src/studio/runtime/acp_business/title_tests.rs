@@ -68,6 +68,84 @@ fn composer_resources(
 }
 
 #[tokio::test]
+async fn acp_composer_honors_trusted_early_cancellation_and_preserves_accepted_replay() -> Result<()>
+{
+    use crate::ComposerAttachmentSource;
+
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target;
+        let submit =
+            |id: &str| runtime.acp_submit_composer(target.clone(), id.into(), id.into(), vec![]);
+
+        assert!(runtime.cancel_composer_operation("early-local"));
+        for _ in 0..2 {
+            assert_eq!(
+                submit("early-local").await.unwrap_err().kind,
+                AcpBusinessFailureKind::Cancelled
+            );
+        }
+
+        let mut staged = runtime
+            .begin_composer_attachment_upload("known-upload".into(), 0)
+            .await?;
+        staged.write(b"content").await?;
+        let source = staged.finish("note.txt".into()).await?.source_ref;
+        assert!(!runtime.cancel_composer_upload("unrelated", &source));
+        assert!(!runtime.cancel_composer_upload("known-upload", "unrelated"));
+        assert!(runtime.cancel_composer_upload("known-upload", &source));
+        assert_eq!(
+            runtime
+                .acp_submit_composer(
+                    target.clone(),
+                    "known-upload".into(),
+                    "cancelled staged content".into(),
+                    vec![ComposerAttachmentSource::SourceRef { source_ref: source }],
+                )
+                .await
+                .unwrap_err()
+                .kind,
+            AcpBusinessFailureKind::Cancelled
+        );
+        assert_eq!(
+            submit("known-upload").await.unwrap_err().kind,
+            AcpBusinessFailureKind::Cancelled
+        );
+
+        let receipt = submit("unrelated").await?;
+        assert!(runtime.cancel_composer_operation("unrelated"));
+        assert_eq!(submit("unrelated").await?, receipt);
+        let observer = open.observation.as_mut().context("ACP entry observation")?;
+        timeout(DEADLINE, async {
+            loop {
+                if let AcpSessionEvent::Completed { completed } =
+                    observer.recv().await.context("ACP observation ended")?
+                {
+                    ensure!(completed.run == receipt.run && completed.result.is_ok());
+                    return Ok::<_, anyhow::Error>(());
+                }
+            }
+        })
+        .await??;
+        let sent = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts"))
+            .await
+            .context("peer prompt log after the accepted run completed")?;
+        assert_eq!(sent.lines().count(), 1, "{sent}");
+        assert!(sent.contains("unrelated"), "{sent}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn acp_composer_can_cancel_before_fingerprinting() -> Result<()> {
     let fixture = Fixture::new("composer-submit").await?;
     let runtime = &fixture.runtime;
@@ -116,7 +194,7 @@ async fn acp_composer_can_cancel_before_fingerprinting() -> Result<()> {
 
 #[tokio::test]
 async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration() -> Result<()> {
-    use crate::ComposerAttachmentSource;
+    use crate::{ComposerAttachmentSource, studio::store::attachment::AttachmentWriteFault};
 
     const CLIP: &[u8] = b"\x00\x00\x00\x20ftypmp42";
     let fixture = Fixture::new("composer-submit").await?;
@@ -165,12 +243,17 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
                 &resources.composer_submit_pause
             };
             let (entered, release) = pause.arm(&target.thread_id);
-            let block_catalog = expected != AcpBusinessFailureKind::Cancelled;
+            let block_catalog = expected == AcpBusinessFailureKind::Publication;
             let cancel = async {
                 timeout(DEADLINE, entered).await??;
                 if block_catalog {
                     tokio::fs::rename(&catalog, &backup).await?;
                     tokio::fs::create_dir(&catalog).await?;
+                } else if expected == AcpBusinessFailureKind::Preparation {
+                    runtime.store.fail_attachment_write(
+                        &target.thread_id,
+                        AttachmentWriteFault::BeforeReplace,
+                    );
                 }
                 ensure!(runtime.cancel_composer_operation(id));
                 release.send(()).expect("ACP submission remains paused");
@@ -198,6 +281,13 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
                 );
             }
             assert_eq!(failure.kind, expected, "{}", failure.message);
+            if expected == AcpBusinessFailureKind::Preparation {
+                assert!(
+                    failure.message.contains("failure before replace"),
+                    "{}",
+                    failure.message
+                );
+            }
             if expected == AcpBusinessFailureKind::Publication {
                 assert!(
                     failure.message.contains("ACP Cancelled"),
@@ -234,6 +324,111 @@ async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration
         let sent = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts")).await?;
         assert_eq!(sent.lines().count(), 1, "{sent}");
         assert_eq!(*completion.borrow(), 1);
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_composer_settles_a_catalog_failure_after_replace_before_releasing_files() -> Result<()>
+{
+    use crate::{ComposerAttachmentSource, studio::store::attachment::AttachmentWriteFault};
+
+    const CLIP: &[u8] = b"\x00\x00\x00\x20ftypmp42";
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target;
+        let resources = composer_resources(runtime, &target)?;
+        let mut completion = resources.session()?.completion_changes();
+        let submit = |id: &str| {
+            runtime.acp_submit_composer(
+                target.clone(),
+                id.into(),
+                id.into(),
+                vec![ComposerAttachmentSource::Bytes {
+                    filename: format!("{id}.mp4"),
+                    bytes: CLIP.into(),
+                }],
+            )
+        };
+        submit("original").await?;
+        timeout(DEADLINE, async {
+            while *completion.borrow_and_update() == 0 {
+                completion.changed().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        let path = runtime
+            .store
+            .registered_session_paths(&target.thread_id)?
+            .attachments_catalog();
+        let previous = tokio::fs::read(&path).await?;
+        runtime.store.fail_attachment_write(
+            &target.thread_id,
+            AttachmentWriteFault::AfterReplace {
+                fail_restore: false,
+            },
+        );
+        let failure = submit("restored").await.unwrap_err();
+        assert_eq!(failure.kind, AcpBusinessFailureKind::Preparation);
+        assert!(failure.message.contains("directory sync failure"));
+        assert_eq!(tokio::fs::read(&path).await?, previous);
+        let mut uploads = tokio::fs::read_dir(
+            runtime
+                .store
+                .session_attachment_uploads_dir(&target.thread_id)?,
+        )
+        .await?;
+        assert!(uploads.next_entry().await?.is_some());
+        assert!(
+            uploads.next_entry().await?.is_none(),
+            "restored publication leaked an upload"
+        );
+
+        runtime.store.fail_attachment_write(
+            &target.thread_id,
+            AttachmentWriteFault::AfterReplace { fail_restore: true },
+        );
+        let failure = submit("needs-repair").await.unwrap_err();
+        assert_eq!(failure.kind, AcpBusinessFailureKind::Publication);
+        assert_eq!(
+            failure.message,
+            "attachment catalog write failed and restoration could not be confirmed"
+        );
+        let records = runtime
+            .store
+            .list_thread_attachments(&target.thread_id)
+            .await?;
+        assert_eq!(
+            records
+                .iter()
+                .filter_map(|record| record.filename.as_deref())
+                .collect::<Vec<_>>(),
+            ["original.mp4", "needs-repair.mp4"]
+        );
+        for record in records {
+            let location = runtime
+                .store
+                .thread_attachment_location(&target.thread_id, &record.id)
+                .await?
+                .context("retained location authority")?;
+            assert_eq!(
+                tokio::fs::read(location.local_path.context("retained file")?).await?,
+                CLIP
+            );
+        }
+        let sent = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts")).await?;
+        assert_eq!(sent.lines().count(), 1, "{sent}");
+        assert!(sent.contains("original"), "{sent}");
         Ok::<_, anyhow::Error>(())
     }
     .await;
