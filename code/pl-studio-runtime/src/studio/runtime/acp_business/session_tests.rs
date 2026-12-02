@@ -28,11 +28,14 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
             .await?;
         Fixture::ready(&mut opened).await?;
         let target = opened.target.clone();
-        let call_log = fixture.home.path().join("calls");
+        let call_log = fixture.home.path().join("business-calls");
+        let spawn_log = fixture.home.path().join("spawns");
         let before = std::fs::read(&call_log)?;
+        let before_spawns = std::fs::read(&spawn_log)?;
         let ready = runtime.read_acp_agent_info(target.clone()).await?;
         let ready_json = serde_json::to_value(&ready)?;
         assert_eq!(std::fs::read(&call_log)?, before, "{profile}");
+        assert_eq!(std::fs::read(&spawn_log)?, before_spawns, "{profile}");
         assert_eq!(ready.thread_id, target.thread_id);
         assert_eq!(ready.account_display_name.as_deref(), Some("Fixture peer"));
         assert_eq!(ready.service_kind.as_deref(), Some("custom"));
@@ -284,6 +287,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         let closed = runtime.close_acp_session(target.clone()).await?;
         assert!(closed.local_complete);
         let before = std::fs::read(&call_log)?;
+        let before_spawns = std::fs::read(&spawn_log)?;
         let workflow_path = runtime
             .store
             .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
@@ -305,6 +309,7 @@ async fn agent_info_observes_acp_delivery_and_cold_directory_without_rpc() -> Re
         assert_eq!(cold.host_mode, ready.host_mode);
         assert_eq!(cold.workspace, ready.workspace);
         assert_eq!(std::fs::read(&call_log)?, before);
+        assert_eq!(std::fs::read(&spawn_log)?, before_spawns);
         assert_eq!(std::fs::read(workflow_path)?, workflow);
         for snapshot in [ready, sent, cold] {
             let wire = serde_json::to_string(&snapshot)?;
