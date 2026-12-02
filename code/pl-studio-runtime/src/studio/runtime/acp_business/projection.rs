@@ -305,6 +305,7 @@ mod tests {
             session_id: None,
             capabilities: AgentCapabilities::default(),
             ready: false,
+            resumed_without_history: false,
             closing: false,
             config_pending: false,
             config_options: None,

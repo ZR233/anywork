@@ -39,6 +39,8 @@ pub enum Event {
     },
     Configured(SetSessionConfigOptionResponse),
     ModeSet(SessionModeId),
+    /// A real prompt terminal. On reattachment, a completion before Ready
+    /// describes the snapshot cut and is already included in its counters.
     Completed(Completed),
     Gap(Gap),
 }
@@ -422,6 +424,7 @@ pub struct Observer {
     changed: watch::Receiver<()>,
     lifetime: CancellationToken,
     initialized: Option<Box<Event>>,
+    replacement_completed: Option<Box<Completed>>,
     replacement_ready: Option<NewSessionResponse>,
     replace_history: bool,
     page: VecDeque<Content>,
@@ -463,6 +466,9 @@ impl Observer {
                             });
                         }
                         ReplayRead::End => {
+                            if let Some(completed) = self.replacement_completed.take() {
+                                return Some(Event::Completed(*completed));
+                            }
                             return self.replacement_ready.take().map(Event::Ready);
                         }
                     }
@@ -571,6 +577,7 @@ impl Sender {
             changed: self.changed.subscribe(),
             lifetime: self.lifetime.clone(),
             initialized: None,
+            replacement_completed: None,
             replacement_ready: None,
             replace_history: false,
             page: VecDeque::new(),
@@ -578,7 +585,12 @@ impl Sender {
         }
     }
 
-    pub(super) fn reobserve(&mut self, initialized: Event, ready: NewSessionResponse) -> Observer {
+    pub(super) fn reobserve(
+        &mut self,
+        initialized: Event,
+        completed: Option<Completed>,
+        ready: NewSessionResponse,
+    ) -> Observer {
         self.lifetime = CancellationToken::new();
         let mut feed = lock(&self.feed);
         let end = feed.next;
@@ -595,6 +607,7 @@ impl Sender {
         let mut observer = self.observer();
         observer.initialized = Some(Box::new(initialized));
         observer.replace_history = true;
+        observer.replacement_completed = completed.map(Box::new);
         observer.replacement_ready = Some(ready);
         observer
     }
@@ -732,6 +745,7 @@ mod tests {
                         capabilities: Box::default(),
                         server_info: None,
                     },
+                    None,
                     NewSessionResponse::new("session"),
                 );
             }

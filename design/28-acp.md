@@ -217,6 +217,8 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 按序交付会话内容页与控制状态。回放事件可早于 Settled，后者只证明产品准备已结算。HTTP open 直接返回同次 POST 的 SSE 流，其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
 
+`ContentPage` 按页交付有序的 ACP 通知。连续非空页允许同一条消息跨页，空页保留原有的消息分隔。实时 `Update` 仍可带本轮的性能采样。HTTP 和 FRB 消费端须处理这两种事件。同一实例重新附着时，先读取该实例的内容，再在 `Ready` 前接收最近一次真实的 `Completed`（如有）。该完成值属于重附着时的快照，客户端按运行身份更新最近结果，保留当时仍活动的较新轮次。
+
 业务启动失败保留安全且可操作的类型分类：`InstallRequired`（模板尚未准备）、`InstallationInvalid`、`UnsupportedPlatform`、`MissingExecutable`、`InvalidWorkingDirectory`、`InvalidDefinition`、`Io` 和 `Cancelled`。原启动边界的 `Template(PreparationRequired)` 对应 `InstallRequired`，其他模板准备及普通 command 错误分别映射上述类别，不能全部压成 `Preparation`；后者仍表示未进一步分类的产品准备失败。HTTP、FRB 与 SDK-only Client 保留同一类别和固定安全说明，不暴露原始路径、env、凭据或错误输入，不自动安装、重试或重新打开。
 
 ### 提交、控制与完成

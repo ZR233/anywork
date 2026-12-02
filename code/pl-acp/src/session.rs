@@ -484,8 +484,8 @@ impl Session {
         !state.finished && state.events.gap().is_none()
     }
 
-    /// Reattach only after observation loss. The snapshot, replacement content
-    /// and Ready event describe the same cut, followed by subsequent live events.
+    /// Reattach only after observation loss. Replacement content and the latest
+    /// completion at the snapshot cut precede Ready and subsequent live events.
     pub fn reobserve(&self) -> Result<Option<(Observer, Snapshot)>, Error> {
         let mut state = lock(&self.state);
         let id = state.ready()?;
@@ -505,7 +505,10 @@ impl Session {
         let response = NewSessionResponse::new(id)
             .config_options(state.config_options.clone())
             .modes(state.modes.clone());
-        let observer = state.events.reobserve(initialized, response);
+        // A released observation may have lost the submit reply or the terminal
+        // frame. The owner's last_completed is the same fact used by the snapshot.
+        let completed = state.last_completed.clone();
+        let observer = state.events.reobserve(initialized, completed, response);
         let snapshot = state.snapshot();
         state.wake.notify_one();
         Ok(Some((observer, snapshot)))
@@ -3871,6 +3874,10 @@ mod tests {
                 receive(&mut restored).await,
                 Event::ContentPage { updates } if updates == [after_tool]
             ));
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::Completed(done) if done.run == run && done.completion_sequence == 1
+            ));
             assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
             assert!(matches!(
                 receive(&mut restored).await,
@@ -4934,6 +4941,136 @@ mod tests {
         assert_eq!(peer_lock(&harness.state).cancels, 0);
         harness.finish().await;
         assert!(completion_changed(&mut changes).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn reattach_recovers_a_completion_after_a_lost_submit_reply_before_ready() {
+        for newer_active_at_cut in [false, true] {
+            let mut harness = Harness::new(Open::New, Scenario::default());
+            harness.ready().await;
+            let first_input = input("first draft with a lost submit reply");
+            let next_input = input("different draft");
+            let mut lost_reply = Box::pin(harness.session.submit(first_input.clone()));
+            tokio::select! {
+                biased;
+                result = &mut lost_reply => panic!("driver has not yet read the command: {result:?}"),
+                () = std::future::ready(()) => {}
+            }
+            harness.wait(|state| state.prompt_requests.len() == 1).await;
+            drop(lost_reply);
+            let first_run = harness
+                .session
+                .snapshot()
+                .await
+                .unwrap()
+                .active_run
+                .unwrap();
+            drop(std::mem::replace(
+                &mut harness.observer,
+                observe::channel().1,
+            ));
+            assert!(!harness.session.has_observation());
+
+            let offline_text = update("business", text("output before reattachment"));
+            harness.updates(vec![offline_text.clone()]).await;
+            let mut completions = harness.session.completion_changes();
+            let failure = RpcError::invalid_params().data("actual prompt failure");
+            if newer_active_at_cut {
+                harness
+                    .control
+                    .send(PeerCommand::FailPrompt(failure.clone()))
+                    .await
+                    .unwrap();
+            } else {
+                harness.complete(StopReason::EndTurn).await;
+            }
+            completion_changed(&mut completions).await.unwrap();
+            assert_eq!(*completions.borrow_and_update(), 1);
+            assert!(matches!(
+                harness.session.interrupt(first_run).await,
+                Err(Error::Stale)
+            ));
+
+            let next_started = if newer_active_at_cut {
+                Some(harness.session.submit(next_input.clone()).await.unwrap())
+            } else {
+                None
+            };
+            let (mut restored, cut) = harness.session.reobserve().unwrap().unwrap();
+            assert_eq!(cut.active_run, next_started);
+            assert_eq!(cut.last_completed.unwrap().run, first_run);
+            assert_eq!(cut.completed_turns, u64::from(!newer_active_at_cut));
+            let live_text = update("business", text("output after reattachment"));
+            if next_started.is_some() {
+                harness.wait(|state| state.prompt_requests.len() == 2).await;
+                harness.updates(vec![live_text.clone()]).await;
+                harness.complete(StopReason::EndTurn).await;
+                completion_changed(&mut completions).await.unwrap();
+            }
+
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::Initialized { .. }
+            ));
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::ContentPage { updates } if updates.is_empty()
+            ));
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::ContentPage { updates } if updates == [offline_text]
+            ));
+            let Event::Completed(recovered) = receive(&mut restored).await else {
+                panic!("the lost completion must be delivered before Ready");
+            };
+            assert_eq!(recovered.run, first_run);
+            assert_eq!(recovered.completion_sequence, 1);
+            assert_eq!(recovered.summary, "output before reattachment");
+            if newer_active_at_cut {
+                assert_eq!(recovered.result.unwrap_err(), failure);
+            } else {
+                assert_eq!(recovered.result.unwrap().stop_reason, StopReason::EndTurn);
+            }
+            assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
+
+            let next_run = match next_started {
+                Some(run) => run,
+                None => {
+                    let run = harness.session.submit(next_input.clone()).await.unwrap();
+                    harness.wait(|state| state.prompt_requests.len() == 2).await;
+                    harness.updates(vec![live_text.clone()]).await;
+                    harness.complete(StopReason::EndTurn).await;
+                    run
+                }
+            };
+            assert_eq!(next_run.instance, first_run.instance);
+            assert!(next_run.sequence > first_run.sequence);
+            match receive(&mut restored).await {
+                Event::ContentPage { updates } => assert_eq!(updates, [live_text]),
+                Event::Update(update, sample) => {
+                    assert_eq!(update, live_text);
+                    assert_eq!(sample.unwrap().run, next_run);
+                }
+                event => panic!("expected only the new run's output after Ready: {event:?}"),
+            }
+            let Event::Completed(live) = receive(&mut restored).await else {
+                panic!("expected the new run's live completion");
+            };
+            assert_eq!(live.run, next_run);
+            assert_eq!(live.completion_sequence, 2);
+            assert_eq!(live.result.unwrap().stop_reason, StopReason::EndTurn);
+            let request_inputs: Vec<_> = peer_lock(&harness.state)
+                .prompt_requests
+                .iter()
+                .map(|request| request.prompt.clone())
+                .collect();
+            assert_eq!(request_inputs, [first_input, next_input]);
+            assert_eq!(
+                harness.session.snapshot().await.unwrap().completed_turns,
+                cut.completed_turns + 1,
+            );
+            harness.finish().await;
+        }
     }
 
     #[tokio::test]
