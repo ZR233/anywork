@@ -22,6 +22,7 @@ pub static ADAPTER: Adapter = Adapter {
     discovery: CATALOG,
     discovery_query_params: &[("pageSize", "1000")],
     discovery_page_token_param: Some("pageToken"),
+    files: &crate::files::GEMINI_FILES,
     file_upload: None,
     prepare_request: None,
     hosted_search_label: None,

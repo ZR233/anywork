@@ -156,6 +156,42 @@ pub struct BridgeAcpPromptRequest {
     pub target: BridgeAcpSessionTarget,
     pub content: Vec<BridgeAcpContentBlock>,
 }
+/// Compact acknowledgement for the frozen operation. `target_instance` binds it
+/// to the Studio observation owner, even when a user chunk arrives first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeAcpComposerReceipt {
+    pub operation_id: String,
+    pub target_instance: u64,
+    pub run: BridgeAcpRunId,
+    pub submitted_presentation: Vec<BridgeAcpSubmittedAttachment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BridgeAcpSubmittedAttachment {
+    pub slot: u32,
+    pub filename: String,
+    pub media_type: String,
+    pub delivery: BridgeAcpAttachmentDelivery,
+    pub fallback_reason: Option<BridgeAcpAttachmentFallbackReason>,
+    pub preview_attachment_id: Option<String>,
+    pub domain: Option<super::BridgeAttachmentDomain>,
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeAcpAttachmentDelivery {
+    Direct,
+    LocationLink,
+    LocationText,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeAcpAttachmentFallbackReason {
+    Unsupported,
+    UnsafeInlineSource,
+    Budget,
+}
+
 #[derive(Debug, Clone)]
 pub struct BridgeAcpReplaceRequest {
     pub target: BridgeAcpSessionTarget,

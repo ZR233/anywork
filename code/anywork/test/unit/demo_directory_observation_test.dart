@@ -33,7 +33,7 @@ void main() {
             const StudioPromptInput(
               inputId: 'demo-directory-input',
               text: 'Directory observation contract',
-              attachmentDraftIds: [],
+              attachments: [],
             ),
             ThreadModeId.auto,
             route: bootstrap.settingsState.modeModelRoutes.firstWhere(

@@ -461,7 +461,7 @@ void main() {
       input: const StudioPromptInput(
         inputId: 'create-input',
         text: 'A new root',
-        attachmentDraftIds: [],
+        attachments: [],
       ),
       mode: ThreadModeId.auto,
       route: const ModeModelRouteView(

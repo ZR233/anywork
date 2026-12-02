@@ -120,6 +120,7 @@ pub(crate) fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(open))
         .routes(routes!(commit_draft))
         .routes(routes!(prompt))
+        .routes(routes!(submit_composer))
         .routes(routes!(replace))
         .routes(routes!(interrupt))
         .routes(routes!(configure))
@@ -255,6 +256,26 @@ async fn prompt(
         state
             .runtime
             .prompt_acp_session(request.target, request.content)
+            .await?,
+    ))
+}
+
+#[utoipa::path(post, path = "/api/v1/acp/sessions/submit-composer", operation_id = "acpSessions.submitComposer",
+    request_body = AcpSubmitComposerRequest,
+    responses(StudioApiErrors, (status = 200, body = AcpComposerReceipt), (status = 502, body = AcpBusinessFailure)))]
+async fn submit_composer(
+    State(state): State<AppState>,
+    ApiJson(request): ApiJson<AcpSubmitComposerRequest>,
+) -> Result<Json<AcpComposerReceipt>, AcpApiError> {
+    Ok(Json(
+        state
+            .runtime
+            .acp_submit_composer(
+                request.target,
+                request.operation_id,
+                request.text,
+                request.attachments,
+            )
             .await?,
     ))
 }

@@ -15,7 +15,7 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$AcpStartComposerViewState {
 
- String get workspaceId; String get text; String? get accountId; String? get serviceName; String? get brandKey; bool get submitting; bool get serviceEnabled; bool get ready; bool get preparing; String? get preparedThreadId; List<AttachmentDraftView> get stagedAttachments; String? get failureMessage;
+ String get workspaceId; String get text; String? get accountId; String? get serviceName; String? get brandKey; bool get submitting; bool get serviceEnabled; bool get ready; bool get preparing; String? get preparedThreadId; List<AttachmentRef> get stagedAttachments; String? get failureMessage;
 /// Create a copy of AcpStartComposerViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -51,7 +51,7 @@ abstract mixin class $AcpStartComposerViewStateCopyWith<$Res>  {
   factory $AcpStartComposerViewStateCopyWith(AcpStartComposerViewState value, $Res Function(AcpStartComposerViewState) _then) = _$AcpStartComposerViewStateCopyWithImpl;
 @useResult
 $Res call({
- String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, String? preparedThreadId, List<AttachmentDraftView> stagedAttachments, String? failureMessage
+ String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, String? preparedThreadId, List<AttachmentRef> stagedAttachments, String? failureMessage
 });
 
 
@@ -81,7 +81,7 @@ as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_n
 as bool,preparing: null == preparing ? _self.preparing : preparing // ignore: cast_nullable_to_non_nullable
 as bool,preparedThreadId: freezed == preparedThreadId ? _self.preparedThreadId : preparedThreadId // ignore: cast_nullable_to_non_nullable
 as String?,stagedAttachments: null == stagedAttachments ? _self.stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
-as List<AttachmentDraftView>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
+as List<AttachmentRef>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
 }
@@ -167,7 +167,7 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentDraftView> stagedAttachments,  String? failureMessage)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState() when $default != null:
 return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.preparedThreadId,_that.stagedAttachments,_that.failureMessage);case _:
@@ -188,7 +188,7 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentDraftView> stagedAttachments,  String? failureMessage)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentRef> stagedAttachments,  String? failureMessage)  $default,) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState():
 return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.preparedThreadId,_that.stagedAttachments,_that.failureMessage);case _:
@@ -208,7 +208,7 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentDraftView> stagedAttachments,  String? failureMessage)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String workspaceId,  String text,  String? accountId,  String? serviceName,  String? brandKey,  bool submitting,  bool serviceEnabled,  bool ready,  bool preparing,  String? preparedThreadId,  List<AttachmentRef> stagedAttachments,  String? failureMessage)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpStartComposerViewState() when $default != null:
 return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_that.brandKey,_that.submitting,_that.serviceEnabled,_that.ready,_that.preparing,_that.preparedThreadId,_that.stagedAttachments,_that.failureMessage);case _:
@@ -223,7 +223,7 @@ return $default(_that.workspaceId,_that.text,_that.accountId,_that.serviceName,_
 
 
 class _AcpStartComposerViewState extends AcpStartComposerViewState {
-  const _AcpStartComposerViewState({required this.workspaceId, required this.text, this.accountId, this.serviceName, this.brandKey, this.submitting = false, this.serviceEnabled = false, this.ready = false, this.preparing = false, this.preparedThreadId,  List<AttachmentDraftView> stagedAttachments = const <AttachmentDraftView>[], this.failureMessage}): _stagedAttachments = stagedAttachments,super._();
+  const _AcpStartComposerViewState({required this.workspaceId, required this.text, this.accountId, this.serviceName, this.brandKey, this.submitting = false, this.serviceEnabled = false, this.ready = false, this.preparing = false, this.preparedThreadId,  List<AttachmentRef> stagedAttachments = const <AttachmentRef>[], this.failureMessage}): _stagedAttachments = stagedAttachments,super._();
 
 
 @override final  String workspaceId;
@@ -236,8 +236,8 @@ class _AcpStartComposerViewState extends AcpStartComposerViewState {
 @override@JsonKey() final  bool ready;
 @override@JsonKey() final  bool preparing;
 @override final  String? preparedThreadId;
- final  List<AttachmentDraftView> _stagedAttachments;
-@override@JsonKey() List<AttachmentDraftView> get stagedAttachments {
+ final  List<AttachmentRef> _stagedAttachments;
+@override@JsonKey() List<AttachmentRef> get stagedAttachments {
   if (_stagedAttachments is EqualUnmodifiableListView) return _stagedAttachments;
   // ignore: implicit_dynamic_type
   return EqualUnmodifiableListView(_stagedAttachments);
@@ -277,7 +277,7 @@ abstract mixin class _$AcpStartComposerViewStateCopyWith<$Res> implements $AcpSt
   factory _$AcpStartComposerViewStateCopyWith(_AcpStartComposerViewState value, $Res Function(_AcpStartComposerViewState) _then) = __$AcpStartComposerViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, String? preparedThreadId, List<AttachmentDraftView> stagedAttachments, String? failureMessage
+ String workspaceId, String text, String? accountId, String? serviceName, String? brandKey, bool submitting, bool serviceEnabled, bool ready, bool preparing, String? preparedThreadId, List<AttachmentRef> stagedAttachments, String? failureMessage
 });
 
 
@@ -307,7 +307,7 @@ as bool,ready: null == ready ? _self.ready : ready // ignore: cast_nullable_to_n
 as bool,preparing: null == preparing ? _self.preparing : preparing // ignore: cast_nullable_to_non_nullable
 as bool,preparedThreadId: freezed == preparedThreadId ? _self.preparedThreadId : preparedThreadId // ignore: cast_nullable_to_non_nullable
 as String?,stagedAttachments: null == stagedAttachments ? _self._stagedAttachments : stagedAttachments // ignore: cast_nullable_to_non_nullable
-as List<AttachmentDraftView>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
+as List<AttachmentRef>,failureMessage: freezed == failureMessage ? _self.failureMessage : failureMessage // ignore: cast_nullable_to_non_nullable
 as String?,
   ));
 }
@@ -932,10 +932,11 @@ extension AcpContentBlockPresentationPatterns on AcpContentBlockPresentation {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( AcpTextBlockPresentation value)?  text,TResult Function( AcpImageBlockPresentation value)?  image,TResult Function( AcpAudioBlockPresentation value)?  audio,TResult Function( AcpResourceLinkBlockPresentation value)?  resourceLink,TResult Function( AcpTextResourceBlockPresentation value)?  textResource,TResult Function( AcpBlobResourceBlockPresentation value)?  blobResource,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( AcpSubmittedAttachmentBlockPresentation value)?  submittedAttachment,TResult Function( AcpTextBlockPresentation value)?  text,TResult Function( AcpImageBlockPresentation value)?  image,TResult Function( AcpAudioBlockPresentation value)?  audio,TResult Function( AcpResourceLinkBlockPresentation value)?  resourceLink,TResult Function( AcpTextResourceBlockPresentation value)?  textResource,TResult Function( AcpBlobResourceBlockPresentation value)?  blobResource,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
-case AcpTextBlockPresentation() when text != null:
+case AcpSubmittedAttachmentBlockPresentation() when submittedAttachment != null:
+return submittedAttachment(_that);case AcpTextBlockPresentation() when text != null:
 return text(_that);case AcpImageBlockPresentation() when image != null:
 return image(_that);case AcpAudioBlockPresentation() when audio != null:
 return audio(_that);case AcpResourceLinkBlockPresentation() when resourceLink != null:
@@ -959,10 +960,11 @@ return blobResource(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( AcpTextBlockPresentation value)  text,required TResult Function( AcpImageBlockPresentation value)  image,required TResult Function( AcpAudioBlockPresentation value)  audio,required TResult Function( AcpResourceLinkBlockPresentation value)  resourceLink,required TResult Function( AcpTextResourceBlockPresentation value)  textResource,required TResult Function( AcpBlobResourceBlockPresentation value)  blobResource,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( AcpSubmittedAttachmentBlockPresentation value)  submittedAttachment,required TResult Function( AcpTextBlockPresentation value)  text,required TResult Function( AcpImageBlockPresentation value)  image,required TResult Function( AcpAudioBlockPresentation value)  audio,required TResult Function( AcpResourceLinkBlockPresentation value)  resourceLink,required TResult Function( AcpTextResourceBlockPresentation value)  textResource,required TResult Function( AcpBlobResourceBlockPresentation value)  blobResource,}){
 final _that = this;
 switch (_that) {
-case AcpTextBlockPresentation():
+case AcpSubmittedAttachmentBlockPresentation():
+return submittedAttachment(_that);case AcpTextBlockPresentation():
 return text(_that);case AcpImageBlockPresentation():
 return image(_that);case AcpAudioBlockPresentation():
 return audio(_that);case AcpResourceLinkBlockPresentation():
@@ -982,10 +984,11 @@ return blobResource(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( AcpTextBlockPresentation value)?  text,TResult? Function( AcpImageBlockPresentation value)?  image,TResult? Function( AcpAudioBlockPresentation value)?  audio,TResult? Function( AcpResourceLinkBlockPresentation value)?  resourceLink,TResult? Function( AcpTextResourceBlockPresentation value)?  textResource,TResult? Function( AcpBlobResourceBlockPresentation value)?  blobResource,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( AcpSubmittedAttachmentBlockPresentation value)?  submittedAttachment,TResult? Function( AcpTextBlockPresentation value)?  text,TResult? Function( AcpImageBlockPresentation value)?  image,TResult? Function( AcpAudioBlockPresentation value)?  audio,TResult? Function( AcpResourceLinkBlockPresentation value)?  resourceLink,TResult? Function( AcpTextResourceBlockPresentation value)?  textResource,TResult? Function( AcpBlobResourceBlockPresentation value)?  blobResource,}){
 final _that = this;
 switch (_that) {
-case AcpTextBlockPresentation() when text != null:
+case AcpSubmittedAttachmentBlockPresentation() when submittedAttachment != null:
+return submittedAttachment(_that);case AcpTextBlockPresentation() when text != null:
 return text(_that);case AcpImageBlockPresentation() when image != null:
 return image(_that);case AcpAudioBlockPresentation() when audio != null:
 return audio(_that);case AcpResourceLinkBlockPresentation() when resourceLink != null:
@@ -1008,9 +1011,10 @@ return blobResource(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( String text)?  text,TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult Function( String mimeType)?  audio,TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult Function( String uri,  String text,  String? mimeType)?  textResource,TResult Function( String uri,  String? mimeType,  int byteCount)?  blobResource,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( AcpSubmittedAttachment attachment,  bool pending)?  submittedAttachment,TResult Function( String text)?  text,TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult Function( String mimeType)?  audio,TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult Function( String uri,  String text,  String? mimeType)?  textResource,TResult Function( String uri,  String? mimeType,  int byteCount)?  blobResource,required TResult orElse(),}) {final _that = this;
 switch (_that) {
-case AcpTextBlockPresentation() when text != null:
+case AcpSubmittedAttachmentBlockPresentation() when submittedAttachment != null:
+return submittedAttachment(_that.attachment,_that.pending);case AcpTextBlockPresentation() when text != null:
 return text(_that.text);case AcpImageBlockPresentation() when image != null:
 return image(_that.cacheKey,_that.dataBase64,_that.mimeType,_that.uri);case AcpAudioBlockPresentation() when audio != null:
 return audio(_that.mimeType);case AcpResourceLinkBlockPresentation() when resourceLink != null:
@@ -1034,9 +1038,10 @@ return blobResource(_that.uri,_that.mimeType,_that.byteCount);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( String text)  text,required TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)  image,required TResult Function( String mimeType)  audio,required TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)  resourceLink,required TResult Function( String uri,  String text,  String? mimeType)  textResource,required TResult Function( String uri,  String? mimeType,  int byteCount)  blobResource,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( AcpSubmittedAttachment attachment,  bool pending)  submittedAttachment,required TResult Function( String text)  text,required TResult Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)  image,required TResult Function( String mimeType)  audio,required TResult Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)  resourceLink,required TResult Function( String uri,  String text,  String? mimeType)  textResource,required TResult Function( String uri,  String? mimeType,  int byteCount)  blobResource,}) {final _that = this;
 switch (_that) {
-case AcpTextBlockPresentation():
+case AcpSubmittedAttachmentBlockPresentation():
+return submittedAttachment(_that.attachment,_that.pending);case AcpTextBlockPresentation():
 return text(_that.text);case AcpImageBlockPresentation():
 return image(_that.cacheKey,_that.dataBase64,_that.mimeType,_that.uri);case AcpAudioBlockPresentation():
 return audio(_that.mimeType);case AcpResourceLinkBlockPresentation():
@@ -1056,9 +1061,10 @@ return blobResource(_that.uri,_that.mimeType,_that.byteCount);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( String text)?  text,TResult? Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult? Function( String mimeType)?  audio,TResult? Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult? Function( String uri,  String text,  String? mimeType)?  textResource,TResult? Function( String uri,  String? mimeType,  int byteCount)?  blobResource,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( AcpSubmittedAttachment attachment,  bool pending)?  submittedAttachment,TResult? Function( String text)?  text,TResult? Function( String cacheKey,  String dataBase64,  String mimeType,  String? uri)?  image,TResult? Function( String mimeType)?  audio,TResult? Function( String label,  String uri,  String? description,  String? mimeType,  bool canOpenExternal)?  resourceLink,TResult? Function( String uri,  String text,  String? mimeType)?  textResource,TResult? Function( String uri,  String? mimeType,  int byteCount)?  blobResource,}) {final _that = this;
 switch (_that) {
-case AcpTextBlockPresentation() when text != null:
+case AcpSubmittedAttachmentBlockPresentation() when submittedAttachment != null:
+return submittedAttachment(_that.attachment,_that.pending);case AcpTextBlockPresentation() when text != null:
 return text(_that.text);case AcpImageBlockPresentation() when image != null:
 return image(_that.cacheKey,_that.dataBase64,_that.mimeType,_that.uri);case AcpAudioBlockPresentation() when audio != null:
 return audio(_that.mimeType);case AcpResourceLinkBlockPresentation() when resourceLink != null:
@@ -1069,6 +1075,76 @@ return blobResource(_that.uri,_that.mimeType,_that.byteCount);case _:
 
 }
 }
+
+}
+
+/// @nodoc
+
+
+class AcpSubmittedAttachmentBlockPresentation implements AcpContentBlockPresentation {
+  const AcpSubmittedAttachmentBlockPresentation({required this.attachment, this.pending = false});
+
+
+ final  AcpSubmittedAttachment attachment;
+@JsonKey() final  bool pending;
+
+/// Create a copy of AcpContentBlockPresentation
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$AcpSubmittedAttachmentBlockPresentationCopyWith<AcpSubmittedAttachmentBlockPresentation> get copyWith => _$AcpSubmittedAttachmentBlockPresentationCopyWithImpl<AcpSubmittedAttachmentBlockPresentation>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is AcpSubmittedAttachmentBlockPresentation&&(identical(other.attachment, attachment) || other.attachment == attachment)&&(identical(other.pending, pending) || other.pending == pending));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,attachment,pending);
+}
+
+@override
+String toString() {
+    return 'AcpContentBlockPresentation.submittedAttachment(attachment: $attachment, pending: $pending)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $AcpSubmittedAttachmentBlockPresentationCopyWith<$Res> implements $AcpContentBlockPresentationCopyWith<$Res> {
+  factory $AcpSubmittedAttachmentBlockPresentationCopyWith(AcpSubmittedAttachmentBlockPresentation value, $Res Function(AcpSubmittedAttachmentBlockPresentation) _then) = _$AcpSubmittedAttachmentBlockPresentationCopyWithImpl;
+@useResult
+$Res call({
+ AcpSubmittedAttachment attachment, bool pending
+});
+
+
+
+
+}
+/// @nodoc
+class _$AcpSubmittedAttachmentBlockPresentationCopyWithImpl<$Res>
+    implements $AcpSubmittedAttachmentBlockPresentationCopyWith<$Res> {
+  _$AcpSubmittedAttachmentBlockPresentationCopyWithImpl(this._self, this._then);
+
+  final AcpSubmittedAttachmentBlockPresentation _self;
+  final $Res Function(AcpSubmittedAttachmentBlockPresentation) _then;
+
+/// Create a copy of AcpContentBlockPresentation
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? attachment = null,Object? pending = null,}) {
+  return _then(AcpSubmittedAttachmentBlockPresentation(
+attachment: null == attachment ? _self.attachment : attachment // ignore: cast_nullable_to_non_nullable
+as AcpSubmittedAttachment,pending: null == pending ? _self.pending : pending // ignore: cast_nullable_to_non_nullable
+as bool,
+  ));
+}
+
 
 }
 
@@ -6173,7 +6249,7 @@ as String?,
 /// @nodoc
 mixin _$AcpComposerViewState {
 
- String get threadId; String get draftText; List<AttachmentDraftView> get attachments; List<ModelInputCapabilityView> get localCapabilities; List<ModelInputCapabilityView> get remoteCapabilities; bool get supportsImagePaste; bool get canSend; bool get isRunning; bool get canInterrupt; bool get interrupting; bool get canAttach; bool get submitting; List<AcpSlashCommandPresentation> get availableCommands; AcpComposerBlocker? get blocker; String? get draftError;
+ String get threadId; String get draftText; List<AttachmentRef> get attachments; List<ModelInputCapabilityView> get localCapabilities; List<ModelInputCapabilityView> get remoteCapabilities; bool get supportsImagePaste; bool get canSend; bool get isRunning; bool get canInterrupt; bool get interrupting; bool get canAttach; bool get submitting; List<AcpSlashCommandPresentation> get availableCommands; AcpComposerBlocker? get blocker; String? get draftError;
 /// Create a copy of AcpComposerViewState
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -6209,7 +6285,7 @@ abstract mixin class $AcpComposerViewStateCopyWith<$Res>  {
   factory $AcpComposerViewStateCopyWith(AcpComposerViewState value, $Res Function(AcpComposerViewState) _then) = _$AcpComposerViewStateCopyWithImpl;
 @useResult
 $Res call({
- String threadId, String draftText, List<AttachmentDraftView> attachments, List<ModelInputCapabilityView> localCapabilities, List<ModelInputCapabilityView> remoteCapabilities, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
+ String threadId, String draftText, List<AttachmentRef> attachments, List<ModelInputCapabilityView> localCapabilities, List<ModelInputCapabilityView> remoteCapabilities, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
 });
 
 
@@ -6231,7 +6307,7 @@ class _$AcpComposerViewStateCopyWithImpl<$Res>
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
 as String,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
 as String,attachments: null == attachments ? _self.attachments : attachments // ignore: cast_nullable_to_non_nullable
-as List<AttachmentDraftView>,localCapabilities: null == localCapabilities ? _self.localCapabilities : localCapabilities // ignore: cast_nullable_to_non_nullable
+as List<AttachmentRef>,localCapabilities: null == localCapabilities ? _self.localCapabilities : localCapabilities // ignore: cast_nullable_to_non_nullable
 as List<ModelInputCapabilityView>,remoteCapabilities: null == remoteCapabilities ? _self.remoteCapabilities : remoteCapabilities // ignore: cast_nullable_to_non_nullable
 as List<ModelInputCapabilityView>,supportsImagePaste: null == supportsImagePaste ? _self.supportsImagePaste : supportsImagePaste // ignore: cast_nullable_to_non_nullable
 as bool,canSend: null == canSend ? _self.canSend : canSend // ignore: cast_nullable_to_non_nullable
@@ -6340,7 +6416,7 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentDraftView> attachments,  List<ModelInputCapabilityView> localCapabilities,  List<ModelInputCapabilityView> remoteCapabilities,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  List<ModelInputCapabilityView> localCapabilities,  List<ModelInputCapabilityView> remoteCapabilities,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState() when $default != null:
 return $default(_that.threadId,_that.draftText,_that.attachments,_that.localCapabilities,_that.remoteCapabilities,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
@@ -6361,7 +6437,7 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.localCapa
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentDraftView> attachments,  List<ModelInputCapabilityView> localCapabilities,  List<ModelInputCapabilityView> remoteCapabilities,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  List<ModelInputCapabilityView> localCapabilities,  List<ModelInputCapabilityView> remoteCapabilities,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)  $default,) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState():
 return $default(_that.threadId,_that.draftText,_that.attachments,_that.localCapabilities,_that.remoteCapabilities,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
@@ -6381,7 +6457,7 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.localCapa
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String draftText,  List<AttachmentDraftView> attachments,  List<ModelInputCapabilityView> localCapabilities,  List<ModelInputCapabilityView> remoteCapabilities,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String draftText,  List<AttachmentRef> attachments,  List<ModelInputCapabilityView> localCapabilities,  List<ModelInputCapabilityView> remoteCapabilities,  bool supportsImagePaste,  bool canSend,  bool isRunning,  bool canInterrupt,  bool interrupting,  bool canAttach,  bool submitting,  List<AcpSlashCommandPresentation> availableCommands,  AcpComposerBlocker? blocker,  String? draftError)?  $default,) {final _that = this;
 switch (_that) {
 case _AcpComposerViewState() when $default != null:
 return $default(_that.threadId,_that.draftText,_that.attachments,_that.localCapabilities,_that.remoteCapabilities,_that.supportsImagePaste,_that.canSend,_that.isRunning,_that.canInterrupt,_that.interrupting,_that.canAttach,_that.submitting,_that.availableCommands,_that.blocker,_that.draftError);case _:
@@ -6396,13 +6472,13 @@ return $default(_that.threadId,_that.draftText,_that.attachments,_that.localCapa
 
 
 class _AcpComposerViewState extends AcpComposerViewState {
-  const _AcpComposerViewState({required this.threadId, this.draftText = '',  List<AttachmentDraftView> attachments = const <AttachmentDraftView>[],  List<ModelInputCapabilityView> localCapabilities = const <ModelInputCapabilityView>[],  List<ModelInputCapabilityView> remoteCapabilities = const <ModelInputCapabilityView>[], this.supportsImagePaste = false, this.canSend = false, this.isRunning = false, this.canInterrupt = false, this.interrupting = false, this.canAttach = false, this.submitting = false,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.blocker, this.draftError}): _attachments = attachments,_localCapabilities = localCapabilities,_remoteCapabilities = remoteCapabilities,_availableCommands = availableCommands,super._();
+  const _AcpComposerViewState({required this.threadId, this.draftText = '',  List<AttachmentRef> attachments = const <AttachmentRef>[],  List<ModelInputCapabilityView> localCapabilities = const <ModelInputCapabilityView>[],  List<ModelInputCapabilityView> remoteCapabilities = const <ModelInputCapabilityView>[], this.supportsImagePaste = false, this.canSend = false, this.isRunning = false, this.canInterrupt = false, this.interrupting = false, this.canAttach = false, this.submitting = false,  List<AcpSlashCommandPresentation> availableCommands = const <AcpSlashCommandPresentation>[], this.blocker, this.draftError}): _attachments = attachments,_localCapabilities = localCapabilities,_remoteCapabilities = remoteCapabilities,_availableCommands = availableCommands,super._();
 
 
 @override final  String threadId;
 @override@JsonKey() final  String draftText;
- final  List<AttachmentDraftView> _attachments;
-@override@JsonKey() List<AttachmentDraftView> get attachments {
+ final  List<AttachmentRef> _attachments;
+@override@JsonKey() List<AttachmentRef> get attachments {
   if (_attachments is EqualUnmodifiableListView) return _attachments;
   // ignore: implicit_dynamic_type
   return EqualUnmodifiableListView(_attachments);
@@ -6471,7 +6547,7 @@ abstract mixin class _$AcpComposerViewStateCopyWith<$Res> implements $AcpCompose
   factory _$AcpComposerViewStateCopyWith(_AcpComposerViewState value, $Res Function(_AcpComposerViewState) _then) = __$AcpComposerViewStateCopyWithImpl;
 @override @useResult
 $Res call({
- String threadId, String draftText, List<AttachmentDraftView> attachments, List<ModelInputCapabilityView> localCapabilities, List<ModelInputCapabilityView> remoteCapabilities, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
+ String threadId, String draftText, List<AttachmentRef> attachments, List<ModelInputCapabilityView> localCapabilities, List<ModelInputCapabilityView> remoteCapabilities, bool supportsImagePaste, bool canSend, bool isRunning, bool canInterrupt, bool interrupting, bool canAttach, bool submitting, List<AcpSlashCommandPresentation> availableCommands, AcpComposerBlocker? blocker, String? draftError
 });
 
 
@@ -6493,7 +6569,7 @@ class __$AcpComposerViewStateCopyWithImpl<$Res>
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
 as String,draftText: null == draftText ? _self.draftText : draftText // ignore: cast_nullable_to_non_nullable
 as String,attachments: null == attachments ? _self._attachments : attachments // ignore: cast_nullable_to_non_nullable
-as List<AttachmentDraftView>,localCapabilities: null == localCapabilities ? _self._localCapabilities : localCapabilities // ignore: cast_nullable_to_non_nullable
+as List<AttachmentRef>,localCapabilities: null == localCapabilities ? _self._localCapabilities : localCapabilities // ignore: cast_nullable_to_non_nullable
 as List<ModelInputCapabilityView>,remoteCapabilities: null == remoteCapabilities ? _self._remoteCapabilities : remoteCapabilities // ignore: cast_nullable_to_non_nullable
 as List<ModelInputCapabilityView>,supportsImagePaste: null == supportsImagePaste ? _self.supportsImagePaste : supportsImagePaste // ignore: cast_nullable_to_non_nullable
 as bool,canSend: null == canSend ? _self.canSend : canSend // ignore: cast_nullable_to_non_nullable

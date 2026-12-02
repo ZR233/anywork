@@ -1,6 +1,7 @@
 //! Shared model requests, results and endpoint contracts.
 #[doc(hidden)]
 pub mod __error_record;
+pub mod attachment_delivery;
 pub mod completion;
 pub mod config;
 pub mod context;

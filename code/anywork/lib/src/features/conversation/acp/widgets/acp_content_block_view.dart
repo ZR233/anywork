@@ -1,5 +1,10 @@
 import 'dart:convert';
 
+import 'package:anywork_client/models.dart'
+    show
+        AcpSubmittedAttachment,
+        AcpAttachmentDelivery,
+        AcpAttachmentFallbackReason;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -14,6 +19,65 @@ typedef AcpImageWidgetBuilder = Widget Function(
   String itemId,
   AcpImageBlockPresentation image,
 );
+
+typedef AcpSubmittedAttachmentWidgetBuilder = Widget Function(
+  String itemId,
+  AcpSubmittedAttachment attachment,
+  bool pending,
+);
+
+class AcpSubmittedAttachmentCard extends StatelessWidget {
+  const AcpSubmittedAttachmentCard({
+    required this.attachment,
+    this.preview,
+    this.pending = false,
+    super.key,
+  });
+  final AcpSubmittedAttachment attachment;
+  final Widget? preview;
+  final bool pending;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(attachment.filename),
+          Text(
+            pending
+                ? context.l10n.attachmentAwaitingReceipt
+                : attachment.delivery == AcpAttachmentDelivery.direct
+                ? attachment.previewAttachmentId == null
+                      ? context.l10n.attachmentSubmitted
+                      : context.l10n.attachmentSnapshot
+                : [
+                    context.l10n.attachmentLocation,
+                    if (attachment.domain case final domain?) domain.name,
+                  ].join(' · '),
+          ),
+          if (!pending && attachment.delivery != AcpAttachmentDelivery.direct)
+            if (attachment.location case final path?)
+              Text(path)
+            else
+              Text(context.l10n.attachmentLocationUnavailable),
+          if (attachment.fallbackReason case final reason?)
+            Text(switch (reason) {
+              AcpAttachmentFallbackReason.unsupported =>
+                context.l10n.attachmentFallbackUnsupported,
+              AcpAttachmentFallbackReason.unsafeInlineSource =>
+                context.l10n.attachmentFallbackUnsafe,
+              AcpAttachmentFallbackReason.budget =>
+                context.l10n.attachmentFallbackBudget,
+            }),
+          ?preview,
+        ],
+      ),
+    ),
+  );
+}
 
 bool _defaultIsSafeLink(String value) {
   final uri = Uri.tryParse(value.trim());
@@ -34,6 +98,7 @@ class AcpContentBlockView extends StatelessWidget {
     this.isSafeLink = _defaultIsSafeLink,
     this.onOpenLink,
     this.imageBuilder,
+    this.attachmentBuilder,
     this.onOpenMarkdownResource,
     this.textStyle,
   });
@@ -43,11 +108,18 @@ class AcpContentBlockView extends StatelessWidget {
   final bool Function(String url) isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
+  final AcpSubmittedAttachmentWidgetBuilder? attachmentBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
   final TextStyle? textStyle;
 
   @override
   Widget build(BuildContext context) => switch (block) {
+    AcpSubmittedAttachmentBlockPresentation(
+      :final attachment,
+      :final pending,
+    ) =>
+      attachmentBuilder?.call(id, attachment, pending) ??
+          AcpSubmittedAttachmentCard(attachment: attachment, pending: pending),
     AcpTextBlockPresentation(:final text) => TimelineMarkdown(
       id: id,
       text: text,

@@ -84,7 +84,6 @@ void main() {
     containerDisposed = false;
     graphClosed = false;
     graph = testAppGraph(
-      clipboardImageStager: _TestImageStager(),
       statisticsFeed: const TestStatisticsFeedPort(),
       transport: transport,
       clientId: 'selector-test',
@@ -449,7 +448,13 @@ void main() {
           2,
       'clipboard files admitted together',
     );
-    expect(transport.clipboardAdmissions.single, paths);
+    expect(
+      graph.client.drafts.attachments.state
+          .newThread(workspaceId)
+          .attachments
+          .map((item) => item.localPath),
+      paths,
+    );
     expect(
       graph.client.drafts.attachments.state
           .newThread(workspaceId)
@@ -484,7 +489,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(drafts.state.forProject(workspaceId).text, 'apastedd');
     expect(controller.selection, const TextSelection.collapsed(offset: 7));
-    expect(transport.clipboardAdmissions, hasLength(1));
+    expect(
+      graph.client.drafts.attachments.state.newThread(workspaceId).attachments,
+      hasLength(2),
+    );
 
     clipboardReader.result = Completer<ClipboardAttachment?>();
     await _pasteShortcut(tester);
@@ -1119,7 +1127,8 @@ void main() {
       firstId,
       const ComposerThreadState.idle(
         attachments: [
-          AttachmentDraftView(
+          AttachmentRef(
+            source: AttachmentSource.localFile('/fixture/file.png'),
             id: 'project-attachment',
             modality: AttachmentModalityView.file,
             mediaType: 'text/plain',
@@ -1941,19 +1950,6 @@ class _DelayedClipboardReader implements ClipboardAttachmentReader {
 
 class _ComposerStartTransport extends TestDemoStudioTransport {
   _ComposerStartTransport() : super(lspActivityLoop: false);
-  final clipboardAdmissions = <List<String>>[];
-
-  @override
-  Future<List<AttachmentDraftView>> admitAttachmentDrafts(
-    AttachmentAdmissionContext context,
-    List<AttachmentDraftSource> sources,
-  ) {
-    clipboardAdmissions.add([
-      for (final source in sources)
-        if (source is LocalFileAttachmentDraftSource) source.path,
-    ]);
-    return super.admitAttachmentDrafts(context, sources);
-  }
 
   bool failPreparation = false;
   final failedWorkspaceModes = <String?>[];
@@ -2002,16 +1998,6 @@ class _ComposerStartTransport extends TestDemoStudioTransport {
       ),
     ]);
   }
-}
-
-class _TestImageStager implements ClipboardImageStager {
-  int _next = 0;
-  @override
-  Future<StagedClipboardImage> stage(Uint8List pngBytes) async =>
-      StagedClipboardImage(
-        path: 'clipboard-${_next++}.png',
-        dispose: () async {},
-      );
 }
 
 final _startProjectionProvider =

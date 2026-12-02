@@ -194,7 +194,7 @@ final class SidebarFixture {
         input: StudioPromptInput(
           inputId: inputId,
           text: prompt,
-          attachmentDraftIds: const [],
+          attachments: const [],
         ),
         mode: ThreadModeId.auto,
         workspaceMode: workspaceMode,

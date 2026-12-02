@@ -11,13 +11,17 @@ impl StudioRuntime {
         request: SetThreadModelRouteRequest,
     ) -> Result<ThreadModelRouteCommandReply> {
         Self::validate_operation_id(&request.operation_id)?;
-        let _guard = self.lifecycle_lock.lock().await;
+        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
         let record = self.read_owned_thread(thread_id).await?;
         anyhow::ensure!(
             record.parent_thread_id.is_none(),
             "child Thread model routes are frozen by their Agent Profile"
         );
         let thread = self.ensure_thread_owner(thread_id).await?;
+        let session = self.require_session(thread_id)?;
+        let _agent = session.agent_operation(thread_id).await;
+        self.validate_prompt_owner(thread_id, &session, &thread)?;
+        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
         let state = thread.snapshot();
         let settings = self.config_runtime.read()?;
         let route_extension_id = crate::studio::model_route::MODEL_ROUTE_EXTENSION;

@@ -318,13 +318,13 @@ mod tests {
             .extra
             .binding
             .set_transport(ModelTransportProfile::responses_websocket());
-        let runner = ModelRuntime::bind(
+        let runner = ModelRuntime::bind_with_files(
             "fixture",
             pl_model_openai::endpoint::compatible_endpoint("fixture", fixture.base_url()),
             model,
             &pl_model_openai_wire::OPENAI_WIRE_CODEC,
             pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-            None,
+            &pl_model_openai_wire::files::OpenAiFiles::new(),
         )
         .unwrap();
         let session = ModelSession::default();
@@ -534,13 +534,13 @@ mod tests {
             .extra
             .binding
             .set_transport(ModelTransportProfile::responses_http());
-        let runner = ModelRuntime::bind(
+        let runner = ModelRuntime::bind_with_files(
             "fixture",
             pl_model_openai::endpoint::compatible_endpoint("fixture", fixture.base_url()),
             model,
             &pl_model_openai_wire::OPENAI_WIRE_CODEC,
             pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-            None,
+            &pl_model_openai_wire::files::OpenAiFiles::new(),
         )
         .unwrap();
         let progress = pl_model_types::model::ModelProgressSender::detached(1024 * 1024);

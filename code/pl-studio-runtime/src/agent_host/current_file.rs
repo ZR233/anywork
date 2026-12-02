@@ -361,10 +361,8 @@ async fn verify_recovery_resources(
     verified.retain(|key| referenced.contains_key(key));
     for (key, reference) in referenced {
         if !verified.contains(&key) {
-            // FileResourceStore validates length and digest in its ResourceReader implementation;
-            // calling ResourceAccess here would hash the same bytes a second time.
             resources
-                .read(reference.clone(), cancellation.clone())
+                .open_stream(reference.clone(), cancellation.clone())
                 .await
                 .with_context(|| {
                     format!("current requires retained resource {}", reference.id())

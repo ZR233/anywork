@@ -36,16 +36,31 @@ abstract final class TimelinePreviewFixtures {
         inputId: 'preview-input',
         text: longUserInput,
         attachments: const [
-          AttachmentDraftView(
-            id: 'preview-draft',
+          AttachmentRef(
+            id: 'preview-local-file',
             modality: AttachmentModalityView.file,
             mediaType: 'text/plain',
             filename: '用户输入附件.txt',
-            byteSize: 120,
+            source: AttachmentSource.localFile('/preview/用户输入附件.txt'),
           ),
         ],
         phase: phase,
       );
+
+  static final composerAttachments = <AttachmentRef>[
+    ...longUserSubmission(ComposerSubmissionPhase.failed).attachments,
+    AttachmentRef(
+      id: 'preview-clipboard-image',
+      modality: AttachmentModalityView.image,
+      mediaType: 'image/png',
+      filename: 'clipboard.png',
+      byteSize: imageBytes.length,
+      width: imageWidth,
+      height: imageHeight,
+      previewBytes: imageBytes,
+      source: AttachmentSource.bytes('clipboard.png', imageBytes),
+    ),
+  ];
 
   static Map<String, Object?> body(String key, String text) => {
     'key': key,
@@ -720,7 +735,27 @@ abstract final class TimelinePreviewFixtures {
     filename: 'synthetic-landscape-320x180.png',
     width: imageWidth,
     height: imageHeight,
+    storage: const SnapshotAttachmentStorage(),
   );
+
+  static const locationAttachments = <ThreadAttachmentView>[
+    ThreadAttachmentView(
+      id: 'preview-host-location',
+      modality: AttachmentModalityView.file,
+      mediaType: 'text/plain',
+      filename: 'host-notes.txt',
+      byteSize: null,
+      storage: LocationAttachmentStorage(AttachmentDomain.host),
+    ),
+    ThreadAttachmentView(
+      id: 'preview-workspace-location',
+      modality: AttachmentModalityView.image,
+      mediaType: 'image/png',
+      filename: 'workspace-image.png',
+      byteSize: null,
+      storage: LocationAttachmentStorage(AttachmentDomain.workspace),
+    ),
+  ];
 
   static List<Message> commandMessages() => [
     for (var index = 0; index < 3; index++)

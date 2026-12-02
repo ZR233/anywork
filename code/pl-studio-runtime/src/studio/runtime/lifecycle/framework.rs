@@ -92,7 +92,12 @@ impl StudioRuntime {
         let lifecycle = background_task::finish(&self.thread_lifecycle_task).await;
         self.thread_lifecycle_task.lock().await.take();
         lifecycle.context("failed to join Thread lifecycle operation")?;
-        let thread_failures = self.sessions.join_closes().await;
+        // Close each session while in-flight publications settle their own writes.
+        // The writer/store cannot stop until both owners have joined.
+        let (thread_failures, ()) = tokio::join!(
+            self.sessions.join_closes(),
+            self.composer_staging.close_and_wait_for_publications(),
+        );
         if !thread_failures.is_empty() {
             return Err(ThreadCloseFailures(thread_failures).into());
         }

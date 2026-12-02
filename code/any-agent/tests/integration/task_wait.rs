@@ -84,6 +84,7 @@ impl pl_agent_tool::Tool for HeldTool {
 struct CleanupHeldTool {
     cancelled: Arc<Notify>,
     release: Arc<Notify>,
+    published: bool,
 }
 
 impl pl_agent_tool::Tool for CleanupHeldTool {
@@ -112,6 +113,9 @@ impl pl_agent_tool::Tool for CleanupHeldTool {
         context.cancellation.cancelled().await;
         self.cancelled.notify_one();
         self.release.notified().await;
+        if self.published {
+            return Ok(ToolOutput::text("file published".into()).with_committed_external_effect());
+        }
         Err(ToolError::new(ThreadError::Cancelled))
     }
 }
@@ -1112,6 +1116,7 @@ async fn cancellation_receipt_precedes_cleanup_and_wait_observes_the_same_task_e
                 .attach(any_agent::tool::opaque::RuntimeTool::new(CleanupHeldTool {
                     cancelled: cancelled.clone(),
                     release: cleanup.clone(),
+                    published: false,
                 }))
                 .with_background_request(|_| true),
         ])
@@ -1147,6 +1152,54 @@ async fn cancellation_receipt_precedes_cleanup_and_wait_observes_the_same_task_e
         TaskCancellationReceipt::AlreadyFinished
     );
     finish(release, runner).await;
+    harness.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn confirmed_external_publication_is_delivered_when_cancellation_loses_the_race() {
+    let harness = Harness::start("cancel-after-publication").await;
+    let cancelled = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    harness
+        .thread
+        .register_tools(vec![
+            prepare_text("publish", "publish")
+                .unwrap()
+                .attach(any_agent::tool::opaque::RuntimeTool::new(CleanupHeldTool {
+                    cancelled: cancelled.clone(),
+                    release: release.clone(),
+                    published: true,
+                }))
+                .with_background_request(|_| true),
+        ])
+        .await
+        .unwrap();
+    let task = harness.running_task("publication", "publish").await;
+    assert_eq!(
+        harness.thread.cancel_task(task.id.clone()).await.unwrap(),
+        TaskCancellationReceipt::Requested
+    );
+    cancelled.notified().await;
+    release.notify_one();
+    let result = harness
+        .thread
+        .wait_task(&task.id, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(
+        result.outcome,
+        any_agent::thread::ToolOutcome::Succeeded
+    ));
+    assert_eq!(
+        result.delivered_context,
+        vec![
+            text(&format!(
+                "Task {} for tool publish finished: Succeeded.",
+                task.id
+            )),
+            text("file published"),
+        ]
+    );
     harness.thread.close().await.unwrap();
 }
 

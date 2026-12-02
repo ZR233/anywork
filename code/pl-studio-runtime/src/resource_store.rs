@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use any_agent::context::{ResourceReadError, ResourceReader, ResourceReference};
+use any_agent::context::{ResourceReadError, ResourceReader, ResourceReference, VerifiedSource};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
@@ -32,7 +32,7 @@ pub const MAX_COMMAND_ARCHIVE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// Content-addressed resource service rooted in a host-selected persistent directory.
 /// Clones share immutable objects; closing a Thread never deletes another Thread's bytes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileResourceStore {
     root: Arc<PathBuf>,
 }
@@ -57,6 +57,8 @@ pub enum ResourceStoreError {
     Integrity(#[from] any_agent::context::ResourceError),
     #[error("resource worker failed")]
     Worker(#[from] tokio::task::JoinError),
+    #[error("resource read cancelled")]
+    Cancelled,
 }
 
 impl FileResourceStore {
@@ -105,6 +107,60 @@ impl FileResourceStore {
             )
         })
         .await?
+    }
+
+    pub(crate) async fn retain_open_file(
+        &self,
+        file: File,
+        media_type: String,
+        cancellation: CancellationToken,
+    ) -> Result<ResourceReference, ResourceStoreError> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            retain_input(
+                &root,
+                ResourceInput {
+                    reader: CancellableFile { file, cancellation },
+                    source_path: None,
+                },
+                media_type,
+                None,
+            )
+        })
+        .await?
+    }
+
+    pub(crate) async fn verified_file(
+        &self,
+        reference: ResourceReference,
+        cancellation: CancellationToken,
+    ) -> Result<File, ResourceReadError> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            let path = resource_path(&root, &reference)?;
+            open_verified_file(&path, &reference, &cancellation)
+        })
+        .await
+        .map_err(|error| unavailable(error.into()))?
+        .map_err(|error| match error {
+            ResourceStoreError::Cancelled => ResourceReadError::Cancelled,
+            ResourceStoreError::Integrity(error) => error.into(),
+            other => unavailable(other),
+        })
+    }
+}
+
+struct CancellableFile {
+    file: File,
+    cancellation: CancellationToken,
+}
+
+impl Read for CancellableFile {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancellation.is_cancelled() {
+            return Err(std::io::Error::other("resource retention cancelled"));
+        }
+        self.file.read(buffer)
     }
 }
 
@@ -157,6 +213,25 @@ impl ResourceReader for FileResourceStore {
         }
         reference.verify(&bytes)?;
         Ok(Arc::from(bytes))
+    }
+
+    async fn open_stream(
+        &self,
+        reference: ResourceReference,
+        cancellation: CancellationToken,
+    ) -> Result<VerifiedSource, ResourceReadError> {
+        let file = self
+            .verified_file(reference.clone(), cancellation.clone())
+            .await?;
+        if cancellation.is_cancelled() {
+            return Err(ResourceReadError::Cancelled);
+        }
+        // Stream the handle that was verified. A rename or replacement of its directory entry
+        // cannot redirect the reader, and published objects are never modified by the store.
+        Ok(VerifiedSource::from_verified_reader(
+            reference,
+            tokio::fs::File::from_std(file),
+        ))
     }
 }
 
@@ -436,19 +511,27 @@ fn ensure_no_links(path: &Path) -> Result<(), ResourceStoreError> {
 }
 
 fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), ResourceStoreError> {
-    let mut input = File::open(path).map_err(|source| ResourceStoreError::Io {
+    open_verified_file(path, reference, &CancellationToken::new()).map(drop)
+}
+
+fn open_verified_file(
+    path: &Path,
+    reference: &ResourceReference,
+    cancellation: &CancellationToken,
+) -> Result<File, ResourceStoreError> {
+    let io_error = |source| ResourceStoreError::Io {
         path: path.to_owned(),
         source,
-    })?;
-    if input
-        .metadata()
-        .map_err(|source| ResourceStoreError::Io {
-            path: path.to_owned(),
-            source,
-        })?
-        .len()
-        != reference.byte_len()
-    {
+    };
+    if cancellation.is_cancelled() {
+        return Err(ResourceStoreError::Cancelled);
+    }
+    if !std::fs::symlink_metadata(path).map_err(io_error)?.is_file() {
+        return Err(ResourceStoreError::NotFile(path.to_owned()));
+    }
+    let mut input = File::open(path).map_err(io_error)?;
+    let metadata = input.metadata().map_err(io_error)?;
+    if !metadata.is_file() || metadata.len() != reference.byte_len() {
         return Err(ResourceStoreError::Integrity(
             any_agent::context::ResourceError::ContentMismatch,
         ));
@@ -457,12 +540,10 @@ fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), Resourc
     let mut length = 0_u64;
     let mut buffer = [0_u8; 64 * 1024];
     loop {
-        let count = input
-            .read(&mut buffer)
-            .map_err(|source| ResourceStoreError::Io {
-                path: path.to_owned(),
-                source,
-            })?;
+        if cancellation.is_cancelled() {
+            return Err(ResourceStoreError::Cancelled);
+        }
+        let count = input.read(&mut buffer).map_err(io_error)?;
         if count == 0 {
             break;
         }
@@ -481,12 +562,43 @@ fn verify_file(path: &Path, reference: &ResourceReference) -> Result<(), Resourc
             any_agent::context::ResourceError::ContentMismatch,
         ));
     }
-    Ok(())
+    input.seek(SeekFrom::Start(0)).map_err(io_error)?;
+    Ok(input)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn verified_stream_reads_the_open_archive_even_after_path_replacement()
+    -> anyhow::Result<()> {
+        use tokio::io::AsyncReadExt;
+
+        let directory = tempfile::tempdir()?;
+        let store = FileResourceStore::new(directory.path().join("resources"));
+        let original = Arc::<[u8]>::from(vec![31; 160 * 1024]);
+        let reference = store
+            .retain_bytes(original.clone(), "application/octet-stream")
+            .await?;
+        let source = store
+            .open_stream(reference.clone(), CancellationToken::new())
+            .await?;
+        let path = resource_path(&store.root, &reference)?;
+        let replacement = directory.path().join("replacement");
+        std::fs::write(&replacement, vec![7; original.len()])?;
+        std::fs::rename(replacement, path)?;
+
+        let mut output = Vec::new();
+        source.into_reader().read_to_end(&mut output).await?;
+        assert_eq!(output.as_slice(), &*original);
+        assert!(matches!(
+            store.open_stream(reference, CancellationToken::new()).await,
+            Err(ResourceReadError::Integrity(_))
+        ));
+        Ok(())
+    }
 
     #[tokio::test]
     async fn new_resource_directories_retry_without_overwriting_and_share_concurrent_bytes()

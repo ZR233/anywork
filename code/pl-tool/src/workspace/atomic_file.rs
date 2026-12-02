@@ -46,6 +46,16 @@ pub fn write_file_with_mode(path: &Path, content: &[u8], mode: WriteMode) -> io:
 ///
 /// 创建、写入、同步临时文件或提交替换失败时返回底层 I/O 错误。
 pub fn write_file_atomically(path: &Path, content: &[u8]) -> io::Result<()> {
+    let directory = path
+        .parent()
+        .ok_or_else(|| io::Error::other("atomic write target has no parent directory"))?;
+    fs::create_dir_all(directory)?;
+    write_file_atomically_in_existing_directory(path, content)
+}
+
+/// Replaces a private file atomically in its already-prepared directory.
+/// A missing directory is an error and is never recreated by this operation.
+pub fn write_file_atomically_in_existing_directory(path: &Path, content: &[u8]) -> io::Result<()> {
     atomic_write(path, content, AtomicPermissions::Private)
 }
 
@@ -59,7 +69,6 @@ fn atomic_write(path: &Path, content: &[u8], permissions: AtomicPermissions) -> 
     let directory = path
         .parent()
         .ok_or_else(|| io::Error::other("atomic write target has no parent directory"))?;
-    fs::create_dir_all(directory)?;
     // tempfile::keep and the native move API consume the spelling directly. Use the
     // existing parent's native Windows form without resolving the final file itself.
     #[cfg(windows)]

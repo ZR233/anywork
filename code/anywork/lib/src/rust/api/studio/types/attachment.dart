@@ -4,98 +4,108 @@
 // ignore_for_file: invalid_use_of_internal_member, unused_import, unnecessary_import
 
 import '../../../frb_generated.dart';
-import 'delegation.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'package:freezed_annotation/freezed_annotation.dart' hide protected;
 part 'attachment.freezed.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `from`, `from`, `from`, `from`, `from`
 
-@freezed
-sealed class BridgeAttachmentAdmissionContext
-    with _$BridgeAttachmentAdmissionContext {
-  const BridgeAttachmentAdmissionContext._();
+enum BridgeAttachmentDomain { host, workspace }
 
-  const factory BridgeAttachmentAdmissionContext.existingThread({
-    required String threadId,
-  }) = BridgeAttachmentAdmissionContext_ExistingThread;
-  const factory BridgeAttachmentAdmissionContext.newThread({
-    required BridgeNewThreadModelRoute route,
-  }) = BridgeAttachmentAdmissionContext_NewThread;
-}
+enum BridgeAttachmentModality { image, video, file }
 
-class BridgeAttachmentDraft {
-  final String draftId;
+class BridgeAttachmentRecord {
+  final String id;
   final BridgeAttachmentModality modality;
   final String mediaType;
-  final String filename;
-  final BigInt byteSize;
+  final String? filename;
+  final BigInt? byteSize;
   final int? width;
   final int? height;
+  final BridgeAttachmentStorage storage;
 
-  const BridgeAttachmentDraft({
-    required this.draftId,
+  const BridgeAttachmentRecord({
+    required this.id,
     required this.modality,
     required this.mediaType,
-    required this.filename,
-    required this.byteSize,
+    this.filename,
+    this.byteSize,
     this.width,
     this.height,
+    required this.storage,
   });
 
   @override
   int get hashCode =>
-      draftId.hashCode ^
+      id.hashCode ^
       modality.hashCode ^
       mediaType.hashCode ^
       filename.hashCode ^
       byteSize.hashCode ^
       width.hashCode ^
-      height.hashCode;
+      height.hashCode ^
+      storage.hashCode;
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is BridgeAttachmentDraft &&
+      other is BridgeAttachmentRecord &&
           runtimeType == other.runtimeType &&
-          draftId == other.draftId &&
+          id == other.id &&
           modality == other.modality &&
           mediaType == other.mediaType &&
           filename == other.filename &&
           byteSize == other.byteSize &&
           width == other.width &&
-          height == other.height;
+          height == other.height &&
+          storage == other.storage;
 }
 
 @freezed
-sealed class BridgeAttachmentDraftSource with _$BridgeAttachmentDraftSource {
-  const BridgeAttachmentDraftSource._();
+sealed class BridgeAttachmentStorage with _$BridgeAttachmentStorage {
+  const BridgeAttachmentStorage._();
 
-  const factory BridgeAttachmentDraftSource.localFile({required String path}) =
-      BridgeAttachmentDraftSource_LocalFile;
-  const factory BridgeAttachmentDraftSource.remoteUrl({
-    required String url,
-    String? filename,
-  }) = BridgeAttachmentDraftSource_RemoteUrl;
+  const factory BridgeAttachmentStorage.snapshot() =
+      BridgeAttachmentStorage_Snapshot;
+  const factory BridgeAttachmentStorage.location({
+    required BridgeAttachmentDomain domain,
+  }) = BridgeAttachmentStorage_Location;
 }
 
-enum BridgeAttachmentModality { image, video, file }
+@freezed
+sealed class BridgeComposerAttachmentSource
+    with _$BridgeComposerAttachmentSource {
+  const BridgeComposerAttachmentSource._();
+
+  const factory BridgeComposerAttachmentSource.localFile({
+    required String path,
+    Uint8List? securityBookmark,
+  }) = BridgeComposerAttachmentSource_LocalFile;
+  const factory BridgeComposerAttachmentSource.bytes({
+    required String filename,
+    required Uint8List bytes,
+  }) = BridgeComposerAttachmentSource_Bytes;
+  const factory BridgeComposerAttachmentSource.remoteUrl({
+    required String url,
+    String? filename,
+  }) = BridgeComposerAttachmentSource_RemoteUrl;
+}
 
 class BridgeStudioPromptInput {
+  /// Also used as the operation identity for the ordered attachment sources.
   final String inputId;
   final String text;
-  final List<String> attachmentDraftIds;
+  final List<BridgeComposerAttachmentSource> attachments;
 
   const BridgeStudioPromptInput({
     required this.inputId,
     required this.text,
-    required this.attachmentDraftIds,
+    required this.attachments,
   });
 
   @override
-  int get hashCode =>
-      inputId.hashCode ^ text.hashCode ^ attachmentDraftIds.hashCode;
+  int get hashCode => inputId.hashCode ^ text.hashCode ^ attachments.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -104,5 +114,31 @@ class BridgeStudioPromptInput {
           runtimeType == other.runtimeType &&
           inputId == other.inputId &&
           text == other.text &&
-          attachmentDraftIds == other.attachmentDraftIds;
+          attachments == other.attachments;
+}
+
+/// Read-only projection for a precise historical attachment identity.
+class BridgeThreadAttachmentLocation {
+  final BridgeAttachmentDomain domain;
+  final String displayPath;
+  final String? localPath;
+
+  const BridgeThreadAttachmentLocation({
+    required this.domain,
+    required this.displayPath,
+    this.localPath,
+  });
+
+  @override
+  int get hashCode =>
+      domain.hashCode ^ displayPath.hashCode ^ localPath.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BridgeThreadAttachmentLocation &&
+          runtimeType == other.runtimeType &&
+          domain == other.domain &&
+          displayPath == other.displayPath &&
+          localPath == other.localPath;
 }

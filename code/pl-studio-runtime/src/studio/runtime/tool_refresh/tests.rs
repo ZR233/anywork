@@ -215,7 +215,11 @@ async fn same_route_catalog_candidate_carries_context_preparation() -> anyhow::R
         let record = runtime.create_thread(&project.id, "Catalog").await?;
         let thread = runtime.ensure_thread_owner(&record.id).await?;
         let snapshot = thread.snapshot();
-        let configuration = NativeModelConfiguration::resolve(&runtime.config_runtime, &snapshot)?;
+        let configuration = NativeModelConfiguration::resolve(
+            &runtime.config_runtime,
+            &snapshot,
+            runtime.store.location_resolver(&record.id),
+        )?;
         let identity = configuration.model.identity().to_owned();
         anyhow::ensure!(snapshot.model_available);
         anyhow::ensure!(

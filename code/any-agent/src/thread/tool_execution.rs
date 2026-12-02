@@ -219,6 +219,14 @@ impl Owner {
         }
         let cold = self.cold.clone();
         let cold_error = self.cold_error.clone();
+        let handoff = call
+            .executor
+            .handoff_after()
+            .filter(|_| {
+                call.parent_call_id.is_none()
+                    && !call.executor.requests_background(&call.call.arguments)
+            })
+            .map(|window| (window, tasks.clone()));
         let context = crate::tool::opaque::CallContext {
             grant: Default::default(),
             context: call.context.clone(),
@@ -242,17 +250,30 @@ impl Owner {
         let token = cancellation.clone();
         let work = async move {
             let output = if authorized {
-                call.executor
-                    .execute(
-                        call.call.arguments.clone(),
-                        context,
-                        cold,
-                        cold_error,
-                        plan_wait,
-                        call.discovery_plan.clone(),
-                    )
-                    .await
-                    .map_err(Arc::new)
+                let work = call.executor.execute(
+                    call.call.arguments.clone(),
+                    context,
+                    cold,
+                    cold_error,
+                    plan_wait,
+                    call.discovery_plan.clone(),
+                );
+                if let Some((window, tasks)) = handoff {
+                    let mut work = std::pin::pin!(work);
+                    tokio::select! {
+                        biased;
+                        result = &mut work => result,
+                        () = tokio::time::sleep(window) => {
+                            if let Err(error) = tasks.automatic_handoff().await {
+                                tracing::debug!(%error, "automatic tool handoff unavailable");
+                            }
+                            work.await
+                        }
+                    }
+                } else {
+                    work.await
+                }
+                .map_err(Arc::new)
             } else {
                 Err(Arc::new(crate::tool::opaque::ToolError::new(
                     ThreadError::ToolPermissionRevoked,
@@ -384,6 +405,43 @@ impl Owner {
         self.cold_error
             .as_ref()
             .map_or(Ok(()), |error| Err(ThreadError::Storage(error.clone())))
+    }
+
+    pub(super) fn automatic_tool_handoff(
+        &mut self,
+        caller: &str,
+        executor: &crate::tool::opaque::ExecutionAuthority,
+    ) -> Result<(), ThreadError> {
+        use super::execution::RunPhase;
+        self.ensure_tool_observer(caller, executor)?;
+        let task = self
+            .state
+            .tasks
+            .get(caller)
+            .ok_or(ThreadError::TaskAccessExpired)?;
+        if task.acknowledgement.is_some() {
+            return Ok(());
+        }
+        let call_id = task.call_id.clone();
+        let waiting_in_batch = self.active.as_ref().is_some_and(|run| {
+            matches!(&run.phase, RunPhase::ToolBatch(batch) if batch.waiting.contains(&call_id))
+        });
+        if !waiting_in_batch && !self.tool_waiters.contains_key(&call_id) {
+            return Err(ThreadError::TaskAccessExpired);
+        }
+        let receipt = self.acknowledge_task(
+            &call_id,
+            super::background::TaskReceiptKind::DetachedToBackground,
+        )?;
+        if let Some(run) = &mut self.active
+            && let RunPhase::ToolBatch(batch) = &mut run.phase
+        {
+            batch.waiting.remove(&call_id);
+        }
+        if let Some(super::execution::ToolWaiter { reply }) = self.tool_waiters.remove(&call_id) {
+            let _ = reply.send(Ok(ToolDispatch::Running(Box::new(receipt))));
+        }
+        Ok(())
     }
 
     /// Accepts one increment of a running tool call's live output under its reliable output quota.
@@ -593,7 +651,9 @@ impl Owner {
         {
             self.latch_storage_fault(fault.kind, fault.source.clone(), fault.obligation.clone());
         }
-        let cancellation_cause = if cancellation.is_cancelled() {
+        let committed_success =
+            output.take_committed_external_effect() && matches!(outcome, ToolOutcome::Succeeded);
+        let cancellation_cause = if cancellation.is_cancelled() && !committed_success {
             match std::mem::replace(&mut outcome, ToolOutcome::Cancelled) {
                 ToolOutcome::Failed(error) => Some(error),
                 _ => None,

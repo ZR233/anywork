@@ -8333,4 +8333,46 @@ class AppLocalizationsZh extends AppLocalizations {
   String workGroupSkillActivated(String name) {
     return '激活技能 · $name';
   }
+
+  @override
+  String get composerCancelPreparation => '取消发送准备';
+
+  @override
+  String get attachmentSnapshot => '快照';
+
+  @override
+  String get attachmentLocation => '位置引用';
+
+  @override
+  String get attachmentLocationUnavailable => '未提供可打开路径';
+
+  @override
+  String get attachmentLocate => '定位文件';
+
+  @override
+  String get attachmentAwaitingReceipt => '待确认';
+
+  @override
+  String get attachmentSubmitted => '已发送';
+
+  @override
+  String get attachmentFallbackUnsupported => '模型不支持直接接收';
+
+  @override
+  String get attachmentFallbackUnsafe => '来源不支持直接接收';
+
+  @override
+  String get attachmentFallbackBudget => '超过直接接收预算';
+
+  @override
+  String get attachmentLocationChecking => '正在核对文件位置';
+
+  @override
+  String get attachmentLocationUnreachable => '文件缺失或当前设备不可达';
+
+  @override
+  String get attachmentLocationQueryFailed => '无法核对文件位置';
+
+  @override
+  String get attachmentLocationRevealFailed => '无法定位文件';
 }

@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use pl_model_wire::completion::request_support::{
-    MediaRepresentationPlan, finalize_body, media_inline_data, message_content_text,
-    messages_after_last_compaction, record_arguments_text, tool_media_content,
-    validate_tool_history,
+    finalize_body, message_content_text, messages_after_last_compaction, record_arguments_text,
+    tool_media_content, validate_tool_history,
 };
 use pl_model_wire::completion::{
     CompletionRequest, ContentPart, MessageRole, ModelContextItem, ToolSpec,
 };
-use pl_model_wire::model::{MediaWireFormat, ModelDefinition, ModelProtocolOptions};
+use pl_model_wire::model::{ModelDefinition, ModelProtocolOptions};
 use pl_model_wire::transport::SseContentTypePolicy;
 use pl_model_wire::wire_codec::{PreparedHttpRequest, VisibleOutputProtocol};
 use pl_protocol::{PureError, Result};
@@ -71,8 +70,6 @@ pub fn build_http_request(
     let sent_model = validate_model_path_segment(raw_model)?;
     let path_and_query = format!("/models/{sent_model}:streamGenerateContent?alt=sse");
 
-    let media_plan = MediaRepresentationPlan::for_request(request, model)?;
-
     let replay_by_start: BTreeMap<_, _> = request
         .replay_spans
         .iter()
@@ -108,7 +105,7 @@ pub fn build_http_request(
         match item {
             ModelContextItem::ToolMedia { items } => {
                 let content = tool_media_content(items);
-                let parts = encode_parts(&content.parts, &request.prepared_content, &media_plan)?;
+                let parts = encode_parts(&content.parts, (request, index))?;
                 if !parts.is_empty() {
                     push_user_parts(&mut contents, parts);
                 }
@@ -116,11 +113,7 @@ pub fn build_http_request(
             ModelContextItem::Message { message }
             | ModelContextItem::ToolResult { message, .. } => match message.role {
                 MessageRole::User => {
-                    let parts = encode_parts(
-                        &message.content.parts,
-                        &request.prepared_content,
-                        &media_plan,
-                    )?;
+                    let parts = encode_parts(&message.content.parts, (request, index))?;
                     if !parts.is_empty() {
                         push_user_parts(&mut contents, parts);
                     }
@@ -529,44 +522,28 @@ fn push_model_parts(contents: &mut Vec<Value>, parts: Vec<Value>) {
 
 fn encode_parts(
     parts: &[ContentPart],
-    prepared_content: &[pl_model_wire::completion::ResolvedAttachment],
-    media_plan: &MediaRepresentationPlan,
+    (request, position): (&CompletionRequest, usize),
 ) -> Result<Vec<Value>> {
     let mut encoded = Vec::with_capacity(parts.len());
-    for part in parts {
+    for (index, part) in parts.iter().enumerate() {
+        if let Some(prepared) = request.wire_parts.get(&(position, index)) {
+            encoded.push(Value::Object(
+                prepared
+                    .value(pl_model_wire::protocol::WireApi::GeminiGenerateContent)?
+                    .clone(),
+            ));
+            continue;
+        }
         match part {
             ContentPart::Text { text } => {
                 if !text.is_empty() {
                     encoded.push(json!({ "text": text }));
                 }
             }
-            ContentPart::Attachment {
-                attachment_id,
-                modality,
-                media_type,
-                ..
-            } => {
-                match media_plan.wire(*modality)? {
-                    MediaWireFormat::GeminiInlineImage | MediaWireFormat::GeminiInlineFile => {}
-                    _ => {
-                        return Err(protocol_error(
-                            "non-Gemini media wire cannot be serialized by Gemini protocol",
-                        ));
-                    }
-                }
-                let (mime_type, data) = media_inline_data(
-                    attachment_id,
-                    media_type,
-                    *modality,
-                    prepared_content,
-                    media_plan,
-                )?;
-                encoded.push(json!({
-                    "inlineData": {
-                        "mimeType": mime_type,
-                        "data": data,
-                    }
-                }));
+            ContentPart::Attachment { attachment_id, .. } => {
+                return Err(protocol_error(format!(
+                    "attachment {attachment_id} has no prepared wire part at ({position}, {index})"
+                )));
             }
         }
     }

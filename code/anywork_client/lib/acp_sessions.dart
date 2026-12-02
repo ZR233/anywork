@@ -4,6 +4,7 @@
 /// This library does not decode JSON-RPC or materialize Native conversation data.
 library;
 
+export 'src/acp_sessions/domain/acp_composer.dart';
 export 'src/acp_sessions/domain/acp_values.dart';
 export 'src/acp_sessions/domain/acp_content.dart';
 export 'src/acp_sessions/domain/acp_session_payloads.dart';

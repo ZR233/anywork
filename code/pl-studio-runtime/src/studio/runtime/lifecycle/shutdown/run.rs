@@ -21,6 +21,7 @@ impl StudioRuntime {
     pub async fn shutdown_runtime(&self) -> anyhow::Result<StudioRuntimeSnapshot> {
         // Seal before waiting for an admitted archive/cleanup, without aborting its worker.
         self.shutdown_latch.arm();
+        self.composer_staging.close();
         let _lifecycle_guard = self.lifecycle_lock.lock().await;
         self.execute_strict_shutdown().await?;
         self.runtime_snapshot().await

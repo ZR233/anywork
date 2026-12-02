@@ -9,7 +9,6 @@ import '../../observation/read_model.dart';
 import '../../../models.dart';
 import 'drafts_dependencies.dart';
 import '../domain/draft_owners.dart';
-import '../domain/draft_errors.dart';
 import '../../studio/model_route_queries.dart';
 import 'submission_observation.dart';
 import 'composer_draft_impl.dart';
@@ -109,6 +108,24 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       {};
   final Map<String, FrozenStartSessionSubmission> _frozenByInput = {};
   final Map<String, Future<bool>> _pendingByWorkspace = {};
+  final _activeStartIds = <String, String>{};
+  final _cancelledStartIds = <String>{};
+  @override
+  Future<void> cancelSubmission(String workspaceId) async {
+    final id = _activeStartIds[workspaceId];
+    if (id == null || !_cancelledStartIds.add(id)) return;
+    final wait = _acpReadyWaits[workspaceId];
+    if (wait != null && !wait.isCompleted)
+      wait.completeError(StateError('Composer preparation cancelled'));
+    final created = _acpCreatedByWorkspace[workspaceId];
+    if (created != null) {
+      await created.composer.cancelSubmission();
+    } else {
+      await _dependencies.transport.cancelComposerOperation(id);
+    }
+    await _pendingByWorkspace[workspaceId];
+  }
+
   final Map<String, Future<bool>> _retryByInput = {};
   final Map<String, Future<void>> _removeTasks = {};
   final Map<String, Future<void>> _presentationTasks = {};
@@ -198,12 +215,6 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       workspaceId: frozen.workspaceId,
       threadId: null,
     );
-    final unresolved = _dependencies.attachments.unresolvedAttachmentIds
-        .toSet();
-    final failedIds = frozen.input.attachmentDraftIds
-        .where(unresolved.contains)
-        .toList();
-    if (failedIds.isNotEmpty) throw AttachmentCleanupUnresolved(failedIds);
   }
 
   void updateDraft(String workspaceId, String text) {
@@ -690,9 +701,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     final input = StudioPromptInput(
       inputId: operation.id.value,
       text: project.text,
-      attachmentDraftIds: List.unmodifiable(
-        composer.attachments.map((item) => item.id),
-      ),
+      attachments: ComposerSubmission.freezeAttachments(composer.attachments),
     );
     final attachmentViews = ComposerSubmission.freezeAttachments(
       composer.attachments,
@@ -701,7 +710,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       _dependencies.attachments.retainFrozen(
         operationId: operation.id,
         binding: _dependencies.attachments.newThreadBinding(workspaceId),
-        attachmentIds: input.attachmentDraftIds,
+        attachmentIds: input.attachmentIds,
       );
     } catch (error) {
       operation.reject(error);
@@ -730,6 +739,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     pending = completion.future.whenComplete(() {
       if (identical(_pendingByWorkspace[workspaceId], pending)) {
         final removed = _pendingByWorkspace.remove(workspaceId);
+        _activeStartIds.remove(workspaceId);
         if (removed == null) return;
         if (!_closed) {
           state = state.copyWith(submitting: _pendingByWorkspace.isNotEmpty);
@@ -753,6 +763,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     InputSubmissionObservation? evidence;
     try {
       frozen = _freezeForSubmit(workspaceId);
+      _activeStartIds[workspaceId] = frozen.input.inputId;
       evidence = registerSubmittedInput(
         dependencies: _dependencies,
         operation: frozen.operation,
@@ -800,7 +811,6 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         attachments: const [],
         submissionRevision: composer.submissionRevision + 1,
         attachmentGeneration: composer.attachmentGeneration,
-        cleanupFailureDraftIds: composer.cleanupFailureDraftIds,
       ),
     );
     if (state.revision == frozen.stamp.revision) {
@@ -854,6 +864,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       bool current() =>
           !_closed &&
           !_dependencies.isClosed &&
+          !_cancelledStartIds.contains(_activeStartIds[workspaceId]) &&
           (_acpGenerations[workspaceId] ?? 0) == generation &&
           (_dependencies.project.value.projects?.values.any(
                 (value) =>
@@ -877,7 +888,11 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
           previous.sshAlias == workspace.sshAlias) {
         state = state.copyWith(submitting: true);
         if (!current()) return false;
-        final sent = await previous.composer.submitInitialAcp();
+        final operationId = previous.composer.freezeInitialAcpOperationId();
+        _activeStartIds[workspaceId] = operationId;
+        final sent = await previous.composer.submitInitialAcp(
+          operationId: operationId,
+        );
         if (sent) {
           await _transferAcpFollowup(
             workspaceId,
@@ -913,7 +928,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         throw StateError('New Thread submission target is no longer available');
       }
       final project = state.forProject(workspaceId);
-      final attachments = List<AttachmentDraftView>.unmodifiable(
+      final attachments = List<AttachmentRef>.unmodifiable(
         _dependencies.attachments.state.newThread(workspaceId).attachments,
       );
       if (project.text.trim().isEmpty && attachments.isEmpty) {
@@ -939,6 +954,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         throw StateError('The ACP service is not available');
       }
       frozenId = OperationId(newPromptInputId());
+      _activeStartIds[workspaceId] = frozenId.value;
       _dependencies.attachments.retainFrozen(
         operationId: frozenId,
         binding: _dependencies.attachments.newThreadBinding(workspaceId),
@@ -1013,7 +1029,15 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
           revision: state.revision + 1,
         );
       }
-      final sent = await composer.submitInitialAcp();
+      await _dependencies.attachments.completeFrozen(
+        operationId: frozenId,
+        accepted: false,
+        clearCurrent: false,
+        workspaceId: workspaceId,
+        threadId: target.threadId,
+      );
+      if (_cancelledStartIds.contains(frozenId.value)) return false;
+      final sent = await composer.submitInitialAcp(operationId: frozenId.value);
       if (sent) {
         await _transferAcpFollowup(workspaceId, composer, originalDraft);
       }
@@ -1212,6 +1236,10 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
         serviceTier: frozen.serviceTier,
         delegationMode: frozen.delegation.mode,
         delegationPreference: frozen.delegation.preference,
+        beforeDispatch: () async {
+          if (_cancelledStartIds.contains(frozen.input.inputId))
+            throw StateError('Composer preparation cancelled');
+        },
         onProgress: (progress) => _progress(frozen, progress),
       );
       if (result == null) {
@@ -1254,7 +1282,6 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
             attachments: clear ? const [] : composer.attachments,
             submissionRevision: composer.submissionRevision,
             attachmentGeneration: composer.attachmentGeneration,
-            cleanupFailureDraftIds: composer.cleanupFailureDraftIds,
           ),
         );
         if (clear) {
@@ -1405,6 +1432,7 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
       }
       if (identical(_pendingByWorkspace[workspaceId], retry)) {
         final removed = _pendingByWorkspace.remove(workspaceId);
+        _activeStartIds.remove(workspaceId);
         if (removed == null) return;
         if (!_closed) {
           state = state.copyWith(submitting: _pendingByWorkspace.isNotEmpty);
@@ -1436,12 +1464,12 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
     final input = StudioPromptInput(
       inputId: operation.id.value,
       text: previous.input.text,
-      attachmentDraftIds: previous.input.attachmentDraftIds,
+      attachments: previous.input.attachments,
     );
     _dependencies.attachments.retainRetryFrozen(
       operationId: operation.id,
       draftId: previous.stamp.draftId,
-      attachmentIds: input.attachmentDraftIds,
+      attachmentIds: input.attachmentIds,
     );
     final retry = FrozenStartSessionSubmission(
       stamp: previous.stamp,
@@ -1580,7 +1608,6 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
               attachments: composer.attachments,
               submissionRevision: composer.submissionRevision,
               attachmentGeneration: composer.attachmentGeneration,
-              cleanupFailureDraftIds: composer.cleanupFailureDraftIds,
             ),
           );
       return;
@@ -1594,7 +1621,6 @@ final class StartSessionDraftImpl extends ReadModel<StartSessionDraft>
             attachments: composer.attachments,
             submissionRevision: composer.submissionRevision,
             attachmentGeneration: composer.attachmentGeneration,
-            cleanupFailureDraftIds: composer.cleanupFailureDraftIds,
             inputId: frozen.input.inputId,
           ),
         );
@@ -1730,5 +1756,5 @@ final class FrozenStartSessionSubmission {
   final String? serviceTier;
   final DelegationSettingsView delegation;
   final StudioPromptInput input;
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
 }

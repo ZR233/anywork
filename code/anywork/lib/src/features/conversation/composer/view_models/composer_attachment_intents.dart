@@ -39,9 +39,7 @@ final class ComposerAttachmentIntents {
         client.drafts.attachments.admitNewThread(
           workspaceId: workspaceId,
           mode: mode!,
-          sources: [
-            for (final path in paths) AttachmentDraftSource.localFile(path),
-          ],
+          sources: [for (final path in paths) AttachmentSource.localFile(path)],
         ),
     };
   }
@@ -83,11 +81,6 @@ final class ComposerAttachmentIntents {
 
   Future<void> paste(ComposerTextPaste textPaste) async {
     if (!_enabled || !textPaste.isCurrent()) return;
-    final supportsImages = input()!.inputCapabilities.any(
-      (capability) =>
-          capability.modality == ModelModalityView.image &&
-          capability.supportsSource(ModelInputSourceView.local),
-    );
     ClipboardAttachment? attachment;
     try {
       attachment = await clipboard.read();
@@ -100,7 +93,6 @@ final class ComposerAttachmentIntents {
       case ClipboardAttachmentFiles(:final paths):
         await _local(paths);
       case ClipboardAttachmentImage(:final pngBytes):
-        if (!supportsImages) throw ComposerClipboardFailure.unsupportedImage;
         await _image(pngBytes);
       case null:
         await textPaste.invoke();
@@ -112,26 +104,7 @@ final class ComposerAttachmentIntents {
     bool Function() isCurrent,
   ) async {
     if (!_enabled || !isCurrent()) return;
-    final modalities = capabilities.map((item) => item.modality).toSet();
-    final paths = await pickPaths(
-      extensions: modalities.contains(ModelModalityView.file)
-          ? const []
-          : [
-              if (modalities.contains(ModelModalityView.image)) ...[
-                'png',
-                'jpg',
-                'jpeg',
-                'gif',
-                'webp',
-              ],
-              if (modalities.contains(ModelModalityView.video)) ...[
-                'mp4',
-                'mov',
-                'webm',
-                'mkv',
-              ],
-            ],
-    );
+    final paths = await pickPaths(extensions: const []);
     if (!_enabled || !isCurrent() || paths.isEmpty) return;
     await _local(paths);
   }
@@ -141,9 +114,18 @@ final class ComposerAttachmentIntents {
     bool Function() isCurrent,
   ) async {
     if (!_enabled || !isCurrent()) return;
-    await admitDroppedAttachments(files, (paths) {
+    await captureDroppedAttachments(files, (sources) {
       if (!_enabled || !isCurrent()) return Future<void>.value();
-      return _local(paths);
+      return switch (target) {
+        ThreadComposerTarget(:final threadId) =>
+          client.drafts.composer(threadId).addAttachmentSources(sources),
+        StartComposerTarget(:final workspaceId) =>
+          client.drafts.attachments.admitNewThread(
+            workspaceId: workspaceId,
+            mode: mode!,
+            sources: sources,
+          ),
+      };
     });
   }
 }

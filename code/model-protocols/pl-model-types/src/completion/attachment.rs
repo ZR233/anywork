@@ -14,6 +14,8 @@ pub struct AttachmentInput {
 
 #[derive(Clone)]
 pub enum AttachmentSource {
+    /// Explicitly retained as a location. The host resolver is the only delivery route.
+    Location,
     Url {
         url: String,
     },

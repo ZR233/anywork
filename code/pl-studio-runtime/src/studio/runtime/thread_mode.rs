@@ -15,7 +15,7 @@ struct ModeCompletion {
     thread_id: String,
     mode_id: ThreadModeId,
     changed_at: i64,
-    _lifecycle: tokio::sync::OwnedMutexGuard<()>,
+    _agent: tokio::sync::OwnedMutexGuard<()>,
     _installation: tokio::sync::OwnedMutexGuard<()>,
 }
 
@@ -27,7 +27,7 @@ impl StudioRuntime {
         mode_id: ThreadModeId,
     ) -> Result<crate::ThreadModeCommandReply> {
         Self::validate_operation_id(&operation_id)?;
-        let lifecycle = self.lifecycle_lock.clone().lock_owned().await;
+        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
         let record = self.read_owned_thread(thread_id).await?;
         anyhow::ensure!(
             record.parent_thread_id.is_none(),
@@ -41,6 +41,13 @@ impl StudioRuntime {
         let (config, settings_revision) = self.config_runtime.native_configuration()?;
         let model = config.mode_model_route(&mode_id)?.clone();
         let thread = self.ensure_thread_owner(thread_id).await?;
+        let session = self.require_session(thread_id)?;
+        let agent = tokio::select! {
+            biased;
+            () = self.shutdown_latch.committed() => return Err(any_agent::thread::ThreadError::Closed.into()),
+            guard = session.agent_operation(thread_id) => guard,
+        };
+        self.validate_prompt_owner(thread_id, &session, &thread)?;
         let (gate, cancellation) = self.thread_factory.tool_operation(thread_id)?;
         let _installation = tokio::select! {
             biased;
@@ -55,16 +62,20 @@ impl StudioRuntime {
             application,
             settings_revision,
         };
-        let update = self
-            .prepare_mode_bundle(thread_id, &thread, &state, &mode_id, prepared, cancellation)
-            .await?;
+        let update = tokio::select! {
+            biased;
+            () = self.shutdown_latch.committed() => return Err(any_agent::thread::ThreadError::Closed.into()),
+            update = self.prepare_mode_bundle(thread_id, &thread, &state, &mode_id, prepared, cancellation) => update?,
+        };
+        self.validate_prompt_owner(thread_id, &session, &thread)?;
+        anyhow::ensure!(!self.shutdown_committed(), "Studio is shutting down");
         let operation = format!("reconfigure Mode {mode_id} for Thread {thread_id}");
         let completion = ModeCompletion {
             operation_id,
             thread_id: thread_id.to_owned(),
             mode_id,
             changed_at,
-            _lifecycle: lifecycle,
+            _agent: agent,
             _installation,
         };
         self.install_thread_mode(thread, update, operation, completion)
@@ -104,7 +115,11 @@ impl StudioRuntime {
             candidate,
             application,
         } = prepared.application;
-        let configuration = NativeModelConfiguration::resolve(&self.config_runtime, &candidate)?;
+        let configuration = NativeModelConfiguration::resolve(
+            &self.config_runtime,
+            &candidate,
+            self.store.location_resolver(thread_id),
+        )?;
         if self.config_runtime.native_runtime_revision()? != prepared.settings_revision {
             return Err(any_agent::thread::ThreadError::StaleRuntimeBundle.into());
         }
@@ -150,7 +165,7 @@ impl StudioRuntime {
             thread_id,
             mode_id,
             changed_at,
-            _lifecycle,
+            _agent,
             _installation,
         } = completion;
         self.thread_factory.notify_lsp_binding_changed();

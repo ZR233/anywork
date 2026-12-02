@@ -57,7 +57,15 @@ List<ThreadAttachmentView> chatAttachments(Object? value) {
           'attachment.modality',
         ),
         mediaType: chatString(item['mediaType'], 'attachment.mediaType'),
-        byteSize: chatInteger(item['byteSize'], 'attachment.byteSize'),
+        byteSize: item['byteSize'] == null
+            ? null
+            : chatInteger(item['byteSize'], 'attachment.byteSize'),
+        storage: switch (item['storage']) {
+          {'kind': 'location', 'domain': final String domain} =>
+            LocationAttachmentStorage(AttachmentDomain.values.byName(domain)),
+          null || {'kind': 'snapshot'} => const SnapshotAttachmentStorage(),
+          _ => throw const FormatException('Unknown attachment storage'),
+        },
         filename: chatOptionalString(item['filename'], 'attachment.filename'),
         width: item['width'] == null
             ? null

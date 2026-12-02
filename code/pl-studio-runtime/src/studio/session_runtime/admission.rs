@@ -57,7 +57,11 @@ impl SessionRuntime {
             .clone()
             .ok_or(ThreadAssemblyError::Closed)?;
         let mut snapshot = thread.snapshot();
-        let mut config = NativeModelConfiguration::resolve(&services.config, &snapshot)?;
+        let mut config = NativeModelConfiguration::resolve(
+            &services.config,
+            &snapshot,
+            services.store.location_resolver(id),
+        )?;
         let model_ready = |state: &any_agent::thread::ThreadSnapshot,
                            config: &NativeModelConfiguration| {
             state.model_available
@@ -80,7 +84,11 @@ impl SessionRuntime {
             guard = gate.lock_owned() => guard,
         };
         snapshot = thread.snapshot();
-        config = NativeModelConfiguration::resolve(&services.config, &snapshot)?;
+        config = NativeModelConfiguration::resolve(
+            &services.config,
+            &snapshot,
+            services.store.location_resolver(id),
+        )?;
         let route = config.route.clone();
         let model_already_ready = model_ready(&snapshot, &config);
         let instructions_changed = services

@@ -151,12 +151,8 @@ mod future_sizes {
         });
         check(
             "first input admission",
-            |(runtime, request, thread): (
-                &'static StudioRuntime,
-                crate::studio::runtime::StudioSubmitPromptRequest,
-                ThreadRecord,
-            )| {
-                runtime.submit_prompt_for_owned_thread_with_lifecycle_lock(request, thread)
+            |(runtime, request): (&'static StudioRuntime, crate::StudioSubmitPromptRequest)| {
+                runtime.submit_prompt(request)
             },
         );
         check(

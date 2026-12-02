@@ -140,7 +140,7 @@ impl ThreadModel {
         request: &ModelRequest,
         previous: Option<&pl_model_types::model::PreviousContextUsage>,
     ) -> Result<Option<pl_model_types::model::TokenEstimate>, ModelError> {
-        let encoded = self.encode_request(request).await?.completion;
+        let encoded = self.encode_request(request)?.completion;
         let observed = (|| {
             // Host exclusions have already produced the final plan. Validate against that plan,
             // rather than the complete registry that existed before context preparation.
@@ -203,7 +203,7 @@ impl ThreadModel {
         options: ThreadCompactionOptions,
     ) -> Result<ThreadCompaction, ModelError> {
         let portable = options.strategy == ThreadCompactionStrategy::PortableTextSummary;
-        let mut encoded = self.encode_request(&request).await?.completion;
+        let mut encoded = self.encode_request(&request)?.completion;
         // Reduction has its own output policy; ordinary request capacity is resolved separately.
         encoded.max_tokens = None;
         // Native and text compaction do not inherit the ordinary turn's speed selection.
@@ -222,8 +222,7 @@ impl ThreadModel {
             });
         let invocation = invocation.bind_call_port();
         let native = (options.strategy == ThreadCompactionStrategy::PreferNative
-            && encoded.attachments.is_empty()
-            && encoded.prepared_content.is_empty())
+            && encoded.attachments.is_empty())
         .then(|| self.runtime.compaction())
         .flatten();
         let mut report = super::super::invocation::InvocationReport::default();

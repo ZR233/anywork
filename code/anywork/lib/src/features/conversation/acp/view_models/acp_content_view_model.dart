@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:anywork_client/acp_sessions.dart';
@@ -6,11 +7,20 @@ import 'package:anywork_client/models.dart';
 import 'package:diffutil_dart/diffutil.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../../presentation/providers/client_provider.dart';
 import '../../timeline/state/patch_presentation.dart';
 import '../../timeline/state/tool_presentation.dart';
 import '../state/acp_view_state.dart';
 
 part 'acp_content_view_model.g.dart';
+
+@riverpod
+Future<Uint8List> acpSubmittedAttachmentPreview(
+  Ref ref,
+  String threadId,
+  String attachmentId,
+) =>
+    ref.read(anyworkClientProvider).readAttachmentBytes(threadId, attachmentId);
 
 const int _maxSafeExternalUrlBytes = 8 * 1024;
 final RegExp _controlCharacters = RegExp(r'[\u0000-\u001F\u007F-\u009F]');
@@ -160,6 +170,14 @@ List<AcpContentBlockPresentation> mapAcpMessageBlocks(
     }
   }
   flush();
+  for (final attachment in item.submittedAttachments) {
+    blocks.add(
+      AcpContentBlockPresentation.submittedAttachment(
+        attachment: attachment,
+        pending: item.run == null,
+      ),
+    );
+  }
   return blocks;
 }
 

@@ -19,6 +19,7 @@ class TimelineAttachmentsView extends StatelessWidget {
     this.itemId,
     this.isActive,
     this.networkImageBuilder,
+    this.locationBuilder,
     this.onOpen,
     this.onSave,
     this.onReveal,
@@ -33,6 +34,7 @@ class TimelineAttachmentsView extends StatelessWidget {
   final bool Function()? isActive;
   final Widget Function(ThreadAttachmentView attachment) imageBuilder;
   final Widget Function(TimelineFileEntry file)? networkImageBuilder;
+  final Widget Function(TimelineFileEntry file)? locationBuilder;
   final ValueChanged<TimelineFileEntry>? onOpen;
   final ValueChanged<TimelineFileEntry>? onSave;
   final ValueChanged<TimelineFileEntry>? onReveal;
@@ -61,15 +63,37 @@ class TimelineAttachmentsView extends StatelessWidget {
             for (final (index, file)
                 in (files ?? attachments.map(TimelineFileEntry.archived))
                     .indexed)
-              _cell(index, file, compact: compact),
+              _cell(context, index, file, compact: compact),
           ],
         ),
       ],
     );
   }
 
-  Widget _cell(int index, TimelineFileEntry file, {required bool compact}) {
+  Widget _cell(
+    BuildContext context,
+    int index,
+    TimelineFileEntry file, {
+    required bool compact,
+  }) {
     final attachment = file.attachment;
+    if (attachment?.storage case LocationAttachmentStorage(:final domain)) {
+      if (locationBuilder != null) return locationBuilder!(file);
+      final canReveal =
+          domain == AttachmentDomain.host &&
+          file.localPath != null &&
+          onReveal != null;
+      final error = errors[attachment!.id] ?? file.error;
+      return TimelineLocationCard(
+        filename: file.filename,
+        domain: domain,
+        displayPath: file.localPath,
+        status:
+            error ??
+            (canReveal ? null : context.l10n.attachmentLocationUnavailable),
+        onReveal: canReveal ? () => onReveal!(file) : null,
+      );
+    }
     final archivedImage = attachment?.modality == AttachmentModalityView.image;
     if (compact && archivedImage) {
       return KeyedSubtree(
@@ -110,6 +134,62 @@ class TimelineAttachmentsView extends StatelessWidget {
       builder: cell,
     );
   }
+}
+
+/// Location facts and actions are supplied by the original backend query owner.
+class TimelineLocationCard extends StatelessWidget {
+  const TimelineLocationCard({
+    super.key,
+    required this.filename,
+    required this.domain,
+    this.displayPath,
+    this.status,
+    this.onReveal,
+    this.onRetry,
+  });
+  final String filename;
+  final AttachmentDomain domain;
+  final String? displayPath;
+  final String? status;
+  final VoidCallback? onReveal;
+  final VoidCallback? onRetry;
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: 240,
+    child: Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('${context.l10n.attachmentLocation} · ${domain.name}'),
+            const SizedBox(height: 8),
+            Text(filename, maxLines: 2, overflow: TextOverflow.ellipsis),
+            if (displayPath case final path?) Text(path),
+            if (status case final message?) Text(message),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  onPressed: onReveal,
+                  tooltip: context.l10n.attachmentLocate,
+                  icon: const Icon(Icons.folder_open_outlined),
+                ),
+                if (onRetry != null)
+                  IconButton(
+                    onPressed: onRetry,
+                    tooltip: context.l10n.sidebarRetry,
+                    icon: const Icon(Icons.refresh),
+                  ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 IconData timelineFileIcon(String filename) => switch (p
@@ -299,6 +379,8 @@ class _FileCellState extends State<_FileCell> {
                           ),
                         ),
                       ),
+                      if (file.attachment != null)
+                        Text(context.l10n.attachmentSnapshot),
                       if (widget.operationError case final message?)
                         Text(message, style: TextStyle(color: colors.error)),
                     ],

@@ -56,20 +56,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
     final notifier = ref.read(
       acpComposerViewModelProvider(originThreadId).notifier,
     );
-    final modalities = capabilities.map((item) => item.modality).toSet();
-    final acceptsFiles = modalities.contains(ModelModalityView.file);
-    final extensions = acceptsFiles
-        ? const <String>[]
-        : <String>[
-            if (modalities.contains(ModelModalityView.image)) ...[
-              'png',
-              'jpg',
-              'jpeg',
-              'gif',
-              'webp',
-            ],
-          ];
-    return notifier.pickLocalAttachments(() => picker(extensions: extensions));
+    return notifier.pickLocalAttachments(() => picker(extensions: const []));
   }
 
   Future<void> _handleDroppedFiles(
@@ -80,7 +67,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
       acpComposerViewModelProvider(originThreadId).notifier,
     );
     try {
-      await admitDroppedAttachments(files, notifier.addLocalAttachments);
+      await captureDroppedAttachments(files, notifier.addAttachmentSources);
     } catch (error) {
       notifier.reportFailure(error);
     }
@@ -111,12 +98,6 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
         case ClipboardAttachmentFiles(:final paths):
           await notifier.addLocalAttachments(paths);
         case ClipboardAttachmentImage(:final pngBytes):
-          if (!supportsImages) {
-            notifier.reportFailure(
-              StateError(l10n.composerClipboardImageUnsupported),
-            );
-            return;
-          }
           await notifier.pasteImage(pngBytes);
         case null:
           await pasteText();
@@ -206,6 +187,7 @@ class _AcpComposerConnectorState extends ConsumerState<AcpComposerConnector> {
         onDraftChanged: notifier.updateDraft,
         onSubmit: () => unawaited(notifier.submit()),
         onInterrupt: () => unawaited(notifier.interrupt()),
+        onCancelPreparation: () => unawaited(notifier.cancelPreparation()),
         onPickLocalAttachments: (capabilities) =>
             _pickLocalAttachments(threadId, capabilities),
         onAddRemoteAttachment: notifier.addRemoteAttachment,

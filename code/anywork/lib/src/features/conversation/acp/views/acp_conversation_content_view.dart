@@ -541,6 +541,7 @@ class AcpTimelineEntryView extends StatelessWidget {
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
+    this.attachmentBuilder,
     this.onOpenMarkdownResource,
     this.padding = const EdgeInsets.only(bottom: 14),
   });
@@ -549,6 +550,7 @@ class AcpTimelineEntryView extends StatelessWidget {
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
+  final AcpSubmittedAttachmentWidgetBuilder? attachmentBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
   final EdgeInsetsGeometry padding;
 
@@ -562,6 +564,7 @@ class AcpTimelineEntryView extends StatelessWidget {
     final child = switch (item) {
       final AcpTimelineUserMessage user => _UserMessageBubble(
         item: user,
+        attachmentBuilder: attachmentBuilder,
         isSafeLink: isSafeLink,
         onOpenLink: onOpenLink,
         imageBuilder: imageBuilder,
@@ -640,6 +643,8 @@ String _plainCopyText(List<AcpContentBlockPresentation> blocks) {
         if (uri.trim().isEmpty) continue;
         if (buffer.isNotEmpty) buffer.write('\n');
         buffer.write(uri);
+      case AcpSubmittedAttachmentBlockPresentation(:final attachment):
+        buffer.writeln(attachment.filename);
       case AcpImageBlockPresentation():
       case AcpAudioBlockPresentation():
         break;
@@ -654,6 +659,7 @@ class _UserMessageBubble extends StatelessWidget {
     this.isSafeLink,
     this.onOpenLink,
     this.imageBuilder,
+    this.attachmentBuilder,
     this.onOpenMarkdownResource,
   });
 
@@ -661,6 +667,7 @@ class _UserMessageBubble extends StatelessWidget {
   final bool Function(String url)? isSafeLink;
   final ValueChanged<String>? onOpenLink;
   final AcpImageWidgetBuilder? imageBuilder;
+  final AcpSubmittedAttachmentWidgetBuilder? attachmentBuilder;
   final void Function(String uri, String text)? onOpenMarkdownResource;
 
   @override
@@ -704,6 +711,7 @@ class _UserMessageBubble extends StatelessWidget {
                         AcpContentBlockView(
                           id: '${item.id}:$i',
                           block: item.blocks[i],
+                          attachmentBuilder: attachmentBuilder,
                           isSafeLink: isSafeLink ?? _defaultSafeLink,
                           onOpenLink: onOpenLink,
                           imageBuilder: imageBuilder,

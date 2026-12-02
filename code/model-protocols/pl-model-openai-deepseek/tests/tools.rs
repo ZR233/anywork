@@ -1107,7 +1107,12 @@ async fn attempt_upload(
             endpoint: &endpoint,
             model_headers,
             input: &input,
-            bytes: &bytes,
+            source: pl_model_wire::files::VerifiedSource::from_bytes(
+                input.attachment_id.clone(),
+                input.media_type.clone(),
+                bytes,
+            )
+            .unwrap(),
             now: UPLOAD_NOW,
         }),
     )

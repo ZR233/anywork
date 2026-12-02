@@ -1273,7 +1273,8 @@ mod tests {
             filename: None,
             width: None,
             height: None,
-            byte_size: 1,
+            byte_size: Some(1),
+            storage: crate::AttachmentPresentationStorage::Snapshot,
         };
         let item = text("image-only", String::new()).with_state(ExecutionShape::Text(
             ThreadTextItem::new(

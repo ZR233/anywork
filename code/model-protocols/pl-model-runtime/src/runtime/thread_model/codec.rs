@@ -332,6 +332,7 @@ pub(super) fn request(
     let mut instructions = tool_rules.clone();
     let mut input = Vec::new();
     let mut replay_spans = Vec::new();
+    let mut first_send_items = Vec::new();
     let mut calls = BTreeMap::new();
     let mut pending_calls = BTreeSet::new();
     let mut call_order = Vec::new();
@@ -559,6 +560,23 @@ pub(super) fn request(
                     text: text.to_string(),
                 }),
                 ContextContent::Media { payload } => {
+                    if let Some(location) = super::media::decode_location(payload)? {
+                        if !matches!(
+                            record.source,
+                            ContextSource::User | ContextSource::AgentMessage { .. }
+                        ) {
+                            return Err(invalid(
+                                "location attachment has an unsupported source role",
+                            ));
+                        }
+                        parts.push(crate::completion::ContentPart::Attachment {
+                            attachment_id: location.id,
+                            modality: location.modality,
+                            media_type: location.media_type,
+                            filename: None,
+                        });
+                        continue;
+                    }
                     let attachment = super::media::decode(payload)?;
                     let reference = attachment.reference;
                     match &record.source {
@@ -670,6 +688,11 @@ pub(super) fn request(
                 call_order.clear();
             }
         } else {
+            if matches!(record.source, ContextSource::User)
+                && record.turn_id.as_deref() == Some(request.turn_id.as_str())
+            {
+                first_send_items.push(input.len());
+            }
             input.push(ModelContextItem::from(message));
         }
     }
@@ -684,6 +707,7 @@ pub(super) fn request(
         .input(input)
         .build();
     encoded.replay_spans = replay_spans;
+    encoded.attachment_first_send_items = Some(first_send_items);
     Ok(encoded)
 }
 

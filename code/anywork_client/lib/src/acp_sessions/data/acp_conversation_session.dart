@@ -20,11 +20,19 @@ final class AcpConversationMessageItem extends AcpConversationContentItem {
     this.kind,
     Iterable<AcpContentChunkView> chunks, {
     Iterable<AcpContentBlockView>? submittedContent,
+    this.operationId,
+    this.targetInstance,
+    this.submittedAttachments = const [],
+    this.run,
   }) : chunks = List.unmodifiable(chunks),
        submittedContent = submittedContent == null
            ? null
            : List.unmodifiable(submittedContent);
   final AcpConversationMessageKind kind;
+  final String? operationId;
+  final BigInt? targetInstance;
+  final AcpRunIdView? run;
+  final List<AcpSubmittedAttachment> submittedAttachments;
 
   /// Original peer chunks, including any context added outside the Client.
   final List<AcpContentChunkView> chunks;
@@ -201,6 +209,8 @@ final class AcpConversationSession {
   bool _released = false;
   bool _canMergeMessage = false;
   AcpConversationMessageItem? _pendingUserEcho;
+  (String, BigInt)? _composerEchoKey;
+  final _composerOperations = <(String, BigInt), _ComposerPresentation>{};
   int _sendGeneration = 0;
   Object? _configOperation;
   bool _configFutureDone = false;
@@ -545,6 +555,7 @@ final class AcpConversationSession {
         }
         _pendingUserEcho = null;
         _activeRun = null;
+        _composerEchoKey = null;
         _sendPending = false;
         _permissions = const [];
       case AcpMeasuredThroughputUpdatedEventView(:final throughput):
@@ -682,6 +693,22 @@ final class AcpConversationSession {
     }
     switch (update) {
       case AcpUserMessageChunkView(:final chunk):
+        final submission = _composerOperations[_composerEchoKey];
+        if (submission != null) {
+          final previous = submission.item;
+          submission.item = AcpConversationMessageItem._(
+            previous.kind,
+            [...previous.chunks, chunk],
+            submittedContent: previous.submittedContent,
+            operationId: previous.operationId,
+            targetInstance: previous.targetInstance,
+            run: previous.run,
+            submittedAttachments: previous.submittedAttachments,
+          );
+          _putComposer(submission);
+          _canMergeMessage = false;
+          break;
+        }
         if (_isHiddenHostStateChunk(chunk)) {
           break;
         }
@@ -699,6 +726,7 @@ final class AcpConversationSession {
           AcpConversationMessageKind.user,
           chunk,
           submittedContent: provisional?.submittedContent,
+          submission: provisional,
         );
       case AcpAgentMessageChunkView(:final chunk):
         _pendingUserEcho = null;
@@ -749,6 +777,7 @@ final class AcpConversationSession {
     AcpConversationMessageKind kind,
     AcpContentChunkView chunk, {
     List<AcpContentBlockView>? submittedContent,
+    AcpConversationMessageItem? submission,
   }) {
     final last = _content.lastOrNull;
     if (last is AcpConversationMessageItem &&
@@ -757,17 +786,28 @@ final class AcpConversationSession {
         last.chunks.last.messageId == chunk.messageId) {
       _content = List.unmodifiable([
         ..._content.take(_content.length - 1),
-        AcpConversationMessageItem._(kind, [
-          ...last.chunks,
-          chunk,
-        ], submittedContent: last.submittedContent),
+        AcpConversationMessageItem._(
+          kind,
+          [...last.chunks, chunk],
+          submittedContent: last.submittedContent,
+          operationId: last.operationId,
+          targetInstance: last.targetInstance,
+          run: last.run,
+          submittedAttachments: last.submittedAttachments,
+        ),
       ]);
     } else {
       _content = List.unmodifiable([
         ..._content,
-        AcpConversationMessageItem._(kind, [
-          chunk,
-        ], submittedContent: submittedContent),
+        AcpConversationMessageItem._(
+          kind,
+          [chunk],
+          submittedContent: submittedContent,
+          operationId: submission?.operationId,
+          targetInstance: submission?.targetInstance,
+          run: submission?.run,
+          submittedAttachments: submission?.submittedAttachments ?? const [],
+        ),
       ]);
     }
     _canMergeMessage = true;
@@ -823,6 +863,172 @@ final class AcpConversationSession {
     return target;
   }
 
+  void _putComposer(_ComposerPresentation operation) {
+    final item = operation.item;
+    final key = (item.operationId, item.targetInstance);
+    final next = <AcpConversationContentItem>[];
+    var replaced = false;
+    for (final previous in _content) {
+      if (previous is AcpConversationMessageItem &&
+          (previous.operationId, previous.targetInstance) == key) {
+        if (!replaced) next.add(item);
+        replaced = true;
+      } else {
+        next.add(previous);
+      }
+    }
+    if (!replaced) next.add(item);
+    _content = List.unmodifiable(next);
+  }
+
+  /// Called only after the original submit future has settled and the backend
+  /// confirmed operation cancellation. An authoritative receipt is never undone.
+  void settleCancelledComposer(String operationId) {
+    final key = (operationId, _target?.instance);
+    final pending = _composerOperations[key];
+    if (pending == null || pending.receipt != null) return;
+    _composerOperations.remove(key);
+    _content = List.unmodifiable([
+      for (final item in _content)
+        if (item is AcpConversationMessageItem &&
+            (item.operationId, item.targetInstance) == key) ...[
+          if (item.chunks.isNotEmpty)
+            AcpConversationMessageItem._(item.kind, item.chunks),
+        ] else
+          item,
+    ]);
+    if (_composerEchoKey == key) _composerEchoKey = null;
+    _publish();
+  }
+
+  Future<AcpComposerReceipt> submitComposer(
+    String operationId,
+    String text,
+    List<AttachmentRef> attachments,
+  ) => Future.sync(() {
+    final target = _requireTarget();
+    final key = (operationId, target.instance);
+    final existing = _composerOperations[key];
+    if (existing != null) return existing.result.future;
+    if (_configPending ||
+        _configError != null ||
+        _sendPending ||
+        _activeRun != null) {
+      throw AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.busy,
+        message: 'ACP session is busy',
+      );
+    }
+    final request = AcpComposerRequest(
+      target: target,
+      operationId: operationId,
+      text: text,
+      attachments: attachments,
+    );
+    final operation = _ComposerPresentation(
+      AcpConversationMessageItem._(
+        AcpConversationMessageKind.user,
+        const [],
+        operationId: operationId,
+        targetInstance: target.instance,
+        submittedContent: [if (text.isNotEmpty) AcpTextContentView(text: text)],
+        submittedAttachments: [
+          for (var slot = 0; slot < request.attachments.length; slot++)
+            AcpSubmittedAttachment(
+              slot: slot,
+              filename: request.attachments[slot].filename,
+              mediaType: request.attachments[slot].mediaType,
+              delivery: AcpAttachmentDelivery.direct,
+            ),
+        ],
+      ),
+    );
+    // Both ownership and the shared completion exist before publication can reenter.
+    _composerOperations[key] = operation;
+    _composerEchoKey = key;
+    _pendingUserEcho = null;
+    _canMergeMessage = false;
+    _sendPending = true;
+    final generation = ++_sendGeneration;
+    _putComposer(operation);
+    _publish();
+    unawaited(_dispatchComposer(request, operation, generation));
+    return operation.result.future;
+  });
+
+  Future<void> _dispatchComposer(
+    AcpComposerRequest request,
+    _ComposerPresentation operation,
+    int generation,
+  ) async {
+    final target = request.target;
+    final key = (request.operationId, target.instance);
+    try {
+      final receipt = await _client._port.submitComposer(request);
+      if (receipt.operationId != request.operationId ||
+          receipt.targetInstance != target.instance) {
+        throw StateError(
+          'ACP composer receipt does not match the submitted operation',
+        );
+      }
+      operation.receipt = receipt;
+      final previous = operation.item;
+      operation.item = AcpConversationMessageItem._(
+        previous.kind,
+        previous.chunks,
+        submittedContent: previous.submittedContent,
+        operationId: request.operationId,
+        targetInstance: target.instance,
+        run: receipt.run,
+        submittedAttachments: receipt.submittedPresentation,
+      );
+      if (!_disposing && _target == target) {
+        _putComposer(operation);
+        if (generation == _sendGeneration) {
+          _sendPending = false;
+          final completed = _lastCompleted?.run;
+          if (completed != receipt.run &&
+              !_isStaleRun(receipt.run, completed)) {
+            _activeRun = receipt.run;
+          }
+        }
+        _publish();
+      }
+      operation.result.complete(receipt);
+      while (_composerOperations.length > 128) {
+        final retired = _composerOperations.entries
+            .where(
+              (entry) =>
+                  entry.value.receipt != null && entry.key != _composerEchoKey,
+            )
+            .firstOrNull;
+        if (retired == null) break;
+        _composerOperations.remove(retired.key);
+      }
+    } catch (error, stack) {
+      if (error is AcpBusinessFailureView) {
+        _composerOperations.remove(key);
+        // Preserve peer facts, but remove all temporary submission presentation by identity.
+        _content = List.unmodifiable([
+          for (final item in _content)
+            if (item is AcpConversationMessageItem &&
+                (item.operationId, item.targetInstance) == key) ...[
+              if (item.chunks.isNotEmpty)
+                AcpConversationMessageItem._(item.kind, item.chunks),
+            ] else
+              item,
+        ]);
+        if (_composerEchoKey == key) _composerEchoKey = null;
+      }
+      if (!_disposing && generation == _sendGeneration) {
+        _sendPending = false;
+        _error = error;
+        _publish();
+      }
+      operation.result.completeError(error, stack);
+    }
+  }
+
   Future<AcpRunIdView> send(List<AcpContentBlockView> content) async {
     final target = _requireTarget();
     if (_configPending ||
@@ -834,6 +1040,7 @@ final class AcpConversationSession {
         message: 'Resolve pending configuration or the current prompt first',
       );
     }
+    _composerEchoKey = null;
     final capabilities = _capabilities;
     for (final block in content) {
       final supported = switch (block) {
@@ -1121,4 +1328,15 @@ final class AcpConversationSession {
       _source.close();
     }
   }
+}
+
+final class _ComposerPresentation {
+  _ComposerPresentation(this.item) {
+    unawaited(
+      result.future.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+    );
+  }
+  AcpConversationMessageItem item;
+  AcpComposerReceipt? receipt;
+  final result = Completer<AcpComposerReceipt>();
 }

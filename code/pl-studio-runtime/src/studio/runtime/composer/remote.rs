@@ -1,59 +1,16 @@
-//! 附件来源读取：本地文件读取与受约束的 HTTPS 远程快照下载（重定向、公网地址与字节上限）。
-
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::path::Path;
 use std::time::Duration;
 
-use crate::StudioError;
 use anyhow::{Context, Result, bail, ensure};
 use futures::StreamExt;
 use reqwest::header::LOCATION;
-use tokio::io::AsyncReadExt;
 use url::Url;
 
-pub(super) const MAX_IMAGE_SOURCE_BYTES: u64 = 20 * 1024 * 1024;
 pub(super) const MAX_GENERIC_SOURCE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_REDIRECTS: usize = 3;
 const REMOTE_FETCH_TOTAL_TIMEOUT: Duration = Duration::from_secs(45);
 
-pub(super) async fn read_local_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
-    let file = tokio::fs::File::open(path)
-        .await
-        .context(StudioError::invalid_argument(
-            "无法打开附件，请检查文件是否存在及访问权限。",
-        ))?;
-    let metadata = file
-        .metadata()
-        .await
-        .context(StudioError::invalid_argument("无法读取附件的文件信息。"))?;
-    ensure!(
-        metadata.is_file(),
-        StudioError::invalid_argument("附件必须是常规文件，不能是目录。")
-    );
-    ensure!(
-        metadata.len() <= max_bytes,
-        StudioError::invalid_argument("附件文件大小超过限制。")
-    );
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    file.take(max_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .await
-        .context(StudioError::invalid_argument(
-            "无法读取附件内容，请重新选择文件。",
-        ))?;
-    ensure!(
-        bytes.len() as u64 <= max_bytes,
-        StudioError::invalid_argument("附件文件大小超过限制。")
-    );
-    Ok(bytes)
-}
-
-pub(super) struct LoadedSource {
-    pub(super) bytes: Vec<u8>,
-    pub(super) initial_remote_url: Option<String>,
-}
-
-pub(super) async fn fetch_remote_snapshot(raw_url: &str, max_bytes: u64) -> Result<LoadedSource> {
+pub(super) async fn fetch_remote_snapshot(raw_url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     tokio::time::timeout(
         REMOTE_FETCH_TOTAL_TIMEOUT,
         fetch_remote_snapshot_with_redirects(raw_url, max_bytes),
@@ -62,12 +19,8 @@ pub(super) async fn fetch_remote_snapshot(raw_url: &str, max_bytes: u64) -> Resu
     .context("attachment URL fetch exceeded the total timeout")?
 }
 
-async fn fetch_remote_snapshot_with_redirects(
-    raw_url: &str,
-    max_bytes: u64,
-) -> Result<LoadedSource> {
+async fn fetch_remote_snapshot_with_redirects(raw_url: &str, max_bytes: u64) -> Result<Vec<u8>> {
     let mut url = validate_remote_url(Url::parse(raw_url).context("invalid attachment URL")?)?;
-    let original = url.as_str().to_string();
     for redirect in 0..=MAX_REDIRECTS {
         let host = url
             .host_str()
@@ -130,10 +83,7 @@ async fn fetch_remote_snapshot_with_redirects(
             );
             bytes.extend_from_slice(&chunk);
         }
-        return Ok(LoadedSource {
-            bytes,
-            initial_remote_url: Some(original),
-        });
+        return Ok(bytes);
     }
     bail!("attachment URL redirect handling failed")
 }

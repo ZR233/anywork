@@ -41,7 +41,7 @@ async fn profile_tool_reports_frozen_mode_without_automatic_preset_routes() -> R
                         input: StudioPromptInput {
                             input_id: format!("input-{label}"),
                             text: label.into(),
-                            attachment_draft_ids: vec![],
+                            attachments: vec![],
                         },
                         mode: "mode.auto".into(),
                         route: NewThreadModelRoute {

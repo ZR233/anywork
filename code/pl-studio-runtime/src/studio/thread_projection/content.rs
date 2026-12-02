@@ -26,13 +26,15 @@ pub(in crate::studio) enum ContentError {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Prompt {
+struct Prompt<A> {
     text: String,
     presentation: MessagePresentation,
-    attachments: Vec<crate::studio::AttachmentRecord>,
+    attachments: Vec<A>,
     // Admission metadata is validated but does not replace the saved display content.
     #[serde(rename = "request")]
-    _request: Option<crate::StudioPromptInput>,
+    _request: Option<serde::de::IgnoredAny>,
+    #[serde(rename = "inputFingerprint")]
+    _input_fingerprint: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -113,15 +115,18 @@ fn control_notice(payload: &OpaquePayload) -> Result<InputView, ContentError> {
 /// callers retain the original payload for a generic historical record view.
 pub(super) fn input_content(input: &InputRecord) -> Result<InputContent, ContentError> {
     let payload = &input.input.payload;
-    if payload.version() != 1 {
-        return Err(ContentError::Unsupported {
-            format: payload.format().into(),
-            version: payload.version(),
-        });
-    }
-    match payload.format() {
-        "pl.studio.prompt" => {
-            let prompt: Prompt = serde_json::from_str(payload.content())?;
+    match (payload.format(), payload.version()) {
+        ("pl.studio.prompt", 1) => {
+            let prompt: Prompt<ThreadAttachment> = serde_json::from_str(payload.content())?;
+            Ok(InputContent {
+                text: prompt.text,
+                presentation: prompt.presentation,
+                attachments: prompt.attachments,
+                original: payload.clone(),
+            })
+        }
+        ("pl.studio.prompt", 2) => {
+            let prompt: Prompt<crate::AttachmentRecord> = serde_json::from_str(payload.content())?;
             Ok(InputContent {
                 text: prompt.text,
                 presentation: prompt.presentation,
@@ -133,7 +138,7 @@ pub(super) fn input_content(input: &InputRecord) -> Result<InputContent, Content
                 original: payload.clone(),
             })
         }
-        "pl.studio.interaction-continuation" => {
+        ("pl.studio.interaction-continuation", 1) => {
             let continuation: Continuation = serde_json::from_str(payload.content())?;
             if continuation.interaction_id.is_empty() {
                 return Err(ContentError::Unsupported {

@@ -5,14 +5,13 @@ use pl_protocol::Result;
 use serde::Serialize;
 
 use crate::completion::CompletionRequest;
-use crate::model::info::{MaxTokensField, MediaWireFormat, ModelDefinition};
+use crate::model::info::{MaxTokensField, ModelDefinition};
 use crate::protocol::InstructionWireRole;
 
 use super::body::ToolFormatBody;
 use super::protocol_error;
 use pl_model_wire::completion::request_support::{
-    MediaRepresentationPlan, media_url, message_content_text, record_arguments_text,
-    record_custom_input, tool_media_content,
+    message_content_text, record_arguments_text, record_custom_input, tool_media_content,
 };
 #[derive(Debug, Clone, Serialize)]
 pub(super) struct ChatRequestBody {
@@ -59,7 +58,6 @@ impl ChatRequestBody {
             ));
         };
         let mut messages = Vec::new();
-        let media_plan = MediaRepresentationPlan::for_request(request, model)?;
         let reasoning_fields =
             |message: &crate::completion::Message| -> Result<(Option<String>, Option<String>)> {
                 let Some(content) = message
@@ -98,15 +96,11 @@ impl ChatRequestBody {
             });
         }
 
-        for item in &request.input {
+        for (position, item) in request.input.iter().enumerate() {
             if let crate::completion::ModelContextItem::ToolMedia { items } = item {
                 let content = tool_media_content(items);
                 messages.push(ChatMessage::User {
-                    content: chat_content_for_user(
-                        &content,
-                        &request.prepared_content,
-                        &media_plan,
-                    )?,
+                    content: chat_content_for_user(&content, (request, position))?,
                 });
                 continue;
             }
@@ -152,11 +146,7 @@ impl ChatRequestBody {
                     content: message_content_text(&msg.content),
                 }),
                 MessageRole::User => messages.push(ChatMessage::User {
-                    content: chat_content_for_user(
-                        &msg.content,
-                        &request.prepared_content,
-                        &media_plan,
-                    )?,
+                    content: chat_content_for_user(&msg.content, (request, position))?,
                 }),
                 MessageRole::Assistant => {
                     let (reasoning_content, reasoning) = reasoning_fields(msg)?;
@@ -248,20 +238,11 @@ enum ChatMessageContent {
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ChatContentPart {
-    Text { text: String },
-    ImageUrl { image_url: ChatImageUrl },
-    VideoUrl { video_url: ChatMediaUrl },
-    FileUrl { file_url: ChatMediaUrl },
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatImageUrl {
-    url: String,
-}
-
-#[derive(Debug, Clone, Serialize)]
-struct ChatMediaUrl {
-    url: String,
+    Text {
+        text: String,
+    },
+    #[serde(untagged)]
+    Prepared(serde_json::Map<String, serde_json::Value>),
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -370,49 +351,28 @@ struct ChatToolCustom {
 
 fn chat_content_for_user(
     content: &MessageContent,
-    prepared_content: &[crate::completion::ResolvedAttachment],
-    media_plan: &MediaRepresentationPlan,
+    (request, position): (&crate::completion::CompletionRequest, usize),
 ) -> Result<ChatMessageContent> {
     let mut has_media = false;
     let mut chat_parts = Vec::new();
-    for part in &content.parts {
+    for (index, part) in content.parts.iter().enumerate() {
+        if let Some(prepared) = request.wire_parts.get(&(position, index)) {
+            has_media = true;
+            chat_parts.push(ChatContentPart::Prepared(
+                prepared
+                    .value(crate::protocol::WireApi::ChatCompletions)?
+                    .clone(),
+            ));
+            continue;
+        }
         match part {
             ContentPart::Text { text } => {
                 chat_parts.push(ChatContentPart::Text { text: text.clone() });
             }
-            ContentPart::Attachment {
-                attachment_id,
-                modality,
-                media_type,
-                ..
-            } => {
-                has_media = true;
-                let url = media_url(
-                    attachment_id,
-                    media_type,
-                    *modality,
-                    prepared_content,
-                    media_plan,
-                )?;
-                chat_parts.push(match media_plan.wire(*modality)? {
-                    MediaWireFormat::ChatImageUrl => ChatContentPart::ImageUrl {
-                        image_url: ChatImageUrl { url },
-                    },
-                    MediaWireFormat::ChatVideoUrl => ChatContentPart::VideoUrl {
-                        video_url: ChatMediaUrl { url },
-                    },
-                    MediaWireFormat::ChatFileUrl => ChatContentPart::FileUrl {
-                        file_url: ChatMediaUrl { url },
-                    },
-                    MediaWireFormat::ResponsesInputImage
-                    | MediaWireFormat::ResponsesInputFile
-                    | MediaWireFormat::GeminiInlineImage
-                    | MediaWireFormat::GeminiInlineFile => {
-                        return Err(protocol_error(
-                            "non-Chat media wire format cannot be serialized by Chat Completions",
-                        ));
-                    }
-                });
+            ContentPart::Attachment { attachment_id, .. } => {
+                return Err(protocol_error(format!(
+                    "attachment {attachment_id} has no prepared wire part at ({position}, {index})"
+                )));
             }
         }
     }

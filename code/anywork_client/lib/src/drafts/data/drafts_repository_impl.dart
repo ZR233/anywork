@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import '../domain/draft_owners.dart';
 import '../domain/drafts_repository.dart';
 import 'drafts_dependencies.dart';
@@ -8,16 +6,8 @@ import 'composer_draft_impl.dart';
 import 'start_draft_impl.dart';
 
 final class DraftsRepositoryImpl implements DraftsRepository {
-  DraftsRepositoryImpl(
-    this.dependencies, {
-    Future<String?> Function(Uint8List)? clipboardImageStager,
-    Future<void> Function(String)? clipboardImageCleanup,
-  }) {
-    attachments = AttachmentDraftsImpl(
-      dependencies,
-      clipboardImageStager: clipboardImageStager,
-      clipboardImageCleanup: clipboardImageCleanup,
-    );
+  DraftsRepositoryImpl(this.dependencies) {
+    attachments = AttachmentReferencesImpl(dependencies);
     dependencies.attachments = attachments;
     dependencies.composer = composer;
     startDraft = StartSessionDraftImpl(dependencies);
@@ -27,7 +17,7 @@ final class DraftsRepositoryImpl implements DraftsRepository {
   final Map<String, ComposerDraftOwner> _composers = {};
   Future<void>? _closing;
   @override
-  late final AttachmentDraftsImpl attachments;
+  late final AttachmentReferencesImpl attachments;
   @override
   late final StartSessionDraftOwner startDraft;
 
@@ -78,7 +68,13 @@ final class DraftsRepositoryImpl implements DraftsRepository {
   }
 
   @override
-  Future<void> close() => _closing ??= _close();
+  Future<void> close() => _closing ??= _close().then<void>(
+    (_) {},
+    onError: (Object error, StackTrace stack) {
+      _closing = null;
+      Error.throwWithStackTrace(error, stack);
+    },
+  );
   Future<void> _close() async {
     dependencies.isClosed = true;
     attachments.sealAdmissions();
@@ -91,7 +87,4 @@ final class DraftsRepositoryImpl implements DraftsRepository {
       await attachments.close();
     }
   }
-
-  @override
-  Future<void> retryCleanup() => attachments.retryCleanup();
 }

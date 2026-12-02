@@ -313,6 +313,8 @@ impl StudioThreadFactory {
         id: &str,
         config: &crate::config::InstructionsConfig,
     ) -> Result<bool, ThreadAssemblyError> {
+        #[cfg(test)]
+        self.model_preparation_pause.reach(id).await;
         let Some(binding) = self.binding_snapshot(id) else {
             return Ok(false);
         };

@@ -37,6 +37,48 @@ class FrbAcpBusinessPort implements acp_business.AcpBusinessPort {
   }
 
   @override
+  Future<acp_business.AcpComposerReceipt> submitComposer(
+    acp_business.AcpComposerRequest request,
+  ) async {
+    final attachments = request.attachments.map(_bridgeAttachment).toList();
+    await ensureReady();
+    final receipt = await _acpBusinessCall(
+      () => frb_acp_business.acpSubmitComposer(
+        target: acp_mapper.acpTargetToFrb(request.target),
+        operationId: request.operationId,
+        text: request.text,
+        attachments: attachments,
+      ),
+      command: 'submitComposer',
+    );
+    return acp_business.AcpComposerReceipt(
+      operationId: receipt.operationId,
+      targetInstance: receipt.targetInstance,
+      run: acp_mapper.acpRunFromFrb(receipt.run),
+      submittedPresentation: [
+        for (final item in receipt.submittedPresentation)
+          acp_business.AcpSubmittedAttachment(
+            slot: item.slot,
+            filename: item.filename,
+            mediaType: item.mediaType,
+            delivery:
+                acp_business.AcpAttachmentDelivery.values[item.delivery.index],
+            fallbackReason: item.fallbackReason == null
+                ? null
+                : acp_business.AcpAttachmentFallbackReason.values[item
+                      .fallbackReason!
+                      .index],
+            previewAttachmentId: item.previewAttachmentId,
+            domain: item.domain == null
+                ? null
+                : AttachmentDomain.values[item.domain!.index],
+            location: item.location,
+          ),
+      ],
+    );
+  }
+
+  @override
   Future<acp_business.AcpRunIdView> prompt(
     acp_business.AcpPromptRequestView request,
   ) async {

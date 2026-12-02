@@ -434,8 +434,8 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
 }
 
 /// Native-only policy projection, after the shared family has selected its author.
-struct NativeWorkspaceSink<'a>(&'a mut Vec<Registration>);
-struct PreparedNativeWorkspace {
+pub(crate) struct NativeWorkspaceSink<'a>(pub(crate) &'a mut Vec<Registration>);
+pub(crate) struct PreparedNativeWorkspace {
     registration: any_agent::tool::opaque::PreparedRegistration,
     metadata: HostToolMetadata,
 }
@@ -487,6 +487,7 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
             }
             HostScheduling::Foreground => registration.foreground(),
             HostScheduling::ForegroundCoexisting => registration.foreground_coexisting(),
+            HostScheduling::HandoffAfter(window) => registration.with_handoff_after(window),
         };
         if metadata.deferred {
             registration = registration.deferred();

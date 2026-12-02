@@ -8815,4 +8815,49 @@ class AppLocalizationsEn extends AppLocalizations {
   String workGroupSkillActivated(String name) {
     return 'Activated skill · $name';
   }
+
+  @override
+  String get composerCancelPreparation => 'Cancel preparation';
+
+  @override
+  String get attachmentSnapshot => 'Snapshot';
+
+  @override
+  String get attachmentLocation => 'Location';
+
+  @override
+  String get attachmentLocationUnavailable => 'No accessible path is available';
+
+  @override
+  String get attachmentLocate => 'Show file location';
+
+  @override
+  String get attachmentAwaitingReceipt => 'Awaiting confirmation';
+
+  @override
+  String get attachmentSubmitted => 'Sent';
+
+  @override
+  String get attachmentFallbackUnsupported =>
+      'Direct delivery is not supported by this model';
+
+  @override
+  String get attachmentFallbackUnsafe =>
+      'This source cannot be delivered directly';
+
+  @override
+  String get attachmentFallbackBudget => 'Exceeds the direct delivery budget';
+
+  @override
+  String get attachmentLocationChecking => 'Checking file location';
+
+  @override
+  String get attachmentLocationUnreachable =>
+      'File is missing or unavailable on this device';
+
+  @override
+  String get attachmentLocationQueryFailed => 'Could not check file location';
+
+  @override
+  String get attachmentLocationRevealFailed => 'Could not show file location';
 }

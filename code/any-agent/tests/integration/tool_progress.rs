@@ -128,6 +128,14 @@ impl Harness {
         updates: Vec<ToolProgressUpdate>,
         execution: Option<ToolExecutionMetadata>,
     ) -> Self {
+        Self::start_with_scheduling(updates, execution, None).await
+    }
+
+    async fn start_with_scheduling(
+        updates: Vec<ToolProgressUpdate>,
+        execution: Option<ToolExecutionMetadata>,
+        handoff: Option<Duration>,
+    ) -> Self {
         let (model, _requests) = ScriptedModel::new(&["stream"]);
         let model = DynModelSession::new(model);
         let background = execution.is_some();
@@ -154,6 +162,8 @@ impl Harness {
         );
         let tool = if background {
             tool.with_background_request(|_| true)
+        } else if let Some(window) = handoff {
+            tool.with_handoff_after(window)
         } else {
             tool
         };
@@ -199,6 +209,46 @@ impl Harness {
             .cloned()
             .expect("the accepted output is published with its running call")
     }
+}
+
+#[tokio::test]
+async fn a_running_direct_call_hands_off_without_starting_a_second_execution() {
+    let mut harness = Harness::start_with_scheduling(
+        vec![ToolProgressUpdate::replace(PART, "still copying")],
+        None,
+        Some(Duration::from_millis(50)),
+    )
+    .await;
+    assert_eq!(harness.next_step().await, 0);
+    within(&mut harness.runner).await.unwrap().unwrap();
+    let snapshot = harness.thread.snapshot();
+    let task = snapshot
+        .tasks
+        .values()
+        .next()
+        .expect("retained handoff task");
+    assert_eq!(task.status, any_agent::thread::task::TaskStatus::Running);
+    assert!(task.acknowledgement.is_some());
+    assert_eq!(
+        harness.progress().part(PART).unwrap().text(),
+        "still copying"
+    );
+    let mut observation = harness.thread.subscribe();
+    harness.release();
+    let status = within(async {
+        loop {
+            let snapshot = observation.next().await.expect("thread stays open");
+            if let Some(completed) = snapshot.tasks.get(&task.id)
+                && completed.status != any_agent::thread::task::TaskStatus::Running
+            {
+                break completed.status;
+            }
+        }
+    })
+    .await;
+    assert_eq!(status, any_agent::thread::task::TaskStatus::Succeeded);
+    assert_eq!(*harness.outcomes.lock().unwrap(), vec![true]);
+    within(harness.thread.close()).await.unwrap();
 }
 
 async fn within<F: std::future::Future>(future: F) -> F::Output {

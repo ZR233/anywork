@@ -31,6 +31,7 @@ static EXTENSION: Adapter = Adapter {
     discovery: DiscoveryPolicy::COMPATIBLE,
     discovery_query_params: &[],
     discovery_page_token_param: None,
+    files: &pl_model_openai_wire::files::OPENAI_FILES,
     file_upload: None,
     hosted_search_label: None,
     on_base_url_override: None,
@@ -376,4 +377,328 @@ fn hosted_search_retains_both_storage_and_descriptor_labels() {
     let decoded: ProtocolServiceCapabilities = serde_json::from_value(encoded).unwrap();
     let descriptor = account_service_capabilities_descriptor(&decoded);
     assert_eq!(descriptor.web_search.hosted_dialect, "deepseek_responses");
+}
+
+mod file_extension {
+    use super::*;
+    use pl_model::attachment_delivery::{
+        BoundMethods, Cause, FileFacts, FileMethod, Method, MethodFailure, Quote,
+    };
+    use pl_model::completion::{
+        AttachmentInput, AttachmentModality, AttachmentSource, ContentPart,
+    };
+    use pl_model::files::{
+        CancellationToken, FileUploadFailure, FileUploadService, LocationAvailability,
+        LocationResolver, NativeFileIo, ProtocolFiles, UploadFailureOutcome, UploadedFile,
+        WirePart, streaming_body,
+    };
+    use pl_model::model::{
+        MediaRepresentation, MediaWireFormat, ModelInputCapability, ModelInputSource,
+        ModelMediaInputProfile, ModelModality,
+    };
+    use pl_model::protocol::{FileUploadCapability, WireApi};
+    use sha2::{Digest, Sha256};
+    use std::sync::Arc;
+
+    const UPLOADED: &[u8] = b"custom upload bytes";
+    static UPLOAD: FileUploadService = FileUploadService {
+        id: FileUploadCapability::from_static("fixture_chat_files"),
+        cache_revision: "fixture-chat-1",
+        upload: |request| {
+            Box::pin(async move {
+                let length = request.source.byte_len();
+                let form = reqwest::multipart::Form::new()
+                    .text("purpose", "custom_extract")
+                    .part(
+                        "file",
+                        reqwest::multipart::Part::stream_with_length(
+                            streaming_body(request.source),
+                            length,
+                        )
+                        .file_name("fixture.bin")
+                        .mime_str("application/octet-stream")
+                        .unwrap(),
+                    );
+                let response = request
+                    .client
+                    .post(format!("{}/files", request.endpoint.base_url))
+                    .multipart(form)
+                    .send()
+                    .await
+                    .map_err(|source| FileUploadFailure {
+                        outcome: UploadFailureOutcome::Unknown,
+                        source: pl_model::PureError::HttpError(source.to_string()),
+                    })?;
+                let value: Value = response.error_for_status().unwrap().json().await.unwrap();
+                Ok(Some(UploadedFile {
+                    id: value["id"].as_str().unwrap().into(),
+                    expires_at: request.now + 3600,
+                }))
+            })
+        },
+    };
+
+    const fn adapter(id: ProtocolId) -> Adapter {
+        Adapter {
+            id,
+            codec: &pl_model_openai_wire::OPENAI_WIRE_CODEC,
+            error_policy: &FixtureErrorPolicy,
+            api_key_header: ApiKeyHeaderScheme::AuthorizationBearer,
+            responses_instruction_role: InstructionWireRole::System,
+            discovery: DiscoveryPolicy::COMPATIBLE,
+            discovery_query_params: &[],
+            discovery_page_token_param: None,
+            files: &FixtureFiles,
+            file_upload: Some(&UPLOAD),
+            prepare_request: None,
+            hosted_search_label: None,
+            on_base_url_override: None,
+            parse_catalog_page: |_| unreachable!("catalog is not used"),
+        }
+    }
+
+    static FILE_EXTENSION: Adapter =
+        adapter(ProtocolId::from_static("fixture_custom_file_protocol"));
+    static DUPLICATE_SERVICE: Adapter =
+        adapter(ProtocolId::from_static("fixture_conflicting_file_protocol"));
+
+    #[derive(Debug)]
+    struct FixtureFiles;
+
+    impl ProtocolFiles for FixtureFiles {
+        fn bind(
+            &self,
+            endpoint: &ProtocolEndpoint,
+            model: &ModelDefinition,
+        ) -> pl_model::Result<BoundMethods<NativeFileIo, WirePart>> {
+            assert_eq!(endpoint.service_capabilities.files, UPLOAD.id);
+            assert_eq!(
+                model.extra.binding.transport.protocol,
+                WireApi::ChatCompletions
+            );
+            BoundMethods::new(
+                vec![
+                    Method::new(Delivery::Upload),
+                    Method::new(Delivery::Inline),
+                    Method::new(Delivery::Location),
+                ],
+                vec![("fixture.wire", 256)],
+            )
+            .map_err(|error| pl_model::PureError::ConfigError(error.to_string()))
+        }
+    }
+
+    enum Delivery {
+        Upload,
+        Inline,
+        Location,
+    }
+
+    impl FileMethod<NativeFileIo, WirePart> for Delivery {
+        fn id(&self) -> &'static str {
+            match self {
+                Self::Upload => "fixture.upload",
+                Self::Inline => "fixture.inline",
+                Self::Location => "fixture.location",
+            }
+        }
+        fn is_location(&self) -> bool {
+            matches!(self, Self::Location)
+        }
+        fn cost_keys(&self) -> &[&'static str] {
+            &["fixture.wire"]
+        }
+        fn quote(&self, file: &FileFacts) -> Result<Option<Quote>, Cause> {
+            let applies = match self {
+                Self::Upload => {
+                    file.media_type.as_deref() == Some("application/octet-stream")
+                        && file.bytes.is_some()
+                }
+                Self::Inline => {
+                    file.media_type.as_deref() == Some("text/plain") && file.bytes.is_some()
+                }
+                Self::Location => file.may_disclose_location && file.has_readable_location,
+            };
+            Ok(applies.then_some(Quote {
+                preference: 0,
+                costs: vec![("fixture.wire", 80)],
+                compatible: vec![],
+            }))
+        }
+        async fn prepare(
+            &self,
+            io: &NativeFileIo,
+            file: &FileFacts,
+        ) -> Result<WirePart, MethodFailure> {
+            let part = match self {
+                Self::Upload => {
+                    json!({"type":"fixture_handle", "handle":io.upload(file, &UPLOAD, "custom_extract").await?})
+                }
+                Self::Inline => {
+                    json!({"type":"fixture_octets", "octets":io.read_inline(file).await?})
+                }
+                Self::Location => {
+                    json!({"type":"fixture_location", "location":io.location(file).await?})
+                }
+            };
+            Ok(WirePart::new(
+                file.slot,
+                WireApi::ChatCompletions,
+                part.as_object().unwrap().clone(),
+            ))
+        }
+    }
+
+    #[derive(Debug)]
+    struct Resolver;
+
+    impl LocationResolver for Resolver {
+        fn availability(&self, source_id: &str) -> LocationAvailability {
+            let allowed = source_id == "location";
+            LocationAvailability {
+                may_disclose: allowed,
+                readable: allowed,
+            }
+        }
+        fn resolve<'a>(
+            &'a self,
+            file: &'a FileFacts,
+            _: CancellationToken,
+        ) -> futures::future::BoxFuture<'a, Result<String, MethodFailure>> {
+            Box::pin(async move {
+                assert_eq!(&*file.source_id, "location");
+                Ok("authorized fixture location".into())
+            })
+        }
+    }
+
+    #[test]
+    fn a_registry_cannot_bind_two_providers_to_the_same_upload_service_id() {
+        let adapters = [&FILE_EXTENSION, &DUPLICATE_SERVICE];
+        assert!(
+            ProtocolRegistry::new(&adapters)
+                .unwrap_err()
+                .to_string()
+                .contains(UPLOAD.id.as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unlisted_chat_protocol_sends_its_custom_upload_inline_and_location_parts() {
+        let upload = Step::exact(
+            Protocol::Files,
+            json!({"purpose":"custom_extract", "file": {
+                "filename":"fixture.bin", "mime_type":"application/octet-stream", "sha256":hex::encode(Sha256::digest(UPLOADED)), "purpose_precedes_file":true,
+            }}),
+            Reply::Json(json!({"id":"fixture-handle"})),
+        );
+        let inference = Step::prompt(
+            Protocol::Chat,
+            "dispatch fixture files",
+            1,
+            Reply::Sse(vec![
+                json!({"id":"fixture-chat","model":"fixture-model","choices":[{"index":0,"delta":{"role":"assistant","content":"<final>done</final>"}, "finish_reason":null}]}),
+                json!({"id":"fixture-chat","model":"fixture-model","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+            ]),
+        );
+        let fixture = FixtureServer::start(vec![upload, inference]).await.unwrap();
+        let adapters = [&FILE_EXTENSION];
+        let registry = ProtocolRegistry::new(&adapters).unwrap();
+        let mut endpoint = ProtocolEndpoint::new(
+            FILE_EXTENSION.id.clone(),
+            "Fixture files",
+            fixture.base_url(),
+        );
+        endpoint.service_capabilities.files = UPLOAD.id.clone();
+        let mut model = ModelDefinition::compatible("fixture-model");
+        model
+            .extra
+            .capabilities
+            .input
+            .push(ModelInputCapability::media(
+                ModelModality::File,
+                vec![ModelInputSource::Local],
+            ));
+        model
+            .extra
+            .binding
+            .request
+            .media
+            .push(ModelMediaInputProfile {
+                modality: ModelModality::File,
+                wire: MediaWireFormat::ChatFileUrl,
+                first_send: vec![MediaRepresentation::DataUrl],
+                replay: vec![MediaRepresentation::DataUrl],
+            });
+        let runtime = new_with_registry("fixture", endpoint, model, registry).unwrap();
+        let attachments = vec![
+            (
+                "upload",
+                "application/octet-stream",
+                AttachmentSource::Bytes {
+                    bytes: UPLOADED.into(),
+                },
+            ),
+            (
+                "inline",
+                "text/plain",
+                AttachmentSource::Bytes {
+                    bytes: b"Hi".as_slice().into(),
+                },
+            ),
+            ("location", "video/mp4", AttachmentSource::Location),
+        ]
+        .into_iter()
+        .map(|(id, media, source)| AttachmentInput {
+            attachment_id: id.into(),
+            modality: if id == "location" {
+                AttachmentModality::Video
+            } else {
+                AttachmentModality::File
+            },
+            media_type: media.into(),
+            filename: None,
+            source,
+        })
+        .collect::<Vec<_>>();
+        let mut parts = vec![ContentPart::Text {
+            text: "dispatch fixture files".into(),
+        }];
+        parts.extend(
+            attachments
+                .iter()
+                .map(|attachment| ContentPart::Attachment {
+                    attachment_id: attachment.attachment_id.clone(),
+                    modality: attachment.modality,
+                    media_type: attachment.media_type.clone(),
+                    filename: None,
+                }),
+        );
+        let request = CompletionRequest::builder()
+            .messages(vec![Message {
+                role: MessageRole::User,
+                content: MessageContent::new(parts),
+                presentation: Default::default(),
+                reasoning_content: None,
+                tool_calls: None,
+                tool_result: None,
+                metadata: Default::default(),
+            }])
+            .attachments(attachments)
+            .build();
+        let context = ModelInvocationContext::new(Default::default())
+            .with_location_resolver(Arc::new(Resolver));
+        runtime.complete(request, context).await.unwrap();
+        let records = fixture.finish().await.unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(
+            &records[1].body["messages"][0]["content"],
+            &json!([
+                {"type":"text", "text":"dispatch fixture files"},
+                {"type":"fixture_handle", "handle":"fixture-handle"},
+                {"type":"fixture_octets", "octets":[72,105]},
+                {"type":"fixture_location", "location":"authorized fixture location"}
+            ])
+        );
+    }
 }

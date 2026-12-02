@@ -10,7 +10,9 @@ pub use content::{
 pub use payload::{OpaquePayload, PayloadError};
 
 mod resource;
-pub use resource::{ResourceAccess, ResourceReadError, ResourceReader};
+pub use resource::{
+    CancellationToken, ResourceAccess, ResourceReadError, ResourceReader, VerifiedSource,
+};
 
 /// Stable identity of actual UTF-8 or binary content, without interpreting its format.
 pub fn content_hash(content: &[u8]) -> String {

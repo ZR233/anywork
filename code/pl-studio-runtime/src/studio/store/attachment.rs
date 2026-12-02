@@ -1,16 +1,27 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex, Weak},
+};
 
-use crate::{AttachmentModality, ThreadAttachment};
+use crate::{AttachmentPresentationStorage, AttachmentStorage, ThreadAttachment};
 use anyhow::{Context, Result, bail};
 use image::GenericImageView;
 
-use crate::studio::ids::{new_id, unix_seconds};
 use crate::studio::records::AttachmentRecord;
 use crate::studio::store::StudioStore;
 
+pub(in crate::studio) mod authority;
 mod catalog_schema;
 
-pub(in crate::studio) const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 2;
+pub(in crate::studio) const ATTACHMENT_CATALOG_SCHEMA_VERSION: u32 = 3;
+
+#[derive(Default)]
+pub(super) struct AttachmentCatalogLocks {
+    by_thread: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    #[cfg(test)]
+    write_pause: crate::studio::io_pause::IoPause,
+}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -18,39 +29,144 @@ pub(in crate::studio) struct AttachmentCatalog {
     pub(in crate::studio) schema_version: u32,
     pub(in crate::studio) thread_id: String,
     pub(in crate::studio) records: Vec<AttachmentRecord>,
+    #[serde(default)]
+    pub(in crate::studio) host_authorizations: Vec<crate::HostAttachmentAuthorization>,
+}
+
+/// Retains the catalog's reader/writer gate until the actor accepts the input or rollback ends.
+#[must_use = "retain the publication until the actor receipt or rollback"]
+pub(in crate::studio) struct AttachmentPublication<'a> {
+    store: &'a StudioStore,
+    previous: AttachmentCatalog,
+    _gate: tokio::sync::OwnedMutexGuard<()>,
+}
+
+impl AttachmentPublication<'_> {
+    pub(in crate::studio) async fn rollback(self) -> Result<()> {
+        self.store.save_attachment_catalog(&self.previous).await
+    }
 }
 
 impl StudioStore {
+    #[cfg(test)]
+    pub(in crate::studio) fn attachment_write_pause(&self) -> &crate::studio::io_pause::IoPause {
+        &self.attachment_locks.write_pause
+    }
+
+    async fn lock_attachment_catalog(&self, thread_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let gate = {
+            let mut locks = self.attachment_locks.by_thread.lock().unwrap();
+            if let Some(gate) = locks.get(thread_id).and_then(Weak::upgrade) {
+                gate
+            } else {
+                locks.retain(|_, lock| lock.strong_count() != 0);
+                let gate = Arc::new(tokio::sync::Mutex::new(()));
+                locks.insert(thread_id.to_owned(), Arc::downgrade(&gate));
+                gate
+            }
+        };
+        gate.lock_owned().await
+    }
+
     /// Lists attachments with session-relative blob references. Use the materialization methods
     /// to read their bytes; the returned references are independent of the process working directory.
     pub async fn list_thread_attachments(&self, thread_id: &str) -> Result<Vec<AttachmentRecord>> {
-        let _guard = self.attachment_lock().lock().await;
-        self.load_attachment_catalog(thread_id).await
+        let _guard = self.lock_attachment_catalog(thread_id).await;
+        Ok(self.load_attachment_catalog(thread_id).await?.records)
+    }
+
+    /// Resolves an exact Location record for its owning Thread. Snapshots have no Location.
+    pub async fn thread_attachment_location(
+        &self,
+        thread_id: &str,
+        attachment_id: &str,
+    ) -> Result<Option<crate::ThreadAttachmentLocation>> {
+        let catalog = {
+            let _guard = self.lock_attachment_catalog(thread_id).await;
+            self.load_attachment_catalog(thread_id).await?
+        };
+        let record = catalog
+            .records
+            .iter()
+            .find(|record| record.id == attachment_id)
+            .context("attachment does not belong to Thread")?;
+        let AttachmentStorage::Location {
+            domain, locator_id, ..
+        } = &record.storage
+        else {
+            return Ok(None);
+        };
+        let owner = self
+            .catalog()
+            .agent_by_thread(thread_id)
+            .context("unknown attachment Thread")?;
+        let authority = catalog
+            .host_authorizations
+            .iter()
+            .find(|entry| {
+                entry.authorization_id == *locator_id
+                    && entry.attachment_id == attachment_id
+                    && entry.thread_id == thread_id
+                    && entry.session_id == owner.session_id
+            })
+            .context("attachment location authority is missing")?;
+        let display_path = authority
+            .path
+            .to_str()
+            .context("attachment path is not valid Unicode")?
+            .to_owned();
+        let is_local = match domain {
+            crate::AttachmentDomain::Host => true,
+            crate::AttachmentDomain::Workspace => {
+                let destination = self.composer_destination(thread_id)?;
+                !destination.remote && authority.path.starts_with(&destination.execution_root)
+            }
+        };
+        let local_path = if is_local && authority.validate_source().await.is_ok() {
+            Some(display_path.clone())
+        } else {
+            None
+        };
+        Ok(Some(crate::ThreadAttachmentLocation {
+            domain: *domain,
+            display_path,
+            local_path,
+        }))
+    }
+
+    pub(super) async fn attachment_authorizations(
+        &self,
+        thread_id: &str,
+    ) -> Result<Vec<crate::HostAttachmentAuthorization>> {
+        let _guard = self.lock_attachment_catalog(thread_id).await;
+        Ok(self
+            .load_attachment_catalog(thread_id)
+            .await?
+            .host_authorizations)
     }
 
     pub(in crate::studio) async fn record_attachments(
         &self,
+        thread_id: &str,
         records: Vec<AttachmentRecord>,
-    ) -> Result<()> {
-        if records.is_empty() {
-            return Ok(());
+        authorizations: Vec<crate::HostAttachmentAuthorization>,
+    ) -> Result<Option<AttachmentPublication<'_>>> {
+        if records.is_empty() && authorizations.is_empty() {
+            return Ok(None);
         }
-        let thread_id = records[0].thread_id.clone();
-        anyhow::ensure!(
-            records.iter().all(|record| record.thread_id == thread_id),
-            "attachment batch mixes Thread identities"
-        );
-        let _guard = self.attachment_lock().lock().await;
-        let mut current = self.load_attachment_catalog(&thread_id).await?;
-        let mut ids = current
-            .iter()
-            .map(|record| record.id.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        for record in &records {
-            anyhow::ensure!(ids.insert(&record.id), "duplicate attachment id");
-        }
-        current.extend(records);
-        self.save_attachment_catalog(&thread_id, &current).await
+        let gate = self.lock_attachment_catalog(thread_id).await;
+        let previous = self.load_attachment_catalog(thread_id).await?;
+        #[cfg(test)]
+        self.attachment_write_pause().reach(thread_id).await;
+        let mut catalog = previous.clone();
+        catalog.records.extend(records);
+        catalog.host_authorizations.extend(authorizations);
+        self.save_attachment_catalog(&catalog).await?;
+        Ok(Some(AttachmentPublication {
+            store: self,
+            previous,
+            _gate: gate,
+        }))
     }
 
     pub async fn load_attachments(
@@ -77,142 +193,138 @@ impl StudioStore {
         Ok(ordered)
     }
 
-    /// Retains an attachment in its owning Thread's reliable resource store.
-    /// Both source resolution and integrity validation belong to this storage boundary.
-    pub(in crate::studio) async fn retain_attachment_resource(
-        &self,
-        record: &AttachmentRecord,
-    ) -> Result<any_agent::context::ResourceReference> {
-        let session = self.registered_session_paths(&record.thread_id)?;
-        let source = resolve_attachment_host_path(&session, &record.blob_relative_path)?;
-        super::session_layout::safe_path(&self.paths, &source).await?;
-        let resources = crate::resource_store::FileResourceStore::new(session.resources_dir());
-        let reference = resources.retain_file(&source, &record.media_type).await?;
-        anyhow::ensure!(
-            reference.byte_len() == record.byte_size
-                && reference.content_digest() == format!("sha256:{}", record.content_sha256),
-            "attachment changed while preparing input"
-        );
-        Ok(reference)
-    }
-
     pub(crate) async fn read_attachment_bytes(
         &self,
         thread_id: &str,
         attachment_id: &str,
     ) -> Result<Vec<u8>> {
+        use any_agent::context::ResourceReader;
         let record = self
-            .load_attachments(thread_id, &[attachment_id.to_string()])
+            .load_attachments(thread_id, &[attachment_id.into()])
             .await?
-            .into_iter()
-            .next()
+            .pop()
             .context("attachment is unavailable")?;
-        tokio::fs::read(self.attachment_host_path(&record)?)
-            .await
-            .with_context(|| format!("failed to load attachment {attachment_id}"))
+        let AttachmentStorage::Snapshot {
+            content_sha256,
+            byte_size,
+            ..
+        } = record.storage
+        else {
+            return Err(crate::StudioError::invalid_argument("位置附件没有归档预览。").into());
+        };
+        let store =
+            crate::resource_store::FileResourceStore::new(self.session_resources_dir(thread_id)?);
+        let reference = any_agent::context::ResourceReference::new(
+            format!(
+                "{}{content_sha256}",
+                crate::resource_store::RESOURCE_ID_PREFIX
+            ),
+            format!("sha256:{content_sha256}"),
+            byte_size,
+            record.media_type,
+        )?;
+        Ok(store
+            .read(reference, tokio_util::sync::CancellationToken::new())
+            .await?
+            .to_vec())
     }
 
-    fn attachment_host_path(&self, record: &AttachmentRecord) -> Result<PathBuf> {
-        let session = self.registered_session_paths(&record.thread_id)?;
-        resolve_attachment_host_path(&session, &record.blob_relative_path)
-    }
-
-    pub(crate) async fn promote_attachment_drafts(
-        &self,
-        thread_id: &str,
-        drafts: &[AttachmentDraftObject],
-    ) -> Result<Vec<AttachmentRecord>> {
-        let session = self.registered_session_paths(thread_id)?;
-        super::session_layout::safe_path(&self.paths, &session.resources_dir()).await?;
-        let resources = crate::resource_store::FileResourceStore::new(session.resources_dir());
-        let mut records = Vec::with_capacity(drafts.len());
-        for draft in drafts {
-            let reference = resources
-                .retain_file(&draft.storage_path, &draft.media_type)
-                .await?;
-            anyhow::ensure!(
-                reference.byte_len() == draft.byte_size
-                    && reference.content_digest() == format!("sha256:{}", draft.content_sha256),
-                "attachment draft integrity mismatch"
-            );
-            // Retained resources are shared with tools and other attachments. A failed batch may
-            // leave unreferenced reliable bytes, but must never remove another owner's resource.
-            records.push(AttachmentRecord {
-                id: new_id("attachment"),
-                thread_id: thread_id.to_owned(),
-                modality: draft.modality,
-                media_type: draft.media_type.clone(),
-                filename: Some(draft.filename.clone()),
-                blob_relative_path: format!("resources/{}", draft.content_sha256),
-                byte_size: draft.byte_size,
-                content_sha256: draft.content_sha256.clone(),
-                width: draft.width,
-                height: draft.height,
-                created_at: unix_seconds(),
-            });
-        }
-        Ok(records)
-    }
-
-    async fn load_attachment_catalog(&self, thread_id: &str) -> Result<Vec<AttachmentRecord>> {
+    async fn load_attachment_catalog(&self, thread_id: &str) -> Result<AttachmentCatalog> {
         let session = self.registered_session_paths(thread_id)?;
         let path = session.attachments_catalog();
+        super::session_layout::safe_path(&self.paths, &path).await?;
         match tokio::fs::read_to_string(&path).await {
             Ok(content) => {
                 let catalog = catalog_schema::decode(&path, &content)?;
-                (async {
-                    anyhow::ensure!(
-                        catalog.schema_version == ATTACHMENT_CATALOG_SCHEMA_VERSION
-                            && catalog.thread_id == thread_id
-                            && catalog
-                                .records
-                                .iter()
-                                .all(|record| record.thread_id == thread_id),
-                        "attachment catalog identity or schema mismatch"
-                    );
-                    for record in &catalog.records {
-                        let resource =
-                            resolve_attachment_host_path(&session, &record.blob_relative_path)?;
-                        anyhow::ensure!(
-                            record.blob_relative_path
-                                == format!("resources/{}", record.content_sha256),
-                            "attachment resource/digest mismatch"
-                        );
-                        super::session_layout::safe_path(&self.paths, &resource).await?;
-                    }
-                    Ok(catalog.records)
-                })
-                .await
-                .map_err(|error: anyhow::Error| {
-                    crate::toml_schema::migration_error(
-                        &path,
-                        "attachment-catalog",
-                        Some(ATTACHMENT_CATALOG_SCHEMA_VERSION),
-                        ATTACHMENT_CATALOG_SCHEMA_VERSION,
-                        "validate",
-                        error,
-                    )
-                })
+                self.validate_attachments(&session, &catalog)
+                    .await
+                    .map_err(|error| {
+                        crate::toml_schema::migration_error(
+                            &path,
+                            "attachment-catalog",
+                            Some(catalog.schema_version),
+                            ATTACHMENT_CATALOG_SCHEMA_VERSION,
+                            "validate",
+                            error,
+                        )
+                    })?;
+                Ok(catalog)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                // A missing catalog means this Thread has no attachments yet.
-                Ok(Vec::new())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(AttachmentCatalog {
+                schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
+                thread_id: thread_id.into(),
+                records: Vec::new(),
+                host_authorizations: Vec::new(),
+            }),
             Err(error) => Err(error.into()),
         }
     }
 
-    async fn save_attachment_catalog(
+    async fn validate_attachments(
         &self,
-        thread_id: &str,
-        records: &[AttachmentRecord],
+        session: &crate::studio::paths::SessionPaths,
+        catalog: &AttachmentCatalog,
     ) -> Result<()> {
-        let session = self.registered_session_paths(thread_id)?;
-        tokio::fs::create_dir_all(session.root()).await?;
-        for record in records {
-            resolve_attachment_host_path(&session, &record.blob_relative_path)?;
+        anyhow::ensure!(
+            catalog.thread_id == session.thread_id(),
+            "attachment catalog identity mismatch"
+        );
+        let session_id = self
+            .catalog()
+            .agent_by_thread(session.thread_id())
+            .context("unknown Thread")?
+            .session_id;
+        let mut authorities = std::collections::BTreeMap::new();
+        for authority in &catalog.host_authorizations {
+            anyhow::ensure!(
+                authority.thread_id == catalog.thread_id
+                    && authority.session_id == session_id
+                    && authority.path.is_absolute()
+                    && uuid::Uuid::parse_str(&authority.authorization_id).is_ok()
+                    && authorities
+                        .insert(
+                            authority.authorization_id.as_str(),
+                            authority.attachment_id.as_str()
+                        )
+                        .is_none(),
+                "attachment authorization identity mismatch"
+            );
         }
-        write_attachment_catalog(&session.attachments_catalog(), thread_id, records).await
+        let mut ids = std::collections::BTreeSet::new();
+        for record in &catalog.records {
+            anyhow::ensure!(
+                record.thread_id == catalog.thread_id && ids.insert(record.id.as_str()),
+                "attachment identity mismatch"
+            );
+            match &record.storage {
+                AttachmentStorage::Snapshot {
+                    storage_path,
+                    content_sha256,
+                    ..
+                } => {
+                    let path = resolve_attachment_host_path(session, storage_path)?;
+                    anyhow::ensure!(
+                        *storage_path == format!("resources/{content_sha256}"),
+                        "attachment resource/digest mismatch"
+                    );
+                    super::session_layout::safe_path(&self.paths, &path).await?;
+                }
+                AttachmentStorage::Location { locator_id, .. } => {
+                    anyhow::ensure!(
+                        authorities.get(locator_id.as_str()) == Some(&record.id.as_str()),
+                        "attachment location authority is missing"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn save_attachment_catalog(&self, catalog: &AttachmentCatalog) -> Result<()> {
+        let session = self.registered_session_paths(&catalog.thread_id)?;
+        self.validate_attachments(&session, catalog).await?;
+        tokio::fs::create_dir_all(session.root()).await?;
+        write_migrated_attachment_catalog(&session.attachments_catalog(), catalog).await
     }
 }
 
@@ -246,26 +358,6 @@ fn resolve_attachment_host_path(
     Ok(resolved)
 }
 
-/// Writes the canonical attachment catalog for one Thread.
-async fn write_attachment_catalog(
-    path: &std::path::Path,
-    thread_id: &str,
-    records: &[AttachmentRecord],
-) -> Result<()> {
-    let contents = catalog_schema::encode(&AttachmentCatalog {
-        schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
-        thread_id: thread_id.to_owned(),
-        records: records.to_vec(),
-    })?
-    .into_bytes();
-    let path = path.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        pl_tool::workspace::write_file_atomically(&path, &contents)
-    })
-    .await??;
-    Ok(())
-}
-
 pub(in crate::studio) fn decode_attachment_catalog(
     path: &Path,
     content: &str,
@@ -284,20 +376,6 @@ pub(in crate::studio) async fn write_migrated_attachment_catalog(
     })
     .await??;
     Ok(())
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct AttachmentDraftObject {
-    pub draft_id: String,
-    pub modality: crate::StudioAttachmentModality,
-    pub media_type: String,
-    pub filename: String,
-    pub storage_path: PathBuf,
-    pub byte_size: u64,
-    pub content_sha256: String,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub initial_remote_url: Option<String>,
 }
 
 pub(super) const MAX_IMAGE_SIDE: u32 = 2000;
@@ -379,15 +457,17 @@ fn encode_jpeg(image: &image::DynamicImage, quality: u8) -> Result<Vec<u8>> {
 pub(crate) fn thread_attachment(record: &AttachmentRecord) -> ThreadAttachment {
     ThreadAttachment {
         id: record.id.clone(),
-        modality: match record.modality {
-            crate::StudioAttachmentModality::Image => AttachmentModality::Image,
-            crate::StudioAttachmentModality::Video => AttachmentModality::Video,
-            crate::StudioAttachmentModality::File => AttachmentModality::File,
-        },
+        modality: record.modality.into(),
         media_type: record.media_type.clone(),
         filename: record.filename.clone(),
         width: record.width,
         height: record.height,
-        byte_size: record.byte_size,
+        byte_size: record.storage.byte_size(),
+        storage: match record.storage {
+            AttachmentStorage::Snapshot { .. } => AttachmentPresentationStorage::Snapshot,
+            AttachmentStorage::Location { domain, .. } => {
+                AttachmentPresentationStorage::Location { domain }
+            }
+        },
     }
 }

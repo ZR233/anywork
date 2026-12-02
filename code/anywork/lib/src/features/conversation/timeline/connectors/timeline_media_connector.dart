@@ -18,6 +18,7 @@ import '../widgets/timeline_attachments_view.dart';
 import '../widgets/timeline_image_view.dart';
 import 'file_reading_panel.dart';
 import 'timeline_feed_body_connector.dart';
+import 'timeline_location_connector.dart';
 
 /// Mounted media borrows a lease-owned attempt. The item reference ledger, not
 /// widget mount/unmount, determines when shared bytes are released.
@@ -141,11 +142,14 @@ class TimelineAttachmentsConnector extends StatefulWidget {
     required this.item,
     required this.resources,
     required this.readAttachment,
+    this.readLocation,
     required this.isActive,
   });
   final ChatItemPresentation item;
   final TimelineImageResources resources;
   final Future<Uint8List> Function(String attachmentId)? readAttachment;
+  final Future<AttachmentLocationView?> Function(String attachmentId)?
+  readLocation;
   final bool Function() isActive;
   @override
   State<TimelineAttachmentsConnector> createState() =>
@@ -195,6 +199,10 @@ class _TimelineAttachmentsConnectorState
     attachment.filename,
     attachment.width,
     attachment.height,
+    switch (attachment.storage) {
+      LocationAttachmentStorage(:final domain) => domain,
+      SnapshotAttachmentStorage() => null,
+    },
   );
 
   static bool _sameSource(Object previous, Object next) {
@@ -406,6 +414,19 @@ class _TimelineAttachmentsConnectorState
       isActive: current,
       busyIds: _busyIds,
       errors: _operationErrors,
+      locationBuilder: widget.readLocation == null
+          ? null
+          : (file) => TimelineLocationConnector(
+              key: ValueKey((
+                widget.resources,
+                _generation,
+                file.attachment!.id,
+              )),
+              attachment: file.attachment!,
+              filename: file.filename,
+              readLocation: () => widget.readLocation!(file.attachment!.id),
+              isActive: current,
+            ),
       networkImageBuilder: (file) => TimelineRemoteImageConnector(
         url: file.networkImageUrl!,
         filename: file.filename,

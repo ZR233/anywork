@@ -49,11 +49,9 @@ abstract class StartPageComposerViewState with _$StartPageComposerViewState {
     /// 同目标规则选出的最高优先级执行阻塞 issue；`null` 表示没有。
     required StudioRecoveryIssue? recoveryIssue,
     required Map<String, CommandStatus> commands,
-    required List<ComposerTargetDiagnostic> diagnostics,
     required ThreadModeCatalogView? modeCatalog,
     required StartSessionDraft sessionDraft,
     required ComposerThreadState composer,
-    required ComposerTargetDiagnostic? targetDiagnostic,
   }) = _StartPageComposerViewState;
 
   ThreadModeId get mode => sessionDraft.forProject(project?.id).mode;
@@ -116,8 +114,6 @@ abstract class ComposerDockViewState with _$ComposerDockViewState {
     required WorkflowRuntimeView? workflow,
     required List<ModelSelectionAccount> accounts,
     required bool settingsLoaded,
-    required ComposerTargetDiagnostic? targetDiagnostic,
-    required List<ComposerTargetDiagnostic> additionalDiagnostics,
   }) = _ComposerDockViewState;
 
   bool get isBusy => turn?.state.isBusy ?? false;

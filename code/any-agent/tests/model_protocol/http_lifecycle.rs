@@ -152,13 +152,13 @@ async fn context_compaction_resumes_the_original_retry_budget() {
         })]))
     }).collect()).await.unwrap();
     let route = runtime(fixture.base_url(), false);
-    let assembled = ModelRuntime::bind(
+    let assembled = ModelRuntime::bind_with_files(
         route.account_id(),
         route.endpoint().clone(),
         route.model().clone(),
         &pl_model_openai_wire::OPENAI_WIRE_CODEC,
         pl_model_openai::adapter::ADAPTER.error_policy,
-        None,
+        pl_model_openai::adapter::ADAPTER.files,
     )
     .unwrap();
     let model = pl_model::runtime::ThreadModel::new(assembled, None);

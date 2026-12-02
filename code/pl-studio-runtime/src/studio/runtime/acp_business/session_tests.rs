@@ -429,7 +429,17 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(
         fixture
             .runtime
-            .acp_prompt_capabilities_for_thread("missing")
+            .acp_submit_composer(
+                crate::AcpSessionTarget {
+                    session_id: "missing".into(),
+                    agent_id: "missing".into(),
+                    thread_id: "missing".into(),
+                    instance: 0,
+                },
+                "missing-composer-operation".into(),
+                "hello".into(),
+                vec![],
+            )
             .await
             .is_err()
     );
@@ -442,7 +452,8 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     let observer = open.observation.as_mut().unwrap();
     let first = timeout(Duration::from_secs(15), observer.recv()).await?;
     assert!(
-        matches!(first, Some(AcpSessionEvent::Initialized { .. })),
+        matches!(first.as_ref(), Some(AcpSessionEvent::Initialized { capabilities, .. })
+            if capabilities.prompt_capabilities == pl_acp::session::schema::PromptCapabilities::default()),
         "initialize must precede replay: {first:?}"
     );
     let first = timeout(Duration::from_secs(15), observer.recv()).await?;
@@ -452,13 +463,6 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     );
     Fixture::ready(&mut open).await?;
     let target = open.target.clone();
-    assert_eq!(
-        fixture
-            .runtime
-            .acp_prompt_capabilities_for_thread(&target.thread_id)
-            .await?,
-        pl_acp::session::schema::PromptCapabilities::default()
-    );
     assert_ne!(target.session_id, target.agent_id);
     assert_ne!(target.agent_id, target.thread_id);
     let owner = fixture
@@ -547,7 +551,12 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
     assert!(
         fixture
             .runtime
-            .acp_prompt_capabilities_for_thread(&target.thread_id)
+            .acp_submit_composer(
+                target.clone(),
+                "closed-composer-operation".into(),
+                "hello".into(),
+                vec![],
+            )
             .await
             .is_err()
     );
@@ -558,7 +567,7 @@ async fn factory_stream_publication_prompt_and_real_reclamation() -> Result<()> 
             .filter(|method| *method == "initialize")
             .count(),
         1,
-        "capability reads must never initialize or reopen a session"
+        "Composer calls must never initialize or reopen a missing session"
     );
     assert_eq!(
         methods

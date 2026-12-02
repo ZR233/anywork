@@ -47,7 +47,6 @@ class StudioState {
     this.workspaceUiByThread = const {},
     this.openedThreadIds = const {},
     this.newThreadComposerByProject = const {},
-    this.composerDiagnosticsByTarget = const {},
     this.newThreadModeByProject = const {},
     this.newThreadWorkspaceModeByProject = const {},
     required this.selectedProjectId,
@@ -67,7 +66,6 @@ class StudioState {
   /// Target-scoped composer/attachment diagnostics survive workspace or
   /// directory removal so cleanup failures remain observable without
   /// resurrecting a destroyed composer target.
-  final Map<String, ComposerTargetDiagnostic> composerDiagnosticsByTarget;
   final Map<String, ThreadModeId> newThreadModeByProject;
 
   /// 按项目隔离的起始页工作区模式草稿；提交后仍保留，供同一项目再次创建会话。
@@ -181,17 +179,6 @@ class StudioState {
         ? const ComposerThreadState.idle()
         : newThreadComposerByProject[workspaceId] ??
               const ComposerThreadState.idle();
-  }
-
-  ComposerTargetDiagnostic? composerDiagnostic(
-    String? workspaceId,
-    String? threadId,
-  ) {
-    if (workspaceId == null) return null;
-    return composerDiagnosticsByTarget[attachmentTargetKey(
-      workspaceId,
-      threadId,
-    )];
   }
 
   ThreadModeId get newThreadMode {
@@ -340,7 +327,6 @@ class StudioState {
     Map<String, WorkspaceUiState>? workspaceUiByThread,
     Set<String>? openedThreadIds,
     Map<String, ComposerThreadState>? newThreadComposerByProject,
-    Map<String, ComposerTargetDiagnostic>? composerDiagnosticsByTarget,
     Map<String, ThreadModeId>? newThreadModeByProject,
     Map<String, ThreadWorkspaceMode>? newThreadWorkspaceModeByProject,
     Object? selectedProjectId = _studioStateUnset,
@@ -372,8 +358,6 @@ class StudioState {
       openedThreadIds: openedThreadIds ?? this.openedThreadIds,
       newThreadComposerByProject:
           newThreadComposerByProject ?? this.newThreadComposerByProject,
-      composerDiagnosticsByTarget:
-          composerDiagnosticsByTarget ?? this.composerDiagnosticsByTarget,
       newThreadModeByProject:
           newThreadModeByProject ?? this.newThreadModeByProject,
       newThreadWorkspaceModeByProject:

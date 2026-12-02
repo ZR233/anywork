@@ -1,4 +1,5 @@
 import 'acp_business_models.dart';
+import 'acp_composer.dart';
 import 'acp_session_payloads.dart';
 
 /// A pull resource for exactly one admitted open and its original observation.
@@ -41,6 +42,7 @@ abstract interface class AcpBusinessPort {
     required String firstPromptText,
   });
   Future<AcpRunIdView> prompt(AcpPromptRequestView request);
+  Future<AcpComposerReceipt> submitComposer(AcpComposerRequest request);
   Future<AcpRunIdView> replace(AcpReplaceRequestView request);
   Future<void> interrupt(AcpInterruptRequestView request);
   Future<void> configure(AcpConfigureRequestView request);

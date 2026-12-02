@@ -34,7 +34,7 @@ pub struct StudioStore {
     settings: settings::SettingsStore,
     workspaces: workspaces::WorkspaceStore,
     thread_persistence: ThreadPersistenceCoordinator,
-    attachment_lock: std::sync::Arc<tokio::sync::Mutex<()>>,
+    attachment_locks: std::sync::Arc<attachment::AttachmentCatalogLocks>,
     history_admission: std::sync::Arc<tokio::sync::RwLock<()>>,
     paths: StudioPaths,
     legacy_retirements: std::sync::Arc<std::collections::BTreeSet<String>>,
@@ -281,15 +281,6 @@ impl StudioStore {
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, ()> {
         self.history_admission.write().await
-    }
-
-    pub(super) fn attachment_lock(&self) -> &tokio::sync::Mutex<()> {
-        &self.attachment_lock
-    }
-
-    /// Temporary attachment-draft root derived from the canonical Studio layout.
-    pub(crate) fn attachment_drafts_dir(&self) -> PathBuf {
-        self.paths.attachment_drafts_dir()
     }
 
     /// 一条 ACP 接入专属的空探测工作目录；只由稳定接入 ID 派生，不使用用户项目。

@@ -115,14 +115,14 @@ ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，
 ### 协议栈分工与执行器单点所有权
 
 - `pl-model` 通过静态 `ProtocolRegistry` 按开放的 `ProtocolId` 装配协议。账户保存稳定 ID，配置装配拒绝未注册的协议，历史回执独立读取原始 ID。端点能力控制文件、图像、托管工具、凭据请求头（`ApiKeyHeaderScheme`：`Authorization: Bearer` 或 Google API 的 `x-goog-api-key`）和缓存。OpenAI 官方和通用自定义端点由同一 crate 提供独立装配，分别声明默认能力。
-- `pl-model-types` 只定义通用消息、元数据、流事件、身份与认证请求头方案。协议无关的模型绑定、通用媒体表示规划、HTTP/SSE 传输及统一抽象 `WireCodec`/`WireStreamDecoder` 归 `pl-model-wire`；OpenAI Chat Completions、Responses 编解码归 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）编解码与目录独立归属 `pl-model-gemini`，不依赖 OpenAI wire crate。Responses 原生上下文在内存中携带带格式与版本的 `OpaquePayload`，按现有 Responses 形状读写历史；Gemini 原生回放保留候选内容部分（含空文本附带的不透明 `thoughtSignature` 与 `functionCall.id`）。HTTP/SSE 与 WebSocket 使用同一份 Responses 事件契约。
-- `pl-model-runtime` 持有冻结模型绑定、选定的 `WireCodec` 与 HTTP 客户端，不直接依赖具体厂商协议 crate。普通完成与原生压缩共用执行器、取消、恢复、续接和计量，文件上传由装配层注入对应实现。流累积器拥有规范事件；Core 的实时 progress、可靠成员交付和 Current 捕获消费同一次执行的观察结果。
+- `pl-model-types` 定义通用消息、元数据、流事件、身份、认证请求头方案、流式资源读取契约以及协议无关的附件交付核心 `attachment_delivery`（`FileMethod<C, P>`、`Method`、`BoundMethods`、`negotiate`、`prepare_batch`）。协议无关的模型绑定、`ProtocolFiles` 文件适配器契约、HTTP/SSE 传输及统一抽象 `WireCodec`/`WireStreamDecoder` 归 `pl-model-wire`；OpenAI Chat Completions、Responses 编解码归 `pl-model-openai-wire`；原生 Gemini REST（`generateContent` / `streamGenerateContent`）编解码与目录独立归属 `pl-model-gemini`，不依赖 OpenAI wire crate。Responses 原生上下文在内存中携带带格式与版本的 `OpaquePayload`，按现有 Responses 形状读写历史；Gemini 原生回放保留候选内容部分（含空文本附带的不透明 `thoughtSignature` 与 `functionCall.id`）。HTTP/SSE 与 WebSocket 使用同一份 Responses 事件契约。
+- `pl-model-runtime` 持有冻结模型绑定、选定的 `WireCodec`、已绑定的 `BoundMethods<NativeFileIo, WirePart>` 与 HTTP 客户端，不直接依赖具体厂商协议 crate。普通完成与原生压缩共用执行器、取消、恢复、续接和计量；附件准备通过 `ProtocolFiles::bind` 产出的异构 `FileMethod` 表自动分派，运行时不再写 `WireApi::Responses` 等集中式协议判断，也不提前做全量 Base64 编码。流累积器拥有规范事件；Core 的实时 progress、可靠成员交付和 Current 捕获消费同一次执行的观察结果。
 - SSE 增量扫描新到达的字节，兼容 LF、CRLF、CR 和跨网络分块的 UTF-8。取消或提前结束时，请求与未完成缓冲区随读取器释放。
 - `pl-model-auth` 持有 OAuth/OIDC、身份和刷新状态，运行时通过已绑定的凭据接口按请求获取令牌。OpenAI 协议持有 Codex 请求格式和订阅用量查询。API Key 协议示例可以独立运行。使用命令见 [协议示例](../code/model-protocols/README.md)。
 
 ### 供应商错误扩展与归一化
 
-`Adapter` 将 `WireCodec` 与 `ProviderErrorPolicy` 组合绑定。codec 解释外层格式；供应商策略使用本地类型化错误解释业务语义；运行时独占重放资格、预算及恢复决定。策略为同步、无副作用的小能力 trait，不发请求、不等待、不查询账号，不分别建立 HTTP、SSE、WebSocket 策略体系。共享 Chat/Responses 结构在 `pl-model-openai-wire` 复用，供应商业务码留在各协议 crate；新增协议通过实现接口和注册接入，上层不枚举供应商。
+`Adapter` 将 `WireCodec`、`ProviderErrorPolicy` 与 `ProtocolFiles` 组合绑定。codec 解释外层格式；`ProtocolFiles` 负责按端点与模型声明组装有序文件交付候选表（`FileMethod<NativeFileIo, WirePart>`，采用原生 RPITIT + `Send` 与库内私有擦除，禁用 `#[async_trait]`）；供应商策略使用本地类型化错误解释业务语义；运行时独占重放资格、预算及恢复决定。新增协议的附件方式（如自定义 Files API、内联编码、外部上传或私有 wire 片段）只需实现对应 trait 并在 `Adapter` / `ProtocolRegistry` 登记一次，附件规划器、执行管线与回退引擎零中央分支。共享 Chat/Responses 结构在 `pl-model-openai-wire` 复用，供应商业务码留在各协议 crate；上层不枚举供应商。
 
 策略区分已识别错误、未识别结构和已确认结构损坏。明确失败的 HTTP 状态或流事件即使未识别业务结构也须产生通用失败；完整坏帧不得退化成 EOF。已识别的业务原因优先于宽泛 HTTP 状态，未知原因保持未知；不按消息文案、模型名或 URL 猜测。供应商数字码、字符串码、错误类型、状态和安全诊断保留来源。
 
@@ -135,9 +135,10 @@ ChatGPT 订阅请求在既有协议编解码与唯一模型运行时中适配，
 ### 附件准备与文件输入协议
 
 附件输入在核心层仅描述资源来源（远程 URL、Base64、共享字节块或宿主资源引用），在模型请求准备阶段才解析为具体发送形态（远程 URL、Data URL 或上传后的文件 ID）：
-- **会话级上传缓存**：持久化历史仅保存资源引用与快照，上传所得的 `file_id` 作为按「端点、凭据身份、内容摘要」隔离的可重建会话缓存维护。DeepSeek 文件上传按 MIME 类型选择用途并申请 24 小时租期；遇到用户取消或上传结果未知时严禁盲目重复发起 `POST`，仅当端点明确不支持文件上传时才允许在推理请求发出前回退至内联（inline）编码。
+- **Trait 驱动懒规划与流式上传**：`negotiate` 依据冻结的 `FileFacts`（含出现次数、阶段 `FirstSend/Replay`、体积、尺寸与位置可披露性）和各候选 `FileMethod::quote` 在纯内存中完成整批与同模态组预算规划，零全量读、零 Base64、零远程 I/O。`prepare_batch` 仅对选中项执行实际准备：走上传方法时经 `ResourceAccess::open_stream` 取得已验证流租约直接流式上传，**不分配全量 Base64 也不额外 `to_vec()`**；走内联方法时才延迟编码；当任一项无合法直投候选或超出批预算时，若有受控位置解析端口，自动降级为结构化位置文本 part，不拖垮同批其余合法直投项。
+- **会话级上传缓存**：持久化历史仅保存资源引用与位置事实，上传所得的 `file_id` 作为按「账号/端点、服务修订、内容摘要、上传语义（如 purpose）」隔离的可重建会话缓存维护，并防止同源并发重复首传。DeepSeek 文件上传按 MIME 类型选择用途并申请 24 小时租期；遇到用户取消或上传结果未知（`MethodFailure::UnknownEffect`）时严禁盲目重复发起 `POST` 或自动切换为内联，仅当端点明确不支持文件上传（`MethodFailure::UnavailableBeforeSend`）时才允许排除该候选并在推理请求发出前重规划回退至下一候选。
 - **上传失败事实**：单次上传通过 `FileUploadFailure` 分别交付原始错误与 `UploadFailureOutcome`。`Rejected` 只表示边界确认没有创建文件，允许清除该次 Pending；`Unknown` 保留 Pending 并以副作用不确定停止恢复。预发送校验失败或接口明确拒绝可以确认未提交；断联、读体失败、成功响应缺少文件 ID，以及无结构的 500/503 均不能证明未创建。运行时不通过状态码或供应商名称推断安全重放，也不把原错误的暂时性质改成永久来表达停止原因。
-- **OpenAI Responses 文件输入**：采用官方 `input_file` 结构（参考[官方文件输入规范](https://developers.openai.com/api/docs/guides/file-inputs)），根据已冻结的媒体表示发送 `file_data`（附 `filename`）、`file_url` 或 `file_id`，与图片输入共享资源解析、体积限制及重放链路。内置视觉文本模型显式声明支持 PDF 与 UTF-8 文本文件，单文件及单次请求文件总大小上限均为 50 MB；未声明支持的文件类型在附件准入阶段直接拒绝，禁止将普通文档伪装成图片发送。若历史资源缺失文件名，则按明确的媒体类型补齐 `.pdf` 或 `.txt` 默认后缀。当同一账号的在线目录缓存未显式声明输入模态能力时，继承当前本地目录的模态声明及同协议缺失的媒体编码规则；若在线目录已显式声明则以在线声明为准，禁止跨账号或跨线协议借用编码规则。
+- **OpenAI Responses 文件输入**：采用官方 `input_file` 结构（参考[官方文件输入规范](https://developers.openai.com/api/docs/guides/file-inputs)），根据所选 `FileMethod` 输出 `file_data`（附 `filename`）、`file_url` 或 `file_id`，与图片输入共享资源解析、体积限制及重放链路。内置视觉文本模型显式声明支持 PDF 与 UTF-8 文本文件（宿主默认安全上限、端点能力与模型声明各自保留来源并统一取交集）；独立 SDK 无位置回退端口时对不支持的媒体类型直接拒绝，产品会话具备位置端口时由 `FileMethod` 链自动回退至位置引用，禁止将普通文档伪装成图片发送。若历史资源缺失文件名，则按明确的媒体类型补齐 `.pdf` 或 `.txt` 默认后缀。当同一账号的在线目录缓存未显式声明输入模态能力时，继承当前本地目录的模态声明及同协议缺失的媒体编码规则；若在线目录已显式声明则以在线声明为准，禁止跨账号或跨线协议借用编码规则。
 
 Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Responses 端点还可以通过 `input_file` 把文档解析为模型输入。合成时保留同一账号、同一模型已经声明的文档类型、发送方式和大小限制。在线或手填的 `capabilities.input` 可以显式指定完整准入集合。标准模型声明也可通过 `input_modalities = ["text", "file"]` 为 Responses 模型启用文件输入。Web Search 消费明确的 `supports_web_search`、`web_search_tool_type` 或 `capabilities.web_search` 声明，显式账号服务策略优先。独立搜索 API 与 Responses 托管搜索分别解析。
 
@@ -225,11 +226,11 @@ Codex 目录用 `input_modalities` 描述模型可处理的文本与图像。Res
 
 ### 持久化形态与模型媒体能力校验
 
-消息内容统一采用有序的多部分（`parts`）列表形态，持久化协议仅允许**文本部分**与**附件引用部分（`attachment_id + modality`）**，其中 `modality` 取值为 `image`、`video` 或 `file`（PDF 归入 `file`）。持久化消息严禁直接存储本机文件路径、外部 URL、原始 Base64、账号 `file_id` 或请求期临时 Data URL。
+消息内容统一采用有序的多部分（`parts`）列表形态，持久化协议仅允许**文本部分**与**附件引用部分（`attachment_id + modality`）**，其中 `modality` 取值为 `image`、`video` 或 `file`（PDF 归入 `file`），产品侧按 `Snapshot`（可靠内容寻址）与 `Location`（仅位置提交事实）区分附件变体。持久化模型消息严禁直接存储本机文件路径、外部 URL、访问 token、原始 Base64、账号 `file_id` 或请求期临时 Data URL；位置路径与读权仅在推理准备阶段经受控位置解析端口按当次授权投影。
 
-模型输入能力显式声明支持的模态、允许的来源与文件格式、最大数量、单项字节上限、单批总字节上限及图像宽高限制；模型请求档案（request profile）为每种模态声明有序的发送表示方式（枚举值：远程 URL、账号上传文件 `account file`、内联 `data URL`）及线协议映射规则。每个受支持的模态必须至少具备一条首发可用路线和一条基于持久化快照的重放路线；未知模型或缺少完整请求档案的模态一律视为不支持。
+模型输入能力显式声明支持的模态、允许的来源与文件格式、最大数量、单项字节上限、单批总字节上限及图像宽高限制；协议通过 `ProtocolFiles::bind` 产出带 `Quote.preference` 与兼容组约束的有序 `FileMethod` 表。每个受支持的直投模态必须至少具备一条首发可用路线和一条基于持久化快照的重放路线；未知模型或未声明直投能力的模态在具备受控位置解析端口时由共享位置候选兜底。
 
-在模型路由变更或新输入受理前，系统按目标模型能力校验当前上下文及待消费输入中的所有留存媒体；请求准备阶段复用同一校验逻辑，并通过资源访问端口将附件引用物化（materialize）为已校验字节、瞬时 URL 或已上传的 `file_id`。同一模态批次采用同一种发送表示；仅在端点明确不支持上传且推理请求尚未发送时，才整批切换至下一候选表示路线。明确拒绝的暂时上传失败与推理失败共用恢复预算，结果未知的上传保留 Pending 并停止。流式生成能否重发由 §6.5 的错误性质、重放资格、可靠保存与剩余预算统一决定，不临时变更媒体表示来规避这些限制。
+在模型路由变更（`studio/model_binding.rs`）、新输入受理与推理请求准备（`thread_model/media.rs`）三处统一复用 `negotiate / prepare_batch` 协商规则：对已留存快照按新模型能力动态选择直投或降级为位置引用（从多模态模型切换至非视觉模型时不再阻断历史上下文）；对首次已明确提交为 `Location` 的外部来源，未来永不自动升级为直投上传。同一模态直投批次按兼容组规则协调表示，必要时可将超出预算的部分用户附件降级为位置而保留其余合法直投项；仅在端点明确不支持（`UnavailableBeforeSend`）且推理请求尚未发送时切换候选。明确拒绝的暂时上传失败与推理失败共用恢复预算，结果未知（`UnknownEffect`）保留 Pending 并停止。流式生成能否重发由 §6.5 的错误性质、重放资格、可靠保存与剩余预算统一决定，不临时变更媒体表示来规避这些限制。
 
 ### 工具读取图像与 MCP 媒体归档
 

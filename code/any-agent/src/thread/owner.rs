@@ -874,6 +874,13 @@ impl Owner {
                 let result = self.report_tool_progress(caller, executor, update);
                 let _ = reply.send(result);
             }
+            LoopEvent::AutomaticHandoff {
+                caller,
+                executor,
+                reply,
+            } => {
+                let _ = reply.send(self.automatic_tool_handoff(&caller, &executor));
+            }
             LoopEvent::ToolExecutionMetadata {
                 caller,
                 executor,

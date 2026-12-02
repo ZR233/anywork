@@ -87,6 +87,275 @@ async fn peer_turn(
 }
 
 #[tokio::test]
+async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Result<()> {
+    use crate::{AcpAttachmentDelivery, AcpAttachmentFallbackReason, ComposerAttachmentSource};
+
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target.clone();
+        let outside = fixture.home.path().join("original.mp4");
+        let inside = std::path::Path::new(&fixture.workspace.path).join("linked.mp4");
+        tokio::fs::write(&outside, b"\x00\x00\x00\x20ftypmp42").await?;
+        tokio::fs::write(&inside, b"\x00\x00\x00\x20ftypmp42").await?;
+        let mut preview = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(1, 1).write_to(&mut preview, image::ImageFormat::Png)?;
+        let preview = preview.into_inner();
+        let attachments = vec![
+            ComposerAttachmentSource::Bytes {
+                filename: "notes.txt".into(),
+                bytes: b"embedded text".as_slice().into(),
+            },
+            ComposerAttachmentSource::LocalFile {
+                path: outside.clone(),
+                security_bookmark: None,
+            },
+            ComposerAttachmentSource::Bytes {
+                filename: "image.png".into(),
+                bytes: preview.clone().into(),
+            },
+            ComposerAttachmentSource::LocalFile {
+                path: inside.clone(),
+                security_bookmark: None,
+            },
+        ];
+        let receipt = runtime
+            .acp_submit_composer(
+                target.clone(),
+                "composer-one".into(),
+                "User title".into(),
+                attachments.clone(),
+            )
+            .await?;
+        let observer = open.observation.as_mut().context("original observation")?;
+        timeout(DEADLINE, async {
+            let mut echoed = 0;
+            loop {
+                match observer.recv().await.context("observation ended")? {
+                    AcpSessionEvent::Update { update, .. }
+                        if matches!(
+                            update.update,
+                            crate::acp_schema::SessionUpdate::UserMessageChunk(_)
+                        ) =>
+                    {
+                        echoed += 1;
+                    }
+                    AcpSessionEvent::Completed { completed } => {
+                        ensure!(completed.run == receipt.run && completed.result.is_ok());
+                        ensure!(echoed >= 4, "ACP prompt blocks were not echoed");
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await??;
+        assert_eq!(receipt.target_instance, target.instance);
+        assert_eq!(receipt.operation_id, "composer-one");
+        assert_eq!(
+            receipt.submitted_presentation[0].delivery,
+            AcpAttachmentDelivery::Direct
+        );
+        assert_eq!(
+            receipt.submitted_presentation[1].delivery,
+            AcpAttachmentDelivery::LocationText
+        );
+        assert_eq!(receipt.submitted_presentation[0].location, None);
+        assert_eq!(
+            receipt.submitted_presentation[1].domain,
+            Some(crate::AttachmentDomain::Host)
+        );
+        assert_eq!(
+            receipt.submitted_presentation[1].location.as_deref(),
+            tokio::fs::canonicalize(&outside).await?.to_str()
+        );
+        assert_eq!(
+            receipt.submitted_presentation[3].delivery,
+            AcpAttachmentDelivery::LocationLink
+        );
+        assert_eq!(
+            receipt.submitted_presentation[3].domain,
+            Some(crate::AttachmentDomain::Host)
+        );
+        assert_eq!(
+            receipt.submitted_presentation[3].location.as_deref(),
+            tokio::fs::canonicalize(inside).await?.to_str()
+        );
+        assert_eq!(
+            receipt.submitted_presentation[1].fallback_reason,
+            Some(AcpAttachmentFallbackReason::Unsupported)
+        );
+        assert_eq!(
+            runtime
+                .acp_submit_composer(
+                    target.clone(),
+                    "composer-one".into(),
+                    "User title".into(),
+                    attachments
+                )
+                .await?,
+            receipt
+        );
+        let saved = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts")).await?;
+        assert_eq!(saved.lines().count(), 1);
+        let blocks: Vec<Value> = serde_json::from_str(saved.trim())?;
+        assert!(blocks.iter().any(
+            |block| block["type"] == "resource" && block["resource"]["text"] == "embedded text"
+        ));
+        assert_eq!(
+            blocks
+                .iter()
+                .filter(|block| block["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("original.mp4")))
+                .count(),
+            1
+        );
+        assert_eq!(
+            blocks
+                .iter()
+                .filter(|block| block["type"] == "resource_link")
+                .count(),
+            1
+        );
+        let (directory, _) = runtime
+            .agent_facility
+            .product_events
+            .directory_facts(&target.thread_id)
+            .context("published ACP directory")?;
+        assert_eq!(directory.display_title(), "User title");
+        let preview_id = receipt.submitted_presentation[2]
+            .preview_attachment_id
+            .clone()
+            .context("bounded ACP image preview")?;
+        assert_eq!(
+            runtime
+                .read_thread_attachment(target.thread_id.clone(), preview_id)
+                .await?,
+            preview
+        );
+        let records = runtime
+            .list_thread_attachment_records(target.thread_id.clone())
+            .await?;
+        let crate::AttachmentStorage::Location { locator_id, .. } = &records[0].storage else {
+            anyhow::bail!("expected a retained location");
+        };
+        let authority = runtime
+            .store
+            .validate_host_attachment_authorization(
+                &target.session_id,
+                &target.thread_id,
+                locator_id,
+            )
+            .await?;
+        assert_eq!(authority.path, tokio::fs::canonicalize(outside).await?);
+        assert!(
+            runtime
+                .store
+                .validate_host_attachment_authorization(
+                    "other-session",
+                    &target.thread_id,
+                    locator_id
+                )
+                .await
+                .is_err()
+        );
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_catalog_write_allows_another_session_and_cancelled_input_never_reaches_the_peer()
+-> Result<()> {
+    use crate::ComposerAttachmentSource;
+
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut a = fixture.open().await?;
+        let mut b = fixture.open().await?;
+        Fixture::ready(&mut a).await?;
+        Fixture::ready(&mut b).await?;
+        a.completion.wait().await?;
+        b.completion.wait().await?;
+        let (reached, release) = runtime
+            .store
+            .attachment_write_pause()
+            .arm(&a.target.thread_id);
+        let request = |target, id: &str| {
+            runtime.acp_submit_composer(
+                target,
+                id.into(),
+                id.into(),
+                vec![ComposerAttachmentSource::Bytes {
+                    filename: "clip.mp4".into(),
+                    bytes: b"\x00\x00\x00\x20ftypmp42".as_slice().into(),
+                }],
+            )
+        };
+        let prompt = request(a.target.clone(), "cancelled-composer");
+        let overlap = async {
+            timeout(DEADLINE, reached).await??;
+            let receipt =
+                timeout(DEADLINE, request(b.target.clone(), "independent-composer")).await??;
+            assert_eq!(receipt.target_instance, b.target.instance);
+            let observer = b.observation.as_mut().context("B observation")?;
+            timeout(DEADLINE, async {
+                loop {
+                    if let AcpSessionEvent::Completed { completed } =
+                        observer.recv().await.context("B ACP observation ended")?
+                    {
+                        ensure!(completed.run == receipt.run && completed.result.is_ok());
+                        return Ok::<_, anyhow::Error>(());
+                    }
+                }
+            })
+            .await??;
+            assert!(runtime.cancel_composer_operation("cancelled-composer"));
+            release.send(()).expect("ACP write still paused");
+            Ok::<_, anyhow::Error>(())
+        };
+        let (prompt, overlap) = tokio::join!(prompt, overlap);
+        overlap?;
+        assert!(prompt.is_err(), "cancelled ACP input was accepted");
+        assert!(
+            runtime
+                .store
+                .list_thread_attachments(&a.target.thread_id)
+                .await?
+                .is_empty()
+        );
+        let uploads = runtime
+            .store
+            .session_attachment_uploads_dir(&a.target.thread_id)?;
+        assert!(
+            tokio::fs::read_dir(uploads)
+                .await?
+                .next_entry()
+                .await?
+                .is_none()
+        );
+        let sent = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts")).await?;
+        assert_eq!(sent.lines().count(), 1, "{sent}");
+        assert!(sent.contains("independent-composer"), "{sent}");
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn acp_peer_titles_outrank_lists_and_survive_reopen_without_overriding_alias() -> Result<()> {
     let fixture = Fixture::new("session-titles").await?;
     let runtime = &fixture.runtime;

@@ -15,16 +15,6 @@ enum AttachmentModalityV1 {
     File,
 }
 
-impl From<crate::StudioAttachmentModality> for AttachmentModalityV1 {
-    fn from(value: crate::StudioAttachmentModality) -> Self {
-        match value {
-            crate::StudioAttachmentModality::Image => Self::Image,
-            crate::StudioAttachmentModality::Video => Self::Video,
-            crate::StudioAttachmentModality::File => Self::File,
-        }
-    }
-}
-
 impl From<AttachmentModalityV1> for crate::StudioAttachmentModality {
     fn from(value: AttachmentModalityV1) -> Self {
         match value {
@@ -93,33 +83,11 @@ impl IntoDomain<AttachmentCatalogV2> for AttachmentCatalogV2 {
         self
     }
 }
-fn from_domain(document: &AttachmentCatalog) -> AttachmentCatalogV2 {
-    AttachmentCatalogV2 {
-        thread_id: document.thread_id.clone(),
-        records: document
-            .records
-            .iter()
-            .map(|record| AttachmentRecordV1 {
-                id: record.id.clone(),
-                thread_id: record.thread_id.clone(),
-                modality: record.modality.into(),
-                media_type: record.media_type.clone(),
-                filename: record.filename.clone(),
-                blob_relative_path: record.blob_relative_path.clone(),
-                byte_size: record.byte_size,
-                content_sha256: record.content_sha256.clone(),
-                width: record.width,
-                height: record.height,
-                created_at: record.created_at,
-            })
-            .collect(),
-    }
-}
-
 impl From<AttachmentCatalogV2> for AttachmentCatalog {
     fn from(document: AttachmentCatalogV2) -> Self {
         Self {
-            schema_version: ATTACHMENT_CATALOG_SCHEMA_VERSION,
+            schema_version: 2,
+            host_authorizations: Vec::new(),
             thread_id: document.thread_id,
             records: document
                 .records
@@ -130,9 +98,11 @@ impl From<AttachmentCatalogV2> for AttachmentCatalog {
                     modality: record.modality.into(),
                     media_type: record.media_type,
                     filename: record.filename,
-                    blob_relative_path: record.blob_relative_path,
-                    byte_size: record.byte_size,
-                    content_sha256: record.content_sha256,
+                    storage: crate::AttachmentStorage::Snapshot {
+                        storage_path: record.blob_relative_path,
+                        byte_size: record.byte_size,
+                        content_sha256: record.content_sha256,
+                    },
                     width: record.width,
                     height: record.height,
                     created_at: record.created_at,
@@ -171,25 +141,51 @@ pub(super) fn decode_v2(path: &std::path::Path, content: &str) -> Result<Attachm
     Ok(loaded.document.into())
 }
 
+#[derive(Debug, Serialize, Deserialize, Versioned)]
+#[versioned(version = "3.0.0")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AttachmentCatalogV3 {
+    thread_id: String,
+    records: Vec<crate::AttachmentRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    host_authorizations: Vec<crate::HostAttachmentAuthorization>,
+}
+
 pub(super) fn decode(path: &std::path::Path, content: &str) -> Result<AttachmentCatalog> {
-    let target = crate::toml_schema::integer_version(AttachmentCatalogV2::VERSION)?;
+    let target = ATTACHMENT_CATALOG_SCHEMA_VERSION;
     let table = crate::toml_schema::parse(path, content, ENTITY, target)?;
-    if crate::toml_schema::integer_header(&table, VERSION_KEY) != Some(target) {
-        return Err(crate::toml_schema::migration_error(
+    match crate::toml_schema::integer_header(&table, VERSION_KEY) {
+        Some(2) => decode_v2(path, content),
+        Some(version) if version == target => {
+            let document: AttachmentCatalogV3 =
+                crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
+            Ok(AttachmentCatalog {
+                schema_version: target,
+                thread_id: document.thread_id,
+                records: document.records,
+                host_authorizations: document.host_authorizations,
+            })
+        }
+        version => Err(crate::toml_schema::migration_error(
             path,
             ENTITY,
-            Some(1),
-            2,
+            version,
+            target,
             "preflight",
-            anyhow::anyhow!("legacy attachment catalog requires explicit layout migration"),
-        ));
+            anyhow::anyhow!("unsupported attachment catalog schema"),
+        )),
     }
-    let document: AttachmentCatalogV2 =
-        crate::toml_schema::decode_current_table(path, table, ENTITY, VERSION_KEY)?;
-    Ok(document.into())
 }
+
 pub(super) fn encode(document: &AttachmentCatalog) -> Result<String> {
-    crate::toml_schema::encode(&from_domain(document), VERSION_KEY)
+    crate::toml_schema::encode(
+        &AttachmentCatalogV3 {
+            thread_id: document.thread_id.clone(),
+            records: document.records.clone(),
+            host_authorizations: document.host_authorizations.clone(),
+        },
+        VERSION_KEY,
+    )
 }
 
 #[cfg(test)]
@@ -199,6 +195,7 @@ mod tests {
     fn catalog() -> AttachmentCatalog {
         AttachmentCatalog {
             schema_version: 1,
+            host_authorizations: Vec::new(),
             thread_id: "thread-a".into(),
             records: vec![crate::studio::records::AttachmentRecord {
                 id: "attachment-a".into(),
@@ -206,9 +203,11 @@ mod tests {
                 modality: crate::StudioAttachmentModality::Image,
                 media_type: "image/png".into(),
                 filename: Some("image.png".into()),
-                blob_relative_path: "blobs/aa/blob".into(),
-                byte_size: 4,
-                content_sha256: "abcd".into(),
+                storage: crate::AttachmentStorage::Snapshot {
+                    storage_path: "blobs/aa/blob".into(),
+                    byte_size: 4,
+                    content_sha256: "abcd".into(),
+                },
                 width: Some(2),
                 height: Some(2),
                 created_at: 7,
@@ -221,7 +220,7 @@ mod tests {
         let expected = catalog();
         let encoded = encode(&expected)?;
         let table: toml::Table = toml::from_str(&encoded)?;
-        assert_eq!(table[VERSION_KEY].as_integer(), Some(2));
+        assert_eq!(table[VERSION_KEY].as_integer(), Some(3));
         let loaded = decode(std::path::Path::new("attachments.toml"), &encoded)?;
         assert_eq!(loaded.thread_id, expected.thread_id);
         assert_eq!(loaded.records, expected.records);

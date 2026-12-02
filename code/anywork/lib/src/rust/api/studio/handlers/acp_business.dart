@@ -7,6 +7,7 @@ import '../../../frb_generated.dart';
 import '../types/acp.dart';
 import '../types/acp_business.dart';
 import '../types/acp_business/content.dart';
+import '../types/attachment.dart';
 import '../types/delegation.dart';
 import '../types/error.dart';
 import '../types/mode_editor.dart';
@@ -33,6 +34,20 @@ Future<BridgeAcpRunId> promptAcpSession({
   required BridgeAcpPromptRequest request,
 }) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessPromptAcpSession(
   request: request,
+);
+
+/// Register the operation in the Client observation owner before awaiting this call.
+/// This receipt contains presentation metadata and a run identity, with no wire content blocks.
+Future<BridgeAcpComposerReceipt> acpSubmitComposer({
+  required BridgeAcpSessionTarget target,
+  required String operationId,
+  required String text,
+  required List<BridgeComposerAttachmentSource> attachments,
+}) => RustLib.instance.api.crateApiStudioHandlersAcpBusinessAcpSubmitComposer(
+  target: target,
+  operationId: operationId,
+  text: text,
+  attachments: attachments,
 );
 
 Future<BridgeAcpRunId> replaceAcpSession({

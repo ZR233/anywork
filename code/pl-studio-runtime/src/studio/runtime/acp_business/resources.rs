@@ -94,6 +94,8 @@ pub(crate) struct AcpResources {
     delivered_sequence: Arc<AtomicU64>,
     delivery_error: Arc<std::sync::Mutex<Option<String>>>,
     retained_observation: Mutex<Option<Observer>>,
+    pub(super) composer_receipts:
+        std::sync::Mutex<std::collections::VecDeque<(String, crate::AcpComposerReceipt)>>,
 }
 
 impl std::fmt::Debug for AcpResources {
@@ -150,6 +152,7 @@ impl AcpResources {
             delivered_sequence: Arc::new(AtomicU64::new(0)),
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
             retained_observation: Mutex::new(None),
+            composer_receipts: Default::default(),
         })
     }
 

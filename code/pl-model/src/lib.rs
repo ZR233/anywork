@@ -13,7 +13,8 @@
 //! 出现的 `pl-protocol` 类型，错误基础类型（`PureError`/`Result`）在根重导出，
 //! 消费方无需为命名完整签名而额外依赖 `pl-protocol`。
 
-pub use pl_model_wire::completion;
+pub use pl_model_wire::files::attachment_delivery;
+pub use pl_model_wire::{completion, files};
 pub mod config;
 pub mod model;
 pub mod protocol;

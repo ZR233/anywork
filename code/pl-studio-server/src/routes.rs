@@ -7,30 +7,29 @@ use axum::extract::{FromRequest, FromRequestParts, Multipart, Path, Query, Reque
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use futures::StreamExt;
 use pl_studio_runtime::mode::{ThreadModeDocument, ThreadModeId, WorkflowPreviewRequest};
 use pl_studio_runtime::{
     AccountDomainFrame, AccountObservationTarget, AcpAccountCatalog, AcpAuthCommandReply,
     AcpAuthSnapshot, AcpInstallCommandReply, AcpInstallSnapshot, AcpLocalDetectionCommandReply,
-    AcpLocalDetectionSnapshot, AdmitAttachmentDraftsRequest, AdmitAttachmentDraftsResponse,
-    CancelAcpAuthRequest, CancelAcpInstallRequest, CancelAcpLocalDetectionRequest,
-    CheckAcpInstallUpdateRequest, ContinuationOperationView, ContinueAcpAuthRequest,
-    ContinueThreadRequest, ContinueThreadResponse, CreateAccountRequest, CreateMcpDocumentRequest,
-    CreateThreadRequest, DelegationModelDetail, DelegationModelDetails, DelegationModelList,
-    DeleteMcpDocumentRequest, GetDelegationModelRequest, GetDelegationModelsRequest,
-    HealthResponse, ListDelegationModelsRequest, LspResetRequest, McpCatalogSnapshot,
-    McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope, OpenProjectRequest,
-    PatchAccountRequest, ReconnectThreadMcpRequest, RemoveAccountModelRequest,
+    AcpLocalDetectionSnapshot, CancelAcpAuthRequest, CancelAcpInstallRequest,
+    CancelAcpLocalDetectionRequest, CheckAcpInstallUpdateRequest, ContinuationOperationView,
+    ContinueAcpAuthRequest, ContinueThreadRequest, ContinueThreadResponse, CreateAccountRequest,
+    CreateMcpDocumentRequest, CreateThreadRequest, DelegationModelDetail, DelegationModelDetails,
+    DelegationModelList, DeleteMcpDocumentRequest, GetDelegationModelRequest,
+    GetDelegationModelsRequest, HealthResponse, ListDelegationModelsRequest, LspResetRequest,
+    McpCatalogSnapshot, McpDocumentCommitReceipt, McpDocumentContent, McpDocumentRef, McpScope,
+    OpenProjectRequest, PatchAccountRequest, ReconnectThreadMcpRequest, RemoveAccountModelRequest,
     RemoveAccountRequest, RemoveAcpAccountRequest, ResolveInteractionRequest,
     SetAccountBillingKindRequest, SetAccountModelAutoCompactRequest,
     SetAccountModelConnectionRequest, SetAccountModelEnabledRequest, SetDefaultAccountRequest,
     SetThreadModeRequest, SetThreadModelRouteRequest, SettingsCommandReply, SettingsStateResponse,
-    StartAcpAuthRequest, StartAcpInstallRequest, StartAcpLocalDetectionRequest, StopThreadRequest,
-    StopThreadResponse, StudioAttachmentAdmissionContext, StudioAttachmentDraftSource, StudioError,
+    StagedAttachmentRef, StartAcpAuthRequest, StartAcpInstallRequest,
+    StartAcpLocalDetectionRequest, StopThreadRequest, StopThreadResponse, StudioError,
     SubmitPromptRequest, SyncAccountModelsReply, SyncAccountModelsRequest, ThreadLspResetRequest,
     ThreadMcpStateSnapshot, ThreadModelRouteCommandReply, UpdateAcpAccountRequest,
     UpdateMcpDocumentRequest, UpdatePermissionSettingsRequest, UpdateSettingsFieldRequest,
 };
-use tokio::io::AsyncWriteExt;
 use utoipa::{IntoResponses, OpenApi};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
@@ -53,9 +52,7 @@ use pl_studio_runtime::{
 )]
 struct StudioApi;
 
-const MAX_MULTIPART_BODY_BYTES: usize = 200 * 1024 * 1024;
-const MAX_MULTIPART_FILE_BYTES: usize = 50 * 1024 * 1024;
-const MAX_MULTIPART_FILES: usize = 16;
+const MAX_COMPOSER_UPLOAD_BYTES: usize = 200 * 1024 * 1024;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -320,8 +317,8 @@ pub(crate) fn parse_product_topic(
 
 pub(crate) fn api_router() -> OpenApiRouter<AppState> {
     let attachment_upload = OpenApiRouter::new()
-        .routes(routes!(upload_attachment_drafts))
-        .layer(DefaultBodyLimit::max(MAX_MULTIPART_BODY_BYTES));
+        .routes(routes!(stage_composer_attachment))
+        .layer(DefaultBodyLimit::max(MAX_COMPOSER_UPLOAD_BYTES));
     OpenApiRouter::with_openapi(StudioApi::openapi())
         .routes(routes!(health))
         .routes(routes!(read_state))
@@ -371,9 +368,7 @@ pub(crate) fn api_router() -> OpenApiRouter<AppState> {
         .routes(routes!(timeline::feed_meta))
         .routes(routes!(timeline::close_feed))
         .routes(routes!(submit_prompt))
-        .routes(routes!(admit_attachment_drafts))
-        .routes(routes!(remove_attachment_draft))
-        .routes(routes!(read_attachment_draft))
+        .routes(routes!(cancel_composer_upload))
         .routes(routes!(read_thread_attachment))
         .routes(routes!(resolve_interaction))
         .routes(routes!(continue_thread))
@@ -855,156 +850,125 @@ async fn read_continuation_operation(
     ))
 }
 
-#[utoipa::path(post, path = "/api/v1/attachments/drafts", operation_id = "attachment.admit", request_body = AdmitAttachmentDraftsRequest, responses(StudioApiErrors, (status = 200, body = AdmitAttachmentDraftsResponse)))]
-async fn admit_attachment_drafts(
-    State(state): State<AppState>,
-    ApiJson(request): ApiJson<AdmitAttachmentDraftsRequest>,
-) -> Result<impl IntoResponse, ApiError> {
-    if request
-        .sources
-        .iter()
-        .any(|source| !matches!(source, StudioAttachmentDraftSource::RemoteUrl { .. }))
-    {
-        return Err(ApiError(StudioError::invalid_argument(
-            "JSON attachment admission accepts only remoteUrl sources; local files use multipart upload",
-        )));
-    }
-    Ok(Json(
-        state
-            .runtime
-            .admit_attachment_drafts(request)
-            .await
-            .map_err(ApiError::from)?,
-    ))
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttachmentUploadQuery {
+    filename: Option<String>,
 }
 
-#[utoipa::path(post, path = "/api/v1/attachments/drafts/upload", operation_id = "attachment.upload", responses(StudioApiErrors, (status = 200, body = AdmitAttachmentDraftsResponse)))]
-async fn upload_attachment_drafts(
+#[utoipa::path(put, path = "/api/v1/composer/operations/{operation_id}/attachments/{slot}", operation_id = "attachment.stageComposer", params(("operation_id" = String, Path), ("slot" = usize, Path), ("filename" = Option<String>, Query)), responses(StudioApiErrors, (status = 200, body = StagedAttachmentRef)))]
+async fn stage_composer_attachment(
     State(state): State<AppState>,
-    mut multipart: Multipart,
-) -> Result<impl IntoResponse, ApiError> {
-    let upload_dir = tempfile::Builder::new()
-        .prefix("anywork-http-attachments-")
-        .tempdir()
-        .map_err(anyhow::Error::from)
-        .map_err(ApiError::from)?;
-    let mut context = None;
-    let mut sources = Vec::new();
-
-    while let Some(mut field) = multipart
-        .next_field()
+    Path((operation_id, slot)): Path<(String, usize)>,
+    Query(query): Query<AttachmentUploadQuery>,
+    request: Request,
+) -> Result<Json<StagedAttachmentRef>, ApiError> {
+    let multipart = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|header| header.to_str().ok())
+        .is_some_and(|media| {
+            media
+                .split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("multipart/form-data"))
+        });
+    let mut upload = state
+        .runtime
+        .begin_composer_attachment_upload(operation_id, slot)
         .await
-        .map_err(|_| invalid_multipart())?
-    {
-        match field.name() {
-            Some("context") => {
-                if context.is_some() || !sources.is_empty() {
-                    return Err(invalid_multipart());
-                }
-                let text = field.text().await.map_err(|_| invalid_multipart())?;
-                context = Some(
-                    serde_json::from_str::<StudioAttachmentAdmissionContext>(&text)
-                        .map_err(|_| invalid_multipart())?,
-                );
+        .map_err(ApiError::from)?;
+    let cancellation = upload.cancellation();
+    let receive = async {
+        let mut written = 0;
+        let filename = if multipart {
+            let mut multipart = Multipart::from_request(request, &state)
+                .await
+                .map_err(|_| invalid_upload("invalid multipart attachment body"))?;
+            let mut field = multipart
+                .next_field()
+                .await
+                .map_err(|_| invalid_upload("invalid multipart attachment body"))?
+                .filter(|field| field.name() == Some("file"))
+                .ok_or_else(|| invalid_upload("multipart attachment requires one file field"))?;
+            let filename = field.file_name().map(str::to_owned).or(query.filename);
+            while let Some(chunk) = field
+                .chunk()
+                .await
+                .map_err(|_| invalid_upload("invalid multipart attachment body"))?
+            {
+                write_upload_chunk(&mut upload, &mut written, &chunk).await?;
             }
-            Some("file") => {
-                let admission_context = context.clone().ok_or_else(invalid_multipart)?;
-                if sources.len() >= MAX_MULTIPART_FILES {
-                    return Err(ApiError(StudioError::invalid_argument(
-                        "multipart attachment file count exceeds the server limit",
-                    )));
-                }
-                let filename = field
-                    .file_name()
-                    .and_then(safe_upload_filename)
-                    .ok_or_else(invalid_multipart)?;
-                let path = upload_dir
-                    .path()
-                    .join(format!("{:02}-{filename}", sources.len()));
-                let source = StudioAttachmentDraftSource::LocalFile {
-                    path: path.to_string_lossy().to_string(),
-                };
-                let mut predicted = sources.clone();
-                predicted.push(source.clone());
-                state
-                    .runtime
-                    .preflight_attachment_drafts(&AdmitAttachmentDraftsRequest {
-                        context: admission_context,
-                        sources: predicted,
-                    })
-                    .await
-                    .map_err(ApiError::from)?;
-
-                let mut file = tokio::fs::File::create(&path)
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .map_err(ApiError::from)?;
-                let mut written = 0_usize;
-                while let Some(chunk) = field.chunk().await.map_err(|_| invalid_multipart())? {
-                    written = written.saturating_add(chunk.len());
-                    if written > MAX_MULTIPART_FILE_BYTES {
-                        return Err(ApiError(StudioError::invalid_argument(
-                            "multipart attachment file exceeds the server limit",
-                        )));
-                    }
-                    file.write_all(&chunk)
-                        .await
-                        .map_err(anyhow::Error::from)
-                        .map_err(ApiError::from)?;
-                }
-                file.flush()
-                    .await
-                    .map_err(anyhow::Error::from)
-                    .map_err(ApiError::from)?;
-                sources.push(source);
+            // The field retains the parser lease after its body has been consumed.
+            drop(field);
+            if multipart
+                .next_field()
+                .await
+                .map_err(|_| invalid_upload("invalid multipart attachment body"))?
+                .is_some()
+            {
+                return Err(invalid_upload(
+                    "multipart attachment requires one file field",
+                ));
             }
-            _ => return Err(invalid_multipart()),
-        }
-    }
-
-    let request = AdmitAttachmentDraftsRequest {
-        context: context.ok_or_else(invalid_multipart)?,
-        sources,
+            filename
+        } else {
+            let mut chunks = request.into_body().into_data_stream();
+            while let Some(chunk) = chunks.next().await {
+                let chunk = chunk.map_err(|_| invalid_upload("attachment upload stream failed"))?;
+                write_upload_chunk(&mut upload, &mut written, &chunk).await?;
+            }
+            query.filename
+        };
+        let filename = filename
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "attachment".into());
+        upload
+            .finish(filename)
+            .await
+            .map(Json)
+            .map_err(ApiError::from)
     };
-    Ok(Json(
-        state
-            .runtime
-            .admit_attachment_drafts(request)
-            .await
-            .map_err(ApiError::from)?,
-    ))
-}
-
-#[utoipa::path(delete, path = "/api/v1/attachments/drafts/{draft_id}", operation_id = "attachment.removeDraft", params(("draft_id" = String, Path)), responses(StudioApiErrors, (status = 204)))]
-async fn remove_attachment_draft(
-    State(state): State<AppState>,
-    Path(draft_id): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    if !state
-        .runtime
-        .remove_attachment_draft(draft_id)
-        .await
-        .map_err(ApiError::from)?
-    {
-        return Err(ApiError(StudioError::not_found("AttachmentDraft")));
+    tokio::select! {
+        biased;
+        _ = cancellation.cancelled() => Err(invalid_upload("attachment upload cancelled or expired")),
+        _ = state.shutdown.cancelled() => Err(invalid_upload("Studio is closing")),
+        result = receive => result,
     }
-    Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/api/v1/attachments/drafts/{draft_id}", operation_id = "attachment.readDraft", params(("draft_id" = String, Path)), responses(StudioApiErrors, (status = 200, content_type = "application/octet-stream")))]
-async fn read_attachment_draft(
+async fn write_upload_chunk(
+    upload: &mut pl_studio_runtime::ComposerAttachmentUpload,
+    written: &mut usize,
+    chunk: &[u8],
+) -> Result<(), ApiError> {
+    *written = written.saturating_add(chunk.len());
+    if *written > MAX_COMPOSER_UPLOAD_BYTES {
+        return Err(invalid_upload("attachment upload exceeds the server limit"));
+    }
+    upload.write(chunk).await.map_err(ApiError::from)
+}
+
+#[utoipa::path(delete, path = "/api/v1/composer/operations/{operation_id}/attachments", operation_id = "attachment.cancelComposer", params(("operation_id" = String, Path)), request_body = StagedAttachmentRef, responses(StudioApiErrors, (status = 204)))]
+async fn cancel_composer_upload(
     State(state): State<AppState>,
-    Path(draft_id): Path<String>,
-) -> Result<impl IntoResponse, ApiError> {
-    let bytes = state
+    Path(operation_id): Path<String>,
+    ApiJson(reference): ApiJson<StagedAttachmentRef>,
+) -> Result<StatusCode, ApiError> {
+    if state
         .runtime
-        .read_attachment_draft(draft_id)
-        .await
-        .map_err(ApiError::from)?;
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        Bytes::from(bytes),
-    ))
+        .cancel_composer_upload(&operation_id, &reference.source_ref)
+    {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError(StudioError::not_found(
+            "staged attachment operation",
+        )))
+    }
+}
+
+fn invalid_upload(message: &'static str) -> ApiError {
+    ApiError(StudioError::invalid_argument(message))
 }
 
 #[utoipa::path(get, path = "/api/v1/threads/{thread_id}/attachments/{attachment_id}", operation_id = "attachment.readThread", params(("thread_id" = String, Path), ("attachment_id" = String, Path)), responses(StudioApiErrors, (status = 200, content_type = "application/octet-stream")))]
@@ -1021,29 +985,6 @@ async fn read_thread_attachment(
         [(header::CONTENT_TYPE, "application/octet-stream")],
         Bytes::from(bytes),
     ))
-}
-
-fn invalid_multipart() -> ApiError {
-    ApiError(StudioError::invalid_argument(
-        "invalid multipart attachment admission body",
-    ))
-}
-
-fn safe_upload_filename(filename: &str) -> Option<String> {
-    let filename = std::path::Path::new(filename).file_name()?.to_str()?;
-    let sanitized = filename
-        .chars()
-        .take(120)
-        .map(|character| {
-            if character.is_alphanumeric() || matches!(character, '.' | '-' | '_' | ' ') {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    let sanitized = sanitized.trim().trim_matches('.');
-    (!sanitized.is_empty()).then(|| sanitized.to_string())
 }
 
 #[utoipa::path(put, path = "/api/v1/interactions/{interaction_id}/resolution", operation_id = "interaction.respond", params(("interaction_id" = String, Path)), request_body = ResolveInteractionRequest, responses(StudioApiErrors, (status = 200)))]

@@ -1,7 +1,5 @@
 //! Canonical completion 请求、builder 与模型能力校验。
 
-use serde::{Deserialize, Serialize};
-
 use crate::completion::tool_schema::{ToolProjection, provider_compatible_tool};
 use crate::completion::usage::ReasoningConfig;
 use crate::completion::{AttachmentModality, ContentPart, Message, ModelContextItem, ToolSpec};
@@ -41,7 +39,10 @@ pub struct CompletionRequest {
     pub system_prompt: Option<SystemPrompt>,
     pub input: Vec<ModelContextItem>,
     pub attachments: Vec<super::AttachmentInput>,
-    pub prepared_content: Vec<ResolvedAttachment>,
+    /// Explicit current-user item indices. `None` uses the last user item for SDK callers.
+    pub attachment_first_send_items: Option<Vec<usize>>,
+    /// Ephemeral protocol output by `(input item, content part)`.
+    pub wire_parts: std::collections::BTreeMap<(usize, usize), crate::files::WirePart>,
     pub replay_spans: Vec<super::replay::ReplaySpan>,
     pub tools: Vec<ToolSpec>,
     pub tool_choice: String,
@@ -50,25 +51,6 @@ pub struct CompletionRequest {
     pub max_tokens: Option<u64>,
     pub reasoning: Option<ReasoningConfig>,
     pub service_tier: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ResolvedAttachment {
-    pub attachment_id: String,
-    pub modality: AttachmentModality,
-    pub media_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub filename: Option<String>,
-    pub sources: Vec<AttachmentRepresentation>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase")]
-pub enum AttachmentRepresentation {
-    DataUrl { base64: String },
-    RemoteUrl { url: String },
-    ProviderFile { file_id: String },
 }
 
 fn default_tool_choice() -> String {
@@ -225,7 +207,8 @@ impl CompletionRequest {
             request: CompletionRequest {
                 system_prompt: None,
                 input: Vec::new(),
-                prepared_content: Vec::new(),
+                attachment_first_send_items: None,
+                wire_parts: Default::default(),
                 replay_spans: Vec::new(),
                 attachments: Vec::new(),
                 tools: Vec::new(),
@@ -254,39 +237,47 @@ impl CompletionRequest {
         base: &crate::model::CodexModel,
         capabilities: &ModelCapabilities,
     ) -> pl_protocol::Result<()> {
+        self.validate_with_attachment_policy(base, capabilities, false)
+    }
+
+    /// File method negotiation owns media capability checks when raw inputs are provided.
+    #[doc(hidden)]
+    pub fn validate_with_attachment_policy(
+        &self,
+        base: &crate::model::CodexModel,
+        capabilities: &ModelCapabilities,
+        negotiated_attachments: bool,
+    ) -> pl_protocol::Result<()> {
         let model = &base.slug;
-        let declared = self
-            .attachments
-            .iter()
-            .map(|input| ResolvedAttachment {
-                attachment_id: input.attachment_id.clone(),
-                modality: input.modality,
-                media_type: input.media_type.clone(),
-                filename: input.filename.clone(),
-                sources: Vec::new(),
-            })
-            .chain(self.prepared_content.iter().cloned())
-            .collect::<Vec<_>>();
-        let requirements = RequestRequirements::from_input(&self.input, &declared)?;
+        let requirements = RequestRequirements::from_input(&self.input, &self.attachments)?;
         if requirements.text && !capabilities.supports_input_modality(ModelModality::Text) {
             return Err(PureError::ConfigError(format!(
                 "model {} does not support text input",
                 model
             )));
         }
-        if requirements.image && !capabilities.supports_input_modality(ModelModality::Image) {
+        if !negotiated_attachments
+            && requirements.image
+            && !capabilities.supports_input_modality(ModelModality::Image)
+        {
             return Err(PureError::ConfigError(format!(
                 "model {} does not support image input",
                 model
             )));
         }
-        if requirements.video && !capabilities.supports_input_modality(ModelModality::Video) {
+        if !negotiated_attachments
+            && requirements.video
+            && !capabilities.supports_input_modality(ModelModality::Video)
+        {
             return Err(PureError::ConfigError(format!(
                 "model {} does not support video input",
                 model
             )));
         }
-        if requirements.file && !capabilities.supports_input_modality(ModelModality::File) {
+        if !negotiated_attachments
+            && requirements.file
+            && !capabilities.supports_input_modality(ModelModality::File)
+        {
             return Err(PureError::ConfigError(format!(
                 "model {} does not support file input",
                 model
@@ -365,7 +356,7 @@ struct RequestRequirements {
 impl RequestRequirements {
     fn from_input(
         input: &[ModelContextItem],
-        prepared_content: &[ResolvedAttachment],
+        attachments: &[super::AttachmentInput],
     ) -> pl_protocol::Result<Self> {
         let mut requirements = Self::default();
         for item in input {
@@ -374,7 +365,8 @@ impl RequestRequirements {
                     requirements.record_attachment(
                         &item.attachment.id,
                         item.attachment.modality,
-                        prepared_content,
+                        &item.attachment.media_type,
+                        attachments,
                     )?;
                 }
                 continue;
@@ -392,12 +384,14 @@ impl RequestRequirements {
                     ContentPart::Attachment {
                         attachment_id,
                         modality,
+                        media_type,
                         ..
                     } => {
                         requirements.record_attachment(
                             attachment_id,
                             *modality,
-                            prepared_content,
+                            media_type,
+                            attachments,
                         )?;
                     }
                 }
@@ -410,26 +404,91 @@ impl RequestRequirements {
         &mut self,
         attachment_id: &str,
         modality: AttachmentModality,
-        prepared_content: &[ResolvedAttachment],
+        media_type: &str,
+        attachments: &[super::AttachmentInput],
     ) -> pl_protocol::Result<()> {
         match modality {
             AttachmentModality::Image => self.image = true,
             AttachmentModality::Video => self.video = true,
             AttachmentModality::File => self.file = true,
         }
-        let prepared = prepared_content
+        let mut matching = attachments
             .iter()
-            .find(|media| media.attachment_id == attachment_id)
-            .ok_or_else(|| {
-                PureError::ConfigError(format!(
-                    "attachment {attachment_id} must be prepared before model request"
-                ))
-            })?;
-        if prepared.modality != modality {
+            .filter(|media| media.attachment_id == attachment_id);
+        let metadata = matching.next().ok_or_else(|| {
+            PureError::ConfigError(format!(
+                "attachment {attachment_id} must have metadata before model request"
+            ))
+        })?;
+        if matching.next().is_some() {
             return Err(PureError::ConfigError(format!(
-                "attachment {attachment_id} modality does not match prepared media"
+                "attachment {attachment_id} must have exactly one metadata entry"
+            )));
+        }
+        if metadata.modality != modality {
+            return Err(PureError::ConfigError(format!(
+                "attachment {attachment_id} modality does not match attachment metadata"
+            )));
+        }
+        if metadata.media_type != media_type {
+            return Err(PureError::ConfigError(format!(
+                "attachment {attachment_id} media type does not match attachment metadata"
             )));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::completion::{AttachmentInput, AttachmentSource, MessageContent, MessageRole};
+    use crate::model::ModelDefinition;
+
+    #[test]
+    fn negotiated_media_still_requires_unique_matching_metadata() {
+        let model = ModelDefinition::compatible("metadata-contract");
+        let attachment = AttachmentInput {
+            attachment_id: "image".into(),
+            modality: AttachmentModality::Image,
+            media_type: "image/png".into(),
+            filename: None,
+            source: AttachmentSource::Location,
+        };
+        let mut request = CompletionRequest::builder()
+            .messages(vec![Message {
+                role: MessageRole::User,
+                content: MessageContent::new(vec![ContentPart::Attachment {
+                    attachment_id: "image".into(),
+                    modality: AttachmentModality::Image,
+                    media_type: "image/png".into(),
+                    filename: None,
+                }]),
+                presentation: Default::default(),
+                reasoning_content: None,
+                tool_calls: None,
+                tool_result: None,
+                metadata: Default::default(),
+            }])
+            .build();
+        let validate = |request: &CompletionRequest| {
+            request.validate_with_attachment_policy(&model.base, &model.extra.capabilities, true)
+        };
+        assert!(validate(&request).is_err(), "missing metadata");
+        request.attachments = vec![attachment.clone()];
+        validate(&request).unwrap();
+        assert!(
+            request
+                .validate_against(&model.base, &model.extra.capabilities)
+                .is_err()
+        );
+        request.attachments[0].modality = AttachmentModality::File;
+        assert!(validate(&request).is_err(), "conflicting modality");
+        request.attachments[0] = attachment.clone();
+        request.attachments[0].media_type = "application/pdf".into();
+        assert!(validate(&request).is_err(), "conflicting media type");
+        request.attachments[0] = attachment.clone();
+        request.attachments.push(attachment);
+        assert!(validate(&request).is_err(), "duplicate identity");
     }
 }

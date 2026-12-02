@@ -6,13 +6,13 @@ import '../domain/draft_owners.dart';
 
 /// Internal attachment/frozen-submission coordination, never exported to UI.
 abstract interface class DraftAttachmentOperations
-    implements AttachmentDraftsOwner {
+    implements AttachmentReferencesOwner {
   void sealAdmissions();
   Future<T> runLocked<T>(String targetKey, Future<T> Function() action);
   Future<void> admitThread({
     required String threadId,
     required ComposerDraftBinding binding,
-    required List<AttachmentDraftSource> sources,
+    required List<AttachmentSource> sources,
     required String? workspaceId,
   });
   Future<void> removeThreadDraft({
@@ -35,7 +35,7 @@ abstract interface class DraftAttachmentOperations
     required ComposerDraftBinding destination,
     required String Function() text,
     required bool Function() isCurrent,
-    List<AttachmentDraftView>? frozenAttachments,
+    List<AttachmentRef>? frozenAttachments,
   });
   void retainFrozen({
     required OperationId operationId,

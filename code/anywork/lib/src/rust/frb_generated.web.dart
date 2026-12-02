@@ -437,6 +437,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAttachmentFallbackReason
+  dco_decode_box_autoadd_bridge_acp_attachment_fallback_reason(dynamic raw);
+
+  @protected
   BridgeAcpAuthActiveOperation
   dco_decode_box_autoadd_bridge_acp_auth_active_operation(dynamic raw);
 
@@ -768,8 +772,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAgentState dco_decode_box_autoadd_bridge_agent_state(dynamic raw);
 
   @protected
-  BridgeAttachmentAdmissionContext
-  dco_decode_box_autoadd_bridge_attachment_admission_context(dynamic raw);
+  BridgeAttachmentDomain dco_decode_box_autoadd_bridge_attachment_domain(
+    dynamic raw,
+  );
 
   @protected
   BridgeAutoCompactIntent dco_decode_box_autoadd_bridge_auto_compact_intent(
@@ -1248,6 +1253,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_box_autoadd_bridge_thread_activity_tool_entry(dynamic raw);
 
   @protected
+  BridgeThreadAttachmentLocation
+  dco_decode_box_autoadd_bridge_thread_attachment_location(dynamic raw);
+
+  @protected
   BridgeThreadDirectoryFrame
   dco_decode_box_autoadd_bridge_thread_directory_frame(dynamic raw);
 
@@ -1685,6 +1694,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpAnnotations dco_decode_bridge_acp_annotations(dynamic raw);
 
   @protected
+  BridgeAcpAttachmentDelivery dco_decode_bridge_acp_attachment_delivery(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAcpAttachmentFallbackReason
+  dco_decode_bridge_acp_attachment_fallback_reason(dynamic raw);
+
+  @protected
   BridgeAcpAuthAccount dco_decode_bridge_acp_auth_account(dynamic raw);
 
   @protected
@@ -1755,6 +1773,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpCompletedRun dco_decode_bridge_acp_completed_run(dynamic raw);
+
+  @protected
+  BridgeAcpComposerReceipt dco_decode_bridge_acp_composer_receipt(dynamic raw);
 
   @protected
   BridgeAcpConfigCategory dco_decode_bridge_acp_config_category(dynamic raw);
@@ -2082,6 +2103,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeAcpStringField dco_decode_bridge_acp_string_field(dynamic raw);
 
   @protected
+  BridgeAcpSubmittedAttachment dco_decode_bridge_acp_submitted_attachment(
+    dynamic raw,
+  );
+
+  @protected
   BridgeAcpTextPerformance dco_decode_bridge_acp_text_performance(dynamic raw);
 
   @protected
@@ -2213,19 +2239,16 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_bridge_archive_thread_command_reply(dynamic raw);
 
   @protected
-  BridgeAttachmentAdmissionContext
-  dco_decode_bridge_attachment_admission_context(dynamic raw);
-
-  @protected
-  BridgeAttachmentDraft dco_decode_bridge_attachment_draft(dynamic raw);
-
-  @protected
-  BridgeAttachmentDraftSource dco_decode_bridge_attachment_draft_source(
-    dynamic raw,
-  );
+  BridgeAttachmentDomain dco_decode_bridge_attachment_domain(dynamic raw);
 
   @protected
   BridgeAttachmentModality dco_decode_bridge_attachment_modality(dynamic raw);
+
+  @protected
+  BridgeAttachmentRecord dco_decode_bridge_attachment_record(dynamic raw);
+
+  @protected
+  BridgeAttachmentStorage dco_decode_bridge_attachment_storage(dynamic raw);
 
   @protected
   BridgeAutoCompactIntent dco_decode_bridge_auto_compact_intent(dynamic raw);
@@ -2411,6 +2434,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeCommandEffectPoint dco_decode_bridge_command_effect_point(dynamic raw);
+
+  @protected
+  BridgeComposerAttachmentSource dco_decode_bridge_composer_attachment_source(
+    dynamic raw,
+  );
 
   @protected
   BridgeConnectionModeDescriptor dco_decode_bridge_connection_mode_descriptor(
@@ -3233,6 +3261,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadAttachmentLocation dco_decode_bridge_thread_attachment_location(
+    dynamic raw,
+  );
+
+  @protected
   BridgeThreadDirectoryFilter dco_decode_bridge_thread_directory_filter(
     dynamic raw,
   );
@@ -3852,6 +3885,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpSubmittedAttachment>
+  dco_decode_list_bridge_acp_submitted_attachment(dynamic raw);
+
+  @protected
   List<BridgeAcpToolContent> dco_decode_list_bridge_acp_tool_content(
     dynamic raw,
   );
@@ -3888,13 +3925,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<BridgeAttachmentDraft> dco_decode_list_bridge_attachment_draft(
+  List<BridgeAttachmentRecord> dco_decode_list_bridge_attachment_record(
     dynamic raw,
   );
-
-  @protected
-  List<BridgeAttachmentDraftSource>
-  dco_decode_list_bridge_attachment_draft_source(dynamic raw);
 
   @protected
   List<BridgeBodyRef> dco_decode_list_bridge_body_ref(dynamic raw);
@@ -3927,6 +3960,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<BridgeChildInteractionSummary>
   dco_decode_list_bridge_child_interaction_summary(dynamic raw);
+
+  @protected
+  List<BridgeComposerAttachmentSource>
+  dco_decode_list_bridge_composer_attachment_source(dynamic raw);
 
   @protected
   List<BridgeConnectionModeDescriptor>
@@ -4246,6 +4283,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAttachmentFallbackReason?
+  dco_decode_opt_box_autoadd_bridge_acp_attachment_fallback_reason(dynamic raw);
+
+  @protected
   BridgeAcpAuthActiveOperation?
   dco_decode_opt_box_autoadd_bridge_acp_auth_active_operation(dynamic raw);
 
@@ -4381,6 +4422,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAgentExecution? dco_decode_opt_box_autoadd_bridge_agent_execution(
+    dynamic raw,
+  );
+
+  @protected
+  BridgeAttachmentDomain? dco_decode_opt_box_autoadd_bridge_attachment_domain(
     dynamic raw,
   );
 
@@ -4579,6 +4625,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   dco_decode_opt_box_autoadd_bridge_thread_activity_tool_entry(dynamic raw);
 
   @protected
+  BridgeThreadAttachmentLocation?
+  dco_decode_opt_box_autoadd_bridge_thread_attachment_location(dynamic raw);
+
+  @protected
   BridgeThreadDirectoryFrame?
   dco_decode_opt_box_autoadd_bridge_thread_directory_frame(dynamic raw);
 
@@ -4762,6 +4812,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<BridgeUserQuestionOption>?
   dco_decode_opt_list_bridge_user_question_option(dynamic raw);
+
+  @protected
+  Uint8List? dco_decode_opt_list_prim_u_8_strict(dynamic raw);
 
   @protected
   ProjectDto dco_decode_project_dto(dynamic raw);
@@ -5188,6 +5241,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAttachmentFallbackReason
+  sse_decode_box_autoadd_bridge_acp_attachment_fallback_reason(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpAuthActiveOperation
   sse_decode_box_autoadd_bridge_acp_auth_active_operation(
     SseDeserializer deserializer,
@@ -5575,8 +5634,7 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  BridgeAttachmentAdmissionContext
-  sse_decode_box_autoadd_bridge_attachment_admission_context(
+  BridgeAttachmentDomain sse_decode_box_autoadd_bridge_attachment_domain(
     SseDeserializer deserializer,
   );
 
@@ -6203,6 +6261,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadAttachmentLocation
+  sse_decode_box_autoadd_bridge_thread_attachment_location(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeThreadDirectoryFrame
   sse_decode_box_autoadd_bridge_thread_directory_frame(
     SseDeserializer deserializer,
@@ -6770,6 +6834,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAttachmentDelivery sse_decode_bridge_acp_attachment_delivery(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpAttachmentFallbackReason
+  sse_decode_bridge_acp_attachment_fallback_reason(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpAuthAccount sse_decode_bridge_acp_auth_account(
     SseDeserializer deserializer,
   );
@@ -6866,6 +6941,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAcpCompletedRun sse_decode_bridge_acp_completed_run(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAcpComposerReceipt sse_decode_bridge_acp_composer_receipt(
     SseDeserializer deserializer,
   );
 
@@ -7311,6 +7391,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpSubmittedAttachment sse_decode_bridge_acp_submitted_attachment(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpTextPerformance sse_decode_bridge_acp_text_performance(
     SseDeserializer deserializer,
   );
@@ -7484,21 +7569,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   sse_decode_bridge_archive_thread_command_reply(SseDeserializer deserializer);
 
   @protected
-  BridgeAttachmentAdmissionContext
-  sse_decode_bridge_attachment_admission_context(SseDeserializer deserializer);
-
-  @protected
-  BridgeAttachmentDraft sse_decode_bridge_attachment_draft(
-    SseDeserializer deserializer,
-  );
-
-  @protected
-  BridgeAttachmentDraftSource sse_decode_bridge_attachment_draft_source(
+  BridgeAttachmentDomain sse_decode_bridge_attachment_domain(
     SseDeserializer deserializer,
   );
 
   @protected
   BridgeAttachmentModality sse_decode_bridge_attachment_modality(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAttachmentRecord sse_decode_bridge_attachment_record(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAttachmentStorage sse_decode_bridge_attachment_storage(
     SseDeserializer deserializer,
   );
 
@@ -7740,6 +7826,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeCommandEffectPoint sse_decode_bridge_command_effect_point(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeComposerAttachmentSource sse_decode_bridge_composer_attachment_source(
     SseDeserializer deserializer,
   );
 
@@ -8768,6 +8859,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadAttachmentLocation sse_decode_bridge_thread_attachment_location(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeThreadDirectoryFilter sse_decode_bridge_thread_directory_filter(
     SseDeserializer deserializer,
   );
@@ -9515,6 +9611,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<BridgeAcpSubmittedAttachment>
+  sse_decode_list_bridge_acp_submitted_attachment(SseDeserializer deserializer);
+
+  @protected
   List<BridgeAcpToolContent> sse_decode_list_bridge_acp_tool_content(
     SseDeserializer deserializer,
   );
@@ -9555,13 +9655,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  List<BridgeAttachmentDraft> sse_decode_list_bridge_attachment_draft(
+  List<BridgeAttachmentRecord> sse_decode_list_bridge_attachment_record(
     SseDeserializer deserializer,
   );
-
-  @protected
-  List<BridgeAttachmentDraftSource>
-  sse_decode_list_bridge_attachment_draft_source(SseDeserializer deserializer);
 
   @protected
   List<BridgeBodyRef> sse_decode_list_bridge_body_ref(
@@ -9602,6 +9698,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<BridgeChildInteractionSummary>
   sse_decode_list_bridge_child_interaction_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BridgeComposerAttachmentSource>
+  sse_decode_list_bridge_composer_attachment_source(
     SseDeserializer deserializer,
   );
 
@@ -9995,6 +10097,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeAcpAttachmentFallbackReason?
+  sse_decode_opt_box_autoadd_bridge_acp_attachment_fallback_reason(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeAcpAuthActiveOperation?
   sse_decode_opt_box_autoadd_bridge_acp_auth_active_operation(
     SseDeserializer deserializer,
@@ -10168,6 +10276,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeAgentExecution? sse_decode_opt_box_autoadd_bridge_agent_execution(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeAttachmentDomain? sse_decode_opt_box_autoadd_bridge_attachment_domain(
     SseDeserializer deserializer,
   );
 
@@ -10424,6 +10537,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  BridgeThreadAttachmentLocation?
+  sse_decode_opt_box_autoadd_bridge_thread_attachment_location(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   BridgeThreadDirectoryFrame?
   sse_decode_opt_box_autoadd_bridge_thread_directory_frame(
     SseDeserializer deserializer,
@@ -10655,6 +10774,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   List<BridgeUserQuestionOption>?
   sse_decode_opt_list_bridge_user_question_option(SseDeserializer deserializer);
+
+  @protected
+  Uint8List? sse_decode_opt_list_prim_u_8_strict(SseDeserializer deserializer);
 
   @protected
   ProjectDto sse_decode_project_dto(SseDeserializer deserializer);
@@ -11159,6 +11281,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_acp_attachment_fallback_reason(
+    BridgeAcpAttachmentFallbackReason self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_acp_auth_active_operation(
     BridgeAcpAuthActiveOperation self,
     SseSerializer serializer,
@@ -11603,8 +11731,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_box_autoadd_bridge_attachment_admission_context(
-    BridgeAttachmentAdmissionContext self,
+  void sse_encode_box_autoadd_bridge_attachment_domain(
+    BridgeAttachmentDomain self,
     SseSerializer serializer,
   );
 
@@ -12293,6 +12421,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_bridge_thread_attachment_location(
+    BridgeThreadAttachmentLocation self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_bridge_thread_directory_frame(
     BridgeThreadDirectoryFrame self,
     SseSerializer serializer,
@@ -12938,6 +13072,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_attachment_delivery(
+    BridgeAcpAttachmentDelivery self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_attachment_fallback_reason(
+    BridgeAcpAttachmentFallbackReason self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_auth_account(
     BridgeAcpAuthAccount self,
     SseSerializer serializer,
@@ -13054,6 +13200,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_acp_completed_run(
     BridgeAcpCompletedRun self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_acp_composer_receipt(
+    BridgeAcpComposerReceipt self,
     SseSerializer serializer,
   );
 
@@ -13589,6 +13741,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_acp_submitted_attachment(
+    BridgeAcpSubmittedAttachment self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_acp_text_performance(
     BridgeAcpTextPerformance self,
     SseSerializer serializer,
@@ -13805,26 +13963,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_bridge_attachment_admission_context(
-    BridgeAttachmentAdmissionContext self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_attachment_draft(
-    BridgeAttachmentDraft self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_bridge_attachment_draft_source(
-    BridgeAttachmentDraftSource self,
+  void sse_encode_bridge_attachment_domain(
+    BridgeAttachmentDomain self,
     SseSerializer serializer,
   );
 
   @protected
   void sse_encode_bridge_attachment_modality(
     BridgeAttachmentModality self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_attachment_record(
+    BridgeAttachmentRecord self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_attachment_storage(
+    BridgeAttachmentStorage self,
     SseSerializer serializer,
   );
 
@@ -14116,6 +14274,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_command_effect_point(
     BridgeCommandEffectPoint self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_composer_attachment_source(
+    BridgeComposerAttachmentSource self,
     SseSerializer serializer,
   );
 
@@ -15368,6 +15532,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_bridge_thread_attachment_location(
+    BridgeThreadAttachmentLocation self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_bridge_thread_directory_filter(
     BridgeThreadDirectoryFilter self,
     SseSerializer serializer,
@@ -16274,6 +16444,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_bridge_acp_submitted_attachment(
+    List<BridgeAcpSubmittedAttachment> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bridge_acp_tool_content(
     List<BridgeAcpToolContent> self,
     SseSerializer serializer,
@@ -16322,14 +16498,8 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
-  void sse_encode_list_bridge_attachment_draft(
-    List<BridgeAttachmentDraft> self,
-    SseSerializer serializer,
-  );
-
-  @protected
-  void sse_encode_list_bridge_attachment_draft_source(
-    List<BridgeAttachmentDraftSource> self,
+  void sse_encode_list_bridge_attachment_record(
+    List<BridgeAttachmentRecord> self,
     SseSerializer serializer,
   );
 
@@ -16378,6 +16548,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_bridge_child_interaction_summary(
     List<BridgeChildInteractionSummary> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_bridge_composer_attachment_source(
+    List<BridgeComposerAttachmentSource> self,
     SseSerializer serializer,
   );
 
@@ -16835,6 +17011,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_acp_attachment_fallback_reason(
+    BridgeAcpAttachmentFallbackReason? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_acp_auth_active_operation(
     BridgeAcpAuthActiveOperation? self,
     SseSerializer serializer,
@@ -17023,6 +17205,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_bridge_agent_execution(
     BridgeAgentExecution? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bridge_attachment_domain(
+    BridgeAttachmentDomain? self,
     SseSerializer serializer,
   );
 
@@ -17298,6 +17486,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_bridge_thread_attachment_location(
+    BridgeThreadAttachmentLocation? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_bridge_thread_directory_frame(
     BridgeThreadDirectoryFrame? self,
     SseSerializer serializer,
@@ -17546,6 +17740,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_list_bridge_user_question_option(
     List<BridgeUserQuestionOption>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_list_prim_u_8_strict(
+    Uint8List? self,
     SseSerializer serializer,
   );
 

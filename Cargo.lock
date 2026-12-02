@@ -4343,6 +4343,7 @@ dependencies = [
  "bytes",
  "dunce",
  "futures",
+ "getrandom 0.4.3",
  "h2",
  "http",
  "libc",
@@ -4352,6 +4353,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -4496,9 +4498,11 @@ dependencies = [
  "pl-studio-update",
  "pl-tool",
  "pl-tool-plan",
+ "pl-tool-transfer",
  "prost",
  "rawzip",
  "reqwest",
+ "ring",
  "rmcp",
  "rust-embed",
  "schemars 1.2.3",
@@ -4809,6 +4813,22 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "tokio-util",
+]
+
+[[package]]
+name = "pl-tool-transfer"
+version = "0.1.0"
+dependencies = [
+ "pl-agent-tool",
+ "pl-remote-helper",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
  "tokio-util",
 ]
 

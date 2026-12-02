@@ -57,6 +57,8 @@ for line in sys.stdin:
             capabilities['sessionCapabilities']['resume'] = {}
         if mode == 'session-titles':
             capabilities['sessionCapabilities']['list'] = {}
+        if mode == 'composer-submit':
+            capabilities['promptCapabilities'] = {'embeddedContext': True, 'image': True}
         version_path=root / 'server-version'
         server_version=version_path.read_text().strip() if version_path.exists() else '1.5.2'
         result={'protocolVersion':1, 'agentCapabilities':capabilities,
@@ -148,6 +150,12 @@ for line in sys.stdin:
     elif method == 'session/prompt':
         sid=msg['params']['sessionId']
         assert sid
+        if (root / 'mode').read_text() == 'composer-submit':
+            with (root / 'composer-prompts').open('a') as log:
+                log.write(json.dumps(msg['params']['prompt']) + '\n')
+            for content in msg['params']['prompt']:
+                emit({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':sid,
+                    'update':{'sessionUpdate':'user_message_chunk','content':content}}})
         if (root / 'mode').read_text() == 'mcp-permission':
             permission_id = 'permission-' + str(rid)
             permission_prompts[permission_id] = (sid, rid)

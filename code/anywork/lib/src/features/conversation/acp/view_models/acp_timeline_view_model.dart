@@ -245,6 +245,7 @@ List<_RowRange> _indexRows(
 }
 
 bool _hasVisibleBody(AcpConversationMessageItem item) {
+  if (item.submittedAttachments.isNotEmpty) return true;
   final blocks =
       item.submittedContent ?? item.chunks.map((chunk) => chunk.content);
   return blocks.any(

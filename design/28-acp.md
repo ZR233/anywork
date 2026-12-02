@@ -227,7 +227,7 @@ Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及
 
 首次非空提交显式 commit 同一草稿的产品关联，再经原 prompt 通路提交一次输入；未 commit 的草稿不能 prompt。空输入可持有配置草稿但不发布正式会话。commit 与关闭通过原资源所有者串行，普通关闭不发布未使用草稿；一旦进入正式发布责任，失败仍保留同一关联供原路径结算。配置、prompt 或创建结果未知不自动重放，已发布但发送失败保留原会话。外部 session/close 按能力执行，其失败不等于本地责任未释放，也不承诺删除供应商历史。
 
-普通 submit 消费正式 `ContentBlock`，按对端 prompt 能力校验，最多一个活动 prompt，busy 明确拒绝。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
+通用官方 ABI `AcpPromptRequest { target, content: Vec<ContentBlock> }` 完整保留，消费正式 `ContentBlock` 并按对端 `promptCapabilities` 校验；产品输入框另提供平行的按来源提交入口 `submitComposer(target, operationId, text, sourceRefs)`，在 Rust 后端经统一 `AcpChannel`（共享 `attachment_delivery` 规划器与分层回退）生成官方块后复用同一业务发布、workflow 注入与单运行准入。ACP 附件优先按协商能力与安全载荷预算（防撑爆观察窗口）直投 `Image` / 小文本 `TextResource` / 小文件 `BlobResource`；不满足时自动回退为**单份位置表达**（仅使用 `host` / `workspace` 两域；已证明对端可解析、可读且授权时发单个 `ResourceLink`，否则发单个结构化文本位置块并将文件名作为数据隔离，绝不重复双发；未落盘粘贴内容先单次落盘至会话 `temp/uploads/`）。最多一个活动 prompt，busy 明确拒绝。独立业务驱动同时推进更新、有限命令、控制请求完成和 EOF；配置/权限 RPC 的等待不持有整个会话锁，权限只保留 SDK responder、合法选项及当前请求资格，回答后释放，cancel/close 按协议回答 Cancelled。待决权限独立受最多 64 项、保留数据合计 8 MiB 的资源上限约束，消费观察事件不会释放仍待回答的权限额度；回答后归还额度，超限请求立即回答 Cancelled。权限事件无法交付或观察已失效时，取消失去有效观察通路的待决权限，后续请求不再积存；活动 prompt 与其他控制仍按实际协议结果继续。
 
 原会话先核对活动轮次及观察资格，再按同轮次 `toolCallId` 增量更新缓存的受限 `name`（受条数与总字节上限约束，并在终态或轮次结束清理）连同当前权限请求的可选 `_meta` 构成结构化工具身份（按类型排除 `title` 与 `raw_input`），交由 [28.12](#2812-host-mcp-与宿主指令) 筛选可即时答复的权限请求。命中时直接向 ACP 对端答复其提供的唯一 `allow_once` 选项，避免产生待确认事件或占用待决权限额度。其余请求继续使用原待确认与取消路径，普通工具更新保持原样交付。
 
@@ -309,7 +309,7 @@ ACP 根会话在规划阶段可以发出结构化提问，并为当前 Plan 请�
 
 Host MCP 消费 [09](./09-tool-runtime.md#91-工具身份所有权与历史落盘栅栏) 的同一宿主工具装配入口，自动从注册作者取得声明和调用绑定；MCP handler 不按具体工具名选择参数转换或业务方法。工作区、技能、语言服务、任务及成员协作保留各自的业务上下文和原 owner，传输适配不生成可信 caller、grant 或 Native 轮次。新增满足所需宿主能力的工具只需进入所属家族的公共装配，不再另加 MCP 工具清单或执行分支。
 
-ACP 的业务工具只注册 `workspace` 执行域。SSH 会话的 ACP 进程仍由 Studio 在宿主启动，协议工作目录由 ACP 自身生命周期维护。Host MCP 的运行域只约束它提供的业务工具。外部代理进程自有工具的能力遵循外部服务自身的契约。
+ACP 的普通业务工具（`anywork_exec_command`、`anywork_apply_patch`、文件与 Git 工具）继续只注册 `workspace` 执行域，不扩大通用 Host shell 权限；双向传输工具 `anywork_transfer_file` 经受控范围授权端点支持 `host ↔ workspace`（Host 侧来源仅限用户显式附加的已授权附件与当前 Thread 受控 `temp` / `artifacts` 目录，Host 侧输出遵守 ReadOnly 与受控会话目录边界，Workspace 侧来源允许工作区常规文件与当前 Thread 受控文件，绝不从模型路径文本铸造任意 Host 读写权限）。SSH 会话的 ACP 进程仍由 Studio 在宿主启动，协议工作目录由 ACP 自身生命周期维护。Host MCP 的运行域只约束它提供的业务工具。外部代理进程自有工具的能力遵循外部服务自身的契约。
 
 通用输入投影按声明的输入格式与注册策略准备一次：JSON 直通完整作者 schema，确需对象封装的 JSON 值使用统一 `input` 字段；Text/Grammar 同样通过严格对象中的字符串 `input` 承载原文，解码后不改变原字节。封装不能压平联合、丢弃引用或让局部 `$ref` 改指外层对象；需要时以独立 schema 资源保留原根作用域，无法无损表示的声明在准备阶段明确失败。不扫描 `properties` 猜业务输入，不按 `apply_patch` 或 `skill_manage` 名称建立特例，不吞未知参数。MCP 参数形态以当前实例目录为准，Native 输入及已保存历史不随投影改变。
 
@@ -343,7 +343,7 @@ Native 与 ACP 共用受控工作区文件后端和图片准备逻辑。Native �
 
 根与子智能体共用的宿主指令要求主动发送可见阶段进展：非平凡任务首个工具前、重要发现、阶段切换、长操作前后和阻塞时，用 1–3 句说明已完成内容、关键结果或阻塞及下一步；持续工作超过一分钟时提供有信息量的更新，不机械重复状态。进展使用 ACP 普通用户可见消息，隐藏思考不代替汇报，不要求 Native phase 或文本标签，也不输出隐藏推理。最终消息报告实际结果、验证和未完成项，受理回执不等同于成功。此要求通过本地／SSH、new／load／resume 的共享准备入口交付，已驻留实例不因页面重建重新注入；提示词是对外部 agent 的行为引导，不构成遵循保证。消息间的过程组呈现见 [19](./19-studio-ui.md)。
 
-上述 prompt 宿主块使用官方 `annotations.audience=["assistant"]` 标记受众。对端可能丢失标注，因此原 Client owner 在同次提交与回显归约中保留真实 `submittedContent`，用户气泡优先展示这份实际提交内容；原 `chunks` 继续完整保留对端回显，不按文本前缀猜测或删改。无本地提交来源的回放或独立消息仍按协议内容呈现，仅展示未指定受众或包含 `user` 的内容块，隐藏块不产生空白气泡。本地提交来源仅随当前 owner 存在，不持久化 transcript，也不推断无标注历史中的宿主内容。受众标注是呈现提示，不是保密或权限边界。
+上述 prompt 宿主块使用官方 `annotations.audience=["assistant"]` 标记受众。对端可能丢失标注或先于提交回执推送 `UserMessageChunk`，因此 Client 在首个 await 前按 `operationId / instance` 预登记紧凑展示信息，Rust 后端在 `submitComposer` 返回同代次的紧凑 `submittedPresentation`（槽位、投递方式、回退原因与受限预览句柄，不再向 Dart 回传整份 Base64 `Vec<ContentBlock>`）与 `AcpRunId`，先到的 chunk 与后到的 receipt 按同一 `operationId` 结算合并；用户气泡优先展示这份权威提交展示，首条会话标题仅取用户原正文而不混入位置说明或宿主指令；原 `chunks` 继续完整保留对端回显，不按文本前缀猜测或删改。无本地提交来源的回放或独立消息仍按协议内容呈现，仅展示未指定受众或包含 `user` 的内容块，隐藏块不产生空白气泡。本地提交来源仅随当前 owner 存在，不持久化 transcript，也不推断无标注历史中的宿主内容。受众标注是呈现提示，不是保密或权限边界。
 
 宿主指令要求派发、成员管理、结果等待与关闭使用 `anywork_` 工具。前缀帮助识别，提示词引导选择，两者不构成权限控制。稳定 ACP 没有统一关闭 agent 自带工具的开关；客户端不声明文件或终端能力，只限制由客户端执行的 ACP 方法，不能禁止 agent 自己运行工具。`systemPrompt` 同样不改变工具可用性、MCP 服务、权限或会话配置；具体服务的私有选项不解释成通用禁用策略。
 

@@ -73,7 +73,7 @@ class ConversationComposer extends StatelessWidget {
   final bool dragging;
   final Widget? configuration;
   final List<Widget> diagnostics;
-  final List<AttachmentDraftView> attachments;
+  final List<AttachmentRef> attachments;
   final ValueChanged<String>? onRemoveAttachment;
   final bool canAttach;
   final List<ModelInputCapabilityView> localCapabilities;
@@ -307,7 +307,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
       ),
       body: [
         if (_composer.attachments.isNotEmpty)
-          AttachmentDraftRail(
+          AttachmentReferenceRail(
             attachments: _composer.attachments,
             enabled: _composer.onRemoveAttachment != null,
             onRemove: (id) => _composer.onRemoveAttachment?.call(id),
@@ -319,7 +319,7 @@ class _ConversationComposerState extends State<_ConversationComposerScope> {
     final onDrop = _composer.onDropFiles;
     if (onDrop == null) return frame;
     return DesktopFileDropTarget(
-      enabled: _composer.canAttach && _composer.localCapabilities.isNotEmpty,
+      enabled: _composer.canAttach,
       onEnter: () => setState(() => _dragging = true),
       onLeave: () {
         if (_dragging) setState(() => _dragging = false);

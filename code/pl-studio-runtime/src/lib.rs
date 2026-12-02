@@ -21,6 +21,7 @@ pub(crate) mod approval;
 pub(crate) mod channel_output;
 #[doc(hidden)] // Shared with the crate's timeline integration tests.
 pub mod chat;
+pub mod composer;
 pub mod config;
 mod config_editor;
 mod connectors;
@@ -35,6 +36,7 @@ pub use studio::accounts;
 #[cfg(feature = "benchmarks")]
 #[doc(hidden)]
 pub use studio::benchmark;
+pub use studio::{ComposerAttachmentUpload, HostAttachmentAuthorization};
 mod executable_assets;
 mod host_mcp_assets;
 pub(crate) mod session;
@@ -70,10 +72,10 @@ pub use protocol::*;
 
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
-    AttachmentRecord, DisplayDownloadOutcome, DisplayDownloadRequest, PersistenceState,
-    PersistenceStateSnapshot, ProductEventBus, ProductTopicReceiver, ProductTopicRecvError,
-    ProductTopicTryRecvError, SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate,
-    SshServerRuntimeEntry, StudioHostKind, StudioInstance, StudioInstanceLease,
+    AttachmentRecord, AttachmentStorage, DisplayDownloadOutcome, DisplayDownloadRequest,
+    PersistenceState, PersistenceStateSnapshot, ProductEventBus, ProductTopicReceiver,
+    ProductTopicRecvError, ProductTopicTryRecvError, SkillSearchResult, SkillsStateSnapshot,
+    SshPasswordUpdate, SshServerRuntimeEntry, StudioHostKind, StudioInstance, StudioInstanceLease,
     StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue,
     StudioRecoveryIssueAction, StudioRecoveryIssueCategory, StudioRecoveryIssueScope,
     StudioRecoveryWorktreeOwner, StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions,
@@ -110,8 +112,7 @@ pub(crate) use pl_model::completion::{
     ToolSpec,
 };
 pub use pl_model::completion::{
-    InferenceBillingRecord, Message, MessagePresentation, ModelContextItem, ThreadAttachment,
-    ToolResultRecord,
+    InferenceBillingRecord, Message, MessagePresentation, ModelContextItem, ToolResultRecord,
 };
 pub(crate) use pl_model::config::AgentRoleId;
 pub use pl_model::config::{

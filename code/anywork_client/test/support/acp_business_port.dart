@@ -11,6 +11,8 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
   Completer<AcpSessionObservationPort>? admission;
   Object? commandError;
   Completer<AcpRunIdView>? promptResult;
+  Completer<AcpComposerReceipt>? composerResult;
+  final enteredComposer = Completer<void>();
   Completer<void>? configureResult;
   final enteredCommit = Completer<void>();
   Completer<void>? commitDraftResult;
@@ -58,6 +60,30 @@ final class ControlledAcpBusinessPort implements AcpBusinessPort {
     if (!enteredCommit.isCompleted) enteredCommit.complete();
     if (commitDraftError case final error?) throw error;
     await commitDraftResult?.future;
+  }
+
+  @override
+  Future<AcpComposerReceipt> submitComposer(AcpComposerRequest request) async {
+    if (!enteredComposer.isCompleted) enteredComposer.complete();
+    record('submitComposer', request, null);
+    if (composerResult != null) return composerResult!.future;
+    final submittedRun = promptResult == null
+        ? run
+        : await promptResult!.future;
+    return AcpComposerReceipt(
+      operationId: request.operationId,
+      targetInstance: request.target.instance,
+      run: submittedRun,
+      submittedPresentation: [
+        for (var slot = 0; slot < request.attachments.length; slot++)
+          AcpSubmittedAttachment(
+            slot: slot,
+            filename: request.attachments[slot].filename,
+            mediaType: request.attachments[slot].mediaType,
+            delivery: AcpAttachmentDelivery.direct,
+          ),
+      ],
+    );
   }
 
   @override

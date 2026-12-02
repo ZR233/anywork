@@ -17,7 +17,7 @@ tokio = { workspace = true, features = ["test-util"] }
 pl-provider-fixture = { workspace = true }
 tracing-subscriber = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
 [dependencies]
@@ -27,6 +27,7 @@ pl-studio-update = { workspace = true }
 pl-studio-statistics = { workspace = true }
 pl-agent-tool = { workspace = true, features = ["typed", "macros"] }
 pl-tool-plan = { workspace = true }
+pl-tool-transfer = { workspace = true }
 criterion = { workspace = true, optional = true }
 pl-remote-helper = { workspace = true }
 pl-acp = { workspace = true }
@@ -66,10 +67,11 @@ image = { workspace = true }
 thiserror = { workspace = true }
 sha2 = { workspace = true }
 hmac = { workspace = true }
+ring = "0.17.14"
 hex = { workspace = true }
 semver = { workspace = true }
 url = { workspace = true }
-uuid = { workspace = true }
+uuid = { workspace = true, features = ["serde"] }
 keyring = { workspace = true }
 tempfile = { workspace = true }
 fs4 = { workspace = true }
@@ -79,7 +81,7 @@ dirs = { workspace = true }
 zstd = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true }
+windows-sys = { workspace = true, features = ["Win32_Security_Authorization", "Win32_System_IO", "Wdk_Foundation", "Wdk_Storage_FileSystem"] }
 zeroize = { workspace = true }
 
 [build-dependencies]

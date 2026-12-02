@@ -206,7 +206,7 @@ impl ConnectorManager {
             .resolve_route(crate::config::root_agent_route_id(), &selector)?;
         validate_credential(&route)?;
         let search = crate::agent_host::tools::web_search(&config, &route)?;
-        let model = configured_model(&route, &config, None, search.hosted)?;
+        let model = configured_model(&route, &config, None, search.hosted, None)?;
         let id = bot
             .store
             .runtime_state

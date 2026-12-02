@@ -28,6 +28,7 @@ pub(crate) struct WorkspaceResources {
 pub(crate) enum HostToolDomain {
     Workspace,
     Skill,
+    Transfer,
 }
 
 /// JSON values whose author schema is not an object need a protocol-level carrier.
@@ -44,6 +45,7 @@ pub(crate) enum HostScheduling {
     BackgroundIf(fn(&OpaquePayload) -> bool),
     Foreground,
     ForegroundCoexisting,
+    HandoffAfter(std::time::Duration),
 }
 
 #[derive(Debug)]
@@ -78,6 +80,59 @@ impl HostToolMetadata {
             exposure: ToolExposure::TopLevelOnly,
             records_skill_view: false,
         }
+    }
+}
+
+pub(in crate::studio) fn transfer<S: HostWorkspaceSink>(
+    sink: &mut S,
+    binding: crate::studio::transfer::TransferBinding,
+    authorization: ToolAuthorization,
+) -> Result<(), S::Error> {
+    let definition = pl_agent_tool::typed::prepare_json::<
+        pl_tool_transfer::TransferFileTool<crate::studio::transfer::Port>,
+    >()?
+    .with_output_schema()?
+    .definition()
+    .clone();
+    let metadata = HostToolMetadata {
+        domain: HostToolDomain::Transfer,
+        scheduling: HostScheduling::HandoffAfter(std::time::Duration::from_secs(1)),
+        ..HostToolMetadata::workspace(authorization)
+    };
+    let prepared = sink.prepare(&definition, metadata)?;
+    sink.attach(
+        prepared,
+        TransferTool {
+            definition,
+            binding,
+        },
+    );
+    Ok(())
+}
+
+struct TransferTool {
+    definition: ToolDefinition,
+    binding: crate::studio::transfer::TransferBinding,
+}
+
+impl Tool for TransferTool {
+    type Input = OpaquePayload;
+    type Context = WorkspaceInvocation;
+    type Output = ToolOutput;
+    type Error = ToolError;
+
+    fn definition(&self) -> &ToolDefinition {
+        &self.definition
+    }
+
+    async fn execute(
+        &self,
+        input: OpaquePayload,
+        context: WorkspaceInvocation,
+    ) -> Result<ToolOutput, ToolError> {
+        let args = crate::tool_json::JsonToolInput::new(&input)?.decode()?;
+        let outcome = self.binding.execute(args, context).await?;
+        crate::tool_json::json_output(&outcome).map(ToolOutput::with_committed_external_effect)
     }
 }
 

@@ -147,7 +147,6 @@ async fn copy_global_domains(
         "model-catalogs",
         "bots",
         "migrations",
-        "attachment-drafts",
         "acp-probe",
         "chatgpt-host.toml",
         "credential-transactions",
@@ -176,7 +175,6 @@ async fn copy_global_domains(
             }
         }
         let target = match name {
-            "attachment-drafts" => stage.attachment_drafts_dir(),
             "acp-probe" => stage.acp_probe_root(),
             _ => stage.data_dir().join(name),
         };
@@ -485,13 +483,21 @@ async fn merge_resources(
         let original_source = original_path(paths, source)?;
         let mut ids = BTreeSet::new();
         for record in &mut catalog.records {
+            let crate::AttachmentStorage::Snapshot {
+                storage_path,
+                byte_size,
+                content_sha256,
+            } = &mut record.storage
+            else {
+                anyhow::bail!("legacy attachment is not a snapshot");
+            };
             ensure!(
                 record.thread_id == target.thread_id()
                     && ids.insert(record.id.clone())
-                    && crate::studio::paths::is_sha256_hex(&record.content_sha256),
+                    && crate::studio::paths::is_sha256_hex(content_sha256),
                 "invalid attachment identity"
             );
-            let stored = Path::new(&record.blob_relative_path);
+            let stored = Path::new(storage_path);
             let relative = if stored.is_absolute() {
                 stored
                     .strip_prefix(&original_source)
@@ -511,11 +517,11 @@ async fn merge_resources(
             ensure_tree_safe(paths.home(), &from).await?;
             let reference = store.retain_file(&from, &record.media_type).await?;
             ensure!(
-                reference.content_digest() == format!("sha256:{}", record.content_sha256)
-                    && reference.byte_len() == record.byte_size,
+                reference.content_digest() == format!("sha256:{content_sha256}")
+                    && reference.byte_len() == *byte_size,
                 "v2 attachment integrity mismatch"
             );
-            record.blob_relative_path = format!("resources/{}", record.content_sha256);
+            *storage_path = format!("resources/{content_sha256}");
         }
         catalog.schema_version = attachment::ATTACHMENT_CATALOG_SCHEMA_VERSION;
         attachment::write_migrated_attachment_catalog(&target.attachments_catalog(), &catalog)

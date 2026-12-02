@@ -172,6 +172,7 @@ impl PreparedRegistration {
                 exposure: ToolExposure::default(),
                 plan_barrier: None,
                 background_requested: None,
+                handoff_after: None,
                 scheduling: ToolScheduling::Direct,
             },
         }
@@ -475,6 +476,7 @@ pub(crate) struct FrozenTool {
     scheduling: ToolScheduling,
     plan_barrier: Option<Arc<dyn PlanBarrierCodec>>,
     background_requested: Option<fn(&OpaquePayload) -> bool>,
+    handoff_after: Option<std::time::Duration>,
 }
 /// Non-owning execution authority; retaining a call capability cannot retain its executor.
 #[derive(Debug, Clone)]
@@ -596,6 +598,13 @@ impl Registration {
     /// Selects explicit background execution from the tool author's validated input.
     pub fn with_background_request(mut self, requested: fn(&OpaquePayload) -> bool) -> Self {
         self.binding.background_requested = Some(requested);
+        self
+    }
+
+    /// Allows a direct top-level call to hand off to its existing background task
+    /// after a foreground observation window. Its execution and cancellation stay owned.
+    pub fn with_handoff_after(mut self, window: std::time::Duration) -> Self {
+        self.binding.handoff_after = Some(window);
         self
     }
 
@@ -729,6 +738,13 @@ impl FrozenTool {
             && self
                 .background_requested
                 .is_some_and(|requested| requested(input))
+    }
+
+    pub(crate) fn handoff_after(&self) -> Option<std::time::Duration> {
+        if self.requires_foreground_execution() {
+            return None;
+        }
+        self.handoff_after
     }
 
     pub(crate) fn validate_control(&self, output: &ToolOutput) -> Result<(), ToolError> {
@@ -1148,6 +1164,7 @@ impl ToolPlan {
                         && previous.plan_barrier.is_some() == next.plan_barrier.is_some()
                         && previous.background_requested.is_some()
                             == next.background_requested.is_some()
+                        && previous.handoff_after == next.handoff_after
                         && previous.scheduling == next.scheduling
                         && previous.authority().matches_registration(Some(next))
                 })

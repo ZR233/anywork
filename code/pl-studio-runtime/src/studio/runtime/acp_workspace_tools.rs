@@ -72,6 +72,7 @@ pub(super) struct WorkspaceTools {
     active_skills: watch::Sender<Vec<String>>,
     faults: Mutex<Vec<Arc<OutputStorageFault>>>,
     repairs: Mutex<Vec<OutputRepair>>,
+    transfer_progress: Mutex<BTreeMap<String, crate::studio::transfer::ProgressView>>,
     foreground_handoff_timeout: Duration,
 }
 impl std::fmt::Debug for WorkspaceTools {
@@ -123,14 +124,17 @@ impl WorkspaceTools {
             active_skills: watch::Sender::new(Vec::new()),
             faults: Mutex::new(Vec::new()),
             repairs: Mutex::new(Vec::new()),
+            transfer_progress: Mutex::new(BTreeMap::new()),
             foreground_handoff_timeout,
         })
     }
 
     pub(super) fn stop(&self) {
         self.tasks.stop_admission();
-        self.workspace_authorization.revoke();
+        // Transfer checks distinguish this owner-level stop from an individual
+        // task cancellation and drain their current helper operation.
         self.closed.cancel();
+        self.workspace_authorization.revoke();
         self.tasks.cancel_all();
     }
 
@@ -271,6 +275,13 @@ impl WorkspaceTools {
             &self.capabilities,
             Some(self.commands.clone()),
         )?;
+        if self.capabilities.workspace_files
+            && let Some(transfer) = &self.binding.transfer
+        {
+            let mut transfer = transfer.clone();
+            transfer.shutdown = self.closed.clone();
+            family::transfer(&mut sink, transfer, self.workspace_authorization.clone())?;
+        }
         family::git(
             &mut sink,
             self.capabilities.git,
@@ -324,8 +335,8 @@ impl WorkspaceTools {
         domain: OperationDomain,
     ) -> Result<any_agent::tool::execution_policy::ExecutionGrant, ToolError> {
         use any_agent::tool::execution_policy::ExecutionGrant;
-        if matches!(domain, OperationDomain::Skill) {
-            // Skill sources and LocalSkillFiles enforce their own frozen domain boundaries.
+        if matches!(domain, OperationDomain::Skill | OperationDomain::Transfer) {
+            // These authors check their own host-authorized endpoints.
             return Ok(ExecutionGrant::default());
         }
         if self.binding.remote.is_some() {
@@ -387,6 +398,7 @@ impl WorkspaceTools {
             return Err(ControlError::Closed);
         }
         let owner = self.clone();
+        let running_task = task_id.clone();
         let invocation = WorkspaceInvocation {
             owner_id: self.thread_id.clone(),
             call_id: context.call_id,
@@ -445,6 +457,11 @@ impl WorkspaceTools {
                     Err(_) => TaskStatus::Failed,
                 };
                 let reply = super::acp_host_mcp::host_result(output);
+                owner
+                    .transfer_progress
+                    .lock()
+                    .expect("ACP transfer progress")
+                    .remove(&running_task);
                 // Encoding these fixed JSON values is infallible; no operation can be replayed here.
                 let bytes: Arc<[u8]> = serde_json::to_vec(&reply).expect("JSON host result").into();
                 let (stored, archive_error) = match owner
@@ -567,6 +584,12 @@ impl WorkspaceTools {
                 task.finished = result.is_some();
                 let mut value = QueryOutput {
                     task: self.view(&task),
+                    transfer_progress: self
+                        .transfer_progress
+                        .lock()
+                        .expect("ACP transfer progress")
+                        .get(&input.task_id)
+                        .cloned(),
                     result: None,
                     archive_error: None,
                     output_repairs: Vec::new(),
@@ -850,10 +873,22 @@ impl CommandTaskAccess for TaskPort {
     }
     fn report_output(
         &self,
-        _: any_agent::model::ToolProgressUpdate,
+        update: any_agent::model::ToolProgressUpdate,
     ) -> BoxFuture<'_, Result<(), ToolError>> {
-        // MCP observes the original task result/capture, not a second Native live-preview stream.
-        Box::pin(async { Ok(()) })
+        Box::pin(async move {
+            if let any_agent::model::ToolProgressUpdate::Replace { part, text } = update
+                && part.as_ref() == crate::studio::transfer::PROGRESS_PART
+                && let Some(owner) = self.owner.upgrade()
+            {
+                let progress = serde_json::from_str(&text).map_err(ToolError::new)?;
+                owner
+                    .transfer_progress
+                    .lock()
+                    .expect("ACP transfer progress")
+                    .insert(self.current.clone(), progress);
+            }
+            Ok(())
+        })
     }
     fn report_storage_fault(
         &self,

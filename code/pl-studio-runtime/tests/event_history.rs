@@ -54,7 +54,7 @@ async fn approving_a_reopened_plan_commits_its_decision_and_continuation() -> Re
                     input: StudioPromptInput {
                         input_id: "input-reopened-plan".into(),
                         text: "reopened-plan".into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     mode: ThreadModeId::auto().to_string(),
                     route: NewThreadModelRoute {
@@ -581,7 +581,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
                     input: StudioPromptInput {
                         input_id: "input-restart-r2".into(),
                         text: "restart-r2".into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     expected_model_route_revision: route,
                 },
@@ -652,7 +652,7 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
                     input: StudioPromptInput {
                         input_id: "input-restart-r3".into(),
                         text: "restart-r3".into(),
-                        attachment_draft_ids: Vec::new(),
+                        attachments: Vec::new(),
                     },
                     expected_model_route_revision: route,
                 },

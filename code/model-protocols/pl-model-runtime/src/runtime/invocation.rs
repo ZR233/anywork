@@ -287,13 +287,13 @@ mod cache_tests {
             .extra
             .binding
             .set_transport(ModelTransportProfile::responses_http());
-        ModelRuntime::bind(
+        ModelRuntime::bind_with_files(
             "cache-account",
             endpoint,
             model,
             &pl_model_openai_wire::OPENAI_WIRE_CODEC,
             pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-            None,
+            &pl_model_openai_wire::files::OpenAiFiles::new(),
         )
         .unwrap()
     }
@@ -477,13 +477,13 @@ pub(in crate::runtime) mod chatgpt_tests {
         info.extra.capabilities.reasoning = true;
         (
             temp,
-            ModelRuntime::bind(
+            ModelRuntime::bind_with_files(
                 "wire",
                 endpoint,
                 info,
                 &pl_model_openai_wire::OPENAI_WIRE_CODEC,
                 pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-                None,
+                &pl_model_openai_wire::files::OpenAiFiles::new(),
             )
             .unwrap(),
         )
@@ -1130,13 +1130,13 @@ pub(in crate::runtime) mod chatgpt_tests {
         {
             options.max_tokens_field = crate::model::ResponsesMaxTokensField::MaxOutputTokens;
         }
-        let runtime = crate::runtime::ModelRuntime::bind(
+        let runtime = crate::runtime::ModelRuntime::bind_with_files(
             "wire",
             runner.endpoint.clone(),
             runner.model.clone(),
             &pl_model_openai_wire::OPENAI_WIRE_CODEC,
             pl_model_openai::adapter::COMPATIBLE_ADAPTER.error_policy,
-            None,
+            &pl_model_openai_wire::files::OpenAiFiles::new(),
         )
         .unwrap();
         assert_eq!(runtime.model().extra.max_output_tokens, Some(4096));

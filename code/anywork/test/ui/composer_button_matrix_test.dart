@@ -67,6 +67,13 @@ final class _ScriptedTransport extends RecordingDemoTransport {
   int submitCalls = 0;
   Completer<void>? submitGate;
   final submittedInputs = <StudioPromptInput>[];
+  final cancelledOperationIds = <String>[];
+
+  @override
+  Future<bool> cancelComposerOperation(String operationId) async {
+    cancelledOperationIds.add(operationId);
+    return true;
+  }
 
   /// 非空时挂起停止请求，用于在在途期间观察界面与草稿。
   Completer<void>? stopGate;
@@ -645,6 +652,46 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(composer.transport.submitCalls, 1, reason: '组词确认后 Enter 仍与主按钮一致');
+    await _close(tester, composer);
+  });
+
+  testWidgets('没有 execution 的 Native 准备期按钮取消真实冻结 inputId', (tester) async {
+    final composer = await _composer(tester);
+    await composer.publish(execution: null, continuation: null);
+    final gate = Completer<void>();
+    composer.transport.submitGate = gate;
+    addTearDown(() {
+      if (!gate.isCompleted) gate.complete();
+    });
+    await _pump(tester, composer);
+    await tester.enterText(
+      find.byKey(StudioDriverKeys.composerInput),
+      'cancel before execution',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(StudioDriverKeys.composerSubmit));
+    await pumpClientUntil(
+      tester,
+      () => composer.transport.submitCalls == 1,
+      'frozen native dispatch',
+    );
+    final id = composer.transport.submittedInputs.single.inputId;
+    await tester.pump();
+    expect(find.byKey(StudioDriverKeys.composerStop), findsOneWidget);
+    await tester.tap(find.byKey(StudioDriverKeys.composerStop));
+    await pumpClientUntil(
+      tester,
+      () => composer.transport.cancelledOperationIds.isNotEmpty,
+      'native cancellation',
+    );
+    expect(composer.transport.cancelledOperationIds, [id]);
+    gate.completeError(StateError('cancelled before execution'));
+    final owner = composer.graph.client.drafts.composer(_threadId);
+    await pumpClientUntil(
+      tester,
+      () => owner.submissions.value.isEmpty,
+      'cancelled native settled',
+    );
     await _close(tester, composer);
   });
 

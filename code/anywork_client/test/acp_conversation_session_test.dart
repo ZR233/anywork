@@ -1,6 +1,13 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/models.dart'
+    show
+        AttachmentRef,
+        AttachmentSource,
+        AttachmentModalityView,
+        BytesAttachmentSource;
 import 'package:test/test.dart';
 
 import 'support/acp_business_port.dart';
@@ -155,6 +162,332 @@ Future<AcpConversationSession> _open(AcpSessionClient client) async {
 }
 
 void main() {
+  test('completed Composer operation replay returns the original receipt without another row or active run', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final port = _port(source);
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    final first = await owner.submitComposer('A', 'first', const []);
+    _push(source, _event(AcpCompletedEventView(_completion(_run))));
+    await owner.source.waitFor((state) => state.lastCompleted?.run == _run);
+    port.run = _nextRun;
+    await owner.submitComposer('B', 'second', const []);
+    _push(source, _event(AcpCompletedEventView(_completion(_nextRun))));
+    await owner.source.waitFor((state) => state.lastCompleted?.run == _nextRun);
+    final replayed = await owner.submitComposer('A', 'first', const []);
+    expect(replayed, same(first));
+    expect(
+      port.calls.where((call) => call.$1 == 'submitComposer'),
+      hasLength(2),
+    );
+    expect(
+      owner.state.content.whereType<AcpConversationMessageItem>(),
+      hasLength(2),
+    );
+    expect(owner.state.activeRun, isNull);
+    expect(owner.state.lastCompleted!.run, _nextRun);
+  });
+
+  test('a user chunk followed by a definite Busy rejection loses all pending attachment presentation', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final gate = Completer<AcpComposerReceipt>();
+    final port = _port(source)..composerResult = gate;
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    final sending = owner.submitComposer('reject', 'draft', const [
+      AttachmentRef(
+        id: 'f',
+        filename: 'f.pdf',
+        modality: AttachmentModalityView.file,
+        mediaType: 'application/pdf',
+        source: AttachmentSource.localFile('/f.pdf'),
+      ),
+    ]);
+    final failed = expectLater(sending, throwsA(isA<AcpBusinessFailureView>()));
+    _push(
+      source,
+      _update(
+        const AcpUserMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'original peer fact'),
+          ),
+        ),
+      ),
+    );
+    await owner.source.waitFor(
+      (state) => state.content.whereType<AcpConversationMessageItem>().any(
+        (item) => item.chunks.isNotEmpty,
+      ),
+    );
+    gate.completeError(
+      AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.busy,
+        message: 'Busy',
+      ),
+    );
+    await failed;
+    final rows = owner.state.content.whereType<AcpConversationMessageItem>();
+    expect(
+      rows.every(
+        (row) => row.operationId == null && row.submittedAttachments.isEmpty,
+      ),
+      isTrue,
+    );
+    expect(rows.single.chunks, hasLength(1));
+    expect(owner.state.sendPending, isFalse);
+  });
+
+  test('a rejected compatibility send cannot disturb the in-flight Composer echo association', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final gate = Completer<AcpComposerReceipt>();
+    final port = _port(source)..composerResult = gate;
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    final sending = owner.submitComposer(
+      'in-flight',
+      'composer body',
+      const [],
+    );
+    await expectLater(
+      owner.send(const [AcpTextContentView(text: 'rejected')]),
+      throwsA(isA<AcpBusinessFailureView>()),
+    );
+    _push(
+      source,
+      _update(
+        const AcpUserMessageChunkView(
+          AcpContentChunkView(content: AcpTextContentView(text: 'peer echo')),
+        ),
+      ),
+    );
+    await owner.source.waitFor(
+      (state) => state.content.whereType<AcpConversationMessageItem>().any(
+        (item) => item.chunks.isNotEmpty,
+      ),
+    );
+    gate.complete(
+      AcpComposerReceipt(
+        operationId: 'in-flight',
+        targetInstance: _target.instance,
+        run: _run,
+        submittedPresentation: const [],
+      ),
+    );
+    await sending;
+    final row = owner.state.content
+        .whereType<AcpConversationMessageItem>()
+        .single;
+    expect(row.operationId, 'in-flight');
+    expect(row.chunks, hasLength(1));
+    expect(
+      (row.submittedContent!.single as AcpTextContentView).text,
+      'composer body',
+    );
+  });
+
+  test('freezing shared clipboard bytes copies once and repeated freeze and ACP request retain the frozen holder', () {
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final raw = AttachmentRef(
+      id: 'clipboard',
+      filename: 'image.png',
+      modality: AttachmentModalityView.image,
+      mediaType: 'image/png',
+      previewBytes: bytes,
+      source: AttachmentSource.bytes('image.png', bytes),
+    );
+    final frozen = raw.freeze();
+    final data = (frozen.source as BytesAttachmentSource).bytes;
+    expect(frozen.previewBytes, same(data));
+    expect(frozen.freeze(), same(frozen));
+    final request = AcpComposerRequest(
+      target: _target,
+      operationId: 'freeze',
+      text: '',
+      attachments: [frozen],
+    );
+    expect(request.attachments.single, same(frozen));
+    bytes[0] = 9;
+    expect(data, [1, 2, 3]);
+    expect(() => data[0] = 5, throwsUnsupportedError);
+  });
+
+  test('a receipt arriving after completion and the next send still settles its own attachment row', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final oldReceipt = Completer<AcpComposerReceipt>();
+    final port = _port(source)..composerResult = oldReceipt;
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    final first = owner.submitComposer('old-operation', 'old', const [
+      AttachmentRef(
+        id: 'old-ref',
+        filename: 'original.pdf',
+        mediaType: 'application/pdf',
+        modality: AttachmentModalityView.file,
+        source: AttachmentSource.localFile('/original.pdf'),
+      ),
+    ]);
+    _push(source, _event(AcpCompletedEventView(_completion(_run))));
+    await owner.source.waitFor((state) => state.lastCompleted?.run == _run);
+    final nextReceipt = Completer<AcpComposerReceipt>();
+    port.composerResult = nextReceipt;
+    final second = owner.submitComposer('new-operation', 'new', const []);
+    nextReceipt.complete(
+      AcpComposerReceipt(
+        operationId: 'new-operation',
+        targetInstance: _target.instance,
+        run: _nextRun,
+        submittedPresentation: const [],
+      ),
+    );
+    await second;
+    oldReceipt.complete(
+      AcpComposerReceipt(
+        operationId: 'old-operation',
+        targetInstance: _target.instance,
+        run: _run,
+        submittedPresentation: const [
+          AcpSubmittedAttachment(
+            slot: 0,
+            filename: 'final.pdf',
+            mediaType: 'application/pdf',
+            delivery: AcpAttachmentDelivery.locationText,
+            fallbackReason: AcpAttachmentFallbackReason.unsupported,
+          ),
+        ],
+      ),
+    );
+    await first;
+    final rows = owner.state.content
+        .whereType<AcpConversationMessageItem>()
+        .toList();
+    expect(rows, hasLength(2));
+    expect(rows.first.operationId, 'old-operation');
+    expect(rows.first.run, _run);
+    expect(rows.first.submittedAttachments.single.filename, 'final.pdf');
+    expect(rows.last.operationId, 'new-operation');
+    expect(rows.last.run, _nextRun);
+    expect(owner.state.activeRun, _nextRun);
+  });
+
+  for (final receiptFirst in [true, false]) {
+    test(
+      'Composer reconciles ${receiptFirst ? 'receipt before echo' : 'echo before receipt'} without duplicating cards',
+      () async {
+        final source = ControlledAcpObservation([
+          _accepted,
+          _ready(),
+          _settled,
+        ]);
+        final port = _port(source)
+          ..composerResult = Completer<AcpComposerReceipt>();
+        final client = AcpSessionClient(port: port);
+        addTearDown(client.dispose);
+        final owner = await _open(client);
+        final bytes = Uint8List.fromList([1, 2, 3]);
+        final sending = owner.submitComposer('operation-7', 'original', [
+          AttachmentRef(
+            id: 'ref',
+            filename: 'original.png',
+            mediaType: 'image/png',
+            modality: AttachmentModalityView.image,
+            source: AttachmentSource.bytes('original.png', bytes),
+          ),
+        ]);
+        final initial = owner.state.content
+            .whereType<AcpConversationMessageItem>()
+            .single;
+        expect(initial.operationId, 'operation-7');
+        expect(initial.targetInstance, _target.instance);
+        expect(initial.submittedAttachments.single.filename, 'original.png');
+        bytes[0] = 99;
+        final request = port.calls.last.$2 as AcpComposerRequest;
+        expect(
+          (request.attachments.single.source as BytesAttachmentSource).bytes,
+          [1, 2, 3],
+        );
+
+        void receipt() => port.composerResult!.complete(
+          AcpComposerReceipt(
+            operationId: 'operation-7',
+            targetInstance: _target.instance,
+            run: _run,
+            submittedPresentation: const [
+              AcpSubmittedAttachment(
+                slot: 0,
+                filename: 'sanitized.png',
+                mediaType: 'image/png',
+                delivery: AcpAttachmentDelivery.locationText,
+                fallbackReason: AcpAttachmentFallbackReason.budget,
+                previewAttachmentId: 'preview-7',
+              ),
+            ],
+          ),
+        );
+        if (receiptFirst) {
+          receipt();
+          await sending;
+        }
+        _push(
+          source,
+          _update(
+            const AcpUserMessageChunkView(
+              AcpContentChunkView(
+                content: AcpTextContentView(text: 'peer host instructions'),
+              ),
+            ),
+          ),
+        );
+        await owner.source.waitFor(
+          (state) => state.content.whereType<AcpConversationMessageItem>().any(
+            (item) => item.chunks.isNotEmpty,
+          ),
+        );
+        _push(
+          source,
+          _update(
+            const AcpUserMessageChunkView(
+              AcpContentChunkView(
+                content: AcpTextContentView(text: 'peer attachment context'),
+              ),
+            ),
+          ),
+        );
+        await owner.source.waitFor(
+          (state) => state.content.whereType<AcpConversationMessageItem>().any(
+            (item) => item.chunks.length == 2,
+          ),
+        );
+        if (!receiptFirst) {
+          receipt();
+          await sending;
+        }
+        final item = owner.state.content
+            .whereType<AcpConversationMessageItem>()
+            .single;
+        expect(item.chunks, hasLength(2));
+        expect(
+          (item.submittedContent!.single as AcpTextContentView).text,
+          'original',
+        );
+        expect(item.submittedAttachments.single.filename, 'sanitized.png');
+        expect(
+          item.submittedAttachments.single.previewAttachmentId,
+          'preview-7',
+        );
+        expect(
+          item.submittedAttachments.single.fallbackReason,
+          AcpAttachmentFallbackReason.budget,
+        );
+        expect(item.run, _run);
+        expect(item.targetInstance, isNot(_run.instance));
+      },
+    );
+  }
+
   test('host skills follow the resident baseline and live updates', () async {
     final source = ControlledAcpObservation([
       AcpAcceptedFrameView(

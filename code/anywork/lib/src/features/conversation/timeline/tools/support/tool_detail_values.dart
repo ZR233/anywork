@@ -234,5 +234,6 @@ String timelineAttachmentDescription(
       ? ' · ${attachment.width}×${attachment.height}'
       : '';
   final label = attachment.filename ?? context.l10n.attachmentFallback;
-  return '$label$dimensions · ${timelineFormatBytes(attachment.byteSize)}';
+  final size = attachment.byteSize;
+  return '$label$dimensions${size == null ? '' : ' · ${timelineFormatBytes(size)}'}';
 }

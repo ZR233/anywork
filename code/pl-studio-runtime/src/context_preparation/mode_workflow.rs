@@ -41,7 +41,9 @@ pub(super) fn freeze_mode_for_turn(
         .turn_input
         .as_ref()
         .filter(|input| input.payload.format() == "pl.studio.prompt");
-    if root_prompt.is_some_and(|input| input.payload.version() != 1) {
+    // Both prompt versions initiate a root turn. Version 2 changes attachment
+    // storage and the admission fingerprint while preserving mode ownership.
+    if root_prompt.is_some_and(|input| !matches!(input.payload.version(), 1 | 2)) {
         return Err(receipt_error(std::io::Error::other(
             "unsupported root prompt payload",
         )));

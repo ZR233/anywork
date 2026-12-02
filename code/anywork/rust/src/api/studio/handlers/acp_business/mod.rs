@@ -50,6 +50,65 @@ pub async fn prompt_acp_session(
         .map(Into::into)
         .map_err(convert::business_error)
 }
+/// Register the operation in the Client observation owner before awaiting this call.
+/// This receipt contains presentation metadata and a run identity, with no wire content blocks.
+pub async fn acp_submit_composer(
+    target: BridgeAcpSessionTarget,
+    operation_id: String,
+    text: String,
+    attachments: Vec<BridgeComposerAttachmentSource>,
+) -> Result<BridgeAcpComposerReceipt, BridgeAcpBusinessError> {
+    use pl_studio_runtime::{AcpAttachmentDelivery, AcpAttachmentFallbackReason};
+    let bridge = active_bridge().await?;
+    let receipt = bridge
+        .studio
+        .acp_submit_composer(
+            target.into(),
+            operation_id,
+            text,
+            attachments.into_iter().map(Into::into).collect(),
+        )
+        .await
+        .map_err(convert::business_error)?;
+    Ok(BridgeAcpComposerReceipt {
+        operation_id: receipt.operation_id,
+        target_instance: receipt.target_instance,
+        run: receipt.run.into(),
+        submitted_presentation: receipt
+            .submitted_presentation
+            .into_iter()
+            .map(|part| BridgeAcpSubmittedAttachment {
+                slot: part.slot as u32,
+                filename: part.filename,
+                media_type: part.media_type,
+                delivery: match part.delivery {
+                    AcpAttachmentDelivery::Direct => BridgeAcpAttachmentDelivery::Direct,
+                    AcpAttachmentDelivery::LocationLink => {
+                        BridgeAcpAttachmentDelivery::LocationLink
+                    }
+                    AcpAttachmentDelivery::LocationText => {
+                        BridgeAcpAttachmentDelivery::LocationText
+                    }
+                },
+                fallback_reason: part.fallback_reason.map(|reason| match reason {
+                    AcpAttachmentFallbackReason::Unsupported => {
+                        BridgeAcpAttachmentFallbackReason::Unsupported
+                    }
+                    AcpAttachmentFallbackReason::UnsafeInlineSource => {
+                        BridgeAcpAttachmentFallbackReason::UnsafeInlineSource
+                    }
+                    AcpAttachmentFallbackReason::Budget => {
+                        BridgeAcpAttachmentFallbackReason::Budget
+                    }
+                }),
+                preview_attachment_id: part.preview_attachment_id,
+                domain: part.domain.map(Into::into),
+                location: part.location,
+            })
+            .collect(),
+    })
+}
+
 pub async fn replace_acp_session(
     request: BridgeAcpReplaceRequest,
 ) -> Result<BridgeAcpRunId, BridgeAcpBusinessError> {

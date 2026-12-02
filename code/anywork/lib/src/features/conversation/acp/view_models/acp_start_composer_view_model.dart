@@ -19,7 +19,9 @@ class AcpStartComposerViewModel extends _$AcpStartComposerViewModel {
       project: sessionDraft.forProject(workspaceId),
       submitting: sessionDraft.submitting,
     );
-    final composer = ref.watch(attachmentDraftsProvider).newThread(workspaceId);
+    final composer = ref
+        .watch(attachmentReferencesProvider)
+        .newThread(workspaceId);
     final failure = composer.failure;
     final accountId = draft.project.acpAccountId;
     final service = ref
