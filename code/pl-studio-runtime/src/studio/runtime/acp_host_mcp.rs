@@ -2271,14 +2271,7 @@ mod tests {
                 "MCP protocol failure: {response}"
             );
             let result = &response["result"];
-            let pending_id = if result["structuredContent"]["result"]["status"] == "running" {
-                result["structuredContent"]["result"]["taskId"].as_str()
-            } else if result.get("structuredContent").is_none() {
-                result["_meta"]["io.anywork/taskId"].as_str()
-            } else {
-                None
-            };
-            if let Some(task) = pending_id {
+            if let Some(task) = legacy_pending_task(result) {
                 let original = self
                     .task_reply(task)
                     .await
@@ -2390,6 +2383,18 @@ mod tests {
             );
             Ok(())
         }
+    }
+
+    fn legacy_pending_task(result: &Value) -> Option<&str> {
+        let task = result["_meta"]["io.anywork/taskId"].as_str()?;
+        let receipt = result["structuredContent"]["result"].as_object()?;
+        (!task.is_empty()
+            && result["isError"] != true
+            && receipt.len() == 3
+            && receipt.get("taskId").and_then(Value::as_str) == Some(task)
+            && receipt.get("status").and_then(Value::as_str) == Some("running")
+            && receipt.get("message").is_some_and(Value::is_string))
+        .then_some(task)
     }
 
     fn save_acp_child_profile(fixture: &Fixture) -> Result<()> {
@@ -2604,7 +2609,10 @@ mod tests {
             Box::pin(async move {
                 let mut config = h.config.clone();
                 config.runtime.tool_capabilities.exec = false;
-                let mut peer = h.start(&config, h.binding.clone()).await?;
+                // Cover the completed first response independently of the production handoff window.
+                let mut peer = h
+                    .start_with_timeout(&config, h.binding.clone(), Duration::from_secs(30))
+                    .await?;
                 let listed = peer.request("tools/list", json!({})).await?;
                 let tools = listed["result"]["tools"]
                     .as_array()
@@ -2666,26 +2674,82 @@ mod tests {
                 std::os::unix::fs::symlink(outside, h.root.join("escape"))?;
 
                 let text = peer
-                    .completed_tool("anywork_read_text_file", json!({"path":"notes.txt"}))
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name":"anywork_read_text_file", "arguments":{"path":"notes.txt"}
+                        }),
+                    )
                     .await?;
-                ensure!(!text.is_error && text.result.data() == Some(&json!("远端内容\n")));
-                ensure!(matches!(
-                    text.result.content(),
-                    [HostContent::Text(text)] if text == "远端内容\n"
-                ));
+                ensure!(
+                    text["error"].is_null() && text["result"]["isError"] != true,
+                    "{text}"
+                );
+                let text = &text["result"];
+                ensure!(
+                    text["structuredContent"] == json!({"result":"远端内容\n"}),
+                    "{text}"
+                );
+                ensure!(
+                    text["content"] == json!([{"type":"text","text":"远端内容\n"}]),
+                    "{text}"
+                );
 
                 let image = peer
-                    .completed_tool("anywork_view_image", json!({"path":"plot"}))
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name":"anywork_view_image", "arguments":{"path":"plot"}
+                        }),
+                    )
                     .await?;
-                ensure!(!image.is_error && image.result.data().is_none());
-                let [HostContent::Image { data, mime_type }] = image.result.content() else {
+                ensure!(
+                    image["error"].is_null() && image["result"]["isError"] != true,
+                    "{image}"
+                );
+                let image = &image["result"];
+                ensure!(image.get("structuredContent").is_none());
+                let [block] = image["content"]
+                    .as_array()
+                    .context("first image response")?
+                    .as_slice()
+                else {
                     anyhow::bail!("image read did not return one typed image block");
                 };
-                ensure!(mime_type == "image/png");
-                let pixels = image::load_from_memory(&STANDARD.decode(data)?)?.into_rgb8();
+                ensure!(block["type"] == "image" && block["mimeType"] == "image/png");
+                let pixels = image::load_from_memory(
+                    &STANDARD.decode(block["data"].as_str().context("first image data")?)?,
+                )?
+                .into_rgb8();
                 ensure!(
                     pixels.dimensions() == (10, 12) && pixels.get_pixel(0, 0).0 == [18, 91, 144]
                 );
+
+                let mut modern = peer.clone();
+                modern.modern = true;
+                modern.task_capability = true;
+                for first in [text, image] {
+                    ensure!(
+                        legacy_pending_task(first).is_none(),
+                        "unexpected pending receipt"
+                    );
+                    let task = first["_meta"]["io.anywork/taskId"]
+                        .as_str()
+                        .context("first reply task ID")?;
+                    let reply = modern.request("tasks/get", json!({"taskId":task})).await?;
+                    let queried: rmcp::model::GetTaskResult =
+                        serde_json::from_value(reply["result"].clone())?;
+                    let rmcp::model::TaskPayload::Completed { result } = queried.task.payload
+                    else {
+                        anyhow::bail!(
+                            "standard query did not return completed task {task}: {reply}"
+                        );
+                    };
+                    ensure!(
+                        first == &Value::Object(result),
+                        "first reply and original task projection differ for {task}"
+                    );
+                }
 
                 for (name, path) in [
                     ("anywork_read_text_file", "large.txt"),
@@ -2794,8 +2858,13 @@ mod tests {
             let empty_wait = peer.completed_value("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
             ensure!(empty_wait == json!({"tasks":[],"timedOut":true}));
             let mut files_peer = h.start_default().await?;
-            let command = peer.tool("anywork_exec_command", json!({"command":"printf ready; cat; printf done","interactive":true})).await?;
-            let task = command["taskId"].as_str().context("running exec receipt")?.to_owned();
+            let command = peer.request("tools/call", json!({
+                "name":"anywork_exec_command",
+                "arguments":{"command":"printf ready; cat; printf done","interactive":true}
+            })).await?;
+            let task = legacy_pending_task(&command["result"])
+                .context("interactive command did not return a running receipt")?
+                .to_owned();
             let status_only = peer.tool("anywork_get_tool_task", json!({"taskId":task})).await?;
             ensure!(status_only["task"]["taskId"] == task && status_only.get("result").is_none());
             let foreign = files_peer.request("tools/call", json!({"name":"anywork_get_tool_task","arguments":{"taskId":task,"resultCursor":0}})).await?;
