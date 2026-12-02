@@ -5086,6 +5086,7 @@ fn run_plan_recovery_scenario(
         let cold_prompt = pl_provider_fixture::GUI_PLAN_RECOVERY_APPROVE_PROMPT;
         let mut previous = None;
         let mut checkpoint = None;
+        let mut history_before_cold = None;
         for (index, phase) in ["first", "restart", "recheck"].into_iter().enumerate() {
             let phase_output = output.join(format!("plan-recovery-{phase}"));
             fs::create_dir(&phase_output)?;
@@ -5187,9 +5188,19 @@ fn run_plan_recovery_scenario(
             if index == 0 {
                 // Restore the original live checkpoint only in this isolated home, after
                 // clean native exit. This exercises cold interruption of a real suspended Program.
+                let watermark =
+                    history_lock_watermark(&checkpoint.path.with_file_name("history.sqlite"))?;
+                let head = u64::try_from(watermark.history_seq)?;
+                history_before_cold = Some(head);
+                evidence.insert("historyBeforeCold".into(), head.into());
                 fs::write(&checkpoint.path, &checkpoint.bytes)?;
             } else {
-                evidence.insert("interruptedPlan".into(), checkpoint.verify_interrupted()?);
+                evidence.insert(
+                    "interruptedPlan".into(),
+                    checkpoint.verify_interrupted(
+                        history_before_cold.context("History watermark before cold activation")?,
+                    )?,
+                );
             }
             fs::write(
                 output.join(format!("plan-recovery-requests-{phase}.json")),
@@ -5267,6 +5278,8 @@ struct SuspendedPlanCheckpoint {
     program_id: String,
     owner_epoch: any_agent::thread::current::RuntimeEpoch,
     interaction_hash: String,
+    document_version: u64,
+    document_hash: String,
 }
 
 impl SuspendedPlanCheckpoint {
@@ -5287,12 +5300,14 @@ impl SuspendedPlanCheckpoint {
                 == pl_studio_runtime::plan_tool::AgentSessionPlanPhase::AwaitingConfirmation,
             "first lifecycle did not reach Plan confirmation"
         );
-        ensure!(
-            plan.plan.document.as_ref().is_some_and(|document| {
+        let document = plan
+            .plan
+            .document
+            .as_ref()
+            .filter(|document| {
                 document.content == pl_provider_fixture::GUI_PLAN_RECOVERY_APPROVE_PLAN
-            }),
-            "first lifecycle saved a different Plan document"
-        );
+            })
+            .context("first lifecycle did not save the expected Plan document")?;
         let interaction_id = plan
             .pending_interaction_id
             .context("pending Plan interaction ID")?;
@@ -5325,14 +5340,15 @@ impl SuspendedPlanCheckpoint {
             interaction_hash: any_agent::context::content_hash(
                 interaction.request.payload.content().as_bytes(),
             ),
+            document_version: document.revision,
+            document_hash: document.hash.clone(),
         })
     }
 
-    fn verify_interrupted(&self) -> Result<serde_json::Value> {
-        use any_agent::{
-            context::{ContextContent, ContextSource},
-            thread::interactions::InteractionState,
-        };
+    fn verify_interrupted(&self, history_before_cold: u64) -> Result<serde_json::Value> {
+        use any_agent::context::{ContextContent, ContextSource};
+        use pl_studio_runtime::history::{HistoryLimits, HistoryStore};
+
         let current = any_agent::thread::current::ThreadCurrent::from_json(
             &fs::read(&self.path)?,
             &self.thread_id,
@@ -5341,18 +5357,12 @@ impl SuspendedPlanCheckpoint {
             current.saved_runtime_epoch != self.owner_epoch,
             "the original Plan checkpoint was never activated by a new owner"
         );
-        let interaction = current
-            .state
-            .interactions
-            .get(&self.interaction_id)
-            .context("original Plan interaction after recovery")?;
         ensure!(
-            interaction.state == InteractionState::Cancelled
-                && interaction.request.turn_id == self.turn_id
-                && any_agent::context::content_hash(
-                    interaction.request.payload.content().as_bytes()
-                ) == self.interaction_hash,
-            "cold activation did not cancel the original Plan interaction"
+            !current
+                .state
+                .interactions
+                .contains_key(&self.interaction_id),
+            "original Plan interaction is still active after cold recovery"
         );
         let mut terminals = current.state.context.records.iter().filter_map(|record| {
             if !matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == &self.program_id) {
@@ -5373,9 +5383,278 @@ impl SuspendedPlanCheckpoint {
                 && terminal["status"] == "interrupted",
             "unexpected recovered Plan Program terminal: {terminal}"
         );
-        Ok(
-            serde_json::json!({"threadId":self.thread_id,"turnId":self.turn_id,"interactionId":self.interaction_id,"interactionHash":self.interaction_hash,"programId":self.program_id,"interactionStatus":"cancelled","programStatus":terminal["status"]}),
-        )
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let history = runtime.block_on(async {
+            let reader = HistoryStore::open_reader(
+                self.path.with_file_name("history.sqlite"),
+                &self.thread_id,
+                HistoryLimits::default(),
+            )
+            .await?;
+            let result = self
+                .verify_cancelled_history(&reader, history_before_cold)
+                .await;
+            reader.close().await;
+            result
+        })?;
+        Ok(serde_json::json!({
+            "threadId": self.thread_id,
+            "turnId": self.turn_id,
+            "interactionId": self.interaction_id,
+            "interactionHash": self.interaction_hash,
+            "documentVersion": self.document_version,
+            "documentHash": self.document_hash,
+            "ownerEpochBefore": self.owner_epoch,
+            "ownerEpochAfter": current.saved_runtime_epoch,
+            "programId": self.program_id,
+            "interactionStatus": "cancelled",
+            "programStatus": terminal["status"],
+            "history": history,
+        }))
+    }
+
+    async fn verify_cancelled_history(
+        &self,
+        reader: &pl_studio_runtime::history::HistoryReader,
+        before_cold: u64,
+    ) -> Result<serde_json::Value> {
+        use pl_studio_runtime::history::{
+            HistoryDemand, HistoryEntityKind, HistoryEntityState, HistoryEventKind,
+            HistoryEventsQuery, decode_event_envelope,
+        };
+        use pl_studio_runtime::{ChatAtomKind, ChatTerminalOutcome};
+
+        let (cut, through) = reader.capture_position().await?;
+        ensure!(
+            through > before_cold,
+            "History did not advance after cold activation"
+        );
+        // History uses the Studio wire ID, whose length prefix identifies the Thread owner.
+        let wire_id = format!(
+            "studio-interaction:{}:{}{}",
+            self.thread_id.len(),
+            self.thread_id,
+            self.interaction_id
+        );
+        let query = HistoryEventsQuery::Turn {
+            turn_id: self.turn_id.clone(),
+        };
+        let mut cursor = None;
+        let mut cancellation = None;
+        loop {
+            let page = reader
+                .events_page(
+                    query.clone(),
+                    Some(cut.clone()),
+                    cursor,
+                    HistoryDemand::default(),
+                )
+                .await?;
+            for event in page.entries {
+                if event.seq <= before_cold || event.kind != HistoryEventKind::PlanResolved {
+                    continue;
+                }
+                let envelope = decode_event_envelope(&event)?;
+                if envelope.data["interactionId"].as_str() != Some(wire_id.as_str()) {
+                    continue;
+                }
+                ensure!(
+                    event
+                        .original
+                        .as_ref()
+                        .is_some_and(|original| original.original_kind == ChatAtomKind::Plan)
+                        && envelope.item_type == "plan"
+                        && envelope.turn_id.as_deref() == Some(self.turn_id.as_str())
+                        && envelope.meta.entity_kind == HistoryEntityKind::Plan
+                        && matches!(
+                            envelope.meta.state,
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Cancelled
+                            }
+                        )
+                        && envelope.data["decision"] == "cancelled"
+                        && envelope.data["documentVersion"].as_u64() == Some(self.document_version)
+                        && envelope.data["contentHash"].as_str()
+                            == Some(self.document_hash.as_str()),
+                    "History Plan decision for {wire_id} does not cancel the original document"
+                );
+                ensure!(
+                    cancellation.replace(event).is_none(),
+                    "History contains more than one terminal Plan decision for {wire_id}"
+                );
+            }
+            let Some(next) = page.next else { break };
+            cursor = Some(next);
+        }
+        let event =
+            cancellation.context("original Plan cancellation missing from committed History")?;
+        Ok(serde_json::json!({
+            "interactionId": wire_id,
+            "beforeCold": before_cold,
+            "through": through,
+            "seq": event.seq,
+            "eventId": event.event_id,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod plan_recovery_history_tests {
+    use super::*;
+    use pl_studio_runtime::history::{
+        HistoryEvent, HistoryEventKind, HistoryLimits, HistoryOriginalInfo, HistoryStore,
+        HistoryTimelineRole,
+    };
+    use pl_studio_runtime::{ChatAtomKind, ChatDeliveryKind, ChatTerminalOutcome};
+
+    fn cancellation(id: &str, turn: &str, interaction: &str, hash: &str) -> HistoryEvent {
+        let mut event = HistoryEvent::new(
+            id,
+            HistoryEventKind::PlanResolved,
+            HistoryTimelineRole::Boundary,
+            0,
+        );
+        event.turn_id = Some(turn.into());
+        event.original = Some(HistoryOriginalInfo {
+            query_class: "plan".into(),
+            parent_id: None,
+            original_kind: ChatAtomKind::Plan,
+            tool_name: None,
+        });
+        event.payload_schema = "anywork.event/1".into();
+        event.payload_json = serde_json::json!({
+            "contract": "anywork.event/1",
+            "type": "plan",
+            "turnId": turn,
+            "meta": {
+                "entityId": id,
+                "entityKind": ChatAtomKind::Plan,
+                "delivery": ChatDeliveryKind::Foreground,
+                "state": {
+                    "kind": "knownTerminal",
+                    "outcome": ChatTerminalOutcome::Cancelled,
+                },
+            },
+            "data": {
+                "interactionId": interaction,
+                "decision": "cancelled",
+                "documentVersion": 1,
+                "contentHash": hash,
+            },
+        })
+        .to_string();
+        event
+    }
+
+    #[tokio::test]
+    async fn plan_recovery_requires_one_original_cancellation_after_the_closed_watermark()
+    -> Result<()> {
+        const WIRE: &str = "studio-interaction:6:threadplan-interaction";
+        const HASH: &str =
+            "sha256:321eb1e61826f41046bf9595b53b8561780ec114d913a65c162bf6fa0afaff18";
+        const OTHER_HASH: &str =
+            "sha256:d6733e122fe334d1eb739a2b06aef04e00c8b91dc2858e3f838db158c32f0f45";
+        let directory = tempfile::tempdir()?;
+        let checkpoint = SuspendedPlanCheckpoint {
+            path: directory.path().join("current.json"),
+            bytes: Vec::new(),
+            thread_id: "thread".into(),
+            turn_id: "original-turn".into(),
+            interaction_id: "plan-interaction".into(),
+            program_id: "original-program".into(),
+            owner_epoch: any_agent::thread::current::RuntimeEpoch::new(),
+            interaction_hash: "original-interaction-hash".into(),
+            document_version: 1,
+            document_hash: HASH.into(),
+        };
+        let path = checkpoint.path.with_file_name("history.sqlite");
+        let store =
+            HistoryStore::open(&path, &checkpoint.thread_id, HistoryLimits::default()).await?;
+        let result = async {
+            store
+                .accept_batch(&[cancellation("old", "original-turn", WIRE, HASH)])
+                .await?;
+            let before_cold = store.durable_head();
+            store
+                .accept_batch(&[
+                    cancellation("other-turn", "another-turn", WIRE, HASH),
+                    cancellation(
+                        "other-interaction",
+                        "original-turn",
+                        "another-interaction",
+                        HASH,
+                    ),
+                ])
+                .await?;
+            ensure!(
+                HistoryStore::open_reader(&path, "another-thread", HistoryLimits::default())
+                    .await
+                    .is_err()
+            );
+            let reader =
+                HistoryStore::open_reader(&path, &checkpoint.thread_id, HistoryLimits::default())
+                    .await?;
+            let checked = async {
+                let failure = checkpoint
+                    .verify_cancelled_history(&reader, before_cold)
+                    .await
+                    .expect_err("older or unrelated events cannot prove cold cancellation");
+                ensure!(
+                    failure
+                        .to_string()
+                        .contains("missing from committed History")
+                );
+
+                let seqs = store
+                    .accept_batch(&[cancellation("recovered", "original-turn", WIRE, HASH)])
+                    .await?;
+                let proof = checkpoint
+                    .verify_cancelled_history(&reader, before_cold)
+                    .await?;
+                ensure!(proof["seq"].as_u64() == Some(seqs[0]) && proof["eventId"] == "recovered");
+
+                store
+                    .accept_batch(&[cancellation("duplicate", "original-turn", WIRE, HASH)])
+                    .await?;
+                let failure = checkpoint
+                    .verify_cancelled_history(&reader, before_cold)
+                    .await
+                    .expect_err("the same interaction cannot be cancelled twice");
+                ensure!(failure.to_string().contains("more than one terminal"));
+
+                let through = store.durable_head();
+                store
+                    .accept_batch(&[cancellation(
+                        "wrong-document",
+                        "original-turn",
+                        WIRE,
+                        OTHER_HASH,
+                    )])
+                    .await?;
+                let failure = checkpoint
+                    .verify_cancelled_history(&reader, through)
+                    .await
+                    .expect_err(
+                        "the right interaction cannot prove cancellation of another document",
+                    );
+                ensure!(
+                    failure
+                        .to_string()
+                        .contains("does not cancel the original document")
+                );
+                Ok(())
+            }
+            .await;
+            reader.close().await;
+            checked
+        }
+        .await;
+        let closed = store.close().await;
+        result?;
+        closed?;
+        Ok(())
     }
 }
 
