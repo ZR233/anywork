@@ -3283,12 +3283,12 @@ mod tests {
                 let tasks = || snapshot.tasks.values().chain(snapshot.terminal_tasks.iter());
                 let program = tasks().find(|task| task.kind == TaskKind::Program)
                     .context("Native transfer program")?;
-                let receipts = crate::test_fixture_binding_host::program_receipts(&snapshot.context);
+                let receipts = crate::test_fixture_program_evidence::program_receipts(&snapshot.context);
                 let [(call, receipt)] = receipts.as_slice() else {
                     anyhow::bail!("expected one Native transfer Program receipt");
                 };
                 ensure!(*call == "transfer-program" && receipt["id"] == program.id);
-                let reports = crate::test_fixture_binding_host::program_reports(&snapshot.context);
+                let reports = crate::test_fixture_program_evidence::program_reports(&snapshot.context);
                 let [report] = reports.as_slice() else {
                     anyhow::bail!("expected one Native transfer Program completion");
                 };

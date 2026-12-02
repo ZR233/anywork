@@ -151,8 +151,12 @@ async fn lua_exec_spawns_a_pid_and_wait_observes_real_stdin_and_exit() {
     assert_eq!(guide["input"]["schema"]["required"], json!(["command"]));
     assert_eq!(guide["outputSchema"]["type"], "string");
     let context = &snapshot.context;
-    let [(_, receipt)]: [_; 1] = host::program_receipts(context).try_into().unwrap();
-    let [report]: [_; 1] = host::program_reports(context).try_into().unwrap();
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(context)
+        .try_into()
+        .unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(context)
+        .try_into()
+        .unwrap();
     assert_eq!(report.event["id"], receipt["id"]);
     assert_eq!(report.event["status"], "succeeded", "{report:?}");
     let parent = deliveries()

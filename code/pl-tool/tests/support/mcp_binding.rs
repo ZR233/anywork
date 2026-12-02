@@ -329,8 +329,12 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
 fn assert_model_completion(thread: &AgentHost, expected: &str) {
     use any_agent::context::ContextContent;
     let context = thread.snapshot().context;
-    let [(_, receipt)]: [_; 1] = binding_host::program_receipts(&context).try_into().unwrap();
-    let [report]: [_; 1] = binding_host::program_reports(&context).try_into().unwrap();
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&context)
+        .try_into()
+        .unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&context)
+        .try_into()
+        .unwrap();
     assert_eq!(receipt["id"], report.source_id);
     assert_eq!(receipt["status"], "running");
     assert_eq!(report.event["status"], "succeeded");

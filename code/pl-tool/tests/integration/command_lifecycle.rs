@@ -216,10 +216,12 @@ async fn await_process(thread: &AgentHost, pid: &str) -> TaskRecord {
 
 fn program_output(thread: &AgentHost) -> (String, Value) {
     let snapshot = thread.snapshot();
-    let [(_, receipt)] = host::program_receipts(&snapshot.context)
+    let [(_, receipt)] = crate::program_evidence::program_receipts(&snapshot.context)
         .try_into()
         .unwrap();
-    let [report] = host::program_reports(&snapshot.context).try_into().unwrap();
+    let [report] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
     assert_eq!(report.event["id"], receipt["id"]);
     assert_eq!(report.event["status"], "succeeded", "{report:?}");
     let [any_agent::context::ContextContent::Text { text }] = report.content else {
@@ -370,7 +372,7 @@ async fn lua_exec_returns_pid_before_start_and_keeps_capacity_until_settlement()
             let mut snapshots = thread.subscribe();
             loop {
                 let snapshot = snapshots.next().await.unwrap();
-                if !host::program_reports(&snapshot.context).is_empty() {
+                if !crate::program_evidence::program_reports(&snapshot.context).is_empty() {
                     let (id, output) = program_output(&thread);
                     return (id, output["pid"].as_str().unwrap().to_owned());
                 }
@@ -718,7 +720,9 @@ async fn lua_raw_patches_finish_in_program_order() {
         "second\n"
     );
     let snapshot = thread.snapshot();
-    let [report] = host::program_reports(&snapshot.context).try_into().unwrap();
+    let [report] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
     assert_eq!(report.event["status"], "succeeded");
     let effects = thread.effects().await.unwrap();
     assert_eq!(

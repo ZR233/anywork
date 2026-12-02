@@ -314,7 +314,7 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         steps: [(
             "run_code",
             Box::new(move |request: &ModelRequest| {
-                let reports = host::program_reports(&request.context);
+                let reports = crate::program_evidence::program_reports(&request.context);
                 let [report] = reports.as_slice() else {
                     panic!("expected creator completion: {reports:?}");
                 };
@@ -389,8 +389,8 @@ async fn cross_vm_pid_preserves_live_streams_and_verified_archive_pages() {
         process_delivery(&effects, pid).output.data(),
         Some(&read_result)
     );
-    assert_eq!(host::program_receipts(&context).len(), 2);
-    assert_eq!(host::program_reports(&context).len(), 2);
+    assert_eq!(crate::program_evidence::program_receipts(&context).len(), 2);
+    assert_eq!(crate::program_evidence::program_reports(&context).len(), 2);
     assert!(context.records.iter().all(|record| !matches!(
         &record.source, any_agent::context::ContextSource::AgentMessage { source_id, .. } if source_id == pid
     )));
@@ -440,7 +440,7 @@ async fn program_deadline_leaves_process_alive_and_proc_kill_preserves_captured_
         steps: [(
             "run_code",
             Box::new(move |request: &ModelRequest| {
-                let reports = host::program_reports(&request.context);
+                let reports = crate::program_evidence::program_reports(&request.context);
                 let [report] = reports.as_slice() else {
                     panic!("expected expired program: {reports:?}");
                 };
@@ -613,7 +613,9 @@ async fn archive_failure_keeps_the_original_pid_exit_and_stderr_without_reexecut
         std::fs::read_to_string(capture["stderrCaptureFile"].as_str().unwrap()).unwrap(),
         diagnostic
     );
-    let [report]: [_; 1] = host::program_reports(&context).try_into().unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&context)
+        .try_into()
+        .unwrap();
     let [ContextContent::Text { text }] = report.content else {
         panic!("expected selected text");
     };
@@ -675,8 +677,12 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
                     Box::new(move |request: &ModelRequest| {
                         let context = &request.context;
                         let [(_, receipt)]: [_; 1] =
-                            host::program_receipts(context).try_into().unwrap();
-                        let [report]: [_; 1] = host::program_reports(context).try_into().unwrap();
+                            crate::program_evidence::program_receipts(context)
+                                .try_into()
+                                .unwrap();
+                        let [report]: [_; 1] = crate::program_evidence::program_reports(context)
+                            .try_into()
+                            .unwrap();
                         assert_eq!(report.event["id"], receipt["id"]);
                         assert_eq!(
                             report.event["status"],

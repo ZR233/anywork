@@ -265,9 +265,9 @@ async fn exercise(manager: &SshManager, remote_path: &str, artifacts: &Path) -> 
             .map_err(|_| anyhow::anyhow!("expected exactly one show_files delivery"))?;
         ensure!(matches!(delivery.outcome, ToolOutcome::Succeeded));
         let context = thread.snapshot().context;
-        let [(call_id, accepted)]: [_; 1] = host::program_receipts(&context).try_into()
+        let [(call_id, accepted)]: [_; 1] = crate::program_evidence::program_receipts(&context).try_into()
             .map_err(|_| anyhow::anyhow!("expected one Lua acceptance receipt"))?;
-        let [report]: [_; 1] = host::program_reports(&context).try_into()
+        let [report]: [_; 1] = crate::program_evidence::program_reports(&context).try_into()
             .map_err(|_| anyhow::anyhow!("expected one Lua terminal report"))?;
         ensure!(accepted["status"] == "running" && accepted["id"] == report.source_id);
         ensure!(report.event["status"] == "succeeded");

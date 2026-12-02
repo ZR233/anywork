@@ -184,6 +184,10 @@ mod test_fixture_timeline;
 #[path = "../../pl-tool/tests/support/binding_host.rs"]
 mod test_fixture_binding_host;
 
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../pl-tool/tests/support/program_evidence.rs"]
+mod test_fixture_program_evidence;
+
 #[cfg(test)]
 #[expect(dead_code, reason = "shared real stdio protocol fixture")]
 #[path = "../../pl-tool/tests/support/mcp_stdio.rs"]

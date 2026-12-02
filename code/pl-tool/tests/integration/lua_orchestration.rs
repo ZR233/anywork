@@ -393,7 +393,7 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
     thread.close().await.unwrap();
 
     let context = &snapshot.context;
-    let receipts = host::program_receipts(context);
+    let receipts = crate::program_evidence::program_receipts(context);
     assert_eq!(receipts.len(), invalid_count + 1);
     for (call_id, rejection) in &receipts[..invalid_count] {
         assert_eq!(rejection["notStarted"], true, "{call_id}: {rejection}");
@@ -409,7 +409,9 @@ async fn run_code_validates_submission_before_admission_and_reports_compile_fail
         .map(|task| task.id.as_str())
         .collect();
     assert_eq!(program_ids, [id].into());
-    let [report]: [_; 1] = host::program_reports(context).try_into().unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(context)
+        .try_into()
+        .unwrap();
     assert_eq!(report.source_id, id);
     assert_eq!(report.event["resultRef"], id);
     assert_eq!(report.event["status"], "failed");
@@ -595,12 +597,12 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
     let [_, continuation] = requests.as_slice() else {
         panic!("expected one program followed by its completion wake");
     };
-    let [(_, receipt)]: [_; 1] = host::program_receipts(&continuation.context)
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&continuation.context)
         .try_into()
         .unwrap();
     let id = receipt["id"].as_str().unwrap();
     assert_eq!(receipt, json!({"id":id,"status":"running"}));
-    let [report]: [_; 1] = host::program_reports(&continuation.context)
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&continuation.context)
         .try_into()
         .unwrap();
     assert_eq!(report.source_id, id);
@@ -1323,7 +1325,9 @@ async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
         entered.notified().await;
         loop {
             let snapshot = snapshots.next().await.expect("live Thread");
-            if let Some((_, receipt)) = host::program_receipts(&snapshot.context).first() {
+            if let Some((_, receipt)) =
+                crate::program_evidence::program_receipts(&snapshot.context).first()
+            {
                 let id = receipt["id"].as_str().unwrap();
                 if let Some(progress) = snapshot.tool_progress.get(id) {
                     assert_eq!(progress.version(), 1, "coalesce the print burst");
@@ -1388,7 +1392,7 @@ async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
         assert_eq!(tick["status"], "running");
         assert_eq!(tick["output"], "界".repeat(7) + "\nready\0\"\n");
         assert_eq!(tick["activeTools"][0]["name"], "gate");
-        assert!(host::program_reports(tick_context).is_empty());
+        assert!(crate::program_evidence::program_reports(tick_context).is_empty());
     }
 
     release.notify_one();
@@ -1403,7 +1407,7 @@ async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
     {
         let requests = requests.lock().unwrap();
         assert_eq!(requests.len(), 3, "completion retires the tick clock");
-        let reports = host::program_reports(&requests[2].context);
+        let reports = crate::program_evidence::program_reports(&requests[2].context);
         let [terminal] = reports.as_slice() else {
             panic!("expected exactly one Program terminal report: {reports:?}");
         };
@@ -1479,10 +1483,12 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     }
     let task_id = observed.unwrap().unwrap();
     let waiting = thread.snapshot();
-    let [(_, receipt)]: [_; 1] = host::program_receipts(&waiting.context).try_into().unwrap();
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&waiting.context)
+        .try_into()
+        .unwrap();
     let program_id = receipt["id"].as_str().unwrap();
     assert_eq!(receipt["status"], "running");
-    assert!(host::program_reports(&waiting.context).is_empty());
+    assert!(crate::program_evidence::program_reports(&waiting.context).is_empty());
     assert_eq!(
         waiting.tasks[&task_id].origin_program_id.as_deref(),
         Some(program_id)
@@ -1515,7 +1521,9 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     assert!(matches!(parent.outcome, ToolOutcome::Succeeded));
     assert_eq!(parent.output.data().unwrap()["output"], "parent continued");
     let finished_context = thread.snapshot().context;
-    let [report]: [_; 1] = host::program_reports(&finished_context).try_into().unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&finished_context)
+        .try_into()
+        .unwrap();
     assert_eq!(report.source_id, program_id);
     assert_eq!(report.event["status"], "succeeded");
     assert!(

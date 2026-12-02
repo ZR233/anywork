@@ -418,8 +418,12 @@ async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
     assert!(matches!(saved.outcome, ToolOutcome::Succeeded));
     assert_eq!(saved.output.data(), Some(&json!("# Result\n\nSum = 15")));
     assert!(saved.delivered_context.is_empty());
-    let [(_, receipt)]: [_; 1] = host::program_receipts(&context).try_into().unwrap();
-    let [report]: [_; 1] = host::program_reports(&context).try_into().unwrap();
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&context)
+        .try_into()
+        .unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&context)
+        .try_into()
+        .unwrap();
     assert_eq!(report.event["id"], receipt["id"]);
     assert_eq!(report.event["status"], "succeeded");
     let [ContextContent::Text { text }] = report.content else {

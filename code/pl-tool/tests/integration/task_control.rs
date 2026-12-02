@@ -393,12 +393,12 @@ async fn task_read_of_live_program_is_empty_then_task_cancel_settles_it() {
         .try_into()
         .unwrap();
     assert!(matches!(program.outcome, ToolOutcome::Cancelled));
-    let [(call, receipt)]: [_; 1] = binding_host::program_receipts(&snapshot.context)
+    let [(call, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&snapshot.context)
         .try_into()
         .unwrap();
     assert_eq!(call, "original-call");
     assert_eq!(receipt, json!({"id": TASK_ID, "status": "running"}));
-    let [report]: [_; 1] = binding_host::program_reports(&snapshot.context)
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&snapshot.context)
         .try_into()
         .unwrap();
     assert_eq!(report.event["id"], TASK_ID);
