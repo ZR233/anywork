@@ -200,6 +200,9 @@ v2 事件在写入日志前按工具保留允许字段。进程、绑定 caller�
   starttime，不把复用的 PID 当作旧进程。观察者不发送信号或代替产品回收。
 - 协作比较 spawn 返回的实际 agentId、wait_agent 的 target／cursor／gap、当前
   ACP 成员的 backend／parentId 及原完成报告。只有取得报告后才关闭 child。
+  如果 `anywork_close_agent` 返回受理回执，等待并读取同一 taskId 的完整终态页。
+  同步关闭与归档终态使用同一投影，按原 target 核对唯一成员的 `executionClosed`
+  及错误存在性。TRACE 的 spawn Profile ID 只允许已知合成夹具，包括原任务查询。
   ACP 的 `generation`、`run.instance`、`run.sequence`、`completionSequence`
   保持原身份，不从模型回答拼装。未知供应商 rawOutput 包装明确失败，不猜字段。
 - 首个 prompt 前捕获本机 GUI 所属 agy／MCP／传输后代的 PID/starttime/exe，

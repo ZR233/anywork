@@ -127,7 +127,9 @@ PID 永远绑定已登记的域与连接租约。省略 `domain` 时跟随原身
 
 PID 已受理且物理启动尚未完成时，已授权的 `proc.read` 在两路输出的游标起点返回空页、原游标和 `eof=false`。启动完成后可沿同一游标继续读取。
 
-进程退出后归还原并发名额。Native 的原 History 提交或 ACP 的原任务结果归档确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。归档未确认时继续保留原捕获供重试。后续 `proc.wait`、`proc.read` 和 `proc.ps` 使用原任务与归档，继续受同一域和租约权限约束。
+进程退出后归还原并发名额。Native 的原 History 提交或 ACP 的原任务结果归档确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。保存型 Native 关闭先停止并等待生产者，保有原绑定与捕获，直至 History 完成可靠交接。归档未确认时继续保留原捕获供重试。
+
+Native 单路捕获补存沿原 History 写入器提交。补存记录在原资源事件中绑定原调用、PID、执行域、fd、确认字节数和可回读资源引用，保留原终态与模型结果。读取原结果缺失的流时核对这份已提交证明。两路使用相同资源内容时，各自确认原 fd 和范围。后续 `proc.wait`、`proc.read` 和 `proc.ps` 使用原任务与归档，继续受同一域和租约权限约束。
 
 `proc.wait` 返回 `ProcessResult`，其中 `status` 为 starting、running、exited、signaled、timed_out、failed 或 interrupted 的实际事实。所有正常退出保留 shell 的 `code`，真实观测到的信号进入 `signal`。已登记的非零退出、启动失败和超时都是可处理的结构化终态。句柄、参数和权限错误通过 Lua 错误返回。等待超时返回当时仍运行的状态和 `timedOut=true`。重复等待读取同一终态。
 
