@@ -161,9 +161,8 @@ fn process_reply(body: &Value) -> Result<(Vec<Value>, &'static str)> {
         }
         Some(MARK_PROCESS_CLOSE) => {
             let pid = process_id(body).context("missing original process PID")?;
-            let Some(output) = observed_tool_output(body, CLOSE_CALL) else {
-                let process_arrived_first = program_terminal_message(body, CLOSE_CALL).is_none()
-                    && running_task_id(body, CLOSE_CALL).is_some()
+            let Some((delivery, event)) = program_terminal_message(body, CLOSE_CALL) else {
+                let process_arrived_first = running_task_id(body, CLOSE_CALL).is_some()
                     && items
                         .iter()
                         .rev()
@@ -182,7 +181,19 @@ fn process_reply(body: &Value) -> Result<(Vec<Value>, &'static str)> {
                     "process_across_turns_close_pending",
                 ));
             };
-            let result: Value = serde_json::from_str(&output)?;
+            anyhow::ensure!(
+                event.status == "succeeded",
+                "close Program did not succeed: {}",
+                event.status
+            );
+            // Responses carries the Program's return JSON after the event header.
+            // Captured stdout and stderr references follow as separate content parts.
+            let output = delivery["content"]
+                .as_array()
+                .and_then(|parts| parts.get(1))
+                .and_then(text_part)
+                .context("close Program has no process result text")?;
+            let result: Value = serde_json::from_str(output)?;
             anyhow::ensure!(
                 result["pid"] == pid
                     && result["status"] == "exited"
@@ -291,6 +302,11 @@ mod tests {
         *body["input"].as_array_mut().unwrap().last_mut().unwrap() = test_completion(
             &format!("task:{CLOSE_CALL}"), "succeeded", &json!({"pid":pid,"status":"exited","code":0,"domain":"workspace","stdout":EXIT_MARKER}).to_string()
         );
+        let completion = body["input"].as_array_mut().unwrap().last_mut().unwrap();
+        completion["content"].as_array_mut().unwrap().push(json!({
+            "type": "input_text",
+            "text": "Resource reference: {\"id\":\"pl.studio.resource:stdout\"}"
+        }));
         assert_eq!(
             process_reply(&body).unwrap().1,
             "process_across_turns_closed"

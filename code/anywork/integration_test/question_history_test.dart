@@ -268,18 +268,19 @@ void main() {
       release: true,
     );
     try {
-      final completedQuestionTurn = await waitForCompletedTurn(
-        feeds: graph.client.transport,
-        threadId: draftThread,
-        matches: (head) => head.turnId == admittedQuestionTurnId,
-        description: 'canonical completed question-request Turn',
-        timeout: const Duration(minutes: 2),
-      );
-      expect(completedQuestionTurn.inputId, admittedQuestionInputId);
       await _until(
         tester,
         () {
           if (graph.client.selection.state.selectedThreadId != draftThread) {
+            return false;
+          }
+          final active = graph.client.conversations
+              .session(draftThread)
+              .state
+              .activeTurn;
+          if (active?.turnId != admittedQuestionTurnId ||
+              active?.inputId != admittedQuestionInputId ||
+              active?.state.status != StudioTurnStatus.running) {
             return false;
           }
           return find
@@ -287,7 +288,7 @@ void main() {
               .evaluate()
               .isNotEmpty;
         },
-        'real request_user_input controls',
+        'real request_user_input controls while the admitted Turn is running',
         timeout: const Duration(minutes: 2),
       );
     } catch (error, stack) {
@@ -370,6 +371,7 @@ void main() {
       graph,
       draftThread,
       admittedQuestionTurnId,
+      admittedQuestionInputId,
     );
     final receiptRoot = find.byKey(
       StudioDriverKeys.timelineUserInput(receipt.id),
@@ -618,20 +620,21 @@ Future<ChatItemPresentation> _questionReceipt(
   AppGraph graph,
   String threadId,
   String questionTurnId,
+  String questionInputId,
 ) async {
   final observed = TimelineObservation(tester, () {
     expect(graph.client.selection.state.selectedThreadId, threadId);
     return graph.timeline.lease(threadId)!;
   });
-  // Answer submission creates a continuation Turn. Its real terminal state
-  // must not be confused with the earlier Turn that requested the interaction.
-  await waitForCompletedTurn(
+  // Resolving the nested interaction resumes the Program in the original Turn.
+  final completed = await waitForCompletedTurn(
     feeds: graph.client.transport,
     threadId: threadId,
-    matches: (head) => head.turnId != questionTurnId,
-    description: 'canonical completed real question continuation Turn',
+    matches: (head) => head.turnId == questionTurnId,
+    description: 'canonical completed question Turn after submitting answers',
     timeout: const Duration(minutes: 3),
   );
+  expect(completed.inputId, questionInputId);
   bool completedQuestion(TimelineStandaloneTool item) {
     if (item.turnId != questionTurnId ||
         item.toolName != 'request_user_input') {
