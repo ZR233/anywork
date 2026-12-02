@@ -257,7 +257,12 @@ impl Driver {
                     if !updates.is_closed()
                         && let Some(state) = find(&updates.members, &notification.session_id)
                     {
-                        lock(&state).update(notification);
+                        // Binding first releases the guard before the hook runs;
+                        // an `if let` temporary would keep it locked in the body.
+                        let pending = lock(&state).update(notification);
+                        if let Some(pending) = pending {
+                            pending.deliver();
+                        }
                     }
                     Ok(())
                 },
@@ -538,6 +543,7 @@ mod tests {
                     intent: session::Open::New,
                     cleanup: CleanupBudget::new(Duration::from_secs(2)),
                     on_text_performance: None,
+                    on_statistics_observation: None,
                     expected_server_version: None,
                     prepare: None,
                 })
@@ -624,6 +630,7 @@ mod tests {
                 intent: session::Open::Load("/b".into()),
                 cleanup: CleanupBudget::new(Duration::from_secs(2)),
                 on_text_performance: None,
+                on_statistics_observation: None,
                 expected_server_version: None,
                 prepare: None,
             });
@@ -770,6 +777,7 @@ mod tests {
                 intent: session::Open::New,
                 cleanup: CleanupBudget::new(Duration::from_secs(1)),
                 on_text_performance: None,
+                on_statistics_observation: None,
                 expected_server_version: None,
                 prepare: None,
             };

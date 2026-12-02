@@ -91,10 +91,20 @@ pub struct OpenRequest {
     /// Called once for a successful text sample. The callback must only enqueue
     /// data and must not call back into the session.
     pub on_text_performance: Option<OnTextPerformance>,
+    /// Optional raw statistics hook; see [`StatisticsObservation`]. The callback
+    /// must only enqueue data and must not call back into the session.
+    pub on_statistics_observation: Option<OnStatisticsObservation>,
 }
 
 pub type OnTextPerformance =
     Arc<dyn Fn(RunId, TextPerformance, Option<String>, Option<String>) + Send + Sync>;
+
+/// Receives every [`StatisticsObservation`] of this session in the driver or SDK
+/// callback task after the session lock has been released. It must be
+/// nonblocking (bounded admission such as `try_send`): it runs on the task that
+/// drives the protocol, so waiting there delays prompts, notifications and
+/// cancellation, and it must not call back into the session.
+pub type OnStatisticsObservation = Arc<dyn Fn(StatisticsObservation) + Send + Sync>;
 
 impl fmt::Debug for OpenRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -258,6 +268,145 @@ pub struct TimedTextPerformance {
     pub run: RunId,
     pub performance: TextPerformance,
     pub updated_at: i64,
+}
+
+/// Raw statistics facts observable at the ACP protocol boundary. They describe
+/// one session's prompts only; account, directory, pricing and persistence
+/// semantics belong to the host. Every kind is self-contained (it repeats the
+/// run identity and the frozen configuration) so a consumer does not depend on
+/// delivery order. Observations are produced from both the driver task and the
+/// SDK callback task, so a consumer must tolerate a terminal that arrives
+/// before its [`PromptStarted`] and key everything by [`RunId`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum StatisticsObservation {
+    /// The prompt request was admitted and handed to the SDK.
+    PromptStarted(PromptStarted),
+    /// A live text sample, identical to the sample published to observers.
+    TextProgress(TimedTextPerformance),
+    /// A `usage_update` notification arrived.
+    UsageUpdate(UsageObservation),
+    /// Exactly one terminal per prompt: the SDK settled the prompt request.
+    /// Boxed so the frequent live samples do not pay for the terminal's size.
+    PromptCompleted(Box<PromptCompleted>),
+    /// The driver ended while this prompt had no settled result; this is its
+    /// only terminal and never claims success.
+    SessionClosed(SessionClosed),
+}
+
+/// A prompt request was admitted and handed to the SDK.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromptStarted {
+    pub run: RunId,
+    /// Local wall clock, the same instant later used for
+    /// [`SuccessfulPromptWindow::started_at`].
+    pub started_at: SystemTime,
+    /// Model select value frozen from the config options at dispatch time.
+    /// `None` means the agent reported no Model option; it is unknown, not a
+    /// default. Later `ConfigOptionUpdate` notifications never change this value.
+    pub model: Option<String>,
+    /// Thought-level select value frozen at dispatch time, with the same
+    /// `None` and freezing semantics as [`PromptStarted::model`].
+    pub effort: Option<String>,
+}
+
+/// One `usage_update` notification. The context and cost values are
+/// session-level facts of the remote session, not per-prompt deltas.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UsageObservation {
+    /// The active prompt when the notification arrived; `None` between prompts.
+    pub run: Option<RunId>,
+    /// `used`/`size` describe the **current context window** occupancy, not
+    /// cumulative tokens and not a count of model calls.
+    pub usage: UsageSnapshot,
+    /// The cumulative cost snapshot reported by this notification, after the
+    /// finite non-negative check. `None` when omitted or invalid; the host
+    /// keeps its last valid value instead of treating this as zero.
+    pub cost: Option<CostSnapshot>,
+}
+
+/// Final result of one prompt as seen by the protocol layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptOutcome {
+    /// The agent ended the turn with `EndTurn` and no local cancel was sent.
+    Succeeded,
+    /// The request failed, or the turn ended with a stop reason other than
+    /// `EndTurn`/`Cancelled` without a local cancel.
+    Failed,
+    /// A local `session/cancel` was sent before the result, or the agent
+    /// reported `Cancelled`.
+    Cancelled,
+}
+
+/// The SDK settled one prompt request. Sent exactly once per run, whether or
+/// not any text was produced.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PromptCompleted {
+    pub run: RunId,
+    pub started_at: SystemTime,
+    /// Equal to `successful_prompt_window.finished_at` when the window exists.
+    pub completed_at: SystemTime,
+    pub outcome: PromptOutcome,
+    /// Configuration frozen at dispatch; see [`PromptStarted::model`].
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// Only for a successful prompt whose request carried text; the same
+    /// window as [`Completed::successful_prompt_window`].
+    pub successful_prompt_window: Option<SuccessfulPromptWindow>,
+    /// Text estimate for a successful prompt with visible text; `None` for
+    /// failed, cancelled, tool-only or empty prompts.
+    pub text_performance: Option<TextPerformance>,
+    /// Session-level values retained by the owner at completion; `None` when
+    /// this session has not reported them yet. They are not per-prompt totals.
+    pub usage: Option<UsageSnapshot>,
+    pub cost: Option<CostSnapshot>,
+}
+
+impl PromptCompleted {
+    /// Whether the prompt ended as a successful turn.
+    pub fn success(&self) -> bool {
+        self.outcome == PromptOutcome::Succeeded
+    }
+}
+
+/// Why the driver ended with an unfinished prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionCloseReason {
+    /// A local close: `close`, account revocation, or the driver ended after
+    /// closing began.
+    Closed,
+    /// The peer closed the connection first.
+    IncomingClosed,
+    /// The driver ended without a recorded reason, for example because its
+    /// `run` future was cancelled or dropped.
+    DriverEnded,
+}
+
+/// The driver ended while this prompt still had no settled result.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionClosed {
+    pub run: RunId,
+    pub started_at: SystemTime,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub reason: SessionCloseReason,
+    /// A local `session/cancel` had been sent for this prompt before the driver
+    /// ended; the peer never settled the request either way.
+    pub cancel_requested: bool,
+    /// Local wall clock when the driver finished.
+    pub closed_at: SystemTime,
+}
+
+/// A hook invocation assembled under the session lock and delivered after the
+/// lock is released. Host callbacks never run while the session is locked.
+pub(crate) struct PendingStatistics {
+    observer: OnStatisticsObservation,
+    observation: StatisticsObservation,
+}
+
+impl PendingStatistics {
+    pub(crate) fn deliver(self) {
+        (self.observer)(self.observation);
+    }
 }
 
 /// 只读当前态，不包含 transcript；配置和模式保持官方类型及 None/空列表差异。
@@ -640,7 +789,12 @@ struct DriverLifetime(Shared);
 
 impl Drop for DriverLifetime {
     fn drop(&mut self) {
-        lock(&self.0).finish_driver();
+        // Binding first releases the guard before the hook runs; an `if let`
+        // temporary would keep it locked in the body.
+        let pending = lock(&self.0).finish_driver();
+        if let Some(pending) = pending {
+            pending.deliver();
+        }
     }
 }
 
@@ -695,6 +849,7 @@ fn make_channel(
         activity_changes: Some(activity_changes),
         prompt_instructions: None,
         on_text_performance: request.on_text_performance.clone(),
+        on_statistics_observation: request.on_statistics_observation.clone(),
         next_run: 0,
         allow_once_for_tool: None,
         permission_sequence: 0,
@@ -858,6 +1013,7 @@ pub(crate) struct State {
     activity_changes: Option<watch::Sender<Option<PromptActivity>>>,
     prompt_instructions: Option<String>,
     on_text_performance: Option<OnTextPerformance>,
+    on_statistics_observation: Option<OnStatisticsObservation>,
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
     permission_sequence: u64,
@@ -931,9 +1087,11 @@ impl State {
         self.wake.notify_one();
     }
 
-    fn finish_driver(&mut self) {
+    /// Settles the driver once. Returns the [`SessionClosed`] observation to
+    /// deliver after the lock is released when a prompt never got a result.
+    fn finish_driver(&mut self) -> Option<PendingStatistics> {
         if self.finished {
-            return;
+            return None;
         }
         self.settle_open(Err(Error::Closed));
         let failure = match self.opened.borrow().as_ref() {
@@ -943,6 +1101,26 @@ impl State {
         if let Some(error) = failure {
             self.emit(Event::Failed(error));
         }
+        let closed = self.active.as_ref().map(|run| {
+            let reason = match &self.reason {
+                Some(ExitReason::Closed) => SessionCloseReason::Closed,
+                Some(ExitReason::IncomingClosed) => SessionCloseReason::IncomingClosed,
+                // An open failure cannot leave an admitted prompt behind; this
+                // only covers a driver that ended without recording a reason.
+                None | Some(ExitReason::OpenFailed(_)) => SessionCloseReason::DriverEnded,
+            };
+            self.pending(|| {
+                StatisticsObservation::SessionClosed(SessionClosed {
+                    run: run.id,
+                    started_at: run.started_at,
+                    model: run.model.clone(),
+                    effort: run.effort.clone(),
+                    reason,
+                    cancel_requested: run.cancelling,
+                    closed_at: SystemTime::now(),
+                })
+            })
+        });
         self.finished = true;
         self.closing = true;
         self.ready = false;
@@ -961,6 +1139,7 @@ impl State {
         self.title_changes.take();
         self.activity_changes.take();
         self.events.close();
+        closed.flatten()
     }
 
     fn cancel_prompt_input(&self) {
@@ -977,6 +1156,19 @@ impl State {
             *current = Some(result);
             true
         });
+    }
+
+    /// Builds the hook invocation for a fact observed under the lock. The
+    /// observation is only constructed when a hook is installed.
+    fn pending(
+        &self,
+        observation: impl FnOnce() -> StatisticsObservation,
+    ) -> Option<PendingStatistics> {
+        let observer = self.on_statistics_observation.clone()?;
+        Some(PendingStatistics {
+            observer,
+            observation: observation(),
+        })
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -1012,14 +1204,20 @@ impl State {
         self.session_id.clone().ok_or(Error::NotReady)
     }
 
-    pub(crate) fn update(&mut self, notification: SessionNotification) {
+    /// Applies one peer notification. Returns the statistics hook invocation
+    /// that the caller must deliver after releasing the session lock.
+    pub(crate) fn update(
+        &mut self,
+        notification: SessionNotification,
+    ) -> Option<PendingStatistics> {
         if self.finished
             || !self.accepting_updates
             || self.session_id.as_ref() != Some(&notification.session_id)
         {
-            return;
+            return None;
         }
         let mut text_performance = None;
+        let mut pending = None;
         match &notification.update {
             SessionUpdate::SessionInfoUpdate(update) if !self.closing => {
                 let title = match &update.title {
@@ -1043,21 +1241,34 @@ impl State {
             }
             SessionUpdate::UsageUpdate(usage) => {
                 let now = unix_seconds();
-                self.latest_usage = Some(UsageSnapshot {
+                let snapshot = UsageSnapshot {
                     used: usage.used,
                     size: usage.size,
                     updated_at: now,
-                });
-                if let Some(cost) = &usage.cost
-                    && cost.amount.is_finite()
-                    && cost.amount >= 0.0
+                };
+                self.latest_usage = Some(snapshot);
+                let mut cost = None;
+                if let Some(reported) = &usage.cost
+                    && reported.amount.is_finite()
+                    && reported.amount >= 0.0
                 {
-                    self.latest_cost = Some(CostSnapshot {
-                        amount: cost.amount,
-                        currency: cost.currency.clone(),
+                    cost = Some(CostSnapshot {
+                        amount: reported.amount,
+                        currency: reported.currency.clone(),
                         updated_at: now,
                     });
                 }
+                if let Some(cost) = &cost {
+                    self.latest_cost = Some(cost.clone());
+                }
+                let run = self.active.as_ref().map(|run| run.id);
+                pending = self.pending(|| {
+                    StatisticsObservation::UsageUpdate(UsageObservation {
+                        run,
+                        usage: snapshot,
+                        cost,
+                    })
+                });
                 self.updated_at = Some(now);
             }
             SessionUpdate::AgentMessageChunk(chunk) => {
@@ -1089,6 +1300,9 @@ impl State {
                         ContentBlock::Text(_) => {}
                         _ => run.text_characters = None,
                     }
+                }
+                if let Some(evidence) = text_performance {
+                    pending = self.pending(|| StatisticsObservation::TextProgress(evidence));
                 }
                 if let (Some(run), ContentBlock::Text(text)) = (&mut self.active, &chunk.content)
                     && !run.truncated
@@ -1128,6 +1342,7 @@ impl State {
         if self.events.gap().is_some() {
             self.lose_observation();
         }
+        pending
     }
 
     pub(crate) fn setup(
@@ -1414,8 +1629,8 @@ impl Driver {
                 state.reason = Some(ExitReason::OpenFailed(error));
             }
         }
-        state.finish_driver();
-        Exit {
+        let pending = state.finish_driver();
+        let exit = Exit {
             reason: state.reason.clone().unwrap_or(ExitReason::IncomingClosed),
             close_error: state.close_error.clone(),
             sdk_error,
@@ -1429,7 +1644,12 @@ impl Driver {
             last_completed: state.last_completed.clone(),
             auth_methods: state.auth_methods.clone(),
             server_info: state.server_info.clone(),
+        };
+        drop(state);
+        if let Some(pending) = pending {
+            pending.deliver();
         }
+        exit
     }
 
     async fn drive(
@@ -1444,6 +1664,7 @@ impl Driver {
         loop {
             let mut prepare_capabilities = None;
             let observation_lost;
+            let mut pending_statistics = Vec::new();
             {
                 let mut owner = lock(&state);
                 if let Some(initialize) = owner.initialized.take() {
@@ -1506,13 +1727,22 @@ impl Driver {
                 } else if owner.active.is_none()
                     && let Some((content, reply)) = owner.replacement.take()
                 {
-                    let result = start_prompt(&connection, &state, &mut owner, content);
+                    let result = start_prompt(
+                        &connection,
+                        &state,
+                        &mut owner,
+                        content,
+                        &mut pending_statistics,
+                    );
                     let _ = reply.send(result);
                 }
                 if owner.events.gap().is_some() {
                     owner.lose_observation();
                 }
                 observation_lost = (!owner.observation_lost).then(|| owner.events.invalidated());
+            }
+            for pending in pending_statistics {
+                pending.deliver();
             }
             if let Some(capabilities) = prepare_capabilities {
                 preparing = Some(match self.request.prepare.take() {
@@ -1545,11 +1775,17 @@ impl Driver {
                 }
                 () = wake.notified() => {}
                 command = self.commands.recv() => {
-                    let mut owner = lock(&state);
-                    if let Some(command) = command {
-                        self.command(&connection, &mut owner, command);
-                    } else {
-                        begin_close(&connection, &mut owner);
+                    let mut pending_statistics = Vec::new();
+                    {
+                        let mut owner = lock(&state);
+                        if let Some(command) = command {
+                            self.command(&connection, &mut owner, command, &mut pending_statistics);
+                        } else {
+                            begin_close(&connection, &mut owner);
+                        }
+                    }
+                    for pending in pending_statistics {
+                        pending.deliver();
                     }
                 }
             }
@@ -1680,7 +1916,13 @@ impl Driver {
         }
     }
 
-    fn command(&self, connection: &ConnectionTo<Agent>, owner: &mut State, command: Command) {
+    fn command(
+        &self,
+        connection: &ConnectionTo<Agent>,
+        owner: &mut State,
+        command: Command,
+        pending_statistics: &mut Vec<PendingStatistics>,
+    ) {
         match command {
             Command::Close(reply) => {
                 begin_close(connection, owner);
@@ -1690,7 +1932,7 @@ impl Driver {
                 let result = if owner.replacement.is_some() {
                     Err(Error::Busy)
                 } else {
-                    start_prompt(connection, &self.state, owner, content)
+                    start_prompt(connection, &self.state, owner, content, pending_statistics)
                 };
                 let _ = reply.send(result);
             }
@@ -1788,6 +2030,7 @@ fn start_prompt(
     state: &Shared,
     owner: &mut State,
     prompt: PromptContent,
+    pending_statistics: &mut Vec<PendingStatistics>,
 ) -> Result<RunId, Error> {
     let session_id = owner.ready()?;
     if owner.active.is_some() {
@@ -1844,8 +2087,13 @@ fn start_prompt(
     let request = connection.prepare_request(PromptRequest::new(session_id, content));
     let result = owner.events.publish_prompt(user_entry, || {
         request.on_receiving_result(async move |result| {
-            let mut owner = lock(&state);
-            if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
+            // The owner settles the completion under the lock; the statistics
+            // hook is only invoked after the guard is released.
+            let pending = {
+                let mut owner = lock(&state);
+                if owner.finished || owner.active.as_ref().map(|run| run.id) != Some(id) {
+                    return Ok(());
+                }
                 let active = owner.active.take().expect("matched run");
                 active.input_lifetime.cancel();
                 owner.cancel_permissions();
@@ -1854,20 +2102,21 @@ fn start_prompt(
                     .ok()
                     .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
                     && !active.cancelling;
+                let completed_at = SystemTime::now();
                 let successful_prompt_window =
                     active
                         .prompt_text
                         .filter(|_| success)
                         .map(|text| SuccessfulPromptWindow {
                             started_at: active.started_at,
-                            finished_at: SystemTime::now(),
+                            finished_at: completed_at,
                             text,
                         });
                 let text_performance = success.then(|| active.text_performance()).flatten();
                 if let (Some(report), Some(performance)) =
                     (&owner.on_text_performance, text_performance)
                 {
-                    report(id, performance, active.model, active.effort);
+                    report(id, performance, active.model.clone(), active.effort.clone());
                 }
                 let now = unix_seconds();
                 if let Some(performance) = text_performance {
@@ -1893,6 +2142,32 @@ fn start_prompt(
                     text_performance,
                     successful_prompt_window,
                 };
+                let outcome = if active.cancelling {
+                    PromptOutcome::Cancelled
+                } else if success {
+                    PromptOutcome::Succeeded
+                } else if matches!(
+                    completed.result,
+                    Ok(ref response) if response.stop_reason == StopReason::Cancelled
+                ) {
+                    PromptOutcome::Cancelled
+                } else {
+                    PromptOutcome::Failed
+                };
+                let pending = owner.pending(|| {
+                    StatisticsObservation::PromptCompleted(Box::new(PromptCompleted {
+                        run: id,
+                        started_at: active.started_at,
+                        completed_at,
+                        outcome,
+                        model: active.model.clone(),
+                        effort: active.effort.clone(),
+                        successful_prompt_window,
+                        text_performance,
+                        usage: owner.latest_usage,
+                        cost: owner.latest_cost.clone(),
+                    }))
+                });
                 owner.emit(Event::Completed(completed.clone()));
                 let sequence = completed.completion_sequence;
                 owner.last_completed = Some(completed);
@@ -1900,6 +2175,10 @@ fn start_prompt(
                     changes.send_replace(sequence);
                 }
                 owner.wake.notify_one();
+                pending
+            };
+            if let Some(pending) = pending {
+                pending.deliver();
             }
             Ok(())
         })
@@ -1907,6 +2186,18 @@ fn start_prompt(
     if let Err(error) = result {
         owner.active = None;
         return Err(error.into());
+    }
+    if let Some(active) = owner.active.as_ref().filter(|active| active.id == id)
+        && let Some(pending) = owner.pending(|| {
+            StatisticsObservation::PromptStarted(PromptStarted {
+                run: id,
+                started_at: active.started_at,
+                model: active.model.clone(),
+                effort: active.effort.clone(),
+            })
+        })
+    {
+        pending_statistics.push(pending);
     }
     owner.publish_activity();
     Ok(id)
@@ -2322,6 +2613,16 @@ mod tests {
         }
 
         fn with_cleanup(intent: Open, scenario: Scenario, cleanup: CleanupBudget) -> Self {
+            Self::with_hooks(intent, scenario, cleanup, None, None)
+        }
+
+        fn with_hooks(
+            intent: Open,
+            scenario: Scenario,
+            cleanup: CleanupBudget,
+            on_text_performance: Option<OnTextPerformance>,
+            on_statistics_observation: Option<OnStatisticsObservation>,
+        ) -> Self {
             let state = Arc::new(Mutex::new(PeerState::default()));
             let changed = Arc::new(Notify::new());
             let (control, mut controls) = mpsc::channel(16);
@@ -2331,7 +2632,8 @@ mod tests {
                 cwd: "/workspace/real-business".into(),
                 intent,
                 cleanup,
-                on_text_performance: None,
+                on_text_performance,
+                on_statistics_observation,
                 expected_server_version: scenario.expected_server_version.clone(),
                 prepare: scenario.prepare.clone(),
             });
@@ -3189,6 +3491,7 @@ mod tests {
             intent: Open::New,
             cleanup: CleanupBudget::new(Duration::from_secs(2)),
             on_text_performance: None,
+            on_statistics_observation: None,
             expected_server_version: None,
             prepare: Some(Arc::new(|_| {
                 panic!("invalid protocol must not invoke prepare")
@@ -4422,6 +4725,7 @@ mod tests {
             intent: Open::New,
             cleanup: CleanupBudget::new(Duration::from_secs(1)),
             on_text_performance: None,
+            on_statistics_observation: None,
             expected_server_version: None,
             prepare: None,
         });
@@ -4450,6 +4754,7 @@ mod tests {
             intent: Open::New,
             cleanup: CleanupBudget::new(Duration::from_secs(1)),
             on_text_performance: None,
+            on_statistics_observation: None,
             expected_server_version: None,
             prepare: None,
         });
@@ -5963,6 +6268,577 @@ mod tests {
         assert!(snap2.updated_at.is_some());
 
         harness.finish().await;
+    }
+
+    type StatisticsLog = Arc<Mutex<Vec<StatisticsObservation>>>;
+
+    fn statistics_recorder() -> (OnStatisticsObservation, StatisticsLog) {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let sink = log.clone();
+        (
+            Arc::new(move |observation| sink.lock().unwrap().push(observation)),
+            log,
+        )
+    }
+
+    /// The hook runs after the command reply and the observer frame, so tests wait
+    /// for the log instead of reading it once.
+    async fn statistics_until(
+        log: &StatisticsLog,
+        ready: impl Fn(&[StatisticsObservation]) -> bool,
+    ) -> Vec<StatisticsObservation> {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let observations = log.lock().unwrap().clone();
+                if ready(&observations) {
+                    return observations;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("statistics hook must receive the expected observation")
+    }
+
+    fn completed(observation: &StatisticsObservation) -> &PromptCompleted {
+        let StatisticsObservation::PromptCompleted(completed) = observation else {
+            panic!("expected PromptCompleted, got {observation:?}");
+        };
+        completed
+    }
+
+    /// Model and thought-level options both carry values the hook must freeze.
+    fn frozen_configs(model: &str) -> Vec<SessionConfigOption> {
+        vec![
+            SessionConfigOption::new(
+                "model",
+                "Model",
+                SessionConfigKind::Select(SessionConfigSelect::new(
+                    model.to_owned(),
+                    SessionConfigSelectOptions::Ungrouped(vec![
+                        SessionConfigSelectOption::new("m-7", "M7"),
+                        SessionConfigSelectOption::new("m-8", "M8"),
+                    ]),
+                )),
+            )
+            .category(SessionConfigOptionCategory::Model),
+            SessionConfigOption::new(
+                "effort",
+                "Thinking",
+                SessionConfigKind::Select(SessionConfigSelect::new(
+                    "high".to_owned(),
+                    SessionConfigSelectOptions::Ungrouped(vec![SessionConfigSelectOption::new(
+                        "high", "High",
+                    )]),
+                )),
+            )
+            .category(SessionConfigOptionCategory::ThoughtLevel),
+        ]
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn statistics_hook_reports_start_progress_usage_and_a_successful_terminal() {
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario {
+                config: Some(frozen_configs("m-7")),
+                ..Scenario::default()
+            },
+            CleanupBudget::new(Duration::from_secs(2)),
+            None,
+            Some(hook),
+        );
+        harness.ready().await;
+        let run = harness.session.submit(input("first")).await.unwrap();
+        let started = statistics_until(&log, |observations| !observations.is_empty()).await;
+        let [StatisticsObservation::PromptStarted(started)] = started.as_slice() else {
+            panic!("{started:?}");
+        };
+        assert_eq!(started.run, run);
+        assert_eq!(
+            (started.model.as_deref(), started.effort.as_deref()),
+            (Some("m-7"), Some("high"))
+        );
+        assert!(started.started_at <= SystemTime::now());
+
+        harness.wait(|state| state.prompt_requests.len() == 1).await;
+        tokio::time::advance(Duration::from_millis(250)).await;
+        harness
+            .updates(vec![
+                update("business", text("hello world")),
+                update(
+                    "business",
+                    SessionUpdate::UsageUpdate(
+                        UsageUpdate::new(1_200, 200_000).cost(Cost::new(0.42, "USD")),
+                    ),
+                ),
+            ])
+            .await;
+        let observations = statistics_until(&log, |observations| observations.len() == 3).await;
+        let [
+            _,
+            StatisticsObservation::TextProgress(progress),
+            StatisticsObservation::UsageUpdate(usage),
+        ] = observations.as_slice()
+        else {
+            panic!("{observations:?}");
+        };
+        assert_eq!(progress.run, run);
+        assert_eq!(
+            progress.performance,
+            TextPerformance {
+                characters: 11,
+                response_millis: 250,
+            }
+        );
+        assert_eq!(usage.run, Some(run));
+        assert_eq!((usage.usage.used, usage.usage.size), (1_200, 200_000));
+        assert_eq!(
+            usage
+                .cost
+                .as_ref()
+                .map(|cost| (cost.amount, cost.currency.as_str())),
+            Some((0.42, "USD"))
+        );
+        assert!(
+            matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("hello world"))
+        );
+        assert!(matches!(
+            harness.event_including_samples().await,
+            Event::TextPerformance(_)
+        ));
+        assert!(matches!(harness.event().await, Event::Update(_, None)));
+
+        // A later configuration push must not rewrite the frozen prompt values.
+        harness
+            .updates(vec![config_update(frozen_configs("m-8"))])
+            .await;
+        assert!(matches!(harness.event().await, Event::Update(..)));
+
+        tokio::time::advance(Duration::from_millis(250)).await;
+        harness.complete(StopReason::EndTurn).await;
+        let Event::Completed(done) = harness.event().await else {
+            panic!("expected the real prompt response");
+        };
+        let observations = statistics_until(&log, |observations| observations.len() == 4).await;
+        let terminal = completed(&observations[3]);
+        assert_eq!(terminal.run, run);
+        assert_eq!(terminal.outcome, PromptOutcome::Succeeded);
+        assert!(terminal.success());
+        assert_eq!(
+            (terminal.model.as_deref(), terminal.effort.as_deref()),
+            (Some("m-7"), Some("high"))
+        );
+        assert_eq!(terminal.started_at, started.started_at);
+        let window = terminal
+            .successful_prompt_window
+            .as_ref()
+            .expect("successful text prompt window");
+        assert_eq!(*window, done.successful_prompt_window.unwrap());
+        assert_eq!(window.finished_at, terminal.completed_at);
+        assert_eq!(
+            terminal.text_performance,
+            Some(TextPerformance {
+                characters: 11,
+                response_millis: 500,
+            })
+        );
+        assert_eq!(
+            terminal.usage.map(|usage| (usage.used, usage.size)),
+            Some((1_200, 200_000))
+        );
+        assert_eq!(
+            terminal
+                .cost
+                .as_ref()
+                .map(|cost| (cost.amount, cost.currency.as_str())),
+            Some((0.42, "USD"))
+        );
+
+        // The next prompt freezes the updated configuration.
+        harness.session.submit(input("second")).await.unwrap();
+        let observations = statistics_until(&log, |observations| observations.len() == 5).await;
+        let [.., StatisticsObservation::PromptStarted(started)] = observations.as_slice() else {
+            panic!("{observations:?}");
+        };
+        assert_eq!(
+            (started.model.as_deref(), started.effort.as_deref()),
+            (Some("m-8"), Some("high"))
+        );
+        harness.wait(|state| state.prompt_requests.len() == 2).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn statistics_hook_completes_an_empty_success_without_the_text_hook() {
+        let text_reports = Arc::new(Mutex::new(Vec::new()));
+        let text_sink = text_reports.clone();
+        let on_text_performance: OnTextPerformance =
+            Arc::new(move |run, performance, model, effort| {
+                text_sink
+                    .lock()
+                    .unwrap()
+                    .push((run, performance, model, effort));
+            });
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_secs(2)),
+            Some(on_text_performance),
+            Some(hook),
+        );
+        harness.ready().await;
+
+        // A text prompt whose turn produces no visible text still has a window.
+        let silent = harness.session.submit(input("silent")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let observations = statistics_until(&log, |observations| observations.len() == 2).await;
+        let terminal = completed(&observations[1]);
+        assert_eq!(terminal.run, silent);
+        assert_eq!(terminal.outcome, PromptOutcome::Succeeded);
+        assert!(terminal.success());
+        assert_eq!(terminal.text_performance, None);
+        assert!(terminal.successful_prompt_window.is_some());
+
+        // A prompt without any text has neither a window nor a text sample.
+        let empty = harness.session.submit(input("")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 2).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let observations = statistics_until(&log, |observations| observations.len() == 4).await;
+        let terminal = completed(&observations[3]);
+        assert_eq!(terminal.run, empty);
+        assert_eq!(terminal.outcome, PromptOutcome::Succeeded);
+        assert_eq!(terminal.text_performance, None);
+        assert_eq!(terminal.successful_prompt_window, None);
+        assert!(
+            text_reports.lock().unwrap().is_empty(),
+            "the text hook keeps its successful-visible-text-only semantics"
+        );
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn statistics_hook_reports_failed_and_cancelled_terminals() {
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_secs(2)),
+            None,
+            Some(hook),
+        );
+        harness.ready().await;
+
+        // The request fails with an RPC error.
+        let failed = harness.session.submit(input("fails")).await.unwrap();
+        harness.wait(|state| state.prompts.len() == 1).await;
+        harness
+            .control
+            .send(PeerCommand::FailPrompt(RpcError::internal_error()))
+            .await
+            .unwrap();
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let observations = statistics_until(&log, |observations| observations.len() == 2).await;
+        let terminal = completed(&observations[1]);
+        assert_eq!(terminal.run, failed);
+        assert_eq!(terminal.outcome, PromptOutcome::Failed);
+        assert!(!terminal.success());
+        assert_eq!(terminal.successful_prompt_window, None);
+        assert_eq!(terminal.text_performance, None);
+
+        // A local cancel wins even though the agent answers with EndTurn.
+        let cancelled = harness.session.submit(input("cancelled")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 2).await;
+        harness.session.interrupt(cancelled).await.unwrap();
+        harness.wait(|state| state.cancels == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let observations = statistics_until(&log, |observations| observations.len() == 4).await;
+        let terminal = completed(&observations[3]);
+        assert_eq!(terminal.run, cancelled);
+        assert_eq!(terminal.outcome, PromptOutcome::Cancelled);
+        assert!(!terminal.success());
+        assert_eq!(terminal.successful_prompt_window, None);
+
+        // An agent-reported cancellation without a local cancel is still a cancel.
+        let refused = harness.session.submit(input("agent cancel")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 3).await;
+        harness.complete(StopReason::Cancelled).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        let observations = statistics_until(&log, |observations| observations.len() == 6).await;
+        let terminal = completed(&observations[5]);
+        assert_eq!(terminal.run, refused);
+        assert_eq!(terminal.outcome, PromptOutcome::Cancelled);
+        assert!(!terminal.success());
+        assert_eq!(terminal.successful_prompt_window, None);
+        harness.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn statistics_hook_closes_an_unfinished_prompt_without_a_fabricated_terminal() {
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_millis(500)),
+            None,
+            Some(hook),
+        );
+        harness.ready().await;
+        let run = harness
+            .session
+            .submit(input("never terminal"))
+            .await
+            .unwrap();
+        harness.wait(|state| !state.prompts.is_empty()).await;
+        harness.session.close().await.unwrap();
+        let exit = harness.driver.await.unwrap();
+        harness.peer.await.unwrap().unwrap();
+        assert!(exit.cleanup_timed_out && !exit.sdk_finished);
+        assert_eq!(exit.unfinished_prompt, Some(run));
+        assert!(exit.last_completed.is_none());
+        let observations = statistics_until(&log, |observations| observations.len() == 2).await;
+        let [
+            StatisticsObservation::PromptStarted(_),
+            StatisticsObservation::SessionClosed(closed),
+        ] = observations.as_slice()
+        else {
+            panic!("{observations:?}");
+        };
+        assert_eq!(closed.run, run);
+        assert_eq!(closed.reason, SessionCloseReason::Closed);
+        assert!(
+            closed.cancel_requested,
+            "close sent session/cancel before the deadline expired"
+        );
+        assert_eq!(
+            (closed.model.as_deref(), closed.effort.as_deref()),
+            (Some("a"), None)
+        );
+        assert!(closed.started_at <= closed.closed_at);
+        // The driver and SDK tasks have joined: nothing else can arrive.
+        assert_eq!(log.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn statistics_hook_emits_exactly_one_non_success_terminal_on_eof() {
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_secs(2)),
+            None,
+            Some(hook),
+        );
+        harness.ready().await;
+        let run = harness.session.submit(input("pending")).await.unwrap();
+        harness.wait(|state| !state.prompts.is_empty()).await;
+        harness.control.send(PeerCommand::Eof).await.unwrap();
+        harness.driver.await.unwrap();
+        harness.peer.await.unwrap().unwrap();
+        fn terminal(observation: &StatisticsObservation) -> bool {
+            matches!(
+                observation,
+                StatisticsObservation::PromptCompleted(_) | StatisticsObservation::SessionClosed(_)
+            )
+        }
+        let observations =
+            statistics_until(&log, |observations| observations.iter().any(terminal)).await;
+        let terminals: Vec<_> = observations
+            .iter()
+            .filter(|observation| terminal(observation))
+            .collect();
+        assert_eq!(terminals.len(), 1, "{observations:?}");
+        match terminals[0] {
+            StatisticsObservation::PromptCompleted(done) => {
+                assert_eq!(done.run, run);
+                assert_ne!(done.outcome, PromptOutcome::Succeeded);
+                assert!(!done.success());
+            }
+            StatisticsObservation::SessionClosed(closed) => {
+                assert_eq!(closed.run, run);
+                assert_eq!(closed.reason, SessionCloseReason::IncomingClosed);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn statistics_hook_keeps_consecutive_prompts_distinct() {
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_secs(2)),
+            None,
+            Some(hook),
+        );
+        harness.ready().await;
+        let mut runs = Vec::new();
+        for (index, prompt) in ["one", "two"].into_iter().enumerate() {
+            runs.push(harness.session.submit(input(prompt)).await.unwrap());
+            harness
+                .wait(|state| state.prompt_requests.len() == index + 1)
+                .await;
+            harness.complete(StopReason::EndTurn).await;
+            assert!(matches!(harness.event().await, Event::Completed(_)));
+        }
+        let observations = statistics_until(&log, |observations| observations.len() == 4).await;
+        let [first_start, first_done, second_start, second_done] = observations.as_slice() else {
+            panic!("{observations:?}");
+        };
+        assert!(matches!(
+            first_start,
+            StatisticsObservation::PromptStarted(_)
+        ));
+        assert!(matches!(
+            second_start,
+            StatisticsObservation::PromptStarted(_)
+        ));
+        assert_ne!(runs[0], runs[1]);
+        for (done, run) in [(first_done, runs[0]), (second_done, runs[1])] {
+            let done = completed(done);
+            assert_eq!(done.run, run);
+            assert_eq!(done.outcome, PromptOutcome::Succeeded);
+            assert!(done.successful_prompt_window.is_some());
+        }
+        harness.finish().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn statistics_hook_runs_after_the_result_without_holding_the_session_lock() {
+        type Seen = Arc<Mutex<Vec<(StatisticsObservation, Option<RunId>, Option<RunId>)>>>;
+        let session_slot: Arc<Mutex<Option<Session>>> = Default::default();
+        let seen: Seen = Default::default();
+        let slot = session_slot.clone();
+        let sink = seen.clone();
+        // Blocks briefly and re-enters the session lock: both would stall the
+        // driver or deadlock if the hook ran under the lock.
+        let hook: OnStatisticsObservation = Arc::new(move |observation| {
+            std::thread::sleep(Duration::from_millis(20));
+            let session = slot
+                .lock()
+                .unwrap()
+                .clone()
+                .expect("session is installed before the first observation");
+            let snapshot = lock(&session.state).snapshot();
+            sink.lock().unwrap().push((
+                observation,
+                snapshot.active_run,
+                snapshot.last_completed.as_ref().map(|done| done.run),
+            ));
+        });
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_secs(2)),
+            None,
+            Some(hook),
+        );
+        *session_slot.lock().unwrap() = Some(harness.session.clone());
+        harness.ready().await;
+        let run = harness.session.submit(input("slow hook")).await.unwrap();
+        harness.wait(|state| !state.prompts.is_empty()).await;
+        tokio::time::advance(Duration::from_millis(300)).await;
+        harness.updates(vec![update("business", text("风🌧"))]).await;
+        assert!(
+            matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("风🌧"))
+        );
+        assert!(matches!(
+            harness.event_including_samples().await,
+            Event::TextPerformance(_)
+        ));
+        harness.complete(StopReason::EndTurn).await;
+        let Event::Completed(done) = harness.event().await else {
+            panic!("expected the real prompt response");
+        };
+        assert_eq!(done.run, run);
+        assert_eq!(
+            done.text_performance,
+            Some(TextPerformance {
+                characters: 2,
+                response_millis: 300,
+            })
+        );
+        let mut published = false;
+        harness
+            .session
+            .with_idle_completion(run, || published = true);
+        assert!(published);
+        let seen = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let snapshot = seen.lock().unwrap().clone();
+                if snapshot.iter().any(|(observation, _, _)| {
+                    matches!(observation, StatisticsObservation::PromptCompleted(_))
+                }) {
+                    break snapshot;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the terminal observation must be delivered");
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        for (observation, active, last) in &seen {
+            match observation {
+                StatisticsObservation::PromptStarted(_)
+                | StatisticsObservation::TextProgress(_) => {
+                    assert_eq!((*active, *last), (Some(run), None));
+                }
+                StatisticsObservation::PromptCompleted(terminal) => {
+                    assert_eq!(terminal.run, run);
+                    // The result is already recorded when the hook runs.
+                    assert_eq!((*active, *last), (None, Some(run)));
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn statistics_hook_closes_an_unfinished_prompt_when_the_driver_is_dropped() {
+        let (hook, log) = statistics_recorder();
+        let mut harness = Harness::with_hooks(
+            Open::New,
+            Scenario::default(),
+            CleanupBudget::new(Duration::from_secs(2)),
+            None,
+            Some(hook),
+        );
+        harness.ready().await;
+        let run = harness.session.submit(input("abandoned")).await.unwrap();
+        harness.wait(|state| !state.prompts.is_empty()).await;
+        // Dropping the run future settles the retained original state.
+        harness.driver.abort();
+        assert!(harness.driver.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(5), harness.peer)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let snapshot = harness.session.snapshot().await.unwrap();
+        assert!(snapshot.closing && !snapshot.ready);
+        assert_eq!(snapshot.active_run, Some(run));
+        assert!(snapshot.last_completed.is_none());
+        let observations = statistics_until(&log, |observations| observations.len() == 2).await;
+        let [
+            StatisticsObservation::PromptStarted(_),
+            StatisticsObservation::SessionClosed(closed),
+        ] = observations.as_slice()
+        else {
+            panic!("{observations:?}");
+        };
+        assert_eq!(closed.run, run);
+        assert_eq!(closed.reason, SessionCloseReason::DriverEnded);
+        assert!(!closed.cancel_requested);
     }
 
     fn permission_filter_scenario(filter: AllowOnceForTool) -> Scenario {
