@@ -25,7 +25,7 @@ impl<B: CommandBackend> CommandProcessManager<B> {
         &self,
         pid: &str,
         domain: &str,
-    ) -> Result<(), ProcessError> {
+    ) -> Result<Option<ToolAuthorization>, ProcessError> {
         let state = self
             .state
             .lock()
@@ -49,7 +49,7 @@ impl<B: CommandBackend> CommandProcessManager<B> {
                 format!("execution domain {domain:?} permission was revoked"),
             ));
         }
-        Ok(())
+        Ok(authorization.cloned())
     }
 
     pub(crate) fn missing_process() -> ProcessError {

@@ -34,11 +34,11 @@ impl ProcessBackend {
         }
     }
 
-    pub(super) async fn execute(
+    pub(super) async fn execute<'a>(
         &self,
-        host: &Host,
+        host: &'a Host,
         call: ProcessCall,
-    ) -> Result<ProcessOutput, ProcessError> {
+    ) -> Result<ProcessOutput<'a>, ProcessError> {
         let processes = ThreadProcessControl::new(
             self.manager.clone(),
             self.domains.clone(),
@@ -85,10 +85,17 @@ impl ProcessBackend {
                             .into_iter()
                             .map(|reference| ContextContent::Resource { reference })
                             .collect::<Vec<_>>();
-                        host.retain_resources(output.content().iter().chain(&captures));
-                        return Ok(ProcessOutput::new(value).with_observation(async move {
-                            observation.observed().await.map_err(thread_error)
-                        }));
+                        let content = output.content().to_vec();
+                        return Ok(ProcessOutput::new(value).with_observation(
+                            move |handoffs| async move {
+                                observation
+                                    .observed_with_handoff(Some(&handoffs))
+                                    .await
+                                    .map_err(thread_error)?;
+                                host.retain_resources(content.iter().chain(&captures));
+                                Ok(())
+                            },
+                        ));
                     }
                     ThreadProcessWait::Timeout(result) => encode(result)?,
                 }

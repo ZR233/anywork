@@ -27,6 +27,7 @@ mod capture;
 mod process_observation;
 mod serde_views;
 pub(crate) use capture::{CapturedStream, CurrentRead};
+pub(super) use process_observation::ProcessReceiver;
 pub use process_observation::{ProcessObservationPersistence, ProcessObservationSave};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
@@ -596,6 +597,14 @@ impl ThreadCurrent {
                 || !task.status.is_terminal()
                 || task.id != format!("task:{}", task.call_id)
                 || !notice_ids.insert(&task.id)
+                || notice.received_by.as_ref().is_some_and(|receiver| {
+                    receiver.wait == 0
+                        || receiver.program == task.id
+                        || receiver
+                            .program
+                            .strip_prefix("task:")
+                            .is_none_or(str::is_empty)
+                })
             {
                 return Err(CurrentError::InvalidIdentity);
             }
@@ -958,6 +967,9 @@ impl ThreadCurrent {
             next.tasks.insert(task.id.clone(), task);
         }
         for notice in std::mem::take(&mut next.pending_process_notices) {
+            if notice.received_by.is_some() {
+                continue;
+            }
             let id = format!("task-result:{}", notice.task.id);
             let message = inbox::ThreadMessage {
                 id,

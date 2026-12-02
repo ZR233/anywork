@@ -172,7 +172,7 @@ impl ToolHost for ProcessHost {
         panic!("unexpected business call {name}")
     }
 
-    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput, ProcessError> {
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let value = match call {
             ProcessCall::Ps {
@@ -247,7 +247,7 @@ impl ToolHost for ProcessHost {
                 return Ok(ProcessOutput::new(
                     json!({"pid": pid, "status": "exited", "code": 7, "signal": null}),
                 )
-                .with_observation(async move {
+                .with_observation(move |_| async move {
                     acknowledged.fetch_add(1, Ordering::SeqCst);
                     Ok(())
                 }));
@@ -359,6 +359,7 @@ async fn lua_rejects_invalid_process_arguments_before_host_dispatch() {
 struct WaitingHost {
     entered: CancellationToken,
     released: CancellationToken,
+    accepted: Option<tokio::sync::mpsc::UnboundedSender<tokio::sync::OwnedRwLockReadGuard<()>>>,
 }
 
 impl ToolHost for WaitingHost {
@@ -370,12 +371,57 @@ impl ToolHost for WaitingHost {
         panic!("unexpected business call {name}")
     }
 
-    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput, ProcessError> {
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
         assert!(matches!(call, ProcessCall::Wait { .. }), "{call:?}");
+        if let Some(accepted) = &self.accepted {
+            return Ok(
+                ProcessOutput::new(json!({"pid":"task:p"})).with_observation(
+                    move |handoffs| async move {
+                        let _release = self.released.clone().drop_guard();
+                        accepted.send(handoffs.try_read_owned().unwrap()).unwrap();
+                        pending().await
+                    },
+                ),
+            );
+        }
         let _release = self.released.clone().drop_guard();
         self.entered.cancel();
         pending().await
     }
+}
+
+#[tokio::test]
+async fn cancelled_runner_keeps_its_installed_wait_frame_until_the_writer_settles() {
+    let (accepted, mut tokens) = tokio::sync::mpsc::unbounded_channel();
+    let host = WaitingHost {
+        accepted: Some(accepted),
+        ..Default::default()
+    };
+    let cancel = CancellationToken::new();
+    let worker = tokio::spawn(run_script(
+        "print('before'); parallel({function() return proc.wait('task:p') end}); print('after')",
+        host.clone(),
+        cancel.clone(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let token = tokens.recv().await.unwrap();
+        cancel.cancel();
+        while tokio::sync::OwnedRwLockReadGuard::rwlock(&token)
+            .try_read()
+            .is_ok()
+        {
+            tokio::task::yield_now().await;
+        }
+        assert!(!host.released.is_cancelled());
+        assert!(!worker.is_finished());
+        drop(token);
+        let result = worker.await.unwrap();
+        assert_eq!(result.error.as_deref(), Some("Lua execution cancelled"));
+        assert_eq!(result.output, "before\n");
+        assert!(host.released.is_cancelled());
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]

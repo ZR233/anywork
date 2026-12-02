@@ -9,7 +9,7 @@ use any_agent::thread::{
     ProcessObservation, ProcessWait, TaskAccess, ToolDelivery,
     task::{TaskRecord, TaskStatus},
 };
-use any_agent::tool::task::TaskCancellationReceipt;
+use any_agent::tool::{opaque::ToolAuthorization, task::TaskCancellationReceipt};
 use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
@@ -73,7 +73,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         for record in records {
             if pid.is_none() {
                 match self.authorize_record(&record).await {
-                    Ok(()) => {}
+                    Ok(_) => {}
                     Err(error)
                         if matches!(
                             error.code,
@@ -279,8 +279,15 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
             .await
             .map_err(owner_error)?
         {
-            ProcessWait::Terminal(observation) => {
-                self.authorize_record(observation.task()).await?;
+            ProcessWait::Terminal(mut observation) => {
+                for grant in self
+                    .authorize_record(observation.task())
+                    .await?
+                    .into_iter()
+                    .flatten()
+                {
+                    observation.bind_domain_authorization(grant);
+                }
                 let result = saved_process_result(observation.task(), observation.delivery())?;
                 Ok(ThreadProcessWait::Terminal {
                     result: Box::new(result),
@@ -318,18 +325,22 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         Ok(record)
     }
 
-    async fn authorize_record(&self, record: &TaskRecord) -> Result<(), ProcessError> {
+    async fn authorize_record(
+        &self,
+        record: &TaskRecord,
+    ) -> Result<[Option<ToolAuthorization>; 2], ProcessError> {
         let domain = record.process_domain.as_deref().ok_or_else(|| {
             ProcessError::new(
                 ProcessErrorCode::NotAvailable,
                 "process domain is unavailable",
             )
         })?;
-        self.authorize_domain(domain)?;
-        self.processes.authorize_bound_process(&record.id, domain)
+        let route = self.authorize_domain(domain)?;
+        let original = self.processes.authorize_bound_process(&record.id, domain)?;
+        Ok([original, route])
     }
 
-    fn authorize_domain(&self, domain: &str) -> Result<(), ProcessError> {
+    fn authorize_domain(&self, domain: &str) -> Result<Option<ToolAuthorization>, ProcessError> {
         self.domains.authorize_process(domain).map_err(|error| {
             let code = match error {
                 ExecutionDomainError::InvalidId(_) => ProcessErrorCode::InvalidArgument,

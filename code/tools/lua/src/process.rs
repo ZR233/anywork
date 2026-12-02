@@ -3,6 +3,7 @@ use futures::future::BoxFuture;
 use mlua::{Function, Lua, LuaSerdeExt, MultiValue, Value};
 use serde::Deserialize;
 use std::{sync::Arc, time::Duration};
+use tokio::sync::RwLock;
 
 /// A managed process operation. PIDs are opaque Thread-owned handles.
 #[derive(Debug)]
@@ -64,13 +65,16 @@ impl ProcessError {
     }
 }
 
-/// A process value with an optional acknowledgement after Lua materializes it.
-pub struct ProcessOutput {
+type ProcessAcknowledgement<'a> =
+    Box<dyn FnOnce(Arc<RwLock<()>>) -> BoxFuture<'a, Result<(), ProcessError>> + Send + 'a>;
+
+/// A process value with an optional acknowledgement after Lua installs it.
+pub struct ProcessOutput<'a> {
     value: serde_json::Value,
-    observation: Option<BoxFuture<'static, Result<(), ProcessError>>>,
+    observation: Option<ProcessAcknowledgement<'a>>,
 }
 
-impl ProcessOutput {
+impl<'a> ProcessOutput<'a> {
     pub fn new(value: serde_json::Value) -> Self {
         Self {
             value,
@@ -78,11 +82,14 @@ impl ProcessOutput {
         }
     }
 
-    pub fn with_observation(
+    pub fn with_observation<Fut>(
         mut self,
-        observation: impl Future<Output = Result<(), ProcessError>> + Send + 'static,
-    ) -> Self {
-        self.observation = Some(Box::pin(observation));
+        observation: impl FnOnce(Arc<RwLock<()>>) -> Fut + Send + 'a,
+    ) -> Self
+    where
+        Fut: Future<Output = Result<(), ProcessError>> + Send + 'a,
+    {
+        self.observation = Some(Box::new(|handoffs| Box::pin(observation(handoffs))));
         self
     }
 }
@@ -142,12 +149,17 @@ fn default_read_limit() -> usize {
     DEFAULT_READ_LIMIT
 }
 
-pub(crate) fn install<H: ToolHost>(lua: &Lua, host: Arc<H>) -> mlua::Result<()> {
+pub(crate) fn install<H: ToolHost>(
+    lua: &Lua,
+    host: Arc<H>,
+    handoffs: Arc<RwLock<()>>,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> mlua::Result<()> {
     let proc = lua.create_table()?;
     let wrap: Function = lua
         .load(
-            "return function(call) return function(...) \
-             local ok,value=call(...); if not ok then error(value,0) end; return value \
+            "local raise=error; return function(call) return function(...) \
+             local slot={}; local ok,err=call(slot,...); if not ok then return raise(err,0) end; return slot[1] \
              end end",
         )
         .eval()?;
@@ -160,26 +172,38 @@ pub(crate) fn install<H: ToolHost>(lua: &Lua, host: Arc<H>) -> mlua::Result<()> 
         Method::Close,
     ] {
         let host = host.clone();
-        let call = lua.create_async_function(move |lua, args: MultiValue| {
-            let host = host.clone();
-            async move {
-                let result = match method.parse(&lua, args) {
-                    Ok(call) => host.process(call).await,
-                    Err(error) => Err(error),
-                };
-                let result = match result {
-                    Ok(result) => result,
-                    Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
-                };
-                let value = lua.to_value(&result.value)?;
-                if let Some(observe) = result.observation
-                    && let Err(error) = observe.await
-                {
-                    return Ok((false, super::lua_error_value(&lua, &error)?));
+        let handoffs = handoffs.clone();
+        let cancellation = cancellation.clone();
+        let call =
+            lua.create_async_function(move |lua, (slot, args): (mlua::Table, MultiValue)| {
+                let host = host.clone();
+                let handoffs = handoffs.clone();
+                let cancellation = cancellation.clone();
+                async move {
+                    let result = match method.parse(&lua, args) {
+                        Ok(call) => host.process(call).await,
+                        Err(error) => Err(error),
+                    };
+                    let result = match result {
+                        Ok(result) => result,
+                        Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
+                    };
+                    let value = lua.to_value(&result.value)?;
+                    // The private slot belongs to this exact Lua call frame (including
+                    // parallel coroutines). Installing the real value can fail before receipt.
+                    slot.raw_set(1, value)?;
+                    if let Some(observe) = result.observation {
+                        let confirmed = observe(handoffs).await;
+                        if cancellation.is_cancelled() {
+                            return std::future::pending().await;
+                        }
+                        if let Err(error) = confirmed {
+                            return Ok((false, super::lua_error_value(&lua, &error)?));
+                        }
+                    }
+                    Ok((true, Value::Nil))
                 }
-                Ok((true, value))
-            }
-        })?;
+            })?;
         proc.set(method.name(), wrap.call::<Function>(call)?)?;
     }
     lua.globals().set("proc", proc)

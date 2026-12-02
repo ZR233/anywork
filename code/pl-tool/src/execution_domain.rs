@@ -360,7 +360,10 @@ impl<B: CommandBackend> ThreadExecutionDomains<B> {
     }
 
     /// Checks the policy for retained process facts without requiring a live executor.
-    pub(crate) fn authorize_process(&self, id: &str) -> Result<(), ExecutionDomainError> {
+    pub(crate) fn authorize_process(
+        &self,
+        id: &str,
+    ) -> Result<Option<ToolAuthorization>, ExecutionDomainError> {
         let route = ExecutionDomainId::new(id)?;
         let summary = &self
             .routes
@@ -374,7 +377,8 @@ impl<B: CommandBackend> ThreadExecutionDomains<B> {
             Ok(lease) if !lease.authorization.is_active() => {
                 Err(ExecutionDomainError::PermissionDenied(id.into()))
             }
-            Ok(_) | Err(ExecutionDomainError::Unavailable { .. }) => Ok(()),
+            Ok(lease) => Ok(Some(lease.authorization.clone())),
+            Err(ExecutionDomainError::Unavailable { .. }) => Ok(None),
             Err(error) => Err(error),
         }
     }

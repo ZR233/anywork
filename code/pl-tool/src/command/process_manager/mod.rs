@@ -1011,12 +1011,13 @@ mod admission_tests {
         let _reservation = manager
             .reserve_start("pid:starting", "endpoint-a", Some(original.clone()))
             .unwrap();
-        assert!(
-            manager
-                .authorize_bound_process("pid:starting", "workspace")
-                .is_ok()
-        );
+        let grant = manager
+            .authorize_bound_process("pid:starting", "workspace")
+            .unwrap()
+            .expect("original reservation grant");
+        assert!(grant.same_instance(&original));
         original.revoke();
+        assert!(!grant.is_active());
         assert_eq!(
             manager
                 .authorize_bound_process("pid:starting", "workspace")

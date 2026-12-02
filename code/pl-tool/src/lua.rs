@@ -244,7 +244,7 @@ impl pl_tool_lua::ToolHost for Host {
         })
     }
 
-    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput, ProcessError> {
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput<'_>, ProcessError> {
         let backend = self.processes.as_ref().ok_or_else(|| {
             ProcessError::new("not_available", "managed processes are unavailable")
         })?;

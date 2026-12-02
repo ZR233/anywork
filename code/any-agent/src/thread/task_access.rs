@@ -951,6 +951,7 @@ impl ProcessObservation {
     /// PID's grant before handing the observation to the caller. Additional grants narrow it.
     pub fn bind_domain_authorization(&mut self, grant: ToolAuthorization) {
         self.domain_authorization = Some(match self.domain_authorization.take() {
+            Some(original) if original.same_instance(&grant) => original,
             Some(original) => original.guarded_by(&grant),
             None => grant,
         });
@@ -962,17 +963,58 @@ impl ProcessObservation {
     /// writer to commit a recoverable copy before offering the verdict. Only the successful
     /// receiver consumes the pending notice for subsequent Current saves.
     pub async fn observed(self) -> Result<(), ThreadError> {
-        tokio::select! {
+        self.observed_with_handoff(None).await
+    }
+
+    /// The Lua runner keeps its installed return frame alive through the selected
+    /// wait's irreversible write, even if cancellation stops evaluation.
+    pub async fn observed_with_handoff(
+        self,
+        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+    ) -> Result<(), ThreadError> {
+        let commit = tokio::select! {
             biased;
-            () = self.access.cancellation.cancelled() => Err(ThreadError::Cancelled),
-            result = self.confirm_observed() => result,
+            () = self.access.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+            result = self.confirm_observed(handoffs) => result?,
+        };
+        let Some(commit) = commit else { return Ok(()) };
+        let wait = |mut done: watch::Receiver<Option<Result<(), Arc<cold::ColdStoreError>>>>| async move {
+            let result = done
+                .wait_for(Option::is_some)
+                .await
+                .map_err(|_| ThreadError::Closed)?;
+            result
+                .as_ref()
+                .expect("confirmed verdict")
+                .clone()
+                .map_err(ThreadError::Storage)
+        };
+        match commit {
+            super::process_delivery::CommitWait::Receiver(done) => wait(done).await,
+            super::process_delivery::CommitWait::Other(done, authorization) => {
+                tokio::select! {
+                    biased;
+                    () = self.access.cancellation.cancelled() => Err(ThreadError::Cancelled),
+                    result = wait(done) => {
+                        result?;
+                        if authorization.is_some_and(|grant| !grant.is_active()) {
+                            return Err(ThreadError::ToolPermissionRevoked);
+                        }
+                        self.validate_receiver()
+                    }
+                }
+            }
         }
     }
 
-    async fn confirm_observed(&self) -> Result<(), ThreadError> {
+    async fn confirm_observed(
+        &self,
+        handoffs: Option<&Arc<tokio::sync::RwLock<()>>>,
+    ) -> Result<Option<super::process_delivery::CommitWait>, ThreadError> {
         let Some(observation) = self.observation else {
             self.access.authorize_process(&self.task.tool_id).await?;
-            return self.validate_receiver();
+            self.validate_receiver()?;
+            return Ok(None);
         };
         let commands = self.access.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
@@ -985,10 +1027,22 @@ impl ProcessObservation {
             })
             .await
             .map_err(|_| ThreadError::Closed)?;
-        response
-            .await
-            .map_err(|_| ThreadError::Closed)??
-            .receive(self)
+        let receipt = response.await.map_err(|_| ThreadError::Closed)??;
+        // The Current receipt names the original call. A live terminal cache hit
+        // can precede History's commit of that call. Wait outside the PID lock.
+        if let Some(fence) = receipt.original_fence {
+            self.access.wait_process_durable(fence).await?;
+        }
+        let permit = commands.reserve().await.map_err(|_| ThreadError::Closed)?;
+        receipt.receive(
+            self,
+            current::ProcessReceiver {
+                program: self.access.caller.clone(),
+                wait: observation,
+            },
+            permit,
+            handoffs,
+        )
     }
 
     pub(super) fn validate_receiver(&self) -> Result<(), ThreadError> {

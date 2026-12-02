@@ -112,6 +112,24 @@ impl ObservationScenario {
             .unwrap()
     }
 
+    async fn commit_installed_return(&mut self) {
+        let save = within(self.writes.recv()).await.unwrap();
+        let mut current = self.capture().await;
+        assert!(recovered_notice(&current, &self.pid));
+        current.apply_process_observation_save(&save).unwrap();
+        assert!(!recovered_notice(&current, &self.pid));
+        assert!(
+            self.thread
+                .admit_process_observation_save(save.clone())
+                .await
+                .unwrap()
+        );
+        self.thread
+            .finish_process_observation_save(save, Ok(()))
+            .await
+            .unwrap();
+    }
+
     async fn finish_program(mut self, expected_process_notices: usize) {
         self.finish_program.cancel();
         let second = next_step(&mut self.steps).await;
@@ -181,7 +199,9 @@ async fn saved_verdict_only_consumes_the_notice_when_a_waiter_receives_it() {
             .unwrap();
         // The reply was sent, but the future containing the Lua result never polled it.
         drop(first);
-        if let Some(second) = second.take() {
+        if let Some(mut second) = second.take() {
+            assert!(futures::poll!(second.as_mut()).is_pending());
+            scenario.commit_installed_return().await;
             within(second).await.unwrap();
         }
         assert!(scenario.writes.try_recv().is_err());
@@ -197,10 +217,18 @@ async fn saved_verdict_only_consumes_the_notice_when_a_waiter_receives_it() {
 
 #[tokio::test(start_paused = true)]
 async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
+    for revoke_second in [false, true] {
+        concurrent_waiters(revoke_second).await;
+    }
+}
+
+async fn concurrent_waiters(revoke_second: bool) {
     let mut scenario = ObservationScenario::start().await;
     let before = scenario.capture().await;
     let reliable_sequence = scenario.thread.snapshot().commit_sequence;
-    let (first, second) = tokio::join!(scenario.observe(), scenario.observe());
+    let (first, mut second) = tokio::join!(scenario.observe(), scenario.observe());
+    let second_grant = ToolAuthorization::unique();
+    second.bind_domain_authorization(second_grant.clone());
     let mut first = Box::pin(first.observed());
     let mut second = Box::pin(second.observed());
     assert!(futures::poll!(first.as_mut()).is_pending());
@@ -251,9 +279,19 @@ async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
         .finish_process_observation_save(save.clone(), Ok(()))
         .await
         .unwrap();
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    if revoke_second {
+        second_grant.revoke();
+    }
+    scenario.commit_installed_return().await;
     let (first, second) = within(async { tokio::join!(first, second) }).await;
     first.unwrap();
-    second.unwrap();
+    if revoke_second {
+        assert!(matches!(second, Err(ThreadError::ToolPermissionRevoked)));
+    } else {
+        second.unwrap();
+    }
     assert!(scenario.writes.try_recv().is_err());
     scenario
         .thread
@@ -269,6 +307,56 @@ async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
     assert!(!recovered_notice(&fresh, &scenario.pid));
     assert_no_step(&mut scenario.steps);
     scenario.finish_program(0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_consumption_releases_the_installed_return_and_preserves_the_notice() {
+    let mut scenario = ObservationScenario::start().await;
+    let handoffs = Arc::new(tokio::sync::RwLock::new(()));
+    let mut observed = Box::pin(
+        scenario
+            .observe()
+            .await
+            .observed_with_handoff(Some(&handoffs)),
+    );
+    assert!(futures::poll!(observed.as_mut()).is_pending());
+    let prepare = within(scenario.writes.recv()).await.unwrap();
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(prepare.clone())
+            .await
+            .unwrap()
+    );
+    scenario
+        .thread
+        .finish_process_observation_save(prepare, Ok(()))
+        .await
+        .unwrap();
+    assert!(futures::poll!(observed.as_mut()).is_pending());
+    let commit = within(scenario.writes.recv()).await.unwrap();
+    assert!(handoffs.try_write().is_err());
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(commit.clone())
+            .await
+            .unwrap()
+    );
+    let error = Arc::new(cold::ColdStoreError {
+        source: Box::new(std::io::Error::other("consumption was not installed")),
+    });
+    scenario
+        .thread
+        .finish_process_observation_save(commit, Err(error.clone()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(within(observed).await, Err(ThreadError::Storage(received)) if Arc::ptr_eq(&received, &error))
+    );
+    assert!(handoffs.try_write().is_ok());
+    assert!(recovered_notice(&scenario.capture().await, &scenario.pid));
+    scenario.finish_program(1).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -405,8 +493,12 @@ async fn receiving_a_prepared_result_rechecks_the_original_domain_grant() {
         }
         assert!(scenario.process_authorization.is_active());
         assert!(replacement.is_active());
-        let verdict = within(observed).await;
         let revoke_original = revoke_during_save || revoke_after_verdict;
+        if !revoke_original {
+            assert!(futures::poll!(observed.as_mut()).is_pending());
+            scenario.commit_installed_return().await;
+        }
+        let verdict = within(observed).await;
         if revoke_original {
             assert!(
                 matches!(verdict, Err(ThreadError::ToolPermissionRevoked)),

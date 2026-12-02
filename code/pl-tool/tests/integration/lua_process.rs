@@ -404,7 +404,16 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
     const OWNER: &str = "process-handoff";
     const COMMANDS: usize = 8;
     let root = tempfile::tempdir()?;
-    let processes = Processes::local(root.path());
+    let original_grant = ToolAuthorization::new("workspace");
+    let archive = Archive(root.path().join("archive"));
+    let backend = ExecutorCommandBackend::local(root.path())?;
+    let domains = ThreadExecutionDomains::single(
+        ToolWorkspace::new(AgentWorkspace::local(backend.binding().root())),
+        local_lease(backend, archive.clone()).with_authorization(original_grant.clone()),
+        "Workspace",
+        None,
+    );
+    let processes = Processes::new(domains, archive.clone());
     let (admitted, mut pending) = mpsc::unbounded_channel();
     let history = ProcessHistoryGate {
         directory: root.path().join("history"),
@@ -540,13 +549,46 @@ async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold
     .await?;
     let read = run(&cold, "cold-read").await;
     let effects = cold.effects().await?;
-    processes.close(&cold).await;
+    cold.close().await?;
     read?;
     let delivery = deliveries(&effects)
         .find(|delivery| delivery.tool_id == "run_code")
         .expect("cold Lua delivery");
     assert_eq!(result(delivery)["output"], "original streams");
     assert!(history.cold_reads.load(Ordering::Relaxed) >= COMMANDS);
+    original_grant.revoke();
+    let replacement = Processes {
+        manager: processes.manager.clone(),
+        domains: Arc::new(local_domains(root.path(), archive)),
+        resources: processes.resources.clone(),
+    };
+    let denied = replacement
+        .start(
+            OWNER,
+            calls([program(
+                "local ok,err=pcall(proc.wait,args.pid); return ok and 'disclosed' or err.code",
+                json!({"pid":pids[0]}),
+            )]),
+            [],
+        )
+        .await;
+    denied
+        .attach_history(HistorySinkHandle::new(ProcessHistoryGate {
+            commits: None,
+            ..history
+        }))
+        .await?;
+    run(&denied, "retired-authority").await?;
+    let effects = denied.effects().await?;
+    replacement.close(&denied).await;
+    assert_eq!(
+        result(
+            deliveries(&effects)
+                .find(|d| d.tool_id == "run_code")
+                .unwrap()
+        )["output"],
+        "permission_denied"
+    );
     Ok(())
 }
 
@@ -1189,6 +1231,121 @@ async fn truncated_program_previews_link_to_the_original_task_read_without_reexe
             "once\n"
         );
     }
+}
+
+#[tokio::test]
+async fn live_wait_rechecks_the_original_process_lease_after_preparation() -> anyhow::Result<()> {
+    wait_with_revoked_domain(true).await
+}
+
+#[tokio::test]
+async fn live_wait_rechecks_the_current_route_lease_after_preparation() -> anyhow::Result<()> {
+    wait_with_revoked_domain(false).await
+}
+
+async fn wait_with_revoked_domain(revoke_original: bool) -> anyhow::Result<()> {
+    use any_agent::thread::current::ProcessObservationPersistence;
+
+    let root = tempfile::tempdir()?;
+    let archive = Archive(root.path().join("archive"));
+    let original = ToolAuthorization::new("workspace");
+    let replacement = ToolAuthorization::new("workspace");
+    let catalog = |grant| -> anyhow::Result<_> {
+        let backend = ExecutorCommandBackend::local(root.path())?;
+        Ok(ThreadExecutionDomains::single(
+            ToolWorkspace::new(AgentWorkspace::local(backend.binding().root())),
+            local_lease(backend, archive.clone()).with_authorization(grant),
+            "Workspace",
+            Some("local".into()),
+        ))
+    };
+    let processes = Processes::new(catalog(replacement.clone())?, archive.clone());
+    let original_domains = Arc::new(catalog(original.clone())?);
+    let definition = original_domains.exec_definition();
+    let exec = ThreadExecTool::from_process_manager(
+        processes.manager.clone(),
+        original_domains,
+        definition.clone(),
+    )
+    .registration(prepare_registration(
+        "exec",
+        &definition,
+        ToolCallPolicy::DirectOnly,
+    )?);
+    let thread = processes
+        .start_with_exec(
+            "wait-domain",
+            calls([program(
+                r#"
+                local pid = tools.exec({command='printf secret; printf private >&2'})
+                error = function() end
+                local ok, err = pcall(proc.wait, pid, {domain='unknown'})
+                assert(not ok and err.code=='domain_mismatch')
+                ok, err = pcall(proc.ps, {domain='unknown'})
+                assert(not ok and err.code=='not_found')
+                ok, err = pcall(proc.wait, pid)
+                return ok and 'disclosed' or err.code..' '..args.digest
+                "#,
+                json!({"digest":hex::encode(Sha256::digest(b"secret"))}),
+            )]),
+            exec,
+            [],
+        )
+        .await;
+    let (writes, mut requests) = mpsc::unbounded_channel();
+    thread
+        .attach_process_observation_persistence(ProcessObservationPersistence::new(move |save| {
+            writes.send(save).unwrap();
+            std::future::pending()
+        }))
+        .await?;
+    let mut turn = Box::pin(run(&thread, "wait-domain"));
+    let pid = tokio::time::timeout(TEST_TIMEOUT, async {
+            tokio::select! {
+                result = &mut turn => anyhow::bail!("Program ended before the preparation: {result:?}"),
+                save = requests.recv() => {
+                let save = save.unwrap();
+                let pid = save.pid().to_owned();
+                assert!(thread.admit_process_observation_save(save.clone()).await?);
+                if revoke_original {
+                    original.revoke();
+                } else {
+                    replacement.revoke();
+                }
+                thread.finish_process_observation_save(save, Ok(())).await?;
+                tokio::select! {
+                    result = &mut turn => result?,
+                    unexpected = requests.recv() => anyhow::bail!("revoked lease admitted consumption: {unexpected:?}"),
+                }
+                anyhow::Ok(pid)
+                }
+            }
+        })
+        .await??;
+    let effects = thread.effects().await?;
+    processes.close(&thread).await;
+    let program = deliveries(&effects)
+        .find(|d| d.tool_id == "run_code")
+        .unwrap();
+    assert_eq!(
+        result(program)["output"],
+        format!(
+            "permission_denied {}",
+            hex::encode(Sha256::digest(b"secret"))
+        )
+    );
+    assert!(
+        !program
+            .output
+            .content()
+            .iter()
+            .any(|part| matches!(part, ContextContent::Resource { .. }))
+    );
+    assert_eq!(
+        process_delivery(&effects, &pid).output.data().unwrap()["stdout"],
+        "secret"
+    );
+    Ok(())
 }
 
 #[tokio::test]

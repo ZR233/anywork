@@ -854,6 +854,7 @@ impl Owner {
             LoopEvent::AttachProcessObservationPersistence { persistence, reply } => {
                 let _ = reply.send(self.attach_process_observation_persistence(persistence));
             }
+            LoopEvent::CommitProcessObservation(commit) => self.commit_process_observation(commit),
             LoopEvent::AdmitProcessObservationSave { save, reply } => {
                 self.admit_process_observation_save(&save, reply);
             }

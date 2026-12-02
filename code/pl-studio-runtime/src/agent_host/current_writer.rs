@@ -891,7 +891,7 @@ async fn save(
             ensure!(!cancellation.is_cancelled(), "current capture cancelled");
             if let Some(observation) = observation {
                 let handle = owner.source.observations.as_ref().context("process observation has no Core source")?;
-                current.validate_process_observation_save(observation)?;
+                current.apply_process_observation_save(observation)?;
                 if !handle.admit_process_observation_save(observation.clone()).await? {
                     return Err(ProcessObservationWithdrawn.into());
                 }

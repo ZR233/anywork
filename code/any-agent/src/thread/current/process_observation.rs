@@ -48,6 +48,16 @@ pub struct ProcessObservationSave {
     pub(in crate::thread) revision: u64,
     pub(in crate::thread) pid: String,
     pub(in crate::thread) nonce: u64,
+    pub(in crate::thread) receiver: Option<ProcessReceiver>,
+}
+
+/// Identifies the particular installed return. Its enclosing notice holds the original
+/// Process Task (including the reliable result's call ID).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::thread) struct ProcessReceiver {
+    pub(in crate::thread) program: String,
+    pub(in crate::thread) wait: u64,
 }
 
 impl ProcessObservationSave {
@@ -69,6 +79,25 @@ impl ProcessObservationSave {
 }
 
 impl ThreadCurrent {
+    /// Builds the writer's private replacement. Ordinary concurrent captures retain
+    /// the original notice until this exact replacement has been confirmed.
+    pub fn apply_process_observation_save(
+        &mut self,
+        save: &ProcessObservationSave,
+    ) -> Result<(), CurrentError> {
+        self.validate_process_observation_save(save)?;
+        if let Some(receiver) = &save.receiver {
+            let notice = self
+                .state
+                .pending_process_notices
+                .iter_mut()
+                .find(|notice| notice.task.id == save.pid())
+                .ok_or(CurrentError::InvalidIdentity)?;
+            notice.received_by = Some(receiver.clone());
+        }
+        Ok(())
+    }
+
     /// This owner's latest dirty revision that retired a notice received by a live waiter.
     /// The writer confirms a replacement error until its saved revision covers this change.
     pub fn last_process_observation_revision(&self) -> Option<u64> {

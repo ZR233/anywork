@@ -173,6 +173,7 @@ pub(in crate::thread) enum LoopEvent {
         persistence: current::ProcessObservationPersistence,
         reply: oneshot::Sender<Result<(), ThreadError>>,
     },
+    CommitProcessObservation(crate::thread::process_delivery::ProcessCommit),
     AdmitProcessObservationSave {
         save: current::ProcessObservationSave,
         reply: oneshot::Sender<Result<bool, ThreadError>>,
@@ -353,6 +354,7 @@ impl LoopEvent {
             Self::RegisterProcessWait { reply, .. } => closed(reply),
             Self::ToolCancelTask { reply, .. } | Self::CancelProcess { reply, .. } => closed(reply),
             Self::AdmitProcessObservationSave { reply, .. } => closed(reply),
+            Self::CommitProcessObservation(_) => {}
             Self::ObserveProcessTerminal { reply, .. } => closed(reply),
             Self::AuthorizeProcess { reply, .. }
             | Self::AttachProcessObservationPersistence { reply, .. }

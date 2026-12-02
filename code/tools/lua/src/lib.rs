@@ -115,7 +115,7 @@ pub trait ToolHost: Send + Sync + 'static {
     fn process(
         &self,
         _call: ProcessCall,
-    ) -> impl Future<Output = Result<ProcessOutput, ProcessError>> + Send {
+    ) -> impl Future<Output = Result<ProcessOutput<'_>, ProcessError>> + Send {
         std::future::ready(Err(ProcessError::new(
             "not_available",
             "managed processes are unavailable in this host",
@@ -422,7 +422,8 @@ async fn run<H: ToolHost>(
         })?)?;
         tools.set_metatable(Some(tools_meta))?;
         globals.set("tools", tools)?;
-        process::install(&lua, host.clone())?;
+        let handoffs = Arc::new(tokio::sync::RwLock::new(()));
+        process::install(&lua, host.clone(), handoffs.clone(), cancellation.clone())?;
         globals.set("sleep", lua.create_async_function(|_, mut args: mlua::MultiValue| async move {
             if args.len() != 1 {
                 return Err(mlua::Error::external("sleep requires one millisecond argument"));
@@ -538,11 +539,23 @@ async fn run<H: ToolHost>(
                 std::future::pending::<()>().await;
             }
         };
+        let stopped = async {
+            let reason = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => "Lua execution cancelled",
+                _ = timeout => "Lua execution timed out",
+                _ = instruction_budget_exhausted.cancelled() => "Lua instruction budget exhausted",
+            };
+            mlua::Error::external(reason)
+        };
         let value = tokio::select! {
             biased;
-            _ = cancellation.cancelled() => return Err(mlua::Error::external("Lua execution cancelled")),
-            _ = timeout => return Err(mlua::Error::external("Lua execution timed out")),
-            _ = instruction_budget_exhausted.cancelled() => return Err(mlua::Error::external("Lua instruction budget exhausted")),
+            error = stopped => {
+                // Keep the suspended Lua frames alive without polling user code.
+                // Only a writer which accepted this Program's return holds a read guard.
+                let _settled = handoffs.write().await;
+                return Err(error);
+            }
             value = evaluation => value?,
         };
         if instruction_budget_exhausted.is_cancelled() {

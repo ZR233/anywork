@@ -1,12 +1,27 @@
 //! Owner-side arbitration of Process terminal delivery and Lua observations.
 use super::cold::ColdStoreError;
-use super::current::{ProcessObservationPersistence, ProcessObservationSave};
+use super::current::{ProcessObservationPersistence, ProcessObservationSave, ProcessReceiver};
 use super::execution::MaintenanceCompletion;
 use super::*;
 use crate::tool::opaque::{ExecutionAuthority, ToolAuthorization};
 use futures::stream::FuturesUnordered;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
+
+type CommitResult = Option<Result<(), Arc<ColdStoreError>>>;
+pub(super) enum CommitWait {
+    Receiver(watch::Receiver<CommitResult>),
+    Other(watch::Receiver<CommitResult>, Option<ToolAuthorization>),
+}
+
+#[derive(Debug)]
+pub(super) struct ProcessCommit {
+    pid: String,
+    receiver: ProcessReceiver,
+    done: watch::Sender<CommitResult>,
+    _handoff: Option<OwnedRwLockReadGuard<()>>,
+}
 
 pub(super) type ObservationReply = oneshot::Sender<Result<ObservationReceipt, ThreadError>>;
 
@@ -14,26 +29,56 @@ pub(super) type ObservationReply = oneshot::Sender<Result<ObservationReceipt, Th
 pub(super) struct ObservationReceipt {
     disposition: Option<Arc<Mutex<NoticeDisposition>>>,
     authorization: Option<ToolAuthorization>,
+    pub(super) original_fence: Option<u64>,
 }
 
 impl ObservationReceipt {
-    pub(super) fn receive(self, observation: &ProcessObservation) -> Result<(), ThreadError> {
+    pub(super) fn receive(
+        self,
+        observation: &ProcessObservation,
+        receiver: ProcessReceiver,
+        permit: mpsc::Permit<'_, LoopEvent>,
+        handoffs: Option<&Arc<RwLock<()>>>,
+    ) -> Result<Option<CommitWait>, ThreadError> {
         let disposition = self.disposition.as_ref().map(|notice| {
             notice
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         observation.validate_receiver()?;
-        if self.authorization.is_some_and(|grant| !grant.is_active()) {
+        if self
+            .authorization
+            .as_ref()
+            .is_some_and(|grant| !grant.is_active())
+        {
             return Err(ThreadError::ToolPermissionRevoked);
         }
         if let Some(mut disposition) = disposition {
-            if *disposition == NoticeDisposition::Enqueued {
-                return Err(ThreadError::TaskAccessExpired);
+            match &*disposition {
+                NoticeDisposition::Enqueued => return Err(ThreadError::TaskAccessExpired),
+                NoticeDisposition::Committing(done) => {
+                    return Ok(Some(CommitWait::Other(done.clone(), self.authorization)));
+                }
+                NoticeDisposition::Pending if self.original_fence.is_some() => {
+                    let handoff = handoffs
+                        .map(|handoffs| handoffs.clone().try_read_owned())
+                        .transpose()
+                        .map_err(|_| ThreadError::Cancelled)?;
+                    let (done, verdict) = watch::channel(None);
+                    *disposition = NoticeDisposition::Committing(verdict.clone());
+                    permit.send(LoopEvent::CommitProcessObservation(ProcessCommit {
+                        pid: observation.task().id.clone(),
+                        receiver,
+                        done,
+                        _handoff: handoff,
+                    }));
+                    return Ok(Some(CommitWait::Receiver(verdict)));
+                }
+                _ => {}
             }
             *disposition = NoticeDisposition::Received;
         }
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -75,6 +120,7 @@ struct ActiveObservationSave {
     token: ProcessObservationSave,
     sealed: bool,
     waiters: BTreeMap<u64, ObservationWaiter>,
+    commit: Option<ProcessCommit>,
     _finished: tokio_util::sync::DropGuard,
 }
 
@@ -94,6 +140,8 @@ enum ObservationVerdict {
 pub(super) struct ProcessNotice {
     pub(super) task: task::TaskRecord,
     pub(super) context: Vec<ContextContent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) received_by: Option<ProcessReceiver>,
 }
 
 struct PendingProcessNotice {
@@ -102,10 +150,11 @@ struct PendingProcessNotice {
     disposition: Arc<Mutex<NoticeDisposition>>,
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 enum NoticeDisposition {
     #[default]
     Pending,
+    Committing(watch::Receiver<CommitResult>),
     Received,
     Enqueued,
 }
@@ -129,11 +178,20 @@ impl Owner {
     pub(super) fn retire_received_process_notices(&mut self) {
         let previous = self.process_delivery.pending.len();
         self.process_delivery.pending.retain(|_, pending| {
-            *pending
-                .disposition
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                != NoticeDisposition::Received
+            if let Some(receiver) = &pending.notice.received_by {
+                return self
+                    .state
+                    .tasks
+                    .get(&receiver.program)
+                    .is_some_and(|task| !task.status.is_terminal());
+            }
+            !matches!(
+                *pending
+                    .disposition
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+                NoticeDisposition::Received
+            )
         });
         if self.process_delivery.pending.len() != previous {
             self.mark_current_dirty();
@@ -152,13 +210,17 @@ impl Owner {
             .get(&waiter.caller)
             .and_then(|scope| scope.plan.nested_get(&waiter.tool_id))
             .ok_or(ThreadError::ToolPermissionRevoked)?;
+        let pending = self.process_delivery.pending.get(&waiter.target);
         Ok(ObservationReceipt {
             authorization: binding.task_permissions().authorization,
-            disposition: self
+            original_fence: self
                 .process_delivery
-                .pending
-                .get(&waiter.target)
-                .map(|pending| pending.disposition.clone()),
+                .persistence
+                .as_ref()
+                .and(pending)
+                .filter(|pending| pending.notice.received_by.is_none())
+                .map(|_| self.state.commit_sequence),
+            disposition: pending.map(|pending| pending.disposition.clone()),
         })
     }
 
@@ -307,12 +369,45 @@ impl Owner {
             return;
         }
 
+        self.start_process_observation_save(
+            target,
+            token,
+            persistence,
+            BTreeMap::from([(token, observer)]),
+            None,
+        );
+    }
+
+    pub(super) fn commit_process_observation(&mut self, commit: ProcessCommit) {
+        let persistence = self
+            .process_delivery
+            .persistence
+            .clone()
+            .expect("receipt from this writer");
+        self.start_process_observation_save(
+            commit.pid.clone(),
+            commit.receiver.wait,
+            persistence,
+            BTreeMap::new(),
+            Some(commit),
+        );
+    }
+
+    fn start_process_observation_save(
+        &mut self,
+        target: String,
+        token: u64,
+        persistence: ProcessObservationPersistence,
+        waiters: BTreeMap<u64, ObservationWaiter>,
+        commit: Option<ProcessCommit>,
+    ) {
         self.mark_current_dirty();
         let save = ProcessObservationSave {
             epoch: self.runtime_epoch,
             revision: *self.current_dirty.borrow(),
             pid: target.clone(),
             nonce: token,
+            receiver: commit.as_ref().map(|commit| commit.receiver.clone()),
         };
         let finished = CancellationToken::new();
         self.process_delivery.observations.insert(
@@ -320,7 +415,8 @@ impl Owner {
             ActiveObservationSave {
                 token: save.clone(),
                 sealed: false,
-                waiters: BTreeMap::from([(token, observer)]),
+                waiters,
+                commit,
                 _finished: finished.clone().drop_guard(),
             },
         );
@@ -368,10 +464,10 @@ impl Owner {
             return;
         };
         let admitted = !reply.is_closed()
-            && active
-                .waiters
-                .iter()
-                .any(|(&id, observer)| self.authorize_observation_waiter(id, observer).is_ok());
+            && (active.commit.is_some()
+                || active.waiters.iter().any(|(&id, observer)| {
+                    self.authorize_observation_waiter(id, observer).is_ok()
+                }));
         if admitted {
             self.process_delivery
                 .observations
@@ -449,6 +545,26 @@ impl Owner {
         let Some(active) = self.process_delivery.observations.remove(pid) else {
             return;
         };
+        if let Some(commit) = active.commit {
+            let result = match &verdict {
+                ObservationVerdict::Saved => Some(Ok(())),
+                ObservationVerdict::Failed(error) => Some(Err(error.clone())),
+                ObservationVerdict::Abandoned => None,
+            };
+            if let Some(pending) = self.process_delivery.pending.get_mut(pid) {
+                let mut disposition = pending
+                    .disposition
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *disposition = if matches!(verdict, ObservationVerdict::Saved) {
+                    pending.notice.received_by = Some(commit.receiver);
+                    NoticeDisposition::Received
+                } else {
+                    NoticeDisposition::Pending
+                };
+            }
+            commit.done.send_replace(result);
+        }
         if matches!(verdict, ObservationVerdict::Saved)
             && let Some(pending) = self.process_delivery.pending.get_mut(pid)
         {
@@ -494,7 +610,11 @@ impl Owner {
             .pending
             .entry(task.id.clone())
             .or_insert_with(|| PendingProcessNotice {
-                notice: ProcessNotice { task, context },
+                notice: ProcessNotice {
+                    task,
+                    context,
+                    received_by: None,
+                },
                 prepared: false,
                 disposition: Arc::default(),
             });
@@ -542,7 +662,8 @@ impl Owner {
                     .disposition
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (*disposition == NoticeDisposition::Pending).then(|| (id.clone(), disposition))
+                matches!(*disposition, NoticeDisposition::Pending)
+                    .then(|| (id.clone(), disposition))
             })
             .collect::<Vec<_>>();
         if ready.is_empty() {

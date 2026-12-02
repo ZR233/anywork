@@ -22,6 +22,208 @@ use std::{
 };
 use tokio::sync::Notify;
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn lua_wait_cancellation_at_current_replacement_preserves_the_original_streams() -> Result<()>
+{
+    for nested in [false, true] {
+        for installed in [false, true] {
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                exercise_lua_wait(nested, installed, true),
+            )
+            .await
+            .with_context(|| format!("nested={nested} installed={installed}"))??;
+        }
+    }
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        exercise_lua_wait(false, true, false),
+    )
+    .await
+    .context("successful live Lua return")?
+}
+
+#[cfg(target_os = "linux")]
+async fn exercise_lua_wait(nested: bool, installed: bool, cancel: bool) -> Result<()> {
+    use any_agent::context::{ResourceAccess, ResourceReader};
+    use pl_tool::{
+        binding::{ToolCallPolicy, prepare_registration},
+        command::{CommandProcessManager, ExecutorCommandBackend},
+        exec::{ThreadExecTool, saved_command_resources},
+        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
+        lua::LuaTool,
+        workspace::{AgentWorkspace, ToolWorkspace},
+    };
+    use tokio_util::sync::CancellationToken;
+
+    let id = "cancel-lua-wait";
+    let directory = tempfile::tempdir()?;
+    let backend = ExecutorCommandBackend::local(directory.path())?;
+    let workspace = ToolWorkspace::new(AgentWorkspace::local(backend.binding().root()));
+    let lease = ExecutionDomainLease::new(backend.binding(), "local", None);
+    let store = crate::resource_store::FileResourceStore::new(directory.path().join("resources"));
+    let archive = store.command_archive(Arc::new(lease.files()), directory.path().join("transfer"));
+    let shell = backend.environment().shell;
+    let domains = Arc::new(ThreadExecutionDomains::single(
+        workspace,
+        lease.with_commands(Arc::new(backend), shell, Arc::new(archive)),
+        "Workspace",
+        None,
+    ));
+    let manager = Arc::new(CommandProcessManager::unbound());
+    let resources = ResourceAccess::new(store.clone());
+    let lua = LuaTool::new().with_processes(manager.clone(), domains.clone(), resources.clone());
+    let definition = domains.exec_definition();
+    let prepared = prepare_registration("exec", &definition, ToolCallPolicy::DirectOnly)?;
+    let exec = ThreadExecTool::from_process_manager(manager.clone(), domains, definition)
+        .registration(prepared);
+    let wait = if nested {
+        "parallel({function() return parallel({function() return proc.wait(pid) end}) end})[1][1]"
+    } else {
+        "proc.wait(pid)"
+    };
+    let code = format!(
+        "local pid=tools.exec({{command='printf original-stdout; printf original-stderr >&2', maxOutputBytes=6}}); print('entered wait'); local result={wait}; print('continued'); return result"
+    );
+    let thread = AgentHost::start_current(
+        id.into(),
+        Some(DynModelSession::new(binding_host::Calls {
+            calls: [(
+                "run_code".into(),
+                json!({"code":code, "wakeIntervalMs":-1}).to_string(),
+            )]
+            .into(),
+            requests: Default::default(),
+        })),
+    )?;
+    thread.set_resources(resources).await?;
+    thread
+        .register_tools(binding_host::native_tools(lua, [exec]))
+        .await?;
+    let (at_write, mut arrived) = tokio::sync::mpsc::unbounded_channel();
+    let (resume, wait) = std::sync::mpsc::channel();
+    let gate = std::sync::Mutex::new(Some(wait));
+    let file = CurrentFile::new(directory.path().into(), id.into()).with_write(Arc::new(
+        move |path, bytes| {
+            let candidate: serde_json::Value = serde_json::from_slice(bytes)?;
+            let notice = &candidate["state"]["pendingProcessNotices"][0];
+            let wait = if notice.is_object() && notice["receivedBy"].is_object() == installed {
+                gate.lock().unwrap().take()
+            } else {
+                None
+            };
+            if let Some(wait) = &wait {
+                at_write.send(notice.clone()).unwrap();
+                wait.recv_timeout(Duration::from_secs(12))
+                    .map_err(std::io::Error::other)?;
+            }
+            pl_tool::workspace::write_file_atomically(path, bytes)?;
+            if let Some(wait) = wait {
+                at_write.send(notice.clone()).unwrap();
+                wait.recv_timeout(Duration::from_secs(12))
+                    .map_err(std::io::Error::other)?;
+            }
+            Ok(())
+        },
+    ));
+    let writer = CurrentWriter::new(file.clone(), || {});
+    let epoch = thread.runtime_epoch();
+    writer
+        .activate(None, epoch, CurrentSource::from_thread(thread.clone()))
+        .await?;
+    let history = crate::history::HistoryStore::open(
+        directory.path().join("history.sqlite"),
+        id,
+        crate::history::HistoryLimits::default(),
+    )
+    .await?;
+    let (files, _file_changes) = tokio::sync::mpsc::unbounded_channel();
+    let history_writer = crate::studio::storage::thread_writer::ThreadStorageSink::attach_isolated(
+        history.clone(),
+        &thread,
+        Arc::default(),
+        files,
+        Arc::default(),
+    )
+    .await?;
+    let reader = history.reader();
+    let runner = thread.clone();
+    let run = tokio::spawn(async move { runner.run_turn(binding_host::turn(id)).await });
+    let original = arrived.recv().await.context("writer reached wait")?;
+    let program = original["task"]["originProgramId"]
+        .as_str()
+        .context("creator")?;
+    let pid = original["task"]["id"].as_str().context("pid")?;
+    if installed {
+        assert_eq!(original["receivedBy"]["program"], program);
+        assert!(original["receivedBy"]["wait"].as_u64().unwrap() > 0);
+        let saved = crate::studio::storage::tool_task::read(&reader, pid)
+            .await?
+            .context("original already on disk at consumption")?;
+        assert_eq!(
+            saved.delivery.unwrap().call_id,
+            original["task"]["callId"].as_str().unwrap()
+        );
+        assert_recovered_notice(
+            file.load().await?.context("prepared file")?,
+            &original,
+            true,
+        )?;
+    }
+    if cancel {
+        thread.cancel_task(program.into()).await?;
+    }
+    resume.send(())?;
+    assert_eq!(arrived.recv().await.as_ref(), Some(&original));
+    assert_recovered_notice(
+        file.load().await?.context("installed file")?,
+        &original,
+        !installed,
+    )?;
+    resume.send(())?;
+    run.await??;
+    writer.close(epoch, ClosePurpose::Preserve).await?;
+    history_writer.drain_isolated_for_close(id).await?;
+    let program = crate::studio::storage::tool_task::read(&reader, program)
+        .await?
+        .context("original Program")?;
+    let delivery = program.delivery.context("cancelled Lua delivery")?;
+    let data = delivery.output.data().context("cancelled Lua output")?;
+    let process = crate::studio::storage::tool_task::read(&reader, pid)
+        .await?
+        .context("original Process")?;
+    let delivery = process.delivery.context("original Process delivery")?;
+    assert_eq!(delivery.output.data().unwrap()["pid"], pid);
+    if cancel {
+        assert_eq!(data["output"], "entered wait\n", "{data}");
+    } else {
+        let returned: serde_json::Value = serde_json::from_str(
+            data["output"]
+                .as_str()
+                .and_then(|text| text.strip_prefix("entered wait\ncontinued\n"))
+                .context("Lua resumed with the installed return")?,
+        )?;
+        assert_eq!(&returned, delivery.output.data().unwrap());
+    }
+    let refs = saved_command_resources(delivery.output.details())?;
+    assert_eq!(refs.len(), 2);
+    for (reference, expected) in refs
+        .into_iter()
+        .zip([b"original-stdout", b"original-stderr"])
+    {
+        assert_eq!(
+            &*store.read(reference, CancellationToken::new()).await?,
+            expected
+        );
+    }
+    reader.close().await;
+    history_writer.stop_and_join().await?;
+    history.close().await?;
+    manager.close().await;
+    Ok(())
+}
+
 #[derive(Default)]
 struct ObservationGate {
     terminal_ready: Notify,
@@ -170,7 +372,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
             file.with_write(Arc::new(move |path, bytes| {
                 pl_tool::workspace::write_file_atomically(path, bytes)?;
                 let current: serde_json::Value = serde_json::from_slice(bytes)?;
-                let consumed = current["state"]["pendingProcessNotices"].is_null();
+                let consumed = current["state"]["pendingProcessNotices"][0]["receivedBy"].is_object();
                 if consumed == consume_unconfirmed && fault.swap(false, Ordering::SeqCst) {
                     return Err(std::io::Error::other("post-replacement sync failure"));
                 }
@@ -249,13 +451,15 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         );
         gate.consume.notify_one();
         stage = "observe the Current replacement result";
-        if prepare_unconfirmed {
+        if prepare_unconfirmed || consume_unconfirmed {
             let error = writer
                 .wait_with_confirmed_current(epoch, std::future::pending::<()>())
                 .await
                 .unwrap_err();
             assert!(error.to_string().contains("confirmation sync failure"));
-            assert_eq!(writer.snapshot().receipt, Some(before_receipt));
+            if prepare_unconfirmed {
+                assert_eq!(writer.snapshot().receipt, Some(before_receipt));
+            }
             assert!(writer.snapshot().in_flight);
             assert!(
                 !run.is_finished(),
@@ -273,13 +477,6 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
             );
         } else {
             gate.consumed.notified().await;
-            if consume_unconfirmed {
-                let error = writer.flush(epoch).await.unwrap_err();
-                assert!(error.to_string().contains("confirmation sync failure"));
-                assert!(writer.snapshot().in_flight);
-            } else {
-                writer.flush(epoch).await?;
-            }
         }
         let after = file.load().await?.context("post-observation Current")?;
         assert!(after.snapshot_revision > before.snapshot_revision);
@@ -290,7 +487,11 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
             assert_eq!(after_json["state"]["pendingProcessNotices"], before_json["state"]["pendingProcessNotices"]);
             assert_eq!(after.state.consumed_messages, before.state.consumed_messages);
         } else {
-            assert!(after_json["state"]["pendingProcessNotices"].is_null());
+            let received = &after_json["state"]["pendingProcessNotices"][0];
+            assert_eq!(received["task"], original["task"]);
+            assert_eq!(received["context"], original["context"]);
+            assert_eq!(received["receivedBy"]["program"], original["task"]["originProgramId"]);
+            assert!(received["receivedBy"]["wait"].as_u64().is_some_and(|id| id > 0));
         }
         assert!(!write_fault.load(Ordering::SeqCst));
         assert!(!run.is_finished(), "the creator must still be running");
@@ -346,7 +547,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 Ok::<_, anyhow::Error>(())
             })
             .await??;
-            if prepare_unconfirmed && !cancel_before_confirmation {
+            if !cancel_before_confirmation {
                 gate.consumed.notified().await;
             }
         } else {
