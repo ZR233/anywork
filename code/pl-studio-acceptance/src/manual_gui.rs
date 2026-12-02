@@ -5453,7 +5453,8 @@ impl SuspendedPlanCheckpoint {
                 )
                 .await?;
             for event in page.entries {
-                if event.seq <= before_cold || event.kind != HistoryEventKind::PlanResolved {
+                // The first normal shutdown may already have committed this cancellation.
+                if event.kind != HistoryEventKind::PlanResolved {
                     continue;
                 }
                 let envelope = decode_event_envelope(&event)?;
@@ -5549,8 +5550,7 @@ mod plan_recovery_history_tests {
     }
 
     #[tokio::test]
-    async fn plan_recovery_requires_one_original_cancellation_after_the_closed_watermark()
-    -> Result<()> {
+    async fn plan_recovery_requires_one_original_cancellation_in_the_committed_cut() -> Result<()> {
         const WIRE: &str = "studio-interaction:6:threadplan-interaction";
         const HASH: &str =
             "sha256:321eb1e61826f41046bf9595b53b8561780ec114d913a65c162bf6fa0afaff18";
@@ -5574,19 +5574,16 @@ mod plan_recovery_history_tests {
             HistoryStore::open(&path, &checkpoint.thread_id, HistoryLimits::default()).await?;
         let result = async {
             store
-                .accept_batch(&[cancellation("old", "original-turn", WIRE, HASH)])
+                .accept_batch(&[cancellation("other-turn", "another-turn", WIRE, HASH)])
                 .await?;
-            let before_cold = store.durable_head();
+            let before_missing = store.durable_head();
             store
-                .accept_batch(&[
-                    cancellation("other-turn", "another-turn", WIRE, HASH),
-                    cancellation(
-                        "other-interaction",
-                        "original-turn",
-                        "another-interaction",
-                        HASH,
-                    ),
-                ])
+                .accept_batch(&[cancellation(
+                    "other-interaction",
+                    "original-turn",
+                    "another-interaction",
+                    HASH,
+                )])
                 .await?;
             ensure!(
                 HistoryStore::open_reader(&path, "another-thread", HistoryLimits::default())
@@ -5598,9 +5595,9 @@ mod plan_recovery_history_tests {
                     .await?;
             let checked = async {
                 let failure = checkpoint
-                    .verify_cancelled_history(&reader, before_cold)
+                    .verify_cancelled_history(&reader, before_missing)
                     .await
-                    .expect_err("older or unrelated events cannot prove cold cancellation");
+                    .expect_err("unrelated events cannot prove the original cancellation");
                 ensure!(
                     failure
                         .to_string()
@@ -5608,12 +5605,25 @@ mod plan_recovery_history_tests {
                 );
 
                 let seqs = store
-                    .accept_batch(&[cancellation("recovered", "original-turn", WIRE, HASH)])
+                    .accept_batch(&[
+                        cancellation("original", "original-turn", WIRE, HASH),
+                        cancellation("before-close", "another-turn", WIRE, HASH),
+                    ])
+                    .await?;
+                let before_cold = store.durable_head();
+                store
+                    .accept_batch(&[cancellation("after-close", "another-turn", WIRE, HASH)])
                     .await?;
                 let proof = checkpoint
                     .verify_cancelled_history(&reader, before_cold)
                     .await?;
-                ensure!(proof["seq"].as_u64() == Some(seqs[0]) && proof["eventId"] == "recovered");
+                ensure!(
+                    seqs[0] < before_cold
+                        && proof["seq"].as_u64() == Some(seqs[0])
+                        && proof["eventId"] == "original"
+                        && proof["beforeCold"].as_u64() == Some(before_cold)
+                        && proof["through"].as_u64() == Some(store.durable_head())
+                );
 
                 store
                     .accept_batch(&[cancellation("duplicate", "original-turn", WIRE, HASH)])
