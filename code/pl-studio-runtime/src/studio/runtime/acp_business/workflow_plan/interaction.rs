@@ -147,6 +147,13 @@ pub(in crate::studio::runtime) struct InteractionReply {
     first_acceptance: bool,
 }
 
+/// Metadata for finding the original receipt without pulling answers into a listing or cache.
+pub(in crate::studio::runtime) struct InteractionReceiptSummary {
+    pub interaction_id: String,
+    pub tool_id: String,
+    pub is_pending: bool,
+}
+
 impl InteractionReply {
     fn missing(id: Option<String>) -> Self {
         Self {
@@ -167,6 +174,10 @@ impl InteractionReply {
             .clone()
             .filter(|_| self.first_acceptance);
         Ok((serde_json::to_value(self)?, accepted))
+    }
+
+    pub(in crate::studio::runtime) fn is_pending(&self) -> bool {
+        matches!(self.status, Status::Pending)
     }
 }
 
@@ -246,15 +257,20 @@ impl InteractionRecord {
     }
 
     fn reply(&self, first_acceptance: bool) -> InteractionReply {
-        let mut resolution = self.resolution.clone();
+        let mut reply = self.public_reply(first_acceptance);
         if let Some(Resolution::Answered {
             answers,
             redacted_question_ids,
-        }) = &mut resolution
+        }) = &mut reply.resolution
         {
             answers.extend(self.secret_answers.clone());
             redacted_question_ids.retain(|id| !self.secret_answers.contains_key(id));
         }
+        reply
+    }
+
+    fn public_reply(&self, first_acceptance: bool) -> InteractionReply {
+        let resolution = self.resolution.clone();
         let status = match resolution {
             None => Status::Pending,
             Some(Resolution::Cancelled { .. }) => Status::Cancelled,
@@ -276,6 +292,14 @@ impl InteractionRecord {
 
     fn matches_request(&self, thread: &str, tool: &str, argument_hash: &str) -> bool {
         self.thread_id == thread && self.tool_id == tool && self.argument_hash == argument_hash
+    }
+
+    fn summary(&self) -> InteractionReceiptSummary {
+        InteractionReceiptSummary {
+            interaction_id: self.id().into(),
+            tool_id: self.tool_id.clone(),
+            is_pending: self.is_pending(),
+        }
     }
 
     pub fn withdraw(&mut self, plan_revision: u64) {
@@ -365,6 +389,7 @@ impl InteractionRecord {
 pub(super) struct WakeClaim {
     id: String,
     sending: bool,
+    known_unsent: bool,
 }
 
 impl AcpWorkflowPlanOwner {
@@ -515,6 +540,50 @@ impl AcpWorkflowPlanOwner {
         resumed: Option<(String, String)>,
         cancellation: &CancellationToken,
     ) -> Result<InteractionReply> {
+        self.read_interaction_receipt(id.as_deref(), resumed, cancellation)
+            .map(|reply| reply.unwrap_or_else(|| InteractionReply::missing(id)))
+    }
+
+    /// Lists original receipts newest first. Answers are read individually through this owner.
+    pub(in crate::studio::runtime) async fn list_interaction_receipts(
+        &self,
+    ) -> Result<Vec<InteractionReceiptSummary>> {
+        self.repair_persistence().await?;
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ensure!(
+            !self.persistence_closed.is_cancelled(),
+            "ACP session state owner is closed"
+        );
+        guard.ensure_confirmed()?;
+        Ok(guard
+            .interactions
+            .iter()
+            .rev()
+            .map(InteractionRecord::summary)
+            .collect())
+    }
+
+    /// Projects the same decision as the author tool at read time. Only this live owner
+    /// can supply secret answers. A missing ID can be reported using the registry's own
+    /// record of whether a call once existed.
+    pub(in crate::studio::runtime) async fn query_interaction_receipt(
+        &self,
+        id: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<InteractionReply>> {
+        self.repair_persistence().await?;
+        self.read_interaction_receipt(Some(id), None, cancellation)
+    }
+
+    fn read_interaction_receipt(
+        &self,
+        id: Option<&str>,
+        resumed: Option<(String, String)>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<InteractionReply>> {
         ensure!(
             !cancellation.is_cancelled(),
             "ACP interaction query cancelled"
@@ -523,7 +592,12 @@ impl AcpWorkflowPlanOwner {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let record = match id.as_deref() {
+        ensure!(
+            !self.persistence_closed.is_cancelled(),
+            "ACP session state owner is closed"
+        );
+        guard.ensure_confirmed()?;
+        let record = match id {
             Some(id) => guard.interactions.iter().find(|record| record.id() == id),
             None => guard.interactions.last(),
         };
@@ -536,10 +610,23 @@ impl AcpWorkflowPlanOwner {
                 "ACP request state does not match this session, tool and arguments"
             );
         }
-        Ok(record.map_or_else(
-            || InteractionReply::missing(id),
-            |record| record.reply(false),
-        ))
+        Ok(record.map(|record| record.reply(false)))
+    }
+
+    /// Project a saved question from this session's owner for Studio's ACP tool details.
+    /// The SDK calls this under its receive lock. If the owner is updating, the
+    /// caller omits the receipt body instead of waiting or reusing bytes from the peer.
+    pub(in crate::studio::runtime::acp_business) fn observed_question_receipt(
+        &self,
+        id: &str,
+    ) -> Option<serde_json::Value> {
+        let state = self.inner.try_lock().ok()?;
+        state.ensure_confirmed().ok()?;
+        let record = state.interactions.iter().find(|record| record.id() == id)?;
+        if !matches!(record.view, AcpPendingInteraction::Question { .. }) {
+            return None;
+        }
+        serde_json::to_value(record.public_reply(false)).ok()
     }
 
     pub(in crate::studio::runtime::acp_business) async fn answer_interaction(
@@ -661,7 +748,7 @@ impl AcpWorkflowPlanOwner {
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if guard.wake_claim.is_some() {
+        if guard.wake_claim.is_some() || guard.unconfirmed_write.is_some() {
             return None;
         }
         let id = guard
@@ -673,6 +760,7 @@ impl AcpWorkflowPlanOwner {
         guard.wake_claim = Some(WakeClaim {
             id: id.clone(),
             sending: false,
+            known_unsent: false,
         });
         Some(id)
     }
@@ -695,7 +783,7 @@ impl AcpWorkflowPlanOwner {
             let Some(claim) = guard
                 .wake_claim
                 .as_mut()
-                .filter(|claim| claim.id == id && !claim.sending)
+                .filter(|claim| claim.id == id && !claim.sending && !claim.known_unsent)
             else {
                 return Ok(PreparedRecord::Ready(false));
             };
@@ -720,38 +808,29 @@ impl AcpWorkflowPlanOwner {
         id: &str,
         sent: bool,
     ) -> Result<()> {
-        let modes = self.thread_modes.snapshot();
-        let id_owned = id.to_owned();
-        let result = if !sent {
-            self.commit_record(move |guard| {
-                if !guard
+        if !sent {
+            let needs_rearm = {
+                let mut guard = self
+                    .inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(claim) = guard
                     .wake_claim
-                    .as_ref()
-                    .is_some_and(|claim| claim.id == id_owned && claim.sending)
+                    .as_mut()
+                    .filter(|claim| claim.id == id && claim.sending)
                 {
-                    return Ok(PreparedRecord::Ready(()));
+                    claim.known_unsent = true;
+                    true
+                } else {
+                    false
                 }
-                let mut interactions = guard.interactions.clone();
-                let Some(record) = interactions
-                    .iter_mut()
-                    .find(|record| record.id() == id_owned && !record.wake_pending)
-                else {
-                    return Ok(PreparedRecord::Ready(()));
-                };
-                record.wake_pending = true;
-                write_plan(
-                    guard.workflow.as_ref(),
-                    guard.plan.clone(),
-                    interactions,
-                    &modes,
-                    PlanPublication::Quiet,
-                    (),
-                )
-            })
-            .await
-        } else {
-            Ok(())
-        };
+            };
+            if needs_rearm {
+                let modes = self.thread_modes.snapshot();
+                self.commit_record(move |guard| prepare_wake_rearm(guard, &modes))
+                    .await?;
+            }
+        }
         let mut guard = self
             .inner
             .lock()
@@ -763,8 +842,33 @@ impl AcpWorkflowPlanOwner {
         {
             guard.wake_claim = None;
         }
-        result
+        Ok(())
     }
+}
+
+pub(super) fn prepare_wake_rearm(
+    guard: &AcpWorkflowStateInner,
+    modes: &crate::mode::ThreadModeRegistrySnapshot,
+) -> Result<PreparedRecord<()>> {
+    let Some(claim) = guard.wake_claim.as_ref().filter(|claim| claim.known_unsent) else {
+        return Ok(PreparedRecord::Ready(()));
+    };
+    let mut interactions = guard.interactions.clone();
+    let Some(record) = interactions
+        .iter_mut()
+        .find(|record| record.id() == claim.id && !record.wake_pending)
+    else {
+        return Ok(PreparedRecord::Ready(()));
+    };
+    record.wake_pending = true;
+    write_plan(
+        guard.workflow.as_ref(),
+        guard.plan.clone(),
+        interactions,
+        modes,
+        PlanPublication::Quiet,
+        (),
+    )
 }
 
 struct InteractionAdmission {
@@ -786,6 +890,17 @@ impl InteractionAdmission {
         let matches = |record: &InteractionRecord| {
             record.matches_request(&request.thread_id, &request.tool_id, &request.argument_hash)
         };
+        if let Some(original) = guard
+            .interactions
+            .iter()
+            .find(|record| record.id() == request.id())
+        {
+            ensure!(
+                matches(original),
+                "ACP interaction identity reused with a different request"
+            );
+            return Ok(Some(original.reply(false)));
+        }
         if let Some(run) = self.run
             && let Some(original) = guard
                 .interactions

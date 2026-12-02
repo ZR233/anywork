@@ -827,6 +827,52 @@ void main() {
     });
   }
 
+  testWidgets('已打开的 ACP composer 可中断尚无输出的宿主提醒', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    final draft = harness.client.drafts.composer('thread');
+    draft.updateDraft('下一条草稿');
+    await tester.pumpWidget(
+      harness.scope(const AcpComposerConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+    expect(find.byTooltip('中断'), findsNothing);
+
+    final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.two);
+    harness.emit(AcpHostPromptStartedEventView(run));
+    await tester.pumpAndSettle();
+    final stop = find.byTooltip('中断');
+    expect(stop, findsOneWidget);
+    await tester.tap(stop);
+    await tester.pump();
+    final request =
+        harness.port.calls.singleWhere((call) => call.$1 == 'interrupt').$2
+            as AcpInterruptRequestView;
+    expect(request.run, run);
+    expect(request.target, harness.owner.state.target);
+    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
+
+    harness.emit(
+      AcpCompletedEventView(
+        AcpCompletedRunView(
+          run: run,
+          completionSequence: BigInt.two,
+          result: const AcpSuccessView(
+            AcpPromptResponseView(stopReason: AcpStopReasonView.cancelled),
+          ),
+          summary: '',
+          truncated: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(stop, findsNothing);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+    expect(draft.state.draft, '下一条草稿');
+  });
+
   testWidgets('配置失败明确显示并保留草稿，不能按旧配置发送', (tester) async {
     final harness = await AcpComponentHarness.create(
       options: [acpBooleanFixture],

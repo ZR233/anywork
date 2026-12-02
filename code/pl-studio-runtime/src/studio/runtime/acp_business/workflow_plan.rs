@@ -24,6 +24,7 @@ use crate::workflow_tool::{
 };
 
 mod interaction;
+mod persistence;
 
 use interaction::{InteractionRecord, WakeClaim};
 
@@ -54,9 +55,18 @@ struct AcpWorkflowStateInner {
     plan: PlanRecord,
     interactions: Vec<InteractionRecord>,
     wake_claim: Option<WakeClaim>,
+    unconfirmed_write: Option<Box<UnconfirmedWrite>>,
 }
 
 impl AcpWorkflowStateInner {
+    fn ensure_confirmed(&self) -> Result<()> {
+        ensure!(
+            self.unconfirmed_write.is_none(),
+            "ACP state has a write awaiting confirmation"
+        );
+        Ok(())
+    }
+
     fn active_interaction(&self) -> Option<&InteractionRecord> {
         self.interactions
             .last()
@@ -80,6 +90,8 @@ pub(crate) struct AcpWorkflowPlanOwner {
     /// Caller cancellation abandons only the wait, not this transaction.
     persist_gate: Arc<AsyncMutex<()>>,
     persistence_closed: CancellationToken,
+    #[cfg(test)]
+    fail_after_install: Arc<std::sync::atomic::AtomicBool>,
     updates: watch::Sender<Option<AcpWorkflowStateSnapshot>>,
     interaction_wakes: watch::Sender<u64>,
     session: OnceLock<pl_acp::session::Session>,
@@ -156,9 +168,12 @@ impl AcpWorkflowPlanOwner {
                 plan,
                 interactions,
                 wake_claim: None,
+                unconfirmed_write: None,
             })),
             persist_gate: Arc::new(AsyncMutex::new(())),
             persistence_closed: CancellationToken::new(),
+            #[cfg(test)]
+            fail_after_install: Arc::default(),
             updates,
             interaction_wakes: watch::channel(0).0,
             session: OnceLock::new(),
@@ -335,6 +350,7 @@ impl AcpWorkflowPlanOwner {
                     plan: guard.plan.clone(),
                     interactions: Vec::new(),
                     wake_claim: None,
+                    unconfirmed_write: None,
                 },
                 &modes,
             );
@@ -493,17 +509,46 @@ impl AcpWorkflowPlanOwner {
         write_bytes(self.resources_dir.join(WORKFLOW_FILE_NAME), payload).await
     }
 
-    /// Fence late commands and join any transaction that already started before retiring the owner.
-    pub(in crate::studio::runtime) async fn close_persistence(&self) {
+    /// Fence late commands and confirm any earlier replacement before retiring the owner.
+    pub(in crate::studio::runtime) async fn close_persistence(&self) -> Result<()> {
         self.persistence_closed.cancel();
-        let _gate = self.persist_gate.lock().await;
+        let modes = self.thread_modes.snapshot();
+        self.commit_record_with(true, move |guard| {
+            interaction::prepare_wake_rearm(guard, &modes)
+        })
+        .await
     }
 
-    /// Computes under the persist gate, writes the clone, then commits memory and notifies.
-    ///
-    /// The spawned owner keeps the gate until that sequence finishes. Dropping the caller only
-    /// stops waiting; it does not roll back a write that has already been accepted.
+    pub(in crate::studio::runtime) async fn repair_persistence(&self) -> Result<()> {
+        let unconfirmed = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .unconfirmed_write
+            .is_some();
+        if unconfirmed {
+            self.commit_record(|_| Ok(PreparedRecord::Ready(())))
+                .await?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(in crate::studio::runtime) fn fail_next_install_confirmation(&self) {
+        self.fail_after_install
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
     async fn commit_record<T, F>(&self, prepare: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut AcpWorkflowStateInner) -> Result<PreparedRecord<T>> + Send + 'static,
+    {
+        self.commit_record_with(false, prepare).await
+    }
+
+    /// The spawned owner keeps the gate until disk, memory and notifications agree.
+    async fn commit_record_with<T, F>(&self, closing: bool, prepare: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&mut AcpWorkflowStateInner) -> Result<PreparedRecord<T>> + Send + 'static,
@@ -515,42 +560,72 @@ impl AcpWorkflowPlanOwner {
         let updates = self.updates.clone();
         let interaction_wakes = self.interaction_wakes.clone();
         let resources_dir = self.resources_dir.clone();
+        #[cfg(test)]
+        let fail_after_install = Arc::clone(&self.fail_after_install);
         tokio::spawn(async move {
             let outcome = async {
                 let _gate = gate.lock().await;
-                ensure!(!closed.is_cancelled(), "ACP session state owner is closed");
+                ensure!(
+                    closing || !closed.is_cancelled(),
+                    "ACP session state owner is closed"
+                );
+                let uncertain = inner
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .unconfirmed_write
+                    .as_ref()
+                    .map(|pending| {
+                        (
+                            resources_dir.join(pending.record.install.file_name()),
+                            pending.record.bytes.clone(),
+                            pending.previous.clone(),
+                        )
+                    });
+                if let Some((path, bytes, previous)) = uncertain {
+                    persistence::confirm(path, bytes, previous).await?;
+                    let mut guard = inner
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let pending = guard
+                        .unconfirmed_write
+                        .take()
+                        .expect("the persistence gate preserves the candidate");
+                    pending
+                        .record
+                        .publish(&mut guard, &updates, &interaction_wakes);
+                }
                 let prepared = {
                     let mut guard = inner
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
                     prepare(&mut guard)?
                 };
-                match prepared {
-                    PreparedRecord::Ready(value) => Ok(value),
-                    PreparedRecord::Write(write) => {
-                        let PreparedWrite {
-                            bytes,
-                            install,
-                            snapshot,
-                            notify_wake,
-                            value,
-                        } = *write;
-                        let path = resources_dir.join(install.file_name());
-                        write_bytes(path, bytes).await?;
-                        {
-                            let mut guard = inner
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            install.commit(&mut guard);
-                            if let Some(mut snapshot) = snapshot {
-                                snapshot.pending_interaction = guard.pending_interaction();
-                                updates.send_replace(Some(snapshot));
-                            }
-                            if notify_wake {
-                                interaction_wakes.send_modify(|version| *version += 1);
-                            }
-                        }
+                let PreparedWrite { record, value } = match prepared {
+                    PreparedRecord::Ready(value) => return Ok(value),
+                    PreparedRecord::Write(write) => *write,
+                };
+                let path = resources_dir.join(record.install.file_name());
+                #[cfg(test)]
+                let fail_after_install =
+                    fail_after_install.swap(false, std::sync::atomic::Ordering::AcqRel);
+                #[cfg(not(test))]
+                let fail_after_install = false;
+                match persistence::install(path, record.bytes.clone(), fail_after_install).await? {
+                    persistence::Attempt::Durable => {
+                        let mut guard = inner
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        record.publish(&mut guard, &updates, &interaction_wakes);
                         Ok(value)
+                    }
+                    persistence::Attempt::Unconfirmed { previous, error } => {
+                        inner
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .unconfirmed_write =
+                            Some(Box::new(UnconfirmedWrite { record, previous }));
+                        interaction_wakes.send_modify(|version| *version += 1);
+                        Err(error)
                     }
                 }
             }
@@ -567,20 +642,32 @@ impl PlanHost for AcpWorkflowPlanOwner {
     type Error = AcpWorkflowPlanError;
 
     async fn current(&self, _context: Self::Context) -> Result<PlanSnapshot, Self::Error> {
+        self.repair_persistence()
+            .await
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         let guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .ensure_confirmed()
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         let plan = Plan::from_record(guard.plan.clone())
             .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         Ok(plan.snapshot())
     }
 
     async fn next(&self, _context: Self::Context) -> Result<PlanNextResponse, Self::Error> {
+        self.repair_persistence()
+            .await
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         let guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .ensure_confirmed()
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         let plan = Plan::from_record(guard.plan.clone())
             .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         Ok(plan.next())
@@ -591,10 +678,16 @@ impl PlanHost for AcpWorkflowPlanOwner {
         args: PlanHistoryArgs,
         _context: Self::Context,
     ) -> Result<PlanHistoryResponse, Self::Error> {
+        self.repair_persistence()
+            .await
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         let guard = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .ensure_confirmed()
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         let plan = Plan::from_record(guard.plan.clone())
             .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
         Ok(plan.history(args.limit))
@@ -677,16 +770,43 @@ enum PreparedRecord<T> {
 }
 
 struct PreparedWrite<T> {
-    bytes: Vec<u8>,
+    record: PreparedInstall,
+    value: T,
+}
+
+struct UnconfirmedWrite {
+    record: PreparedInstall,
+    previous: persistence::FileBytes,
+}
+
+struct PreparedInstall {
+    bytes: Arc<[u8]>,
     install: InstalledRecord,
     snapshot: Option<AcpWorkflowStateSnapshot>,
     notify_wake: bool,
-    value: T,
+}
+
+impl PreparedInstall {
+    fn publish(
+        self,
+        guard: &mut AcpWorkflowStateInner,
+        updates: &watch::Sender<Option<AcpWorkflowStateSnapshot>>,
+        wakes: &watch::Sender<u64>,
+    ) {
+        self.install.commit(guard);
+        if let Some(mut snapshot) = self.snapshot {
+            snapshot.pending_interaction = guard.pending_interaction();
+            updates.send_replace(Some(snapshot));
+        }
+        if self.notify_wake {
+            wakes.send_modify(|version| *version += 1);
+        }
+    }
 }
 
 enum InstalledRecord {
     Workflow(Box<PersistedAcpWorkflow>),
-    Plan(interaction::PersistedAcpPlan),
+    Plan(Box<interaction::PersistedAcpPlan>),
 }
 
 impl InstalledRecord {
@@ -723,15 +843,18 @@ fn write_workflow<T>(
                 plan: current_plan.clone(),
                 interactions: Vec::new(),
                 wake_claim: None,
+                unconfirmed_write: None,
             },
             modes,
         )
     });
     Ok(PreparedRecord::Write(Box::new(PreparedWrite {
-        bytes,
-        install: InstalledRecord::Workflow(Box::new(workflow)),
-        snapshot,
-        notify_wake: false,
+        record: PreparedInstall {
+            bytes: bytes.into(),
+            install: InstalledRecord::Workflow(Box::new(workflow)),
+            snapshot,
+            notify_wake: false,
+        },
         value,
     })))
 }
@@ -751,6 +874,7 @@ fn write_plan<T>(
                 plan: plan.clone(),
                 interactions: Vec::new(),
                 wake_claim: None,
+                unconfirmed_write: None,
             },
             modes,
         )
@@ -758,10 +882,12 @@ fn write_plan<T>(
     let state = interaction::PersistedAcpPlan { plan, interactions };
     let bytes = serde_json::to_vec_pretty(&state)?;
     Ok(PreparedRecord::Write(Box::new(PreparedWrite {
-        bytes,
-        install: InstalledRecord::Plan(state),
-        snapshot,
-        notify_wake: matches!(publication, PlanPublication::Decision),
+        record: PreparedInstall {
+            bytes: bytes.into(),
+            install: InstalledRecord::Plan(Box::new(state)),
+            snapshot,
+            notify_wake: matches!(publication, PlanPublication::Decision),
+        },
         value,
     })))
 }

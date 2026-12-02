@@ -490,6 +490,9 @@ pub(crate) fn frame(v: p::AcpSessionFrame) -> R<BridgeAcpSessionFrame> {
                     BridgeAcpSessionEvent::ActiveSkillsUpdated { active_skills }
                 }
                 p::AcpSessionEvent::Gap { gap: v } => BridgeAcpSessionEvent::Gap { gap: gap(v) },
+                p::AcpSessionEvent::HostPromptStarted { run: v } => {
+                    BridgeAcpSessionEvent::HostPromptStarted { run: v.into() }
+                }
             }),
         },
     })

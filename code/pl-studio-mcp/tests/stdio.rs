@@ -4,19 +4,22 @@ mod support;
 
 use std::{process::Stdio, sync::atomic::Ordering};
 
-use pl_studio_mcp::{IPC_CAPABILITY_ENV, IPC_ENDPOINT_ENV, STDIO_ARG, ipc::IpcServer};
+use pl_studio_mcp::{
+    HostCallState, HostError, IPC_CAPABILITY_ENV, IPC_ENDPOINT_ENV, STDIO_ARG, ipc::IpcServer,
+};
 use rmcp::{
     RoleClient, ServiceExt,
     model::{
-        CallToolRequest, CallToolRequestParams, CallToolResponse, ClientCapabilities,
-        ClientJsonRpcMessage, ClientRequest, ErrorCode, Implementation, InitializeRequest,
-        InitializeRequestParams, ProtocolVersion, RequestId, RequestMetaObject,
+        CallToolRequest, CallToolRequestParams, CallToolResponse, CancelTaskParams,
+        ClientCapabilities, ClientJsonRpcMessage, ClientRequest, ErrorCode, GetTaskParams,
+        Implementation, InitializeRequest, InitializeRequestParams, ProtocolVersion, RequestId,
+        RequestMetaObject, TaskPayload, TaskStatus, UpdateTaskParams,
     },
     service::{PeerRequestOptions, ServiceError},
     transport::{Transport, async_rw::AsyncRwTransport},
 };
 use serde_json::{Value, json};
-use support::{Backend, INTERACTION_ID, TIMEOUT, invocation};
+use support::{Backend, CALL_CREATED_AT, INTERACTION_CALL_ID, INTERACTION_ID, TIMEOUT, invocation};
 use tokio::{
     io::AsyncReadExt,
     process::{Child, Command},
@@ -50,6 +53,14 @@ async fn reap(child: &mut Child) -> std::process::ExitStatus {
 fn call(arguments: Value) -> CallToolRequestParams {
     let invocation = invocation(arguments);
     CallToolRequestParams::new(invocation.tool_id).with_arguments(invocation.arguments)
+}
+
+fn with_tasks_meta() -> RequestMetaObject {
+    RequestMetaObject::with_client_context(
+        ProtocolVersion::V_2026_07_28,
+        Implementation::default(),
+        ClientCapabilities::builder().enable_tasks().build(),
+    )
 }
 
 async fn wait_ended(backend: &Backend) {
@@ -270,11 +281,7 @@ async fn production_stdio_interaction_state_uses_the_current_request_version() {
 
     let legacy = call(json!({"registerInteraction":true}));
     let mut modern = legacy.clone();
-    modern.meta = Some(RequestMetaObject::with_client_context(
-        ProtocolVersion::V_2026_07_28,
-        Implementation::default(),
-        ClientCapabilities::default(),
-    ));
+    modern.meta = Some(with_tasks_meta());
 
     tokio::time::timeout(TIMEOUT, async {
         let CallToolResponse::InputRequired(first) =
@@ -309,6 +316,17 @@ async fn production_stdio_interaction_state_uses_the_current_request_version() {
                 .await,
             Err(ServiceError::McpError(error)) if error.code == ErrorCode::INVALID_PARAMS
         ));
+        let mut forged_update = UpdateTaskParams::new(
+            INTERACTION_CALL_ID,
+            [("decision".into(), json!("approve"))].into(),
+        );
+        forged_update.meta = Some(with_tasks_meta());
+        service.update_task(forged_update).await.unwrap();
+        let mut observation = GetTaskParams::new(INTERACTION_CALL_ID);
+        observation.meta = Some(with_tasks_meta());
+        let observed = service.get_task(observation).await.unwrap();
+        assert!(matches!(observed.task.payload, TaskPayload::Working));
+
         for (request, phase) in [(retry, "pending"), (legacy, "registered")] {
             let CallToolResponse::Complete(result) = service.call_tool_once(request).await.unwrap()
             else {
@@ -319,12 +337,183 @@ async fn production_stdio_interaction_state_uses_the_current_request_version() {
                 result.structured_content,
                 Some(json!({"result":{"phase":phase,"interactionId":INTERACTION_ID}}))
             );
+            assert_eq!(
+                result.meta.unwrap().0["io.anywork/taskId"],
+                INTERACTION_CALL_ID
+            );
+            assert!(result.content.iter().any(|content| {
+                content.as_text().is_some_and(|text| {
+                    text.text.contains("anywork_get_tool_task")
+                        && text.text.contains(INTERACTION_CALL_ID)
+                })
+            }));
         }
     })
     .await
     .unwrap();
 
     assert_eq!(backend.0.calls.load(Ordering::SeqCst), 4);
+    service.close().await.unwrap();
+    assert!(reap(&mut child).await.success());
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
+    let backend = Backend::default();
+    let mut server = IpcServer::bind(backend.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let mut child = child(&server);
+    let legacy_client = InitializeRequestParams::new(
+        ClientCapabilities::builder().enable_tasks().build(),
+        Implementation::default(),
+    )
+    .with_protocol_version(ProtocolVersion::V_2025_11_25);
+    let mut service = tokio::time::timeout(
+        TIMEOUT,
+        legacy_client.serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    tokio::time::timeout(TIMEOUT, async {
+        let legacy = call(json!({"track":"pending"}));
+        let mut modern_without_tasks = legacy.clone();
+        modern_without_tasks.meta = Some(RequestMetaObject::with_client_context(
+            ProtocolVersion::V_2026_07_28,
+            Implementation::default(),
+            ClientCapabilities::default(),
+        ));
+        let mut ordinary_ids = Vec::new();
+        for request in [legacy.clone(), modern_without_tasks] {
+            let CallToolResponse::Complete(result) = service.call_tool_once(request).await.unwrap()
+            else {
+                panic!("client without current tasks capability must receive an ordinary receipt");
+            };
+            let structured = result.structured_content.unwrap();
+            let id = structured["result"]["taskId"]
+                .as_str()
+                .expect("ordinary receipt supplies the owner task ID for stdin and task tools");
+            assert_eq!(
+                structured,
+                json!({"result": {
+                    "taskId": id,
+                    "status": "running",
+                    "message": "Execution is owned by this instance; observe with anywork_wait and anywork_get_tool_task."
+                }})
+            );
+            let meta = result.meta.unwrap();
+            assert_eq!(meta.0["io.anywork/taskId"], id);
+            assert_eq!(meta.0["io.anywork/callId"], id);
+            let text = &result.content[0].as_text().unwrap().text;
+            assert_eq!(serde_json::from_str::<Value>(text).unwrap(), structured["result"]);
+            ordinary_ids.push(id.to_owned());
+        }
+        assert_ne!(ordinary_ids[0], ordinary_ids[1], "distinct accepted calls");
+        assert!(matches!(
+            service.get_task(GetTaskParams::new(ordinary_ids[0].clone())).await,
+            Err(ServiceError::McpError(error)) if error.code == ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
+        ));
+
+        let mut modern = legacy;
+        modern.meta = Some(with_tasks_meta());
+        let CallToolResponse::Task(response) = service.call_tool_once(modern).await.unwrap() else {
+            panic!("client with modern tasks capability must receive the accepted task");
+        };
+        let task = response.task;
+        assert_eq!(task.status, TaskStatus::Working);
+        assert_eq!(task.created_at, CALL_CREATED_AT);
+        assert_eq!(task.ttl_ms, Some(60_000));
+        assert_eq!(task.poll_interval_ms, Some(100));
+        assert!(!ordinary_ids.contains(&task.task_id));
+
+        let mut get = GetTaskParams::new(task.task_id.clone());
+        get.meta = Some(with_tasks_meta());
+        let pending = service.get_task(get.clone()).await.unwrap();
+        assert!(matches!(pending.task.payload, TaskPayload::Working));
+        assert_eq!(pending.task.task, task);
+
+        let mut cancel = CancelTaskParams::new(task.task_id.clone());
+        cancel.meta = Some(with_tasks_meta());
+        service.cancel_task(cancel).await.unwrap();
+        let cancelled = service.get_task(get).await.unwrap();
+        assert!(matches!(cancelled.task.payload, TaskPayload::Cancelled));
+        let meta = cancelled.meta.unwrap();
+        let partial = &meta.0["io.anywork/partialResult"];
+        assert_eq!(partial["isError"], true);
+        assert_eq!(partial["structuredContent"], json!({"result":{"output":"partial"}}));
+        assert_eq!(partial["_meta"]["io.anywork/taskId"], task.task_id);
+
+        backend.settle(&ordinary_ids[0], HostCallState::Failed(HostError::ResultUnavailable));
+        let mut get_failed = GetTaskParams::new(ordinary_ids[0].clone());
+        get_failed.meta = Some(with_tasks_meta());
+        let failed = service.get_task(get_failed).await.unwrap();
+        let TaskPayload::Failed { error } = failed.task.payload else {
+            panic!("lost original result must report the owner's error");
+        };
+        assert_eq!(error["message"], "the original host result is no longer available");
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(backend.0.calls.load(Ordering::SeqCst), 3);
+    service.close().await.unwrap();
+    assert!(reap(&mut child).await.success());
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn production_stdio_quick_error_and_task_query_share_original_result_projection() {
+    let backend = Backend::default();
+    let mut server = IpcServer::bind(backend, CancellationToken::new())
+        .await
+        .unwrap();
+    let mut child = child(&server);
+    let mut service = tokio::time::timeout(
+        TIMEOUT,
+        ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    tokio::time::timeout(TIMEOUT, async {
+        let mut quick = call(json!({
+            "track":"quick", "content":"image", "error":true,
+            "returnValue":{"output":"partial"}, "publicDetails":{"reason":"fixture"}
+        }));
+        quick.meta = Some(with_tasks_meta());
+        let CallToolResponse::Complete(result) = service.call_tool_once(quick).await.unwrap()
+        else {
+            panic!("fast calls must return the original tool result");
+        };
+        let original = serde_json::to_value(result).unwrap();
+        assert_eq!(
+            original["structuredContent"],
+            json!({"result":{"output":"partial"}})
+        );
+        assert_eq!(original["isError"], true);
+        assert_eq!(original["content"][0]["mimeType"], "image/gif");
+        assert_eq!(
+            original["_meta"]["io.anywork/details"],
+            json!({"reason":"fixture"})
+        );
+        let task_id = original["_meta"]["io.anywork/taskId"].as_str().unwrap();
+        assert_eq!(original["_meta"]["io.anywork/callId"], task_id);
+        let mut get = GetTaskParams::new(task_id);
+        get.meta = Some(with_tasks_meta());
+        let queried = service.get_task(get).await.unwrap();
+        assert_eq!(queried.task.task.status, TaskStatus::Completed);
+        let TaskPayload::Completed { result } = queried.task.payload else {
+            panic!("tool business error must retain its original result");
+        };
+        assert_eq!(Value::Object(result), original);
+    })
+    .await
+    .unwrap();
+
     service.close().await.unwrap();
     assert!(reap(&mut child).await.success());
     server.close().await.unwrap();

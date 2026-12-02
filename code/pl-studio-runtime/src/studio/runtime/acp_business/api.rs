@@ -815,7 +815,7 @@ async fn inject_workflow_prompt(
 
 pub(super) enum AcpPrompt {
     User(Vec<ContentBlock>),
-    InteractionWakeup(ContentBlock),
+    InteractionWakeup(Box<ContentBlock>),
 }
 
 pub(super) async fn submit_acp_prompt(
@@ -832,7 +832,7 @@ pub(super) async fn submit_acp_prompt(
         }
         AcpPrompt::InteractionWakeup(content) => {
             session
-                .submit_host_prompt(vec![content], &resources.cancellation)
+                .submit_host_prompt(vec![*content], &resources.cancellation)
                 .await
         }
     }

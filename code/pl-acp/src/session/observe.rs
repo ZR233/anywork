@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
-use super::{Completed, Error, PermissionId, TimedTextPerformance, schema::*};
+use super::{Completed, Error, PermissionId, RunId, TimedTextPerformance, schema::*};
 
 const EVENTS: usize = 64;
 const BYTES: usize = 8 * 1024 * 1024;
@@ -30,6 +30,8 @@ pub enum Event {
     },
     Configured(SetSessionConfigOptionResponse),
     ModeSet(SessionModeId),
+    /// A host prompt was accepted by the local session owner.
+    HostPromptStarted(RunId),
     Completed(Completed),
     Gap(Gap),
 }

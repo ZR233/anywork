@@ -4175,7 +4175,7 @@ extension BridgeAcpSessionEventPatterns on BridgeAcpSessionEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult Function( BridgeAcpSessionEvent_Update value)?  update,TResult Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult Function( BridgeAcpSessionEvent_Gap value)?  gap,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult Function( BridgeAcpSessionEvent_Update value)?  update,TResult Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
@@ -4190,7 +4190,8 @@ return completed(_that);case BridgeAcpSessionEvent_MeasuredThroughputUpdated() w
 return measuredThroughputUpdated(_that);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that);case _:
+return gap(_that);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that);case _:
   return orElse();
 
 }
@@ -4208,7 +4209,7 @@ return gap(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionEvent_Initialized value)  initialized,required TResult Function( BridgeAcpSessionEvent_Update value)  update,required TResult Function( BridgeAcpSessionEvent_Ready value)  ready,required TResult Function( BridgeAcpSessionEvent_Failed value)  failed,required TResult Function( BridgeAcpSessionEvent_Permission value)  permission,required TResult Function( BridgeAcpSessionEvent_Configured value)  configured,required TResult Function( BridgeAcpSessionEvent_ModeSet value)  modeSet,required TResult Function( BridgeAcpSessionEvent_Completed value)  completed,required TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)  measuredThroughputUpdated,required TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)  workflowStateUpdated,required TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)  activeSkillsUpdated,required TResult Function( BridgeAcpSessionEvent_Gap value)  gap,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionEvent_Initialized value)  initialized,required TResult Function( BridgeAcpSessionEvent_Update value)  update,required TResult Function( BridgeAcpSessionEvent_Ready value)  ready,required TResult Function( BridgeAcpSessionEvent_Failed value)  failed,required TResult Function( BridgeAcpSessionEvent_Permission value)  permission,required TResult Function( BridgeAcpSessionEvent_Configured value)  configured,required TResult Function( BridgeAcpSessionEvent_ModeSet value)  modeSet,required TResult Function( BridgeAcpSessionEvent_Completed value)  completed,required TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)  measuredThroughputUpdated,required TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)  workflowStateUpdated,required TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)  activeSkillsUpdated,required TResult Function( BridgeAcpSessionEvent_Gap value)  gap,required TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)  hostPromptStarted,}){
 final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized():
@@ -4223,7 +4224,8 @@ return completed(_that);case BridgeAcpSessionEvent_MeasuredThroughputUpdated():
 return measuredThroughputUpdated(_that);case BridgeAcpSessionEvent_WorkflowStateUpdated():
 return workflowStateUpdated(_that);case BridgeAcpSessionEvent_ActiveSkillsUpdated():
 return activeSkillsUpdated(_that);case BridgeAcpSessionEvent_Gap():
-return gap(_that);}
+return gap(_that);case BridgeAcpSessionEvent_HostPromptStarted():
+return hostPromptStarted(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -4237,7 +4239,7 @@ return gap(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult? Function( BridgeAcpSessionEvent_Update value)?  update,TResult? Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult? Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult? Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult? Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult? Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult? Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult? Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult? Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult? Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult? Function( BridgeAcpSessionEvent_Gap value)?  gap,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult? Function( BridgeAcpSessionEvent_Update value)?  update,TResult? Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult? Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult? Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult? Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult? Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult? Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult? Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult? Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult? Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult? Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult? Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,}){
 final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
@@ -4252,7 +4254,8 @@ return completed(_that);case BridgeAcpSessionEvent_MeasuredThroughputUpdated() w
 return measuredThroughputUpdated(_that);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that);case _:
+return gap(_that);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that);case _:
   return null;
 
 }
@@ -4269,7 +4272,7 @@ return gap(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<String> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<String> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,TResult Function( BridgeAcpRunId run)?  hostPromptStarted,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
@@ -4283,7 +4286,8 @@ return completed(_that.completed);case BridgeAcpSessionEvent_MeasuredThroughputU
 return measuredThroughputUpdated(_that.throughput);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that.state);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that.activeSkills);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that.gap);case _:
+return gap(_that.gap);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that.run);case _:
   return orElse();
 
 }
@@ -4301,7 +4305,7 @@ return gap(_that.gap);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpMeasuredThroughput throughput)  measuredThroughputUpdated,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<String> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpMeasuredThroughput throughput)  measuredThroughputUpdated,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<String> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,required TResult Function( BridgeAcpRunId run)  hostPromptStarted,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized():
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update():
@@ -4315,7 +4319,8 @@ return completed(_that.completed);case BridgeAcpSessionEvent_MeasuredThroughputU
 return measuredThroughputUpdated(_that.throughput);case BridgeAcpSessionEvent_WorkflowStateUpdated():
 return workflowStateUpdated(_that.state);case BridgeAcpSessionEvent_ActiveSkillsUpdated():
 return activeSkillsUpdated(_that.activeSkills);case BridgeAcpSessionEvent_Gap():
-return gap(_that.gap);}
+return gap(_that.gap);case BridgeAcpSessionEvent_HostPromptStarted():
+return hostPromptStarted(_that.run);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -4329,7 +4334,7 @@ return gap(_that.gap);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<String> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<String> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,TResult? Function( BridgeAcpRunId run)?  hostPromptStarted,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
@@ -4343,7 +4348,8 @@ return completed(_that.completed);case BridgeAcpSessionEvent_MeasuredThroughputU
 return measuredThroughputUpdated(_that.throughput);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that.state);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that.activeSkills);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that.gap);case _:
+return gap(_that.gap);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that.run);case _:
   return null;
 
 }
@@ -5191,6 +5197,74 @@ class _$BridgeAcpSessionEvent_GapCopyWithImpl<$Res>
   return _then(BridgeAcpSessionEvent_Gap(
 gap: null == gap ? _self.gap : gap // ignore: cast_nullable_to_non_nullable
 as BridgeAcpObservationGap,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionEvent_HostPromptStarted extends BridgeAcpSessionEvent {
+  const BridgeAcpSessionEvent_HostPromptStarted({required this.run}): super._();
+
+
+ final  BridgeAcpRunId run;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionEvent_HostPromptStartedCopyWith<BridgeAcpSessionEvent_HostPromptStarted> get copyWith => _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl<BridgeAcpSessionEvent_HostPromptStarted>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionEvent_HostPromptStarted&&(identical(other.run, run) || other.run == run));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,run);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionEvent.hostPromptStarted(run: $run)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionEvent_HostPromptStartedCopyWith<$Res> implements $BridgeAcpSessionEventCopyWith<$Res> {
+  factory $BridgeAcpSessionEvent_HostPromptStartedCopyWith(BridgeAcpSessionEvent_HostPromptStarted value, $Res Function(BridgeAcpSessionEvent_HostPromptStarted) _then) = _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRunId run
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl<$Res>
+    implements $BridgeAcpSessionEvent_HostPromptStartedCopyWith<$Res> {
+  _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionEvent_HostPromptStarted _self;
+  final $Res Function(BridgeAcpSessionEvent_HostPromptStarted) _then;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? run = null,}) {
+  return _then(BridgeAcpSessionEvent_HostPromptStarted(
+run: null == run ? _self.run : run // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId,
   ));
 }
 

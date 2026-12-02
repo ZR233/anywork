@@ -1654,7 +1654,7 @@ async fn project_archive_cancels_unpublished_acp_preparation() -> Result<()> {
     Ok(())
 }
 
-async fn enter_acp_planning(owner: &super::AcpWorkflowPlanOwner) -> Result<()> {
+pub(super) async fn enter_acp_planning(owner: &super::AcpWorkflowPlanOwner) -> Result<()> {
     let current = owner.workflow_current_json().await?;
     let transition = owner
         .workflow_transition(
@@ -1677,6 +1677,18 @@ async fn enter_acp_planning(owner: &super::AcpWorkflowPlanOwner) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn restore_acp_plan_file(path: &std::path::Path, saved: &std::path::Path) -> Result<()> {
+    if saved.try_exists()? {
+        // The current-thread fixture cannot poll the writer between removing
+        // the obstruction and putting back the exact original bytes.
+        if path.is_dir() {
+            std::fs::remove_dir(path)?;
+        }
+        std::fs::rename(saved, path)?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() -> Result<()> {
     use super::AcpPlanToolContext;
@@ -1686,6 +1698,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
     let fixture = Fixture::new("prompt-hold").await?;
     let release = fixture.home.path().join("release");
     let runtime = &fixture.runtime;
+    let mut plan_backup = None;
     let result = timeout(Duration::from_secs(20), async {
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
@@ -1838,6 +1851,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
             .join("acp-plan.json");
         let original = plan_file.with_extension("saved.json");
+        plan_backup = Some((plan_file.clone(), original.clone()));
         tokio::fs::rename(&plan_file, &original).await?;
         tokio::fs::create_dir(&plan_file).await?;
         let failed = runtime
@@ -1849,8 +1863,7 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
                 },
             )
             .await;
-        tokio::fs::remove_dir(&plan_file).await?;
-        tokio::fs::rename(original, &plan_file).await?;
+        restore_acp_plan_file(&plan_file, &original)?;
         let error = failed.expect_err("blocked Plan write must fail");
         assert!(error.message.contains("persist ACP state"));
         let host = runtime
@@ -1892,7 +1905,19 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
             Some(run.sequence)
         );
         assert!(still_active.last_completed.is_none());
+        // The answers have committed. Block the worker's first durable
+        // attempt and release the holding peer in that order.
+        let mut wake_errors = resources.interaction_wakeup_errors();
+        tokio::fs::rename(&plan_file, &original).await?;
+        tokio::fs::create_dir(&plan_file).await?;
         tokio::fs::write(&release, b"release").await?;
+        let reserve_failed = wake_errors
+            .wait_for(|failure| failure.is_some())
+            .await?
+            .as_deref()
+            .is_some_and(|error| error.contains("reserve attempt"));
+        restore_acp_plan_file(&plan_file, &original)?;
+        assert!(reserve_failed);
         while *completions.borrow_and_update() < 3 {
             completions.changed().await?;
         }
@@ -1924,6 +1949,9 @@ async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() ->
         Ok::<_, anyhow::Error>(())
     })
     .await;
+    if let Some((path, saved)) = plan_backup {
+        restore_acp_plan_file(&path, &saved)?;
+    }
     // The peer may still be holding a prompt if an observation or transition failed.
     tokio::fs::write(&release, b"release").await?;
     let shutdown = runtime.shutdown_runtime().await;

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use pl_studio_server::{DEFAULT_LISTEN, ServerOptions};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,6 +39,10 @@ async fn main() -> anyhow::Result<()> {
     }
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            pl_studio_runtime::diagnostics::allow_studio_diagnostic,
+        ))
         .init();
     pl_studio_server::serve(ServerOptions {
         listen: cli.listen,

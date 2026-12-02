@@ -130,6 +130,9 @@ impl AcpSessionObservation {
                 },
                 Some(Event::Configured(response)) => AcpSessionEvent::Configured { response },
                 Some(Event::ModeSet(mode_id)) => AcpSessionEvent::ModeSet { mode_id },
+                Some(Event::HostPromptStarted(run)) => AcpSessionEvent::HostPromptStarted {
+                    run: projection::run(run),
+                },
                 Some(Event::Completed(value)) => AcpSessionEvent::Completed {
                     completed: projection::completed(value),
                 },

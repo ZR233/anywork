@@ -1,4 +1,5 @@
 mod close;
+mod interaction_projection;
 mod throughput;
 mod wakeup;
 
@@ -53,6 +54,8 @@ struct Owned {
     report_join: Option<JoinHandle<()>>,
     throughput_join: Option<JoinHandle<()>>,
     interaction_wakeup_join: Option<JoinHandle<Result<()>>>,
+    workflow_persistence_close: Option<JoinHandle<Result<()>>>,
+    workflow_persistence_closed: bool,
     workspace_closed: bool,
 }
 
@@ -80,6 +83,7 @@ pub(crate) struct AcpResources {
     cleanup: pl_acp::auth::CleanupBudget,
     owned: Mutex<Owned>,
     measured_throughput: watch::Sender<Option<crate::AcpMeasuredThroughput>>,
+    interaction_wakeup_error: watch::Sender<Option<String>>,
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
@@ -137,9 +141,12 @@ impl AcpResources {
                 report_join: None,
                 throughput_join: None,
                 interaction_wakeup_join: None,
+                workflow_persistence_close: None,
+                workflow_persistence_closed: false,
                 workspace_closed: false,
             }),
             measured_throughput: watch::channel(None).0,
+            interaction_wakeup_error: watch::channel(None).0,
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),
@@ -290,6 +297,9 @@ impl AcpResources {
             mcp_servers: vec![definition],
             allow_once_for_tool: Some(service.permission_filter()),
             instructions: Some(instructions),
+            project_observed_tool_call: Some(interaction_projection::project_tool_calls(
+                self.workflow_plan.get().map(Arc::downgrade),
+            )),
         })
     }
 

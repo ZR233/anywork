@@ -11481,6 +11481,13 @@ impl SseDecode for crate::api::studio::types::acp_business::BridgeAcpSessionEven
                     gap: var_gap,
                 };
             }
+            12 => {
+                let mut var_run =
+                    <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_decode(
+                        deserializer,
+                    );
+                return crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run: var_run};
+            }
             _ => {
                 unimplemented!("");
             }
@@ -30983,6 +30990,8 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpda
 active_skills.into_into_dart().into_dart()].into_dart() }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { [11.into_dart(),
 gap.into_into_dart().into_dart()].into_dart() }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { [12.into_dart(),
+run.into_into_dart().into_dart()].into_dart() }
  _ => { unimplemented!(""); }}
     }
 }
@@ -47866,6 +47875,8 @@ crate::api::studio::types::acp_business::BridgeAcpSessionEvent::WorkflowStateUpd
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::ActiveSkillsUpdated{active_skills} => { <i32>::sse_encode(10, serializer); <Vec<String>>::sse_encode(active_skills, serializer);
  }
 crate::api::studio::types::acp_business::BridgeAcpSessionEvent::Gap{gap} => { <i32>::sse_encode(11, serializer); <crate::api::studio::types::acp_business::BridgeAcpObservationGap>::sse_encode(gap, serializer);
+ }
+crate::api::studio::types::acp_business::BridgeAcpSessionEvent::HostPromptStarted{run} => { <i32>::sse_encode(12, serializer); <crate::api::studio::types::acp_business::BridgeAcpRunId>::sse_encode(run, serializer);
  }
  _ => { unimplemented!(""); }}
     }

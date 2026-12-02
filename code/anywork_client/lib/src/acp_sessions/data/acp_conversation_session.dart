@@ -223,6 +223,9 @@ final class AcpConversationSession {
   bool _configPending = false;
   bool _sendPending = false;
   AcpRunIdView? _activeRun;
+  // The ordered stream may still be delivering a host prompt's updates after
+  // the receipt for a later user prompt has arrived.
+  AcpRunIdView? _observedHostRun;
   AcpCompletedRunView? _lastCompleted;
   Object? _error;
   Object? _configError;
@@ -518,8 +521,13 @@ final class AcpConversationSession {
         _settleConfig();
       case AcpPermissionEventView():
         _permissions = List.unmodifiable([..._permissions, event]);
+      case AcpHostPromptStartedEventView(:final run):
+        _observedHostRun = run;
+        if (_canActivateRun(run)) _activeRun = run;
       case AcpCompletedEventView(:final completed):
         final run = completed.run;
+        final isHostPrompt = _observedHostRun == run;
+        if (isHostPrompt) _observedHostRun = null;
         // The retained SDK stream orders text before its completion. Advance
         // this boundary even when the completion is older than the live send.
         if (_retainedSpeedThroughRun == run) _retainedSpeedThroughRun = null;
@@ -543,9 +551,12 @@ final class AcpConversationSession {
           _lastStopReasonRaw = value.stopReason.name;
           _snapshotUpdatedAt = DateTime.now().toUtc();
         }
-        _pendingUserEcho = null;
+        // A host prompt can finish while a separate user send awaits admission.
+        if (!isHostPrompt) {
+          _pendingUserEcho = null;
+          _sendPending = false;
+        }
         _activeRun = null;
-        _sendPending = false;
         _permissions = const [];
       case AcpMeasuredThroughputUpdatedEventView(:final throughput):
         if (_lastCompleted
@@ -606,6 +617,11 @@ final class AcpConversationSession {
   static bool _isStaleRun(AcpRunIdView run, AcpRunIdView? reference) =>
       reference != null &&
       (run.instance != reference.instance || run.sequence < reference.sequence);
+
+  bool _canActivateRun(AcpRunIdView run) =>
+      run != _lastCompleted?.run &&
+      !_isStaleRun(run, _lastCompleted?.run) &&
+      !_isStaleRun(run, _activeRun);
 
   bool _useTextPerformance(
     AcpTextPerformanceView performance,
@@ -685,7 +701,7 @@ final class AcpConversationSession {
         if (_isHiddenHostStateChunk(chunk)) {
           break;
         }
-        final provisional = _pendingUserEcho;
+        final provisional = _observedHostRun == null ? _pendingUserEcho : null;
         if (provisional != null) {
           // Formal user content replaces this prompt's temporary display, not
           // another turn or load replay. Do not deduplicate by text.
@@ -701,13 +717,13 @@ final class AcpConversationSession {
           submittedContent: provisional?.submittedContent,
         );
       case AcpAgentMessageChunkView(:final chunk):
-        _pendingUserEcho = null;
+        if (_observedHostRun == null) _pendingUserEcho = null;
         _message(AcpConversationMessageKind.assistant, chunk);
       case AcpAgentThoughtChunkView(:final chunk):
-        _pendingUserEcho = null;
+        if (_observedHostRun == null) _pendingUserEcho = null;
         _message(AcpConversationMessageKind.thought, chunk);
       case AcpToolCallSessionUpdateView(:final toolCall):
-        _pendingUserEcho = null;
+        if (_observedHostRun == null) _pendingUserEcho = null;
         _tool(
           toolCall.toolCallId,
           AcpToolCallUpdateFieldsView(
@@ -724,7 +740,7 @@ final class AcpConversationSession {
           replace: true,
         );
       case AcpToolCallChangedView(:final toolCall):
-        _pendingUserEcho = null;
+        if (_observedHostRun == null) _pendingUserEcho = null;
         _tool(toolCall.toolCallId, toolCall.fields, toolCall.meta);
       case AcpPlanView():
         _plan = update;
@@ -870,7 +886,10 @@ final class AcpConversationSession {
       );
       if (!_disposing && generation == _sendGeneration) {
         _sendPending = false;
-        if (_lastCompleted?.run != run) _activeRun = run;
+        if (_canActivateRun(run)) {
+          if (_activeRun != null && _activeRun != run) _permissions = const [];
+          _activeRun = run;
+        }
         _publish();
       }
       return run;
@@ -1090,7 +1109,7 @@ final class AcpConversationSession {
     await _client.interrupt(AcpInterruptRequestView(target: target, run: run));
     if (!_disposing &&
         generation == _sendGeneration &&
-        (_activeRun == run || _lastCompleted?.run == run)) {
+        (_activeRun ?? _lastCompleted?.run) == run) {
       _permissions = const [];
       _publish();
     }

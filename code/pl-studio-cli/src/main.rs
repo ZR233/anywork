@@ -4,6 +4,7 @@ use clap::Parser;
 use pl_studio_cli::{Cli, Command, PreparedAcp, PreparedExec, SignalListener};
 use std::{io::Write, process::ExitCode};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::prelude::*;
 
 const CLI_STACK_BYTES: usize = 8 * 1024 * 1024;
 
@@ -12,6 +13,10 @@ fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            pl_studio_runtime::diagnostics::allow_studio_diagnostic,
+        ))
         .init();
     let request = std::env::current_dir()
         .map_err(anyhow::Error::from)

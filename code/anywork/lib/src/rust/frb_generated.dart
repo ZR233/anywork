@@ -13210,6 +13210,10 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         return BridgeAcpSessionEvent_Gap(
           gap: dco_decode_bridge_acp_observation_gap(raw[1]),
         );
+      case 12:
+        return BridgeAcpSessionEvent_HostPromptStarted(
+          run: dco_decode_box_autoadd_bridge_acp_run_id(raw[1]),
+        );
       default:
         throw Exception("unreachable");
     }
@@ -29060,6 +29064,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case 11:
         var var_gap = sse_decode_bridge_acp_observation_gap(deserializer);
         return BridgeAcpSessionEvent_Gap(gap: var_gap);
+      case 12:
+        var var_run = sse_decode_box_autoadd_bridge_acp_run_id(deserializer);
+        return BridgeAcpSessionEvent_HostPromptStarted(run: var_run);
       default:
         throw UnimplementedError('');
     }
@@ -48120,6 +48127,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       case BridgeAcpSessionEvent_Gap(gap: final gap):
         sse_encode_i_32(11, serializer);
         sse_encode_bridge_acp_observation_gap(gap, serializer);
+      case BridgeAcpSessionEvent_HostPromptStarted(run: final run):
+        sse_encode_i_32(12, serializer);
+        sse_encode_box_autoadd_bridge_acp_run_id(run, serializer);
     }
   }
 

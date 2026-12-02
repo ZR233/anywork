@@ -737,6 +737,8 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>
         AcpActiveSkillsUpdatedEventView(activeSkills),
       b.BridgeAcpSessionEvent_Gap(:final gap) => AcpGapEventView(_gap(gap)),
+      b.BridgeAcpSessionEvent_HostPromptStarted(:final run) =>
+        AcpHostPromptStartedEventView(acpRunFromFrb(run)),
     },
   ),
 };

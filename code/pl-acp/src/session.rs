@@ -70,12 +70,26 @@ pub struct PermissionToolCall<'a> {
 /// Runs under the session lock, so it must be fast and must not reenter the session.
 pub type AllowOnceForTool = Arc<dyn Fn(PermissionToolCall<'_>) -> bool + Send + Sync>;
 
+/// A tool observation about to be published to the host. Permission decisions
+/// still use the original request.
+pub enum ObservedToolCall<'a> {
+    Call(&'a mut ToolCall),
+    Update(&'a mut ToolCallUpdate),
+}
+
+/// Runs in protocol receive order under the session lock, including during load.
+/// The projection remains attached to the SDK instance when observers are replaced.
+/// Return true to also clear opaque metadata on the enclosing observation.
+pub type ProjectObservedToolCall =
+    Box<dyn FnMut(Option<RunId>, ObservedToolCall<'_>) -> bool + Send>;
+
 /// Values prepared by the host for this connection; bearer headers must never be logged.
 #[derive(Default)]
 pub struct OpenSetup {
     pub mcp_servers: Vec<McpServer>,
     pub instructions: Option<String>,
     pub allow_once_for_tool: Option<AllowOnceForTool>,
+    pub project_observed_tool_call: Option<ProjectObservedToolCall>,
 }
 
 #[derive(Clone)]
@@ -687,6 +701,7 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
         on_text_performance: request.on_text_performance.clone(),
         next_run: 0,
         allow_once_for_tool: None,
+        project_observed_tool_call: None,
         permission_sequence: 0,
         permissions: Vec::new(),
         permission_bytes: Arc::new(Semaphore::new(PERMISSION_BYTES)),
@@ -847,6 +862,7 @@ pub(crate) struct State {
     on_text_performance: Option<OnTextPerformance>,
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
+    project_observed_tool_call: Option<ProjectObservedToolCall>,
     permission_sequence: u64,
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
@@ -988,7 +1004,7 @@ impl State {
         self.session_id.clone().ok_or(Error::NotReady)
     }
 
-    pub(crate) fn update(&mut self, notification: SessionNotification) {
+    pub(crate) fn update(&mut self, mut notification: SessionNotification) {
         if self.finished || self.session_id.as_ref() != Some(&notification.session_id) {
             return;
         }
@@ -1097,8 +1113,28 @@ impl State {
             }
             _ => {}
         }
+        let run = self.tool_observation_run();
+        if let Some(project) = self.project_observed_tool_call.as_mut() {
+            let projected = match &mut notification.update {
+                SessionUpdate::ToolCall(call) => project(run, ObservedToolCall::Call(call)),
+                SessionUpdate::ToolCallUpdate(update) => {
+                    project(run, ObservedToolCall::Update(update))
+                }
+                _ => false,
+            };
+            if projected {
+                notification.meta = None;
+            }
+        }
         let size = message_size(&notification);
         self.emit(Event::Update(notification, text_performance), size);
+    }
+
+    fn tool_observation_run(&self) -> Option<RunId> {
+        self.active
+            .as_ref()
+            .map(|run| run.id)
+            .or_else(|| self.last_completed.as_ref().map(|completed| completed.run))
     }
 
     pub(crate) fn setup(
@@ -1220,7 +1256,7 @@ impl State {
 
     pub(crate) fn permission(
         &mut self,
-        request: RequestPermissionRequest,
+        mut request: RequestPermissionRequest,
         responder: Responder<RequestPermissionResponse>,
     ) {
         if self.session_id.as_ref() == Some(&request.session_id)
@@ -1253,7 +1289,17 @@ impl State {
                 request.tool_call.fields.name.as_deref(),
             );
         }
-        if let Some(option) = self.automatic_permission_option(&request) {
+        let automatic_option = self.automatic_permission_option(&request);
+        let observation_run = self.tool_observation_run();
+        if let Some(project) = self.project_observed_tool_call.as_mut()
+            && project(
+                observation_run,
+                ObservedToolCall::Update(&mut request.tool_call),
+            )
+        {
+            request.meta = None;
+        }
+        if let Some(option) = automatic_option {
             self.reply_permission(
                 responder,
                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option)),
@@ -1557,6 +1603,7 @@ impl Driver {
             return;
         }
         owner.allow_once_for_tool = setup.allow_once_for_tool;
+        owner.project_observed_tool_call = setup.project_observed_tool_call;
         let instructions = setup.instructions.filter(|text| !text.is_empty());
         let system_prompt = if owner
             .capabilities
@@ -1905,6 +1952,11 @@ fn start_prompt(
     if let Err(error) = result {
         owner.active = None;
         return Err(error.into());
+    }
+    if matches!(origin, PromptOrigin::Host(_)) {
+        // The response callback takes the same owner lock before completing
+        // this run, so even a prompt with no updates has an ordered start.
+        owner.emit(Event::HostPromptStarted(id), Ok(0));
     }
     owner.publish_activity();
     Ok(id)
@@ -5129,7 +5181,21 @@ mod tests {
             assert_eq!(peer.prompt_requests[1].session_id, remote_id);
             assert_eq!(peer.prompt_requests[1].prompt, reminder);
         }
-        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == original));
+        assert!(matches!(harness.event().await, Event::HostPromptStarted(run) if run == wakeup));
+        assert!(matches!(
+            harness.session.submit(input("Competing user prompt")).await,
+            Err(Error::Busy)
+        ));
+        harness.session.interrupt(wakeup).await.unwrap();
+        harness.wait(|peer| peer.cancels == 1).await;
+        harness.complete(StopReason::Cancelled).await;
+        assert!(matches!(
+            harness.event().await,
+            Event::Completed(done)
+                if done.run == wakeup
+                    && done.result.as_ref().is_ok_and(|r| r.stop_reason == StopReason::Cancelled)
+        ));
         harness.finish().await;
     }
 

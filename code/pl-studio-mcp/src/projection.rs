@@ -4,7 +4,7 @@ use pl_agent_tool::{InputFormat, ToolDefinition};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::{HostError, HostTool};
+use crate::{HostError, HostTool, types::PENDING_STATUS};
 
 const DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
@@ -58,9 +58,9 @@ pub struct ToolProjection {
 impl ToolProjection {
     /// Projects the complete author schema without reconstructing its properties.
     ///
-    /// `publish_output_schema` is the registrant's assertion that actual returned
-    /// results satisfy the author's final output contract. Pass `false` for an
-    /// execution path that can instead return a pending task receipt.
+    /// `publish_output_schema` is the registrant's assertion that final results
+    /// satisfy the author's output contract. Use [`Self::with_pending_output_schema`]
+    /// when the same binding can also return an ordinary pending receipt.
     ///
     /// JSON value envelopes require an explicit author `$schema` of 2020-12.
     /// Missing or different dialects are rejected rather than guessing their
@@ -107,6 +107,33 @@ impl ToolProjection {
     /// Returns the exact frozen MCP declaration paired with this decoder.
     pub fn declaration(&self) -> &HostTool {
         &self.declaration
+    }
+
+    /// Allows a pending receipt alongside the author result in an existing output schema.
+    /// Apply once when freezing a binding that can hand off pending execution.
+    pub fn with_pending_output_schema(mut self) -> Self {
+        if let Some(schema) = self.declaration.output_schema.as_mut() {
+            let result = schema
+                .get_mut("properties")
+                .and_then(Value::as_object_mut)
+                .and_then(|properties| properties.get_mut("result"))
+                .expect("prepared output schema has a result property");
+            let final_result = std::mem::take(result);
+            *result = json!({"anyOf": [
+                final_result,
+                {
+                    "type":"object",
+                    "properties":{
+                        "taskId":{"type":"string","minLength":1},
+                        "status":{"const":PENDING_STATUS},
+                        "message":{"type":"string"}
+                    },
+                    "required":["taskId","status","message"],
+                    "additionalProperties":false
+                }
+            ]});
+        }
+        self
     }
 
     /// Removes only the transport envelope, leaving author validation to the tool.
@@ -304,9 +331,35 @@ mod tests {
             .as_object()
             .unwrap()
         );
+        let can_handoff = projection.with_pending_output_schema();
+        assert_eq!(
+            can_handoff.declaration().output_schema.as_ref().unwrap(),
+            json!({
+                "$schema": DIALECT,
+                "type":"object",
+                "properties":{"result":{"anyOf":[
+                    author,
+                    {
+                        "type":"object",
+                        "properties":{
+                            "taskId":{"type":"string","minLength":1},
+                            "status":{"const":"running"},
+                            "message":{"type":"string"}
+                        },
+                        "required":["taskId","status","message"],
+                        "additionalProperties":false
+                    }
+                ]}},
+                "required":["result"],
+                "additionalProperties":false
+            })
+            .as_object()
+            .unwrap()
+        );
         assert!(
             ToolProjection::prepare(&definition, JsonInput::Object, false)
                 .unwrap()
+                .with_pending_output_schema()
                 .declaration()
                 .output_schema
                 .is_none()

@@ -38,6 +38,7 @@ impl Envelope {
                 HostError::Unauthorized => 3,
                 HostError::InvalidRequest => 4,
                 HostError::TooLarge => 5,
+                HostError::ResultUnavailable => 6,
             },
         }
     }
@@ -50,6 +51,7 @@ impl Envelope {
             3 => Err(HostError::Unauthorized),
             4 => Err(HostError::InvalidRequest),
             5 => Err(HostError::TooLarge),
+            6 => Err(HostError::ResultUnavailable),
             _ => Err(HostError::InvalidRequest),
         }
     }
@@ -114,7 +116,7 @@ impl Drop for ResetOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HostInvocation, HostResult};
+    use crate::{HostCall, HostCallState, HostInvocation, HostResult};
     use serde_json::json;
 
     #[test]
@@ -169,5 +171,30 @@ mod tests {
         assert!(result.interaction_id.is_none());
         assert_eq!(result.result.data(), Some(&json!({"answer":42})));
         assert_eq!(serde_json::to_value(result).unwrap(), payload);
+    }
+
+    #[test]
+    fn diagnostics_hide_arguments_call_identity_and_original_result() {
+        let request: HostInvocation = serde_json::from_value(json!({
+            "tool_id":"anywork_fixture_echo",
+            "arguments":{"input":"private argument"},
+            "request_state":"private request state"
+        }))
+        .unwrap();
+        let mut result = HostResult::json(json!({"value":"private result"}), true);
+        result.interaction_id = Some("private interaction identity".into());
+        result.result = result.result.with_details(json!("private details"));
+        let call = HostCall {
+            call_id: "private call identity".into(),
+            created_at: "2026-11-30T10:00:00Z".into(),
+            updated_at: "2026-11-30T10:00:00Z".into(),
+            ttl_ms: None,
+            poll_interval_ms: None,
+            state: HostCallState::AwaitingInteraction(result),
+        };
+        let diagnostic = format!("{request:?} {call:?}");
+        assert!(diagnostic.contains("anywork_fixture_echo"));
+        assert!(diagnostic.contains("AwaitingInteraction"));
+        assert!(!diagnostic.contains("private "));
     }
 }

@@ -3,6 +3,109 @@ use pl_tool_plan::PlanHost;
 use super::*;
 
 #[tokio::test]
+async fn studio_receipt_keeps_public_answers_for_the_original_owner() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let modes = crate::mode::ThreadModeManager::default();
+    crate::studio::thread::register_builtins(&modes)?;
+    let owner = AcpWorkflowPlanOwner::load_or_init(
+        "fixture-thread".into(),
+        true,
+        dir.path().into(),
+        modes.clone(),
+        None,
+    )
+    .await?;
+    let secret = "synthetic-owner-only-answer-a901e8";
+    let id = "fixture-question";
+    let questions =
+        [("public", false), ("secret", true)].map(|(id, is_secret)| crate::UserQuestion {
+            id: id.into(),
+            header: "Fixture".into(),
+            question: "What should the model receive?".into(),
+            is_secret,
+            options: None,
+        });
+    let mut record = InteractionRecord::new(
+        AcpPendingInteraction::Question {
+            id: id.into(),
+            questions: questions.to_vec(),
+        },
+        "fixture-thread".into(),
+        "anywork_request_user_input".into(),
+        "fixture-hash".into(),
+    );
+    record.resolution = Some(
+        record.record_answers(
+            &questions,
+            [("public", "Visible response"), ("secret", secret)]
+                .map(|(id, answer)| {
+                    (
+                        id.into(),
+                        UserInputAnswer {
+                            answers: vec![answer.into()],
+                        },
+                    )
+                })
+                .into(),
+        )?,
+    );
+    owner
+        .inner
+        .lock()
+        .unwrap()
+        .interactions
+        .push(record.clone());
+    let (model, _) = owner
+        .interaction_status(Some(id.into()), None, &CancellationToken::new())?
+        .into_parts()?;
+    assert_eq!(model["answers"]["secret"]["answers"][0], secret);
+
+    let studio = owner
+        .observed_question_receipt(id)
+        .context("Studio receipt")?;
+    assert_eq!(
+        studio["answers"]["public"]["answers"][0],
+        "Visible response"
+    );
+    assert_eq!(studio["redactedQuestionIds"][0], "secret");
+    assert!(studio["answers"].get("secret").is_none());
+    let saved = PersistedAcpPlan {
+        plan: PlanRecord::default(),
+        interactions: vec![record],
+    };
+    let bytes = serde_json::to_string(&saved)?;
+    assert!(!bytes.contains(secret));
+    tokio::fs::write(dir.path().join(super::super::PLAN_FILE_NAME), bytes).await?;
+    let reopened = AcpWorkflowPlanOwner::load_or_init(
+        "fixture-thread".into(),
+        true,
+        dir.path().into(),
+        modes,
+        None,
+    )
+    .await?;
+    assert_eq!(reopened.observed_question_receipt(id), Some(studio));
+    assert!(reopened.observed_question_receipt("foreign-id").is_none());
+    Ok(())
+}
+
+async fn load_root(dir: &Path, thread_id: &str) -> Result<std::sync::Arc<AcpWorkflowPlanOwner>> {
+    let modes = crate::mode::ThreadModeManager::default();
+    crate::studio::thread::register_builtins(&modes)?;
+    AcpWorkflowPlanOwner::load_or_init(thread_id.into(), true, dir.into(), modes, None).await
+}
+
+async fn store_receipts(
+    dir: &Path,
+    plan: PlanRecord,
+    interactions: Vec<InteractionRecord>,
+) -> Result<()> {
+    let bytes = serde_json::to_vec(&PersistedAcpPlan { plan, interactions })?;
+    tokio::fs::write(dir.join(super::super::PLAN_FILE_NAME), bytes).await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn legacy_acp_plan_keeps_document_and_revision_without_materializing_a_card() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let context = AcpPlanToolContext {
@@ -47,6 +150,83 @@ async fn legacy_acp_plan_keeps_document_and_revision_without_materializing_a_car
     Ok(())
 }
 
+#[tokio::test]
+async fn legacy_approved_plan_preserves_its_history_when_submitting_a_new_version() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let change = |state, content, revision| PlanTransitionArgs {
+        target_state: state,
+        content,
+        feedback: None,
+        reason: None,
+        force: false,
+        expected_revision: Some(revision),
+        idempotency_key: None,
+    };
+    let (old, _) = apply_plan_transition(
+        &PlanRecord::default(),
+        change(
+            PlanState::AwaitingConfirmation,
+            Some("# Old plan".into()),
+            0,
+        ),
+        "legacy-submit".into(),
+        PlanActor::Agent,
+        1,
+    )?;
+    let (legacy, approved) = apply_plan_transition(
+        &old,
+        change(PlanState::Approved, None, 1),
+        "legacy-approve".into(),
+        PlanActor::User,
+        2,
+    )?;
+    assert!(approved.accepted);
+    let path = dir.path().join(super::super::PLAN_FILE_NAME);
+    tokio::fs::write(path, serde_json::to_vec(&legacy)?).await?;
+    let modes = crate::mode::ThreadModeManager::default();
+    let owner = AcpWorkflowPlanOwner::load_or_init(
+        "legacy-child".into(),
+        false,
+        dir.path().into(),
+        modes,
+        None,
+    )
+    .await?;
+    let context = |id: &str| AcpPlanToolContext {
+        call_id: id.into(),
+        turn_id: "current-turn".into(),
+        now_ms: 3,
+    };
+    assert_eq!(owner.current(context("read")).await?, approved.snapshot);
+    let draft = owner
+        .transition(change(PlanState::Drafting, None, 2), context("draft"))
+        .await?;
+    assert!(draft.accepted);
+    let next = owner
+        .transition(
+            change(
+                PlanState::AwaitingConfirmation,
+                Some("# New plan".into()),
+                3,
+            ),
+            context("submit"),
+        )
+        .await?;
+    assert!(next.accepted);
+    let next_document = next.snapshot.document.context("new Plan document")?;
+    assert_eq!(next_document.revision, 2);
+    assert_eq!(next_document.content, "# New plan");
+    let history = owner
+        .history(
+            pl_tool_plan::PlanHistoryArgs { limit: None },
+            context("history"),
+        )
+        .await?;
+    assert_eq!(&history.history[..2], &legacy.history);
+    assert_eq!(history.history.len(), 4);
+    Ok(())
+}
+
 #[test]
 fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
     let run = RunId {
@@ -74,6 +254,7 @@ fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
         plan: PlanRecord::default(),
         interactions: vec![original],
         wake_claim: None,
+        unconfirmed_write: None,
     };
     let request = question("retry");
     let mut admission = InteractionAdmission {
@@ -103,5 +284,220 @@ fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
         rejected.downcast_ref::<SessionError>(),
         Some(SessionError::Stale)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn registry_recovers_original_receipts_and_keeps_secret_answers_live_only() -> Result<()> {
+    const OWNER: &str = "original-thread";
+    const TOOL: &str = "anywork_request_user_input";
+    const SECRET: &str = "synthetic live answer";
+    let dir = tempfile::tempdir()?;
+    let previous = InteractionRecord::new(
+        AcpPendingInteraction::Question {
+            id: "previous".into(),
+            questions: Vec::new(),
+        },
+        OWNER.into(),
+        TOOL.into(),
+        "previous-arguments".into(),
+    );
+    let mut previous = previous;
+    previous.resolution = Some(Resolution::Cancelled {
+        plan_revision: None,
+    });
+    let current = InteractionRecord::new(
+        AcpPendingInteraction::Question {
+            id: "original".into(),
+            questions: vec![crate::UserQuestion {
+                id: "secret".into(),
+                header: "Token".into(),
+                question: "What is the token?".into(),
+                is_secret: true,
+                options: None,
+            }],
+        },
+        OWNER.into(),
+        TOOL.into(),
+        "original-arguments".into(),
+    );
+    store_receipts(dir.path(), PlanRecord::default(), vec![previous, current]).await?;
+    let owner = load_root(dir.path(), OWNER).await?;
+    let receipts = owner.list_interaction_receipts().await?;
+    assert!(
+        receipts
+            .iter()
+            .map(|row| (
+                row.interaction_id.as_str(),
+                row.tool_id.as_str(),
+                row.is_pending
+            ))
+            .eq([("original", TOOL, true), ("previous", TOOL, false)])
+    );
+    let id = receipts[0].interaction_id.as_str();
+    let token = CancellationToken::new();
+    let pending = owner
+        .query_interaction_receipt(id, &token)
+        .await?
+        .context("original pending receipt")?;
+    assert!(pending.is_pending());
+    owner
+        .answer_interaction(
+            id,
+            AcpHostInteractionAnswer::Question {
+                answers: HashMap::from([(
+                    "secret".into(),
+                    UserInputAnswer {
+                        answers: vec![SECRET.into()],
+                    },
+                )]),
+            },
+        )
+        .await?;
+    let live = owner
+        .query_interaction_receipt(id, &token)
+        .await?
+        .context("live receipt")?;
+    assert!(!live.is_pending());
+    let (live, accepted) = live.into_parts()?;
+    let (author_result, _) = owner.interaction_status(None, None, &token)?.into_parts()?;
+    assert_eq!(author_result, live);
+    assert_eq!(live["answers"]["secret"]["answers"][0], SECRET);
+    assert!(live.get("redactedQuestionIds").is_none());
+    assert!(accepted.is_none());
+    assert_eq!(owner.claim_interaction_wake().as_deref(), Some(id));
+    owner.finish_interaction_wake(id, false).await?;
+    let on_disk = tokio::fs::read_to_string(dir.path().join(super::super::PLAN_FILE_NAME)).await?;
+    assert!(!on_disk.contains(SECRET));
+    owner.close_persistence().await?;
+    assert!(owner.query_interaction_receipt(id, &token).await.is_err());
+    drop(owner);
+
+    let reopened = load_root(dir.path(), OWNER).await?;
+    let receipts = reopened.list_interaction_receipts().await?;
+    assert!(
+        receipts
+            .iter()
+            .map(|row| (row.interaction_id.as_str(), row.is_pending))
+            .eq([("original", false), ("previous", false)])
+    );
+    let (cold, _) = reopened
+        .query_interaction_receipt(id, &token)
+        .await?
+        .context("saved receipt")?
+        .into_parts()?;
+    assert_eq!(cold["status"], "resolved");
+    assert_eq!(cold["redactedQuestionIds"], serde_json::json!(["secret"]));
+    assert_eq!(cold["answers"], serde_json::json!({}));
+    assert_eq!(reopened.claim_interaction_wake().as_deref(), Some(id));
+
+    let foreign_dir = tempfile::tempdir()?;
+    let foreign = load_root(foreign_dir.path(), "other-thread").await?;
+    assert!(foreign.list_interaction_receipts().await?.is_empty());
+    assert!(
+        foreign
+            .query_interaction_receipt(id, &token)
+            .await?
+            .is_none()
+    );
+    assert!(load_root(dir.path(), "other-thread").await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn installed_plan_approval_survives_sync_failure_and_conflicting_decision() -> Result<()> {
+    const OWNER: &str = "approval-thread";
+    const ID: &str = "approval";
+    let dir = tempfile::tempdir()?;
+    let (plan, submitted) = apply_plan_transition(
+        &PlanRecord::default(),
+        PlanTransitionArgs {
+            target_state: PlanState::AwaitingConfirmation,
+            content: Some("# Plan awaiting confirmation".into()),
+            feedback: None,
+            reason: None,
+            force: false,
+            expected_revision: Some(0),
+            idempotency_key: None,
+        },
+        ID.into(),
+        PlanActor::Agent,
+        1,
+    )?;
+    assert!(submitted.accepted);
+    let mut pending = InteractionRecord::new(
+        AcpPendingInteraction::PlanConfirmation { id: ID.into() },
+        OWNER.into(),
+        "anywork_plan_transition".into(),
+        "plan-arguments".into(),
+    );
+    pending.plan_version = Some(PlanVersion {
+        revision: plan.revision,
+        document_hash: plan
+            .document
+            .as_ref()
+            .context("submitted document")?
+            .hash
+            .clone(),
+    });
+    store_receipts(dir.path(), plan, vec![pending]).await?;
+    let owner = load_root(dir.path(), OWNER).await?;
+    let path = dir.path().join(super::super::PLAN_FILE_NAME);
+    let backup = path.with_extension("before.json");
+    tokio::fs::rename(&path, &backup).await?;
+    tokio::fs::create_dir(&path).await?;
+    let blocked = owner
+        .answer_interaction(ID, AcpHostInteractionAnswer::ApprovePlan)
+        .await;
+    tokio::fs::remove_dir(&path).await?;
+    tokio::fs::rename(backup, &path).await?;
+    assert!(blocked.is_err());
+    assert!(owner.list_interaction_receipts().await?[0].is_pending);
+
+    owner.fail_next_install_confirmation();
+    let error = owner
+        .answer_interaction(ID, AcpHostInteractionAnswer::ApprovePlan)
+        .await
+        .expect_err("post-replacement failure must reach the caller");
+    assert!(format!("{error:#}").contains("injected failure after replacing ACP state"));
+    let installed = tokio::fs::read(&path).await?;
+    let disk: serde_json::Value = serde_json::from_slice(&installed)?;
+    assert_eq!(disk["state"], "approved");
+    assert_eq!(disk["revision"], 2);
+    let token = CancellationToken::new();
+    assert!(
+        owner
+            .interaction_status(Some(ID.into()), None, &token)
+            .is_err()
+    );
+    let (approval, _) = owner
+        .query_interaction_receipt(ID, &token)
+        .await?
+        .context("confirmed approval")?
+        .into_parts()?;
+    assert_eq!(approval["decision"], "approved");
+    assert_eq!(approval["planRevision"], 2);
+    assert!(!owner.list_interaction_receipts().await?[0].is_pending);
+    let late = owner
+        .answer_interaction(
+            ID,
+            AcpHostInteractionAnswer::RevisePlan {
+                feedback: "late conflict".into(),
+            },
+        )
+        .await;
+    assert!(late.is_err());
+    assert_eq!(tokio::fs::read(&path).await?, installed);
+    owner.close_persistence().await?;
+    drop(owner);
+
+    let reopened = load_root(dir.path(), OWNER).await?;
+    let (restored, _) = reopened
+        .query_interaction_receipt(ID, &token)
+        .await?
+        .context("restored approval")?
+        .into_parts()?;
+    assert_eq!(restored, approval);
+    assert_eq!(reopened.claim_interaction_wake().as_deref(), Some(ID));
     Ok(())
 }

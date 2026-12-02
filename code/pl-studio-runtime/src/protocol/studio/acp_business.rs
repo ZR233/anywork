@@ -322,6 +322,10 @@ pub enum AcpSessionEvent {
     Gap {
         gap: AcpObservationGap,
     },
+    /// A host prompt was admitted by the original ACP session owner.
+    HostPromptStarted {
+        run: AcpRunId,
+    },
 }
 
 /// Thin transport framing around one admitted open, its owner result and original observation.

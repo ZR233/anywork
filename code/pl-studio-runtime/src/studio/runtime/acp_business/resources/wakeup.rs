@@ -1,20 +1,38 @@
 //! Delivers an interaction reminder through the original, published ACP session.
 
+use std::future::Future;
 use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use anyhow::Result;
-use pl_acp::session::{Session, schema};
+use pl_acp::session::{RunId, Session, schema};
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::super::AcpWorkflowPlanOwner;
 use super::super::api::{AcpPrompt, submit_acp_prompt};
 use super::AcpResources;
-use crate::AcpBusinessFailureKind;
+use crate::{AcpBusinessFailure, AcpBusinessFailureKind};
+
+const INITIAL_RETRY: Duration = Duration::from_millis(100);
+const MAX_RETRY: Duration = Duration::from_secs(2);
 
 impl AcpResources {
     pub(in crate::studio::runtime::acp_business) async fn start_interaction_wakeups(
         self: &Arc<Self>,
     ) {
+        self.start_wakeup_driver(|resources, content| async move {
+            submit_acp_prompt(&resources, AcpPrompt::InteractionWakeup(Box::new(content))).await
+        })
+        .await;
+    }
+
+    async fn start_wakeup_driver<F>(
+        self: &Arc<Self>,
+        dispatch: impl FnMut(Arc<Self>, schema::ContentBlock) -> F + Send + 'static,
+    ) where
+        F: Future<Output = Result<RunId, AcpBusinessFailure>> + Send + 'static,
+    {
         let (Some(owner), Some(session)) = (self.workflow_plan.get(), self.session.get()) else {
             return;
         };
@@ -27,20 +45,35 @@ impl AcpResources {
             owner.clone(),
             session.clone(),
             self.cancellation.clone(),
+            self.interaction_wakeup_error.clone(),
+            dispatch,
         )));
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::studio::runtime::acp_business) fn interaction_wakeup_errors(
+        &self,
+    ) -> watch::Receiver<Option<String>> {
+        self.interaction_wakeup_error.subscribe()
     }
 }
 
-async fn drive(
+async fn drive<F>(
     resources: Weak<AcpResources>,
     owner: Arc<AcpWorkflowPlanOwner>,
     session: Session,
     close: CancellationToken,
-) -> Result<()> {
+    errors: watch::Sender<Option<String>>,
+    mut dispatch: impl FnMut(Arc<AcpResources>, schema::ContentBlock) -> F,
+) -> Result<()>
+where
+    F: Future<Output = Result<RunId, AcpBusinessFailure>>,
+{
     // Subscribe before inspecting either owner. Wake versions are hints; the
     // snapshot and claim check take the actual decisions after coalesced updates.
     let mut wakes = owner.subscribe_interaction_wake();
     let mut completions = session.completion_changes();
+    let mut retry = INITIAL_RETRY;
     loop {
         let _ = wakes.borrow_and_update();
         let _ = completions.borrow_and_update();
@@ -56,31 +89,48 @@ async fn drive(
         {
             let Some(resources) = resources.upgrade().filter(|_| !close.is_cancelled()) else {
                 // No command entered the SDK. Cold reopen can recover this decision.
-                owner.finish_interaction_wake(&id, false).await?;
+                restore_unsent(&owner, &id, &errors).await;
                 return Ok(());
             };
             let content = match reminder(&id) {
                 Ok(content) => content,
                 Err(error) => {
-                    owner.finish_interaction_wake(&id, false).await?;
+                    restore_unsent(&owner, &id, &errors).await;
                     return Err(error);
                 }
             };
-            let begun = owner.begin_interaction_wake(&id).await;
-            if !matches!(&begun, Ok(true)) {
-                let release = owner.finish_interaction_wake(&id, false).await;
-                begun?;
-                release?;
-                continue;
+            match owner.begin_interaction_wake(&id).await {
+                Ok(true) => {
+                    errors.send_replace(None);
+                    retry = INITIAL_RETRY;
+                }
+                Ok(false) => {
+                    restore_unsent(&owner, &id, &errors).await;
+                    errors.send_replace(None);
+                    continue;
+                }
+                Err(error) => {
+                    drop(resources);
+                    report_failure(&errors, "reserve attempt", &error);
+                    restore_unsent(&owner, &id, &errors).await;
+                    tokio::select! {
+                        biased;
+                        () = close.cancelled() => return Ok(()),
+                        () = tokio::time::sleep(retry) => {}
+                    }
+                    retry = (retry * 2).min(MAX_RETRY);
+                    continue;
+                }
             }
-            let result = submit_acp_prompt(&resources, AcpPrompt::InteractionWakeup(content)).await;
-            drop(resources);
+            let result = dispatch(resources, content).await;
             match result {
                 Err(error) if error.kind == AcpBusinessFailureKind::Busy => {
-                    owner.finish_interaction_wake(&id, false).await?;
+                    restore_unsent(&owner, &id, &errors).await;
+                    errors.send_replace(None);
                 }
                 Err(error) if error.kind == AcpBusinessFailureKind::Stale => {
-                    owner.finish_interaction_wake(&id, false).await?;
+                    restore_unsent(&owner, &id, &errors).await;
+                    errors.send_replace(None);
                     return Ok(());
                 }
                 result => {
@@ -106,6 +156,34 @@ async fn drive(
     }
 }
 
+async fn restore_unsent(
+    owner: &AcpWorkflowPlanOwner,
+    id: &str,
+    errors: &watch::Sender<Option<String>>,
+) {
+    let mut retry = INITIAL_RETRY;
+    while let Err(error) = owner.finish_interaction_wake(id, false).await {
+        report_failure(errors, "restore unsent attempt", &error);
+        // Closing stops new reminders. It must retain this already accepted
+        // repair until the original owner can drain it.
+        tokio::time::sleep(retry).await;
+        retry = (retry * 2).min(MAX_RETRY);
+    }
+}
+
+fn report_failure(errors: &watch::Sender<Option<String>>, operation: &str, error: &anyhow::Error) {
+    let diagnostic = format!("ACP interaction wakeup could not {operation}: {error:#}");
+    if errors.send_if_modified(|previous| {
+        if previous.as_deref() == Some(diagnostic.as_str()) {
+            return false;
+        }
+        *previous = Some(diagnostic.clone());
+        true
+    }) {
+        tracing::warn!("{diagnostic}");
+    }
+}
+
 fn reminder(id: &str) -> Result<schema::ContentBlock> {
     anyhow::ensure!(
         !id.is_empty()
@@ -126,6 +204,215 @@ fn reminder(id: &str) -> Result<schema::ContentBlock> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn busy_wakeup_repairs_definite_rejection_after_a_failed_write() -> Result<()> {
+        exercise_busy_recovery(false).await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn closing_retains_busy_wakeup_repair_until_persistence_recovers() -> Result<()> {
+        exercise_busy_recovery(true).await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn exercise_busy_recovery(close_during_repair: bool) -> Result<()> {
+        use anyhow::Context;
+
+        use super::super::super::session_tests::{enter_acp_planning, restore_acp_plan_file};
+        use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+        use crate::{AcpHostInteractionAnswer, AcpOpenIntent, SessionId, ThreadWorkspaceMode};
+
+        let fixture = Fixture::new("prompt-hold").await?;
+        let runtime = &fixture.runtime;
+        let release = fixture.home.path().join("release");
+        let mut plan_backup = None;
+        let result = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut opened = fixture
+                .open_intent(AcpOpenIntent::Draft {
+                    workspace_mode: ThreadWorkspaceMode::Local,
+                    delegation_mode: None,
+                    delegation_preference: None,
+                    mode: None,
+                })
+                .await?;
+            Fixture::ready(&mut opened).await?;
+            opened.completion.wait().await?;
+            let target = opened.target;
+            let resources = runtime
+                .sessions
+                .get(&SessionId::new(target.session_id.clone())?)
+                .context("draft membership")?
+                .resident_acp(&target.thread_id)?
+                .context("draft resources")?;
+            // Publish the same draft. Install the production drive with a
+            // deterministic handoff before the SDK admission it normally uses.
+            resources
+                .commit_draft(&runtime.agent_facility.product_events, "Start")
+                .await?;
+            let plan = resources.workflow_plan.get().context("workflow owner")?;
+            let plan_file = runtime
+                .store
+                .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+                .join("acp-plan.json");
+            let saved = plan_file.with_extension("saved.json");
+            plan_backup = Some((plan_file.clone(), saved.clone()));
+            resources
+                .start_wakeup_driver({
+                    let mut race = true;
+                    let (release, plan_file, saved) =
+                        (release.clone(), plan_file.clone(), saved.clone());
+                    move |resources, content| {
+                        let first = std::mem::take(&mut race);
+                        let (release, plan_file, saved) =
+                            (release.clone(), plan_file.clone(), saved.clone());
+                        async move {
+                            assert!(matches!(
+                                &content,
+                                schema::ContentBlock::Text(text)
+                                    if text.text == "Call anywork_interaction_status with interactionId `busy-repair`."
+                            ));
+                            if first {
+                                tokio::fs::remove_file(release).await.unwrap();
+                                resources
+                                    .session()
+                                    .unwrap()
+                                    .submit(vec![schema::ContentBlock::Text(
+                                        schema::TextContent::new("Foreground prompt wins"),
+                                    )])
+                                    .await
+                                    .unwrap();
+                                tokio::fs::rename(&plan_file, saved).await.unwrap();
+                                tokio::fs::create_dir(plan_file).await.unwrap();
+                            }
+                            let result = submit_acp_prompt(
+                                &resources,
+                                AcpPrompt::InteractionWakeup(Box::new(content)),
+                            )
+                            .await;
+                            if first {
+                                assert!(matches!(
+                                    &result,
+                                    Err(error) if error.kind == AcpBusinessFailureKind::Busy
+                                ));
+                            }
+                            result
+                        }
+                    }
+                })
+                .await;
+
+            let run = runtime
+                .prompt_acp_session(
+                    target.clone(),
+                    vec![schema::ContentBlock::Text(schema::TextContent::new(
+                        "Start",
+                    ))],
+                )
+                .await?;
+            enter_acp_planning(plan).await?;
+            let caller = CancellationToken::new();
+            let (reply, _) = plan
+                .ask_user(
+                    "busy-repair".into(),
+                    vec![crate::UserQuestion {
+                        id: "choice".into(),
+                        header: "Choice".into(),
+                        question: "Continue?".into(),
+                        is_secret: false,
+                        options: None,
+                    }],
+                    "ask".into(),
+                    "busy-repair-hash".into(),
+                    &caller,
+                )
+                .await?
+                .into_parts()?;
+            assert_eq!(reply["interactionId"], "busy-repair");
+            runtime
+                .answer_acp_host_interaction(
+                    target.clone(),
+                    "busy-repair".into(),
+                    AcpHostInteractionAnswer::Cancel,
+                )
+                .await?;
+            let session = resources.session()?;
+            let mut completions = session.completion_changes();
+            let mut errors = resources.interaction_wakeup_errors();
+            tokio::fs::write(&release, b"release original").await?;
+            let blocked = errors
+                .wait_for(|error| error.is_some())
+                .await?
+                .as_deref()
+                .is_some_and(|error| error.contains("restore unsent attempt"));
+            assert!(blocked);
+            if close_during_repair {
+                let (pending, release) = tokio::join!(resources.close(), async {
+                    resources.cancellation.cancelled().await;
+                    tokio::fs::write(&release, b"release foreground").await
+                });
+                release?;
+                assert!(!pending.local_complete);
+                assert!(resources.has_obligations());
+                assert!(
+                    pending
+                        .driver_error
+                        .as_deref()
+                        .is_some_and(|error| error.contains("restore unsent attempt")),
+                    "the pending close must expose the storage failure: {pending:?}"
+                );
+                restore_acp_plan_file(&plan_file, &saved)?;
+                errors.wait_for(Option::is_none).await?;
+                while !resources.close().await.local_complete {
+                    tokio::task::yield_now().await;
+                }
+                assert!(!resources.has_obligations());
+                assert!(runtime.close_acp_session(target).await?.local_complete);
+                let calls =
+                    tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
+                assert_eq!(
+                    calls.lines().filter(|call| *call == "session/prompt").count(),
+                    2,
+                    "closing must allow repair without submitting the reminder"
+                );
+                return Ok(());
+            }
+            restore_acp_plan_file(&plan_file, &saved)?;
+            tokio::fs::write(&release, b"release foreground").await?;
+            while *completions.borrow_and_update() < 3 {
+                completions.changed().await?;
+            }
+            let completed = session
+                .snapshot()
+                .await?
+                .last_completed
+                .context("reminder response")?;
+            assert_eq!(completed.run.sequence, run.sequence + 2);
+            assert!(completed.result.is_ok());
+            assert!(runtime.close_acp_session(target).await?.local_complete);
+            let calls =
+                tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
+            assert_eq!(
+                calls
+                    .lines()
+                    .filter(|call| *call == "session/prompt")
+                    .count(),
+                3
+            );
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        if let Some((path, saved)) = plan_backup {
+            restore_acp_plan_file(&path, &saved)?;
+        }
+        tokio::fs::write(release, b"release for shutdown").await?;
+        let shutdown = runtime.shutdown_runtime().await;
+        result??;
+        shutdown?;
+        Ok(())
+    }
 
     #[test]
     fn reminder_contains_only_the_status_call_and_safe_identity() {

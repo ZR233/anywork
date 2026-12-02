@@ -488,6 +488,9 @@ pub enum BridgeAcpSessionEvent {
     Gap {
         gap: BridgeAcpObservationGap,
     },
+    HostPromptStarted {
+        run: BridgeAcpRunId,
+    },
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct BridgeAcpBusinessSnapshot {
