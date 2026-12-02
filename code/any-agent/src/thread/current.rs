@@ -184,6 +184,8 @@ pub struct ThreadCurrentState {
     pending_process_notices: Vec<super::process_delivery::ProcessNotice>,
     #[serde(skip)]
     process_observation_saves: BTreeMap<String, ProcessObservationSave>,
+    #[serde(skip)]
+    last_process_observation_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_tail: Option<PlanTailDispatch>,
     pub tool_previews: BTreeMap<String, SavedToolProgress>,
@@ -468,6 +470,7 @@ impl ThreadCurrentState {
             plan_wait: None,
             pending_process_notices: Vec::new(),
             process_observation_saves: BTreeMap::new(),
+            last_process_observation_revision: None,
             plan_tail: None,
             tool_previews,
             deliveries: state.deliveries.clone(),
@@ -616,6 +619,7 @@ impl ThreadCurrent {
         self.validate(thread_id)?;
         self.reconcile_saved_local_state()?;
         self.state.process_observation_saves.clear();
+        self.state.last_process_observation_revision = None;
         self.saved_runtime_epoch = RuntimeEpoch::new();
         self.snapshot_revision = 0;
         self.state.inputs = self

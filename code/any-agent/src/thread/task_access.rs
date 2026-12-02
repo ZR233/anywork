@@ -948,7 +948,8 @@ impl ProcessObservation {
     /// Confirms that the result is ready to return to Lua.
     ///
     /// The Owner revalidates the binding and, with a Current writer attached, waits for the
-    /// writer to commit removal of the pending notice before confirming the observation.
+    /// writer to commit a recoverable copy before offering the verdict. Only the successful
+    /// receiver consumes the pending notice for subsequent Current saves.
     pub async fn observed(self) -> Result<(), ThreadError> {
         tokio::select! {
             biased;
@@ -972,6 +973,9 @@ impl ProcessObservation {
             })
             .await
             .map_err(|_| ThreadError::Closed)?;
-        response.await.map_err(|_| ThreadError::Closed)?
+        let receipt = response.await.map_err(|_| ThreadError::Closed)??;
+        self.access
+            .ensure_running(&self.access.snapshots.borrow())?;
+        receipt.receive(&self.access.cancellation)
     }
 }

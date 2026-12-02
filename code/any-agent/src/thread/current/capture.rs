@@ -264,7 +264,7 @@ impl Owner {
     }
 
     pub(in crate::thread) fn read_current(
-        &self,
+        &mut self,
         captured: Option<CapturedStream>,
     ) -> Result<CurrentRead, CurrentError> {
         let mut model_call = self.current_call.clone();
@@ -295,11 +295,13 @@ impl Owner {
         } else if self.current_snapshot_missing {
             return Err(CurrentError::MissingStream);
         }
+        self.retire_received_process_notices();
         let mut state = ThreadCurrentState::from_snapshot(&self.state, self.runtime_epoch)?;
         state.tasks = self.state.tasks.clone();
         state.task_start_ordinal = self.current_task_start_ordinal;
-        state.pending_process_notices = self.process_delivery.pending.values().cloned().collect();
+        state.pending_process_notices = self.process_delivery.pending_notices();
         state.process_observation_saves = self.process_delivery.observation_saves();
+        state.last_process_observation_revision = self.process_delivery.last_received_revision;
         if let Some(lifecycle) = self.current_saved_lifecycle {
             if self.state.lifecycle == ThreadLifecycle::Open {
                 state.lifecycle = lifecycle;
@@ -324,7 +326,7 @@ impl Owner {
         Ok(CurrentRead::Complete(Box::new(current)))
     }
 
-    pub(in crate::thread) fn handoff_final_current(&self) {
+    pub(in crate::thread) fn handoff_final_current(&mut self) {
         let result = match self.read_current(None) {
             Ok(CurrentRead::Complete(current)) => Ok(*current),
             Ok(CurrentRead::Capture { .. }) => Err(Arc::new(CurrentError::MissingStream)),

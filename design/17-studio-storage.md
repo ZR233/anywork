@@ -287,7 +287,9 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 后台工具结果进入 recipient inbox 时，消息准入身份沿用原稳定 ID 与顺序。Current 保存的 inbox/consumed identity 是该投递是否可证明的依据；History 只保存原子报告事件与正文，不能替代 recipient Current 的待投递 marker 或已受理证明。
 
-Lua `proc.wait` 准备返回进程终态时，Studio 由原 Current writer 保存观察事实。同一 PID 的并行等待共享一次裁决。Owner 持有待发通知，确认本次观察有有效等待者后，writer 原子保存移除该通知的 Current 副本。保存结果回交 Owner 后才允许返回 Lua，下一次 Current 捕获由同一 writer 排在这次裁决之后。保存失败由 Owner 按仍有效的等待者重新裁决，既有终态及可靠结果保持可查。仅在内存中运行的 SDK 实例由运行中的 Owner 裁决观察。
+Lua `proc.wait` 准备返回进程终态时，原 Current writer 保存包含待发通知和原终态的副本。同一 PID 的并行等待共享此次保存。保存确认后，活跃且仍获授权的等待者在成功接收终态时确认消费。Owner 据此移除待发通知并标记 Current 待保存。最后一个等待者取消、退出或失去授权而无人成功接收时，Owner 重新裁决原通知。既有终态、可靠结果和提交水位保持可查。
+
+正常关闭由原 writer 保存最终消费裁决。冷恢复以已确认的 Current 为准。消费裁决落盘前中断时，恢复后可按原 PID 投递一次待发通知。消费裁决已落盘时，后续等待和读取仍按原 PID 访问终态。仅在内存中运行的 SDK 实例由运行中的 Owner 裁决观察。
 
 设置页的“模型性能历史”读取已提交的成功调用样本。缺少有效分段计时的调用仍会列出，相关时延或速度显示为“未采集”。样本资格与吞吐率口径见 [06](./06-model.md) §6.12。每线程最新的完整速度样本与累计用量一同保存在 `call_usage_totals`，可在冷打开时直接读取。原生调用按冻结的推理 ID 去重，账本同时核对实际执行会话及原始回执。根会话 ID 用于费用归集和归档清理。
 

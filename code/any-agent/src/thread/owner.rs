@@ -1297,6 +1297,10 @@ impl Owner {
                 snapshot,
                 binding: self.runtime_binding.clone(),
             });
+        self.mark_current_dirty();
+    }
+
+    pub(super) fn mark_current_dirty(&self) {
         self.current_dirty.send_modify(|revision| {
             *revision = revision
                 .checked_add(1)

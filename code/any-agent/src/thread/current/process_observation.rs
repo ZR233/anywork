@@ -41,7 +41,7 @@ impl fmt::Debug for ProcessObservationPersistence {
     }
 }
 
-/// In-memory authority to omit a single Process notice from one writer transaction.
+/// In-memory authority to prepare one Process observation with its original notice intact.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessObservationSave {
     pub(in crate::thread) epoch: RuntimeEpoch,
@@ -69,26 +69,29 @@ impl ProcessObservationSave {
 }
 
 impl ThreadCurrent {
-    /// Omits the authorized notice from this capture. The writer must still seal the token with
-    /// the live owner immediately before saving this copy.
-    pub fn apply_process_observation_save(
-        &mut self,
+    /// This owner's latest dirty revision that retired a notice received by a live waiter.
+    /// The writer confirms a replacement error until its saved revision covers this change.
+    pub fn last_process_observation_revision(&self) -> Option<u64> {
+        self.state.last_process_observation_revision
+    }
+
+    /// Verifies the preparation snapshot. Until a waiter receives the successful verdict,
+    /// cold recovery must be able to deliver this exact notice even after atomic replacement.
+    pub fn validate_process_observation_save(
+        &self,
         save: &ProcessObservationSave,
     ) -> Result<(), CurrentError> {
         if self.saved_runtime_epoch != save.epoch
             || self.snapshot_revision < save.revision
             || self.state.process_observation_saves.get(save.pid()) != Some(save)
+            || !self
+                .state
+                .pending_process_notices
+                .iter()
+                .any(|notice| notice.task.id == save.pid())
         {
             return Err(CurrentError::InvalidIdentity);
         }
-        let index = self
-            .state
-            .pending_process_notices
-            .iter()
-            .position(|notice| notice.task.id == save.pid())
-            .ok_or(CurrentError::InvalidIdentity)?;
-        self.state.pending_process_notices.remove(index);
-        self.state.process_observation_saves.remove(save.pid());
         Ok(())
     }
 }

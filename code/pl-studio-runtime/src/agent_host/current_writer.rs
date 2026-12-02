@@ -891,10 +891,10 @@ async fn save(
             ensure!(!cancellation.is_cancelled(), "current capture cancelled");
             if let Some(observation) = observation {
                 let handle = owner.source.observations.as_ref().context("process observation has no Core source")?;
+                current.validate_process_observation_save(observation)?;
                 if !handle.admit_process_observation_save(observation.clone()).await? {
                     return Err(ProcessObservationWithdrawn.into());
                 }
-                current.apply_process_observation_save(observation)?;
             }
             publish(file, shared, Arc::new(current), observation.is_some()).await
         }.await;
@@ -998,7 +998,18 @@ async fn publish(
         "current capture regressed its saved revision"
     );
     let thread_id = current.thread_id.clone();
-    if confirm_observation {
+    let includes_new_observation =
+        current
+            .last_process_observation_revision()
+            .is_some_and(|revision| {
+                shared.read(|state| {
+                    state.view.receipt.as_ref().is_none_or(|saved| {
+                        saved.runtime_epoch != current.saved_runtime_epoch
+                            || saved.snapshot_revision < revision
+                    })
+                })
+            });
+    if confirm_observation || includes_new_observation {
         if let Err(error) = file.save(current.clone()).await {
             // The candidate may already be installed. Keep the original sealed observation,
             // candidate and writer lease until we can tell Core which outcome happened.

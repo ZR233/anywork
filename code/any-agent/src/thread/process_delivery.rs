@@ -3,11 +3,41 @@ use super::cold::ColdStoreError;
 use super::current::{ProcessObservationPersistence, ProcessObservationSave};
 use super::execution::MaintenanceCompletion;
 use super::*;
-use crate::tool::opaque::ExecutionAuthority;
+use crate::tool::opaque::{ExecutionAuthority, ToolAuthorization};
 use futures::stream::FuturesUnordered;
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
-type ObservationReply = oneshot::Sender<Result<(), ThreadError>>;
+pub(super) type ObservationReply = oneshot::Sender<Result<ObservationReceipt, ThreadError>>;
+
+#[derive(Debug)]
+pub(super) struct ObservationReceipt {
+    disposition: Option<Arc<Mutex<NoticeDisposition>>>,
+    authorization: Option<ToolAuthorization>,
+}
+
+impl ObservationReceipt {
+    pub(super) fn receive(self, cancellation: &CancellationToken) -> Result<(), ThreadError> {
+        let disposition = self.disposition.as_ref().map(|notice| {
+            notice
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        if cancellation.is_cancelled() {
+            return Err(ThreadError::Cancelled);
+        }
+        if self.authorization.is_some_and(|grant| !grant.is_active()) {
+            return Err(ThreadError::ToolPermissionRevoked);
+        }
+        if let Some(mut disposition) = disposition {
+            if *disposition == NoticeDisposition::Enqueued {
+                return Err(ThreadError::TaskAccessExpired);
+            }
+            *disposition = NoticeDisposition::Received;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub(super) struct ProcessDelivery {
@@ -15,11 +45,19 @@ pub(super) struct ProcessDelivery {
     waits: BTreeMap<u64, ProcessWaiter>,
     persistence: Option<ProcessObservationPersistence>,
     observations: BTreeMap<String, ActiveObservationSave>,
-    pub(super) pending: BTreeMap<String, ProcessNotice>,
+    pending: BTreeMap<String, PendingProcessNotice>,
+    pub(super) last_received_revision: Option<u64>,
     pub(super) dropped: FuturesUnordered<futures::future::BoxFuture<'static, u64>>,
 }
 
 impl ProcessDelivery {
+    pub(super) fn pending_notices(&self) -> Vec<ProcessNotice> {
+        self.pending
+            .values()
+            .map(|pending| pending.notice.clone())
+            .collect()
+    }
+
     pub(super) fn observation_saves(&self) -> BTreeMap<String, ProcessObservationSave> {
         self.observations
             .iter()
@@ -60,6 +98,20 @@ pub(super) struct ProcessNotice {
     pub(super) context: Vec<ContextContent>,
 }
 
+struct PendingProcessNotice {
+    notice: ProcessNotice,
+    prepared: bool,
+    disposition: Arc<Mutex<NoticeDisposition>>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum NoticeDisposition {
+    #[default]
+    Pending,
+    Received,
+    Enqueued,
+}
+
 pub(super) fn validate_target(
     record: &task::TaskRecord,
     domain: Option<&str>,
@@ -76,6 +128,42 @@ pub(super) fn validate_target(
 }
 
 impl Owner {
+    pub(super) fn retire_received_process_notices(&mut self) {
+        let previous = self.process_delivery.pending.len();
+        self.process_delivery.pending.retain(|_, pending| {
+            *pending
+                .disposition
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                != NoticeDisposition::Received
+        });
+        if self.process_delivery.pending.len() != previous {
+            self.mark_current_dirty();
+            self.process_delivery.last_received_revision = Some(*self.current_dirty.borrow());
+        }
+    }
+
+    fn process_receipt(&self, token: u64) -> Result<ObservationReceipt, ThreadError> {
+        let waiter = self
+            .process_delivery
+            .waits
+            .get(&token)
+            .ok_or(ThreadError::Cancelled)?;
+        let binding = self
+            .nested_plans
+            .get(&waiter.caller)
+            .and_then(|scope| scope.plan.nested_get(&waiter.tool_id))
+            .ok_or(ThreadError::ToolPermissionRevoked)?;
+        Ok(ObservationReceipt {
+            authorization: binding.task_permissions().authorization,
+            disposition: self
+                .process_delivery
+                .pending
+                .get(&waiter.target)
+                .map(|pending| pending.disposition.clone()),
+        })
+    }
+
     fn process_target(&self, id: &str) -> Result<&task::TaskRecord, ThreadError> {
         self.state
             .tasks
@@ -85,7 +173,7 @@ impl Owner {
                 self.process_delivery
                     .pending
                     .get(id)
-                    .map(|notice| &notice.task)
+                    .map(|pending| &pending.notice.task)
             })
             .ok_or_else(|| ThreadError::TaskNotFound {
                 task_id: id.to_owned(),
@@ -206,17 +294,13 @@ impl Owner {
                 return;
             }
         };
-        let Some(persistence) = self
-            .process_delivery
-            .persistence
-            .clone()
-            .filter(|_| self.process_delivery.pending.contains_key(&target))
-        else {
-            self.process_delivery.waits.remove(&token);
-            if self.process_delivery.pending.remove(&target).is_some() {
-                self.publish_snapshot();
-            }
-            let _ = reply.send(Ok(()));
+        let Some(persistence) = self.process_delivery.persistence.clone().filter(|_| {
+            self.process_delivery
+                .pending
+                .get(&target)
+                .is_some_and(|pending| !pending.prepared)
+        }) else {
+            let _ = reply.send(self.process_receipt(token));
             return;
         };
         let observer = ObservationWaiter { authority, reply };
@@ -225,7 +309,7 @@ impl Owner {
             return;
         }
 
-        self.publish_snapshot();
+        self.mark_current_dirty();
         let save = ProcessObservationSave {
             epoch: self.runtime_epoch,
             revision: *self.current_dirty.borrow(),
@@ -367,28 +451,26 @@ impl Owner {
         let Some(active) = self.process_delivery.observations.remove(pid) else {
             return;
         };
-        if matches!(verdict, ObservationVerdict::Saved) {
-            self.process_delivery.pending.remove(pid);
-            self.publish_snapshot();
+        if matches!(verdict, ObservationVerdict::Saved)
+            && let Some(pending) = self.process_delivery.pending.get_mut(pid)
+        {
+            pending.prepared = true;
         }
         for (id, observer) in active.waiters {
             let result = self
                 .authorize_observation_waiter(id, &observer)
-                .and(match &verdict {
-                    ObservationVerdict::Saved => Ok(()),
+                .and_then(|()| match &verdict {
+                    ObservationVerdict::Saved => self.process_receipt(id),
                     ObservationVerdict::Failed(error) => Err(ThreadError::Storage(error.clone())),
                     ObservationVerdict::Abandoned => Err(ThreadError::Cancelled),
                 });
-            self.process_delivery.waits.remove(&id);
             let _ = observer.reply.send(result);
         }
-        if !matches!(verdict, ObservationVerdict::Saved) {
-            let reevaluated = self
-                .stage_process_notices()
-                .and_then(|staged| if staged { self.publish() } else { Ok(()) });
-            if let Err(error) = reevaluated {
-                self.fail_owner_work(error);
-            }
+        let reevaluated = self
+            .stage_process_notices()
+            .and_then(|staged| if staged { self.publish() } else { Ok(()) });
+        if let Err(error) = reevaluated {
+            self.fail_owner_work(error);
         }
     }
 
@@ -413,10 +495,15 @@ impl Owner {
         self.process_delivery
             .pending
             .entry(task.id.clone())
-            .or_insert(ProcessNotice { task, context });
+            .or_insert_with(|| PendingProcessNotice {
+                notice: ProcessNotice { task, context },
+                prepared: false,
+                disposition: Arc::default(),
+            });
     }
 
     pub(super) fn stage_process_notices(&mut self) -> Result<bool, ThreadError> {
+        self.retire_received_process_notices();
         if self.interrupt.is_closing() {
             return Ok(false);
         }
@@ -424,7 +511,8 @@ impl Owner {
             .process_delivery
             .pending
             .iter()
-            .filter(|(id, notice)| {
+            .filter(|(id, pending)| {
+                let notice = &pending.notice;
                 if self.process_delivery.observations.contains_key(*id) {
                     return false;
                 }
@@ -449,14 +537,22 @@ impl Owner {
                 });
                 !creator_active && !observed
             })
-            .map(|(id, _)| id.clone())
+            // The Owner is the only participant that can lock multiple PIDs, in map order.
+            // Keep the enqueue decision atomic with a receiver polling an outstanding verdict.
+            .filter_map(|(id, pending)| {
+                let disposition = pending
+                    .disposition
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (*disposition == NoticeDisposition::Pending).then(|| (id.clone(), disposition))
+            })
             .collect::<Vec<_>>();
         if ready.is_empty() {
             return Ok(false);
         }
         let mut state = self.state.clone();
-        for id in &ready {
-            let notice = &self.process_delivery.pending[id];
+        for (id, _) in &ready {
+            let notice = &self.process_delivery.pending[id].notice;
             super::background::append_result_message(
                 &mut state,
                 &notice.task,
@@ -464,7 +560,14 @@ impl Owner {
             )?;
         }
         self.state = state;
-        for id in ready {
+        let enqueued = ready
+            .into_iter()
+            .map(|(id, mut disposition)| {
+                *disposition = NoticeDisposition::Enqueued;
+                id
+            })
+            .collect::<Vec<_>>();
+        for id in enqueued {
             self.process_delivery.pending.remove(&id);
         }
         Ok(true)

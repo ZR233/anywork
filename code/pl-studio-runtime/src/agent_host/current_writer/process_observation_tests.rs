@@ -4,7 +4,7 @@ use any_agent::{
     context::OpaquePayload,
     control::{ProgramTiming, register_run_code},
     model::DynModelSession,
-    thread::{AgentHost, ProcessWait, ThreadError, ThreadLifecycle},
+    thread::{AgentHost, ProcessWait, ThreadError, ThreadLifecycle, current::ThreadCurrent},
     tool::{
         ToolOutput,
         opaque::{CallContext, ProcessAdmission, ProcessBootstrap, Registration, ToolError},
@@ -100,18 +100,64 @@ async fn process_observation_confirms_the_exact_file_after_a_replacement_error()
 }
 
 #[tokio::test]
-async fn process_observation_retains_unconfirmed_replacement_across_close_retry() -> Result<()> {
-    observe_process(ReplacementFault::WriteAndConfirm).await
+async fn process_observation_recovers_the_original_notice_until_preparation_is_confirmed()
+-> Result<()> {
+    observe_process(ReplacementFault::PrepareConfirmation).await
+}
+
+#[tokio::test]
+async fn cancelled_waiter_retains_its_process_after_confirmation_retry_and_final_handoff()
+-> Result<()> {
+    observe_process(ReplacementFault::PrepareConfirmationWithClose).await
+}
+
+#[tokio::test]
+async fn received_result_stays_consumed_across_replacement_confirmation_retry() -> Result<()> {
+    observe_process(ReplacementFault::ConsumptionConfirmation).await
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReplacementFault {
     None,
     Write,
-    WriteAndConfirm,
+    PrepareConfirmation,
+    PrepareConfirmationWithClose,
+    ConsumptionConfirmation,
+}
+
+fn assert_recovered_notice(
+    current: ThreadCurrent,
+    original: &serde_json::Value,
+    expected: bool,
+) -> Result<()> {
+    let pid = original["task"]["id"].as_str().context("Process id")?;
+    let thread_id = current.thread_id.clone();
+    let restored = current.activate_paused(&thread_id)?;
+    let reports: Vec<_> = restored
+        .state
+        .inbox
+        .iter()
+        .filter(|r| r.message.source_id == pid)
+        .collect();
+    assert_eq!(reports.len(), usize::from(expected));
+    if expected {
+        assert_eq!(
+            serde_json::to_value(&restored.state.tasks[pid])?,
+            original["task"]
+        );
+        assert_eq!(
+            serde_json::to_value(&reports[0].message.context)?,
+            original["context"]
+        );
+    }
+    Ok(())
 }
 
 async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
+    let cancel_before_confirmation = fault_mode == ReplacementFault::PrepareConfirmationWithClose;
+    let prepare_unconfirmed =
+        cancel_before_confirmation || fault_mode == ReplacementFault::PrepareConfirmation;
+    let consume_unconfirmed = fault_mode == ReplacementFault::ConsumptionConfirmation;
     let mut stage = "set up the Core and Current writer";
     tokio::time::timeout(Duration::from_secs(12), async {
         let thread_id = "current-process-observation";
@@ -124,9 +170,8 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
             file.with_write(Arc::new(move |path, bytes| {
                 pl_tool::workspace::write_file_atomically(path, bytes)?;
                 let current: serde_json::Value = serde_json::from_slice(bytes)?;
-                if current["state"]["pendingProcessNotices"].is_null()
-                    && fault.swap(false, Ordering::SeqCst)
-                {
+                let consumed = current["state"]["pendingProcessNotices"].is_null();
+                if consumed == consume_unconfirmed && fault.swap(false, Ordering::SeqCst) {
                     return Err(std::io::Error::other("post-replacement sync failure"));
                 }
                 Ok(())
@@ -134,7 +179,7 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         } else {
             file
         };
-        let file = if fault_mode == ReplacementFault::WriteAndConfirm {
+        let file = if prepare_unconfirmed || consume_unconfirmed {
             let fault = confirmation_fault.clone();
             file.with_confirmation_sync_fault(move || {
                 if fault.load(Ordering::SeqCst) {
@@ -199,12 +244,12 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
 
         write_fault.store(fault_mode != ReplacementFault::None, Ordering::SeqCst);
         confirmation_fault.store(
-            fault_mode == ReplacementFault::WriteAndConfirm,
+            prepare_unconfirmed || consume_unconfirmed,
             Ordering::SeqCst,
         );
         gate.consume.notify_one();
         stage = "observe the Current replacement result";
-        if fault_mode == ReplacementFault::WriteAndConfirm {
+        if prepare_unconfirmed {
             let error = writer
                 .wait_with_confirmed_current(epoch, std::future::pending::<()>())
                 .await
@@ -228,19 +273,29 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
             );
         } else {
             gate.consumed.notified().await;
+            if consume_unconfirmed {
+                let error = writer.flush(epoch).await.unwrap_err();
+                assert!(error.to_string().contains("confirmation sync failure"));
+                assert!(writer.snapshot().in_flight);
+            } else {
+                writer.flush(epoch).await?;
+            }
         }
         let after = file.load().await?.context("post-observation Current")?;
         assert!(after.snapshot_revision > before.snapshot_revision);
         let after_json = serde_json::to_value(&after)?;
-        assert!(
-            after_json["state"]["pendingProcessNotices"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
-        );
+        let original = &before_json["state"]["pendingProcessNotices"][0];
+        assert_recovered_notice(after.clone(), original, prepare_unconfirmed)?;
+        if prepare_unconfirmed {
+            assert_eq!(after_json["state"]["pendingProcessNotices"], before_json["state"]["pendingProcessNotices"]);
+            assert_eq!(after.state.consumed_messages, before.state.consumed_messages);
+        } else {
+            assert!(after_json["state"]["pendingProcessNotices"].is_null());
+        }
         assert!(!write_fault.load(Ordering::SeqCst));
         assert!(!run.is_finished(), "the creator must still be running");
 
-        if fault_mode == ReplacementFault::WriteAndConfirm {
+        if prepare_unconfirmed || consume_unconfirmed {
             stage = "return the confirmation error to the flush and close waiters";
             let flush_error = writer.flush(epoch).await.unwrap_err();
             assert!(
@@ -262,21 +317,21 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 .await
                 .unwrap_err();
             assert!(core_error.to_string().contains("confirmation sync failure"));
-            let close_error = writer
-                .close(epoch, ClosePurpose::Preserve)
-                .await
-                .unwrap_err();
-            assert!(
-                close_error
-                    .to_string()
-                    .contains("confirmation sync failure")
-            );
             assert!(!writer.is_joined());
             assert!(writer.snapshot().observer_registered);
             let installed = file.load().await?.context("unconfirmed Current")?;
             assert_eq!(installed.snapshot_revision, after.snapshot_revision);
             assert_eq!(installed.saved_at, after.saved_at);
 
+            if cancel_before_confirmation {
+                let close_error = writer.close(epoch, ClosePurpose::Preserve).await.unwrap_err();
+                assert!(close_error.to_string().contains("confirmation sync failure"));
+                // The writer has sealed admission but hasn't yet requested the final handoff.
+                let mut close = Box::pin(thread.close());
+                assert!(futures::poll!(close.as_mut()).is_pending());
+                let mut snapshots = thread.subscribe();
+                while snapshots.next().await.context("Core closed before sealing")?.lifecycle != ThreadLifecycle::Closing {}
+            }
             confirmation_fault.store(false, Ordering::SeqCst);
             stage = "retry confirmation of the installed Current";
             tokio::time::timeout(RETRY_DELAY + Duration::from_secs(2), async {
@@ -291,6 +346,9 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
                 Ok::<_, anyhow::Error>(())
             })
             .await??;
+            if prepare_unconfirmed && !cancel_before_confirmation {
+                gate.consumed.notified().await;
+            }
         } else {
             gate.finish.notify_one();
             stage = "finish the Program";
@@ -298,18 +356,14 @@ async fn observe_process(fault_mode: ReplacementFault) -> Result<()> {
         }
         stage = "join the original Current writer after the Core handoff";
         writer.close(epoch, ClosePurpose::Preserve).await?;
-        if fault_mode == ReplacementFault::WriteAndConfirm {
+        if prepare_unconfirmed || consume_unconfirmed {
             stage = "join the Program and verify the final Current";
             let _ = run.await?;
             assert_eq!(thread.snapshot().lifecycle, ThreadLifecycle::Closed);
             assert!(writer.is_joined());
             assert!(!writer.snapshot().observer_registered);
             let final_current = file.load().await?.context("final Current")?;
-            assert!(
-                serde_json::to_value(final_current)?["state"]["pendingProcessNotices"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty)
-            );
+            assert_recovered_notice(final_current, original, cancel_before_confirmation)?;
         }
         Ok::<_, anyhow::Error>(())
     })

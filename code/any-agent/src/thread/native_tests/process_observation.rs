@@ -141,19 +141,65 @@ fn on_disk(current: &ThreadCurrent) -> ThreadCurrent {
 }
 
 fn recovered_notice(current: &ThreadCurrent, pid: &str) -> bool {
-    on_disk(current)
+    let count = on_disk(current)
         .activate_paused("native")
         .unwrap()
         .state
         .inbox
         .iter()
-        .any(|record| record.message.source_id == pid)
+        .filter(|record| record.message.source_id == pid)
+        .count();
+    assert!(count <= 1, "duplicate recovered notice for {pid}");
+    count == 1
+}
+
+#[tokio::test(start_paused = true)]
+async fn saved_verdict_only_consumes_the_notice_when_a_waiter_receives_it() {
+    for remaining_waiter in [false, true] {
+        let mut scenario = ObservationScenario::start().await;
+        let mut first = Box::pin(scenario.observe().await.observed());
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        let mut second = if remaining_waiter {
+            let mut second = Box::pin(scenario.observe().await.observed());
+            assert!(futures::poll!(second.as_mut()).is_pending());
+            Some(second)
+        } else {
+            None
+        };
+        let save = within(scenario.writes.recv()).await.unwrap();
+        assert!(
+            scenario
+                .thread
+                .admit_process_observation_save(save.clone())
+                .await
+                .unwrap()
+        );
+        scenario
+            .thread
+            .finish_process_observation_save(save, Ok(()))
+            .await
+            .unwrap();
+        // The reply was sent, but the future containing the Lua result never polled it.
+        drop(first);
+        if let Some(second) = second.take() {
+            within(second).await.unwrap();
+        }
+        assert!(scenario.writes.try_recv().is_err());
+        assert_eq!(
+            recovered_notice(&scenario.capture().await, &scenario.pid),
+            !remaining_waiter
+        );
+        scenario
+            .finish_program(usize::from(!remaining_waiter))
+            .await;
+    }
 }
 
 #[tokio::test(start_paused = true)]
 async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
     let mut scenario = ObservationScenario::start().await;
     let before = scenario.capture().await;
+    let reliable_sequence = scenario.thread.snapshot().commit_sequence;
     let (first, second) = tokio::join!(scenario.observe(), scenario.observe());
     let mut first = Box::pin(first.observed());
     let mut second = Box::pin(second.observed());
@@ -164,11 +210,11 @@ async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
     assert_eq!(save.pid(), scenario.pid);
     assert_eq!(save.epoch(), scenario.thread.runtime_epoch());
     assert!(matches!(
-        before.clone().apply_process_observation_save(&save),
+        before.validate_process_observation_save(&save),
         Err(current::CurrentError::InvalidIdentity)
     ));
     assert!(matches!(
-        on_disk(&live).apply_process_observation_save(&save),
+        on_disk(&live).validate_process_observation_save(&save),
         Err(current::CurrentError::InvalidIdentity)
     ));
     assert!(matches!(
@@ -178,10 +224,8 @@ async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
             .await,
         Err(ThreadError::InvalidIdentity)
     ));
-    let mut candidate = live.clone();
-    candidate.apply_process_observation_save(&save).unwrap();
+    live.validate_process_observation_save(&save).unwrap();
     assert!(recovered_notice(&live, &scenario.pid));
-    assert!(!recovered_notice(&candidate, &scenario.pid));
 
     assert!(
         scenario
@@ -218,6 +262,10 @@ async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
         .unwrap();
     let fresh = scenario.capture().await;
     assert!(fresh.snapshot_revision > live.snapshot_revision);
+    assert_eq!(
+        scenario.thread.snapshot().commit_sequence,
+        reliable_sequence
+    );
     assert!(!recovered_notice(&fresh, &scenario.pid));
     assert_no_step(&mut scenario.steps);
     scenario.finish_program(0).await;
@@ -286,6 +334,33 @@ async fn prewrite_seal_rechecks_the_process_binding() {
             .await
             .unwrap()
     );
+    assert!(matches!(
+        within(observation).await,
+        Err(ThreadError::ToolPermissionRevoked)
+    ));
+    assert!(recovered_notice(&scenario.capture().await, &scenario.pid));
+    scenario.finish_program(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn revoking_the_process_before_receiving_a_saved_verdict_keeps_the_notice() {
+    let mut scenario = ObservationScenario::start().await;
+    let mut observation = Box::pin(scenario.observe().await.observed());
+    assert!(futures::poll!(observation.as_mut()).is_pending());
+    let save = within(scenario.writes.recv()).await.unwrap();
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(save.clone())
+            .await
+            .unwrap()
+    );
+    scenario
+        .thread
+        .finish_process_observation_save(save, Ok(()))
+        .await
+        .unwrap();
+    scenario.process_authorization.revoke();
     assert!(matches!(
         within(observation).await,
         Err(ThreadError::ToolPermissionRevoked)
@@ -385,7 +460,7 @@ async fn close_with_a_pending_observation_joins_only_an_already_sealed_write() {
             ThreadLifecycle::Closed
         );
         let final_current = scenario.capture().await;
-        assert_eq!(recovered_notice(&final_current, &scenario.pid), !sealed);
+        assert!(recovered_notice(&final_current, &scenario.pid));
         assert!(
             !scenario
                 .thread

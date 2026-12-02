@@ -167,7 +167,7 @@ pub(in crate::thread) enum LoopEvent {
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
         observation: u64,
-        reply: oneshot::Sender<Result<(), ThreadError>>,
+        reply: crate::thread::process_delivery::ObservationReply,
     },
     AttachProcessObservationPersistence {
         persistence: current::ProcessObservationPersistence,
@@ -353,8 +353,8 @@ impl LoopEvent {
             Self::RegisterProcessWait { reply, .. } => closed(reply),
             Self::ToolCancelTask { reply, .. } | Self::CancelProcess { reply, .. } => closed(reply),
             Self::AdmitProcessObservationSave { reply, .. } => closed(reply),
+            Self::ObserveProcessTerminal { reply, .. } => closed(reply),
             Self::AuthorizeProcess { reply, .. }
-            | Self::ObserveProcessTerminal { reply, .. }
             | Self::AttachProcessObservationPersistence { reply, .. }
             | Self::FinishProcessObservationSave { reply, .. } => closed(reply),
             Self::InstallRuntimeBundle(_, _, reply) => closed(reply),
