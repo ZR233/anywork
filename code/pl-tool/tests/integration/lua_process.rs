@@ -246,7 +246,7 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new();
-        let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+        let lua = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
             .with_nested_calls()
@@ -275,7 +275,7 @@ async fn truncated_program_exposes_head_tail_and_queryable_original_without_reex
 local chunks={{}}; local cursor=0; local seen=0; local total=nil
 repeat
   local q=tools.get_tool_task({{taskId=RECOVER_TASK_ID,resultCursor=cursor}})
-  assert(q.task.taskId==RECOVER_TASK_ID and q.task.toolId=='exec' and q.task.status=='{status}')
+  assert(q.task.taskId==RECOVER_TASK_ID and q.task.toolId=='run_code' and q.task.status=='{status}')
   total=total or q.result.totalBytes
   assert(q.result.totalBytes==total and #q.result.content>0)
   chunks[#chunks+1]=q.result.content; cursor=q.result.nextCursor
@@ -322,7 +322,7 @@ return {{pages=#chunks,bytes=#saved.output}}
             .into_iter()
             .map(|(id, args)| any_agent::model::ModelToolCall {
                 call_id: id.into(),
-                tool_id: "exec".into(),
+                tool_id: "run_code".into(),
                 arguments: any_agent::context::OpaquePayload::new(
                     "application/json",
                     1,
@@ -415,7 +415,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         ));
     let command = vec![command, stdin];
     let lua = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
+    let lua = prepare_registration("run_code", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
         .with_nested_calls()
@@ -469,7 +469,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
     let script = [
         (
             "slow-program",
-            "exec",
+            "run_code",
             json!({"code": "local r=tools.exec_command({command=[=[python3 -u business.py]=],timeoutSeconds=15}); assert(r.exitCode==0); return r", "timeoutMs":20000,"background":true}),
         ),
         (
@@ -479,27 +479,27 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         ),
         (
             "query-process",
-            "exec",
+            "run_code",
             json!({"code": "local q=tools.get_tool_task({taskId=OBSERVED_COMMAND_TASK,resultCursor=0}); local r=json.decode(q.result.content).data.value; assert(q.task.status=='succeeded' and r.exitCode==0 and r.stdout=='ready\\nfinished\\n'); return {taskId=q.task.taskId,status=q.task.status,exitCode=r.exitCode}"}),
         ),
         (
             "truncated-output",
-            "exec",
+            "run_code",
             json!({"code": "local r=tools.exec_command({command=[=[printf '0123456789abcdefghij']=],maxOutputChars=8}); assert(r.exitCode==0 and r.stdoutWasTruncated and r.stdoutOmittedBytes>0); local full=tools.exec_command({command='cat '..string.format('%q',r.stdoutFile)}); assert(full.stdout=='0123456789abcdefghij'); return {bytes=#full.stdout}"}),
         ),
         (
             "default-stdin",
-            "exec",
+            "run_code",
             json!({"code": "local r=tools.exec_command({command=[=[cat; cat search-probe.txt]=],timeoutSeconds=2}); assert(r.exitCode==0 and r.stderr=='' and r.stdout=='default-stdin-probe\\n'); return 'default stdin is EOF; workspace files remain readable'"}),
         ),
         (
             "interactive-start",
-            "exec",
+            "run_code",
             json!({"code": "return tools.exec_command({command=[=[printf 'ready\\n'; IFS= read -r value; printf 'received:%s\\n' \"$value\"]=], timeoutSeconds=15,interactive=true})","background":true}),
         ),
         (
             "interactive-input",
-            "exec",
+            "run_code",
             json!({"code": "local target; for _,t in ipairs(tools.list_tool_tasks({})) do if t.toolId=='exec_command' and t.status=='running' then assert(not target); target=t end end; assert(target); local r=tools.write_stdin({taskId=target.taskId,chars='hello\\n',closeStdin=true}); assert(r.inputReceipt.acceptedBytes==6); return r"}),
         ),
         (
@@ -509,13 +509,13 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         ),
         (
             "interactive-query",
-            "exec",
+            "run_code",
             json!({"code": "local q=tools.get_tool_task({taskId=OBSERVED_COMMAND_TASK,resultCursor=0}); local r=json.decode(q.result.content).data.value; assert(q.task.status=='succeeded' and r.stdout=='ready\\nreceived:hello\\n'); return 'interactive command completed'"}),
         ),
         ("timer", "sleep", json!({"durationMs":60000})),
         (
             "query-pending",
-            "exec",
+            "run_code",
             json!({"code":"local ok, err=pcall(function() return tools.sleep end); assert(not ok and tostring(err):find('absent from this program',1,true)); local q=tools.get_tool_task({taskId='task:timer'}); assert(q.task.status=='running'); return q.task"}),
         ),
         (
@@ -535,7 +535,7 @@ async fn slow_command_status_queries_and_top_level_wait_share_the_real_task_life
         ),
         (
             "query-terminal",
-            "exec",
+            "run_code",
             json!({"code":"local q=tools.get_tool_task({taskId='task:timer',resultCursor=0}); assert(q.task.status=='cancelled'); return q.task"}),
         ),
     ];
@@ -850,13 +850,13 @@ async fn deadline_cancellation_and_close_join_real_lua_child_processes() {
         .registration(prepared)
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new();
-        let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+        let lua = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
             .with_nested_calls()
             .foreground();
         let timeout = if action == "deadline" { 300 } else { 60000 };
-        let model = host::Calls { calls: [("exec".into(), serde_json::json!({"code":"tools.exec_command({command='echo $$ > business.pid; exec sleep 600', timeoutSeconds=600})", "timeoutMs":timeout}).to_string())].into(), requests: Default::default() };
+        let model = host::Calls { calls: [("run_code".into(), serde_json::json!({"code":"tools.exec_command({command='echo $$ > business.pid; exec sleep 600', timeoutSeconds=600})", "timeoutMs":timeout}).to_string())].into(), requests: Default::default() };
         let thread =
             AgentHost::start(format!("lua-process-{action}"), DynModelSession::new(model)).unwrap();
         thread.register_tools(vec![command, lua]).await.unwrap();
@@ -933,7 +933,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
     .registration(prepared)
     .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let tool = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+    let lua = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(tool))
         .with_nested_calls()
@@ -954,7 +954,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
     });
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let model = host::Calls {
-        calls: [("exec".into(), arguments.to_string())].into(),
+        calls: [("run_code".into(), arguments.to_string())].into(),
         requests: requests.clone(),
     };
     let thread =
@@ -1008,7 +1008,7 @@ async fn cancelling_one_real_lua_child_returns_observed_stderr_without_cancellin
         .find(|delivery| delivery.call_id == child.call_id)
         .unwrap();
     let parent_delivery = deliveries
-        .find(|delivery| delivery.tool_id == "exec")
+        .find(|delivery| delivery.tool_id == "run_code")
         .unwrap();
     assert!(matches!(child_delivery.outcome, ToolOutcome::Cancelled));
     assert!(
@@ -1079,7 +1079,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new();
-        let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+        let lua = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
             .with_nested_calls()
@@ -1110,7 +1110,11 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             )
         };
         let model = host::Calls {
-            calls: [("exec".into(), serde_json::json!({"code": code}).to_string())].into(),
+            calls: [(
+                "run_code".into(),
+                serde_json::json!({"code": code}).to_string(),
+            )]
+            .into(),
             requests: requests.clone(),
         };
         let thread = AgentHost::start("lua-nonzero".into(), DynModelSession::new(model)).unwrap();
@@ -1121,7 +1125,7 @@ async fn nonzero_process_exit_is_lua_data_while_the_original_child_stays_failed(
             .iter()
             .flat_map(|effect| effect.tasks.iter())
             .rev()
-            .find(|t| t.tool_id == "exec")
+            .find(|t| t.tool_id == "run_code")
             .unwrap();
         let diagnostic_payload = effects
             .iter()
@@ -1223,14 +1227,14 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
     )
     .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let tool = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+    let lua = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(tool))
         .with_nested_calls()
         .foreground();
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let model = host::Calls {
-        calls: [("exec".into(), serde_json::json!({"code":"return tools.exec_command({command=[=[printf 'once\\n' >> invocation-count; printf 'UNSELECTED_STDOUT'; cat diagnostic >&2; exit 7]=]})"}).to_string())].into(),
+        calls: [("run_code".into(), serde_json::json!({"code":"return tools.exec_command({command=[=[printf 'once\\n' >> invocation-count; printf 'UNSELECTED_STDOUT'; cat diagnostic >&2; exit 7]=]})"}).to_string())].into(),
         requests: requests.clone(),
     };
     let thread =
@@ -1244,7 +1248,7 @@ async fn unhandled_command_archive_failure_retains_stderr_and_its_original_ident
     let parent = effects
         .iter()
         .flat_map(|e| e.deliveries.iter())
-        .find(|d| d.tool_id == "exec")
+        .find(|d| d.tool_id == "run_code")
         .unwrap();
     let child = effects
         .iter()
@@ -1334,7 +1338,7 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
     };
     assert_eq!(
         exec_schema["properties"]["domain"]["enum"],
-        json!(["workspace", "unavailable", null])
+        json!(["workspace", "unavailable"])
     );
     let processes = Arc::new(pl_tool::command::CommandProcessManager::unbound());
     let command = ThreadExecTool::from_process_manager(
@@ -1356,7 +1360,7 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
         )
         .with_exposure(ToolExposure::NestedOnly { parallel: false });
     let lua = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
+    let lua = prepare_registration("run_code", lua.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(lua))
         .with_nested_calls()
@@ -1384,7 +1388,7 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
     let thread = AgentHost::start(
         "command-schema-branches".into(),
         DynModelSession::new(host::Calls {
-            calls: [("exec".into(), json!({"code":code}).to_string())].into(),
+            calls: [("run_code".into(), json!({"code":code}).to_string())].into(),
             requests: Default::default(),
         }),
     )
@@ -1405,7 +1409,7 @@ async fn actual_launch_and_stdin_rejections_match_their_closed_declarations() {
         .collect();
     let parent = deliveries
         .iter()
-        .find(|delivery| delivery.tool_id == "exec")
+        .find(|delivery| delivery.tool_id == "run_code")
         .unwrap();
     assert_eq!(
         parent.output.data().unwrap(),
@@ -1536,7 +1540,10 @@ async fn lua_parallel_routes_three_domains_and_pairs_capture_paths_with_their_do
         let pl_agent_tool::InputFormat::JsonSchema(exec_schema) = def.input() else {
             panic!("expected JSON arguments");
         };
-        assert_eq!(exec_schema["properties"]["domain"]["enum"], json!(["workspace", "cloud-gpu", "host", null]));
+        assert_eq!(
+            exec_schema["properties"]["domain"]["enum"],
+            json!(["workspace", "cloud-gpu", "host"])
+        );
         let command = ThreadExecTool::from_process_manager(manager.clone(), domains.clone(), def.clone())
             .registration(prepare_registration("exec_command", &def, ToolCallPolicy::DirectOnly)?)
             .with_exposure(ToolExposure::NestedOnly { parallel: true });
@@ -1547,7 +1554,7 @@ async fn lua_parallel_routes_three_domains_and_pairs_capture_paths_with_their_do
             )))
             .with_exposure(ToolExposure::NestedOnly { parallel: false });
         let tool = pl_tool::lua::LuaTool::new();
-        let lua = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)?
+        let lua = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)?
             .attach(ToolHandle::new(tool)).with_nested_calls().foreground();
         let script = r#"
 local names = {'workspace', 'host', 'cloud-gpu'}
@@ -1579,7 +1586,7 @@ return tools.exec_command({domain='host', cwd='temp', command='printf 1234567890
         let model = LifecycleModel {
             calls: [any_agent::model::ModelToolCall {
                 call_id: "multi-domain".into(),
-                tool_id: "exec".into(),
+                tool_id: "run_code".into(),
                 arguments: OpaquePayload::new("application/json", 1, json!({"code":script,"maxOutputBytes":4096}).to_string())?,
                 rejection: None,
                 presentation_contract: None,

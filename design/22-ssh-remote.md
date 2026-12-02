@@ -34,7 +34,7 @@ HTTP 在选择的执行侧由 reqwest 发起，使用该侧 DNS、代理、TLS �
 
 ## 22.3 工具装配与 SSH 配置
 
-模型使用相同工具名称与结构。SSH 原生会话同时装配默认 `workspace`（远端目标机）与 `host`（Studio 宿主机）两个执行域，并经 `TargetInfo.arch` 透传远端真实架构；`exec_command`（`domain` 字段）与 `apply_patch`（`*** Domain:` 头）共享同一多域能力，且都不附加“禁止越出工作区”的范围封锁。普通 exec、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child；server 不解析 MCP/LSP。文件工具与临时目录通过同一个 `ExecutorWorkspaceFileBackend` 操作各执行域（SSH 远端工作区与 `<Studio home>/host-workspaces/<ws-key>/<thread-key>/` 彼此独立），命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
+模型使用相同工具名称与结构。SSH 原生会话同时装配默认 `workspace`（远端目标机）与 `host`（Studio 宿主机）两个执行域，并经 `TargetInfo.arch` 透传远端真实架构；`exec_command`（`domain` 字段）与 `apply_patch`（`*** Domain:` 头）共享同一多域能力，且都不附加“禁止越出工作区”的范围封锁。普通命令、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child（远端 MCP 通过 `WorkspaceExecutionBinding` 与统一 stdio 启动准备挂载到同一绑定）；server 不解析 MCP/LSP。内部文件后端（`apply_patch`、项目指令与临时目录）通过同一个 `ExecutorWorkspaceFileBackend` 操作各执行域（SSH 远端工作区与 `<Studio home>/host-workspaces/<ws-key>/<thread-key>/` 彼此独立），命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
 
 Windows 本地 `TargetPath` 的相对路径投影按完整组件比较，并识别同一盘符或 UNC 卷的常规与 verbatim 前缀。长文件的 canonical 结果可能必须保留 `\\?\`，即使工作区根可以简化；比较不改变实际 I/O 路径、不折叠文件名大小写或 `..`，仍须先执行原有物理路径与链接边界校验。
 

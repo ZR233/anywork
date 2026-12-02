@@ -7772,6 +7772,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get timelineToolNameExec => 'Execute command';
 
   @override
+  String get timelineToolNameRunCode => 'Run code';
+
+  @override
   String get timelineToolNameWriteStdin => 'Write standard input';
 
   @override

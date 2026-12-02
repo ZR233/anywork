@@ -53,7 +53,7 @@ async fn workspace_binding_preserves_neighbors_and_cannot_recover_closed_handles
                 "copied".into(),
                 None,
                 true,
-                pl_tool_filesystem::PathCollision::FailIfExists,
+                pl_tool::workspace_file::PathCollision::FailIfExists,
             )
             .await?;
         assert_eq!(

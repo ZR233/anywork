@@ -602,11 +602,15 @@ async fn lua_child_background_request_is_rejected_without_starting_a_process() {
     )
     .with_exposure(ToolExposure::Dual { parallel: true });
     let lua = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)
-        .unwrap()
-        .attach(ToolHandle::new(lua))
-        .with_nested_calls();
-    let model = Script([vec![call("program", "exec", json!({"code":"local ok, err = pcall(tools.exec_command, {command='touch forbidden', background=true}); assert(not ok); return err"}))]].into());
+    let lua = prepare_registration(
+        pl_tool::lua::TOOL_RUN_CODE,
+        lua.definition(),
+        ToolCallPolicy::DirectOnly,
+    )
+    .unwrap()
+    .attach(ToolHandle::new(lua))
+    .with_nested_calls();
+    let model = Script([vec![call("program", pl_tool::lua::TOOL_RUN_CODE, json!({"code":"local ok, err = pcall(tools.exec_command, {command='touch forbidden', background=true}); assert(not ok); return err"}))]].into());
     let thread = AgentHost::start("nested-background".into(), DynModelSession::new(model)).unwrap();
     thread.register_tools(vec![exec, lua]).await.unwrap();
     thread.run_turn(host::turn("nested")).await.unwrap();

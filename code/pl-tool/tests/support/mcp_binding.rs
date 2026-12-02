@@ -161,7 +161,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             format!("peer-{mode}"),
             DynModelSession::new(binding_host::Calls {
                 calls: [(
-                    "exec".into(),
+                    pl_tool::lua::TOOL_RUN_CODE.into(),
                     format!(
                         r#"{{"code":{},"args":{raw_mode_json}}}"#,
                         serde_json::json!(code)
@@ -173,10 +173,14 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         )?;
         // This host deliberately exposes the endpoint immediately; no source-specific executor.
         let lua = pl_tool::lua::LuaTool::new();
-        let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?
-            .attach(ToolHandle::new(lua))
-            .with_nested_calls()
-            .foreground();
+        let lua = prepare_registration(
+            pl_tool::lua::TOOL_RUN_CODE,
+            lua.definition(),
+            ToolCallPolicy::DirectOnly,
+        )?
+        .attach(ToolHandle::new(lua))
+        .with_nested_calls()
+        .foreground();
         thread
             .register_tools(vec![
                 lua,
@@ -190,7 +194,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         let parent = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
-            .find(|delivery| delivery.tool_id == "exec")
+            .find(|delivery| delivery.tool_id == pl_tool::lua::TOOL_RUN_CODE)
             .unwrap();
         assert!(
             matches!(parent.outcome, ToolOutcome::Succeeded),
@@ -273,15 +277,19 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         descriptor.exposed_name
     );
     let lua = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration("exec", lua.definition(), ToolCallPolicy::DirectOnly)?
-        .attach(ToolHandle::new(lua))
-        .with_nested_calls()
-        .foreground();
+    let lua = prepare_registration(
+        pl_tool::lua::TOOL_RUN_CODE,
+        lua.definition(),
+        ToolCallPolicy::DirectOnly,
+    )?
+    .attach(ToolHandle::new(lua))
+    .with_nested_calls()
+    .foreground();
     let thread = AgentHost::start(
         "peer-untyped".into(),
         DynModelSession::new(binding_host::Calls {
             calls: [(
-                "exec".into(),
+                pl_tool::lua::TOOL_RUN_CODE.into(),
                 serde_json::json!({"code": untyped_code, "args": {"mode": "missing_structure"}})
                     .to_string(),
             )]
@@ -304,7 +312,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
     let parent = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
-        .find(|delivery| delivery.tool_id == "exec")
+        .find(|delivery| delivery.tool_id == pl_tool::lua::TOOL_RUN_CODE)
         .unwrap();
     assert_eq!(parent.output.data().unwrap()["output"], "text-only-nil");
     let delivery = effects

@@ -11,7 +11,7 @@ use crate::{
     McpDocumentRef, McpEffectiveSource, McpExecutionLocation, McpScope, PureError, Result,
     UpdateMcpDocumentRequest,
 };
-use pl_tool::command::ExecutorCommandBackend;
+use pl_tool::command::WorkspaceExecutionBinding;
 use pl_tool::mcp::config::{
     EffectiveMcpServerConfig, McpExecutionContext, McpServerMutationPolicy, McpServerSourceKind,
     McpServerStatusKind, McpServerTransport, validate_mcp_identifier,
@@ -411,7 +411,7 @@ impl McpCatalogResource {
         scope: &McpScope,
         workspace_root: &Path,
         host_base_cwd: &Path,
-        remote_commands: Option<Arc<ExecutorCommandBackend>>,
+        remote_binding: Option<WorkspaceExecutionBinding>,
     ) -> Result<BTreeMap<String, ResolvedThreadMcpServer>> {
         let scoped = self.effective_servers_for_scope(paths, models, scope)?;
         resolve_scoped_servers_for_thread(
@@ -419,7 +419,7 @@ impl McpCatalogResource {
             scope,
             workspace_root,
             host_base_cwd,
-            remote_commands,
+            remote_binding,
         )
     }
 
@@ -430,7 +430,7 @@ impl McpCatalogResource {
         scope: &McpScope,
         workspace_root: &Path,
         host_base_cwd: &Path,
-        remote_commands: Option<Arc<ExecutorCommandBackend>>,
+        remote_binding: Option<WorkspaceExecutionBinding>,
     ) -> Result<ResolvedThreadMcpSnapshot> {
         self.read_catalog(paths, models, scope)?;
         let (scoped, authorization, catalog_revision) = {
@@ -450,7 +450,7 @@ impl McpCatalogResource {
             scope,
             workspace_root,
             host_base_cwd,
-            remote_commands,
+            remote_binding,
         )?;
         Ok(ResolvedThreadMcpSnapshot {
             servers,
@@ -1640,7 +1640,7 @@ pub fn resolve_scoped_servers_for_thread(
     scope: &McpScope,
     workspace_root: &Path,
     host_base_cwd: &Path,
-    remote_commands: Option<Arc<ExecutorCommandBackend>>,
+    remote_binding: Option<WorkspaceExecutionBinding>,
 ) -> Result<BTreeMap<String, ResolvedThreadMcpServer>> {
     let mut resolved = BTreeMap::new();
     for (id, mut entry) in scoped {
@@ -1658,12 +1658,12 @@ pub fn resolve_scoped_servers_for_thread(
             }
             McpExecutionLocation::SshRemote { .. }
             | McpExecutionLocation::SshRemoteStreamableHttp { .. } => {
-                let commands = remote_commands.as_deref().cloned().ok_or_else(|| {
+                let binding = remote_binding.clone().ok_or_else(|| {
                     PureError::ConfigError(format!(
-                        "remote MCP server '{id}' requires an active SSH command backend"
+                        "remote MCP server '{id}' requires an active SSH execution binding"
                     ))
                 })?;
-                entry.server.execution_context = McpExecutionContext::Remote { commands };
+                entry.server.execution_context = McpExecutionContext::Remote { binding };
             }
         }
 

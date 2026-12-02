@@ -3912,7 +3912,7 @@ impl<'a> RealtimeToolCall<'a> {
         let arguments: Value =
             serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
         Self {
-            name: "exec",
+            name: "run_code",
             arguments: lua::arguments(name, &arguments).to_string(),
             ..self
         }
@@ -3922,7 +3922,7 @@ impl<'a> RealtimeToolCall<'a> {
     pub fn program_background(self, name: &str) -> Self {
         let arguments = serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
         Self {
-            name: "exec",
+            name: "run_code",
             arguments: lua::background_arguments(name, &arguments).to_string(),
             ..self
         }

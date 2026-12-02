@@ -7312,6 +7312,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get timelineToolNameExec => '执行命令';
 
   @override
+  String get timelineToolNameRunCode => '运行代码';
+
+  @override
   String get timelineToolNameWriteStdin => '写入标准输入';
 
   @override

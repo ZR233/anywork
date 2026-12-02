@@ -183,8 +183,8 @@ async fn workspace_instructions(
          Use the anywork_ workspace tools for business commands, files and enabled Git. \
          These host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
-         Use anywork_read_text_file for UTF-8 files and anywork_view_image for images when present. \
-         Use anywork_exec_command for directory listing and search when enabled. \
+         Use anywork_view_image for images when present. \
+         Use anywork_exec_command for directory listing, file reading, and search when enabled. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
          Use anywork_wait and anywork_get_tool_task to read results, not another prompt's automatic delivery. \
          Tool permissions are not an OS sandbox and cannot disable the external agent's own host tools.\n",
@@ -2623,42 +2623,27 @@ mod tests {
                     .collect::<Vec<_>>();
                 for name in [
                     "anywork_apply_patch",
-                    "anywork_stat_path",
+                    "anywork_view_image",
                     "anywork_git_status",
                 ] {
                     assert!(names.contains(&name), "{name}");
                 }
                 for name in [
                     "anywork_exec",
+                    "anywork_run_code",
                     "anywork_exec_command",
                     "anywork_write_stdin",
+                    "anywork_read_text_file",
+                    "anywork_stat_path",
+                    "anywork_write_file",
+                    "anywork_create_directory",
+                    "anywork_delete_path",
+                    "anywork_copy_path",
+                    "anywork_move_path",
                 ] {
                     assert!(!names.contains(&name), "{name}");
                 }
-                let text = tools
-                    .iter()
-                    .find(|tool| tool["name"] == "anywork_read_text_file")
-                    .context("text read declaration")?;
-                let schema = &text["outputSchema"]["properties"]["result"];
-                let branches = schema["anyOf"]
-                    .as_array()
-                    .context("text read result branches")?;
-                let [author, pending] = branches.as_slice() else {
-                    anyhow::bail!("expected two text read result branches: {schema}");
-                };
-                ensure!(
-                    author["type"] == "string" && author.get("anyOf").is_none(),
-                    "original text schema: {author}"
-                );
-                ensure!(
-                    pending["type"] == "object"
-                        && pending.get("anyOf").is_none()
-                        && pending["required"] == json!(["taskId", "status", "message"])
-                        && pending["properties"]["taskId"]["type"] == "string"
-                        && pending["properties"]["status"]["const"] == "running"
-                        && pending["properties"]["message"]["type"] == "string",
-                    "pending text read schema: {pending}"
-                );
+                let _ = tools;
                 let mut png = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
                     10,
@@ -2668,32 +2653,6 @@ mod tests {
                 .write_to(&mut png, image::ImageFormat::Png)?;
                 tokio::fs::write(h.root.join("plot"), png.into_inner()).await?;
                 tokio::fs::write(h.root.join("notes.txt"), "远端内容\n").await?;
-                tokio::fs::write(h.root.join("large.txt"), vec![b'x'; 256 * 1024 + 1]).await?;
-                let outside = h.root.parent().context("fixture parent")?;
-                tokio::fs::write(outside.join("outside.txt"), "outside").await?;
-                std::os::unix::fs::symlink(outside, h.root.join("escape"))?;
-
-                let text = peer
-                    .request(
-                        "tools/call",
-                        json!({
-                            "name":"anywork_read_text_file", "arguments":{"path":"notes.txt"}
-                        }),
-                    )
-                    .await?;
-                ensure!(
-                    text["error"].is_null() && text["result"]["isError"] != true,
-                    "{text}"
-                );
-                let text = &text["result"];
-                ensure!(
-                    text["structuredContent"] == json!({"result":"远端内容\n"}),
-                    "{text}"
-                );
-                ensure!(
-                    text["content"] == json!([{"type":"text","text":"远端内容\n"}]),
-                    "{text}"
-                );
 
                 let image = peer
                     .request(
@@ -2728,47 +2687,41 @@ mod tests {
                 let mut modern = peer.clone();
                 modern.modern = true;
                 modern.task_capability = true;
-                for first in [text, image] {
-                    ensure!(
-                        legacy_pending_task(first).is_none(),
-                        "unexpected pending receipt"
+                ensure!(
+                    legacy_pending_task(image).is_none(),
+                    "unexpected pending receipt"
+                );
+                let task = image["_meta"]["io.anywork/taskId"]
+                    .as_str()
+                    .context("first reply task ID")?;
+                let reply = modern.request("tasks/get", json!({"taskId":task})).await?;
+                let queried: rmcp::model::GetTaskResult =
+                    serde_json::from_value(reply["result"].clone())?;
+                let rmcp::model::TaskPayload::Completed { mut result } = queried.task.payload
+                else {
+                    anyhow::bail!(
+                        "standard query did not return completed task {task}: {reply}"
                     );
-                    let task = first["_meta"]["io.anywork/taskId"]
-                        .as_str()
-                        .context("first reply task ID")?;
-                    let reply = modern.request("tasks/get", json!({"taskId":task})).await?;
-                    let queried: rmcp::model::GetTaskResult =
-                        serde_json::from_value(reply["result"].clone())?;
-                    let rmcp::model::TaskPayload::Completed { mut result } = queried.task.payload
-                    else {
-                        anyhow::bail!(
-                            "standard query did not return completed task {task}: {reply}"
-                        );
-                    };
-                    // rmcp omits this discriminator on the legacy tools/call response.
-                    ensure!(result.remove("resultType") == Some(json!("complete")));
-                    let queried = Value::Object(result);
-                    ensure!(
-                        first == &queried,
-                        "first reply and original task projection differ for {task}: {first} vs {queried}"
-                    );
-                }
+                };
+                // rmcp omits this discriminator on the legacy tools/call response.
+                ensure!(result.remove("resultType") == Some(json!("complete")));
+                let queried = Value::Object(result);
+                ensure!(
+                    image == &queried,
+                    "first reply and original task projection differ for {task}: {image} vs {queried}"
+                );
 
-                for (name, path) in [
-                    ("anywork_read_text_file", "large.txt"),
-                    ("anywork_read_text_file", "escape/outside.txt"),
-                    ("anywork_view_image", "notes.txt"),
-                ] {
-                    let failed = peer.completed_tool(name, json!({"path":path})).await?;
-                    ensure!(
-                        failed.is_error
-                            && failed.result.data().is_none()
-                            && failed.result.content().iter().any(|content| {
-                                matches!(content, HostContent::Text(text) if !text.is_empty())
-                            }),
-                        "{name} should reject {path}"
-                    );
-                }
+                let failed = peer
+                    .completed_tool("anywork_view_image", json!({"path":"notes.txt"}))
+                    .await?;
+                ensure!(
+                    failed.is_error
+                        && failed.result.data().is_none()
+                        && failed.result.content().iter().any(|content| {
+                            matches!(content, HostContent::Text(text) if !text.is_empty())
+                        }),
+                    "anywork_view_image should reject notes.txt"
+                );
                 Ok(())
             })
         })
@@ -2797,7 +2750,23 @@ mod tests {
             let catalog = peer.request("tools/list", json!({})).await?;
             let catalog = catalog["result"]["tools"].as_array().context("catalog")?;
             ensure!(catalog.iter().any(|tool| tool["name"] == "anywork_exec_command"));
-            ensure!(!catalog.iter().any(|tool| tool["name"] == "anywork_exec" || tool["name"] == "anywork_sleep"));
+            ensure!(!catalog.iter().any(|tool| {
+                matches!(
+                    tool["name"].as_str(),
+                    Some(
+                        "anywork_exec"
+                            | "anywork_run_code"
+                            | "anywork_sleep"
+                            | "anywork_read_text_file"
+                            | "anywork_stat_path"
+                            | "anywork_write_file"
+                            | "anywork_create_directory"
+                            | "anywork_delete_path"
+                            | "anywork_copy_path"
+                            | "anywork_move_path"
+                    )
+                )
+            }));
             let patch = catalog.iter().find(|tool| tool["name"] == "anywork_apply_patch").context("patch declaration")?;
             ensure!(patch["inputSchema"]["properties"]["input"]["type"] == "string");
             let command = peer.completed_tool("anywork_exec_command", json!({"domain":"host", "command":"touch unexpected-host-command"})).await?;
@@ -2806,19 +2775,13 @@ mod tests {
             ensure!(patch.is_error && !h.root.join("unexpected-host-patch").exists());
 
             // Wait for each operation to finish before sending a dependent request.
-            peer.completed_value("anywork_create_directory", json!({"path":"src"})).await?;
-            peer.completed_value("anywork_write_file", json!({"path":"src/file.txt","mode":"create","content":"before\n"})).await?;
+            peer.completed_value("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Add File: src/file.txt\n+before\n*** End Patch"})).await?;
             peer.completed_value("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Update File: src/file.txt\n@@\n-before\n+after\n*** End Patch"})).await?;
-            let stat = peer.completed_value("anywork_stat_path", json!({"path":"src/file.txt"})).await?;
-            ensure!(stat["exists"] == true && stat["type"] == "file" && stat["len"] == 6, "stat result: {stat}");
-            peer.completed_value("anywork_copy_path", json!({"from":"src/file.txt","to":"copy.txt","collision":"failIfExists"})).await?;
-            peer.completed_value("anywork_move_path", json!({"from":"copy.txt","to":"moved.txt","collision":"failIfExists"})).await?;
-            peer.completed_value("anywork_delete_path", json!({"path":"moved.txt","mode":"file"})).await?;
             ensure!(tokio::fs::read_to_string(h.root.join("src/file.txt")).await? == "after\n");
             ensure!(!std::path::Path::new(&h.fixture.workspace.path).join("src/file.txt").exists(), "file tool used ACP host cwd");
             tokio::fs::create_dir(h.fixture.home.path().join("outside")).await?;
             std::os::unix::fs::symlink(h.fixture.home.path().join("outside"), h.root.join("escape"))?;
-            let denied = peer.completed_tool("anywork_write_file", json!({"path":"escape/forbidden","content":"bad","mode":"create"})).await?;
+            let denied = peer.completed_tool("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Add File: escape/forbidden\n+bad\n*** End Patch"})).await?;
             ensure!(denied.is_error && !h.fixture.home.path().join("outside/forbidden").exists());
             let git = peer.completed_value("anywork_git_workspace_info", json!({})).await?;
             ensure!(git["worktree"] == h.root.to_str().context("Git root")?);
@@ -2831,10 +2794,15 @@ mod tests {
             let mut files_peer = h.start(&file_config, h.binding.clone()).await?;
             let denied = files_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"false"}})).await?;
             ensure!(denied["error"]["code"] == -32602);
-            let denied = files_peer.completed_tool("anywork_write_file", json!({"path":h.fixture.home.path().join("outside/full-access-forbidden"),"content":"bad","mode":"create"})).await?;
-            ensure!(denied.is_error && !h.fixture.home.path().join("outside/full-access-forbidden").exists());
+            let host_target = h.fixture.home.path().join("outside/full-access-forbidden");
+            let denied = files_peer.completed_tool("anywork_apply_patch", json!({"input":format!("*** Begin Patch\n*** Domain: host\n*** Add File: {}\n+bad\n*** End Patch", host_target.display())})).await?;
+            ensure!(denied.is_error && !host_target.exists());
+            let outside_image = h.fixture.home.path().join("outside/secret.png");
+            tokio::fs::write(&outside_image, b"confined").await?;
+            let confined_read = files_peer.completed_tool("anywork_view_image", json!({"path": outside_image.display().to_string()})).await?;
+            ensure!(confined_read.is_error);
             h.executor.close().await?;
-            let stale = peer.completed_tool("anywork_stat_path", json!({"path":"src/file.txt"})).await?;
+            let stale = peer.completed_tool("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Update File: src/file.txt\n@@\n-after\n+stale\n*** End Patch"})).await?;
             ensure!(stale.is_error, "stale execution binding silently rebound");
             Ok(())
         })).await
@@ -3018,9 +2986,8 @@ mod tests {
                 ensure!(content.iter().any(|part| part["text"].as_str().is_some_and(|text| text.contains("original-output"))));
                 ensure!(content.last().and_then(|part| part["text"].as_str()).is_some_and(|text| text.contains("Result archive failed") && text.contains(data["taskId"].as_str().unwrap_or("missing-task"))));
 
-                // The typed file author rejects this input without an observed program value.
-                // Command validation has its own explicit diagnostic data and is not Absent.
-                let absent = peer.request("tools/call", json!({"name":"anywork_stat_path","arguments":{"path":42}})).await?;
+                // A domain-rejected git call fails without producing a program value, preserving absence on archive failure.
+                let absent = peer.request("tools/call", json!({"name":"anywork_git_branch","arguments":{"action":"create","name":""}})).await?;
                 ensure!(absent["error"].is_null() && absent["result"]["isError"] == true);
                 ensure!(absent["result"].get("structuredContent").is_none(), "archive failure invented a program value: {absent}");
                 let content = absent["result"]["content"].as_array().context("absent content")?;

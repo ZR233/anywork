@@ -557,7 +557,7 @@ async fn source_context_is_bounded_and_does_not_relabel_methods_strings_or_runti
         .await
         .unwrap();
     let error = result.error.unwrap();
-    assert!(error.contains("[string \"exec\"]:4:"), "{error}");
+    assert!(error.contains("[string \"run_code\"]:4:"), "{error}");
     assert!(
         error.contains("4 |") && error.contains("stderr:r.name"),
         "{error}"
