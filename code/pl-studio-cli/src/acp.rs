@@ -10,13 +10,12 @@ use anyhow::{Context, Result, ensure};
 use clap::Args;
 use pl_studio_runtime::{
     AcpBusinessFailure, AcpBusinessFailureKind, AcpBusinessSnapshot, AcpCompletedRun,
-    AcpOpenIntent, AcpRunId, AcpSessionEvent, AcpSessionObservation, AcpSessionTarget,
-    OpenAcpSessionRequest, SessionConfigId, SessionConfigOptionValue, SkillSearchOptions,
-    StudioPendingPersistence, StudioRuntime, StudioRuntimeOptions, StudioShutdownOutcome,
-    StudioShutdownReport, StudioStartupErrorKind, ThreadWorkspaceMode,
+    AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpRunId, AcpSessionEvent, AcpSessionObservation,
+    AcpSessionTarget, OpenAcpSessionRequest, SessionConfigId, SessionConfigOptionValue,
+    SkillSearchOptions, StudioPendingPersistence, StudioRuntime, StudioRuntimeOptions,
+    StudioShutdownOutcome, StudioShutdownReport, StudioStartupErrorKind, ThreadWorkspaceMode,
     acp_schema::{
-        ContentBlock, SessionConfigKind, SessionConfigSelectOptions, SessionUpdate, StopReason,
-        TextContent,
+        ContentBlock, SessionConfigKind, SessionConfigSelectOptions, StopReason, TextContent,
     },
 };
 
@@ -413,11 +412,21 @@ async fn run_session<S: Future<Output = CancellationSignal>>(
             return Ok(());
         };
         match event {
-            AcpSessionEvent::Update { update, .. } => {
-                if let SessionUpdate::AgentMessageChunk(chunk) = update.update
-                    && let ContentBlock::Text(text) = chunk.content
-                {
-                    report.output.push_str(&text.text);
+            AcpSessionEvent::EntryPage { changes } => {
+                for change in changes {
+                    let AcpEntryChange::Message {
+                        kind: AcpEntryKind::Text,
+                        chunks,
+                        ..
+                    } = change
+                    else {
+                        continue;
+                    };
+                    for chunk in chunks {
+                        if let ContentBlock::Text(text) = chunk.content {
+                            report.output.push_str(&text.text);
+                        }
+                    }
                 }
             }
             AcpSessionEvent::Completed { completed } => {
