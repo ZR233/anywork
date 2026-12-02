@@ -129,7 +129,7 @@ sequenceDiagram
 1. **16 KiB 混合正文**：单正文 `<= 16 KiB` 且单事件累计内联 `<= 16 KiB` 的有效 UTF-8 直接以内联文本交付，首帧直出。`show_files` 的 JSON 回执记录文件名、来源和资源引用，按同一预算随文件行交付。超限正文、超限回执、二进制附件和已有历史引用使用 `read_body_window` 的 64 KiB 分段读取。`show_files` 原件按资源引用读取。文件组件按回执和读取资格更新，其他消息字段变化时保留已显示的附件和在途操作。
 2. **工作组展开折叠**：用户点击展开主时间线上的 `WorkGroup("work:<first_seq>")` 时，Rust 侧 `TimelineDataLayer::load_work_group_members` 在 SQLite 已提交的序号区间内拉取全部 `timeline_role = 1` 原子事件，按 `call_id` / `entity_id` 折叠为最新态成员列表，并在同进程内对跨区间缺失 `tool_called` 的调用走 `idx_events_call` 补拉参数与契约，一次性交付强类型 `WorkGroupMember` 列表，消除跨 FFI 多次往返和 UI 线程 `jsonDecode`。
 3. **单条独立降级**：未知工具契约回退内置 `generic@1` 适配器；未知事件 `kind`、未知 `payload_schema` 或损坏记录在单条原地转为 `Fallback` 卡片，绝不中断整页读取。
-4. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅 `finish_turn` 成功交付的原始最终正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
+4. **复制按钮约定**：用户及上级智能体输入气泡外下方末端对齐显示复制图标；智能体输出中仅成功提交的原始报告正文在下方起始侧显示复制图标（涵盖内联正文与分段正文）；思考项无独立复制按钮。
 
 ## 26.5 Flyer Chat 增量接入与零整表重刷约束
 
@@ -148,4 +148,4 @@ Flutter 侧 `TimelineSessionOwner` 与 `TimelineMessageController` 仅维持一�
 - `TimelineView` 缓存稳定的 `Builders` 实例，行按消息 ID 标识。连接层以展示代次复用行的构建和资源读取回调，分页状态、临时发送回显或滚动模式变化时可复用未变化的行内容；
 - 直接使用 `ChatAnimatedList(reversed: true, ...)`（ACP 会话继续沿用其既有 Flyer Chat 反向列表与内容投影）；用户上滑进入历史浏览模式时暂停应用新到的 `Append`，将其暂存在有界缓冲队列（上限 64 条）并点亮“回到最新”提示；回到底缘时若未溢出直接增量 `insertAllMessages` 补齐，溢出才调用 `reset_to_latest`；
 - 时间线滚动条沿用 Flyer Chat 列表从 Flutter 滚动配置获得的桌面滚动条。用户滚动时显示滑块，停止后自动淡出，使用同一个列表滚动控制器。
-- 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，`wait` 与 `sleep` 共用适配器管线）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，包括模型重试断连倒计时，零触碰主时间线）。
+- 保留全部内置工具适配器（`timeline/tools/items/` 独立实现 + `tool_item_registry.dart` 集中索引，含 `collaboration/` 下全部子智能体协作工具适配器，未知工具回退 `generic@1`，旧工具记录可用历史呈现或通用组件读取）、工作组成员统一注册分派（`timeline/work_group/` 独立实现 + `WorkGroupMemberRegistry` + `WorkGroupMemberView`，供实时状态栏与历史已封存工作组共用）、单条未知/损坏 `payload_json` 原地降级回退、待确认 Plan 摘要卡、交互表单/回执、发送临时回显结算（按 `input_id` 消费 `InputPresented`）、子智能体只读底栏、以及底部 `LiveStatusBar`（直连 `LiveStatusSnapshot`，包括模型重试断连倒计时，零触碰主时间线）。

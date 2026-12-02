@@ -94,7 +94,7 @@ void main() {
         f.tool(
           0,
           id: 'fixture-call-0',
-          name: 'anywork_exec_command',
+          name: 'anywork_exec',
           rawInput: f.raw(arguments),
           rawOutput: const AcpJsonNull(),
         ),
@@ -106,9 +106,10 @@ void main() {
           'pid': 4242,
           'callerAgentId': 'fixture-agent',
           'hostCallId': 'original-host-call',
-          'toolId': 'anywork_exec_command',
+          'toolId': 'anywork_exec',
           'arguments': arguments,
-          'value': {
+          'content': <Object?>[],
+          'data': {
             'diagnostic': {'cwd': cwd},
           },
           'isError': true,
@@ -153,12 +154,7 @@ void main() {
       for (final (raw, state, type) in samples) {
         final fixture = await f.Fixture.open();
         final trace = await fixture.calls([
-          f.tool(
-            0,
-            id: 'input-shape',
-            name: 'anywork_exec_command',
-            rawInput: raw,
-          ),
+          f.tool(0, id: 'input-shape', name: 'anywork_exec', rawInput: raw),
         ]);
         final diagnostic = trace
             .diagnostics(safeCommands: {}, markers: {})

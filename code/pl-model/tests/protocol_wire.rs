@@ -1953,17 +1953,6 @@ async fn responses_function_call_has_stable_item_and_call_id() {
 }
 
 #[tokio::test]
-async fn zhipu_responses_repairs_bare_wait_enums_in_stream_and_terminal_replay() {
-    assert_zhipu_responses_tool_argument_repair(
-        "glm-5.4",
-        "wait",
-        r#"{"kind":task,"mode":all,"refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#,
-        r#"{"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}],"timeoutMs":115000}"#,
-    )
-    .await;
-}
-
-#[tokio::test]
 async fn zhipu_responses_decodes_stringified_discovery_selection_in_stream_and_terminal_replay() {
     assert_zhipu_responses_tool_argument_repair(
         "glm-5.3-flash",

@@ -396,7 +396,6 @@ impl StudioThreadFactory {
             &request.id,
             &profile.route,
             &profile.config,
-            prepared_tools.hosted,
             super::native_assembly::NativeModelAvailability::Bind,
         )?;
         let spec = Self::compose_native_spec(super::native_assembly::NativeSpecParts {

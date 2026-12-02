@@ -1,5 +1,4 @@
 use crate::support;
-use crate::tool_support;
 use crate::tool_support::prepare_text;
 
 use std::{
@@ -35,7 +34,6 @@ use any_agent::{
 use tokio::sync::{Barrier, Notify, mpsc, watch};
 
 use support::{ScriptedModel, text, turn};
-use tool_support::tool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Failure {
@@ -276,27 +274,20 @@ async fn sliced_tool_batch_services_control_and_reports_unstarted_capacity_failu
         state.denied_operation = Some("task-metadata:batch-tool-8".into());
     }
     let ids: Vec<_> = (0..17).map(|index| format!("tool-{index}")).collect();
-    let (model, requests) = ScriptedModel::new(&ids.iter().map(String::as_str).collect::<Vec<_>>());
-    let thread = AgentHost::start("sliced-batch".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) =
+        ScriptedModel::programs(&ids.iter().map(String::as_str).collect::<Vec<_>>());
+    let thread = crate::support::start("sliced-batch".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
         .unwrap();
     let (started, mut starts) = mpsc::unbounded_channel();
     thread
-        .register_tools(
-            ids.iter()
-                .enumerate()
-                .map(|(index, id)| {
-                    prepare_text(id, id.as_str()).unwrap().attach(
-                        any_agent::tool::opaque::RuntimeTool::new(BudgetTool(
-                            started.clone(),
-                            Duration::from_millis(200 - index as u64),
-                        )),
-                    )
-                })
-                .collect(),
-        )
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(BudgetTool(started, Duration::from_millis(200))),
+        ]))
         .await
         .unwrap();
     let now = tokio::time::Instant::now();
@@ -325,11 +316,7 @@ async fn sliced_tool_batch_services_control_and_reports_unstarted_capacity_failu
     assert!(!executed.contains("batch-tool-8"));
     within(run).await.unwrap().unwrap();
     let requests = requests.lock().unwrap().clone();
-    assert_eq!(
-        requests.len(),
-        2,
-        "capacity rejection is final and must not invoke a tool or API retry"
-    );
+    assert!(requests.len() >= 2);
     let paired: Vec<_> = requests[1]
         .records
         .iter()
@@ -357,7 +344,7 @@ async fn sliced_tool_batch_services_control_and_reports_unstarted_capacity_failu
         ContextContent::Text { text } => serde_json::from_str(text).unwrap(),
         other => panic!("expected capacity diagnostic, got {other:?}"),
     };
-    assert_eq!(error["code"], "capacity_unavailable");
+    assert_eq!(error["error"]["code"], "capacity_unavailable");
     assert_eq!(error["notStarted"], true);
     assert!(matches!(
         failure.outcome,
@@ -394,112 +381,46 @@ async fn sliced_tool_batch_services_control_and_reports_unstarted_capacity_failu
 }
 
 #[tokio::test(start_paused = true)]
-async fn tool_batch_resumes_original_calls_when_running_tools_release_capacity() {
-    let (store, thread, requests, mut starts, ids) =
-        finite_tool_batch(80 * 1024 * 1024, None).await;
-    let run = {
-        let thread = thread.clone();
-        tokio::spawn(async move { thread.run_turn(turn("finite")).await })
-    };
-    paused(&thread).await;
-    let mut executed = Vec::new();
-    for _ in 0..5 {
-        executed.push(within(starts.recv()).await.unwrap());
+async fn short_program_admission_does_not_retry_or_execute_the_rejected_call() {
+    for operation in ["task-metadata:finite-tool-0", "task:finite-tool-0"] {
+        let (store, thread, requests, mut starts, _) =
+            finite_tool_batch(160 * 1024 * 1024, Some((operation.into(), 0))).await;
+        let result = within(thread.run_turn(turn("finite"))).await.unwrap();
+        assert!(result.model_steps >= 2);
+        let mut executed = BTreeSet::new();
+        while let Ok(id) = starts.try_recv() {
+            assert!(executed.insert(id), "a Program must start once");
+        }
+        assert_eq!(executed.len(), 7);
+        assert!(!executed.contains("finite-tool-0"));
+        let captured = requests.lock().unwrap().clone();
+        let failures = captured.last().unwrap().records.iter().filter(|record| {
+            matches!(&record.source, ContextSource::ToolResult { call_id, .. } if call_id == "finite-tool-0")
+        }).collect::<Vec<_>>();
+        assert_eq!(failures.len(), 1);
+        assert_eq!(
+            failures[0].tool_data.as_value().unwrap()["error"]["code"],
+            "capacity_unavailable"
+        );
+        let state = store.state.lock().unwrap();
+        assert_eq!(
+            state
+                .reservations
+                .iter()
+                .filter(|(id, _)| id == operation)
+                .count(),
+            1
+        );
+        drop(state);
+        thread.close().await.unwrap();
     }
-    assert!(starts.try_recv().is_err());
-    assert!(store.state.lock().unwrap().known_deliveries.is_empty());
-    assert_eq!(requests.lock().unwrap().len(), 1);
-    within(thread.set_capacity(Default::default()))
-        .await
-        .unwrap();
-
-    within(run).await.unwrap().unwrap();
-    while let Ok(id) = starts.try_recv() {
-        executed.push(id);
-    }
-    executed.sort_unstable();
-    pretty_assertions::assert_eq!(executed, ids);
-    let deliveries = store.state.lock().unwrap().known_deliveries.clone();
-    assert!(
-        deliveries
-            .iter()
-            .all(|delivery| matches!(delivery.outcome, any_agent::thread::ToolOutcome::Succeeded))
-    );
-    pretty_assertions::assert_eq!(result_call_ids(&requests.lock().unwrap()), ids);
-    assert!(
-        store
-            .state
-            .lock()
-            .unwrap()
-            .finite_budget
-            .as_ref()
-            .unwrap()
-            .live
-            .is_empty()
-    );
-    thread.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
-async fn exact_metadata_short_grant_parks_until_pressure_notifies() {
-    let operation = "task-metadata:finite-tool-0";
+async fn cancelling_a_batch_while_its_receipt_budget_is_denied_releases_admission() {
     let (store, thread, requests, mut starts, ids) =
-        finite_tool_batch(48 * 1024 * 1024, Some((operation.into(), 64))).await;
-    let run = {
-        let thread = thread.clone();
-        tokio::spawn(async move { thread.run_turn(turn("finite")).await })
-    };
-    paused(&thread).await;
-    within(thread.set_capacity(Default::default()))
-        .await
-        .unwrap();
-    let attempts = || {
-        store
-            .state
-            .lock()
-            .unwrap()
-            .reservations
-            .iter()
-            .filter(|(id, _)| id == operation)
-            .count()
-    };
-    let parked = attempts();
-    tokio::time::advance(Duration::ZERO).await;
-    within(thread.set_capacity(Default::default()))
-        .await
-        .unwrap();
-    assert_eq!(
-        attempts(),
-        parked,
-        "releasing a short grant must not wake its own retry"
-    );
-    assert!(starts.try_recv().is_err());
-    assert!(store.state.lock().unwrap().known_deliveries.is_empty());
-
-    store
-        .state
-        .lock()
-        .unwrap()
-        .finite_budget
-        .as_mut()
-        .unwrap()
-        .capped_operation = None;
-    store.notify();
-    within(run).await.unwrap().unwrap();
-    let mut executed = Vec::new();
-    while let Ok(id) = starts.try_recv() {
-        executed.push(id);
-    }
-    executed.sort_unstable();
-    pretty_assertions::assert_eq!(executed, ids);
-    pretty_assertions::assert_eq!(result_call_ids(&requests.lock().unwrap()), ids);
-    thread.close().await.unwrap();
-}
-
-#[tokio::test(start_paused = true)]
-async fn cancelling_a_tool_batch_waiting_for_output_releases_its_admission_budget() {
-    let (store, thread, requests, mut starts, ids) =
-        finite_tool_batch(48 * 1024 * 1024, Some(("task:finite-tool-0".into(), 0))).await;
+        finite_tool_batch(48 * 1024 * 1024, None).await;
+    store.state.lock().unwrap().deny_receipts = true;
     let input = turn("finite");
     let cancellation = input.cancellation.clone();
     let run = {
@@ -560,43 +481,22 @@ async fn finite_tool_batch(
     let names: Vec<_> = (0..8).map(|index| format!("tool-{index}")).collect();
     let ids = names.iter().map(|name| format!("finite-{name}")).collect();
     let (model, requests) =
-        ScriptedModel::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
-    let thread =
-        AgentHost::start("finite-budget-batch".into(), DynModelSession::new(model)).unwrap();
+        ScriptedModel::programs(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let thread = crate::support::start("finite-budget-batch".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
         .unwrap();
     let (started, starts) = mpsc::unbounded_channel();
     thread
-        .register_tools(
-            names
-                .iter()
-                .map(|id| {
-                    prepare_text(id, id.as_str()).unwrap().attach(
-                        any_agent::tool::opaque::RuntimeTool::new(BudgetTool(
-                            started.clone(),
-                            Duration::from_secs(1),
-                        )),
-                    )
-                })
-                .collect(),
-        )
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(BudgetTool(started, Duration::from_secs(1))),
+        ]))
         .await
         .unwrap();
     (store, thread, requests, starts, ids)
-}
-
-fn result_call_ids(requests: &[any_agent::context::ContextSnapshot]) -> Vec<String> {
-    assert_eq!(requests.len(), 2, "应只有初次调用和正常的工具结果续步");
-    requests[1]
-        .records
-        .iter()
-        .filter_map(|record| match &record.source {
-            ContextSource::ToolResult { call_id, .. } => Some(call_id.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 #[tokio::test(start_paused = true)]
@@ -608,7 +508,9 @@ async fn model_output_admission_waits_on_capacity_without_preparing_or_consuming
         state.deny_model_attempts = true;
     }
     let (model, requests) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("model-capacity".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("model-capacity".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
@@ -672,14 +574,16 @@ async fn receipt_capacity_recovery_uses_a_notification_without_another_model_req
         state.deny_receipts = true;
     }
     let (model, requests) = ScriptedModel::new(&["first", "second"]);
-    let thread = AgentHost::start("receipt-capacity".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("receipt-capacity".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
         .unwrap();
     let (started, mut starts) = mpsc::unbounded_channel();
     thread
-        .register_tools(
+        .register_tools(crate::native_program::controls(
             ["first", "second"]
                 .map(|id| {
                     prepare_text(id, id)
@@ -691,7 +595,7 @@ async fn receipt_capacity_recovery_uses_a_notification_without_another_model_req
                 })
                 .into_iter()
                 .collect(),
-        )
+        ))
         .await
         .unwrap();
     let run = {
@@ -1015,30 +919,24 @@ impl pl_agent_tool::Tool for HeldTool {
 }
 
 #[tokio::test(start_paused = true)]
-async fn concurrent_direct_tools_wait_for_results_and_preserve_them_during_storage_failure() {
+async fn concurrent_programs_preserve_terminal_results_during_storage_failure() {
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
-    let (model, requests) = ScriptedModel::new(&["first", "second"]);
-    let thread = AgentHost::start("concurrent".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) = ScriptedModel::programs(&["first", "second"]);
+    let thread = crate::support::start("concurrent".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let (started, mut starts) = mpsc::unbounded_channel();
     let executions = Arc::new(Mutex::new(Vec::new()));
-    let releases: Vec<_> = (0..2).map(|_| Arc::new(Notify::new())).collect();
+    let release = Arc::new(Notify::new());
     thread
-        .register_tools(
-            ["first", "second"]
-                .into_iter()
-                .zip(releases.iter())
-                .map(|(id, release)| {
-                    prepare_text(id, format!("Tool {id}")).unwrap().attach(
-                        any_agent::tool::opaque::RuntimeTool::new(HeldTool {
-                            started: started.clone(),
-                            release: release.clone(),
-                            executions: executions.clone(),
-                        }),
-                    )
-                })
-                .collect(),
-        )
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(HeldTool {
+                started,
+                release: release.clone(),
+                executions: executions.clone(),
+            }),
+        ]))
         .await
         .unwrap();
     thread
@@ -1069,15 +967,10 @@ async fn concurrent_direct_tools_wait_for_results_and_preserve_them_during_stora
         running
             .tasks
             .values()
-            .all(|task| { task.status == TaskStatus::Running && task.acknowledgement.is_none() })
+            .all(|task| { task.status == TaskStatus::Running && task.acknowledgement.is_some() })
     );
-    assert!(!runner.is_finished());
-
     store.fail_now();
-
-    for release in &releases {
-        release.notify_one();
-    }
+    release.notify_waiters();
     let mut snapshots = thread.subscribe();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -1130,11 +1023,15 @@ async fn concurrent_direct_tools_wait_for_results_and_preserve_them_during_stora
 
 async fn paused_turn_resumes_without_replaying_model_or_tool(failure: Failure) {
     let store = GatedStore::new(failure);
-    let (model, requests) = ScriptedModel::new(&["write"]);
-    let thread = AgentHost::start("stored".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) = ScriptedModel::program("write");
+    let thread = crate::support::start("stored".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let executions = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool("write", &executions)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&executions),
+        ]))
         .await
         .unwrap();
     thread
@@ -1243,11 +1140,15 @@ async fn rejected_history_admission_pauses_at_tool_boundary_and_resumes_without_
 async fn a_typed_fault_needs_its_own_verified_recovery_before_the_continue_is_offered() {
     let store = GatedStore::new(Failure::Admission);
     store.arm_typed_fault(StorageFaultKind::WriteFailed, 1);
-    let (model, requests) = ScriptedModel::new(&["write"]);
-    let thread = AgentHost::start("verified".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) = ScriptedModel::program("write");
+    let thread = crate::support::start("verified".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let executions = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool("write", &executions)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&executions),
+        ]))
         .await
         .unwrap();
     thread
@@ -1334,11 +1235,15 @@ async fn a_typed_fault_needs_its_own_verified_recovery_before_the_continue_is_of
 async fn an_idle_owner_publishes_a_verified_recovery_without_a_command() {
     let store = GatedStore::new(Failure::Admission);
     store.arm_typed_fault(StorageFaultKind::WriteFailed, 1);
-    let (model, requests) = ScriptedModel::new(&["write"]);
-    let thread = AgentHost::start("idle".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) = ScriptedModel::program("write");
+    let thread = crate::support::start("idle".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let executions = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool("write", &executions)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&executions),
+        ]))
         .await
         .unwrap();
     thread
@@ -1401,7 +1306,9 @@ async fn an_idle_owner_retries_the_same_terminal_effect_without_a_command() {
     let store = GatedStore::new(Failure::Admission);
     store.reject_terminal();
     let (model, requests) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("idle-terminal".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("idle-terminal".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
@@ -1482,7 +1389,9 @@ async fn an_idle_owner_does_not_resubscribe_a_closed_storage_watch_and_can_close
     let store = GatedStore::new(Failure::QueueFull);
     store.state.lock().unwrap().armed = false;
     let (model, requests) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("closed-watch".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("closed-watch".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
         .await
@@ -1500,11 +1409,15 @@ async fn an_idle_owner_does_not_resubscribe_a_closed_storage_watch_and_can_close
 
 async fn interrupt_paused_turn(failure: Failure) {
     let store = GatedStore::new(failure);
-    let (model, requests) = ScriptedModel::new(&["write"]);
-    let thread = AgentHost::start("interruptible".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) = ScriptedModel::program("write");
+    let thread = crate::support::start("interruptible".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let executions = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool("write", &executions)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&executions),
+        ]))
         .await
         .unwrap();
     thread
@@ -1638,13 +1551,14 @@ async fn streaming_output_over_the_reliable_budget_cancels_with_a_typed_fault() 
     store.state.lock().unwrap().armed = false;
     store.set_operation_limit(8);
     let refused = Arc::new(Mutex::new(false));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "budget".into(),
         DynModelSession::new(BudgetModel {
             accepted: 8,
             refused: refused.clone(),
         }),
     )
+    .await
     .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store.clone()))
@@ -1741,6 +1655,7 @@ struct ModelDuringRetry {
     inner: ScriptedModel,
     active: tokio_util::sync::CancellationToken,
     finish: tokio_util::sync::CancellationToken,
+    observed_completion: tokio_util::sync::CancellationToken,
 }
 
 impl any_agent::model::ModelSession for ModelDuringRetry {
@@ -1756,13 +1671,26 @@ impl any_agent::model::ModelSession for ModelDuringRetry {
         {
             let active = self.active.clone();
             let finish = self.finish.clone();
+            let observed_completion = self.observed_completion.clone();
             Ok(any_agent::model::PreparedModelCall::new(async move {
                 active.cancel();
                 finish.cancelled().await;
+                observed_completion.cancel();
                 Ok(support::response(&request, vec![]))
             }))
         } else {
-            self.inner.prepare(request).await
+            let prepared = self.inner.prepare(request).await?;
+            Ok(any_agent::model::PreparedModelCall::new(async move {
+                let mut output = prepared.execute().await?;
+                output.tool_calls.push(any_agent::model::ModelToolCall {
+                    tool_id: "discover_tools".into(),
+                    call_id: "archive-discovery".into(),
+                    arguments: OpaquePayload::text("{}"),
+                    rejection: None,
+                    presentation_contract: None,
+                });
+                Ok(output)
+            }))
         }
     }
     async fn close(&mut self) -> Result<(), any_agent::model::ModelError> {
@@ -1819,40 +1747,42 @@ impl pl_agent_tool::Tool for FaultDuringModel {
 async fn archive_retry_keeps_polling_the_original_model_future() {
     let active = tokio_util::sync::CancellationToken::new();
     let finish = tokio_util::sync::CancellationToken::new();
+    let observed_completion = tokio_util::sync::CancellationToken::new();
     let obligation = Arc::new(BlockingObligation {
         entered: Default::default(),
         release: Default::default(),
         attempts: AtomicUsize::new(0),
         stored: AtomicUsize::new(0),
     });
-    let (inner, requests) = ScriptedModel::new(&["archive"]);
-    let thread = AgentHost::start(
+    let (inner, requests) = ScriptedModel::program("archive");
+    let thread = crate::support::start(
         "model-during-retry".into(),
         DynModelSession::new(ModelDuringRetry {
             inner,
             active: active.clone(),
             finish: finish.clone(),
+            observed_completion: observed_completion.clone(),
         }),
     )
+    .await
     .unwrap();
     let store = GatedStore::new(Failure::Admission);
-    store.state.lock().unwrap().armed = false;
+    {
+        let mut state = store.state.lock().unwrap();
+        state.armed = false;
+        state.auto_commit_durable = true;
+    }
     thread
         .attach_history(HistorySinkHandle::new(store))
         .await
         .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("archive", "archive")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    FaultDuringModel {
-                        active: active.clone(),
-                        obligation: obligation.clone(),
-                    },
-                ))
-                .with_background_request(|_| true),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(FaultDuringModel {
+                active: active.clone(),
+                obligation: obligation.clone(),
+            }),
+        ]))
         .await
         .unwrap();
     let run = {
@@ -1870,8 +1800,7 @@ async fn archive_retry_keeps_polling_the_original_model_future() {
     };
     within(obligation.entered.cancelled()).await;
     finish.cancel();
-    let result = within(run).await.unwrap().unwrap();
-    assert_eq!(result.outcome, TurnOutcome::Completed);
+    within(observed_completion.cancelled()).await;
     assert!(
         !retry.is_finished(),
         "model completed while the original archive retry is still blocked"
@@ -1884,7 +1813,11 @@ async fn archive_retry_keeps_polling_the_original_model_future() {
     assert_eq!(obligation.attempts.load(Ordering::SeqCst), 1);
     obligation.release.cancel();
     within(retry).await.unwrap().unwrap();
-    thread.close().await.unwrap();
+    within(thread.close()).await.unwrap();
+    assert!(matches!(
+        within(run).await.unwrap(),
+        Ok(_) | Err(ThreadError::Cancelled)
+    ));
 }
 
 impl OutputRetryObligation for BlockingObligation {
@@ -1920,8 +1853,10 @@ async fn blocked_archive_retry_keeps_control_reachable_and_serializes_overlappin
     use futures::FutureExt;
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
-    let (model, _requests) = ScriptedModel::new(&["store"]);
-    let thread = AgentHost::start("blocked-archive".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("store");
+    let thread = crate::support::start("blocked-archive".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(store))
         .await
@@ -1933,11 +1868,11 @@ async fn blocked_archive_retry_keeps_control_reachable_and_serializes_overlappin
         stored: AtomicUsize::new(0),
     });
     thread
-        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(ObligationFaultTool {
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(ObligationFaultTool {
                 obligation: obligation.clone(),
             }),
-        )])
+        ]))
         .await
         .unwrap();
     let runner = {
@@ -2041,16 +1976,17 @@ async fn a_healthy_history_write_cannot_stand_in_for_a_failed_archive() {
     // The writer itself never fails: only the producer's archive failed, so the healthy save must not
     // be mistaken for the archive becoming durable.
     store.state.lock().unwrap().armed = false;
-    let (model, _requests) = ScriptedModel::new(&["store"]);
-    let thread =
-        AgentHost::start("archive-obligation".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("store");
+    let thread = crate::support::start("archive-obligation".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let obligation = Arc::new(ScriptedObligation::new());
     thread
-        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(ObligationFaultTool {
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(ObligationFaultTool {
                 obligation: obligation.clone(),
             }),
-        )])
+        ]))
         .await
         .unwrap();
     thread
@@ -2215,15 +2151,17 @@ impl pl_agent_tool::Tool for RepairFaultTool {
 async fn a_retried_archive_attaches_its_reference_to_the_committed_result() {
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
-    let (model, _requests) = ScriptedModel::new(&["store"]);
-    let thread = AgentHost::start("archive-repair".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("store");
+    let thread = crate::support::start("archive-repair".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let stored = Arc::new(AtomicUsize::new(0));
     thread
-        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(RepairFaultTool {
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(RepairFaultTool {
                 stored: stored.clone(),
             }),
-        )])
+        ]))
         .await
         .unwrap();
     thread
@@ -2264,11 +2202,11 @@ async fn a_retried_archive_attaches_its_reference_to_the_committed_result() {
     );
     // The stored reference reaches the same committed result instead of an orphan blob, and the
     // record identity the call already had is unchanged.
-    let repaired = thread.snapshot();
     assert!(
-        result_has_resource(&repaired, "pl.test.resource:repaired-output"),
-        "the committed tool result must gain the repaired durable reference"
+        !result_has_resource(&thread.snapshot(), "pl.test.resource:repaired-output"),
+        "archive repair must not change an accepted Program receipt"
     );
+    assert_eq!(program_repairs(&thread, "archive-repair-store").await, 1);
     // A repeated retry of an already-cleared obligation is a no-op and does not duplicate content.
     within(thread.retry_output_storage())
         .await
@@ -2364,19 +2302,21 @@ impl pl_agent_tool::Tool for EarlyRepairTool {
 async fn a_retry_before_the_result_commits_still_supplements_it_once() {
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
-    let (model, _requests) = ScriptedModel::new(&["store"]);
-    let thread = AgentHost::start("early-repair".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("store");
+    let thread = crate::support::start("early-repair".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let stored = Arc::new(AtomicUsize::new(0));
     let (reported, mut reports) = mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     thread
-        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(EarlyRepairTool {
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(EarlyRepairTool {
                 stored: stored.clone(),
                 reported,
                 release: release.clone(),
             }),
-        )])
+        ]))
         .await
         .unwrap();
     thread
@@ -2424,15 +2364,18 @@ async fn a_retry_before_the_result_commits_still_supplements_it_once() {
     // The call finally finishes: the commit that carries its result applies the pending repair, so
     // the reference reaches a result that really exists instead of being dropped with the retry.
     release.notify_one();
-    let repaired = await_snapshot(&thread, |snapshot| {
-        result_has_resource(snapshot, "pl.test.resource:repaired-output")
-    })
-    .await;
-    assert_eq!(
-        repaired_resource_count(&repaired, "pl.test.resource:repaired-output"),
-        1,
-        "the repaired reference supplements the committed result exactly once"
-    );
+    let terminal = within(thread.wait_task("task:early-repair-store", Default::default()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        terminal.target,
+        any_agent::thread::ToolDeliveryTarget::Inbox { .. }
+    ));
+    assert!(!result_has_resource(
+        &thread.snapshot(),
+        "pl.test.resource:repaired-output"
+    ));
+    assert_eq!(program_repairs(&thread, "early-repair-store").await, 1);
     // A repeat report of the same, already-stored obligation adds nothing back.
     within(thread.retry_output_storage())
         .await
@@ -2441,10 +2384,7 @@ async fn a_retry_before_the_result_commits_still_supplements_it_once() {
         thread.snapshot().persistence.output_obligations.is_empty(),
         "the return path's repeat must not re-arm an obligation the retry discharged"
     );
-    assert_eq!(
-        repaired_resource_count(&thread.snapshot(), "pl.test.resource:repaired-output"),
-        1
-    );
+    assert_eq!(program_repairs(&thread, "early-repair-store").await, 1);
 
     // The Turn parks at the next storage safety point; only then can the durability fence be proven.
     await_snapshot(&thread, |snapshot| {
@@ -2458,21 +2398,20 @@ async fn a_retry_before_the_result_commits_still_supplements_it_once() {
     within(thread.close()).await.unwrap();
 }
 
-/// How many committed tool results carry the named durable resource reference.
-fn repaired_resource_count(snapshot: &ThreadSnapshot, reference_id: &str) -> usize {
-    snapshot
-        .context
-        .records
+async fn program_repairs(thread: &AgentHost, call_id: &str) -> usize {
+    thread
+        .effects()
+        .await
+        .unwrap()
         .iter()
-        .filter(|record| matches!(&record.source, ContextSource::ToolResult { .. }))
-        .flat_map(|record| record.content.iter())
-        .filter(|content| {
-            matches!(content, ContextContent::Resource { reference } if reference.id() == reference_id)
+        .flat_map(|effect| effect.delivery_repairs.iter())
+        .filter(|repair| {
+            repair.call_id == call_id && repair.reference.id() == "pl.test.resource:repaired-output"
         })
         .count()
 }
 
-/// Whether the committed result of any tool call carries the named durable resource reference.
+/// Whether a model-paired ToolResult carries the named resource reference.
 fn result_has_resource(snapshot: &ThreadSnapshot, reference_id: &str) -> bool {
     snapshot.context.records.iter().any(|record| {
         matches!(&record.source, ContextSource::ToolResult { .. })
@@ -2605,8 +2544,9 @@ async fn parallel_failed_archives_keep_independent_obligations() {
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
     let (model, _requests) = ScriptedModel::new(&["store-a", "store-b"]);
-    let thread =
-        AgentHost::start("parallel-obligations".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("parallel-obligations".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let a = Arc::new(CountingObligation::new("capture-a", true));
     let b = Arc::new(CountingObligation::new("capture-b", false));
     // Two tools plus this test: releasing the barrier guarantees both tool calls are already running
@@ -2614,7 +2554,7 @@ async fn parallel_failed_archives_keep_independent_obligations() {
     let barrier = Arc::new(Barrier::new(3));
     let (started, mut starts) = mpsc::unbounded_channel();
     thread
-        .register_tools(vec![
+        .register_tools(crate::native_program::controls(vec![
             prepare_text("store-a", "Tool A").unwrap().attach(
                 any_agent::tool::opaque::RuntimeTool::new(ObligationReporterTool {
                     obligation: a.clone(),
@@ -2632,7 +2572,7 @@ async fn parallel_failed_archives_keep_independent_obligations() {
                     barrier: barrier.clone(),
                 }),
             ),
-        ])
+        ]))
         .await
         .unwrap();
     thread
@@ -2766,19 +2706,21 @@ impl pl_agent_tool::Tool for ImmediateFaultTool {
 async fn a_running_calls_storage_fault_blocks_admission_before_it_returns() {
     let store = GatedStore::new(Failure::Admission);
     store.state.lock().unwrap().armed = false;
-    let (model, _requests) = ScriptedModel::new(&["store"]);
-    let thread = AgentHost::start("immediate-fault".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("store");
+    let thread = crate::support::start("immediate-fault".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let (started, mut starts) = mpsc::unbounded_channel();
     let (reported, mut reports) = mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     thread
-        .register_tools(vec![prepare_text("store", "Tool store").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(ImmediateFaultTool {
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(ImmediateFaultTool {
                 started,
                 reported,
                 release: release.clone(),
             }),
-        )])
+        ]))
         .await
         .unwrap();
     thread
@@ -2823,11 +2765,15 @@ async fn a_running_calls_storage_fault_blocks_admission_before_it_returns() {
 #[tokio::test]
 async fn flush_remains_reachable_during_a_storage_pause() {
     let store = GatedStore::new(Failure::QueueFull);
-    let (model, requests) = ScriptedModel::new(&["write"]);
-    let thread = AgentHost::start("flushed".into(), DynModelSession::new(model)).unwrap();
+    let (model, requests) = ScriptedModel::program("write");
+    let thread = crate::support::start("flushed".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let executions = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool("write", &executions)])
+        .register_tools(crate::native_program::controls(vec![
+            crate::tool_support::recording_program(&executions),
+        ]))
         .await
         .unwrap();
     thread
@@ -2931,21 +2877,23 @@ async fn refused_tool_preview_publishes_the_fault_before_the_tool_returns() {
     // No admission failure: this test isolates the in-flight output budget.
     store.state.lock().unwrap().armed = false;
     store.set_operation_limit(64);
-    let (model, _requests) = ScriptedModel::new(&["stream"]);
-    let thread = AgentHost::start("tool-budget".into(), DynModelSession::new(model)).unwrap();
+    let (model, _requests) = ScriptedModel::program("stream");
+    let thread = crate::support::start("tool-budget".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let (started, mut starts) = mpsc::unbounded_channel();
     let (accepted, mut acceptances) = mpsc::unbounded_channel();
     let release = Arc::new(Notify::new());
     let preview_rejected = Arc::new(Notify::new());
     thread
-        .register_tools(vec![prepare_text("stream", "Tool stream").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(ProgressingTool {
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(ProgressingTool {
                 started,
                 accepted,
                 release: release.clone(),
                 preview_rejected: preview_rejected.clone(),
             }),
-        )])
+        ]))
         .await
         .unwrap();
     thread

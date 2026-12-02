@@ -32,6 +32,7 @@ pub struct AgentDefinitionControl {
 #[derive(Debug, Default)]
 struct ObservationState {
     attempts: BTreeMap<AgentPhase, usize>,
+    finished: std::collections::BTreeSet<AgentPhase>,
     child_ids: BTreeMap<String, String>,
     child_turns: BTreeMap<AgentPhase, (String, String)>,
 }
@@ -119,7 +120,10 @@ impl AgentDefinitionControl {
         for phase in AgentPhase::ALL {
             let actual = state.attempts.get(phase).copied().unwrap_or(0);
             ensure!(
-                actual == phase.expected_attempts(),
+                state.finished.contains(phase)
+                    && (actual == phase.expected_attempts()
+                        || (phase.child_phase().is_some()
+                            && actual == phase.expected_attempts() - 1)),
                 "Agent phase {phase:?}: {actual}/{} attempts",
                 phase.expected_attempts()
             );
@@ -144,8 +148,14 @@ impl AgentDefinitionControl {
             .lock()
             .map_err(|_| anyhow::anyhow!("Agent observation ledger poisoned"))?;
         let ordinal = state.attempts.get(&phase).copied().unwrap_or(0);
+        if !matches!(phase, AgentPhase::CompactMain | AgentPhase::CompactFeishu) {
+            ensure!(
+                lua::has_native_surface(body),
+                "incorrect Native observation declarations"
+            );
+        }
         ensure!(
-            ordinal < phase.expected_attempts(),
+            !state.finished.contains(&phase) && ordinal < phase.expected_attempts(),
             "extra provider attempt for Agent phase {phase:?}"
         );
         let ObservationState {
@@ -155,6 +165,10 @@ impl AgentDefinitionControl {
         } = &mut *state;
         let reply = plan::reply(phase, ordinal, body, child_ids, child_turns)?;
         state.attempts.insert(phase, ordinal + 1);
+        if matches!(&reply, Reply::Sse(events) if events.iter().any(|event| event["type"] == "response.output_text.delta"))
+        {
+            state.finished.insert(phase);
+        }
         drop(state);
         if ordinal == 0 && phase.is_gated() {
             let Reply::Sse(mut events) = reply else {

@@ -1,7 +1,7 @@
 //! Nonblocking effect admission and storage-pressure accounting for Thread persistence.
 use super::*;
 use futures::future::BoxFuture;
-use std::{fmt, sync::Arc};
+use std::{collections::BTreeSet, fmt, sync::Arc};
 
 #[derive(Debug)]
 pub(super) enum OutputRetryReply {
@@ -9,6 +9,22 @@ pub(super) enum OutputRetryReply {
     /// Another original retry still owns the I/O. Re-enter after it settles, preserving serial
     /// retry semantics without retaining a list of reply waiters.
     Waiting(CancellationToken),
+}
+
+type ArchiveRetryResult = (String, u64, Result<OutputRetryOutcome, ColdStoreError>);
+
+pub(super) struct OutputRetryCompletion {
+    stage: OutputRetryStage,
+    reply: oneshot::Sender<OutputRetryReply>,
+    finished: CancellationToken,
+}
+
+enum OutputRetryStage {
+    Archives(Vec<ArchiveRetryResult>),
+    ColdDeliveries {
+        archive_result: Result<(), ThreadError>,
+        targets: Vec<(String, Result<bool, ThreadError>)>,
+    },
 }
 
 /// Storage-boundary error retains its typed source; it never rolls back a Thread commit.
@@ -76,20 +92,11 @@ impl OutputStorageFault {
     }
 }
 
-/// Durable repair fact a retried producer obligation produces for an already-committed tool result.
+/// Durable resource supplement for an already-committed terminal tool delivery.
 ///
-/// A tool result is committed with the content its producer could project at the time; a failed
-/// archive means it was committed *without* the durable resource reference for its complete output.
-/// When the retry later stores those bytes, the producer names the already-committed call identity
-/// the reference belongs to, so the owner attaches it to that same result instead of creating a
-/// second one — the repaired output keeps one identity. Core never inspects a producer payload to
-/// build the fact: the producer names the identity and the durable reference, and core only appends
-/// the reference to that result's content.
-///
-/// The same typed fact is also the durable supplement the live projection and history writer apply
-/// to the already-projected tool identity, so the reference reaches the product surface (and cold
-/// recovery) rather than only the model-visible context record. It carries no producer structure,
-/// so core never guesses an executor payload.
+/// A retried archive supplies the reference missing from the original delivery. The live projection
+/// and History associate it with that delivery's call identity. The delivery and its model-facing
+/// receipt or completion event retain their original content.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OutputRepair {
@@ -259,6 +266,45 @@ pub const MAX_OPERATION_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub struct DurableToolTask {
     pub task: super::task::TaskRecord,
     pub delivery: Option<ToolDelivery>,
+}
+
+async fn verify_saved_delivery(
+    store: &StorageHandle,
+    thread_id: &str,
+    call_id: &str,
+) -> Result<bool, ThreadError> {
+    let task_id = super::tool_execution::tool_output_operation(call_id);
+    let saved = store
+        .0
+        .read_saved_tool_task(thread_id, &task_id)
+        .await
+        .map_err(|error| ThreadError::Storage(Arc::new(error)))?;
+    let Some(DurableToolTask {
+        task,
+        delivery: Some(delivery),
+    }) = saved
+    else {
+        return Ok(false);
+    };
+    if task.id != task_id
+        || task.call_id != call_id
+        || delivery.call_id != call_id
+        || task.tool_id != delivery.tool_id
+        || task.status != task::TaskStatus::from_outcome(&delivery.outcome)
+        || task
+            .invocation
+            .as_ref()
+            .is_some_and(|call| call.call_id != task.call_id || call.tool_id != task.tool_id)
+        || match &delivery.target {
+            ToolDeliveryTarget::Nested { parent_call_id } => {
+                task.parent_call_id.as_ref() != Some(parent_call_id)
+            }
+            _ => task.parent_call_id.is_some() && task.kind != task::TaskKind::Process,
+        }
+    {
+        return Err(ThreadError::InvalidIdentity);
+    }
+    Ok(true)
 }
 
 pub(crate) trait ErasedStorage: Send + Sync + fmt::Debug {
@@ -530,9 +576,7 @@ impl Owner {
                 generation: self.state.persistence.fault_generation,
             });
         }
-        // A repair whose committed result is not resident yet is an owed fact of the same kind: the
-        // reference the retry stored is not on the result the product projects, so the pause stays
-        // until the commit that carries the result applies it.
+        // The pause stays until the resource supplement has a committed terminal delivery.
         if !self.pending_output_repairs.is_empty() {
             return Err(ThreadError::StorageRecoveryUnverified {
                 generation: self.state.persistence.fault_generation,
@@ -563,19 +607,16 @@ impl Owner {
         Ok(())
     }
 
-    /// Re-runs the accepted output the current fault owes and clears the obligation on success.
+    /// Retries the current fault's archives and verifies the terminal targets of pending repairs.
     ///
     /// This is the explicit retry behind the pause: it re-saves the exact bytes the producer kept —
-    /// a capture fragment on disk, an archive source — under their stable identity, so it is not a
-    /// tool rerun and a repeated call is idempotent. A successful retry only clears the obligation;
-    /// the generation, the backend verdict and the durability fence are still verified by
-    /// [`Self::resume_storage`], so the pause is never released by the retry alone. Without an owed
-    /// obligation the call is a no-op, so an idempotent caller can always retry safely.
+    /// a capture fragment on disk, an archive source — under their stable identity. A retry of a
+    /// failed terminal lookup keeps the stored reference and repeats only the lookup. The fault
+    /// generation, backend verdict and durability fence are still verified by [`Self::resume_storage`].
     ///
     /// # Errors
-    /// Returns the retry's own typed storage failure (the obligation stays owed), or
-    /// [`ThreadError::StorageRecoveryUnverified`] when the attached backend cannot own the
-    /// obligation at all, so the caller learns the retry could not have stored those bytes.
+    /// Returns the archive or History lookup failure. [`ThreadError::StorageRecoveryUnverified`]
+    /// means the backend cannot retry the archive or has no committed delivery for the repair.
     pub(super) fn start_output_retry(&mut self, reply: oneshot::Sender<OutputRetryReply>) {
         if let Some(active) = &self.output_retry_active {
             let _ = reply.send(OutputRetryReply::Waiting(active.clone()));
@@ -598,17 +639,80 @@ impl Owner {
                     break;
                 }
             }
-            super::execution::MaintenanceCompletion::OutputRetry {
-                results,
+            super::execution::MaintenanceCompletion::OutputRetry(OutputRetryCompletion {
+                stage: OutputRetryStage::Archives(results),
                 reply,
                 finished,
-            }
+            })
         }));
     }
 
-    pub(super) fn finish_output_retry(
+    pub(super) fn finish_output_retry(&mut self, completion: OutputRetryCompletion) {
+        let OutputRetryCompletion {
+            stage,
+            reply,
+            finished,
+        } = completion;
+        let result = match stage {
+            OutputRetryStage::Archives(results) => {
+                let archive_result = self.accept_retried_archives(results);
+                // In-flight authors will flush their queued repairs in the terminal commit.
+                // Everything else still pending needs proof from History, outside the Owner.
+                let targets: Vec<_> = self
+                    .pending_output_repairs
+                    .keys()
+                    .filter(|id| {
+                        !self
+                            .executing_authorities
+                            .contains_key(&super::tool_execution::tool_output_operation(id))
+                    })
+                    .cloned()
+                    .collect();
+                if let Some(store) = self.cold.clone().filter(|_| !targets.is_empty())
+                    && !self.interrupt.is_deleting()
+                {
+                    self.publish_snapshot();
+                    let thread_id = self.id.clone();
+                    self.maintenance.push(Box::pin(async move {
+                        let mut verified = Vec::with_capacity(targets.len());
+                        for call_id in targets {
+                            let result = verify_saved_delivery(&store, &thread_id, &call_id).await;
+                            verified.push((call_id, result));
+                        }
+                        super::execution::MaintenanceCompletion::OutputRetry(
+                            OutputRetryCompletion {
+                                stage: OutputRetryStage::ColdDeliveries {
+                                    archive_result,
+                                    targets: verified,
+                                },
+                                reply,
+                                finished,
+                            },
+                        )
+                    }));
+                    return;
+                }
+                archive_result
+            }
+            OutputRetryStage::ColdDeliveries {
+                archive_result,
+                targets,
+            } => {
+                let repair_result = self.apply_cold_output_repairs(targets);
+                archive_result.and(repair_result)
+            }
+        };
+        self.admit_cold();
+        self.refresh_storage_pressure();
+        self.publish_snapshot();
+        self.output_retry_active = None;
+        let _ = reply.send(OutputRetryReply::Finished(result));
+        finished.cancel();
+    }
+
+    fn accept_retried_archives(
         &mut self,
-        results: Vec<(String, u64, Result<OutputRetryOutcome, ColdStoreError>)>,
+        results: Vec<ArchiveRetryResult>,
     ) -> Result<(), ThreadError> {
         let mut unsupported = false;
         let mut failure = None;
@@ -643,13 +747,8 @@ impl Owner {
                 }
             }
         }
-        if !repairs.is_empty() {
-            self.apply_output_repairs(repairs)?;
-        }
         self.sync_output_obligation_state();
-        self.admit_cold();
-        self.refresh_storage_pressure();
-        self.publish_snapshot();
+        self.apply_output_repairs(repairs)?;
         if let Some(error) = failure {
             return Err(error);
         }
@@ -659,6 +758,41 @@ impl Owner {
             });
         }
         Ok(())
+    }
+
+    fn apply_cold_output_repairs(
+        &mut self,
+        targets: Vec<(String, Result<bool, ThreadError>)>,
+    ) -> Result<(), ThreadError> {
+        if self.interrupt.is_deleting() {
+            return Ok(());
+        }
+        let mut verified = BTreeSet::new();
+        let mut failure = None;
+        for (call_id, result) in targets {
+            if !self.pending_output_repairs.contains_key(&call_id)
+                || self.has_committed_delivery(&call_id)
+            {
+                continue;
+            }
+            match result {
+                Ok(true) => {
+                    verified.insert(call_id);
+                }
+                Ok(false) => {
+                    failure.get_or_insert(ThreadError::StorageRecoveryUnverified {
+                        generation: self.state.persistence.fault_generation,
+                    });
+                }
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        if self.stage_output_repairs(&verified) {
+            self.publish()?;
+        }
+        failure.map_or(Ok(()), Err)
     }
 
     /// Reserves the reliable output quota of one operation at a storage safety point.
@@ -824,14 +958,7 @@ impl Owner {
         self.state.persistence.output_obligations = states;
     }
 
-    /// Queues each retried obligation's durable reference for the committed result it belongs to.
-    ///
-    /// The repair is keyed by the same call identity the result was committed under, so the reference
-    /// supplements that one result instead of creating a second fact, and the repaired output keeps a
-    /// single identity. A producer reports a failed archive the moment it happens, so the user can
-    /// retry before the operation has finished: the reference is then kept pending instead of being
-    /// dropped, and the commit that carries the result applies it. A repeated repair of the same call
-    /// and reference never duplicates, so a retried obligation is idempotent.
+    /// Queues each stored reference until the original terminal delivery has committed.
     fn apply_output_repairs(&mut self, repairs: Vec<OutputRepair>) -> Result<(), ThreadError> {
         for repair in repairs {
             let pending = self
@@ -848,80 +975,62 @@ impl Owner {
         Ok(())
     }
 
-    /// Applies every pending repair whose committed result is now resident.
+    /// Stages supplements for committed terminal deliveries in a separate effect.
     ///
-    /// Returns whether the owner's state changed, so the caller publishes the supplement. A
-    /// reference whose result is still not committed stays pending — releasing the storage pause
-    /// requires this map to be empty, so a repair can never be reported as done before the result it
-    /// supplements really carries it. The map is bounded by the operations still finishing and is
-    /// emptied by the commits that apply it, so it never grows with history.
+    /// A Program's paired result is its admission receipt. A Process notice may still be pending,
+    /// already consumed, or suppressed by a Lua observation. The repair uses the original delivery
+    /// for both task kinds.
     pub(super) fn flush_pending_output_repairs(&mut self) -> bool {
+        self.stage_output_repairs(&BTreeSet::new())
+    }
+
+    fn stage_output_repairs(&mut self, verified_cold: &BTreeSet<String>) -> bool {
         if self.pending_output_repairs.is_empty() {
             return false;
         }
         let pending = std::mem::take(&mut self.pending_output_repairs);
-        let mut changed = false;
+        let mut repairs = self.state.delivery_repairs.to_vec();
+        let original_len = repairs.len();
         for (call_id, references) in pending {
-            let Some(index) = self.result_record_index(&call_id) else {
+            if !verified_cold.contains(&call_id) && !self.has_committed_delivery(&call_id) {
                 self.pending_output_repairs.insert(call_id, references);
                 continue;
-            };
+            }
             for reference in references {
-                changed |= self.record_output_repair(index, &call_id, reference);
+                if !repairs
+                    .iter()
+                    .any(|existing| existing.call_id == call_id && existing.reference == reference)
+                {
+                    repairs.push(OutputRepair {
+                        call_id: call_id.clone(),
+                        reference,
+                    });
+                }
             }
         }
-        changed
+        if repairs.len() == original_len {
+            return false;
+        }
+        self.state.delivery_repairs = repairs.into();
+        true
     }
 
-    /// Position of the committed tool result record `call_id` was delivered under, if resident.
-    fn result_record_index(&self, call_id: &str) -> Option<usize> {
-        self.state.context.records.iter().position(|record| {
-            matches!(
-                &record.source,
-                ContextSource::ToolResult { call_id: recorded, .. } if recorded.as_str() == call_id
-            )
-        })
-    }
-
-    /// Records one durable resource reference for the committed result at `index`.
-    ///
-    /// The reference supplements the context record the model reads *and* the durable result fact the
-    /// product projection and cold recovery project, leaving every other fact of the result — its
-    /// text, position, outcome and identity — untouched. An identical reference already recorded is a
-    /// no-op, so a producer that retries more than once never duplicates content.
-    fn record_output_repair(
-        &mut self,
-        index: usize,
-        call_id: &str,
-        reference: crate::context::ResourceReference,
-    ) -> bool {
-        let resource = ContextContent::Resource {
-            reference: reference.clone(),
-        };
-        let mut records: Vec<ContextRecord> = self.state.context.records.to_vec();
-        let mut changed = false;
-        if !records[index].content.contains(&resource) {
-            records[index].content.push(resource);
-            let revision = self.state.context.revision.saturating_add(1);
-            self.state.context = ContextSnapshot {
-                revision,
-                records: records.into(),
-            };
-            changed = true;
-        }
-        let repair = OutputRepair {
-            call_id: call_id.to_owned(),
-            reference,
-        };
-        let mut repairs = self.state.delivery_repairs.to_vec();
-        if !repairs.iter().any(|existing| {
-            existing.call_id == repair.call_id && existing.reference == repair.reference
-        }) {
-            repairs.push(repair);
-            self.state.delivery_repairs = repairs.into();
-            changed = true;
-        }
-        changed
+    fn has_committed_delivery(&self, call_id: &str) -> bool {
+        let matches_call = |delivery: &ToolDelivery| delivery.call_id == call_id;
+        // The completed-task cache covers terminal deliveries already handed over to History.
+        self.published.deliveries.iter().any(matches_call)
+            || self
+                .completed_tasks
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&super::tool_execution::tool_output_operation(call_id))
+                .and_then(|fact| fact.delivery)
+                .as_ref()
+                .is_some_and(matches_call)
+            || recent_effect_fact(&self.effect_window, |effect| {
+                effect.deliveries.iter().any(matches_call).then_some(())
+            })
+            .is_some()
     }
 
     /// Records a fault this owner latched from its own work rather than from a backend report.

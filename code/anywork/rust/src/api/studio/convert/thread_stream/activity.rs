@@ -1,14 +1,15 @@
 use pl_studio_runtime::HistoryFault;
 use pl_studio_runtime::{
-    ThreadActivity, ThreadActivityArguments, ThreadActivityKind, ThreadActivityToolState,
-    ThreadStorageExecution, ThreadStorageState,
+    ThreadActivity, ThreadActivityArguments, ThreadActivityKind, ThreadActivityTaskKind,
+    ThreadActivityToolState, ThreadStorageExecution, ThreadStorageState,
 };
 
 use super::super::presentation::{current_state_field, tool_execution};
 use crate::api::studio::types::{
     BridgeHistoryFault, BridgeThreadActivity, BridgeThreadActivityArguments,
-    BridgeThreadActivityKind, BridgeThreadActivityToolEntry, BridgeThreadActivityToolState,
-    BridgeThreadActivityTools, BridgeThreadStorageExecution, BridgeThreadStorageState,
+    BridgeThreadActivityKind, BridgeThreadActivityTaskKind, BridgeThreadActivityToolEntry,
+    BridgeThreadActivityToolState, BridgeThreadActivityTools, BridgeThreadStorageExecution,
+    BridgeThreadStorageState,
 };
 
 pub(crate) fn activity(value: ThreadActivity) -> BridgeThreadActivity {
@@ -48,6 +49,8 @@ pub(crate) fn activity_kind(value: ThreadActivityKind) -> BridgeThreadActivityKi
         ThreadActivityKind::Responding => BridgeThreadActivityKind::Responding,
         ThreadActivityKind::Planning => BridgeThreadActivityKind::Planning,
         ThreadActivityKind::RunningTool => BridgeThreadActivityKind::RunningTool,
+        ThreadActivityKind::Waiting => BridgeThreadActivityKind::Waiting,
+        ThreadActivityKind::Idle => BridgeThreadActivityKind::Idle,
         ThreadActivityKind::AwaitingApproval => BridgeThreadActivityKind::AwaitingApproval,
         ThreadActivityKind::AwaitingInput => BridgeThreadActivityKind::AwaitingInput,
         ThreadActivityKind::Stopping => BridgeThreadActivityKind::Stopping,
@@ -80,6 +83,17 @@ fn activity_tool(
     BridgeThreadActivityToolEntry {
         call_id: value.call_id,
         task_id: value.task_id,
+        kind: match value.kind {
+            ThreadActivityTaskKind::Program => BridgeThreadActivityTaskKind::Program,
+            ThreadActivityTaskKind::Process => BridgeThreadActivityTaskKind::Process,
+            ThreadActivityTaskKind::Tool => BridgeThreadActivityTaskKind::Tool,
+        },
+        origin_program_id: value.origin_program_id,
+        origin_turn_id: value.origin_turn_id,
+        domain: value.domain,
+        wake_interval_ms: value.wake_interval_ms,
+        started_at_ms: value.started_at_ms,
+        output_preview: value.output_preview,
         name: value.name,
         summary: value.summary,
         arguments: activity_arguments(value.arguments),

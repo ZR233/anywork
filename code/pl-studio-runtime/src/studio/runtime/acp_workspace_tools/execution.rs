@@ -13,13 +13,13 @@ use pl_studio_mcp::{HostCall, HostCallOutcome, HostCallState, HostContent, HostE
 use pl_tool::{
     collaboration::control::{AgentCallContext, ControlError},
     invocation::{CommandTaskAccess, WorkspaceInvocation},
-    task_control::TaskStatusView,
 };
 use std::{
     future::Future,
     sync::{Arc, PoisonError},
     time::SystemTime,
 };
+use task_contract::TaskStatusView;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 

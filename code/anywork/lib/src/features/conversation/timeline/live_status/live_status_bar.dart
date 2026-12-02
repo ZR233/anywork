@@ -21,6 +21,7 @@ class LiveStatusBar extends ConsumerWidget {
     return LiveStatusSurfaceView(
       viewportKey: ValueKey(threadId),
       state: view.state,
+      activity: view.primaryActivity,
       bodyBuilder: bodyBuilder,
       attachmentBuilder: (item) =>
           _LiveStatusAttachments(threadId: threadId, item: item),

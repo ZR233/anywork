@@ -1,6 +1,5 @@
 //! Contracts for the priority-window Thread loop and single ordered CoreEvent exit.
 use crate::support;
-use crate::tool_support::prepare_text;
 
 use std::sync::Arc;
 
@@ -12,14 +11,14 @@ use any_agent::{
         PreparedModelCall, ToolProgressUpdate,
     },
     thread::{
-        AgentHost, AttemptOutcome, ModelStepLimit, TurnOutcome, TurnState,
+        AttemptOutcome, ModelStepLimit, TurnOutcome, TurnState,
         events::{CoreEvent, CoreLiveEvent},
         inbox::ThreadMessage,
         interactions::{InteractionRequest, InteractionResolution, InteractionResponse},
     },
     tool::{
         ToolOutput,
-        opaque::{CallContext, RuntimeTool, ToolError},
+        opaque::{CallContext, ToolError},
     },
 };
 use tokio::sync::Notify;
@@ -107,7 +106,7 @@ impl ModelSession for StreamingToolAndTextModel {
                     }],
                     tool_calls: vec![any_agent::model::ModelToolCall {
                         call_id: "call-1".into(),
-                        tool_id: "progress_tool".into(),
+                        tool_id: "run_code".into(),
                         arguments: OpaquePayload::text("{}"),
                         presentation_contract: None,
                         rejection: None,
@@ -149,7 +148,9 @@ impl ModelSession for StreamingToolAndTextModel {
 
 #[tokio::test]
 async fn user_rx_preempts_saturated_event_rx_in_priority_window() {
-    let thread = AgentHost::start_current("priority".into(), None).unwrap();
+    let thread = crate::support::start_current("priority".into(), None)
+        .await
+        .unwrap();
     thread
         .request_interaction(InteractionRequest {
             id: "prio-interaction".into(),
@@ -227,17 +228,17 @@ async fn core_event_stream_emits_live_and_durable_events_in_strict_order() {
         tool_started: tool_started.clone(),
         tool_release: tool_release.clone(),
     };
-    let thread = AgentHost::start("ordered-events".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("ordered-events".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let mut subscription = thread.subscribe_events();
     thread
-        .register_tools(vec![
-            prepare_text("progress_tool", "progress_tool")
-                .unwrap()
-                .attach(RuntimeTool::new(ProgressTool {
-                    started: tool_started.clone(),
-                    release: tool_release.clone(),
-                })),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(ProgressTool {
+                started: tool_started.clone(),
+                release: tool_release.clone(),
+            }),
+        ]))
         .await
         .unwrap();
 

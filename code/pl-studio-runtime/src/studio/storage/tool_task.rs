@@ -28,6 +28,9 @@ impl StoredToolTask {
             any_agent::thread::ToolOutcome::Cancelled => {
                 any_agent::thread::task::TaskStatus::Cancelled
             }
+            any_agent::thread::ToolOutcome::TimedOut => {
+                any_agent::thread::task::TaskStatus::TimedOut
+            }
             any_agent::thread::ToolOutcome::Interrupted => {
                 any_agent::thread::task::TaskStatus::Interrupted
             }

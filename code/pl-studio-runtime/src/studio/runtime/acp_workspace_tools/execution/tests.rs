@@ -79,6 +79,188 @@ async fn read_pages(owner: &WorkspaceTools, id: &str) -> Result<(String, Value)>
     Ok((joined, value))
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn anywork_exec_first_pipe_call_waits_for_the_original_pid_registration() -> Result<()> {
+    use crate::studio::runtime::{
+        acp_host_mcp::{data_output, host_result},
+        acp_workspace_tools::command,
+    };
+    use pl_agent_tool::Tool;
+    use pl_studio_mcp::{JsonInput, ProjectedInput, ToolProjection};
+    use pl_tool::{
+        exec::ThreadExecTool,
+        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
+    };
+
+    let root = tempfile::tempdir()?;
+    let config = StudioConfig::default_config()?;
+    let owner = WorkspaceTools::new_with_handoff(
+        "workspace-member".into(),
+        binding(root.path())?,
+        &config,
+        Duration::ZERO,
+    );
+    let binding = &owner.binding;
+    let domains = Arc::new(ThreadExecutionDomains::single(
+        binding.workspace.clone(),
+        ExecutionDomainLease::new(binding.execution.clone(), "local", None).with_executor_commands(
+            binding.environment.clone(),
+            Default::default(),
+            Arc::new(binding.store.command_archive(
+                Arc::new(binding.execution.files()),
+                binding.host_scratch.clone(),
+            )),
+        ),
+        "Workspace",
+        Some("local".into()),
+    ));
+    let definition = domains.exec_definition();
+    let projection =
+        ToolProjection::prepare(&command::definition(&definition)?, JsonInput::Object, false)?;
+    assert_eq!(projection.declaration().tool_id, "anywork_exec");
+    let exec = Arc::new(command::Exec {
+        author: ThreadExecTool::from_process_manager(owner.commands.clone(), domains, definition),
+        processes: owner.commands.clone(),
+    });
+
+    for action in ["write", "close"] {
+        let allow_start = CancellationToken::new();
+        let pipe_waiting = CancellationToken::new();
+        let invoke = |call_id: String, arguments: Value, starting: bool, first_pipe: bool| {
+            let (owner, exec, projection) = (owner.clone(), exec.clone(), projection.clone());
+            let (allow_start, pipe_waiting) = (allow_start.clone(), pipe_waiting.clone());
+            async move {
+                let ProjectedInput::Json(arguments) =
+                    projection.decode(arguments.as_object().context("ACP arguments")?.clone())?
+                else {
+                    anyhow::bail!("anywork_exec requires a JSON object");
+                };
+                let outcome = owner
+                    .invoke(
+                        context(&call_id)?,
+                        TOOL_EXEC.into(),
+                        OpaquePayload::new("application/json", 1, arguments)?,
+                        InvocationPolicy {
+                            domain: OperationDomain::Command,
+                            authorization: None,
+                        },
+                        move |input, invocation| async move {
+                            if starting {
+                                tokio::select! {
+                                    () = invocation.cancellation.cancelled() => {
+                                        return Err(ToolError::new(ThreadError::Cancelled));
+                                    }
+                                    () = allow_start.cancelled() => {}
+                                }
+                            }
+                            let run = exec.execute(input, invocation);
+                            tokio::pin!(run);
+                            if first_pipe {
+                                let first = futures::poll!(run.as_mut());
+                                pipe_waiting.cancel();
+                                if first.is_ready() {
+                                    return Err(ToolError::new(std::io::Error::other(
+                                        "first stdin action did not wait for registration",
+                                    )));
+                                }
+                            }
+                            let output = data_output(run.await?)?;
+                            Ok(host_result(Ok(output)))
+                        },
+                    )
+                    .await?;
+                let HostCallOutcome::Accepted(call) = outcome else {
+                    anyhow::bail!("ACP operation was not admitted");
+                };
+                Ok::<_, anyhow::Error>(call)
+            }
+        };
+        let complete = |id: String| {
+            let owner = owner.clone();
+            async move {
+                owner.wait_task(&id, CancellationToken::new()).await?;
+                let call = owner
+                    .get_call(&id, CancellationToken::new())
+                    .await?
+                    .context("original ACP operation")?;
+                let HostCallState::Complete(result) = call.state else {
+                    anyhow::bail!(
+                        "ACP operation did not complete successfully: {:?}",
+                        call.state
+                    );
+                };
+                ensure!(!result.is_error, "ACP operation failed: {result:?}");
+                Ok::<_, anyhow::Error>(result)
+            }
+        };
+        let exercise = tokio::time::timeout(Duration::from_secs(10), async {
+            let start = invoke(
+                format!("{action}-start"),
+                json!({"command":"cat; printf done","interactive":true}),
+                true,
+                false,
+            )
+            .await?;
+            ensure!(matches!(start.state, HostCallState::Pending));
+            let pid = start.call_id;
+            ensure!(owner.commands.process_metadata(&pid).await.is_none());
+            let first_args = if action == "write" {
+                json!({"action":"write","pid":pid,"data":"original input\n"})
+            } else {
+                json!({"action":"close","pid":pid})
+            };
+            let pipe = invoke(format!("{action}-first-pipe"), first_args, false, true).await?;
+            pipe_waiting.cancelled().await;
+            ensure!(matches!(pipe.state, HostCallState::Pending));
+            ensure!(owner.commands.process_metadata(&pid).await.is_none());
+            allow_start.cancel();
+            let first = complete(pipe.call_id).await?;
+            let expected_stdout = if action == "write" {
+                assert_eq!(
+                    first.result.data().context("write receipt")?["writtenBytes"],
+                    15
+                );
+                let eof = invoke(
+                    "write-followed-by-eof".into(),
+                    json!({"action":"close","pid":pid}),
+                    false,
+                    false,
+                )
+                .await?;
+                assert_eq!(
+                    complete(eof.call_id)
+                        .await?
+                        .result
+                        .data()
+                        .context("EOF receipt")?["closed"],
+                    true
+                );
+                "original input\ndone"
+            } else {
+                assert_eq!(first.result.data().context("EOF receipt")?["closed"], true);
+                "done"
+            };
+            let command = complete(pid.clone()).await?;
+            let result = command.result.data().context("original command result")?;
+            assert_eq!(result["pid"], pid);
+            assert_eq!(result["stdout"], expected_stdout);
+            assert_eq!(result["code"], 0);
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        allow_start.cancel();
+        if let Err(error) = exercise
+            .context("ACP pipe operation did not settle")
+            .and_then(|result| result)
+        {
+            owner.close().await?;
+            return Err(error);
+        }
+    }
+    owner.close().await
+}
+
 #[tokio::test]
 async fn fast_failed_tool_keeps_partial_output_and_the_old_paged_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;

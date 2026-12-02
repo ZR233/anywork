@@ -192,24 +192,19 @@ impl ExecutorCommandBackend {
     async fn spawn_controlled(
         &self,
         command: &mut pl_remote_helper::Command,
-        start: Option<CommandStartControl>,
+        start: CommandStartControl,
     ) -> Result<pl_remote_helper::Child> {
-        if let Some(start) = start {
-            start.check().map_err(exec_error)?;
-            start.mark_start_attempted();
-            tokio::select! {
-                _ = start.stopped() => Err(exec_error("command startup cancelled")),
-                result = tokio::time::timeout_at(start.deadline(),command.spawn()) => {
-                    result.map_err(|_| exec_error("command startup timed out"))?.map_err(|error| {
-                        if matches!(error.knowledge, pl_remote_helper::StartKnowledge::NotStarted) {
-                            start.confirm_not_started();
-                        }
-                        exec_error(error)
-                    })
-                },
-            }
-        } else {
-            command.spawn().await.map_err(exec_error)
+        start.check().map_err(exec_error)?;
+        start.mark_start_attempted();
+        tokio::select! {
+            biased;
+            _ = start.stopped() => Err(exec_error(start.check().expect_err("stopped control"))),
+            child = command.spawn() => child.map_err(|error| {
+                if matches!(error.knowledge, pl_remote_helper::StartKnowledge::NotStarted) {
+                    start.confirm_not_started();
+                }
+                exec_error(error)
+            }),
         }
     }
 }
@@ -235,18 +230,40 @@ pub(crate) fn managed_child(
             .map(|pipe| Box::pin(pipe) as CommandReader),
     };
     let (capture_owner, capture) = tokio::sync::oneshot::channel();
-    ManagedCommand::new(pid,io,move |cancel| async move {
-        let status=tokio::select! { result=child.wait()=>result, _=cancel.cancelled()=>{child.start_kill().await.map_err(|error|error.to_string())?;child.wait().await} }.map_err(|error|error.to_string())?;
+    ManagedCommand::new(pid, io, move |cancel| async move {
+        let status = tokio::select! {
+            biased;
+            result=child.wait()=>result,
+            _=cancel.cancelled()=>{
+                child.start_kill().await.map_err(crate::command::CommandWaitError::from)?;
+                child.wait().await
+            }
+        }
+        .map_err(crate::command::CommandWaitError::from)?;
         // Root exit is published before waiting for reader/capture completion.
         let _ = capture_owner.send(child);
-        Ok(CommandExit { exit_code:status.code(),signal:match status {pl_remote_helper::ProcessExit::Signal(signal)=>Some(signal),_=>None} })
-    }).with_capture_completion(async move {
-        let mut child=capture.await.map_err(|_|"capture owner ended before root observation".to_owned())?;
-        child.finish_capture().await.map_err(|error|error.to_string())
+        Ok(CommandExit {
+            exit_code: status.code(),
+            signal: match status {
+                pl_remote_helper::ProcessExit::Signal(signal) => Some(signal),
+                _ => None,
+            },
+        })
+    })
+    .with_capture_completion(async move {
+        let mut child = capture.await.map_err(|_| {
+            crate::command::CommandWaitError::Backend(
+                "capture owner ended before root observation".into(),
+            )
+        })?;
+        child
+            .finish_capture()
+            .await
+            .map_err(crate::command::CommandWaitError::from)
     })
 }
 fn exec_error(error: impl std::fmt::Display) -> PureError {
-    crate::tool_error("exec_command", error)
+    crate::tool_error("exec", error)
 }
 impl CommandBackend for ExecutorCommandBackend {
     type Error = PureError;
@@ -332,7 +349,7 @@ impl CommandBackend for ExecutorCommandBackend {
                 max_bytes: request.capture_limit_bytes,
             });
         let child = self
-            .spawn_controlled(&mut command, Some(request.start_control))
+            .spawn_controlled(&mut command, request.start_control)
             .await?;
         Ok(managed_child(child, Some(request.capture_limit_bytes)))
     }
@@ -365,6 +382,86 @@ impl CommandBackend for ExecutorCommandBackend {
         _sizes: CommandOutputSizes,
     ) -> Result<Vec<Value>> {
         Ok(Vec::new())
+    }
+
+    async fn read_capture(
+        &self,
+        target: &CommandOutputTarget,
+        stream: CommandCaptureStream,
+        cursor: u64,
+        limit: usize,
+    ) -> std::result::Result<
+        crate::command::CommandCapturePage,
+        pl_tool_command::process::ProcessError,
+    > {
+        use pl_tool_command::process::{ProcessError, ProcessErrorCode};
+        use tokio::io::AsyncReadExt;
+        let failure = |error: pl_remote_helper::ExecutionError| {
+            ProcessError::new(
+                if self.executor.is_closed() {
+                    ProcessErrorCode::DomainUnavailable
+                } else {
+                    ProcessErrorCode::NotAvailable
+                },
+                error.to_string(),
+            )
+        };
+        let path = target.stream_capture_file(stream).to_str().ok_or_else(|| {
+            ProcessError::new(ProcessErrorCode::NotAvailable, "capture path is not UTF-8")
+        })?;
+        let path = self.executor.path(path).map_err(failure)?;
+        let files = self.executor.fs();
+        let size = files
+            .metadata(&path)
+            .await
+            .map_err(failure)?
+            .filter(|metadata| metadata.is_file)
+            .ok_or_else(|| {
+                ProcessError::new(
+                    ProcessErrorCode::NotAvailable,
+                    "raw capture file is missing",
+                )
+            })?
+            .len;
+        if cursor > size {
+            return Err(ProcessError::new(
+                ProcessErrorCode::StaleCursor,
+                "cursor exceeds captured bytes",
+            ));
+        }
+        let mut reader = files.read(&path).await.map_err(failure)?;
+        // FileSystem owns the OS reads and cancellation. Its current cross-domain protocol
+        // streams files; do not reopen captures through host-local paths or another executor.
+        let skipped = tokio::io::copy(&mut (&mut reader).take(cursor), &mut tokio::io::sink())
+            .await
+            .map_err(|error| {
+                ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
+            })?;
+        if skipped != cursor {
+            return Err(ProcessError::new(
+                ProcessErrorCode::StaleCursor,
+                "capture prefix is missing",
+            ));
+        }
+        let mut bytes = Vec::new();
+        let count = (size - cursor).min(limit as u64);
+        reader
+            .take(count)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|error| {
+                ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
+            })?;
+        if bytes.len() as u64 != count {
+            return Err(ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "raw capture changed or ended before the observed extent",
+            ));
+        }
+        Ok(crate::command::CommandCapturePage {
+            bytes,
+            available_bytes: size,
+        })
     }
 }
 

@@ -31,72 +31,70 @@ void main() {
       },
     );
 
-    test('forwards typed wait metadata from latestStarted or active tools', () {
-      final latestWait = ThreadWaitPresentationView(
-        intent: ThreadWaitEventsIntentView(
-          targets: const [
-            ThreadWaitTargetView(
-              taskId: 'task-1',
-              toolName: 'exec',
-              summary: 'cargo test',
+    test(
+      'projects Waiting then Idle while preserving an independent process',
+      () {
+        const process = ThreadActivityToolEntry(
+          callId: 'exec-call',
+          taskId: 'pid-1',
+          name: 'exec',
+          summary: 'cat',
+          arguments: ThreadActivityArgumentsKind.commandLine,
+          state: ThreadActivityToolState.running,
+          kind: ThreadActivityTaskKind.process,
+          originProgramId: 'program-1',
+          originTurnId: 'turn-1',
+          domain: 'workspace',
+          startedAtMs: 123000,
+        );
+        const program = ThreadActivityToolEntry(
+          callId: 'run-code-call',
+          taskId: 'program-1',
+          name: 'run_code',
+          summary: 'Lua program',
+          arguments: ThreadActivityArgumentsKind.opaque,
+          state: ThreadActivityToolState.running,
+          kind: ThreadActivityTaskKind.program,
+          originTurnId: 'turn-1',
+          wakeIntervalMs: -1,
+        );
+        final waiting = projectConversationActivity(
+          activity: ThreadActivityView(
+            threadId: 'thread-1',
+            identity: 'activity',
+            revision: 1,
+            turnId: 'turn-1',
+            kind: ThreadActivityKind.waiting,
+            summary: '',
+            tools: ThreadActivityTools(
+              count: 2,
+              active: const [program, process],
             ),
-          ],
-          timeoutMs: 30000,
-        ),
-        state: ThreadWaitStateView.waiting,
-      );
-      const fallbackWait = ThreadWaitPresentationView(
-        intent: ThreadWaitTimerIntentView(durationMs: 5000),
-        state: ThreadWaitStateView.waiting,
-      );
-
-      final latestEntry = ThreadActivityToolEntry(
-        callId: 'call-latest',
-        name: 'wait',
-        summary: '等待任务',
-        arguments: ThreadActivityArgumentsKind.commandLine,
-        state: ThreadActivityToolState.running,
-        wait: latestWait,
-      );
-      const activeEntry = ThreadActivityToolEntry(
-        callId: 'call-active',
-        name: 'sleep',
-        summary: '等待 5 秒',
-        arguments: ThreadActivityArgumentsKind.commandLine,
-        state: ThreadActivityToolState.running,
-        wait: fallbackWait,
-      );
-
-      final withLatest = projectConversationActivity(
-        activity: ThreadActivityView(
-          threadId: 'thread-1',
-          identity: 'act-wait-1',
-          revision: 1,
-          turnId: 'turn-1',
-          kind: ThreadActivityKind.runningTool,
-          summary: '',
-          tools: ThreadActivityTools(
-            count: 2,
-            active: [activeEntry, latestEntry],
-            latestStarted: latestEntry,
           ),
-        ),
-      );
-      expect(withLatest?.wait, latestWait);
+        )!;
+        expect(waiting.kind, ConversationActivityKind.waiting);
+        expect(waiting.hasRunningProgram, isTrue);
+        expect(waiting.activeTools, [program, process]);
+        expect(waiting.activeTools.first.wakeIntervalMs, -1);
 
-      final withFallback = projectConversationActivity(
-        activity: ThreadActivityView(
-          threadId: 'thread-1',
-          identity: 'act-wait-2',
-          revision: 1,
-          turnId: 'turn-1',
-          kind: ThreadActivityKind.runningTool,
-          summary: '',
-          tools: ThreadActivityTools(count: 1, active: const [activeEntry]),
-        ),
-      );
-      expect(withFallback?.wait, fallbackWait);
-    });
+        final idle = projectConversationActivity(
+          activity: ThreadActivityView(
+            threadId: 'thread-1',
+            identity: 'activity',
+            revision: 2,
+            turnId: 'turn-2',
+            kind: ThreadActivityKind.idle,
+            summary: '',
+            tools: ThreadActivityTools(count: 1, active: const [process]),
+          ),
+        )!;
+        expect(idle.kind, ConversationActivityKind.idle);
+        expect(idle.hasRunningProgram, isFalse);
+        expect(idle.turnId, 'turn-2');
+        expect(idle.activeTools.single, process);
+        expect(idle.activeTools.single.originTurnId, 'turn-1');
+      },
+    );
 
     test(
       'projects blocked storage and clears stale errorMessage when recovered',
@@ -186,76 +184,6 @@ void main() {
       expect(inputView?.kind, ConversationActivityKind.awaitingInput);
       expect(inputView?.summary, 'Target branch');
       expect(inputView?.details.single.title, 'Target branch');
-    });
-
-    test('isRunningExecTool matches running command tools only', () {
-      for (final name in const [
-        'exec',
-        'exec_command',
-        'run_code',
-        'builtin.run_code@1',
-        'builtin.exec@2',
-      ]) {
-        final running = ConversationActivityView(
-          identity: 'run-$name',
-          kind: ConversationActivityKind.runningTool,
-          activeTools: [
-            ThreadActivityToolEntry(
-              callId: 'c1',
-              name: name,
-              summary: 'cargo test',
-              arguments: ThreadActivityArgumentsKind.commandLine,
-              state: ThreadActivityToolState.running,
-            ),
-          ],
-        );
-        expect(running.isRunningExecTool, isTrue, reason: name);
-
-        final finished = ConversationActivityView(
-          identity: 'done-$name',
-          kind: ConversationActivityKind.runningTool,
-          activeTools: [
-            ThreadActivityToolEntry(
-              callId: 'c1',
-              name: name,
-              summary: 'cargo test',
-              arguments: ThreadActivityArgumentsKind.commandLine,
-              state: ThreadActivityToolState.finished,
-            ),
-          ],
-        );
-        expect(finished.isRunningExecTool, isFalse, reason: '$name finished');
-      }
-
-      const writeFile = ConversationActivityView(
-        identity: 'write-1',
-        kind: ConversationActivityKind.runningTool,
-        activeTools: [
-          ThreadActivityToolEntry(
-            callId: 'c2',
-            name: 'write_file',
-            summary: '写入 design/19-studio-ui.md',
-            arguments: ThreadActivityArgumentsKind.opaque,
-            state: ThreadActivityToolState.running,
-          ),
-        ],
-      );
-      expect(writeFile.isRunningExecTool, isFalse);
-
-      const waitTool = ConversationActivityView(
-        identity: 'wait-1',
-        kind: ConversationActivityKind.runningTool,
-        activeTools: [
-          ThreadActivityToolEntry(
-            callId: 'c3',
-            name: 'wait',
-            summary: '等待后台任务',
-            arguments: ThreadActivityArgumentsKind.opaque,
-            state: ThreadActivityToolState.running,
-          ),
-        ],
-      );
-      expect(waitTool.isRunningExecTool, isFalse);
     });
   });
 }

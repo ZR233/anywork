@@ -11,12 +11,12 @@ use pl_tool::file_display::saved_file_display_receipt;
 use serde_json::json;
 
 #[tokio::test]
-async fn native_custom_patch_preserves_shell_text_without_discovery() -> Result<()> {
+async fn custom_tool_capable_endpoint_applies_lua_patch_without_discovery() -> Result<()> {
     patch_journey(true).await
 }
 
 #[tokio::test]
-async fn function_projected_patch_preserves_shell_text_without_discovery() -> Result<()> {
+async fn function_tool_endpoint_applies_lua_patch_without_discovery() -> Result<()> {
     patch_journey(false).await
 }
 
@@ -31,7 +31,7 @@ async fn patch_journey(custom: bool) -> Result<()> {
             support::prompt_step(
                 "patch literal text",
                 0,
-                support::tool_reply("apply_patch", "patch-call", json!(patch)),
+                support::program_reply("apply_patch", "patch-call", json!(patch)),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -79,16 +79,9 @@ async fn patch_journey(custom: bool) -> Result<()> {
             .id;
         support::completed(&env, &thread, "patch literal text").await?;
         let requests = env.root_provider.recorded();
-        ensure!(
-            requests[0].body["tools"]
-                .as_array()
-                .context("initial tools")?
-                .iter()
-                .any(
-                    |tool| tool["type"] == if custom { "custom" } else { "function" }
-                        && tool["name"] == "apply_patch"
-                )
-        );
+        for request in &requests {
+            assert_native_catalog(&request.body)?;
+        }
         ensure!(std::fs::read_to_string(env.repo.join("literal.sh"))? == CONTENT);
         let calls = requests
             .iter()
@@ -100,28 +93,36 @@ async fn patch_journey(custom: bool) -> Result<()> {
         );
         let call = calls
             .iter()
-            .find(|item| item["name"] == "apply_patch" && item["call_id"] == "patch-call")
-            .context("native patch call missing from model history")?;
-        if custom {
-            ensure!(
-                call["type"] == "custom_tool_call" && call["input"] == patch,
-                "custom patch history did not preserve the original text"
-            );
-        } else {
-            let arguments: serde_json::Value = serde_json::from_str(
-                call["arguments"]
-                    .as_str()
-                    .context("function patch arguments")?,
-            )?;
-            ensure!(
-                call["type"] == "function_call" && arguments["input"] == patch,
-                "function projection did not preserve the original patch text"
-            );
-        }
+            .find(|item| item["name"] == "run_code" && item["call_id"] == "patch-call")
+            .context("patch Program call missing from model history")?;
+        let arguments: serde_json::Value = serde_json::from_str(
+            call["arguments"]
+                .as_str()
+                .context("patch Program arguments")?,
+        )?;
+        ensure!(
+            call["type"] == "function_call" && arguments["args"]["text"] == patch,
+            "Program history did not preserve the original patch text"
+        );
         Ok(())
     }
     .await;
     env.finish(result).await
+}
+
+fn assert_native_catalog(body: &serde_json::Value) -> Result<()> {
+    let mut names = body["tools"]
+        .as_array()
+        .context("Responses tools")?
+        .iter()
+        .map(|tool| tool["name"].as_str().context("tool name"))
+        .collect::<Result<Vec<_>>>()?;
+    names.sort_unstable();
+    ensure!(
+        names == ["discover_tools", "run_code", "task"],
+        "unexpected Native declarations: {names:?}"
+    );
+    Ok(())
 }
 
 async fn public_artifact(
@@ -251,7 +252,13 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                     }),
                 ),
             ),
-            support::prompt_step("display", 2, support::text_reply("done", "display-done")),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "display-call",
+                "selected files",
+                2,
+                support::text_reply("done", "display-done"),
+            ),
             support::prompt_step(
                 "again",
                 3,
@@ -266,7 +273,7 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 "archive-select",
                 "show_files",
                 4,
-                support::tool_reply(
+                support::program_reply(
                     "show_files",
                     "archive-call",
                     json!({
@@ -278,7 +285,13 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                     }),
                 ),
             ),
-            support::prompt_step("again", 5, support::text_reply("done", "archive-done")),
+            Step::tool_output(
+                Protocol::ResponsesHttp,
+                "archive-call",
+                "files",
+                5,
+                support::text_reply("done", "archive-done"),
+            ),
         ],
         Vec::new(),
     )
@@ -298,12 +311,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 && live_artifact.1["files"][1]["status"] == "failed"
         );
         let requests = env.root_provider.recorded();
-        let catalog = requests[0].body["tools"].as_array().context("catalog")?;
-        ensure!(!catalog.iter().any(|tool| {
-            tool["name"]
-                .as_str()
-                .is_some_and(|name| name.ends_with("show_files"))
-        }));
+        for request in &requests {
+            assert_native_catalog(&request.body)?;
+        }
         let selection = support::receipt(&env.root_provider, "display-select")?;
         ensure!(selection["unavailableIds"] == json!([]));
         ensure!(
@@ -313,16 +323,11 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
                 .iter()
                 .any(|tool| {
                     tool["id"] == "show_files"
-                        && tool["topLevel"] == true
-                        && tool["lua"]["call"].is_string()
+                        && tool["execution"] == "awaited"
+                        && tool["call"].is_string()
                 }),
-            "show_files selection must offer both direct and Lua calls"
+            "show_files selection must describe its awaited Lua binding"
         );
-        ensure!(!catalog.iter().any(|tool| {
-            tool["name"]
-                .as_str()
-                .is_some_and(|name| name.ends_with("show_image"))
-        }));
         let summary = support::tool_output(&env.root_provider, "display-call")?;
         ensure!(!summary.contains(std::str::from_utf8(BYTES)?.trim()));
         ensure!(!summary.contains(&env.repo.to_string_lossy().to_string()));
@@ -373,29 +378,9 @@ async fn show_files_real_thread_cold_read_and_archive_reselection() -> Result<()
             .await?;
         let archive_turn = support::completed_prompt(&env.runtime, &thread, "again").await?;
         let requests = env.root_provider.recorded();
-        let direct_request = requests
-            .iter()
-            .find(|request| {
-                request.accepted
-                    && request.body["input"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .any(|item| {
-                            item["type"] == "function_call_output"
-                                && item["call_id"] == "archive-select"
-                        })
-            })
-            .context("actual request after archive selection")?;
-        let direct_catalog = direct_request.body["tools"]
-            .as_array()
-            .context("catalog after selecting show_files")?;
-        ensure!(
-            direct_catalog
-                .iter()
-                .any(|tool| tool["name"] == "show_files"),
-            "selected show_files was missing from the actual model request"
-        );
+        for request in &requests[calls_before_read..] {
+            assert_native_catalog(&request.body)?;
+        }
         let (archive_artifact, archive_data) =
             public_artifact(&env.runtime, &thread, &archive_turn.id).await?;
         let receipt =

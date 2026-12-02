@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex};
 use any_agent::context::{ContextContent, OpaquePayload};
 use any_agent::model::{
     ApiCallEvent, DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
-    ModelTurnAction, PreparedModelCall,
+    PreparedModelCall,
 };
 use any_agent::thread::context_preparation::{
     ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
 };
-use any_agent::thread::{AgentHost, ApiCallEventSink, ModelStepLimit, TurnInput};
+use any_agent::thread::{ApiCallEventSink, ModelStepLimit, TurnInput};
 use pl_model::model::{InferenceAccounting, PricingOutcome, UsageReport};
 use pl_model::runtime::{model_sub_attempt_id, model_sub_attempt_receipt};
 use serde_json::json;
@@ -90,19 +90,24 @@ struct TwoSteps(bool);
 
 impl ModelSession for TwoSteps {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
-        let turn_action = if self.0 {
-            ModelTurnAction::Finish
-        } else {
-            ModelTurnAction::Continue
-        };
+        let first = !self.0;
         self.0 = true;
         Ok(PreparedModelCall::new(async move {
             Ok(ModelStepOutput {
-                turn_action,
+                turn_action: Default::default(),
                 attempt_id: request.attempt_id,
                 base_context_revision: request.context.revision,
                 content: Vec::new(),
-                tool_calls: Vec::new(),
+                tool_calls: first
+                    .then(|| any_agent::model::ModelToolCall {
+                        call_id: "discovery".into(),
+                        tool_id: "discover_tools".into(),
+                        arguments: any_agent::context::OpaquePayload::text("{}"),
+                        presentation_contract: None,
+                        rejection: None,
+                    })
+                    .into_iter()
+                    .collect(),
                 private_context: None,
                 usage: Default::default(),
             })
@@ -116,10 +121,11 @@ impl ModelSession for TwoSteps {
 
 #[tokio::test]
 async fn compaction_settlements_require_their_owner_assigned_attempt() {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "auxiliary-identity".into(),
         DynModelSession::new(TwoSteps::default()),
     )
+    .await
     .unwrap();
     let host = Arc::new(HostSettlements::default());
     thread.install_api_call_sink(host.clone());

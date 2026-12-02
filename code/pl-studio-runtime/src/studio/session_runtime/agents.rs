@@ -2718,14 +2718,28 @@ mod control_tests {
                 let calls = if std::mem::replace(&mut self.0, true) {
                     Vec::new()
                 } else {
+                    let program = request
+                        .tools
+                        .iter()
+                        .find(|tool| tool.tool_id == "run_code")
+                        .expect("Native Program declaration");
+                    let input = serde_json::json!({
+                        "code": "return tools.spawn_agent(args)",
+                        "wakeIntervalMs": -1,
+                        "args": {
+                            "profileId": "fixture",
+                            "taskSummary": "publication failure",
+                            "message": "must not be admitted",
+                        }
+                    });
                     vec![ModelToolCall {
-                    call_id: "publish-commit".into(),
-                    tool_id: "spawn_agent".into(),
-                    arguments: OpaquePayload::new("application/json", 1,
-                        r#"{"profileId":"fixture","taskSummary":"publication failure","message":"must not be admitted"}"#).unwrap(),
-                    rejection: None,
-                    presentation_contract: request.tools[0].presentation_contract.clone(),
-                }]
+                        call_id: "publish-commit".into(),
+                        tool_id: "run_code".into(),
+                        arguments: OpaquePayload::new("application/json", 1, input.to_string())
+                            .unwrap(),
+                        rejection: None,
+                        presentation_contract: program.presentation_contract.clone(),
+                    }]
                 };
                 Ok(PreparedModelCall::new(async move {
                     Ok(ModelStepOutput {
@@ -2782,8 +2796,11 @@ mod control_tests {
                 tool.definition(),
                 pl_model::completion::ToolCallPolicy::DirectOnly,
             )?;
-            root.register_tools(vec![tool.registration(prepared)])
-                .await?;
+            root.register_tools(crate::test_fixture_binding_host::native_tools(
+                pl_tool::lua::LuaTool::new(),
+                [tool.registration(prepared)],
+            ))
+            .await?;
             root.replace_model(ModelFactory::new(SpawnModel)).await?;
             // Reject only the real false -> true publication write, not preparation/assembly writes.
             store
@@ -2809,14 +2826,20 @@ mod control_tests {
                 }),
             )
             .await??;
-            let deliveries = root
-                .effects()
-                .await?
+            let effects = root.effects().await?;
+            let deliveries = effects
                 .iter()
-                .flat_map(|effect| effect.deliveries.to_vec())
+                .flat_map(|effect| effect.deliveries.iter())
+                .filter(|delivery| delivery.tool_id == "spawn_agent")
                 .collect::<Vec<_>>();
-            assert_eq!(deliveries.len(), 1);
-            let delivery = &deliveries[0];
+            let [delivery] = deliveries.as_slice() else {
+                panic!("expected one original spawn delivery");
+            };
+            assert!(matches!(
+                &delivery.target,
+                any_agent::thread::ToolDeliveryTarget::Nested { parent_call_id }
+                    if parent_call_id == "publish-commit"
+            ));
             let any_agent::thread::ToolOutcome::Failed(error) = &delivery.outcome else {
                 panic!("publication rejection must remain a failed Native tool call: {delivery:?}");
             };

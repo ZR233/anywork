@@ -42,19 +42,19 @@ fn version(git: &Git) -> Result<String> {
 }
 
 pub(super) fn finish(flow: &Flow<'_>, git: &Git, full_json: &str) -> Progress<Decision> {
-    tools(flow, &["finish_turn"])?;
+    tools(flow, &["submit_report"])?;
     require(
         !git.head.is_empty() && !git.path.is_empty() && !git.git_dir.is_empty(),
         "physical review has no actual HEAD/assignment observation",
     )?;
-    Ok(Decision::call(
+    flow.submit_report(
+        "physical-finish",
         "worktree_child_evidence",
-        &format!("{}-physical-finish", flow.prefix),
-        "finish_turn",
         json!({"message":full_json,"review":{
             "disposition":"approved","summary":SUMMARY,"reviewedVersion":version(git)?
         }}),
-    ))
+        "",
+    )
 }
 
 pub(super) fn full_git(

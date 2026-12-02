@@ -8,46 +8,100 @@ abstract class AgyCallValidator<C> {
   Map<String, dynamic> input(C call);
   dynamic output(C call);
 
+  bool archiveHasError(Map<String, dynamic> response) =>
+      response['archiveError'] != null;
+
+  int? pageContentBytes(Map<String, dynamic> page) {
+    final content = page['content'];
+    return content is String ? utf8.encode(content).length : null;
+  }
+
+  Map<String, dynamic> terminalFacts(
+    Map<String, dynamic> response,
+    Map<String, dynamic> page,
+  ) {
+    // This adapter consumes the original ACP result, when that peer exposes it.
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(page['content'] as String);
+    } on FormatException {
+      throw StateError('Malformed original HostResult JSON; body private');
+    }
+    final envelope = _object(decoded, 'original HostResult');
+    final original = _object(envelope['result'], 'original tool result');
+    final data = _object(original['data'], 'original tool data');
+    final process = _object(data['value'], 'original process result');
+    return {
+      'isError': envelope['is_error'],
+      'pid': process['pid'],
+      'status': process['status'],
+      'code': process['code'],
+      'signal': process['signal'],
+      'cancelRequested': process['cancelRequested'],
+      'errorCode': (process['error'] as Map?)?['code'],
+    };
+  }
+
+  Iterable<C> _waitsFor(String id) =>
+      named('anywork_wait')
+          .where((call) => (input(call)['taskIds'] as List).contains(id));
+
   Map<String, dynamic> _taskResult(String id, String status) {
+    expect(
+      _waitsFor(id).any((call) {
+        final result = _object(output(call), 'task wait result');
+        return result['timedOut'] == false &&
+            (result['tasks'] as List).any(
+              (row) =>
+                  row is Map && row['taskId'] == id && row['status'] == status,
+            );
+      }),
+      isTrue,
+      reason: 'The original wait must observe the terminal $status task',
+    );
     final reads = named('anywork_get_tool_task').where((call) {
       final arguments = input(call);
       return arguments['taskId'] == id && arguments['resultCursor'] == 0;
     });
     for (final read in reads) {
       final response = _object(output(read), 'get_tool_task response');
-      expect(response['archiveError'], isNull);
+      expect(archiveHasError(response), isFalse);
       final task = _object(response['task'], 'task status');
-      if (task['status'] != status) continue;
       expect(task['taskId'], id);
+      if (task['status'] != status) continue;
       final result = _object(response['result'], 'immutable task payload page');
       expect(result['format'], 'pl.host.tool-result');
       expect(result['version'], 1);
       expect(
         result['nextCursor'],
         isNull,
-        reason: 'Synthetic receipt must fit one complete page',
+        reason: 'Synthetic terminal result must fit one complete page',
       );
-      // WorkspaceTools stores HostResult, not the command record alone.
-      dynamic decoded;
-      try {
-        decoded = jsonDecode(result['content'] as String);
-      } on FormatException {
-        throw StateError('Malformed original HostResult JSON; body private');
-      }
-      final envelope = _object(decoded, 'original HostResult');
-      expect(envelope['is_error'], status != 'succeeded');
-      final value = _object(envelope['value'], 'original HostResult value');
-      return status == 'succeeded'
-          ? value
-          : _object(value['output'], 'original failed command output');
+      final totalBytes = result['totalBytes'];
+      expect(
+        totalBytes,
+        isA<int>().having((size) => size > 0, 'positive', true),
+      );
+      expect(pageContentBytes(result), totalBytes);
+      final process = terminalFacts(response, result);
+      expect(process['isError'], status != 'succeeded');
+      expect(process['pid'], id);
+      return process;
     }
     throw StateError('No original terminal $status payload read for $id');
   }
 
-  String _commandTask(String expectedCommand) {
-    final exec = named('anywork_exec_command')
-        .singleWhere((call) => input(call)['command'] == expectedCommand);
+  String _commandTask(String expectedCommand, {bool interactive = false}) {
+    final exec = named('anywork_exec').singleWhere((call) {
+      final args = input(call);
+      return !args.containsKey('action') && args['command'] == expectedCommand;
+    });
+    final args = input(exec);
+    expect(args['cwd'], '.');
+    expect(args['timeoutMs'], 300000);
+    expect(args['interactive'] ?? false, interactive);
     final receipt = _object(output(exec), 'exec acceptance receipt');
+    expect(receipt['status'], 'running');
     final id = receipt['taskId'];
     expect(id, isA<String>());
     expect(id, isNotEmpty);
@@ -62,12 +116,6 @@ abstract class AgyCallValidator<C> {
       isTrue,
       reason: 'Original task must be present in list_tool_tasks',
     );
-    expect(
-      named('anywork_wait')
-          .any((call) => (input(call)['taskIds'] as List).contains(id)),
-      isTrue,
-      reason: 'Observe exact receipt identity through wait',
-    );
     return id as String;
   }
 
@@ -75,27 +123,28 @@ abstract class AgyCallValidator<C> {
     String marker,
     String Function(String) processCommand,
   ) {
-    final stdin = _commandTask(processCommand('stdin'));
-    final writes = named('anywork_write_stdin')
-        .where((call) => input(call)['taskId'] == stdin)
+    final stdin = _commandTask(processCommand('stdin'), interactive: true);
+    final pipeCalls = named('anywork_exec')
+        .where((call) => input(call)['pid'] == stdin)
         .toList();
-    expect(writes, hasLength(1), reason: 'Do not replay accepted stdin');
-    final request = input(writes.single);
+    expect(pipeCalls.map((call) => input(call)['action']), [
+      'write',
+      'close',
+    ], reason: 'Write exactly once before sending EOF to the original PID');
+    final request = input(pipeCalls.first);
     expect(
-      request['chars'] == '$marker-stdin\n',
+      request['data'] == '$marker-stdin\n',
       isTrue,
       reason: 'STDIN text differs; body private',
     );
-    expect(request['closeStdin'], isTrue);
-    final write = _object(output(writes.single), 'stdin receipt');
-    expect(write['targetTaskId'], stdin);
-    final delivery = _object(write['inputReceipt'], 'inputReceipt');
-    expect(delivery['acceptedBytes'], utf8.encode('$marker-stdin\n').length);
-    expect(delivery['outcome'], 'complete');
-    expect(delivery['closeState'], 'closed');
+    final write = _object(output(pipeCalls.first), 'stdin write receipt');
+    expect(write['writtenBytes'], utf8.encode('$marker-stdin\n').length);
+    final close = _object(output(pipeCalls.last), 'stdin close receipt');
+    expect(close['closed'], isTrue);
     final exited = _taskResult(stdin, 'succeeded');
-    expect(exited['processStarted'], isTrue);
-    expect(exited['exitCode'], 0);
+    expect(exited['status'], 'exited');
+    expect(exited['code'], 0);
+    expect(exited['signal'], isNull);
 
     final cancelled = _commandTask(processCommand('cancel'));
     final cancel = named('anywork_cancel_tool_task')
@@ -104,17 +153,15 @@ abstract class AgyCallValidator<C> {
     expect(acknowledgement['taskId'], cancelled);
     expect(acknowledgement['cancellation'], 'requested');
     final terminal = _taskResult(cancelled, 'cancelled');
-    expect(terminal['processStarted'], isTrue);
-    expect(
-      _object(terminal['diagnostic'], 'cancel diagnostic')['code'],
-      'exec.cancelled',
-    );
+    expect(terminal['cancelRequested'], isTrue);
+    expect(terminal['status'], anyOf('signaled', 'failed'));
+    expect(terminal['errorCode'], 'cancelled');
 
     return {
       'stdinTaskId': stdin,
-      'stdinAcceptedBytes': delivery['acceptedBytes'],
-      'stdinCloseState': delivery['closeState'],
-      'stdinExitCode': exited['exitCode'],
+      'stdinWrittenBytes': write['writtenBytes'],
+      'stdinClosed': close['closed'],
+      'stdinExitCode': exited['code'],
       'cancelTaskId': cancelled,
       'cancelTerminalStatus': 'cancelled',
     };
@@ -122,8 +169,7 @@ abstract class AgyCallValidator<C> {
 
   Map<String, Object?> verifyShutdown(String expectedCommand) {
     final id = _commandTask(expectedCommand);
-    final wait = named('anywork_wait')
-        .singleWhere((call) => (input(call)['taskIds'] as List).contains(id));
+    final wait = _waitsFor(id).single;
     expect(input(wait)['timeoutMs'], 1);
     final observed = _object(output(wait), 'shutdown task observation');
     expect(observed['timedOut'], isTrue);

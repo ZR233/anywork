@@ -1,7 +1,7 @@
 //! Stateful Native tools shared by desktop and external host assembly.
 
 use crate::thread_assembler::ThreadAssemblyError;
-use any_agent::tool::opaque::{Registration, ToolExposure};
+use any_agent::tool::opaque::Registration;
 use pl_agent_tool::ToolHandle;
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_native_tool, prepare_registration},
@@ -22,36 +22,18 @@ pub(crate) fn todo() -> Result<Registration, ThreadAssemblyError> {
     )?;
     Ok(prepared
         .attach(ToolHandle::new(todo.attach(pl_tool::todo::TodoUpdateTool)))
-        .with_extension_updates()
-        .deferred())
+        .with_extension_updates())
 }
 
 pub(crate) fn discovery() -> Result<Registration, ThreadAssemblyError> {
-    // Every standard catalog has discoverable operations, even without optional capabilities.
-    let discover = pl_tool::discover_tools::DiscoverTools::prepare()?;
-    let prepared = prepare_registration(
-        "discover_tools",
-        discover.definition(),
-        ToolCallPolicy::DirectOnly,
-    )?;
-    Ok(prepared
-        .attach(ToolHandle::new(
-            discover.attach(pl_tool::discover_tools::DiscoverTools),
-        ))
-        .with_tool_discovery())
+    Ok(any_agent::control::discover_tools::register()?)
 }
 
 pub(crate) fn session_notes(
     registrations: &mut Vec<Registration>,
 ) -> Result<(), ThreadAssemblyError> {
     for kind in SessionNoteToolKind::all() {
-        let registration = registration(*kind)?;
-        registrations.push(match kind {
-            SessionNoteToolKind::Read | SessionNoteToolKind::Search => registration
-                .with_exposure(ToolExposure::NestedOnly { parallel: false })
-                .deferred(),
-            SessionNoteToolKind::Write | SessionNoteToolKind::ApplyPatch => registration.deferred(),
-        });
+        registrations.push(registration(*kind)?);
     }
     Ok(())
 }
@@ -63,7 +45,7 @@ pub(crate) fn execution_facts(domains: &ThreadExecutionDomains) -> Vec<RuntimeFa
     use std::fmt::Write;
 
     let mut platform = String::from(
-        "Platform\nThe default execution domain is workspace (the project). exec_command and apply_patch select a domain per call; ordinary file, Git, LSP and image tools stay on workspace. Use host for Studio host files and skills. Files do not synchronize across domains.\n",
+        "Platform\nThe default execution domain is workspace (the project). tools.exec and tools.apply_patch select a domain per call. Ordinary file, Git, LSP and image tools use workspace. Use host for Studio host files and skills. Files do not synchronize across domains.\n",
     );
     let mut files = String::from(
         "Execution-side session paths are absolute on the listed target. Read command captures on their original domain or through the original task receipt. Create uploads only when needed; create the Python environment with `uv venv <path>`, then install with `uv pip --python <path>`. Never install into global Python.\n",
@@ -81,7 +63,7 @@ pub(crate) fn execution_facts(domains: &ThreadExecutionDomains) -> Vec<RuntimeFa
         let alias = canonical.filter(|id| *id != domain);
         let _ = writeln!(
             platform,
-            "- {domain}: {} · {state} · os={} · arch={} · shell={} · default_cwd={} · transport={} · exec_command={} · apply_patch={}{}",
+            "- {domain}: {} · {state} · os={} · arch={} · shell={} · default_cwd={} · transport={} · exec={} · apply_patch={}{}",
             summary.display_label,
             summary.os.as_deref().unwrap_or("unknown"),
             summary.arch.as_deref().unwrap_or("unknown"),
@@ -149,12 +131,12 @@ pub(crate) fn runtime_text_fact(source: &str, text: String) -> RuntimeFact {
     }
 }
 
-/// The provider route and registered search functions share the same resolved plan.
+/// Builds standalone search authors for the Native Program catalog.
 pub(crate) fn web_search(
     config: &crate::StudioConfig,
     route: &pl_model::config::ResolvedModelRoute,
-) -> anyhow::Result<pl_tool::search::ThreadSearchBinding> {
-    let mut search = pl_tool::search::plan_web_searches(
+) -> anyhow::Result<Vec<Registration>> {
+    let search = pl_tool::search::plan_web_searches(
         &config.models,
         route,
         &config.web_search,
@@ -164,19 +146,7 @@ pub(crate) fn web_search(
         },
     )?
     .build_thread(&config.web_search)?;
-    search
-        .hosted
-        .extend(crate::programmatic::hosted_tool(route));
-    search.tools = search
-        .tools
-        .into_iter()
-        .map(|registration| {
-            registration
-                .with_exposure(ToolExposure::NestedOnly { parallel: false })
-                .deferred()
-        })
-        .collect();
-    Ok(search)
+    Ok(search.tools)
 }
 
 pub(crate) fn image_generation(
@@ -260,7 +230,7 @@ mod execution_fact_tests {
         let platform = text(&first[0]);
         assert!(platform.contains("- workspace: Project"));
         assert!(platform.contains("- host: Studio host"));
-        assert!(platform.contains("exec_command=false"));
+        assert!(platform.contains("exec=false"));
         let files = text(&first[1]).replace('\\', "/");
         assert!(
             files.contains(&format!("{}/temp/commands", host.path().display()).replace('\\', "/"))

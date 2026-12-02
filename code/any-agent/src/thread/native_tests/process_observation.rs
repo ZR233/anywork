@@ -1,0 +1,406 @@
+use super::*;
+use crate::thread::current::{
+    ProcessObservationPersistence, ProcessObservationSave, ThreadCurrent,
+};
+use crate::tool::opaque::ToolAuthorization;
+
+struct ObservationScenario {
+    thread: AgentHost,
+    steps: mpsc::UnboundedReceiver<ModelStep>,
+    running: tokio::task::JoinHandle<Result<TurnCompletion, ThreadError>>,
+    tasks: TaskAccess,
+    pid: String,
+    finish_program: CancellationToken,
+    process_authorization: ToolAuthorization,
+    writes: mpsc::UnboundedReceiver<ProcessObservationSave>,
+}
+
+impl ObservationScenario {
+    async fn start() -> Self {
+        let (thread, mut steps) = model_thread();
+        let (requests, writes) = mpsc::unbounded_channel();
+        thread
+            .attach_process_observation_persistence(ProcessObservationPersistence::new(
+                move |save| {
+                    requests.send(save).unwrap();
+                    std::future::pending()
+                },
+            ))
+            .await
+            .unwrap();
+
+        let process_authorization = ToolAuthorization::unique();
+        let finish_process = CancellationToken::new();
+        let finish_program = CancellationToken::new();
+        let (launched, mut process) = mpsc::unbounded_channel();
+        install(
+            &thread,
+            {
+                let finish_program = finish_program.clone();
+                move |_, context| {
+                    let launched = launched.clone();
+                    let finish_program = finish_program.clone();
+                    async move {
+                        let tasks = context.tasks.unwrap();
+                        let receipt = tasks
+                            .spawn_nested("probe_process".into(), OpaquePayload::text("launch"))
+                            .await
+                            .map_err(ToolError::new)?;
+                        launched.send((tasks, receipt.id)).unwrap();
+                        tokio::select! {
+                            () = finish_program.cancelled() => Ok(ToolOutput::json(json!({}))),
+                            () = context.cancellation.cancelled() => {
+                                Err(ToolError::new(ThreadError::Cancelled))
+                            }
+                        }
+                    }
+                }
+            },
+            vec![
+                ProbeProcess {
+                    started: CancellationToken::new(),
+                    finish: finish_process.clone(),
+                }
+                .registration()
+                .with_authorization(process_authorization.clone()),
+            ],
+        )
+        .await;
+        let running = run(&thread);
+        next_step(&mut steps)
+            .await
+            .respond
+            .send(vec![call(
+                "observer",
+                "run_code",
+                json!({"code": "observe", "wakeIntervalMs": -1}),
+            )])
+            .unwrap();
+        let (tasks, pid) = within(process.recv()).await.unwrap();
+        finish_process.cancel();
+        let completed = within(thread.wait_task(&pid, CancellationToken::new()))
+            .await
+            .unwrap();
+        assert!(matches!(completed.outcome, ToolOutcome::Succeeded));
+        waiting(&thread).await;
+        Self {
+            thread,
+            steps,
+            running,
+            tasks,
+            pid,
+            finish_program,
+            process_authorization,
+            writes,
+        }
+    }
+
+    async fn observe(&self) -> ProcessObservation {
+        let wait = within(self.tasks.wait_terminal(&self.pid, Some("workspace"), None))
+            .await
+            .unwrap();
+        let ProcessWait::Terminal(observation) = wait else {
+            panic!("the Process already completed");
+        };
+        observation
+    }
+
+    async fn capture(&self) -> ThreadCurrent {
+        self.thread
+            .capture_current(CancellationToken::new())
+            .await
+            .unwrap()
+    }
+
+    async fn finish_program(mut self, expected_process_notices: usize) {
+        self.finish_program.cancel();
+        let second = next_step(&mut self.steps).await;
+        let delivered = reports(&second.request.context);
+        assert_eq!(
+            delivered
+                .iter()
+                .filter(|report| report["id"] == self.pid)
+                .count(),
+            expected_process_notices
+        );
+        second.respond.send(vec![]).unwrap();
+        assert_eq!(complete(self.running).await.model_steps, 2);
+        assert_no_step(&mut self.steps);
+        self.thread.close().await.unwrap();
+    }
+}
+
+async fn within<F: Future>(future: F) -> F::Output {
+    tokio::time::timeout(Duration::from_secs(1), future)
+        .await
+        .expect("test operation finished")
+}
+
+fn on_disk(current: &ThreadCurrent) -> ThreadCurrent {
+    ThreadCurrent::from_json(&serde_json::to_vec(current).unwrap(), "native").unwrap()
+}
+
+fn recovered_notice(current: &ThreadCurrent, pid: &str) -> bool {
+    on_disk(current)
+        .activate_paused("native")
+        .unwrap()
+        .state
+        .inbox
+        .iter()
+        .any(|record| record.message.source_id == pid)
+}
+
+#[tokio::test(start_paused = true)]
+async fn concurrent_waiters_share_one_write_and_acknowledge_after_commit() {
+    let mut scenario = ObservationScenario::start().await;
+    let before = scenario.capture().await;
+    let (first, second) = tokio::join!(scenario.observe(), scenario.observe());
+    let mut first = Box::pin(first.observed());
+    let mut second = Box::pin(second.observed());
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    let save = within(scenario.writes.recv()).await.unwrap();
+    let live = scenario.capture().await;
+    assert_eq!(save.pid(), scenario.pid);
+    assert_eq!(save.epoch(), scenario.thread.runtime_epoch());
+    assert!(matches!(
+        before.clone().apply_process_observation_save(&save),
+        Err(current::CurrentError::InvalidIdentity)
+    ));
+    assert!(matches!(
+        on_disk(&live).apply_process_observation_save(&save),
+        Err(current::CurrentError::InvalidIdentity)
+    ));
+    assert!(matches!(
+        scenario
+            .thread
+            .finish_process_observation_save(save.clone(), Ok(()))
+            .await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    let mut candidate = live.clone();
+    candidate.apply_process_observation_save(&save).unwrap();
+    assert!(recovered_notice(&live, &scenario.pid));
+    assert!(!recovered_notice(&candidate, &scenario.pid));
+
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(save.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        !scenario
+            .thread
+            .admit_process_observation_save(save.clone())
+            .await
+            .unwrap()
+    );
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    assert!(recovered_notice(&scenario.capture().await, &scenario.pid));
+    assert_no_step(&mut scenario.steps);
+
+    scenario
+        .thread
+        .finish_process_observation_save(save.clone(), Ok(()))
+        .await
+        .unwrap();
+    let (first, second) = within(async { tokio::join!(first, second) }).await;
+    first.unwrap();
+    second.unwrap();
+    assert!(scenario.writes.try_recv().is_err());
+    scenario
+        .thread
+        .finish_process_observation_save(save, Ok(()))
+        .await
+        .unwrap();
+    let fresh = scenario.capture().await;
+    assert!(fresh.snapshot_revision > live.snapshot_revision);
+    assert!(!recovered_notice(&fresh, &scenario.pid));
+    assert_no_step(&mut scenario.steps);
+    scenario.finish_program(0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_write_preserves_notice_and_stale_token_cannot_consume_a_retry() {
+    let mut scenario = ObservationScenario::start().await;
+    let mut first = Box::pin(scenario.observe().await.observed());
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    let failed = within(scenario.writes.recv()).await.unwrap();
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(failed.clone())
+            .await
+            .unwrap()
+    );
+    let error = Arc::new(cold::ColdStoreError {
+        source: Box::new(std::io::Error::other("controlled write failure")),
+    });
+    scenario
+        .thread
+        .finish_process_observation_save(failed.clone(), Err(error.clone()))
+        .await
+        .unwrap();
+    assert!(
+        matches!(within(first).await, Err(ThreadError::Storage(received)) if Arc::ptr_eq(&received, &error))
+    );
+    assert!(recovered_notice(&scenario.capture().await, &scenario.pid));
+
+    let mut retry = Box::pin(scenario.observe().await.observed());
+    assert!(futures::poll!(retry.as_mut()).is_pending());
+    let next = within(scenario.writes.recv()).await.unwrap();
+    assert_ne!(failed.nonce(), next.nonce());
+    scenario
+        .thread
+        .finish_process_observation_save(failed, Ok(()))
+        .await
+        .unwrap();
+    assert!(futures::poll!(retry.as_mut()).is_pending());
+    drop(retry);
+    assert!(
+        !scenario
+            .thread
+            .admit_process_observation_save(next)
+            .await
+            .unwrap()
+    );
+    assert!(recovered_notice(&scenario.capture().await, &scenario.pid));
+    assert_no_step(&mut scenario.steps);
+    scenario.finish_program(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn prewrite_seal_rechecks_the_process_binding() {
+    let mut scenario = ObservationScenario::start().await;
+    let mut observation = Box::pin(scenario.observe().await.observed());
+    assert!(futures::poll!(observation.as_mut()).is_pending());
+    let save = within(scenario.writes.recv()).await.unwrap();
+    scenario.process_authorization.revoke();
+    assert!(
+        !scenario
+            .thread
+            .admit_process_observation_save(save)
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        within(observation).await,
+        Err(ThreadError::ToolPermissionRevoked)
+    ));
+    assert!(recovered_notice(&scenario.capture().await, &scenario.pid));
+    scenario.finish_program(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn sealed_save_keeps_exclusive_notice_delivery_after_the_last_waiter_leaves() {
+    let mut scenario = ObservationScenario::start().await;
+    let mut observation = Box::pin(scenario.observe().await.observed());
+    assert!(futures::poll!(observation.as_mut()).is_pending());
+    let save = within(scenario.writes.recv()).await.unwrap();
+    assert!(
+        scenario
+            .thread
+            .admit_process_observation_save(save.clone())
+            .await
+            .unwrap()
+    );
+    drop(observation);
+    scenario.finish_program.cancel();
+
+    let second = next_step(&mut scenario.steps).await;
+    let delivered = reports(&second.request.context);
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0]["id"], "task:observer");
+
+    scenario
+        .thread
+        .finish_process_observation_save(
+            save,
+            Err(Arc::new(cold::ColdStoreError {
+                source: Box::new(std::io::Error::other("controlled write failure")),
+            })),
+        )
+        .await
+        .unwrap();
+    second.respond.send(vec![]).unwrap();
+    let third = next_step(&mut scenario.steps).await;
+    assert_eq!(
+        reports(&third.request.context)
+            .iter()
+            .filter(|report| report["id"] == scenario.pid)
+            .count(),
+        1
+    );
+    third.respond.send(vec![]).unwrap();
+    assert_eq!(complete(scenario.running).await.model_steps, 3);
+    assert_no_step(&mut scenario.steps);
+    scenario.thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn close_with_a_pending_observation_joins_only_an_already_sealed_write() {
+    for sealed in [false, true] {
+        let mut scenario = ObservationScenario::start().await;
+        let mut observation = Box::pin(scenario.observe().await.observed());
+        assert!(futures::poll!(observation.as_mut()).is_pending());
+        let save = within(scenario.writes.recv()).await.unwrap();
+        if sealed {
+            assert!(
+                scenario
+                    .thread
+                    .admit_process_observation_save(save.clone())
+                    .await
+                    .unwrap()
+            );
+        }
+
+        let mut close = Box::pin(scenario.thread.close());
+        assert!(futures::poll!(close.as_mut()).is_pending());
+        assert!(matches!(
+            within(observation).await,
+            Err(ThreadError::Cancelled)
+        ));
+        if sealed {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(20), close.as_mut())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(
+                scenario.thread.snapshot().lifecycle,
+                ThreadLifecycle::Closing
+            );
+            scenario
+                .thread
+                .finish_process_observation_save(save.clone(), Ok(()))
+                .await
+                .unwrap();
+        }
+        within(close).await.unwrap();
+        assert_eq!(
+            scenario.thread.snapshot().lifecycle,
+            ThreadLifecycle::Closed
+        );
+        let final_current = scenario.capture().await;
+        assert_eq!(recovered_notice(&final_current, &scenario.pid), !sealed);
+        assert!(
+            !scenario
+                .thread
+                .admit_process_observation_save(save.clone())
+                .await
+                .unwrap()
+        );
+        scenario
+            .thread
+            .finish_process_observation_save(save, Ok(()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            within(scenario.running).await.unwrap(),
+            Err(ThreadError::Cancelled)
+        ));
+    }
+}

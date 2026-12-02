@@ -14,6 +14,8 @@ use any_agent::{
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
 
+#[path = "../support/native_program.rs"]
+mod native_program;
 mod runtime_admission;
 
 const MODEL: &str = "fixture-model";
@@ -24,24 +26,24 @@ fn target(fixture: &FixtureServer) -> ModelTarget {
 }
 
 #[tokio::test]
-async fn blank_request_continues_after_commentary_and_finishes_on_final_text() {
+async fn commentary_with_no_active_program_settles_in_one_step() {
     let prompt = "one blank agent prompt";
     let mut commentary = responses_text("still working", "commentary-response", MODEL);
     commentary[1]["item"]["phase"] = "commentary".into();
     commentary[3]["item"]["phase"] = "commentary".into();
     commentary[4]["response"]["output"][0]["phase"] = "commentary".into();
-    let fixture = FixtureServer::start(vec![
-        Step::prompt(Protocol::ResponsesHttp, prompt, 0, Reply::Sse(commentary)),
-        Step::prompt(
-            Protocol::ResponsesHttp,
-            prompt,
-            1,
-            Reply::Sse(responses_text("the final answer", "final-response", MODEL)),
-        ),
-    ])
+    let fixture = FixtureServer::start(vec![Step::prompt(
+        Protocol::ResponsesHttp,
+        prompt,
+        0,
+        Reply::Sse(commentary),
+    )])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let turn = tokio::time::timeout(DEADLINE, async { agent.prompt(prompt).await })
         .await
         .unwrap()
@@ -49,18 +51,14 @@ async fn blank_request_continues_after_commentary_and_finishes_on_final_text() {
     agent.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
     assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
-    assert_eq!(turn.model_steps, 2);
-    assert_eq!(turn.text, "the final answer");
-    assert_eq!(turn.billing.len(), 2);
-    assert_ne!(turn.billing[0].inference_id, turn.billing[1].inference_id);
-    assert_eq!(requests.len(), 2);
+    assert_eq!(turn.model_steps, 1);
+    assert_eq!(turn.billing.len(), 1);
+    assert_eq!(requests.len(), 1);
     for request in requests {
         let body = request.body;
         assert!(body.get("instructions").is_none());
-        assert!(
-            body.get("tools")
-                .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty))
-        );
+        native_program::assert_controls(&body);
+        assert_task_parameters(&body);
         assert!(
             body["input"]
                 .as_array()
@@ -68,6 +66,95 @@ async fn blank_request_continues_after_commentary_and_finishes_on_final_text() {
                 .iter()
                 .all(|item| { !matches!(item["role"].as_str(), Some("developer" | "system")) })
         );
+    }
+}
+
+fn assert_task_parameters(body: &serde_json::Value) {
+    let schema = &body["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "task")
+        .expect("task declaration")["parameters"];
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], serde_json::json!(["op"]));
+    let mut fields = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    fields.sort_unstable();
+    assert_eq!(fields, ["cursor", "id", "limit", "op", "status"]);
+    assert_eq!(
+        schema["properties"]["op"],
+        serde_json::json!({"type":"string","enum":["list","get","read","cancel"]}),
+        "{schema}"
+    );
+    let branches = schema["oneOf"]
+        .as_array()
+        .expect("exclusive task operations");
+    assert_eq!(branches.len(), 4);
+    for (operation, fields, required) in [
+        (
+            "list",
+            &["cursor", "limit", "op", "status"][..],
+            &["op"][..],
+        ),
+        ("get", &["id", "op"][..], &["id", "op"][..]),
+        (
+            "read",
+            &["cursor", "id", "limit", "op"][..],
+            &["id", "op"][..],
+        ),
+        ("cancel", &["id", "op"][..], &["id", "op"][..]),
+    ] {
+        let branch = branches
+            .iter()
+            .find(|branch| branch["properties"]["op"]["const"] == operation)
+            .unwrap_or_else(|| panic!("missing {operation} branch in {schema}"));
+        assert_eq!(branch["type"], "object", "{operation}");
+        assert_eq!(branch["additionalProperties"], false, "{operation}");
+        let properties = branch["properties"].as_object().unwrap();
+        let mut actual_fields = properties.keys().map(String::as_str).collect::<Vec<_>>();
+        actual_fields.sort_unstable();
+        assert_eq!(actual_fields, fields, "{operation}");
+        let mut actual_required = branch["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .collect::<Vec<_>>();
+        actual_required.sort_unstable();
+        assert_eq!(actual_required, required, "{operation}");
+        if let Some(id) = properties.get("id") {
+            assert_eq!(id["type"], "string", "{operation}");
+        }
+        if let Some(cursor) = properties.get("cursor") {
+            let (cursor_type, limit_max) = match operation {
+                "list" => ("string", 50),
+                "read" => ("integer", 65536),
+                _ => unreachable!("only list and read have cursors"),
+            };
+            assert_eq!(cursor["type"], serde_json::json!([cursor_type, "null"]));
+            if operation == "read" {
+                assert_eq!(cursor["minimum"].as_f64(), Some(0.0));
+            }
+            assert_eq!(properties["limit"]["minimum"].as_f64(), Some(1.0));
+            assert_eq!(
+                properties["limit"]["maximum"].as_f64(),
+                Some(limit_max as f64)
+            );
+            for field in ["cursor", "limit"] {
+                assert!(
+                    schema["properties"][field]["anyOf"]
+                        .as_array()
+                        .is_some_and(|alternatives| alternatives.contains(&properties[field])),
+                    "root {field} must accept {operation}'s schema"
+                );
+            }
+        }
     }
 }
 
@@ -85,7 +172,10 @@ async fn dropping_the_stream_does_not_cancel_its_turn() {
     )])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let (_, mut commits) = agent.host().observe();
     let mut stream = agent.prompt(prompt).stream().await.unwrap();
     let Some(Ok(TurnStreamItem::InputAccepted(accepted))) = stream.next().await else {
@@ -128,7 +218,7 @@ async fn dropping_the_stream_does_not_cancel_its_turn() {
 #[tokio::test]
 async fn restoring_state_keeps_the_saved_instructions_and_creates_a_new_owner() {
     let fixture = FixtureServer::start(Vec::new()).await.unwrap();
-    let agent = Agent::builder(target(&fixture))
+    let agent = native_program::builder(target(&fixture))
         .id("saved-agent")
         .system_prompt("saved instructions")
         .build()
@@ -139,7 +229,7 @@ async fn restoring_state_keeps_the_saved_instructions_and_creates_a_new_owner() 
     let json = serde_json::to_vec(&saved).unwrap();
     agent.close().await.unwrap();
 
-    let restored = Agent::builder(target(&fixture))
+    let restored = native_program::builder(target(&fixture))
         .system_prompt("replacement instructions")
         .restore(AgentState::from_json(&json, "saved-agent").unwrap())
         .await
@@ -193,7 +283,7 @@ async fn configured_compaction_reduces_committed_history_before_the_next_prompt(
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture))
+    let agent = native_program::builder(target(&fixture))
         .system_prompt("Preserve this instruction.")
         .compaction(options)
         .build()
@@ -315,7 +405,10 @@ async fn restored_interaction_blocks_only_the_accepted_input() {
     seed.close().await.unwrap();
 
     let fixture = FixtureServer::start(Vec::new()).await.unwrap();
-    let agent = Agent::restore(state, target(&fixture)).await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .restore(state)
+        .await
+        .unwrap();
     let mut stream = agent
         .prompt("queue behind the saved question")
         .stream()
@@ -379,7 +472,7 @@ async fn driver_failure_preserves_committed_turn_and_reports_later_queued_input(
     let fixture = FixtureServer::start(Vec::new()).await.unwrap();
     let started = CancellationToken::new();
     let release = CancellationToken::new();
-    let agent = Agent::builder(target(&fixture))
+    let agent = native_program::builder(target(&fixture))
         .step_hook(FailFirst {
             started: started.clone(),
             release: release.clone(),
@@ -617,6 +710,11 @@ async fn prompt_stream_distinguishes_replaced_turn_from_unassigned_discard() {
     }
 
     let agent = Agent::start_without_model("sdk-opening-model".into()).unwrap();
+    agent
+        .host()
+        .register_tools(native_program::controls(Vec::new()))
+        .await
+        .unwrap();
     let model = GatedModel::default();
     let mut candidate = RuntimeBundle::model_only(
         agent.host(),

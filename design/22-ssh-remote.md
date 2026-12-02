@@ -36,7 +36,7 @@ HTTP 在选择的执行侧由 reqwest 发起，使用该侧 DNS、代理、TLS �
 
 ## 22.3 工具装配与 SSH 配置
 
-模型使用相同工具名称与结构。SSH 原生会话同时装配默认 `workspace`（远端目标机）与 `host`（Studio 宿主机）两个执行域，并经 `TargetInfo.arch` 透传远端真实架构；`exec_command`（`domain` 字段）与 `apply_patch`（`*** Domain:` 头）共享同一多域能力，且都不附加“禁止越出工作区”的范围封锁。普通命令、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child（远端 MCP 通过 `WorkspaceExecutionBinding` 与统一 stdio 启动准备挂载到同一绑定）；server 不解析 MCP/LSP。内部文件后端（`apply_patch`、项目指令与临时目录）通过同一个 `ExecutorWorkspaceFileBackend` 操作各执行域（SSH 远端工作区与 `<Studio home>/host-workspaces/<ws-key>/<thread-key>/` 彼此独立），命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
+模型使用相同工具名称与结构。SSH 原生会话同时装配默认 `workspace`（远端目标机）与 `host`（Studio 宿主机）两个执行域，并经 `TargetInfo.arch` 透传远端真实架构；`tools.exec`（`domain` 字段）与 `apply_patch`（`*** Domain:` 头）共享同一多域能力，且都不附加“禁止越出工作区”的范围封锁。普通命令、stdio MCP、LSP、ACP 及通过命令执行的 Git 使用受管 Child（远端 MCP 通过 `WorkspaceExecutionBinding` 与统一 stdio 启动准备挂载到同一绑定）；server 不解析 MCP/LSP。内部文件后端（`apply_patch`、项目指令与临时目录）通过同一个 `ExecutorWorkspaceFileBackend` 操作各执行域（SSH 远端工作区与 `<Studio home>/host-workspaces/<ws-key>/<thread-key>/` 彼此独立），命令归档通过同一个执行器 reader 只保存已确认的原始前缀。Thread 配置、所有权、媒体与可靠存储仍由产品持有。
 
 Windows 本地 `TargetPath` 的相对路径投影按完整组件比较，并识别同一盘符或 UNC 卷的常规与 verbatim 前缀。长文件的 canonical 结果可能必须保留 `\\?\`，即使工作区根可以简化；比较不改变实际 I/O 路径、不折叠文件名大小写或 `..`，仍须先执行原有物理路径与链接边界校验。
 
@@ -62,7 +62,7 @@ Host <alias>
 
 SSH 项目支持 local 与 worktree；后者在远端仓库的 `.anywork/worktrees/<root-thread-id>/session` 中建立受管 Git 工作树。租约与生命周期按 [12.5](./12-collaboration.md#125-git-工作树worktree生命周期与故障恢复)，归档清理按 [17.16](./17-studio-storage.md#1716-会话归档与临时数据清理)。离线不表示目录不存在，失败保留原责任；不以递归目录删除兜底 Git 移除，也不清理未知目录或用户原件。
 
-持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给所选执行域绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。执行域（`domain`）仅选择目标机器，不再保留 `CommandAccess`（`WorkspaceOnly` / `HostGranted` / `HostApproval`）或 `allow_workspace_escape`；专用工作区文件工具继续遵守真实 `Confined` 边界，`apply_patch` 与 `exec_command` 不设越出工作区限制但仍严格执行只读约束、显式 `writablePaths` 写纪律与存在目录校验。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。
+持久远端项目、租约与端点比较使用标准 POSIX 绝对路径，由 `normalize_remote_absolute_path` 验证；命令与文件参数则交给所选执行域绑定 Executor 的 TargetPath，不在桌面折叠 `link/..`。操作只在目标端解析现有路径或祖先。执行域（`domain`）仅选择目标机器，不再保留 `CommandAccess`（`WorkspaceOnly` / `HostGranted` / `HostApproval`）或 `allow_workspace_escape`；专用工作区文件工具继续遵守真实 `Confined` 边界，`apply_patch` 与 `tools.exec` 不设越出工作区限制但仍严格执行只读约束、显式 `writablePaths` 写纪律与存在目录校验。普通路径检查与操作之间仍存在文件系统竞争，不宣称提供沙箱。
 
 SSH 固定使用 `-T/-x` 与建连超时，不注入 ServerAliveInterval/ServerAliveCountMax，用户 OpenSSH 配置继续生效。应用关闭先等待依赖 SSH 的工具、MCP/LSP 和生产者，再关闭 SSH owner。顶栏外部终端是用户独立启动的交互会话，不承载本协议、不随 Studio 退出终止。SSH 项目技能与桌面只读用户／系统来源的合并规则见 [10](./10-skills.md)。
 

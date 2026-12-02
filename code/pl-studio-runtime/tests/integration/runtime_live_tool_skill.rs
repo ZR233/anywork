@@ -8,7 +8,7 @@ use pl_studio_runtime::{
     timeline::SessionMetaSnapshot,
 };
 use serde_json::Value;
-use support::{Environment, held_reply, prompt_step, reached, tool_reply};
+use support::{Environment, held_reply, program_reply, prompt_step, reached};
 
 const PROMPT: &str = "read a skill, then hold the next model response";
 const CALL: &str = "live-skill-load-call";
@@ -115,7 +115,7 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
             prompt_step(
                 PROMPT,
                 0,
-                tool_reply("skill_view", CALL, serde_json::json!({"name": SKILL})),
+                program_reply("skill_view", CALL, serde_json::json!({"name": SKILL})),
             ),
             Step::tool_output(
                 Protocol::ResponsesHttp,
@@ -157,9 +157,12 @@ async fn completed_tool_and_skill_activation_are_public_before_the_turn_is_cance
         let directory = dunce::canonicalize(&skill)?;
         let directory = directory.to_str().context("UTF-8 skill directory")?;
         let expected_output = format!("Skill: {SKILL}\nResource: SKILL.md\nSource: Directory {directory:?} on execution domain \"workspace\". Read support files through this skill view using `filePath` relative to the skill. Run bundled scripts in that domain using paths under this directory.\n\n{document}");
+        let delivered = support::receipt(&env.root_provider, CALL)?;
         ensure!(
-            support::tool_output(&env.root_provider, CALL)? == expected_output,
-            "model did not receive the complete native skill preview"
+            delivered["success"] == true
+                && delivered["filePath"] == "SKILL.md"
+                && delivered["content"] == document,
+            "Program did not return the complete skill document: {delivered}"
         );
         let (event_id, payload, output) = public_tool(&env.runtime, thread_id, &turn_id).await?;
         ensure!(payload["data"]["state"]["kind"] == "succeeded");

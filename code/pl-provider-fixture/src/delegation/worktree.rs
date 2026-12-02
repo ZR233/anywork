@@ -30,9 +30,7 @@ pub(super) fn run(flow: &Flow<'_>, prompt: &str, environment: &Environment) -> P
     tools(
         flow,
         &[
-            "exec_command",
-            "wait",
-            "get_tool_task",
+            "exec",
             "list_agents",
             "spawn_agent",
             "evaluate_agent",
@@ -101,7 +99,7 @@ pub(super) fn child_reply(flow: &Flow<'_>, prompt: &str) -> Progress<Option<Deci
         Some("[[delegation:child:worktree:commit]]") => Action::ChildCommit,
         _ => return Ok(None),
     };
-    tools(flow, &["exec_command", "wait", "get_tool_task"])?;
+    tools(flow, &["exec"])?;
     let expected = prompt
         .lines()
         .find_map(|line| line.strip_prefix("WORKTREE_EXPECTED_HEAD:"))
@@ -154,42 +152,35 @@ fn marker(mode: &str, parent: &Git) -> String {
 }
 
 fn child_report(flow: &Flow<'_>, label: &str, child: &Spawn) -> Progress<(Report, Git)> {
-    for retry in 0..8 {
-        let matching: Vec<_> = flow
-            .request
-            .reports()?
-            .into_iter()
-            .filter(|report| report.child_id == child.agent_id && report.commit_sequence > 0)
-            .collect();
+    let matching: Vec<_> = flow
+        .request
+        .reports()?
+        .into_iter()
+        .filter(|report| report.child_id == child.agent_id && report.commit_sequence > 0)
+        .collect();
+    require(
+        matching.len() <= 1,
+        "fresh worktree child has multiple terminal reports",
+    )?;
+    if let Some(report) = matching.into_iter().next() {
+        report.completed()?;
+        let (checked, git) = if child.profile_id == "reviewer" {
+            let checked = flow.report(label, child, review::SUMMARY, 0)?;
+            let git = review::full_git(flow, label, child, &checked)?;
+            (checked, git)
+        } else {
+            let git =
+                serde_json::from_str(&report.message).context("decode child-owned Git evidence")?;
+            let checked = flow.report(label, child, &report.message, 0)?;
+            (checked, git)
+        };
         require(
-            matching.len() <= 1,
-            "fresh worktree child has multiple terminal reports",
+            git.kind == "worktreeEvidence",
+            "child report is not actual Git evidence",
         )?;
-        if let Some(report) = matching.into_iter().next() {
-            report.completed()?;
-            let (checked, git) = if child.profile_id == "reviewer" {
-                let checked = flow.report(label, child, review::SUMMARY, 0)?;
-                let git = review::full_git(flow, label, child, &checked)?;
-                (checked, git)
-            } else {
-                let git = serde_json::from_str(&report.message)
-                    .context("decode child-owned Git evidence")?;
-                let checked = flow.report(label, child, &report.message, 0)?;
-                (checked, git)
-            };
-            require(
-                git.kind == "worktreeEvidence",
-                "child report is not actual Git evidence",
-            )?;
-            return Ok((checked, git));
-        }
-        let _ = flow.raw(
-            &format!("worktree-{label}-wait-{retry}"),
-            "wait",
-            json!({"kind":"event","source":"inbox","timeoutMs":300000}),
-        )?;
+        return Ok((checked, git));
     }
-    Err(anyhow::anyhow!("no completed worktree report after eight bounded waits").into())
+    flow.pending(label)
 }
 
 fn observe_child(flow: &Flow<'_>, label: &str, root: &str, child: Spawn) -> Progress<Child> {

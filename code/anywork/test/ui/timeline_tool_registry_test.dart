@@ -295,7 +295,7 @@ class _ScopeIconAdapter extends TimelineToolItemAdapter {
 
 void main() {
   testWidgets(
-    'terminal commands preserve whitespace and empty success has no receipt',
+    'terminal commands preserve whitespace and report zero exit code',
     (tester) async {
       const command = '  printf "one"\n    printf "two"  ';
       await tester.pumpWidget(
@@ -323,7 +323,7 @@ void main() {
       expect(blocks.single.horizontalScroll, isTrue);
       expect(_visible(tester), isNot(contains('程序')));
       expect(_visible(tester), isNot(contains('结果')));
-      expect(_visible(tester), isNot(contains('退出码')));
+      expect(_visible(tester), contains('退出码 0'));
       expect(find.byType(SelectionArea), findsWidgets);
     },
   );
@@ -749,39 +749,67 @@ void main() {
     },
   );
 
-  testWidgets('queued task barrier renders its projected all-success rule', (
+  testWidgets('saved wait and sleep remain readable in history', (
     tester,
   ) async {
-    final item = _historyToolCard(
-      id: 'plan-wait',
-      name: 'wait',
-      contract: 'builtin.wait@1',
-      status: 'queued',
-      arguments: '{"kind":"task","mode":"all","refs":[{"callIndex":0}]}',
-      result: '',
-      toolData: null,
-      includeArtifact: false,
-      wait: {
-        'state': 'waiting',
-        'taskRule': 'allSucceeded',
-        'intent': {
+    for (final (name, result, intent) in [
+      (
+        'wait',
+        'Saved targets became ready.',
+        {
           'kind': 'events',
           'data': {
             'timeoutMs': 60000,
             'targets': [
-              {'taskId': 'task:a', 'toolName': 'exec', 'status': 'running'},
+              {
+                'taskId': 'original-task',
+                'toolName': 'exec_command',
+                'status': 'succeeded',
+              },
             ],
           },
         },
-      },
-    );
-    await tester.pumpWidget(
-      _host(ChatItemView(item: item, initiallyExpanded: true)),
-    );
-    await tester.pump();
-    expect(_visible(tester), contains('全部所选任务成功后继续'));
-    expect(_visible(tester), isNot(contains('内容格式错误')));
-    expect(_visible(tester), isNot(contains('任一所选任务或新消息就绪即返回')));
+      ),
+      (
+        'sleep',
+        'Saved timer elapsed.',
+        {
+          'kind': 'timer',
+          'data': {'durationMs': 1200},
+        },
+      ),
+    ]) {
+      final item = _historyToolCard(
+        id: 'history-$name',
+        name: name,
+        contract: 'builtin.$name@1',
+        status: 'succeeded',
+        arguments: '{}',
+        result: result,
+        toolData: null,
+        includeArtifact: false,
+        wait: {'state': name == 'wait' ? 'ready' : 'elapsed', 'intent': intent},
+      );
+      final card = (readToolCard(item) as DecodedToolCard).value;
+      if (name == 'wait') {
+        expect(card.wait?.state, ThreadWaitStateView.ready);
+        final events = card.wait!.intent as ThreadWaitEventsIntentView;
+        expect(events.targets.single.taskId, 'original-task');
+        expect(
+          events.targets.single.status,
+          ThreadWaitTargetStatusView.succeeded,
+        );
+      } else {
+        expect(card.wait?.state, ThreadWaitStateView.elapsed);
+        final timer = card.wait!.intent as ThreadWaitTimerIntentView;
+        expect(timer.durationMs, 1200);
+      }
+      await tester.pumpWidget(
+        _host(ChatItemView(item: item, initiallyExpanded: true)),
+      );
+      await tester.pumpAndSettle();
+      expect(_visible(tester), contains(result));
+    }
   });
 
   test('cold history prefers state.output.exitCode without artifact data', () {
@@ -1014,13 +1042,6 @@ void main() {
         '{"text":"intentionally plain',
       ),
     );
-    expect(
-      timelineToolItemRegistry
-          .lookupExact('builtin.sleep@1')!
-          .decodeOutput(_zh, 'Timer elapsed.')
-          .single,
-      isA<ToolDetailText>(),
-    );
   });
 
   testWidgets(
@@ -1144,60 +1165,51 @@ void main() {
     }
   });
 
-  test('canonical media and wait receipts retain structured results and partial failures', () {
-    final media = _decodeOutputData('builtin.show_files@1', {
-      'caption': 'Read this',
-      'files': [
-        {
-          'status': 'ready',
-          'filename': 'visible.pdf',
-          'resource': {'id': 'private'},
-        },
-        {
-          'status': 'failed',
-          'filename': 'missing.pdf',
-          'message': 'Original missing file error',
-        },
-      ],
-    });
-    expect(
-      media.whereType<ToolDetailText>().map((value) => value.text),
-      containsAll([
-        'visible.pdf',
-        'missing.pdf',
-        'Original missing file error',
-        '已失败',
-      ]),
-    );
-    final wait = _decodeOutputData('builtin.wait@1', {
-      'tasks': [
-        {'taskId': 'private', 'status': 'failed'},
-      ],
-      'messagesReady': true,
-      'timedOut': false,
-    });
-    expect(
-      wait.whereType<ToolDetailText>().map((value) => value.text),
-      contains('已失败'),
-    );
-    final emptySearch = _decodeOutputData('builtin.search_session_note@1', {
-      'matches': <Object?>[],
-      'count': 0,
-      'nextCursor': null,
-    });
-    expect(emptySearch.whereType<ToolDetailUnavailable>(), isEmpty);
-  });
+  test(
+    'canonical media receipts retain structured results and partial failures',
+    () {
+      final media = _decodeOutputData('builtin.show_files@1', {
+        'caption': 'Read this',
+        'files': [
+          {
+            'status': 'ready',
+            'filename': 'visible.pdf',
+            'resource': {'id': 'private'},
+          },
+          {
+            'status': 'failed',
+            'filename': 'missing.pdf',
+            'message': 'Original missing file error',
+          },
+        ],
+      });
+      expect(
+        media.whereType<ToolDetailText>().map((value) => value.text),
+        containsAll([
+          'visible.pdf',
+          'missing.pdf',
+          'Original missing file error',
+          '已失败',
+        ]),
+      );
+    },
+  );
 
-  test('canonical run_code and plan results preserve semantic fields instead of internal revisions', () {
-    final runCode = _decodeOutputData('builtin.run_code@1', {
+  test('a run_code receipt and program output keep separate meanings', () {
+    final receipt = _decodeOutputData('builtin.run_code@2', {
+      'taskId': 'task:program',
+      'status': 'queued',
+    });
+    final text = receipt.whereType<ToolDetailText>().single.text;
+    expect(jsonDecode(text), {'taskId': 'task:program', 'status': 'queued'});
+    final program = _decodeOutputData('builtin.run_code@2', {
       'output': 'hello from lua',
       'error': null,
-      'nestedCallIds': ['call:internal'],
-      'modelOutputBytes': 14,
     });
-    expect(runCode.whereType<ToolDetailText>().map((value) => value.text), [
-      'hello from lua',
-    ]);
+    expect(program.whereType<ToolDetailText>().single.text, 'hello from lua');
+  });
+
+  test('canonical plan results preserve semantic fields instead of internal revisions', () {
     final plan = _decodeOutputData('builtin.plan_current@1', {
       'revision': 32,
       'state': 'approved',
@@ -1285,7 +1297,11 @@ void main() {
       'generic@1',
       'builtin.run_code@1',
       'builtin.exec@2',
+      'builtin.exec@3',
+      'builtin.run_code@2',
       'builtin.write_stdin@1',
+      'builtin.wait@1',
+      'builtin.sleep@1',
       'builtin.read_session_note@1',
       'builtin.search_session_note@1',
       'builtin.write_session_note@1',
@@ -1299,8 +1315,6 @@ void main() {
       'builtin.interrupt_agent@1',
       'builtin.close_agent@1',
       'builtin.wait_agent@1',
-      'builtin.wait@1',
-      'builtin.sleep@1',
       'builtin.view_image@1',
       'builtin.show_files@1',
       'builtin.lsp_query@1',
@@ -1323,7 +1337,6 @@ void main() {
       'builtin.deepseek_web_fetch@1',
     };
     expect(timelineToolItemRegistry.exactContracts, expectedContracts);
-    expect(timelineToolItemRegistry.adapters, hasLength(40));
 
     final nonFallbackAdapters = timelineToolItemRegistry.adapters
         .where((adapter) => adapter.id != 'generic@1')
@@ -1333,7 +1346,11 @@ void main() {
 
     for (final contract in expectedContracts) {
       final adapter = rebuilt.lookupExact(contract)!;
-      expect(adapter.id, contract);
+      expect(adapter.id, switch (contract) {
+        'builtin.exec@2' => 'builtin.exec@3',
+        'builtin.run_code@1' => 'builtin.run_code@2',
+        _ => contract,
+      });
       expect(
         () => adapter.decodeInput(_zh, '{}'),
         returnsNormally,
@@ -1378,8 +1395,8 @@ void main() {
           'DeepSeek 网页搜索',
           'DeepSeek web search',
         ),
-        ('builtin.exec@2', '执行命令', 'Execute command'),
-        ('builtin.run_code@1', '运行代码', 'Run code'),
+        ('builtin.exec@3', '执行命令', 'Execute command'),
+        ('builtin.run_code@2', '运行代码', 'Run code'),
         ('builtin.plan_current@1', '查询当前计划', 'Read current plan'),
         ('builtin.plan_history@1', '查询计划历史', 'Read plan history'),
         ('builtin.plan_next@1', '查询计划可用操作', 'Read available plan operations'),
@@ -1396,10 +1413,8 @@ void main() {
         ('builtin.close_agent@1', '关闭子智能体', 'Close subagent'),
         ('builtin.wait_agent@1', '等待子智能体', 'Wait for subagent'),
         ('builtin.show_files@1', '展示文件', 'Show files'),
-        ('builtin.sleep@1', '等待计时', 'Wait for timer'),
         ('builtin.spawn_agent@1', '派发协作任务', 'Delegate task'),
         ('builtin.view_image@1', '查看图片', 'View image'),
-        ('builtin.wait@1', '等待任务', 'Wait for tasks'),
         ('builtin.web_search@1', '网页查询', 'Web query'),
         ('builtin.workflow_current@1', '查询当前工作流', 'Read current workflow'),
         ('builtin.workflow_graph@1', '查询工作流图', 'Read workflow graph'),
@@ -1408,7 +1423,6 @@ void main() {
         ('builtin.workflow_restart@1', '重启工作流', 'Restart workflow'),
         ('builtin.workflow_transition@1', '推进工作流', 'Advance workflow'),
         ('builtin.write_session_note@1', '写入会话笔记', 'Write session note'),
-        ('builtin.write_stdin@1', '写入标准输入', 'Write standard input'),
         ('builtin.lsp_query@1', 'LSP 查询', 'LSP query'),
         ('builtin.lsp_capabilities@1', 'LSP 能力', 'LSP capabilities'),
         ('builtin.lsp_status@1', 'LSP 状态', 'LSP status'),
@@ -1673,6 +1687,43 @@ void main() {
     expect(values.whereType<ToolDetailUnavailable>(), isEmpty);
   });
 
+  testWidgets('exec shows a PID receipt and renders the later process result', (
+    tester,
+  ) async {
+    const pid = 'task:process';
+    final spawned = _tool(
+      'builtin.exec@3',
+      '{"command":"fixture"}',
+      '',
+      toolData: const ToolDataArtifactPresent(pid),
+    );
+    await tester.pumpWidget(_host(TimelineToolItemView(item: spawned)));
+    expect(_row(tester).label, contains(_zh.promptAccepted));
+    expect(_visible(tester), isNot(contains('退出码')));
+
+    final completed = _tool(
+      'builtin.exec@3',
+      '{"command":"fixture"}',
+      '',
+      status: 'failed',
+      toolData: const ToolDataArtifactPresent({
+        'pid': pid,
+        'domain': 'workspace',
+        'status': 'exited',
+        'code': 7,
+        'signal': null,
+        'stdout': 'captured output',
+        'stderr': 'captured error',
+      }),
+    );
+    await tester.pumpWidget(_host(TimelineToolItemView(item: completed)));
+    await tester.tap(find.byType(TimelineActivityRow));
+    await tester.pumpAndSettle();
+    expect(_visible(tester), contains('退出码 7'));
+    expect(_visible(tester), contains('captured output'));
+    expect(_visible(tester), contains('captured error'));
+  });
+
   testWidgets('Rust-produced toolData drives exec and terminal result cards', (
     tester,
   ) async {
@@ -1730,7 +1781,11 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(_visible(tester), contains('Target is terminal.'));
-    expect(_visible(tester), isNot(contains('task:stdin')));
+    expect(
+      timelineToolItemRegistry.resolveForPresentation(stdinItem).id,
+      'builtin.write_stdin@1',
+    );
+    expect(_visible(tester), contains('notSent'));
     expect(tester.takeException(), isNull);
 
     final cancelledData = artifactData(sample('exec_nonzero'));
@@ -1818,7 +1873,7 @@ void main() {
         timelineToolItemRegistry
             .resolve(TimelineToolMatchContext.fromPresentation(runCodeItem))
             .id,
-        'builtin.run_code@1',
+        'builtin.run_code@2',
       );
 
       final legacyLuaExec = TimelineToolPresentation(
@@ -1834,7 +1889,7 @@ void main() {
         timelineToolItemRegistry
             .resolve(TimelineToolMatchContext.fromPresentation(legacyLuaExec))
             .id,
-        'builtin.run_code@1',
+        'builtin.run_code@2',
       );
 
       final legacyShellExec = TimelineToolPresentation(
@@ -1850,7 +1905,7 @@ void main() {
         timelineToolItemRegistry
             .resolve(TimelineToolMatchContext.fromPresentation(legacyShellExec))
             .id,
-        'builtin.exec@2',
+        'builtin.exec@3',
       );
 
       final removedLegacyFs = TimelineToolPresentation(
@@ -2026,11 +2081,7 @@ void main() {
       'custom.beta@2',
     });
     const prefix = TimelineToolMatcher.contractPrefix('mcp.github.');
-    const waitName = TimelineToolMatcher.toolName(
-      'wait',
-      requireEmptyContract: true,
-      requireWaitPayload: true,
-    );
+
     const combined = TimelineToolMatcher.anyOf([exact, prefix]);
     final custom = TimelineToolMatcher.custom(
       (ctx) => ctx.toolName.startsWith('dyn_') && !ctx.hasWaitPayload,
@@ -2075,52 +2126,6 @@ void main() {
     expect(
       custom.matches(const TimelineToolMatchContext(toolName: 'dyn_probe')),
       isTrue,
-    );
-
-    // Live uncontracted wait matches WaitToolItem; version-mismatched builtin.wait@99 falls back.
-    expect(
-      waitName.matches(
-        const TimelineToolMatchContext(
-          toolName: 'wait',
-          presentationContract: '',
-          hasWaitPayload: true,
-        ),
-      ),
-      isTrue,
-    );
-    expect(
-      waitName.matches(
-        const TimelineToolMatchContext(
-          toolName: 'wait',
-          presentationContract: 'builtin.wait@99',
-          hasWaitPayload: true,
-        ),
-      ),
-      isFalse,
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(
-            const TimelineToolMatchContext(
-              toolName: 'wait',
-              presentationContract: 'builtin.wait@99',
-              hasWaitPayload: true,
-            ),
-          )
-          .id,
-      'generic@1',
-    );
-    expect(
-      timelineToolItemRegistry
-          .resolve(
-            const TimelineToolMatchContext(
-              toolName: 'wait',
-              presentationContract: '',
-              hasWaitPayload: true,
-            ),
-          )
-          .id,
-      'builtin.wait@1',
     );
   });
 
@@ -2213,154 +2218,61 @@ void main() {
     },
   );
 
-  testWidgets(
-    'exec uses circularProgress and shows elapsed meta while write_stdin omits elapsed meta',
-    (tester) async {
-      final created = DateTime(2026, 1, 1, 10, 0, 0);
-      final completed = created.add(const Duration(seconds: 7));
+  testWidgets('exec uses circularProgress and shows elapsed meta', (
+    tester,
+  ) async {
+    final created = DateTime(2026, 1, 1, 10, 0, 0);
+    final completed = created.add(const Duration(seconds: 7));
 
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: TimelineToolPresentation(
-              id: 'exec-running',
-              toolCallId: 'c1',
-              name: 'exec',
-              presentationContract: 'builtin.exec@2',
-              statusString: 'running',
-              executionPresent: true,
-              arguments: '{"command":"cargo test"}',
-              output: '',
-              createdAt: created,
-            ),
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          item: TimelineToolPresentation(
+            id: 'exec-running',
+            toolCallId: 'c1',
+            name: 'exec',
+            presentationContract: 'builtin.exec@2',
+            statusString: 'running',
+            executionPresent: true,
+            arguments: '{"command":"cargo test"}',
+            output: '',
+            createdAt: created,
           ),
         ),
-      );
-      await tester.pump();
-      expect(_row(tester).icon, Icons.terminal);
-      expect(
-        _row(tester).indicatorStyle,
-        TimelineActivityIndicatorStyle.circularProgress,
-      );
-      expect(_row(tester).active, isTrue);
+      ),
+    );
+    await tester.pump();
+    expect(_row(tester).icon, Icons.terminal);
+    expect(
+      _row(tester).indicatorStyle,
+      TimelineActivityIndicatorStyle.circularProgress,
+    );
+    expect(_row(tester).active, isTrue);
 
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: TimelineToolPresentation(
-              id: 'exec-done',
-              toolCallId: 'c2',
-              name: 'exec',
-              presentationContract: 'builtin.exec@2',
-              statusString: 'succeeded',
-              arguments: '{"command":"cargo test"}',
-              output: 'ok',
-              toolData: const ToolDataArtifactPresent({
-                'stdout': 'ok',
-                'exitCode': 0,
-              }),
-              createdAt: created,
-              completedAt: completed,
-            ),
+    await tester.pumpWidget(
+      _host(
+        TimelineToolItemView(
+          item: TimelineToolPresentation(
+            id: 'exec-done',
+            toolCallId: 'c2',
+            name: 'exec',
+            presentationContract: 'builtin.exec@2',
+            statusString: 'succeeded',
+            arguments: '{"command":"cargo test"}',
+            output: 'ok',
+            toolData: const ToolDataArtifactPresent({
+              'stdout': 'ok',
+              'exitCode': 0,
+            }),
+            createdAt: created,
+            completedAt: completed,
           ),
         ),
-      );
-      await tester.pumpAndSettle();
-      expect(_row(tester).meta, isNotNull);
-
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: TimelineToolPresentation(
-              id: 'stdin-done',
-              toolCallId: 'c3',
-              name: 'write_stdin',
-              presentationContract: 'builtin.write_stdin@1',
-              statusString: 'succeeded',
-              arguments: '{"chars":"continue"}',
-              output: 'resumed',
-              toolData: const ToolDataArtifactPresent({'stdout': 'resumed'}),
-              createdAt: created,
-              completedAt: completed,
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(_row(tester).meta, isNull);
-    },
-  );
-
-  testWidgets(
-    'wait and sleep route through unified TimelineToolItemView for live waits and structured fallbacks',
-    (tester) async {
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            item: TimelineToolPresentation(
-              id: 'live-wait',
-              toolCallId: 'wait-call',
-              name: 'wait',
-              presentationContract: '',
-              statusString: 'running',
-              arguments: '{}',
-              output: '',
-              wait: ThreadWaitPresentationView(
-                state: ThreadWaitStateView.waiting,
-                intent: ThreadWaitEventsIntentView(
-                  targets: const [
-                    ThreadWaitTargetView(
-                      taskId: 't1',
-                      toolName: 'exec',
-                      summary: 'Build crate',
-                    ),
-                  ],
-                  timeoutMs: 30000,
-                ),
-                messagesReady: false,
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pump();
-
-      expect(find.byKey(StudioDriverKeys.waitingCard('live-wait')), findsOne);
-      expect(_row(tester).icon, Icons.hourglass_empty);
-      expect(
-        _row(tester).indicatorStyle,
-        TimelineActivityIndicatorStyle.rotating,
-      );
-      expect(_row(tester).active, isTrue);
-
-      await tester.tap(find.byKey(StudioDriverKeys.waitingCard('live-wait')));
-      await tester.pump();
-      expect(
-        find.byKey(StudioDriverKeys.waitingDetails('live-wait')),
-        findsOneWidget,
-      );
-
-      // Sleep without ThreadWaitPresentationView falls back cleanly to standard panel.
-      await tester.pumpWidget(
-        _host(
-          TimelineToolItemView(
-            initiallyExpanded: true,
-            item: TimelineToolPresentation(
-              id: 'sleep-fallback',
-              toolCallId: 'sleep-call',
-              name: 'sleep',
-              presentationContract: 'builtin.sleep@1',
-              statusString: 'succeeded',
-              arguments: '{"durationMs":1200}',
-              output: '',
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.textContaining('1.2 秒'), findsOneWidget);
-    },
-  );
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(_row(tester).meta, isNotNull);
+  });
 
   testWidgets('AcpToolItem resolves all 10 ToolKinds and peer payloads', (
     tester,

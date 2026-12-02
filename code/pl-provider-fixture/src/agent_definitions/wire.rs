@@ -2,6 +2,7 @@
 use super::AgentPhase;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+#[cfg(test)]
 use std::borrow::Cow;
 
 pub(super) fn phase(body: &Value) -> Result<AgentPhase> {
@@ -52,9 +53,9 @@ pub(super) fn phase(body: &Value) -> Result<AgentPhase> {
 
 fn authored(item: &Value) -> bool {
     item.get("role").and_then(Value::as_str) == Some("user")
+        && crate::runtime_event_name(item).is_none()
         && text(item).is_some_and(|text| {
             !text.starts_with("[当前宿主事实：")
-                && !text.starts_with("Task task:")
                 && !(text.contains("\"childId\"") && text.contains("\"commitSequence\""))
         })
 }
@@ -74,6 +75,7 @@ pub(super) fn text(item: &Value) -> Option<String> {
     )
 }
 
+#[cfg(test)]
 pub(super) fn tool_output<'a>(body: &'a Value, call_id: &str) -> Result<Cow<'a, str>> {
     let outputs = body
         .get("input")
@@ -94,6 +96,19 @@ pub(super) fn tool_output<'a>(body: &'a Value, call_id: &str) -> Result<Cow<'a, 
         .get("output")
         .and_then(crate::responses_output_text)
         .context("tool output is not text")
+}
+
+pub(super) fn has_child_report(body: &Value, id: &str) -> bool {
+    crate::request_items(body).is_some_and(|items| {
+        items.iter().any(|item| {
+            item["role"] == "user"
+                && text(item)
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .is_some_and(|report| {
+                        report["childId"] == id && report["commitSequence"].is_u64()
+                    })
+        })
+    })
 }
 
 pub(super) fn child_report(body: &Value, id: &str, turn_id: &str, report: &str) -> Result<()> {

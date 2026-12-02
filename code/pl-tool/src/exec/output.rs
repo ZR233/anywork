@@ -1,6 +1,8 @@
-//! Task receipt identity, resource references and typed host-error mapping.
+//! Owner identity, structured startup results and original host errors.
 use any_agent::tool::{ToolOutput, opaque::ToolError};
-use serde::Serialize;
+use pl_tool_command::process::{
+    ProcessError, ProcessErrorCode, ProcessInfo, ProcessResult, ProcessStatus,
+};
 
 pub(super) fn current_receipt(context: &crate::invocation::WorkspaceInvocation) -> Option<String> {
     context
@@ -9,116 +11,68 @@ pub(super) fn current_receipt(context: &crate::invocation::WorkspaceInvocation) 
         .and_then(|tasks| tasks.current_receipt())
 }
 
-fn prefix(text: &str, mut bytes: usize) -> &str {
-    bytes = bytes.min(text.len());
-    while !text.is_char_boundary(bytes) {
-        bytes -= 1;
-    }
-    &text[..bytes]
-}
-
-pub(super) fn stdin_unavailable(
-    task_id: Option<String>,
-    target: &crate::invocation::CommandTask,
-) -> ToolError {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Receipt<'a> {
-        task_id: Option<String>,
-        target_task_id: &'a str,
-        status: any_agent::thread::task::TaskStatus,
-        input_receipt: serde_json::Value,
-        diagnostic: StdinDiagnostic,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct StdinDiagnostic {
-        code: &'static str,
-        next_action: &'static str,
-    }
-    let receipt = Receipt {
-        task_id,
-        target_task_id: &target.task_id,
-        status: target.status,
-        input_receipt: serde_json::json!({"acceptedBytes": 0, "outcome": "notSent"}),
-        diagnostic: StdinDiagnostic {
-            code: if target.tool_id == super::TOOL_EXEC {
-                "exec.stdin_closed"
-            } else {
-                "exec.invalid_arguments"
-            },
-            next_action: "inspect_original_exec_do_not_restart",
-        },
-    };
-    let output = serde_json::to_value(&receipt).map(ToolOutput::json);
-    let error = ToolError::new(super::ExecFailure::TaskUnavailable {
-        task_id: target.task_id.clone(),
-        status: target.status,
-        cancelled: target.cancel_requested,
-    });
-    match output {
-        Ok(output) => error.with_output(output),
-        Err(error) => ToolError::new(error),
-    }
-}
-
-/// Keeps the host's typed permission source with an exec-specific no-start receipt.
+/// Permission failures before admission have no process side effects.
 pub fn permission_denied(source: impl std::error::Error + Send + Sync + 'static) -> ToolError {
-    #[derive(Serialize)]
-    struct Denial<'a> {
-        code: &'static str,
-        stage: &'static str,
-        detail: &'a str,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Receipt<'a> {
-        diagnostic: Denial<'a>,
-        process_started: bool,
-    }
-    let detail = source.to_string();
-    let receipt = Receipt {
-        diagnostic: Denial {
-            code: "exec.permission_denied",
-            stage: "authorize",
-            detail: prefix(&detail, 4096),
+    let output = ToolOutput::json(serde_json::json!({
+        "error": {"code": "permission_denied", "message": source.to_string()},
+        "notStarted": true,
+    }));
+    ToolError::new(source).with_output(output)
+}
+
+fn failure_output(
+    context: &crate::invocation::WorkspaceInvocation,
+    domain: &str,
+    status: ProcessStatus,
+    code: ProcessErrorCode,
+    message: String,
+) -> Result<ToolOutput, serde_json::Error> {
+    let result = ProcessResult {
+        info: ProcessInfo {
+            pid: current_receipt(context).unwrap_or_else(|| context.call_id.clone()),
+            domain: domain.into(),
+            status,
+            elapsed_ms: 0,
+            cancel_requested: context.cancellation.is_cancelled(),
+            code: None,
+            signal: None,
         },
-        process_started: false,
+        stdout: String::new(),
+        stderr: String::new(),
+        stdout_truncated: false,
+        stderr_truncated: false,
+        stdout_ref: None,
+        stderr_ref: None,
+        error: Some(ProcessError::new(code, message)),
     };
-    let output = serde_json::to_value(&receipt).map(ToolOutput::json);
-    match output {
-        Ok(output) => ToolError::new(source).with_output(output),
-        Err(error) => ToolError::new(error),
-    }
+    serde_json::to_value(result).map(ToolOutput::json)
 }
 
 pub(super) fn domain_error(
     error: crate::execution_domain::ExecutionDomainError,
     context: &crate::invocation::WorkspaceInvocation,
+    requested: Option<&str>,
 ) -> ToolError {
-    use crate::execution_domain::ExecutionDomainError;
-    if matches!(
-        error,
-        ExecutionDomainError::InvalidId(_) | ExecutionDomainError::Unknown(_)
-    ) {
-        return super::ExecInputError(pl_tool_command::process::input::ExecInputError {
-            code: "exec.invalid_arguments",
-            field: Some("domain".into()),
-            detail: error.to_string(),
-            source: None,
-        })
-        .into_tool_error();
+    use crate::execution_domain::ExecutionDomainError as Domain;
+    let code = match &error {
+        Domain::InvalidId(_) => ProcessErrorCode::InvalidArgument,
+        Domain::Unknown(_) => ProcessErrorCode::NotFound,
+        Domain::NoCommands(_) | Domain::ReadOnly(_) | Domain::PermissionDenied(_) => {
+            ProcessErrorCode::PermissionDenied
+        }
+        _ => ProcessErrorCode::DomainUnavailable,
+    };
+    let output = failure_output(
+        context,
+        requested.unwrap_or("workspace"),
+        ProcessStatus::Failed,
+        code,
+        error.to_string(),
+    );
+    match output {
+        Ok(output) => ToolError::new(error).with_output(output),
+        Err(error) => ToolError::new(error),
     }
-    let output = ToolOutput::json(serde_json::json!({
-        "taskId": current_receipt(context),
-        "processStarted": false,
-        "diagnostic": {
-            "code": "exec.target_unavailable",
-            "detail": error.to_string(),
-            "nextAction": "select_available_domain_from_platform",
-        },
-    }));
-    ToolError::new(error).with_output(output)
 }
 
 pub(super) fn start_error(
@@ -126,53 +80,47 @@ pub(super) fn start_error(
     context: &crate::invocation::WorkspaceInvocation,
     execution: Option<&any_agent::model::ToolExecutionMetadata>,
 ) -> ToolError {
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct StartReceipt<'a> {
-        task_id: Option<String>,
-        process_started: Option<bool>,
-        diagnostic: StartDiagnostic<'a>,
-    }
-    #[derive(Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct StartDiagnostic<'a> {
-        code: crate::command::CommandRunFailure,
-        detail: &'a str,
-        next_action: &'static str,
-    }
-    let detail = error.to_string();
-    let receipt = StartReceipt {
-        task_id: current_receipt(context),
-        process_started: error.process_started,
-        diagnostic: StartDiagnostic {
-            code: error.failure,
-            detail: prefix(&detail, 4096),
-            next_action: match error.failure {
-                crate::command::CommandRunFailure::ArgumentOutOfRange => "correct_arguments",
-                crate::command::CommandRunFailure::TargetUnavailable => {
-                    "select_available_domain_from_platform"
-                }
-                _ => "inspect_original_task_do_not_reexecute",
-            },
-        },
+    use crate::command::CommandRunFailure as Failure;
+    use any_agent::thread::ThreadError;
+    let (status, code) = match error.failure {
+        Failure::CapacityUnavailable => {
+            (ProcessStatus::Failed, ProcessErrorCode::CapacityUnavailable)
+        }
+        Failure::PermissionDenied => (ProcessStatus::Failed, ProcessErrorCode::PermissionDenied),
+        Failure::ArgumentOutOfRange => (ProcessStatus::Failed, ProcessErrorCode::InvalidArgument),
+        Failure::TargetUnavailable => (
+            ProcessStatus::Interrupted,
+            ProcessErrorCode::DomainUnavailable,
+        ),
+        Failure::Cancelled => (ProcessStatus::Failed, ProcessErrorCode::Cancelled),
+        Failure::TimedOut => (ProcessStatus::TimedOut, ProcessErrorCode::TimedOut),
+        _ => (ProcessStatus::Failed, ProcessErrorCode::ExecutionFailed),
     };
-    let output = serde_json::to_value(&receipt).and_then(|mut data| {
-        let Some(execution) = execution else {
-            return Ok(ToolOutput::json(data));
-        };
-        let execution = serde_json::to_value(execution)?;
-        data["execution"] = execution.clone();
-        let content = any_agent::context::ContextContent::Text {
-            text: data.to_string().into(),
-        };
-        Ok(ToolOutput::new(
-            pl_agent_tool::ToolResult::from_data(data, vec![content])
-                .with_details(serde_json::json!({ "execution": execution })),
-        ))
+    let output = failure_output(
+        context,
+        execution.map_or("workspace", |execution| execution.domain.as_str()),
+        status,
+        code,
+        error.to_string(),
+    )
+    .and_then(|output| {
+        Ok(output.with_details(serde_json::json!({
+            "execution": execution.map(serde_json::to_value).transpose()?,
+            "command": {
+                "exitCode": null, "signal": null, "processStarted": error.process_started,
+                "startFailure": error.failure,
+            },
+        })))
     });
-    let error = ToolError::new(error);
-    match output {
-        Ok(output) => error.with_output(output),
-        Err(error) => ToolError::new(error),
-    }
+    let output = match output {
+        Ok(output) => output,
+        Err(error) => return ToolError::new(error),
+    };
+    let failure = match error.failure {
+        Failure::TargetUnavailable => ToolError::new(ThreadError::TaskInterrupted),
+        Failure::Cancelled => ToolError::new(ThreadError::Cancelled),
+        Failure::TimedOut => ToolError::new(ThreadError::TaskTimedOut),
+        _ => ToolError::new(error),
+    };
+    failure.with_output(output)
 }

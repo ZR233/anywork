@@ -255,18 +255,30 @@ async fn native_errors_keep_source_output_and_close_identity() {
     let thread = AgentHost::start(
         "native-observed".into(),
         DynModelSession::new(host::Calls {
-            calls: [("native.observed".into(), "{}".into())].into(),
+            calls: [(
+                "run_code".into(),
+                serde_json::json!({"code":r#"
+                    local ok, err = pcall(function() return tools.observed_failure({}) end)
+                    assert(not ok and err.output == 'observed before failure')
+                    return 'caught native failure'
+                "#, "wakeIntervalMs":-1})
+                .to_string(),
+            )]
+            .into(),
             requests: Arc::new(Mutex::new(Vec::new())),
         }),
     )
     .unwrap();
     thread
-        .register_tools(vec![prepared.attach(ToolHandle::new(tool.attach(
-            ObservedFailure {
-                fail_close: false,
-                storage_source: None,
-            },
-        )))])
+        .register_tools(host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [
+                prepared.attach(ToolHandle::new(tool.attach(ObservedFailure {
+                    fail_close: false,
+                    storage_source: None,
+                }))),
+            ],
+        ))
         .await
         .unwrap();
     thread.run_turn(host::turn("native")).await.unwrap();
@@ -274,6 +286,7 @@ async fn native_errors_keep_source_output_and_close_identity() {
     let deliveries = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
+        .filter(|delivery| delivery.tool_id == "native.observed")
         .collect::<Vec<_>>();
     assert_eq!(deliveries.len(), 1);
     assert_eq!(
@@ -316,66 +329,115 @@ fn host_advertises_programmatic_calling_only_with_policy_and_output_schema() {
 }
 
 #[tokio::test]
-async fn host_keeps_internal_id_distinct_and_only_explicitly_grants_completion() {
+async fn typed_business_tools_are_discoverable_and_callable_only_through_lua() {
+    use any_agent::thread::ToolOutcome;
+    use any_agent::tool::opaque::ExecutionMode;
+    use serde_json::json;
+
     let requests = Arc::new(Mutex::new(Vec::new()));
     let thread = AgentHost::start(
         "typed-add".into(),
         DynModelSession::new(host::Calls {
-            calls: [("example.add".into(), r#"{"left":2,"right":3}"#.into())].into(),
+            calls: [
+                ("discover_tools".into(), json!({"ids":["example.add", "submit_report", "run_code"]}).to_string()),
+                ("example.add".into(), r#"{"left":2,"right":3}"#.into()),
+                ("run_code".into(), json!({"code":r#"
+                    local sum = tools.add(args)
+                    local report = tools.submit_report({message = '# Result\n\nSum = ' .. sum.value})
+                    return {value = sum.value, report = report}
+                "#, "args":{"left":2,"right":3}, "wakeIntervalMs":-1}).to_string()),
+            ].into(),
             requests: requests.clone(),
         }),
-    )
-    .unwrap();
+    ).unwrap();
+    let add = authors::register_add(10).unwrap();
+    assert_eq!(add.execution_mode(), ExecutionMode::Awaited);
+    assert!(add.permits_nesting());
+    let lua = pl_tool::lua::LuaTool::new().registration().unwrap();
+    assert_eq!(lua.execution_mode(), ExecutionMode::Spawned);
+    assert!(!lua.permits_nesting());
     thread
-        .register_tools(vec![authors::register_add(10).unwrap()])
+        .register_tools(vec![
+            add,
+            lua,
+            any_agent::control::discover_tools::register().unwrap(),
+            any_agent::control::task_control::register().unwrap(),
+            any_agent::control::submit_report::register().unwrap(),
+        ])
         .await
         .unwrap();
-    thread.run_turn(host::turn("add")).await.unwrap();
-    {
-        let requests = requests.lock().unwrap();
-        assert_eq!(requests[0].tools[0].tool_id, "example.add");
-        assert_eq!(requests[0].tools[0].definition.name(), "add");
-    }
-    let context = thread.snapshot().context;
-    assert!(context.records.iter().filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
-        .flat_map(|record| &record.content)
-        .any(|part| matches!(part, ContextContent::Text { text } if text.as_ref() == r#"{"value":15}"#)));
-    thread.close().await.unwrap();
+    let completion = thread.run_turn(host::turn("add")).await.unwrap();
+    assert_eq!(completion.model_steps, 4);
+    let effects = thread.effects().await.unwrap();
+    let find = |id: &'static str| {
+        effects
+            .iter()
+            .flat_map(|effect| effect.deliveries.iter())
+            .filter(move |delivery| delivery.tool_id == id)
+    };
+    let discovery = find("discover_tools")
+        .next()
+        .unwrap()
+        .output
+        .data()
+        .unwrap();
+    assert_eq!(discovery["unavailableIds"], json!(["run_code"]));
+    let add = &discovery["tools"][0];
+    assert_eq!(add["id"], "example.add");
+    assert_eq!(add["name"], "add");
+    assert_eq!(add["call"], "tools[\"add\"](args)");
+    assert_eq!(add["execution"], "awaited");
+    assert_eq!(add["input"]["schema"]["required"], json!(["left", "right"]));
+    assert_eq!(
+        add["outputSchema"]["properties"]["value"]["type"],
+        "integer"
+    );
+    let report = &discovery["tools"][1];
+    assert_eq!(report["id"], "submit_report");
+    assert_eq!(report["execution"], "awaited");
+    assert_eq!(report["outputSchema"]["type"], "string");
 
-    for allowed in [false, true] {
-        let requests = Arc::new(Mutex::new(Vec::new()));
-        let thread = AgentHost::start(
-            format!("finish-{allowed}"),
-            DynModelSession::new(host::Calls {
-                calls: [("example.finish".into(), r#"{"message":"complete"}"#.into())].into(),
-                requests: requests.clone(),
-            }),
-        )
+    let context = thread.snapshot().context;
+    let direct = context
+        .records
+        .iter()
+        .find(|record| {
+            matches!(&record.source,
+                ContextSource::ToolResult { tool_id, .. } if tool_id == "example.add"
+            )
+        })
         .unwrap();
-        let candidate = authors::register_finish("Result".into()).unwrap();
-        let registration = if allowed {
-            candidate.with_turn_completion()
-        } else {
-            candidate
-        };
-        thread.register_tools(vec![registration]).await.unwrap();
-        thread.run_turn(host::turn("finish")).await.unwrap();
-        assert_eq!(requests.lock().unwrap().len(), if allowed { 1 } else { 2 });
-        let saved = serde_json::to_string(
-            &thread
-                .capture_current(tokio_util::sync::CancellationToken::new())
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        // Denied control is an error, but the already-observed output must remain saved.
-        assert!(saved.contains("Result [finish]"));
-        assert_eq!(
-            saved.contains("tool returned framework control without registered authority"),
-            !allowed
-        );
-        thread.close().await.unwrap();
-    }
+    assert_eq!(direct.tool_data.as_value().unwrap()["notStarted"], true);
+    assert_eq!(
+        find("example.add")
+            .filter(|delivery| matches!(delivery.outcome, ToolOutcome::Succeeded))
+            .count(),
+        1
+    );
+    let saved = find("submit_report").next().unwrap();
+    assert!(matches!(saved.outcome, ToolOutcome::Succeeded));
+    assert_eq!(saved.output.data(), Some(&json!("# Result\n\nSum = 15")));
+    assert!(saved.delivered_context.is_empty());
+    let [(_, receipt)]: [_; 1] = host::program_receipts(&context).try_into().unwrap();
+    let [report]: [_; 1] = host::program_reports(&context).try_into().unwrap();
+    assert_eq!(report.event["id"], receipt["id"]);
+    assert_eq!(report.event["status"], "succeeded");
+    let [ContextContent::Text { text }] = report.content else {
+        panic!("missing Lua result");
+    };
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(text).unwrap(),
+        json!({"value":15,"report":"# Result\n\nSum = 15"})
+    );
+    assert!(requests.lock().unwrap().iter().all(|request| {
+        request
+            .tools
+            .iter()
+            .map(|tool| tool.tool_id.as_str())
+            .collect::<Vec<_>>()
+            == ["discover_tools", "run_code", "task"]
+    }));
+    thread.close().await.unwrap();
 }
 
 fn assert_dynamic_argument_error(error: &ToolError, expected_path: Option<&str>) {

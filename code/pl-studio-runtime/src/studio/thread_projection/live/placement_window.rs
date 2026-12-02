@@ -392,7 +392,7 @@ pub(super) fn retained_identities(state: &ThreadSnapshot) -> (BTreeSet<String>, 
     let mut referenced = state
         .tasks
         .values()
-        .filter(|task| task.status == any_agent::thread::task::TaskStatus::Running)
+        .filter(|task| !task.status.is_terminal())
         .map(|task| super::super::order::tool_id(&task.call_id))
         .collect::<BTreeSet<_>>();
     referenced.extend(state.inputs.iter().map(|record| record.input.id.clone()));

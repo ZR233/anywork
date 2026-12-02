@@ -101,6 +101,12 @@ async fn retry_receipts_reach_the_periodic_session_costs() -> anyhow::Result<()>
                 .await?,
         ),
     )?;
+    thread_owner
+        .register_tools(crate::test_fixture_binding_host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [],
+        ))
+        .await?;
     let sink = ThreadStorageSink::new(store.clone(), thread.clone()).await?;
     thread_owner.install_api_call_sink(Arc::new(sink.native_call_sink()));
     thread_owner

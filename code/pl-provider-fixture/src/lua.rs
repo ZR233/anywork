@@ -9,25 +9,22 @@ pub(crate) fn declarations(body: &Value) -> impl Iterator<Item = &Value> {
         .map(|tool| tool.get("function").unwrap_or(tool))
 }
 
-/// Names that can actually be called: native declarations plus exact selections
-/// acknowledged in committed history. Search candidates do not activate bindings.
+pub(crate) fn has_native_surface(body: &Value) -> bool {
+    let mut names = declarations(body)
+        .map(|tool| tool["name"].as_str().unwrap_or_default())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names == ["discover_tools", "run_code", "task"]
+}
+
+/// Control names plus Program guidance from exact, committed discovery calls.
+/// Discovery describes an existing binding and never declares a model tool.
 pub fn catalogue(body: &Value) -> Vec<String> {
     let mut names = declarations(body)
         .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
         .collect::<Vec<_>>();
-    for item in body["input"].as_array().into_iter().flatten() {
-        if item["type"] != "function_call" || item["name"] != "discover_tools" {
-            continue;
-        }
-        let Some(id) = item["call_id"].as_str() else {
-            continue;
-        };
-        let Some(arguments) = item["arguments"]
-            .as_str()
-            .and_then(|text| serde_json::from_str::<Value>(text).ok())
-        else {
-            continue;
-        };
+    let mut selected = std::collections::BTreeMap::new();
+    for (id, arguments) in discovery_calls(body) {
         let Some(ids) = arguments["ids"].as_array() else {
             continue;
         };
@@ -36,24 +33,58 @@ pub fn catalogue(body: &Value) -> Vec<String> {
         else {
             continue;
         };
-        for name in output["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|tool| {
-                tool["lua"]["call"]
-                    .as_str()
-                    .is_some_and(|call| !call.is_empty())
-            })
-            .filter_map(|tool| tool["id"].as_str())
-        {
-            if ids.iter().any(|id| id.as_str() == Some(name)) && !names.iter().any(|id| id == name)
+        if let Some(unavailable) = output["unavailableIds"].as_array() {
+            for id in unavailable
+                .iter()
+                .filter(|id| ids.contains(id))
+                .filter_map(Value::as_str)
             {
-                names.push(name.into());
+                selected.remove(id);
+            }
+        }
+        for tool in output["tools"].as_array().into_iter().flatten() {
+            let (Some(id), Some(name), Some(call)) = (
+                tool["id"].as_str(),
+                tool["name"].as_str(),
+                tool["call"].as_str(),
+            ) else {
+                continue;
+            };
+            if !call.is_empty() && ids.iter().any(|requested| requested.as_str() == Some(id)) {
+                selected.insert(id.to_owned(), name.to_owned());
+            }
+        }
+    }
+    for (id, name) in selected {
+        for binding in [id, name] {
+            if !names.contains(&binding) {
+                names.push(binding);
             }
         }
     }
     names
+}
+
+fn discovery_calls(body: &Value) -> impl Iterator<Item = (&str, Value)> {
+    crate::request_items(body)
+        .into_iter()
+        .flatten()
+        .flat_map(|item| {
+            let response = (item["type"] == "function_call").then_some(item);
+            response
+                .into_iter()
+                .chain(item["tool_calls"].as_array().into_iter().flatten())
+        })
+        .filter_map(|call| {
+            let definition = call.get("function").unwrap_or(call);
+            if definition["name"] != "discover_tools" {
+                return None;
+            }
+            Some((
+                call.get("call_id").or_else(|| call.get("id"))?.as_str()?,
+                serde_json::from_str(definition["arguments"].as_str()?).ok()?,
+            ))
+        })
 }
 
 pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, String) {
@@ -71,37 +102,42 @@ pub(crate) fn invocation(body: &Value, name: &str, input: &Value) -> (String, St
         };
         (name.into(), arguments)
     } else {
-        assert!(
-            catalogue(body).iter().any(|binding| binding == name),
-            "tool {name} was neither declared nor selected"
-        );
         ("run_code".into(), arguments(name, input).to_string())
     }
 }
 
-/// Keep Lua-only scenarios explicit. Ordinary calls use the native declaration.
 pub(crate) fn arguments(name: &str, input: &Value) -> Value {
-    if name.starts_with("mcp__") {
+    let (code, args) = if name.starts_with("mcp__") {
         assert!(input.is_object(), "MCP arguments must be a JSON object");
-        return json!({
-            "code": format!("return mcp.call({}, args_json)", value(&Value::String(name.into()))),
-            "args": input,
-            "timeoutMs": 600000,
-            "maxOutputBytes": 65536
-        });
-    }
-    let (argument, args) = if input.is_string() {
-        ("args.text", json!({"text":input}))
+        (
+            format!(
+                "return mcp.call({}, args_json)",
+                value(&Value::String(name.into()))
+            ),
+            input.clone(),
+        )
+    } else if name == "exec" {
+        ("return proc.wait(tools.exec(args))".into(), input.clone())
     } else {
-        ("args", input.clone())
+        let (argument, args) = if input.is_string() {
+            ("args.text", json!({"text":input}))
+        } else {
+            ("args", input.clone())
+        };
+        (
+            format!(
+                "return tools[{}]({argument})",
+                value(&Value::String(name.into()))
+            ),
+            args,
+        )
     };
-    json!({"code":format!("return tools[{}]({argument})", value(&Value::String(name.into()))),"args":args,"timeoutMs":600000,"maxOutputBytes":65536})
+    json!({"code":code,"args":args,"wakeIntervalMs":-1,"maxOutputBytes":65536})
 }
 
-pub(crate) fn background_arguments(name: &str, input: &Value) -> Value {
-    let mut call = arguments(name, input);
-    call["background"] = Value::Bool(true);
-    call
+pub(crate) fn expected_failure_arguments(name: &str, args: &Value) -> Value {
+    let binding = value(&Value::String(name.to_owned()));
+    json!({"code":format!("local ok, err = pcall(tools[{binding}], args); assert(not ok); return tostring(err)"), "args":args,"wakeIntervalMs":-1})
 }
 
 fn value(input: &Value) -> String {
@@ -140,7 +176,7 @@ mod tests {
     fn exact_selection_requires_a_committed_matching_receipt() {
         let mut body = json!({"tools":[{"type":"function","name":"run_code"}],"input":[
             {"type":"function_call","name":"discover_tools","call_id":"select","arguments":"{\"ids\":[\"lsp_query\"]}"},
-            {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"lua\":{\"call\":\"tools.lsp_query(args)\"}},{\"id\":\"unrequested\",\"lua\":{\"call\":\"tools.unrequested(args)\"}}],\"unavailableIds\":[]}"}
+            {"type":"function_call_output","call_id":"select","output":"{\"tools\":[{\"id\":\"lsp_query\",\"name\":\"lsp_query\",\"call\":\"tools.lsp_query(args)\"},{\"id\":\"unrequested\",\"name\":\"unrequested\",\"call\":\"tools.unrequested(args)\"}],\"unavailableIds\":[]}"}
         ]});
         assert_eq!(catalogue(&body), ["run_code", "lsp_query"]);
         let (name, input) = invocation(&body, "lsp_query", &json!({"operation":"hover"}));

@@ -10,7 +10,6 @@ use any_agent::{
     context::{ContextContent, OpaquePayload},
     thread::{
         extensions::{ExtensionMutation, ExtensionRecord},
-        input::ThreadInput,
         interactions::{
             InteractionRecord, InteractionResolution as CoreResolution, InteractionResponse,
             InteractionState,
@@ -23,8 +22,6 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum PlanInteractionError {
     #[error(transparent)]
     Key(#[from] super::InteractionKeyError),
-    #[error("Plan continuation model is unavailable")]
-    Admission(#[from] super::ThreadAssemblyError),
     #[error("unsupported Plan interaction payload {format} version {version}")]
     Unsupported { format: String, version: u32 },
     #[error("Plan interaction payload is invalid")]
@@ -115,11 +112,7 @@ pub fn project_plan_confirmation(
         },
         vec![prompt.question],
         record.created_at,
-    )
-    .with_continuation(crate::InteractionContinuationPreset::question(
-        crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID,
-        prompt.presentation,
-    ));
+    );
     let command = match &record.state {
         InteractionState::Pending => None,
         InteractionState::Resolved(response) => {
@@ -217,20 +210,6 @@ fn prepare_resolution(
     }
     state = crate::plan_tool::AgentSessionPlanState::from_plan(plan, None);
     let projection = crate::plan_tool::plan_model_context_section(&state)?;
-    #[derive(serde::Serialize)]
-    #[serde(rename_all = "camelCase")]
-    struct Continuation<'a> {
-        interaction_id: &'a str,
-        presentation: crate::MessagePresentation,
-    }
-    let continuation_payload = OpaquePayload::new(
-        "pl.studio.interaction-continuation",
-        1,
-        serde_json::to_string(&Continuation {
-            interaction_id: &current.request.id,
-            presentation: prompt.presentation,
-        })?,
-    )?;
     Ok(CoreResolution {
         id: current.request.id.clone(),
         expected_revision: current.revision,
@@ -250,19 +229,12 @@ fn prepare_resolution(
             expected_revision: Some(saved_plan.revision),
             payload: encode_plan_state(&state)?,
         }],
-        continuation: Some(ThreadInput {
-            purpose: any_agent::thread::input::InputPurpose::Message,
-            id: format!("interaction:{}:continuation", current.request.id),
-            payload: continuation_payload,
-            context: vec![ContextContent::Text {
-                text: prompt.question.question.into(),
-            }],
-        }),
+        continuation: None,
     })
 }
 
 impl SessionRuntime {
-    /// Commits a Plan answer, its product state and the exact follow-up input, then resumes execution.
+    /// Commits the Plan decision and state together before releasing the parked Program call.
     ///
     /// # Errors
     /// Rejects missing owners, stale or incompatible Plan state and invalid confirmation answers.
@@ -277,7 +249,7 @@ impl SessionRuntime {
         }
         resolution.interaction_id = local_id.to_owned();
         let _operation = self.agent_operation(thread_id).await;
-        let (thread, execution, is_root) = {
+        let (thread, is_root) = {
             self.0
                 .state()
                 .members
@@ -288,7 +260,6 @@ impl SessionRuntime {
                     Some({
                         (
                             native.thread.clone(),
-                            native.execution,
                             entry.identity.parent_agent_id.is_none(),
                         )
                     })
@@ -321,9 +292,7 @@ impl SessionRuntime {
             .get(PLAN_EXTENSION)
             .ok_or(PlanInteractionError::Identity)?;
         let prepared = prepare_resolution(thread_id, current, saved_plan, &resolution)?;
-        self.prepare_input_admission(thread_id, &thread).await?;
         let committed = thread.resolve_interaction(prepared).await?;
-        thread.drive_pending(execution).await?;
         project_plan_confirmation(thread_id, &committed)
     }
 }

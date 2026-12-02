@@ -1,41 +1,35 @@
-use crate::process::input::{ExecInputError, parse};
+use crate::process::input::{ExecInputError, parse, present};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-// Structured exec_command input; field documentation is also shown in the Lua SDK.
+// Structured exec input; field documentation is also shown in the Lua SDK.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExecInput {
     /// The shell command to execute.
     pub command: String,
     /// Execution domain from Platform, defaulting to `workspace`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub domain: Option<String>,
-    /// Keep the stdin pipe open for write_stdin (default false: stdin is the null device).
+    /// Keep stdin open for proc.write and proc.close (default false: null-device stdin).
     /// This enables pipe input, not a PTY terminal.
     #[serde(default)]
     pub interactive: bool,
-    /// Return the original task receipt immediately at the top level. Lua child calls must
-    /// omit this or use false; run the outer Lua program in the background instead.
-    #[serde(default)]
-    pub background: bool,
     /// Existing directory on the selected target. Relative paths are resolved from that domain's
     /// default working directory. Omit this field or use `.` to run there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub cwd: Option<PathBuf>,
-    /// Positive seconds from process-manager admission, including startup (default: 60).
-    /// Approval time is excluded; receiving a background receipt does not reset this deadline.
-    #[serde(default)]
+    /// Positive milliseconds from process-manager admission, including startup and capture.
+    /// Omission imposes no wall-clock deadline. Approval time is excluded.
+    #[serde(default, deserialize_with = "present")]
     // Keep zero expressible so the shared semantic validator can reject the original value
     // before authorization, without a model substituting null/default to satisfy the schema.
-    pub timeout_seconds: Option<u64>,
+    pub timeout_ms: Option<u64>,
     /// Positive combined stdout + stderr UTF-8 byte budget (default and maximum: 65536).
     /// Metadata, JSON escaping and protocol wrappers are additional and do not consume this budget.
-    // The historical wire field name remains maxOutputChars; multi-byte characters consume
-    // their encoded byte length. Backends can further constrain model_output_bytes_cap.
-    #[serde(default)]
-    pub max_output_chars: Option<usize>,
+    #[serde(default, deserialize_with = "present")]
+    pub max_output_bytes: Option<usize>,
 }
 
 /// Validated exec arguments. Only this module can construct a validated value.
@@ -47,21 +41,21 @@ impl ValidatedExecInput {
         &self.0
     }
 
-    /// Converts the validated input using the tool's standard timeout and output budget.
+    /// Converts validated input without introducing a default execution deadline.
     pub fn into_process_request(
         self,
         cancellation: crate::process::CancellationToken,
     ) -> (crate::process::ProcessRequest, usize) {
         use crate::process::MAX_MODEL_BODY_BYTES;
         let input = self.0;
-        let requested = input.max_output_chars.unwrap_or(MAX_MODEL_BODY_BYTES);
+        let requested = input.max_output_bytes.unwrap_or(MAX_MODEL_BODY_BYTES);
         (
             crate::process::ProcessRequest {
                 command: input.command,
                 interactive: input.interactive,
                 cwd: input.cwd,
                 domain: input.domain,
-                timeout: std::time::Duration::from_secs(input.timeout_seconds.unwrap_or(60)),
+                timeout: input.timeout_ms.map(std::time::Duration::from_millis),
                 max_output_bytes: requested.min(MAX_MODEL_BODY_BYTES),
                 cancellation,
             },
@@ -100,16 +94,19 @@ pub fn parse_and_validate_exec_input(raw: &str) -> Result<ValidatedExecInput, Ex
             source: None,
         });
     }
-    if input.timeout_seconds == Some(0) {
+    if input.timeout_ms == Some(0) || input.timeout_ms.is_some_and(|n| n > 9_007_199_254_740_991) {
         return Err(ExecInputError::range(
-            "timeoutSeconds",
-            "Expected a positive integer in seconds.",
+            "timeoutMs",
+            "Expected a positive safe integer in milliseconds.",
         ));
     }
-    if input.max_output_chars == Some(0) {
+    if input
+        .max_output_bytes
+        .is_some_and(|n| !(1..=crate::process::MAX_MODEL_BODY_BYTES).contains(&n))
+    {
         return Err(ExecInputError::range(
-            "maxOutputChars",
-            "Expected a positive UTF-8 byte budget.",
+            "maxOutputBytes",
+            "Expected a UTF-8 byte budget in 1..65536.",
         ));
     }
     Ok(ValidatedExecInput(input))
@@ -127,6 +124,34 @@ pub fn valid_domain_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_deadline_is_optional_and_legacy_fields_are_rejected() {
+        let (request, bytes) = parse_and_validate_exec_input(r#"{"command":"true"}"#)
+            .unwrap()
+            .into_process_request(Default::default());
+        assert_eq!(request.timeout, None);
+        assert_eq!(bytes, 65536);
+        let (request, bytes) = parse_and_validate_exec_input(
+            r#"{"command":"true","timeoutMs":25,"maxOutputBytes":1024}"#,
+        )
+        .unwrap()
+        .into_process_request(Default::default());
+        assert_eq!(request.timeout, Some(std::time::Duration::from_millis(25)));
+        assert_eq!(bytes, 1024);
+        for invalid in [
+            r#"{"command":"true","background":false}"#,
+            r#"{"command":"true","timeoutSeconds":1}"#,
+            r#"{"command":"true","maxOutputChars":1}"#,
+            r#"{"command":"true","timeoutMs":0}"#,
+            r#"{"command":"true","timeoutMs":null}"#,
+            r#"{"command":"true","timeoutMs":9007199254740992}"#,
+            r#"{"command":"true","maxOutputBytes":0}"#,
+            r#"{"command":"true","maxOutputBytes":65537}"#,
+        ] {
+            assert!(parse_and_validate_exec_input(invalid).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn domain_is_optional_and_only_accepts_the_patch_identifier_syntax() {

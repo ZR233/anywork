@@ -2,14 +2,12 @@
 //!
 //! 设置页通过 `plan_web_search_services` 读取默认服务；Thread 使用
 //! `plan_web_searches`，按当前模型确定 OpenAI 独立搜索的请求模型，并优先使用当前
-//! 具备搜索能力的账号。独立搜索要求当前模型支持函数调用，托管搜索走 Responses。
+//! 具备搜索能力的账号。会话模型通过本地工具使用独立服务。
 //! 工具执行见 [`super::thread`]，装配见 [`super::binding`]。
 
 use pl_model::config::{AccountConfig, AccountId, AgentModelConfig, ResolvedModelRoute};
 use pl_model::model::ModelDefinition;
-use pl_model::protocol::{
-    HostedWebSearchDialect, ProtocolEndpoint, StandaloneWebSearchDialect, WireApi,
-};
+use pl_model::protocol::{ProtocolEndpoint, StandaloneWebSearchDialect};
 use pl_protocol::Result;
 
 use super::{WebSearchConfig, WebSearchMode};
@@ -20,7 +18,6 @@ const DEFAULT_OPENAI_SEARCH_MODEL: &str = "gpt-6-luna";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebSearchPath {
     Standalone,
-    Hosted,
 }
 
 /// Web Search 规划结果的可用性。
@@ -73,7 +70,6 @@ pub struct WebSearchServices {
 pub struct WebSearchPlan {
     pub resolution: WebSearchResolution,
     pub(super) backend: Option<WebSearchBackend>,
-    pub(super) hosted_dialect: Option<HostedWebSearchDialect>,
 }
 
 /// OpenAI 与 DeepSeek 两条独立搜索路径的规划结果。
@@ -161,29 +157,10 @@ pub fn plan_openai_web_search(
         return Ok(standalone_plan(configured_mode, backend));
     }
 
-    let current_has_credential = current.endpoint.bearer_token.is_some();
-    let hosted_capabilities = &current.endpoint.service_capabilities.web_search;
-    let hosted_declared = hosted_capabilities.hosted_responses
-        && hosted_capabilities.hosted_dialect == HostedWebSearchDialect::RESPONSES;
-    let hosted_supported = hosted_declared
-        && current.model.extra.binding.transport.protocol == WireApi::Responses
-        && current.model.extra.capabilities.supports_web_search()
-        && current_has_credential;
-    if hosted_supported {
-        return Ok(hosted_plan(
-            configured_mode,
-            current.account_id.clone(),
-            Some(current.model.base.slug.clone()),
-            HostedWebSearchDialect::RESPONSES,
-        ));
-    }
-
-    let availability = if service.resolution.availability != WebSearchAvailability::Available {
-        service.resolution.availability
-    } else if hosted_declared && !current_has_credential {
-        WebSearchAvailability::MissingCredential
-    } else {
+    let availability = if service.resolution.availability == WebSearchAvailability::Available {
         WebSearchAvailability::ModelUnsupported
+    } else {
+        service.resolution.availability
     };
     Ok(unavailable_plan(configured_mode, availability))
 }
@@ -421,20 +398,6 @@ fn standalone_plan(mode: WebSearchMode, backend: WebSearchBackend) -> WebSearchP
             backend.model.clone(),
         ),
         backend: Some(backend),
-        hosted_dialect: None,
-    }
-}
-
-fn hosted_plan(
-    mode: WebSearchMode,
-    account_id: AccountId,
-    model_id: Option<String>,
-    dialect: HostedWebSearchDialect,
-) -> WebSearchPlan {
-    WebSearchPlan {
-        resolution: available_resolution(mode, WebSearchPath::Hosted, account_id, model_id),
-        backend: None,
-        hosted_dialect: Some(dialect),
     }
 }
 
@@ -468,6 +431,5 @@ fn unavailable_plan(
             model_id: None,
         },
         backend: None,
-        hosted_dialect: None,
     }
 }

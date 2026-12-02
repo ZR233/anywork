@@ -58,17 +58,17 @@ const CHILD_DEEPSEEK_SEARCH_FOLLOW_UP: &str = "child deepseek fixture search fol
 pub const MARK_OPENAI_SEARCH: &str = "[[openai_search]]";
 pub const MARK_DEEPSEEK_SEARCH: &str = "[[deepseek_search]]";
 pub const MARK_MCP_SEARCH: &str = "[[mcp_search]]";
-/// Assert that OpenAI search plus both DeepSeek Search & Fetch tools are declared.
+/// Assert that discovery describes OpenAI search and both DeepSeek tools.
 pub const MARK_EXPECT_SEARCH_TOOLS: &str = "[[expect_search]]";
-/// Assert that none of the standalone search/fetch tools are declared.
+/// Assert that standalone search and fetch bindings are unavailable.
 pub const MARK_EXPECT_NO_SEARCH_TOOLS: &str = "[[expect_no_search]]";
 /// Answer with a stream that never completes, so the operator can cancel.
 pub const MARK_SLOW_RESPONSE: &str = "[[slow_response]]";
-/// Query that reveals the deferred MCP tool through `discover_tools`.
+/// Query that finds the actual MCP binding ID through `discover_tools`.
 pub const MCP_DISCOVER_QUERY: &str = MCP_SERVER_ID;
 
 /// Prompt marker: this root session turn must spawn a real child Agent through
-/// the production `spawn_agent` tool, then await its terminal notification.
+/// the production `spawn_agent` Program, then observe its terminal notification.
 pub const MARK_SPAWN_CHILD: &str = "[[spawn_child]]";
 /// Prompt marker the fixture embeds into the `spawn_agent` message. Only the
 /// child Thread carries it as its last user turn, so the child (never the
@@ -229,17 +229,18 @@ fn content_text(content: Option<&Value>) -> Option<String> {
     }
 }
 
+fn is_authored(item: &Value) -> bool {
+    item["role"] == "user"
+        && crate::runtime_event_name(item).is_none()
+        && !is_child_report_user_item(item)
+        && !user_text(item).is_some_and(|text| text.starts_with("[当前宿主事实："))
+}
+
 fn last_user_text(body: &Value) -> Option<String> {
-    let input = body.get("input")?.as_array()?;
-    for item in input.iter().rev() {
-        if item.get("role").and_then(Value::as_str) != Some("user") {
-            continue;
-        }
-        if let Some(text) = content_text(item.get("content")) {
-            return Some(text);
-        }
-    }
-    None
+    request_items(body)?
+        .iter()
+        .rfind(|item| is_authored(item))
+        .and_then(|item| content_text(item.get("content")))
 }
 
 fn declared_tool_names(body: &Value) -> Vec<String> {
@@ -317,18 +318,6 @@ fn declared(tools: &[String], name: &str) -> bool {
     tools.iter().any(|tool| tool == name)
 }
 
-/// Whether a declared tool name belongs to the web-search surface under test.
-///
-/// Used only to find a "normal" (non-search) tool for the declaration probe, so
-/// a session that only exposes search/discovery is visible instead of passing.
-fn is_search_tool(name: &str) -> bool {
-    name == "web_search"
-        || name == "deepseek_web_search"
-        || name == "deepseek_web_fetch"
-        || name == "discover_tools"
-        || name.starts_with("mcp__")
-}
-
 fn declared_mcp_tool(tools: &[String]) -> Option<String> {
     tools.iter().find(|tool| tool.starts_with("mcp__")).cloned()
 }
@@ -355,36 +344,21 @@ fn is_child_report_user_item(item: &Value) -> bool {
 /// answer from a stale result. Within one Turn the real user input stays the
 /// newest authored user item, so this window is exactly that Turn's tool
 /// history.
-fn committed_tool_call_ids(items: &[Value], start: usize) -> Vec<String> {
-    items
-        .get(start..)
-        .unwrap_or_default()
+fn committed_tool_call_ids(body: &Value, items: &[Value], start: usize) -> Vec<String> {
+    items[start..]
         .iter()
-        .filter(|item| item.get("type").and_then(Value::as_str) == Some("function_call_output"))
-        .filter_map(|item| {
-            item.get("call_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        })
+        .filter(|item| item["type"] == "function_call_output")
+        .filter_map(|item| item["call_id"].as_str())
+        .filter(|id| observed_tool_output(body, id).is_some())
+        .map(str::to_owned)
         .collect()
 }
 
-/// Index just after the newest authored user input of the active Turn.
-///
-/// A parent-side child terminal report is delivered as a trailing `user` item
-/// when a child finishes; it is skipped so the window still starts at the real
-/// prompt and keeps this Turn's own `spawn`/`wait` outputs. Every other `user`
-/// item is authored, so the newest one is this Turn's prompt.
 fn real_turn_window_start(items: &[Value]) -> usize {
     items
         .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, item)| {
-            item.get("role").and_then(Value::as_str) == Some("user")
-                && !is_child_report_user_item(item)
-        })
-        .map_or(0, |(index, _)| index + 1)
+        .rposition(is_authored)
+        .map_or(0, |index| index + 1)
 }
 
 /// Tool names of the `function_call` items declared before the active Turn.
@@ -492,6 +466,17 @@ pub(super) async fn responses(
             state.stopping.clone(),
         );
     }
+    if !crate::lua::has_native_surface(&body) {
+        record(
+            &state,
+            "POST",
+            "/v1/responses",
+            body,
+            false,
+            Some("web_search_native_surface_mismatch"),
+        );
+        return StatusCode::BAD_REQUEST.into_response();
+    }
     let prompt = last_user_text(&body).unwrap_or_default();
     let tools = declared_tool_names(&body);
     let items: &[Value] = body
@@ -500,7 +485,7 @@ pub(super) async fn responses(
         .map(|items| items.as_slice())
         .unwrap_or(&[]);
     let start = real_turn_window_start(items);
-    let outputs = committed_tool_call_ids(items, start);
+    let outputs = committed_tool_call_ids(&body, items, start);
     // Owned copies so the match below no longer borrows `body`; the request body
     // is moved into the evidence log after the branch decides the reply.
     let prior_calls = prior_call_names(items, start);
@@ -509,9 +494,14 @@ pub(super) async fn responses(
     // The current-Turn identity of one step: the generation counts earlier Turns
     // that declared the same tool, so a re-used step stays unique per Thread.
     let generation = |name: &str| {
+        let wire = if name == "discover_tools" {
+            name
+        } else {
+            "run_code"
+        };
         prior_calls
             .iter()
-            .filter(|call| call.as_str() == name)
+            .filter(|call| call.as_str() == wire)
             .count()
     };
     let expected = |model_id: &str, name: &str| call_id_for(model_id, generation(name));
@@ -520,7 +510,9 @@ pub(super) async fn responses(
     let mut required = match marker_of(&prompt) {
         Marker::OpenAi => vec!["web_search"],
         Marker::DeepSeek => vec!["deepseek_web_search", "deepseek_web_fetch"],
-        Marker::ExpectSearchTools | Marker::ChildSearch => search_tools.to_vec(),
+        Marker::ExpectSearchTools | Marker::ChildSearch => {
+            search_tools.into_iter().chain(["exec"]).collect()
+        }
         Marker::SpawnChild => vec!["spawn_agent"],
         _ => Vec::new(),
     };
@@ -540,7 +532,7 @@ pub(super) async fn responses(
                     .and_then(|id| observed_tool_output(&body, id))
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             {
-                for id in output["candidates"]
+                for id in output["tools"]
                     .as_array()
                     .into_iter()
                     .flatten()
@@ -599,7 +591,8 @@ pub(super) async fn responses(
                 let absent = serde_json::from_str::<Value>(&output)
                     .ok()
                     .is_some_and(|result| {
-                        result["candidates"] == json!([]) && result["truncated"] == false
+                        result["tools"] == json!([])
+                            && result.get("nextCursor").is_some_and(Value::is_null)
                     });
                 if !absent {
                     record(
@@ -655,7 +648,7 @@ pub(super) async fn responses(
             let deepseek_search = declared(&tools, "deepseek_web_search");
             let deepseek_fetch = declared(&tools, "deepseek_web_fetch");
             let discovery = declared(&tools, "discover_tools");
-            let normal = tools.iter().any(|tool| !is_search_tool(tool));
+            let normal = declared(&tools, "exec");
             // Every function-calling session model must declare OpenAI search
             // plus both DeepSeek Search & Fetch tools. Discovery and a normal
             // tool are recorded separately so a partial declaration is not a
@@ -759,37 +752,53 @@ pub(super) async fn responses(
                 ));
                 note = Some("mcp_discover_issued");
             } else {
-                // Discovery was already attempted but no MCP tool was revealed
-                // (for example the server failed its handshake); answer instead
-                // of replaying discover_tools forever.
+                // A committed query returned no MCP binding for this server.
                 accepted = false;
-                note = Some("mcp_tool_not_revealed");
+                note = Some("mcp_binding_missing");
             }
         }
         Marker::SpawnChild => {
-            // Root-side child flow: request the real `spawn_agent` tool once,
-            // then await the child's terminal notification with the real `wait`
-            // tool so its result is consumed inside this same Turn instead of
-            // racing a fresh parent Turn.
-            if outputs
-                .iter()
-                .any(|id| id == &expected("child-spawn", "spawn_agent"))
-            {
-                if declared(&tools, "wait")
-                    && !outputs
-                        .iter()
-                        .any(|id| id == &expected("child-wait", "wait"))
-                {
-                    tool_call = Some(planned(
-                        "wait",
-                        json!({"kind":"event","source":"inbox", "timeoutMs": 120000}),
-                        "child-wait",
-                        generation("wait"),
-                    ));
-                    note = Some("spawn_child_wait");
-                } else {
-                    note = Some("spawn_child_answered");
+            let spawn = expected("child-spawn", "spawn_agent");
+            if outputs.contains(&spawn) {
+                let child = observed_tool_output(&body, &spawn)
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .filter(|receipt| receipt["messageAccepted"] == true)
+                    .and_then(|receipt| receipt["agentId"].as_str().map(str::to_owned));
+                let Some(child) = child else {
+                    record(
+                        &state,
+                        "POST",
+                        "/v1/responses",
+                        body,
+                        false,
+                        Some("spawn_child_receipt_missing"),
+                    );
+                    return StatusCode::BAD_REQUEST.into_response();
+                };
+                let reported = items[start..]
+                    .iter()
+                    .filter(|item| is_child_report_user_item(item))
+                    .any(|item| {
+                        content_text(item.get("content"))
+                            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                            .is_some_and(|report| report["childId"] == child)
+                    });
+                if !reported {
+                    record(
+                        &state,
+                        "POST",
+                        "/v1/responses",
+                        body,
+                        true,
+                        Some("spawn_child_pending"),
+                    );
+                    return sse_reply(
+                        empty_model_events("spawn-child-pending", "fixture-model"),
+                        false,
+                        state.stopping.clone(),
+                    );
                 }
+                note = Some("spawn_child_answered");
             } else if declared(&tools, "spawn_agent") {
                 tool_call = Some(planned(
                     "spawn_agent",
@@ -824,7 +833,7 @@ pub(super) async fn responses(
                 let deepseek = declared(&tools, "deepseek_web_search");
                 let deepseek_fetch = declared(&tools, "deepseek_web_fetch");
                 let discovery = declared(&tools, "discover_tools");
-                let normal = tools.iter().any(|tool| !is_search_tool(tool));
+                let normal = declared(&tools, "exec");
                 let mcp = declared_mcp_tool(&tools);
                 let web_committed = outputs
                     .iter()
@@ -933,6 +942,33 @@ pub(super) async fn responses(
             }
         }
         Marker::None => {}
+    }
+    if let Some(call) = &tool_call
+        && call_tool_name(&body, &call.call_id).is_some()
+    {
+        let pending = running_task_id(&body, &call.call_id).is_some()
+            && program_terminal_message(&body, &call.call_id).is_none();
+        record(
+            &state,
+            "POST",
+            "/v1/responses",
+            body,
+            pending,
+            Some(if pending {
+                "search_program_pending"
+            } else {
+                "search_program_failed"
+            }),
+        );
+        return if pending {
+            sse_reply(
+                empty_model_events("search-pending", "fixture-model"),
+                false,
+                state.stopping.clone(),
+            )
+        } else {
+            StatusCode::BAD_REQUEST.into_response()
+        };
     }
     if let Some(call) = &mut tool_call {
         let input: Value = serde_json::from_str(&call.arguments).expect("fixture arguments");

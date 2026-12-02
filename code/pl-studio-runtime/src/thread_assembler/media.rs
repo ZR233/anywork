@@ -48,19 +48,18 @@ impl ToolMediaHost for MediaHost {
 mod tests {
     use super::*;
     use any_agent::{
-        context::{OpaquePayload, ResourceReader},
+        context::{OpaquePayload, ResourceAccess, ResourceReader},
         model::{
             DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
             ModelToolCall, PreparedModelCall,
         },
         thread::{
-            AgentHost, HistoryExport, StepInput, ThreadEffectBatch, ToolDispatch, UsageSummary,
+            AgentHost, HistoryExport, StepInput, ThreadEffectBatch, ToolDeliveryTarget,
+            ToolOutcome, UsageSummary,
             cold::{ColdStoreError, StorageIdleStatus, StoragePressure},
             history_sink::{HistorySink, HistorySinkHandle},
         },
     };
-    use pl_agent_tool::ToolHandle;
-    use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
     use std::{collections::VecDeque, io::Cursor, sync::Mutex};
 
     #[derive(Debug, Clone, Default)]
@@ -145,9 +144,17 @@ mod tests {
                     }
                     ModelToolCall {
                         call_id: request.attempt_id.clone(),
-                        tool_id: name.into(),
-                        arguments: OpaquePayload::new("application/json", 1, input.to_string())
-                            .unwrap(),
+                        tool_id: "run_code".into(),
+                        arguments: OpaquePayload::new(
+                            "application/json",
+                            1,
+                            serde_json::json!({
+                                "code":"return tools[args.name](args.input)",
+                                "args":{"name":name,"input":input}
+                            })
+                            .to_string(),
+                        )
+                        .unwrap(),
                         rejection: None,
                         presentation_contract: None,
                     }
@@ -196,27 +203,43 @@ mod tests {
         std::fs::write(root.path().join("capture.png"), &original)?;
         let resource_root = root.path().join("resources");
         let store = FileResourceStore::new(resource_root.clone());
-        let host = Arc::new(MediaHost(store.clone()));
-        let backend = Arc::new(
-            pl_tool::workspace_file::ExecutorWorkspaceFileBackend::local(
-                root.path().to_path_buf(),
-                false,
-            )
-            .await?,
+        use super::super::{StudioCommandBinding, StudioThreadTools, StudioWorkspaceTools};
+        use pl_tool::{
+            command::{CommandProcessManager, WorkspaceExecutionBinding},
+            execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
+            workspace::{AgentWorkspace, ToolCapabilityConfig, ToolWorkspace},
+        };
+        let execution = WorkspaceExecutionBinding::new(
+            pl_remote_helper::Executor::local()?,
+            root.path().to_str().unwrap(),
+        )?;
+        let domains = ThreadExecutionDomains::single(
+            ToolWorkspace::new(AgentWorkspace::local(root.path())),
+            ExecutionDomainLease::new(execution.clone(), "local", None),
+            "Workspace",
+            Some("local".into()),
         );
-        let view = prepare_native_tool::<pl_tool::image::ThreadViewImageTool<_, MediaHost>>()?;
-        let view_registration =
-            prepare_registration("view_image", view.definition(), ToolCallPolicy::DirectOnly)?;
-        let view = view_registration.attach(ToolHandle::new(view.attach(
-            pl_tool::image::ThreadViewImageTool::new(backend.clone(), host.clone()),
-        )));
-        let show =
-            prepare_native_tool::<pl_tool::file_display::ThreadShowFilesTool<_, MediaHost>>()?;
-        let show_registration =
-            prepare_registration("show_files", show.definition(), ToolCallPolicy::DirectOnly)?;
-        let show = show_registration.attach(ToolHandle::new(show.attach(
-            pl_tool::file_display::ThreadShowFilesTool::new(backend, host),
-        )));
+        let commands = Arc::new(CommandProcessManager::unbound());
+        let tools = StudioThreadTools::with_command_processes(
+            StudioWorkspaceTools {
+                binding: StudioCommandBinding {
+                    execution,
+                    domains: Arc::new(domains),
+                },
+                store: store.clone(),
+                capabilities: ToolCapabilityConfig {
+                    exec: false,
+                    workspace_files: true,
+                    skills: false,
+                    mcp: false,
+                    lsp: false,
+                    ask_user: false,
+                    git: false,
+                },
+            },
+            commands,
+        )
+        .await?;
         let history = RecordingSink::default();
         let thread = AgentHost::start(
             "media-bindings".into(),
@@ -231,7 +254,10 @@ mod tests {
         thread
             .attach_history(HistorySinkHandle::new(history.clone()))
             .await?;
-        thread.register_tools(vec![view, show]).await?;
+        thread
+            .set_resources(ResourceAccess::new(store.clone()))
+            .await?;
+        thread.register_tools(tools.into_registrations()).await?;
         // This test verifies media and cold persistence, independently of automatic Turn scheduling.
         for attempt in ["view", "show"] {
             thread
@@ -242,27 +268,58 @@ mod tests {
                     cancellation: Default::default(),
                 })
                 .await?;
-            if let ToolDispatch::Running(task) = thread
-                .execute_tool(attempt.into(), Default::default())
-                .await?
-            {
-                thread.wait_task(&task.id, Default::default()).await?;
-            }
+            let delivery = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                thread.wait_task(&format!("task:{attempt}"), Default::default()),
+            )
+            .await??;
+            anyhow::ensure!(
+                matches!(delivery.outcome, ToolOutcome::Succeeded),
+                "{delivery:?}"
+            );
         }
         thread.close().await?;
         let recorded = history.0.lock().unwrap().clone();
         drop((thread, history, store));
 
         // No current tool, model or renderer is called during this replay read.
-        let deliveries = recorded
+        let (programs, deliveries): (Vec<_>, Vec<_>) = recorded
             .iter()
             .flat_map(|export| export.effect.deliveries.iter())
-            .collect::<Vec<_>>();
+            .filter(|delivery| {
+                matches!(
+                    delivery.tool_id.as_str(),
+                    "run_code" | "view_image" | "show_files"
+                )
+            })
+            .partition(|delivery| delivery.tool_id == "run_code");
+        assert_eq!(programs.len(), 2);
         assert_eq!(deliveries.len(), 2);
+        let view_program = programs
+            .iter()
+            .find(|program| program.call_id == "view")
+            .unwrap();
+        let show_program = programs
+            .iter()
+            .find(|program| program.call_id == "show")
+            .unwrap();
         let viewed = deliveries
             .iter()
             .find(|delivery| delivery.tool_id == "view_image")
             .unwrap();
+        let shown = deliveries
+            .iter()
+            .find(|delivery| delivery.tool_id == "show_files")
+            .unwrap();
+        // Each nested result retains the author's output. Only its Program delivers to the model.
+        for (child, program) in [(viewed, view_program), (shown, show_program)] {
+            assert!(matches!(
+                &child.target,
+                ToolDeliveryTarget::Nested { parent_call_id } if parent_call_id == &program.call_id
+            ));
+            assert!(matches!(child.outcome, ToolOutcome::Succeeded));
+            assert!(child.delivered_context.is_empty());
+        }
         let receipt = pl_tool::image::saved_view_image_receipt(viewed.output.details())?.unwrap();
         assert_eq!((receipt.model_width, receipt.model_height), (4, 2));
         assert_eq!(receipt.path, "capture.png");
@@ -274,26 +331,24 @@ mod tests {
                 .as_ref(),
             original.as_slice()
         );
-        let attachment = viewed
-            .delivered_context
+        let (media, attachment) = viewed
+            .output
+            .content()
             .iter()
             .find_map(|content| match content {
-                ContextContent::Media { payload } => {
-                    pl_model::runtime::decode_attachment(payload).unwrap()
-                }
+                ContextContent::Media { payload } => pl_model::runtime::decode_attachment(payload)
+                    .unwrap()
+                    .map(|attachment| (content, attachment)),
                 _ => None,
             })
-            .expect("actual normalized attachment delivery");
+            .expect("view_image retained the normalized attachment");
+        assert!(view_program.delivered_context.contains(media));
         assert_ne!(receipt.original.id(), attachment.reference.id());
         let variant = reopened
             .read(attachment.reference.clone(), Default::default())
             .await?;
         let variant = image::load_from_memory(&variant)?;
         assert_eq!((variant.width(), variant.height()), (4, 2));
-        let shown = deliveries
-            .iter()
-            .find(|delivery| delivery.tool_id == "show_files")
-            .unwrap();
         let display =
             pl_tool::file_display::saved_file_display_receipt(shown.output.details())?.unwrap();
         assert_eq!(display.files.len(), 1);
@@ -304,10 +359,19 @@ mod tests {
         } if resource == &attachment.reference)
         );
         assert_eq!(display.caption.as_deref(), Some("delivered"));
-        assert!(matches!(shown.delivered_context.as_slice(), [
+        assert!(matches!(shown.output.content(), [
                 ContextContent::Text { text }, ContextContent::Resource { reference }
             ] if text.as_ref() == "File display: 1 archived, 0 network previews, 0 deferred, 0 failed."
                 && reference == &attachment.reference));
+        assert!(
+            show_program
+                .delivered_context
+                .iter()
+                .any(|content| matches!(
+                    content,
+                    ContextContent::Resource { reference } if reference == &attachment.reference
+                ))
+        );
         Ok(())
     }
 }

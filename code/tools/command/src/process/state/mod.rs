@@ -26,6 +26,7 @@ pub enum CommandProcessFinalResult {
     Failed { failure: CommandProcessFailure },
     TimedOut,
     Cancelled,
+    Interrupted { message: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -153,7 +154,11 @@ impl CommandProcessLifecycle {
             Some(CommandProcessFinalResult::Failed {
                 failure: CommandProcessFailure::Wait { .. },
             })
-            | Some(CommandProcessFinalResult::TimedOut | CommandProcessFinalResult::Cancelled)
+            | Some(
+                CommandProcessFinalResult::TimedOut
+                | CommandProcessFinalResult::Cancelled
+                | CommandProcessFinalResult::Interrupted { .. },
+            )
             | None => None,
         }
     }

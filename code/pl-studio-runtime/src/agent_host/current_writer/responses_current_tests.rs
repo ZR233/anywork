@@ -47,7 +47,7 @@ use crate::studio::{
 const THREAD: &str = "responses-current-thread";
 const TURN: &str = "responses-current-turn";
 const PROMPT: &str = "保存完整 commentary 和仍未完成的工具参数，不执行工具。";
-const PARTIAL: &str = "{\"path\":\"src/ma";
+const PARTIAL: &str = "{\"code\":\"return tools.read_file({path='src/ma";
 const REPORT: &str = "v2 queued tool report";
 const DEADLINE: Duration = Duration::from_secs(20);
 const CLEANUP_DEADLINE: Duration = Duration::from_secs(5);
@@ -82,9 +82,10 @@ impl pl_agent_tool::Tool for BackgroundReport {
             biased;
             () = context.cancellation.cancelled() => Err(ToolError::new(ThreadError::Cancelled)),
             () = self.release.cancelled() => Ok(ToolOutput::from_data(
-                json!({"status":"queued", "artifact":self.reference}),
+                json!({"status":"queued", "artifact":self.reference, "marker": REPORT}),
                 vec![
                     ContextContent::Text { text: REPORT.into() },
+                    ContextContent::Resource { reference: self.reference.clone() },
                 ],
             ).with_details(json!({"command":{"stdoutResource":self.reference}}))),
         }
@@ -119,6 +120,22 @@ impl pl_agent_tool::Tool for ExecutionCounter {
         self.0.fetch_add(1, Ordering::Relaxed);
         Ok(ToolOutput::text("unexpected tool execution".into()))
     }
+}
+
+fn controls() -> Result<Vec<Registration>> {
+    Ok(vec![
+        pl_tool::lua::LuaTool::new().registration()?,
+        crate::agent_host::tools::discovery()?,
+        any_agent::control::task_control::register()?,
+    ])
+}
+
+fn read_counter(executions: &Arc<AtomicUsize>) -> Result<Registration> {
+    let counter = RuntimeTool::new(ExecutionCounter(executions.clone()));
+    Ok(
+        Registration::prepare("read_file".into(), counter.definition().clone(), true)?
+            .attach(counter),
+    )
 }
 
 fn stream_from_file(current: &ThreadCurrent) -> Result<ModelStreamCurrent> {
@@ -191,7 +208,7 @@ fn check_saved(
     );
     let input = &stream.tool_inputs[0];
     ensure!(
-        input.name == "read_file" && input.provider_call_id.as_deref() == Some("call_0"),
+        input.name == "run_code" && input.provider_call_id.as_deref() == Some("call_0"),
         "original provider tool identity changed"
     );
     ensure!(
@@ -213,22 +230,20 @@ fn check_saved(
     );
     ensure!(
         executions.load(Ordering::Relaxed) == 0
-            && current
-                .state
-                .tasks
-                .values()
-                .all(|task| task.tool_id == "seed_background")
-            && current
-                .state
-                .deliveries
-                .iter()
-                .all(|delivery| delivery.tool_id == "seed_background"),
+            && current.state.tasks.values().all(|task| matches!(
+                task.tool_id.as_str(),
+                "run_code" | "discover_tools" | "seed_background"
+            ))
+            && current.state.deliveries.iter().all(|delivery| matches!(
+                delivery.tool_id.as_str(),
+                "run_code" | "discover_tools" | "seed_background"
+            )),
         "an incomplete tool call was executed or installed as a result"
     );
     ensure!(current.state.context.records.iter().any(|record| record.source == ContextSource::User && record.content.iter().any(|content| matches!(content, ContextContent::Text { text } if text.as_ref() == PROMPT))), "confirmed context lost the original input");
     ensure!(
         current.state.context.records.iter().all(|record| {
-            record.tool_calls.iter().all(|call| call.tool_id == "seed_background")
+            record.tool_calls.iter().all(|call| matches!(call.tool_id.as_str(), "run_code" | "discover_tools"))
                 && !record.content.iter().any(|content|
                     matches!(content, ContextContent::Text { text } if text.as_ref() == commentary))
         }),
@@ -281,19 +296,28 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
     let fixture = timeout(CLEANUP_DEADLINE, FixtureServer::start(vec![
         Step::prompt(Protocol::ResponsesHttp, PROMPT, 0, Reply::Sse(responses_tool_calls(
             "seed-response", "current-model",
-            &[RealtimeToolCall {
-                item_id: "seed-item", call_id: "seed-call", name: "seed_background",
-                arguments: "{}".into(),
-            }],
+            &[
+                RealtimeToolCall {
+                    item_id: "seed-item", call_id: "seed-call", name: "run_code",
+                    arguments: json!({
+                        "code":"return tools.seed_background({})",
+                        "wakeIntervalMs":-1,
+                    }).to_string(),
+                },
+                RealtimeToolCall {
+                    item_id: "catalog-item", call_id: "catalog-call", name: "discover_tools",
+                    arguments: r#"{"ids":["read_file"]}"#.into(),
+                },
+            ],
         ))),
-        Step::tool_output(Protocol::ResponsesHttp, "seed-call", "scheduled", 1, Reply::GatedSse {
+        Step::tool_output(Protocol::ResponsesHttp, "catalog-call", "read_file", 1, Reply::GatedSse {
             before: vec![
                 json!({"type":"response.created","response":{"id":"gated-current-response","model":"current-model"}}),
                 json!({"type":"response.output_item.added","output_index":0,"item":{"id":"commentary","type":"message","role":"assistant","phase":"commentary","content":[]}}),
                 json!({"type":"response.output_text.delta","output_index":0,"item_id":"commentary","content_index":0,"delta":first}),
                 json!({"type":"response.output_text.delta","output_index":0,"item_id":"commentary","content_index":0,"delta":second}),
                 json!({"type":"response.output_item.done","output_index":0,"item":{"id":"commentary","type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":commentary}]}}),
-                json!({"type":"response.output_item.added","output_index":1,"item":{"id":"tool-input","type":"function_call","call_id":"call_0","name":"read_file","arguments":""}}),
+                json!({"type":"response.output_item.added","output_index":1,"item":{"id":"tool-input","type":"function_call","call_id":"call_0","name":"run_code","arguments":""}}),
                 json!({"type":"response.function_call_arguments.delta","item_id":"tool-input","call_id":"call_0","delta":PARTIAL}),
             ], reached: reached.clone(), release: release.clone(), after: Vec::new(),
         },
@@ -301,7 +325,7 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         Step {
             protocol: Protocol::ResponsesHttp,
             request: RequestMatch::ToolCompletion {
-                call_id: "seed-call".into(), tool_id: "seed_background".into(),
+                call_id: "seed-call".into(), tool_id: "run_code".into(),
                 marker: REPORT.into(), step: 2,
             },
             reply: Reply::Sse(responses_text("restored", "resumed-response", "current-model")),
@@ -323,13 +347,13 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         let handle = AgentHost::start_current(THREAD.into(), Some(factory.open_session().await?))?;
         owners.push(handle.clone());
         let definition = pl_agent_tool::ToolDefinition::json("seed_background", "Seed the original structured report", json!({"type":"object"}))?;
-        let background = Registration::prepare("seed_background".into(), definition.clone(), false)?.attach(RuntimeTool::new(BackgroundReport {
+        let background = Registration::prepare("seed_background".into(), definition.clone(), true)?.attach(RuntimeTool::new(BackgroundReport {
             definition,
             release: background_release.clone(), reference: reference.clone(),
-        })).with_background_request(|_| true);
-        let counter = RuntimeTool::new(ExecutionCounter(executions.clone()));
-        let read = Registration::prepare("read_file".into(), counter.definition().clone(), false)?;
-        handle.register_tools(vec![background, read.attach(counter).foreground()]).await?;
+        }));
+        let mut registrations = controls()?;
+        registrations.extend([background, read_counter(&executions)?]);
+        handle.register_tools(registrations).await?;
         let epoch = handle.runtime_epoch();
         ensure!(!handle.snapshot().persistence.attached, "the new current owner must not attach history");
         store.attach_current(coordinator.clone(), None, epoch, CurrentSource::from_thread(handle.clone())).await?;
@@ -349,11 +373,26 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
                 bail!("model Turn ended before the fixture gate: {result:?}");
             }
         }
-        let task_id = handle.snapshot().tasks.values().find(|task| task.tool_id == "seed_background")
-            .context("seed task is expected to be running")?.id.clone();
+        let (task_id, child_id) = loop {
+            let snapshot = handle.snapshot();
+            if let Some(program) = snapshot.tasks.values().find(|task| task.tool_id == "run_code")
+                && let Some(child) = snapshot.tasks.values().find(|task| task.tool_id == "seed_background")
+            {
+                break (program.id.clone(), child.id.clone());
+            }
+            changes.next().await.context("Core subscription closed before the seed report started")?;
+        };
         background_release.cancel();
+        let child_delivery = handle.wait_task(&child_id, CancellationToken::new()).await?;
+        let seed = json!({"status":"queued", "artifact":reference, "marker":REPORT});
+        let seed_details = json!({"command":{"stdoutResource":reference}});
+        ensure!(child_delivery.output.data() == Some(&seed));
+        ensure!(child_delivery.output.details() == Some(&seed_details));
         let delivery = handle.wait_task(&task_id, CancellationToken::new()).await?;
-        ensure!(delivery.output.data().and_then(|data| data["status"].as_str()) == Some("queued"));
+        let output = delivery.output.data().and_then(|data| data["output"].as_str()).context("Program output")?;
+        ensure!(serde_json::from_str::<serde_json::Value>(output)? == seed);
+        let artifact = ContextContent::Resource { reference: reference.clone() };
+        ensure!(delivery.output.content().contains(&artifact), "Program output must retain the original resource");
         // Server delivery is not an acceptance ACK. Each probe below is driven by the real
         // owner's producer-dirty watch, and inspects only a newly persisted JSON, never RAM data.
         let saved = loop {
@@ -388,15 +427,19 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         ensure!(matches!(final_stream.state, ModelStreamCurrentState::Failed { .. }), "final JSON must contain the producer's cancelled handoff, not an earlier open capture");
         ensure!(final_stream.attempt_id == source_attempt, "close changed the producing attempt");
         let final_loaded = load_current_for_recovery(&studio, &record).await?.context("load saved Current through Studio recovery")?;
-        ensure!(final_loaded.schema_version == any_agent::thread::current::CURRENT_SCHEMA_VERSION && final_loaded.state.plan_wait.is_none() && final_loaded.state.plan_tail.is_none());
+        ensure!(final_loaded.schema_version == any_agent::thread::current::CURRENT_SCHEMA_VERSION && final_loaded.state.plan_tail.is_none());
         ensure!(final_loaded.state.deliveries.iter().any(|saved| saved.call_id == delivery.call_id &&
-            saved.output.data() == delivery.output.data() && saved.output.details() == delivery.output.details()));
+            saved.output.data() == delivery.output.data() && saved.output.details() == delivery.output.details()
+            && saved.output.content() == delivery.output.content()));
         ensure!(final_loaded.state.inbox.iter().filter(|row| row.message.source_id == task_id).count() == 1);
         check_saved(&final_loaded, &stream_from_file(&final_loaded)?, epoch, &commentary, &executions)?;
         ensure!(tokio::fs::read(&history_path).await? == unreadable_history, "current touched independent history bytes");
 
         let restored = AgentHost::restore_current(final_loaded, Some(factory.open_session().await?))?;
         owners.push(restored.clone());
+        let mut registrations = controls()?;
+        registrations.push(read_counter(&executions)?);
+        restored.register_tools(registrations).await?;
         let new_epoch = restored.runtime_epoch();
         ensure!(new_epoch != epoch && matches!(restored.snapshot().input_execution, InputExecution::Paused), "cold restore must be paused under a new epoch");
         store.attach_current(coordinator.clone(), None, new_epoch, CurrentSource::from_thread(restored.clone())).await?;
@@ -411,7 +454,8 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
             .with_context(|| format!("resume the saved Current with request matches {:?}", fixture.recorded().iter().map(|request| (&request.accepted, &request.diagnostic)).collect::<Vec<_>>()))?;
         let requests = fixture.recorded();
         ensure!(requests.len() == 3 && requests.iter().all(|request| request.accepted));
-        ensure!(requests[2].body.to_string().matches(REPORT).count() == 1);
+        // ToolCompletion matches one terminal delivery for this Program and checks the report in
+        // its body. The preview in its separate event header can also contain the same text.
         store.close_current(new_epoch, crate::thread_assembler::ClosePurpose::Preserve).await?;
         let reopened = load_current_for_recovery(&studio, &record).await?.context("reopen saved Current")?;
         ensure!(reopened.state.inbox.is_empty() && reopened.state.context.records.iter()
@@ -468,10 +512,15 @@ async fn responses_http_sse_current_saves_partial_and_final_handoff() -> Result<
         "expected the initial request, the scheduled receipt's request and the resumed request"
     );
     ensure!(
-        requests[0].body["tools"]
+        requests.iter().all(|request| request.body["tools"]
             .as_array()
-            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "read_file")),
-        "the real request did not include the executable tool declaration"
+            .map(|tools| tools
+                .iter()
+                .filter_map(|tool| tool["name"].as_str())
+                .collect::<Vec<_>>())
+            .as_deref()
+            == Some(&["discover_tools", "run_code", "task"])),
+        "the real request must expose exactly the Native controls"
     );
     Ok(())
 }

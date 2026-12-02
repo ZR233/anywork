@@ -206,7 +206,7 @@ impl ConnectorManager {
             .resolve_route(crate::config::root_agent_route_id(), &selector)?;
         validate_credential(&route)?;
         let search = crate::agent_host::tools::web_search(&config, &route)?;
-        let model = configured_model(&route, &config, None, search.hosted, None)?;
+        let model = configured_model(&route, &config, None, None)?;
         let id = bot
             .store
             .runtime_state
@@ -330,11 +330,11 @@ impl ConnectorManager {
                 store: resources.clone(),
                 capabilities: capabilities.clone(),
             },
-            Some(commands.clone()),
+            commands.clone(),
         )
         .await?;
         tools = crate::agent_host::tools::image_generation(
-            tools.with_tools(search.tools),
+            tools.with_tools(search),
             &config,
             &resources,
         )?;

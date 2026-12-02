@@ -7,12 +7,17 @@ String? _stream(AppLocalizations l10n, Object? value) => switch (value) {
   _ => throw FormatException(l10n.timelineToolStreamMalformed),
 };
 
-/// Projects structured `exec` / `write_stdin` result payloads while keeping
-/// technical task IDs and unmapped keys hidden.
+/// Projects process facts without deriving exit status from a scheduler state.
+/// The legacy `exitCode` field is read only for saved command results.
 List<ToolDetailValue> toolExecutionResult(
   AppLocalizations l10n,
   Object? value,
 ) {
+  // Spawned exec returns its logical PID before process start or completion.
+  // This is an identity receipt, not evidence of a successful command.
+  if (value is String) {
+    return [ToolDetailText(l10n.timelineToolDetailTask, value, code: true)];
+  }
   if (value is! Map<String, dynamic>) {
     return [ToolDetailUnavailable(l10n.timelineToolExecutionMalformed)];
   }
@@ -29,14 +34,7 @@ List<ToolDetailValue> toolExecutionResult(
       toolDiagnosticFields(l10n),
       unavailableWhenEmpty: false,
     ),
-    if (value['inputReceipt'] case final Map<String, dynamic> receipt)
-      ...toolResultFields(l10n, _inputReceipt(l10n, receipt), {
-        'acceptedBytes': l10n.timelineToolDetailAcceptedBytes,
-        'closeState': l10n.timelineToolDetailInputCloseState,
-        'outcome': l10n.timelineToolDetailInputOutcome,
-        'detail': l10n.timelineToolDetailInputDiagnostic,
-      }),
-    if (value['exitCode'] case final int code)
+    if (value['code'] ?? value['exitCode'] case final int code)
       ToolDetailText(l10n.timelineToolDetailExitCode, '$code'),
     if (value['signal'] case final Object signal)
       ToolDetailText(l10n.timelineToolDetailSignal, '$signal'),
@@ -47,25 +45,3 @@ List<ToolDetailValue> toolExecutionResult(
       ),
   ];
 }
-
-Map<String, dynamic> _inputReceipt(
-  AppLocalizations l10n,
-  Map<String, dynamic> receipt,
-) => {
-  ...receipt,
-  if (receipt['closeState'] case final String state)
-    'closeState': switch (state) {
-      'open' => l10n.timelineToolInputOpen,
-      'closing' => l10n.timelineToolInputClosing,
-      'closed' => l10n.timelineToolInputClosed,
-      _ => state,
-    },
-  if (receipt['outcome'] case final String outcome)
-    'outcome': switch (outcome) {
-      'complete' => l10n.timelineToolInputComplete,
-      'cancelled' => l10n.timelineToolInputCancelled,
-      'partial' => l10n.timelineToolInputPartial,
-      'failed' => l10n.timelineToolInputFailed,
-      _ => outcome,
-    },
-};

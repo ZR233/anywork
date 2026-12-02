@@ -46,8 +46,9 @@ String extractRunCodeTarget(String rawArguments) {
   return (code: code, args: hasNonEmptyArgs ? args : null);
 }
 
-/// Unwraps clean human-readable output and optional error from `run_code` or
-/// ACP MCP JSON payloads, discarding machine-only wrapper fields.
+/// Unwraps authored program output/errors and saved ACP MCP text envelopes.
+/// Other objects (including asynchronous receipts and process results) retain
+/// all their fields, so an identity/status or exit fact cannot disappear.
 ({String output, String? error}) decodeRunCodeOutput(String rawOutput) =>
     decodeRunCodeOutputValue(rawOutput);
 
@@ -67,7 +68,8 @@ String extractRunCodeTarget(String rawArguments) {
   }
   if (map == null) return (output: trimmed, error: null);
 
-  if (map.containsKey('output') || map.containsKey('error')) {
+  if (map.containsKey('output') &&
+      map.keys.every((key) => key == 'output' || key == 'error')) {
     final outputValue = map['output'];
     final errorValue = map['error'];
     final outputText = switch (outputValue) {

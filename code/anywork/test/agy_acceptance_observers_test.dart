@@ -238,11 +238,11 @@ void main() {
   test('only exact raw namespace mapping; title and arbitrary service prefixes cannot impersonate', () async {
     final f = await Fixture.open();
     final names = <String?>[
-      'anywork_exec_command',
-      'mcp_anywork_anywork_exec_command',
-      'mcp_other_anywork_exec_command',
-      'prefix_anywork_exec_command',
-      'mcp_anywork_mcp_anywork_anywork_exec_command',
+      'anywork_exec',
+      'mcp_anywork_anywork_exec',
+      'mcp_other_anywork_exec',
+      'prefix_anywork_exec',
+      'mcp_anywork_mcp_anywork_anywork_exec',
       null,
     ];
     final trace = await f.calls([
@@ -251,17 +251,17 @@ void main() {
           index,
           id: 'fixture-call-$index',
           name: name,
-          title: 'anywork_exec_command',
+          title: 'anywork_exec',
           rawInput: raw({}),
           rawOutput: raw({}),
         ),
     ]);
-    expect(trace.named('anywork_exec_command'), hasLength(2));
+    expect(trace.named('anywork_exec'), hasLength(2));
     final verified = trace.verifyCompletedHostCalls();
     expect(verified, hasLength(2));
     expect(
       verified.map((v) => v['canonicalName']),
-      everyElement('anywork_exec_command'),
+      everyElement('anywork_exec'),
     );
     expect(verified.map((v) => v['name']), names.take(2));
     expect(
@@ -337,7 +337,7 @@ void main() {
       tool(
         0,
         id: 'fixture-call-0',
-        name: 'mcp_anywork_anywork_exec_command',
+        name: 'mcp_anywork_anywork_exec',
         rawInput: raw({'command': 'fixture-stdin'}),
         rawOutput: raw({
           'mystery': {
@@ -359,12 +359,17 @@ AcpToolContentView text(String s) =>
     AcpToolContentView(content: AcpTextContentView(text: s));
 Map<String, dynamic> call(
   dynamic output, {
-  String name = 'anywork_exec_command',
+  String name = 'anywork_exec',
   List<AcpToolCallContentView>? blocks,
   AcpJsonValue? raw,
 }) => {
   'name': name,
-  'input': {'command': 'probe-stdin'},
+  'input': {
+    'command': 'probe-stdin',
+    'interactive': true,
+    'cwd': '.',
+    'timeoutMs': 300000,
+  },
   'blocks':
       blocks ??
       [
@@ -400,6 +405,7 @@ Future<AgyHostTrace> trace(
         id: 'content-call-$index',
         name: spec['name'],
         title: spec['title'] ?? 'Fixture',
+        status: spec['status'] ?? AcpToolCallStatusView.completed,
         rawInput: raw(spec['input'] ?? {}),
         rawOutput: spec['raw'],
         content: spec['blocks'] as List<AcpToolCallContentView>? ?? const [],
@@ -415,19 +421,27 @@ Map<String, dynamic> page(
   String id,
   String status,
   Map<String, dynamic> payload,
-) => {
-  'archiveError': null,
-  'task': {'taskId': id, 'status': status},
-  'result': {
-    'format': 'pl.host.tool-result',
-    'version': 1,
-    'nextCursor': null,
-    'content': jsonEncode({
-      'is_error': status != 'succeeded',
-      'value': payload,
-    }),
-  },
-};
+) {
+  final content = jsonEncode({
+    'is_error': status != 'succeeded',
+    'result': {
+      'data': {'value': payload},
+      'content': [],
+    },
+  });
+  return {
+    'archiveError': null,
+    'task': {'taskId': id, 'status': status},
+    'result': {
+      'format': 'pl.host.tool-result',
+      'version': 1,
+      'nextCursor': null,
+      'totalBytes': utf8.encode(content).length,
+      'content': content,
+    },
+  };
+}
+
 Map<String, dynamic> lifecycleCall(
   String name,
   Map<String, dynamic> input,
@@ -435,9 +449,96 @@ Map<String, dynamic> lifecycleCall(
 ) => {
   'name': 'mcp_anywork_$name',
   'input': input,
-  'blocks': [text(jsonEncode(value))],
+  'blocks': [
+    text(
+      jsonEncode({
+        'structuredContent': {'result': value},
+        'isError': false,
+      }),
+    ),
+  ],
 };
 void _defineToolContentTests() {
+  test(
+    'failed ACP Host tool strings retain only the reported error category',
+    () async {
+      const failed = AcpToolCallStatusView.failed;
+      final samples = [
+        ('Error: invalid function declaration: $secret', 'schemaRejected'),
+        ('Schema validation failed: $secret', 'schemaValidationFailed'),
+        (
+          'Payload must match exactly one schema in oneOf: $secret',
+          'toolArgumentsRejected',
+        ),
+        ('Tool "private-tool" not found: $secret', 'toolNotFound'),
+        (
+          'MCP server "private-server" not connected: $secret',
+          'mcpServerUnavailable',
+        ),
+        (
+          'MCP transport closed: https://private.invalid/$secret',
+          'transportClosed',
+        ),
+        (
+          'Connection refused: https://private.invalid/$secret',
+          'transportConnectFailed',
+        ),
+        ('MCP handshake timed out: $secret', 'transportTimeout'),
+        ('MCP error -32602: $secret', 'rpcInvalidParams'),
+        (
+          '{"jsonrpc":"2.0","error":{"code":-32601,"message":"$secret"}}',
+          'rpcMethodNotFound',
+        ),
+        ('Unknown peer envelope: $secret', 'unclassified'),
+      ];
+      final t = await trace([
+        for (final (message, _) in samples)
+          {
+            ...call(
+              null,
+              raw: raw(message),
+              blocks: [text('MCP transport closed')],
+            ),
+            'status': failed,
+          },
+        {
+          ...call(
+            null,
+            raw: const AcpJsonNull(),
+            blocks: [text('Unknown MCP tool: $secret')],
+          ),
+          'status': failed,
+        },
+        {
+          ...call(null, blocks: [text('MCP transport closed'), text(secret)]),
+          'status': failed,
+        },
+        {
+          ...call(null, name: 'other_tool', raw: raw('MCP transport closed')),
+          'status': failed,
+        },
+        call(null, raw: raw('MCP transport closed')),
+      ]);
+      final diagnostics = diag(t);
+      expect(diagnostics.map((row) => row['peerFailure']), [
+        for (final (_, category) in samples)
+          {'source': 'rawOutput', 'category': category},
+        {'source': 'content.text', 'category': 'toolNotFound'},
+        {'source': 'unavailable', 'category': 'unclassified'},
+        null,
+        null,
+      ]);
+      final encoded = jsonEncode(diagnostics);
+      for (final private in [
+        secret,
+        'private.invalid',
+        'private-tool',
+        'private-server',
+      ]) {
+        expect(encoded.contains(private), isFalse);
+      }
+    },
+  );
   test('usable raw keeps map, JSON string, list and one structuredContent layer; content not preferred', () async {
     final cases = <AcpJsonValue>[
       raw({'taskId': 'task:raw'}),
@@ -523,7 +624,7 @@ void _defineToolContentTests() {
     () async {
       final t = await trace([
         {
-          'name': 'anywork_exec_command',
+          'name': 'anywork_exec',
           'title': '{"taskId":"task:title"}',
           'input': {},
         },
@@ -677,36 +778,54 @@ void _defineToolContentTests() {
     const cancel = 'task:cancel';
     final t = await trace([
       lifecycleCall(
-        'anywork_exec_command',
-        {'command': 'probe-stdin'},
-        {'taskId': stdin},
+        'anywork_exec',
+        {
+          'command': 'probe-stdin',
+          'interactive': true,
+          'cwd': '.',
+          'timeoutMs': 300000,
+        },
+        {'taskId': stdin, 'status': 'running'},
       ),
       lifecycleCall('anywork_list_tool_tasks', {}, [
         {'taskId': stdin},
       ]),
       lifecycleCall(
-        'anywork_write_stdin',
-        {'taskId': stdin, 'chars': '$marker-stdin\n', 'closeStdin': true},
+        'anywork_exec',
+        {'action': 'write', 'pid': stdin, 'data': '$marker-stdin\n'},
+        {'writtenBytes': utf8.encode('$marker-stdin\n').length},
+      ),
+      lifecycleCall(
+        'anywork_exec',
+        {'action': 'close', 'pid': stdin},
+        {'closed': true},
+      ),
+      lifecycleCall(
+        'anywork_wait',
         {
-          'targetTaskId': stdin,
-          'inputReceipt': {
-            'acceptedBytes': utf8.encode('$marker-stdin\n').length,
-            'outcome': 'complete',
-            'closeState': 'closed',
-          },
+          'taskIds': [stdin],
+        },
+        {
+          'timedOut': false,
+          'tasks': [
+            {'taskId': stdin, 'status': 'succeeded'},
+          ],
         },
       ),
-      lifecycleCall('anywork_wait', {
-        'taskIds': [stdin],
-      }, {}),
-      lifecycleCall('anywork_get_tool_task', {
-        'taskId': stdin,
-        'resultCursor': 0,
-      }, page(stdin, 'succeeded', {'processStarted': true, 'exitCode': 0})),
       lifecycleCall(
-        'anywork_exec_command',
-        {'command': 'probe-cancel'},
-        {'taskId': cancel},
+        'anywork_get_tool_task',
+        {'taskId': stdin, 'resultCursor': 0},
+        page(stdin, 'succeeded', {
+          'pid': stdin,
+          'status': 'exited',
+          'code': 0,
+          'signal': null,
+        }),
+      ),
+      lifecycleCall(
+        'anywork_exec',
+        {'command': 'probe-cancel', 'cwd': '.', 'timeoutMs': 300000},
+        {'taskId': cancel, 'status': 'running'},
       ),
       lifecycleCall('anywork_list_tool_tasks', {}, [
         {'taskId': cancel},
@@ -716,17 +835,26 @@ void _defineToolContentTests() {
         {'taskId': cancel},
         {'taskId': cancel, 'cancellation': 'requested'},
       ),
-      lifecycleCall('anywork_wait', {
-        'taskIds': [cancel],
-      }, {}),
+      lifecycleCall(
+        'anywork_wait',
+        {
+          'taskIds': [cancel],
+        },
+        {
+          'timedOut': false,
+          'tasks': [
+            {'taskId': cancel, 'status': 'cancelled'},
+          ],
+        },
+      ),
       lifecycleCall(
         'anywork_get_tool_task',
         {'taskId': cancel, 'resultCursor': 0},
         page(cancel, 'cancelled', {
-          'output': {
-            'processStarted': true,
-            'diagnostic': {'code': 'exec.cancelled'},
-          },
+          'pid': cancel,
+          'status': 'signaled',
+          'cancelRequested': true,
+          'error': {'code': 'cancelled'},
         }),
       ),
     ]);
@@ -754,12 +882,10 @@ void _defineToolContentTests() {
     'unknown service metadata remains visible but cannot impersonate Host name',
     () async {
       final t = await trace([
-        call({
-          'taskId': 'task:foreign',
-        }, name: 'mcp_other_anywork_exec_command'),
+        call({'taskId': 'task:foreign'}, name: 'mcp_other_anywork_exec'),
       ]);
       final d = diag(t).single;
-      expect(t.named('anywork_exec_command'), isEmpty);
+      expect(t.named('anywork_exec'), isEmpty);
       expect(d['canonicalName'], isNull);
       expect(d['contentBlocks'], hasLength(1));
       expect(
@@ -821,7 +947,7 @@ void _defineLoadOnlyTests() {
     addTearDown(watch.cancel);
     push(fixture.source, event(const AcpInitializedEventView(caps)));
     const toolId = 'historic-tool';
-    const toolName = 'mcp_anywork_anywork_exec_command';
+    const toolName = 'mcp_anywork_anywork_exec';
     push(
       fixture.source,
       entryPage([

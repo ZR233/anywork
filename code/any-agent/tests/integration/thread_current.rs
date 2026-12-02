@@ -87,6 +87,13 @@ fn delivery(id: &str, target: ToolDeliveryTarget) -> ToolDelivery {
 
 fn task_record(id: &str, order: u64) -> task::TaskRecord {
     task::TaskRecord {
+        kind: task::TaskKind::Tool,
+        lifetime_owner: task::LifetimeOwner::Thread,
+        origin_program_id: None,
+        process_domain: None,
+        wake_interval: None,
+        started_at_ms: None,
+        finished_at_ms: None,
         id: format!("task:{id}"),
         parent_call_id: None,
         invocation: None,
@@ -391,23 +398,11 @@ fn known_deliveries_win_unknown_pairs_and_nested_results_are_not_redispatched() 
             matches!(&unknown.content[0], ContextContent::Text { text } if text.contains("结果未知"))
         );
     }
-    assert_eq!(current.state.deliveries.len(), 1);
-    assert_eq!(current.state.deliveries[0].call_id, "nested");
-    assert_eq!(
-        current.state.deliveries[0].output.data(),
-        Some(&serde_json::json!("full payload:nested"))
+    assert!(current.state.deliveries.is_empty());
+    assert!(
+        current.state.inbox.is_empty(),
+        "nested results belong to their original Program"
     );
-    assert_eq!(current.state.inbox.len(), 1);
-    assert_eq!(current.state.inbox[0].message.payload.content(), "nested");
-    assert_eq!(
-        current.state.inbox[0].message.context,
-        vec![text("Task task:nested for tool tool finished: Cancelled.")]
-    );
-    assert!(current.state.deliveries[0].delivered_context.is_empty());
-    assert!(matches!(
-        current.state.deliveries[0].output.content()[1],
-        ContextContent::Media { .. }
-    ));
     let json = serde_json::to_value(&current).unwrap();
     assert!(json["state"].get("attempts").is_none());
     assert!(json["state"].get("turns").is_none());
@@ -545,7 +540,9 @@ async fn wait_running(thread: &AgentHost) {
 async fn direct_step_input_survives_preparation_and_admits_once_then_stream_capture_does_not_deadlock()
  {
     let session = ProducerSession::new();
-    let thread = AgentHost::start("thread".into(), DynModelSession::new(session.clone())).unwrap();
+    let thread = crate::support::start("thread".into(), DynModelSession::new(session.clone()))
+        .await
+        .unwrap();
     let epoch = thread.runtime_epoch();
     let run = tokio::spawn({
         let thread = thread.clone();
@@ -605,7 +602,9 @@ async fn direct_step_input_survives_preparation_and_admits_once_then_stream_capt
 async fn opaque_only_changes_mark_current_dirty_without_a_display_preview() {
     let session = ProducerSession::new();
     session.prepare_release.notify_one();
-    let thread = AgentHost::start("thread".into(), DynModelSession::new(session.clone())).unwrap();
+    let thread = crate::support::start("thread".into(), DynModelSession::new(session.clone()))
+        .await
+        .unwrap();
     let run = tokio::spawn({
         let thread = thread.clone();
         async move {
@@ -683,10 +682,11 @@ impl ModelSession for GatedCaptureSession {
 #[tokio::test]
 async fn current_capture_accepts_inbox_changes_without_recapturing_stream() {
     let session = GatedCaptureSession::default();
-    let thread = AgentHost::start_current(
+    let thread = crate::support::start_current(
         "capture-inbox".into(),
         Some(DynModelSession::new(session.clone())),
     )
+    .await
     .unwrap();
     let run = tokio::spawn({
         let thread = thread.clone();
@@ -758,7 +758,13 @@ impl ModelSession for SwitchingCaptureSession {
                 let _ = first_capture.send((captured, receiver));
                 transition.notified().await;
                 let mut result = output(&request.attempt_id, request.context.revision);
-                result.turn_action = any_agent::model::ModelTurnAction::Continue;
+                result.tool_calls = vec![ModelToolCall {
+                    call_id: "first-discovery".into(),
+                    tool_id: "discover_tools".into(),
+                    arguments: OpaquePayload::text("{}"),
+                    presentation_contract: None,
+                    rejection: None,
+                }];
                 return ModelCallExit { result: Ok(result), current: Some(OpaquePayload::text("first final")) };
             }
             second_ready.notify_one();
@@ -784,7 +790,7 @@ async fn stale_capture_is_retried_for_the_new_attempt() {
     let transition = Arc::new(Notify::new());
     let second_ready = Arc::new(Notify::new());
     let finish = Arc::new(Notify::new());
-    let thread = AgentHost::start_current(
+    let thread = crate::support::start_current(
         "switch-capture".into(),
         Some(DynModelSession::new(SwitchingCaptureSession {
             first_capture: Some(first_capture),
@@ -793,6 +799,7 @@ async fn stale_capture_is_retried_for_the_new_attempt() {
             finish: finish.clone(),
         })),
     )
+    .await
     .unwrap();
     let run = tokio::spawn({
         let thread = thread.clone();
@@ -816,7 +823,9 @@ async fn stale_capture_is_retried_for_the_new_attempt() {
     let (old_capture, old_receiver) = captured.await.unwrap();
     let old_attempt = old_capture.attempt_id.clone();
     transition.notify_one();
-    second_ready.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), second_ready.notified())
+        .await
+        .unwrap();
     old_capture
         .reply
         .send(Ok(OpaquePayload::text("stale stream")))
@@ -838,7 +847,9 @@ async fn capture_rechecks_terminal_state_even_when_producer_closed_its_pending_r
     let mut session = ProducerSession::new();
     session.finish_on_capture = true;
     session.prepare_release.notify_one();
-    let thread = AgentHost::start("thread".into(), DynModelSession::new(session)).unwrap();
+    let thread = crate::support::start("thread".into(), DynModelSession::new(session))
+        .await
+        .unwrap();
     let run = tokio::spawn({
         let thread = thread.clone();
         async move {
@@ -868,7 +879,8 @@ async fn capture_rechecks_terminal_state_even_when_producer_closed_its_pending_r
 async fn run_turn_saves_direct_input_while_preparing_the_request() {
     let session = ProducerSession::new();
     let thread =
-        AgentHost::start_current("thread".into(), Some(DynModelSession::new(session.clone())))
+        crate::support::start_current("thread".into(), Some(DynModelSession::new(session.clone())))
+            .await
             .unwrap();
     let cancellation = CancellationToken::new();
     let run = tokio::spawn({
@@ -907,7 +919,9 @@ async fn run_turn_saves_direct_input_while_preparing_the_request() {
 async fn close_uses_terminal_handoff_without_asking_destroyed_producer_for_capture() {
     let session = ProducerSession::new();
     session.prepare_release.notify_one();
-    let thread = AgentHost::start("thread".into(), DynModelSession::new(session)).unwrap();
+    let thread = crate::support::start("thread".into(), DynModelSession::new(session))
+        .await
+        .unwrap();
     let run = tokio::spawn({
         let thread = thread.clone();
         async move {
@@ -941,7 +955,9 @@ struct CallSession;
 impl ModelSession for CallSession {
     async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
         let mut result = output(&request.attempt_id, request.context.revision);
-        result.tool_calls = vec![call("known-before-commit")];
+        let mut call = call("known-before-commit");
+        call.tool_id = "run_code".into();
+        result.tool_calls = vec![call];
         Ok(PreparedModelCall::new(async move { Ok(result) }))
     }
 
@@ -987,7 +1003,8 @@ async fn freshly_created_current_turn_uses_uuid_attempt_not_the_legacy_prefix_al
     let session = ProducerSession::new();
     session.prepare_release.notify_one();
     let thread =
-        AgentHost::start_current("fresh".into(), Some(DynModelSession::new(session.clone())))
+        crate::support::start_current("fresh".into(), Some(DynModelSession::new(session.clone())))
+            .await
             .unwrap();
     let epoch = thread.runtime_epoch();
     let run = tokio::spawn({
@@ -1031,7 +1048,7 @@ async fn freshly_created_current_turn_uses_uuid_attempt_not_the_legacy_prefix_al
 }
 
 #[tokio::test]
-async fn old_permission_answer_is_saved_but_never_recreates_a_task_execution_lease() {
+async fn a_pending_permission_cannot_be_granted_after_its_task_is_interrupted_by_recovery() {
     use any_agent::thread::permissions::{
         PermissionDecision, PermissionRecord, PermissionResolution, PermissionState,
     };
@@ -1064,30 +1081,28 @@ async fn old_permission_answer_is_saved_but_never_recreates_a_task_execution_lea
             state: PermissionState::Pending,
         },
     );
-    let thread = AgentHost::restore_current(saved, None).unwrap();
-    assert!(matches!(
-        thread
-            .resume_current(
-                "new-turn".into(),
-                ModelStepLimit::Unlimited,
-                CancellationToken::new()
-            )
-            .await,
-        Err(CurrentError::PendingPermission)
-    ));
-    let answer = thread
-        .resolve_execution_permission(PermissionResolution {
-            id: "permission:old".into(),
-            expected_revision: 1,
-            decision: PermissionDecision::Allow,
-            payload: Some(OpaquePayload::text("old prompt answered")),
-        })
-        .await
-        .unwrap();
-    assert_eq!(answer.state, PermissionState::Allowed);
+    let thread = crate::support::restore_current(saved, None).await.unwrap();
+    let snapshot = thread.snapshot();
     assert!(
-        thread.cancel_task("task:old".into()).await.is_err(),
-        "an old task has no live token"
+        snapshot
+            .permissions
+            .values()
+            .all(|permission| permission.state != PermissionState::Pending)
+    );
+    assert!(
+        thread
+            .resolve_execution_permission(PermissionResolution {
+                id: "permission:old".into(),
+                expected_revision: 1,
+                decision: PermissionDecision::Allow,
+                payload: Some(OpaquePayload::text("old prompt answered")),
+            })
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        thread.cancel_task("task:old".into()).await.unwrap(),
+        task::TaskCancellationReceipt::AlreadyFinished,
     );
     assert!(matches!(
         thread
@@ -1099,30 +1114,22 @@ async fn old_permission_answer_is_saved_but_never_recreates_a_task_execution_lea
             .await,
         Err(CurrentError::Owner(_))
     ));
-    assert!(
-        thread
-            .execute_tool("old".into(), CancellationToken::new())
-            .await
-            .is_err()
-    );
     thread.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn current_task_start_ordinal_outlives_completed_tasks_and_is_not_an_effect_fence() {
     let thread =
-        AgentHost::start_current("task-order".into(), Some(DynModelSession::new(CallSession)))
+        crate::support::start_current("task-order".into(), Some(DynModelSession::new(CallSession)))
+            .await
             .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("tool", "tool")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    KnownBeforeCommitTool(Arc::new(std::sync::atomic::AtomicUsize::new(0))),
-                ))
-                .with_interactions()
-                .foreground(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(KnownBeforeCommitTool(Arc::new(
+                std::sync::atomic::AtomicUsize::new(0),
+            )))
+            .with_interactions(),
+        ]))
         .await
         .unwrap();
     thread
@@ -1135,18 +1142,26 @@ async fn current_task_start_ordinal_outlives_completed_tasks_and_is_not_an_effec
         .await
         .unwrap();
     thread
-        .execute_tool("known-before-commit".into(), CancellationToken::new())
+        .wait_task("task:known-before-commit", CancellationToken::new())
         .await
         .unwrap();
     let current = thread
         .capture_current(CancellationToken::new())
         .await
         .unwrap();
-    assert!(current.state.tasks.is_empty());
+    assert!(
+        current
+            .state
+            .tasks
+            .values()
+            .all(|task| task.status.is_terminal())
+    );
     assert_eq!(current.state.task_start_ordinal, 1);
     assert!(thread.snapshot().commit_sequence > 1);
     thread.close().await.unwrap();
-    let restored = AgentHost::restore_current(current, None).unwrap();
+    let restored = crate::support::restore_current(current, None)
+        .await
+        .unwrap();
     assert_eq!(
         restored
             .capture_current(CancellationToken::new())
@@ -1215,7 +1230,9 @@ impl pl_agent_tool::Tool for PreviewTool {
             child_finished.notify_one();
             finish_parent.notified().await;
         }
-        if let Self::Background(finish) = self {
+        if let Self::Background(finish) = self
+            && context.turn_id == "turn"
+        {
             finish.notified().await;
         }
         Ok(Self::Output::from_data(
@@ -1232,26 +1249,23 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
     let parent_call = "known-before-commit";
     let child_finished = Arc::new(Notify::new());
     let finish_parent = Arc::new(Notify::new());
-    let thread = AgentHost::start_current(
+    let thread = crate::support::start_current(
         "tool-previews".into(),
         Some(DynModelSession::new(CallSession)),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("tool", "parent")
-                .unwrap()
-                .attach(RuntimeTool::new(PreviewTool::Parent {
-                    child_finished: child_finished.clone(),
-                    finish_parent: finish_parent.clone(),
-                }))
-                .with_nested_calls()
-                .foreground(),
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(PreviewTool::Parent {
+                child_finished: child_finished.clone(),
+                finish_parent: finish_parent.clone(),
+            }),
             prepare_text("child", "child")
                 .unwrap()
                 .attach(RuntimeTool::new(PreviewTool::Child))
-                .with_exposure(ToolExposure::NestedOnly { parallel: false }),
-        ])
+                .with_exposure(ToolExposure::Program { parallel: false }),
+        ]))
         .await
         .unwrap();
     thread
@@ -1263,14 +1277,6 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
         })
         .await
         .unwrap();
-    let execution = tokio::spawn({
-        let thread = thread.clone();
-        async move {
-            thread
-                .execute_tool(parent_call.into(), CancellationToken::new())
-                .await
-        }
-    });
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
         child_finished.notified(),
@@ -1322,32 +1328,43 @@ async fn current_releases_completed_tool_previews_with_their_tasks() {
     );
 
     finish_parent.notify_one();
-    execution.await.unwrap().unwrap();
+    thread
+        .wait_task("task:known-before-commit", CancellationToken::new())
+        .await
+        .unwrap();
     let current = thread
         .capture_current(CancellationToken::new())
         .await
         .unwrap();
-    assert!(current.state.tasks.is_empty());
-    assert!(current.state.tool_previews.is_empty());
+    assert_eq!(current.state.tasks.len(), 1);
+    assert_eq!(
+        current.state.tasks["task:known-before-commit"].status,
+        task::TaskStatus::Succeeded
+    );
+    assert_eq!(
+        current
+            .state
+            .tool_previews
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [parent_call]
+    );
     thread.close().await.unwrap();
 }
 
 #[tokio::test(start_paused = true)]
 async fn current_keeps_preview_until_background_inbox_delivery_is_consumed() {
-    use any_agent::{thread::ToolDispatch, tool::opaque::RuntimeTool};
-
     let finish = Arc::new(Notify::new());
-    let (model, _) = crate::support::ScriptedModel::new(&["tool"]);
+    let (model, _) = crate::support::ScriptedModel::program("tool");
     let thread =
-        AgentHost::start_current("inbox-preview".into(), Some(DynModelSession::new(model)))
+        crate::support::start_current("inbox-preview".into(), Some(DynModelSession::new(model)))
+            .await
             .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("tool", "background")
-                .unwrap()
-                .attach(RuntimeTool::new(PreviewTool::Background(finish.clone())))
-                .with_background_request(|_| true),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(PreviewTool::Background(finish.clone())),
+        ]))
         .await
         .unwrap();
     thread
@@ -1359,13 +1376,7 @@ async fn current_keeps_preview_until_background_inbox_delivery_is_consumed() {
         })
         .await
         .unwrap();
-    let ToolDispatch::Running(task) = thread
-        .execute_tool("turn-tool".into(), CancellationToken::new())
-        .await
-        .unwrap()
-    else {
-        panic!("the background tool is waiting to complete");
-    };
+    let task = thread.snapshot().tasks["task:turn-tool"].clone();
     finish.notify_one();
     let delivery = thread
         .wait_task(&task.id, CancellationToken::new())
@@ -1398,9 +1409,9 @@ async fn current_keeps_preview_until_background_inbox_delivery_is_consumed() {
         .capture_current(CancellationToken::new())
         .await
         .unwrap();
-    assert!(current.state.tasks.is_empty());
+    assert!(!current.state.tasks.contains_key(&task.id));
     assert!(
-        current.state.tool_previews.is_empty(),
+        !current.state.tool_previews.contains_key(&task.call_id),
         "consuming the inbox delivery retires its preview"
     );
     thread.close().await.unwrap();
@@ -1527,17 +1538,18 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
     let session = RecordingSession::new(FirstReply::Succeed);
     let tool_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let thread =
-        AgentHost::restore_current(saved, Some(DynModelSession::new(session.clone()))).unwrap();
+        crate::support::restore_current(saved, Some(DynModelSession::new(session.clone())))
+            .await
+            .unwrap();
     assert_ne!(thread.runtime_epoch(), epoch);
     thread
-        .register_tools(vec![
-            prepare_text("tool", "current catalog")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    KnownBeforeCommitTool(tool_calls.clone()),
-                ))
-                .foreground(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            prepare_text("tool", "current catalog").unwrap().attach(
+                any_agent::tool::opaque::RuntimeTool::new(KnownBeforeCommitTool(
+                    tool_calls.clone(),
+                )),
+            ),
+        ]))
         .await
         .unwrap();
     assert_eq!(session.counts(), (0, 0));
@@ -1559,7 +1571,7 @@ async fn restored_current_waits_for_continue_and_uses_current_services() {
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].tools.len(),
-        1,
+        3,
         "the current catalog replaces the saved empty catalog"
     );
     assert_eq!(
@@ -1627,7 +1639,9 @@ async fn failed_preparation_keeps_direct_and_queued_input_for_a_new_attempt() {
     saved.state.input_ordinal = 1;
     let session = RecordingSession::new(FirstReply::FailPreparation);
     let thread =
-        AgentHost::restore_current(saved, Some(DynModelSession::new(session.clone()))).unwrap();
+        crate::support::restore_current(saved, Some(DynModelSession::new(session.clone())))
+            .await
+            .unwrap();
     assert!(matches!(
         thread
             .resume_current(
@@ -1696,7 +1710,9 @@ async fn cancelling_continue_during_preparation_keeps_unadmitted_input_paused() 
     ));
     let session = ProducerSession::new();
     let thread =
-        AgentHost::restore_current(saved, Some(DynModelSession::new(session.clone()))).unwrap();
+        crate::support::restore_current(saved, Some(DynModelSession::new(session.clone())))
+            .await
+            .unwrap();
     let cancellation = CancellationToken::new();
     let run = tokio::spawn({
         let thread = thread.clone();
@@ -1739,10 +1755,11 @@ async fn current_business_json(thread: &AgentHost) -> serde_json::Value {
 #[tokio::test]
 async fn invalid_current_step_identity_never_overwrites_the_capturable_current() {
     let session = RecordingSession::new(FirstReply::Succeed);
-    let thread = AgentHost::start_current(
+    let thread = crate::support::start_current(
         "valid-current".into(),
         Some(DynModelSession::new(session.clone())),
     )
+    .await
     .unwrap();
     let before = current_business_json(&thread).await;
     for (turn_id, attempt_id) in [
@@ -1791,7 +1808,7 @@ async fn invalid_current_step_identity_never_overwrites_the_capturable_current()
         .capture_current(CancellationToken::new())
         .await
         .unwrap();
-    let restored = AgentHost::restore_current(saved, None).unwrap();
+    let restored = crate::support::restore_current(saved, None).await.unwrap();
     restored.close().await.unwrap();
     thread.close().await.unwrap();
 }
@@ -1850,9 +1867,13 @@ async fn current_capacity_recovery_preserves_failed_and_preselected_next_attempt
         let session = RecordingSession::new(FirstReply::ContextLimit);
         let model = DynModelSession::new(session.clone());
         let thread = if current {
-            AgentHost::start_current("capacity".into(), Some(model)).unwrap()
+            crate::support::start_current("capacity".into(), Some(model))
+                .await
+                .unwrap()
         } else {
-            AgentHost::start("capacity".into(), model).unwrap()
+            crate::support::start("capacity".into(), model)
+                .await
+                .unwrap()
         };
         let hook = RecoveryAttempts::default();
         thread
@@ -1939,14 +1960,18 @@ async fn current_capacity_recovery_preserves_failed_and_preselected_next_attempt
 }
 
 #[tokio::test]
-async fn current_correction_uses_the_rejected_uuid_and_runtime_feedback_source() {
+async fn current_keeps_rejected_call_paired_without_an_attempt_retry() {
     for current in [false, true] {
         let session = RecordingSession::new(FirstReply::UnknownTool);
         let model = DynModelSession::new(session.clone());
         let thread = if current {
-            AgentHost::start_current("correction".into(), Some(model)).unwrap()
+            crate::support::start_current("correction".into(), Some(model))
+                .await
+                .unwrap()
         } else {
-            AgentHost::start("correction".into(), model).unwrap()
+            crate::support::start("correction".into(), model)
+                .await
+                .unwrap()
         };
         thread
             .run_turn(TurnInput {
@@ -1960,18 +1985,16 @@ async fn current_correction_uses_the_rejected_uuid_and_runtime_feedback_source()
             .unwrap();
         assert_eq!(session.counts(), (2, 2));
         let requests = session.requests.lock().unwrap().clone();
-        let feedback = requests[1]
+        let call = thread
+            .snapshot()
             .context
             .records
             .iter()
-            .find(|record| record.id == format!("{}:input", requests[1].attempt_id))
-            .unwrap();
-        assert_eq!(
-            feedback.source,
-            ContextSource::Runtime {
-                source_id: "model-output-correction".into()
-            }
-        );
+            .flat_map(|record| record.tool_calls.iter())
+            .next()
+            .unwrap()
+            .clone();
+        assert_eq!(requests[1].context.records.iter().filter(|record| matches!(&record.source, ContextSource::ToolResult { call_id, .. } if call_id == &call.call_id)).count(), 1);
         let attempts = thread
             .effects()
             .await
@@ -1979,10 +2002,7 @@ async fn current_correction_uses_the_rejected_uuid_and_runtime_feedback_source()
             .iter()
             .filter_map(|effect| effect.attempt.clone())
             .collect::<Vec<_>>();
-        assert_eq!(
-            attempts.last().unwrap().retry_of.as_deref(),
-            Some(requests[0].attempt_id.as_str())
-        );
+        assert_eq!(attempts.last().unwrap().retry_of, None);
         thread.close().await.unwrap();
     }
 }
@@ -2125,7 +2145,9 @@ async fn explicit_input_resumes_saved_current_through_the_existing_queue_driver(
         ));
         let session = RecordingSession::new(FirstReply::Succeed);
         let thread =
-            AgentHost::restore_current(saved, Some(DynModelSession::new(session.clone()))).unwrap();
+            crate::support::restore_current(saved, Some(DynModelSession::new(session.clone())))
+                .await
+                .unwrap();
         // A normal read after restore does not authorize work or discard the saved direct input.
         thread
             .capture_current(CancellationToken::new())
@@ -2178,7 +2200,9 @@ async fn stopping_a_resumed_current_queue_preserves_a_paused_continuation() {
     let saved = ThreadCurrent::new("stop-current-queue".into(), RuntimeEpoch::new());
     let session = ProducerSession::new();
     let thread =
-        AgentHost::restore_current(saved, Some(DynModelSession::new(session.clone()))).unwrap();
+        crate::support::restore_current(saved, Some(DynModelSession::new(session.clone())))
+            .await
+            .unwrap();
     thread
         .submit_input(
             input::ThreadInput {

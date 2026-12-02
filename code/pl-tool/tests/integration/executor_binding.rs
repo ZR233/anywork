@@ -1,11 +1,11 @@
 //! The same product manager preserves root facts while independently draining output.
 use crate::helper;
 use crate::remote_support as support;
-use anyhow::Context;
 use pl_tool::command::{
     CommandCaptureState, CommandProcessLifecycle, CommandProcessManager, CommandStartRequest,
     ExecutorCommandBackend,
 };
+use pl_tool_command::process::ProcessControl;
 use std::{sync::Arc, time::Duration};
 
 async fn root_and_tail(expire: bool) -> anyhow::Result<()> {
@@ -23,7 +23,7 @@ async fn root_and_tail(expire: bool) -> anyhow::Result<()> {
             // The owner can delete this directory before the released child next runs.
             // A failed assertion must also end the fixture instead of leaving an orphan loop.
             command:"(while test -d \"$PWD\" && test ! -e release-tail; do sleep 0.02; done; printf 'tail-after-root\n') & exit 17".into(),
-            cwd:None,timeout:if expire {Duration::from_millis(500)}else {Duration::from_secs(5)},yield_time:Duration::ZERO,max_output_chars:4096,
+            cwd:None,timeout:Some(if expire {Duration::from_millis(500)}else {Duration::from_secs(5)}),max_output_bytes:4096,
             session_id:"root-tail".into(),tool_id:"root-tail".into(),call_id:"root-tail".into(),cancellation_token:None,output_observer:None,
         };
         let owner = manager.clone();
@@ -101,9 +101,8 @@ async fn remote_helper_default_stdin_is_eof_and_interactive_input_remains_explic
         interactive,
         cwd: None,
 
-        timeout: Duration::from_secs(2),
-        yield_time: Duration::ZERO,
-        max_output_chars: 4096,
+        timeout: Some(Duration::from_secs(2)),
+        max_output_bytes: 4096,
         session_id: "stdin-mode".into(),
         tool_id: "stdin-mode".into(),
         call_id: "stdin-mode".into(),
@@ -115,29 +114,31 @@ async fn remote_helper_default_stdin_is_eof_and_interactive_input_remains_explic
         .await?;
     anyhow::ensure!(search.exit_code == Some(0) && search.stderr.content.is_empty());
     anyhow::ensure!(search.stdout.content == "stdin-mode-probe\n");
-    let input = manager
-        .start(request("printf 'once\\n' >> interactive-once; cat", true))
-        .await?;
-    let id = input
-        .process_id
-        .context("interactive cat is still running")?;
-    let result = manager
-        .write_stdin(pl_tool::command::CommandWriteRequest {
-            process_id: id.clone(),
-            chars: "输入\n".into(),
-            close_stdin: true,
-            yield_time: Duration::from_secs(2),
-            max_output_chars: 4096,
-            cancellation: Default::default(),
-        })
-        .await?;
+    let id = "task-remote-interactive";
+    let owner = manager.clone();
+    let command = request("printf 'once\\n' >> interactive-once; cat", true);
+    let input = tokio::spawn(async move { owner.run_task(id, command).await });
+    let io = async {
+        manager.wait_for_registration(id).await?;
+        let receipt = manager
+            .write(id, 0, "输入\n".as_bytes(), None, Default::default())
+            .await?;
+        anyhow::ensure!(receipt.written_bytes == 7);
+        anyhow::ensure!(
+            ProcessControl::close(&manager, id, 0, None, Default::default())
+                .await?
+                .closed
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let io = tokio::time::timeout(Duration::from_secs(2), io).await;
+    if !matches!(io, Ok(Ok(()))) {
+        manager.close().await;
+    }
+    let result = input.await?;
+    io??;
+    let result = result?;
     anyhow::ensure!(result.exit_code == Some(0) && result.stdout.content == "输入\n");
-    anyhow::ensure!(
-        result
-            .input_receipt
-            .as_ref()
-            .is_some_and(|receipt| receipt.accepted_bytes == 7)
-    );
     anyhow::ensure!(
         tokio::fs::read_to_string(helper.root.path().join("interactive-once")).await? == "once\n"
     );
@@ -156,25 +157,21 @@ async fn manager_close_terminates_running_subprocesses_and_blocks_new_starts() -
         "echo $$ > \"{}\"; while true; do sleep 0.1; done",
         marker.display()
     );
-    let started = manager
-        .start(CommandStartRequest {
-            command,
-            interactive: false,
-            cwd: None,
-
-            timeout: Duration::from_secs(30),
-            yield_time: Duration::from_millis(50),
-            max_output_chars: 4096,
-            session_id: "close-test".into(),
-            tool_id: "exec".into(),
-            call_id: "close-call".into(),
-            cancellation_token: None,
-            output_observer: None,
-        })
-        .await?;
-    let process_id = started
-        .process_id
-        .context("background sleep command must remain running")?;
+    let process_id = "task-close-test";
+    let request = CommandStartRequest {
+        command,
+        interactive: false,
+        cwd: None,
+        timeout: Some(Duration::from_secs(30)),
+        max_output_bytes: 4096,
+        session_id: "close-test".into(),
+        tool_id: "exec".into(),
+        call_id: "close-call".into(),
+        cancellation_token: None,
+        output_observer: None,
+    };
+    let owner = manager.clone();
+    let started = tokio::spawn(async move { owner.run_task(process_id, request).await });
     let pid_text = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             if let Ok(text) = tokio::fs::read_to_string(&marker).await
@@ -185,17 +182,18 @@ async fn manager_close_terminates_running_subprocesses_and_blocks_new_starts() -
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await?;
-    let pid: u32 = pid_text.trim().parse()?;
-
+    .await;
     manager.close().await;
+    let result = started.await??;
+    let pid: u32 = pid_text?.trim().parse()?;
+    assert!(result.state.is_final());
     assert_eq!(
         manager.lifecycle(),
         pl_tool::command::ProcessManagerLifecycle::Closed
     );
     // Repeat close must be idempotent.
     manager.close().await;
-    assert!(manager.snapshot(&process_id, 4096).await.is_none());
+    assert!(manager.snapshot(process_id, 4096).await.is_none());
 
     #[cfg(unix)]
     {
@@ -214,9 +212,8 @@ async fn manager_close_terminates_running_subprocesses_and_blocks_new_starts() -
                 interactive: false,
                 cwd: None,
 
-                timeout: Duration::from_secs(5),
-                yield_time: Duration::ZERO,
-                max_output_chars: 4096,
+                timeout: Some(Duration::from_secs(5)),
+                max_output_bytes: 4096,
                 session_id: "close-test".into(),
                 tool_id: "exec".into(),
                 call_id: "after-close".into(),

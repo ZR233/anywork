@@ -149,17 +149,17 @@ async fn freeze_batch(
         if runs.insert(run.clone()) {
             events.push(run_event(&run, recorded_at)?);
         }
-        events.extend(
-            events::prepare_effect_events(
-                history,
-                &effect.prepared,
-                &effect.write.effect,
-                recorded_at,
-                &run,
-                &mut anchors,
-            )
-            .await?,
-        );
+        let effect_events = events::prepare_effect_events(
+            history,
+            &effect.prepared,
+            &effect.write.effect,
+            recorded_at,
+            &run,
+            &mut anchors,
+            &events,
+        )
+        .await?;
+        events.extend(effect_events);
     }
     let events: Arc<[HistoryEvent]> = events.into();
     lock_progress(inner)

@@ -13,7 +13,7 @@ import 'items/collaboration/spawn_agent_tool_item.dart';
 import 'items/collaboration/wait_agent_tool_item.dart';
 import 'items/command/exec_tool_item.dart';
 import 'items/command/run_code_tool_item.dart';
-import 'items/command/write_stdin_tool_item.dart';
+import 'items/command/stored_execution_tool_item.dart';
 import 'items/filesystem/apply_patch_tool_item.dart';
 import 'items/generic/generic_tool_item.dart';
 import 'items/lsp/lsp_capabilities_tool_item.dart';
@@ -31,8 +31,6 @@ import 'items/session_note/apply_session_note_patch_tool_item.dart';
 import 'items/session_note/read_session_note_tool_item.dart';
 import 'items/session_note/search_session_note_tool_item.dart';
 import 'items/session_note/write_session_note_tool_item.dart';
-import 'items/wait/sleep_tool_item.dart';
-import 'items/wait/wait_tool_item.dart';
 import 'items/web/deepseek_web_fetch_tool_item.dart';
 import 'items/web/deepseek_web_search_tool_item.dart';
 import 'items/web/web_search_tool_item.dart';
@@ -120,15 +118,21 @@ class TimelineToolItemRegistry {
       resolve(TimelineToolMatchContext.fromChatItem(item));
 }
 
-/// Default application registry of all 37 built-in tools, ACP peer tools,
-/// plus `generic@1`.
+/// Presentation registry, independent of the Native execution catalog.
+///
+/// Retired stdin/wait/sleep records remain readable through [GenericToolItem],
+/// which preserves their original name, arguments, result and structured data.
+/// Historical contracts claimed by an adapter below are read-only presentation
+/// support; they never register an executable tool.
 final TimelineToolItemRegistry timelineToolItemRegistry =
     TimelineToolItemRegistry(
       adapters: const [
         // Command & code execution
         RunCodeToolItem(),
         ExecToolItem(),
-        WriteStdinToolItem(),
+        StoredExecutionToolItem(StoredExecutionTool.stdin),
+        StoredExecutionToolItem(StoredExecutionTool.wait),
+        StoredExecutionToolItem(StoredExecutionTool.timer),
 
         // Filesystem
         ApplyPatchToolItem(),
@@ -157,10 +161,6 @@ final TimelineToolItemRegistry timelineToolItemRegistry =
         InterruptAgentToolItem(),
         CloseAgentToolItem(),
         WaitAgentToolItem(),
-
-        // Wait & timers
-        WaitToolItem(),
-        SleepToolItem(),
 
         // Plan
         PlanCurrentToolItem(),

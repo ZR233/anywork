@@ -1,0 +1,472 @@
+//! Owner-side arbitration of Process terminal delivery and Lua observations.
+use super::cold::ColdStoreError;
+use super::current::{ProcessObservationPersistence, ProcessObservationSave};
+use super::execution::MaintenanceCompletion;
+use super::*;
+use crate::tool::opaque::ExecutionAuthority;
+use futures::stream::FuturesUnordered;
+use std::collections::BTreeMap;
+
+type ObservationReply = oneshot::Sender<Result<(), ThreadError>>;
+
+#[derive(Default)]
+pub(super) struct ProcessDelivery {
+    sequence: u64,
+    waits: BTreeMap<u64, ProcessWaiter>,
+    persistence: Option<ProcessObservationPersistence>,
+    observations: BTreeMap<String, ActiveObservationSave>,
+    pub(super) pending: BTreeMap<String, ProcessNotice>,
+    pub(super) dropped: FuturesUnordered<futures::future::BoxFuture<'static, u64>>,
+}
+
+impl ProcessDelivery {
+    pub(super) fn observation_saves(&self) -> BTreeMap<String, ProcessObservationSave> {
+        self.observations
+            .iter()
+            .map(|(pid, active)| (pid.clone(), active.token.clone()))
+            .collect()
+    }
+}
+
+struct ProcessWaiter {
+    caller: String,
+    target: String,
+    tool_id: String,
+    dropped: CancellationToken,
+}
+
+struct ActiveObservationSave {
+    token: ProcessObservationSave,
+    sealed: bool,
+    waiters: BTreeMap<u64, ObservationWaiter>,
+    _finished: tokio_util::sync::DropGuard,
+}
+
+struct ObservationWaiter {
+    authority: ExecutionAuthority,
+    reply: ObservationReply,
+}
+
+enum ObservationVerdict {
+    Saved,
+    Failed(Arc<ColdStoreError>),
+    Abandoned,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct ProcessNotice {
+    pub(super) task: task::TaskRecord,
+    pub(super) context: Vec<ContextContent>,
+}
+
+pub(super) fn validate_target(
+    record: &task::TaskRecord,
+    domain: Option<&str>,
+) -> Result<(), ThreadError> {
+    if record.kind != task::TaskKind::Process {
+        return Err(ThreadError::TaskNotFound {
+            task_id: record.id.clone(),
+        });
+    }
+    if domain.is_some_and(|domain| record.process_domain.as_deref() != Some(domain)) {
+        return Err(ThreadError::ProcessDomainMismatch);
+    }
+    Ok(())
+}
+
+impl Owner {
+    fn process_target(&self, id: &str) -> Result<&task::TaskRecord, ThreadError> {
+        self.state
+            .tasks
+            .get(id)
+            .or_else(|| self.state.terminal_tasks.iter().find(|task| task.id == id))
+            .or_else(|| {
+                self.process_delivery
+                    .pending
+                    .get(id)
+                    .map(|notice| &notice.task)
+            })
+            .ok_or_else(|| ThreadError::TaskNotFound {
+                task_id: id.to_owned(),
+            })
+    }
+
+    pub(super) fn register_process_wait(
+        &mut self,
+        caller: String,
+        authority: &ExecutionAuthority,
+        target: String,
+        domain: Option<&str>,
+        dropped: CancellationToken,
+    ) -> Result<u64, ThreadError> {
+        if dropped.is_cancelled() {
+            return Err(ThreadError::Cancelled);
+        }
+        if caller == target {
+            return Err(ThreadError::TaskSelfWait);
+        }
+        let task = self.process_target(&target)?;
+        self.authorize_process(&caller, authority, &task.tool_id)?;
+        validate_target(task, domain)?;
+        let tool_id = task.tool_id.clone();
+        let token = self
+            .process_delivery
+            .sequence
+            .checked_add(1)
+            .ok_or(ThreadError::RevisionExhausted)?;
+        self.process_delivery.sequence = token;
+        let cancellation = dropped.clone();
+        self.process_delivery.dropped.push(Box::pin(async move {
+            cancellation.cancelled().await;
+            token
+        }));
+        self.process_delivery.waits.insert(
+            token,
+            ProcessWaiter {
+                caller,
+                target,
+                tool_id,
+                dropped,
+            },
+        );
+        Ok(token)
+    }
+
+    pub(super) fn cancel_process(
+        &mut self,
+        caller: &str,
+        authority: &ExecutionAuthority,
+        id: &str,
+        domain: Option<&str>,
+    ) -> Result<task::TaskCancellationReceipt, ThreadError> {
+        let task = self.process_target(id)?;
+        self.authorize_process(caller, authority, &task.tool_id)?;
+        validate_target(task, domain)?;
+        if task.status.is_terminal() {
+            return Ok(task::TaskCancellationReceipt::AlreadyFinished);
+        }
+        self.cancel_task(id)
+    }
+
+    fn process_observation_target(
+        &self,
+        caller: &str,
+        authority: &ExecutionAuthority,
+        token: u64,
+    ) -> Result<String, ThreadError> {
+        let waiter = self
+            .process_delivery
+            .waits
+            .get(&token)
+            .filter(|waiter| waiter.caller == caller && !waiter.dropped.is_cancelled())
+            .ok_or(ThreadError::TaskAccessExpired)?;
+        // A previously resolved terminal delivery can outlive the bounded task ledger.
+        self.authorize_process(caller, authority, &waiter.tool_id)?;
+        let target = waiter.target.clone();
+        if let Ok(task) = self.process_target(&target) {
+            if task.tool_id != waiter.tool_id {
+                return Err(ThreadError::InvalidIdentity);
+            }
+            if !task.status.is_terminal() {
+                return Err(ThreadError::TaskNotAvailable);
+            }
+        }
+        Ok(target)
+    }
+
+    pub(super) fn attach_process_observation_persistence(
+        &mut self,
+        persistence: ProcessObservationPersistence,
+    ) -> Result<(), ThreadError> {
+        if self.interrupt.is_closing() || self.state.lifecycle != ThreadLifecycle::Open {
+            return Err(ThreadError::Closed);
+        }
+        if self.process_delivery.persistence.is_some() {
+            return Err(ThreadError::InvalidIdentity);
+        }
+        self.process_delivery.persistence = Some(persistence);
+        Ok(())
+    }
+
+    pub(super) fn observe_process_terminal(
+        &mut self,
+        caller: &str,
+        authority: ExecutionAuthority,
+        token: u64,
+        reply: ObservationReply,
+    ) {
+        if reply.is_closed() {
+            return;
+        }
+        let target = match self.process_observation_target(caller, &authority, token) {
+            Ok(target) => target,
+            Err(error) => {
+                let _ = reply.send(Err(error));
+                return;
+            }
+        };
+        let Some(persistence) = self
+            .process_delivery
+            .persistence
+            .clone()
+            .filter(|_| self.process_delivery.pending.contains_key(&target))
+        else {
+            self.process_delivery.waits.remove(&token);
+            if self.process_delivery.pending.remove(&target).is_some() {
+                self.publish_snapshot();
+            }
+            let _ = reply.send(Ok(()));
+            return;
+        };
+        let observer = ObservationWaiter { authority, reply };
+        if let Some(active) = self.process_delivery.observations.get_mut(&target) {
+            active.waiters.insert(token, observer);
+            return;
+        }
+
+        self.publish_snapshot();
+        let save = ProcessObservationSave {
+            epoch: self.runtime_epoch,
+            revision: *self.current_dirty.borrow(),
+            pid: target.clone(),
+            nonce: token,
+        };
+        let finished = CancellationToken::new();
+        self.process_delivery.observations.insert(
+            target,
+            ActiveObservationSave {
+                token: save.clone(),
+                sealed: false,
+                waiters: BTreeMap::from([(token, observer)]),
+                _finished: finished.clone().drop_guard(),
+            },
+        );
+        self.maintenance.push(Box::pin(async move {
+            let result = tokio::select! {
+                biased;
+                () = finished.cancelled() => Ok(()),
+                result = crate::error_record::catch_boundary(
+                    "persist Process observation",
+                    persistence.save(save.clone()),
+                ) => result.unwrap_or_else(|source| Err(Arc::new(ColdStoreError {
+                    source: Box::new(source),
+                }))),
+            };
+            MaintenanceCompletion::ProcessObservationCallback { save, result }
+        }));
+    }
+
+    fn authorize_observation_waiter(
+        &self,
+        id: u64,
+        observer: &ObservationWaiter,
+    ) -> Result<(), ThreadError> {
+        let waiter = self
+            .process_delivery
+            .waits
+            .get(&id)
+            .filter(|waiter| !waiter.dropped.is_cancelled() && !observer.reply.is_closed())
+            .ok_or(ThreadError::Cancelled)?;
+        self.authorize_process(&waiter.caller, &observer.authority, &waiter.tool_id)
+    }
+
+    pub(super) fn admit_process_observation_save(
+        &mut self,
+        save: &ProcessObservationSave,
+        reply: oneshot::Sender<Result<bool, ThreadError>>,
+    ) {
+        let Some(active) = self
+            .process_delivery
+            .observations
+            .get(save.pid())
+            .filter(|active| active.token == *save && !active.sealed)
+        else {
+            let _ = reply.send(Ok(false));
+            return;
+        };
+        let admitted = !reply.is_closed()
+            && active
+                .waiters
+                .iter()
+                .any(|(&id, observer)| self.authorize_observation_waiter(id, observer).is_ok());
+        if admitted {
+            self.process_delivery
+                .observations
+                .get_mut(save.pid())
+                .expect("the Owner still owns this Process observation")
+                .sealed = true;
+            if reply.send(Ok(true)).is_ok() {
+                return;
+            }
+        } else {
+            let _ = reply.send(Ok(false));
+        }
+        self.settle_process_observation(save.pid(), ObservationVerdict::Abandoned);
+    }
+
+    pub(super) fn finish_process_observation_save(
+        &mut self,
+        save: &ProcessObservationSave,
+        result: Result<(), Arc<ColdStoreError>>,
+    ) -> Result<(), ThreadError> {
+        let Some(active) = self
+            .process_delivery
+            .observations
+            .get(save.pid())
+            .filter(|active| active.token == *save)
+        else {
+            return Ok(());
+        };
+        let verdict = match result {
+            Ok(()) if active.sealed => ObservationVerdict::Saved,
+            Ok(()) => return Err(ThreadError::InvalidIdentity),
+            Err(error) => ObservationVerdict::Failed(error),
+        };
+        self.settle_process_observation(save.pid(), verdict);
+        Ok(())
+    }
+
+    pub(super) fn finish_process_observation_callback(
+        &mut self,
+        save: &ProcessObservationSave,
+        result: Result<(), Arc<ColdStoreError>>,
+    ) {
+        if self
+            .process_delivery
+            .observations
+            .get(save.pid())
+            .is_none_or(|active| active.token != *save)
+        {
+            return;
+        }
+        let error = result.err().unwrap_or_else(|| {
+            Arc::new(ColdStoreError {
+                source: Box::new(std::io::Error::other(
+                    "Current writer returned without deciding the Process observation save",
+                )),
+            })
+        });
+        self.settle_process_observation(save.pid(), ObservationVerdict::Failed(error));
+    }
+
+    pub(super) fn abandon_unsealed_process_observations(&mut self) {
+        let unsealed = self
+            .process_delivery
+            .observations
+            .values()
+            .filter(|active| !active.sealed)
+            .map(|active| active.token.pid.clone())
+            .collect::<Vec<_>>();
+        for pid in unsealed {
+            self.settle_process_observation(&pid, ObservationVerdict::Abandoned);
+        }
+    }
+
+    fn settle_process_observation(&mut self, pid: &str, verdict: ObservationVerdict) {
+        let Some(active) = self.process_delivery.observations.remove(pid) else {
+            return;
+        };
+        if matches!(verdict, ObservationVerdict::Saved) {
+            self.process_delivery.pending.remove(pid);
+            self.publish_snapshot();
+        }
+        for (id, observer) in active.waiters {
+            let result = self
+                .authorize_observation_waiter(id, &observer)
+                .and(match &verdict {
+                    ObservationVerdict::Saved => Ok(()),
+                    ObservationVerdict::Failed(error) => Err(ThreadError::Storage(error.clone())),
+                    ObservationVerdict::Abandoned => Err(ThreadError::Cancelled),
+                });
+            self.process_delivery.waits.remove(&id);
+            let _ = observer.reply.send(result);
+        }
+        if !matches!(verdict, ObservationVerdict::Saved) {
+            let reevaluated = self
+                .stage_process_notices()
+                .and_then(|staged| if staged { self.publish() } else { Ok(()) });
+            if let Err(error) = reevaluated {
+                self.fail_owner_work(error);
+            }
+        }
+    }
+
+    pub(super) fn drop_process_wait(&mut self, token: u64) -> Result<(), ThreadError> {
+        let Some(waiter) = self.process_delivery.waits.remove(&token) else {
+            return Ok(());
+        };
+        if let Some(active) = self.process_delivery.observations.get_mut(&waiter.target) {
+            active.waiters.remove(&token);
+        }
+        if self.stage_process_notices()? {
+            self.publish()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn retain_process_notice(
+        &mut self,
+        task: task::TaskRecord,
+        context: Vec<ContextContent>,
+    ) {
+        self.process_delivery
+            .pending
+            .entry(task.id.clone())
+            .or_insert(ProcessNotice { task, context });
+    }
+
+    pub(super) fn stage_process_notices(&mut self) -> Result<bool, ThreadError> {
+        if self.interrupt.is_closing() {
+            return Ok(false);
+        }
+        let ready = self
+            .process_delivery
+            .pending
+            .iter()
+            .filter(|(id, notice)| {
+                if self.process_delivery.observations.contains_key(*id) {
+                    return false;
+                }
+                let creator_active = notice
+                    .task
+                    .origin_program_id
+                    .as_ref()
+                    .is_some_and(|origin| {
+                        self.state
+                            .tasks
+                            .get(origin)
+                            .is_some_and(|task| !task.status.is_terminal())
+                    });
+                let observed = self.process_delivery.waits.values().any(|waiter| {
+                    &waiter.target == *id
+                        && !waiter.dropped.is_cancelled()
+                        && self
+                            .state
+                            .tasks
+                            .get(&waiter.caller)
+                            .is_some_and(|task| !task.status.is_terminal())
+                });
+                !creator_active && !observed
+            })
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
+        if ready.is_empty() {
+            return Ok(false);
+        }
+        let mut state = self.state.clone();
+        for id in &ready {
+            let notice = &self.process_delivery.pending[id];
+            super::background::append_result_message(
+                &mut state,
+                &notice.task,
+                notice.context.clone(),
+            )?;
+        }
+        self.state = state;
+        for id in ready {
+            self.process_delivery.pending.remove(&id);
+        }
+        Ok(true)
+    }
+}

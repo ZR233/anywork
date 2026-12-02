@@ -20,7 +20,7 @@ pub struct NoteTool {
 
 /// 准备单个笔记操作，写入和补丁操作获得扩展更新权限。
 ///
-/// 默认在顶层直接调用。宿主可在安装前指定可见性、发现方式和授权策略。
+/// 注册为 Lua 业务工具。宿主可在安装前设置授权策略。
 pub fn registration(kind: SessionNoteToolKind) -> std::result::Result<Registration, BindingError> {
     let definition = kind.declaration();
     let prepared =

@@ -1,15 +1,13 @@
 use std::{num::NonZeroU64, time::Duration};
 
 use any_agent::{
-    Agent, CompactionOptions, ModelTarget, TurnOutcome, TurnState,
-    model::{HostedTool, HostedWebSearchOptions},
-    thread::RuntimeBundle,
+    Agent, CompactionOptions, ModelTarget, TurnOutcome, TurnState, thread::RuntimeBundle,
 };
 use pl_provider_fixture::{
     FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_text, responses_tool_calls,
 };
-use pl_tool_session_note::{SessionNoteToolKind, registration};
-use pretty_assertions::assert_eq;
+use pl_tool::lua::LuaTool;
+use pl_tool::session_note::{SessionNoteToolKind, registration};
 use serde_json::{Value, json};
 
 const MODEL: &str = "review-model";
@@ -60,16 +58,13 @@ async fn note_survives_compaction_after_same_route_model_update() {
         ])
         .await
         .unwrap();
-        let mut route = ModelTarget::openai_with_base_url(
+        let target = ModelTarget::openai_with_base_url(
             "fixture-key",
             MODEL,
             Some(fixture.base_url()),
-        )
-        .resolve()
-        .unwrap();
-        route.model.extra.capabilities.web_search = true;
-        let target = ModelTarget::from_route(route);
-        let mut builder = Agent::builder(target.clone());
+        );
+        let mut builder = Agent::builder(target.clone())
+            .register_tool(LuaTool::new().registration().unwrap());
         for &kind in SessionNoteToolKind::all() {
             builder = builder.register_tool(registration(kind).unwrap());
         }
@@ -80,20 +75,10 @@ async fn note_survives_compaction_after_same_route_model_update() {
         let host = agent.host();
         let before = host.snapshot();
         let model = target
-            .runtime_model(
-                vec![HostedTool::WebSearch(HostedWebSearchOptions::OpenAi {
-                    external_web_access: false,
-                    indexed_web_access: None,
-                    filters: None,
-                    user_location: None,
-                    search_context_size: None,
-                    search_content_types: None,
-                })],
-                Some(CompactionOptions::new(
+            .runtime_model(Some(CompactionOptions::new(
                     NonZeroU64::MAX,
                     "Summarize the review discussion",
-                )),
-            )
+                )))
             .unwrap();
         host.apply_runtime_update(RuntimeBundle::model_only(host, &before, model))
             .await
@@ -111,31 +96,31 @@ async fn note_survives_compaction_after_same_route_model_update() {
         assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
         agent.close().await.unwrap();
         let requests = fixture.finish().await.unwrap();
-        let hosted_tools = |request: &Value| {
-            request["tools"]
+        for index in [0, 1, 3, 4] {
+            let mut tool_names = requests[index].body["tools"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|tool| tool["type"] == "web_search")
-        };
-        assert_eq!(
-            [hosted_tools(&requests[0].body), hosted_tools(&requests[3].body)],
-            [false, true],
-        );
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect::<Vec<_>>();
+            tool_names.sort_unstable();
+            assert_eq!(tool_names, ["discover_tools", "run_code", "task"]);
+        }
     })
     .await
     .expect("会话笔记的折叠验证超时");
 }
 
 fn note_call(kind: SessionNoteToolKind, id: &str, arguments: Value) -> Reply {
+    let code = format!("return tools.{}(args)", kind.name());
     Reply::Sse(responses_tool_calls(
         id,
         MODEL,
         &[RealtimeToolCall {
             item_id: id,
             call_id: id,
-            name: kind.name(),
-            arguments: arguments.to_string(),
+            name: "run_code",
+            arguments: json!({"code": code, "args": arguments, "wakeIntervalMs": -1}).to_string(),
         }],
     ))
 }

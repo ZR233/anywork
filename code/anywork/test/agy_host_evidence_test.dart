@@ -31,7 +31,8 @@ Map<String, dynamic> rec(
   'hostCallId': id,
   'toolId': tool,
   'arguments': args,
-  'value': value,
+  'data': value,
+  'content': <Object?>[],
   'isError': error,
 };
 String frame(Map<String, dynamic> r) =>
@@ -66,21 +67,28 @@ Future<AgyHostTrace> acp(List<Map<String, dynamic>> rows) async {
   ]);
 }
 
-Map<String, dynamic> page(
+Map<String, dynamic> taskRead(
   String id,
   String status,
-  Map<String, dynamic> payload,
+  Map<String, dynamic> facts,
 ) => {
   'task': {'taskId': id, 'status': status},
-  'archiveError': null,
+  'archiveErrorPresent': false,
   'result': {
     'format': 'pl.host.tool-result',
     'version': 1,
     'nextCursor': null,
-    'content': jsonEncode({
-      'is_error': status != 'succeeded',
-      'value': payload,
-    }),
+    'totalBytes': 246,
+    'contentBytes': 246,
+  },
+  'terminal': {
+    'isError': status != 'succeeded',
+    'pid': id,
+    'code': null,
+    'signal': null,
+    'cancelRequested': false,
+    'errorCode': null,
+    ...facts,
   },
 };
 void main() {
@@ -166,6 +174,35 @@ void main() {
     expect(
       () => AgyHostEvidenceLog.parseLine(
         'DEBUG other: pl_studio_runtime::acp_host_call_evidence: host_mcp_call_result record_json=${jsonEncode(data)}',
+        gui,
+        'studio.log',
+        1,
+      ),
+      throwsStateError,
+    );
+  });
+  test('Host content accepts summary blocks and rejects raw text', () {
+    final record = rec('summary', 'anywork_exec', {}, null);
+    final summaries = [
+      {'contentType': 'text', 'bytes': 15},
+      {'contentType': 'image', 'mimeType': 'image/png'},
+    ];
+    final parsed = AgyHostRecord.parse(
+      {...record, 'content': summaries},
+      gui,
+      'studio.log',
+      1,
+    );
+    expect(parsed.content, summaries);
+    expect(parsed.diagnostic({}, {})['content'], summaries);
+    expect(
+      () => AgyHostRecord.parse(
+        {
+          ...record,
+          'content': [
+            {'contentType': 'text', 'bytes': 15, 'text': secret},
+          ],
+        },
         gui,
         'studio.log',
         1,
@@ -548,79 +585,179 @@ void main() {
     await expectLater(reader(h, bytes: 8).read(), throwsStateError);
     await expectLater(reader(h, events: 1).read(), throwsStateError);
   });
-  test('Host direct values pass unchanged STDIN, cancellation and original HostResult validator', () async {
-    const stdin = 'task:stdin', cancel = 'task:cancel';
-    var n = 0;
-    Map<String, dynamic> row(
-      String tool,
-      Map<String, dynamic> args,
-      dynamic value,
-    ) => rec('task-host-${++n}', tool, args, value);
-    final rows = [
-      row(
-        'anywork_exec_command',
-        {'command': 'probe-stdin'},
-        {'taskId': stdin},
-      ),
-      row('anywork_list_tool_tasks', {}, [
-        {'taskId': stdin},
-      ]),
-      row(
-        'anywork_write_stdin',
-        {'taskId': stdin, 'chars': '$marker-stdin\n', 'closeStdin': true},
+  test(
+    'pending receipts and redacted terminal facts prove STDIN and cancellation',
+    () async {
+      const stdin = 'task:stdin', cancel = 'task:cancel';
+      var n = 0;
+      Map<String, dynamic> row(
+        String tool,
+        Map<String, dynamic> args,
+        dynamic value,
+      ) => rec('task-host-${++n}', tool, args, value);
+      final rows = [
+        row(
+          'anywork_exec',
+          {
+            'command': 'probe-stdin',
+            'interactive': true,
+            'cwd': '.',
+            'timeoutMs': 300000,
+          },
+          {'taskId': stdin, 'status': 'running'},
+        ),
+        row('anywork_list_tool_tasks', {}, [
+          {'taskId': stdin},
+        ]),
+        row(
+          'anywork_exec',
+          {'action': 'write', 'pid': stdin, 'data': '$marker-stdin\n'},
+          {'writtenBytes': utf8.encode('$marker-stdin\n').length},
+        ),
+        row(
+          'anywork_exec',
+          {'action': 'close', 'pid': stdin},
+          {'closed': true},
+        ),
+        row(
+          'anywork_wait',
+          {
+            'taskIds': [stdin],
+          },
+          {
+            'timedOut': false,
+            'tasks': [
+              {'taskId': stdin, 'status': 'succeeded'},
+            ],
+          },
+        ),
+        row(
+          'anywork_get_tool_task',
+          {'taskId': stdin, 'resultCursor': 0},
+          taskRead(stdin, 'succeeded', {
+            'pid': stdin,
+            'status': 'exited',
+            'code': 0,
+            'signal': null,
+          }),
+        ),
+        row(
+          'anywork_exec',
+          {'command': 'probe-cancel', 'cwd': '.', 'timeoutMs': 300000},
+          {'taskId': cancel, 'status': 'running'},
+        ),
+        row('anywork_list_tool_tasks', {}, [
+          {'taskId': cancel},
+        ]),
+        row(
+          'anywork_cancel_tool_task',
+          {'taskId': cancel},
+          {'taskId': cancel, 'cancellation': 'requested'},
+        ),
+        row(
+          'anywork_wait',
+          {
+            'taskIds': [cancel],
+          },
+          {
+            'timedOut': false,
+            'tasks': [
+              {'taskId': cancel, 'status': 'cancelled'},
+            ],
+          },
+        ),
+        row(
+          'anywork_get_tool_task',
+          {'taskId': cancel, 'resultCursor': 0},
+          taskRead(cancel, 'cancelled', {
+            'pid': cancel,
+            'status': 'signaled',
+            'cancelRequested': true,
+            'errorCode': 'cancelled',
+          }),
+        ),
+      ];
+      final h = await home();
+      await log(h).writeAsString(rows.map(frame).join());
+      final r = reader(h);
+      final calls = await r.matchPhase(await acp(rows), root);
+      calls.verifyGeneratedResults();
+      final result = calls.verifyTasks(marker, (kind) => 'probe-$kind');
+      expect(result['stdinTaskId'], stdin);
+      expect(result['cancelTaskId'], cancel);
+      expect(calls.records.first.hostCallId, isNot(stdin));
+      expect(calls.records.first.content, isEmpty);
+      expect(
+        calls
+            .diagnostics({}, {})
+            .any(
+              (d) =>
+                  d['toolId'] == 'anywork_get_tool_task' &&
+                  (d['data'] as Map)['archiveErrorPresent'] == false,
+            ),
+        isTrue,
+      );
+
+      final finalRead = rows.last['data'] as Map<String, dynamic>;
+      final page = finalRead['result'] as Map<String, dynamic>;
+      final terminal = finalRead['terminal'] as Map<String, dynamic>;
+      for (final altered in [
+        null,
+        {...finalRead, 'archiveErrorPresent': true},
         {
-          'targetTaskId': stdin,
-          'inputReceipt': {
-            'acceptedBytes': utf8.encode('$marker-stdin\n').length,
-            'outcome': 'complete',
-            'closeState': 'closed',
-          },
+          ...finalRead,
+          'result': {...page, 'nextCursor': 245},
         },
-      ),
-      row('anywork_wait', {
-        'taskIds': [stdin],
-      }, {}),
-      row('anywork_get_tool_task', {
-        'taskId': stdin,
-        'resultCursor': 0,
-      }, page(stdin, 'succeeded', {'processStarted': true, 'exitCode': 0})),
-      row(
-        'anywork_exec_command',
-        {'command': 'probe-cancel'},
-        {'taskId': cancel},
-      ),
-      row('anywork_list_tool_tasks', {}, [
-        {'taskId': cancel},
-      ]),
-      row(
-        'anywork_cancel_tool_task',
-        {'taskId': cancel},
-        {'taskId': cancel, 'cancellation': 'requested'},
-      ),
-      row('anywork_wait', {
-        'taskIds': [cancel],
-      }, {}),
-      row(
-        'anywork_get_tool_task',
-        {'taskId': cancel, 'resultCursor': 0},
-        page(cancel, 'cancelled', {
-          'output': {
-            'processStarted': true,
-            'diagnostic': {'code': 'exec.cancelled'},
+        {
+          ...finalRead,
+          'result': {...page, 'contentBytes': 245},
+        },
+        {...finalRead, 'terminal': null},
+        {
+          ...finalRead,
+          'terminal': {...terminal, 'isError': false},
+        },
+        {
+          ...finalRead,
+          'terminal': {...terminal, 'pid': stdin},
+        },
+        {
+          ...finalRead,
+          'terminal': {...terminal, 'errorCode': 'timed_out'},
+        },
+      ]) {
+        final invalid = AgyHostCalls([
+          ...calls.records.take(rows.length - 1),
+          AgyHostRecord.parse(
+            {...rows.last, 'data': altered},
+            gui,
+            'studio.log',
+            rows.length,
+          ),
+        ]);
+        expect(
+          () => invalid.verifyTasks(marker, (kind) => 'probe-$kind'),
+          throwsA(anyOf(isA<TestFailure>(), isA<StateError>())),
+        );
+      }
+      expect(
+        () => AgyHostRecord.parse(
+          {
+            ...rows.last,
+            'data': {
+              ...finalRead,
+              'result': {...page, 'content': secret},
+            },
           },
-        }),
-      ),
-    ];
-    final h = await home();
-    await log(h).writeAsString(rows.map(frame).join());
-    final r = reader(h);
-    final calls = await r.matchPhase(await acp(rows), root);
-    calls.verifyGeneratedResults();
-    final result = calls.verifyTasks(marker, (kind) => 'probe-$kind');
-    expect(result['stdinTaskId'], stdin);
-    expect(result['cancelTaskId'], cancel);
-    await r.verifyDrained();
-  });
+          gui,
+          'studio.log',
+          rows.length,
+        ),
+        throwsStateError,
+      );
+      await r.verifyDrained();
+    },
+  );
   test('original child report uses real spawn result caller, not args, with interleaving', () async {
     final run = {'instance': 1, 'sequence': 1};
     final ok = {'stopReason': 'endTurn'};
@@ -693,7 +830,7 @@ void main() {
     final children = [
       rec(
         'c1',
-        'anywork_exec_command',
+        'anywork_exec',
         {'command': 'cat input-token.txt'},
         {'taskId': 'task:child'},
         caller: child,
@@ -727,7 +864,7 @@ void main() {
     );
     owned.verifyGeneratedResults();
     await r.verifyDrained();
-    final outcome = rows.last['value'] as Map<String, dynamic>;
+    final outcome = rows.last['data'] as Map<String, dynamic>;
     final fact = (outcome['agents'] as List).single as Map<String, dynamic>;
     for (final invalid in [
       {'agentId': child, 'executionClosed': true},
@@ -753,7 +890,7 @@ void main() {
       final invalidCalls = AgyHostCalls([
         for (var i = 0; i < rows.length; i++)
           AgyHostRecord.parse(
-            i == rows.length - 1 ? {...rows[i], 'value': invalid} : rows[i],
+            i == rows.length - 1 ? {...rows[i], 'data': invalid} : rows[i],
             gui,
             'studio.log',
             i + 1,
@@ -771,9 +908,9 @@ void main() {
       final rows = [
         rec(
           's1',
-          'anywork_exec_command',
-          {'command': 'probe-shutdown'},
-          {'taskId': 'task:shutdown'},
+          'anywork_exec',
+          {'command': 'probe-shutdown', 'cwd': '.', 'timeoutMs': 300000},
+          {'taskId': 'task:shutdown', 'status': 'running'},
         ),
         rec('s2', 'anywork_list_tool_tasks', {}, [
           {'taskId': 'task:shutdown'},
@@ -807,7 +944,7 @@ void main() {
   test('errors do not become success; diagnostics omit command/result/env/header secrets', () async {
     final data = rec(
       'private-host',
-      'anywork_exec_command',
+      'anywork_exec',
       {
         'command': secret,
         'env': {'TOKEN': secret},
@@ -840,7 +977,7 @@ void main() {
     ]) {
       final data = rec(
         'failed-cwd',
-        'anywork_exec_command',
+        'anywork_exec',
         {'command': 'synthetic command', 'cwd': cwd},
         {
           'diagnostic': {'cwd': cwd},
@@ -852,7 +989,7 @@ void main() {
       ]);
       final diagnostic = calls.diagnostics({}, {}).single;
       final arguments = diagnostic['arguments'] as Map;
-      final value = diagnostic['value'] as Map;
+      final value = diagnostic['data'] as Map;
       final expected = cwd == '.'
           ? '.'
           : {'redacted': true, 'length': cwd.length};
@@ -882,7 +1019,7 @@ void main() {
       await log(changedHome).writeAsString(
         frame({
           ...a,
-          'value': {'changed': true},
+          'data': {'changed': true},
         }),
       );
       await expectLater(changedReader.verifyDrained(), throwsStateError);

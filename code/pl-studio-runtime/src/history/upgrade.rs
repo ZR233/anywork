@@ -4317,11 +4317,7 @@ mod migration_tests {
             ContextContent, ContextRecord, ContextSnapshot, ContextSource, OpaquePayload,
             content_hash,
         },
-        thread::{
-            ThreadLifecycle, ThreadSnapshot,
-            extensions::ExtensionRecord,
-            task::{TaskRecord, TaskStatus},
-        },
+        thread::{ThreadLifecycle, ThreadSnapshot, extensions::ExtensionRecord},
     };
     use sea_orm::ConnectionTrait;
 
@@ -4495,19 +4491,12 @@ mod migration_tests {
         let attached =
             pl_model::runtime::attachment_content(resource.clone(), AttachmentModality::Image)
                 .map_err(|error| HistoryError::Storage(error.into()))?;
-        let resource_task = TaskRecord {
-            id: "task:resource-call".into(),
-            parent_call_id: None,
-            invocation: None,
-            call_id: "resource-call".into(),
-            tool_id: "resource-tool".into(),
-            turn_id: "turn-1".into(),
-            revision: 1,
-            status: TaskStatus::Succeeded,
-            cancel_requested: false,
-            acknowledgement: None,
-            started_sequence: Some(1),
-        };
+        // The schema-24 fixture omits fields introduced by the current task scheduler.
+        let resource_task = serde_json::json!({
+            "id": "task:resource-call", "callId": "resource-call", "toolId": "resource-tool",
+            "turnId": "turn-1", "revision": 1, "status": "succeeded",
+            "cancelRequested": false, "acknowledgement": null, "startedSequence": 1,
+        });
         let ContextContent::Media {
             payload: attachment,
         } = attached
@@ -4528,34 +4517,26 @@ mod migration_tests {
                 call_id,revision,task_payload,delivery_payload,last_write_seq
              ) VALUES(?,?,?,?,?)",
             vec![
-                resource_task.call_id.clone().into(),
-                db::number(resource_task.revision)?.into(),
+                "resource-call".into(),
+                db::number(1)?.into(),
                 serde_json::to_string(&resource_task)?.into(),
                 serde_json::to_string(&resource_delivery)?.into(),
                 db::number(applied)?.into(),
             ],
         ))
         .await?;
-        let backup_only_task = TaskRecord {
-            id: "task:task-only".into(),
-            parent_call_id: None,
-            invocation: None,
-            call_id: "task-only".into(),
-            tool_id: "task-only-tool".into(),
-            turn_id: "turn-1".into(),
-            revision: 1,
-            status: TaskStatus::Running,
-            cancel_requested: false,
-            acknowledgement: None,
-            started_sequence: Some(2),
-        };
+        let backup_only_task = serde_json::json!({
+            "id": "task:task-only", "callId": "task-only", "toolId": "task-only-tool",
+            "turnId": "turn-1", "revision": 1, "status": "running",
+            "cancelRequested": false, "acknowledgement": null, "startedSequence": 2,
+        });
         db.execute_raw(statement(
             "INSERT INTO history_tool_tasks(
                 call_id,revision,task_payload,delivery_payload,last_write_seq
              ) VALUES(?,?,?,NULL,?)",
             vec![
-                backup_only_task.call_id.clone().into(),
-                db::number(backup_only_task.revision)?.into(),
+                "task-only".into(),
+                db::number(1)?.into(),
                 serde_json::to_string(&backup_only_task)?.into(),
                 db::number(applied)?.into(),
             ],

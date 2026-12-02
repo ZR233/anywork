@@ -58,9 +58,7 @@ pub mod approval;
 
 pub mod environment;
 
-pub mod discover_tools;
-
-pub mod task_control;
+pub use any_agent::control::task_control;
 
 pub mod thread_catalog;
 

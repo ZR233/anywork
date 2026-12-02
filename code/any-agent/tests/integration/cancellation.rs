@@ -7,7 +7,7 @@ use any_agent::context::OpaquePayload;
 use any_agent::model::{
     DynModelSession, ModelError, ModelFailureKind, ModelRequest, ModelSession, PreparedModelCall,
 };
-use any_agent::thread::{AgentHost, ThreadError, ToolOutcome, TurnState};
+use any_agent::thread::{ThreadError, ToolOutcome, TurnState};
 use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, ToolError},
@@ -85,12 +85,13 @@ impl ModelSession for BlockingModelCall {
 #[tokio::test]
 async fn cancelling_an_active_turn_returns_cancelled_and_commits_termination() {
     let (entered, waiting) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "cancelled-thread".into(),
         DynModelSession::new(BlockingModelCall {
             entered: Some(entered),
         }),
     )
+    .await
     .unwrap();
     let input = turn("cancel-me");
     let cancellation = input.cancellation.clone();
@@ -113,31 +114,39 @@ async fn cancelling_an_active_turn_returns_cancelled_and_commits_termination() {
 
 #[tokio::test]
 async fn cancelling_a_running_tool_retains_its_result_as_a_cancelled_delivery() {
-    let (model, _) = support::ScriptedModel::new(&["slow"]);
-    let thread = AgentHost::start("tool-thread".into(), DynModelSession::new(model)).unwrap();
-    let (entered, waiting) = oneshot::channel();
-    thread
-        .register_tools(vec![
-            prepare_text("slow", "Slow tool")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    CancellationAwareTool {
-                        entered: Mutex::new(Some(entered)),
-                    },
-                ))
-                .foreground_coexisting(),
-        ])
+    let (model, _) = support::ScriptedModel::program("slow");
+    let thread = crate::support::start("tool-thread".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    let input = turn("interrupt-tool");
-    let cancellation = input.cancellation.clone();
+    let (entered, waiting) = oneshot::channel();
+    thread
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(CancellationAwareTool {
+                entered: Mutex::new(Some(entered)),
+            }),
+        ]))
+        .await
+        .unwrap();
     let runner = tokio::spawn({
         let thread = thread.clone();
-        async move { thread.run_turn(input).await }
+        async move { thread.run_turn(turn("interrupt-tool")).await }
     });
-    waiting.await.expect("tool invocation started");
-    cancellation.cancel();
-    assert!(matches!(runner.await.unwrap(), Err(ThreadError::Cancelled)));
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        thread
+            .cancel_task("task:interrupt-tool-slow".into())
+            .await
+            .unwrap(),
+        any_agent::thread::task::TaskCancellationReceipt::Requested
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(5), runner)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 
     let deliveries: Vec<_> = thread
         .effects()
@@ -271,29 +280,27 @@ mod nested_cancel {
 
     #[tokio::test]
     async fn cancelling_only_a_nested_task_returns_its_observed_output() {
-        let (model, requests) = support::ScriptedModel::new(&["parent"]);
-        let thread = AgentHost::start("nested-cancel".into(), DynModelSession::new(model)).unwrap();
+        let (model, requests) = support::ScriptedModel::program("parent");
+        let thread = crate::support::start("nested-cancel".into(), DynModelSession::new(model))
+            .await
+            .unwrap();
         let (started, child_started) = oneshot::channel();
         let (reply, child_finished) = oneshot::channel();
         let release = Arc::new(Notify::new());
         thread
-            .register_tools(vec![
-                prepare_text("parent", "parent")
-                    .unwrap()
-                    .attach(RuntimeTool::new(Probe::Parent {
-                        reply: Mutex::new(Some(reply)),
-                        release: release.clone(),
-                    }))
-                    .with_nested_calls()
-                    .foreground(),
+            .register_tools(crate::native_program::controls(vec![
+                crate::native_program::program(Probe::Parent {
+                    reply: Mutex::new(Some(reply)),
+                    release: release.clone(),
+                }),
                 prepare_text("child", "child")
                     .unwrap()
                     .attach(RuntimeTool::new(Probe::Child {
                         started: Mutex::new(Some(started)),
                     }))
                     .with_extension_updates()
-                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
-            ])
+                    .with_exposure(ToolExposure::Program { parallel: false }),
+            ]))
             .await
             .unwrap();
         let running = tokio::spawn({

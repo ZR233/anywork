@@ -482,7 +482,9 @@ impl Owner {
         if !matches!(
             phase,
             None | Some(
-                super::execution::RunPhase::Starting | super::execution::RunPhase::NextStep { .. }
+                super::execution::RunPhase::Starting
+                    | super::execution::RunPhase::NextStep { .. }
+                    | super::execution::RunPhase::Waiting { .. }
             )
         ) || (pending.model.is_some()
             && matches!(phase, Some(super::execution::RunPhase::NextStep { .. })))
@@ -553,7 +555,6 @@ impl Owner {
         }
         if let Some(tools) = pending.tools.take() {
             self.tools.install(tools);
-            state.discovered_tools = self.tools.discovery();
             self.runtime_binding = pending.update.tools.take().map(|tools| tools.binding);
             self.revoked_runtime_tools = false;
             self.retry_plan = None;
@@ -604,7 +605,6 @@ impl Owner {
         }
         self.revoked_runtime_tools = true;
         self.retry_plan = None;
-        self.state.discovered_tools = self.tools.discovery();
         let revoked = self
             .executing_authorities
             .iter()

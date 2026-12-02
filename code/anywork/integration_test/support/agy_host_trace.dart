@@ -96,6 +96,11 @@ final class AgyHostTrace extends AgyCallValidator<AcpConversationToolItem> {
         value.containsKey('structuredContent')) {
       expect(value['isError'], isNot(true), reason: 'Host MCP tool failed');
       value = value['structuredContent'];
+      if (value is Map<String, dynamic> &&
+          value.length == 1 &&
+          value.containsKey('result')) {
+        value = value['result'];
+      }
     }
     expect(call.fields.status, AcpToolCallStatusView.completed);
     return value;
@@ -116,6 +121,8 @@ final class AgyHostTrace extends AgyCallValidator<AcpConversationToolItem> {
         ..._contentDiagnostics(call, safeCommands, markers),
         if (canonicalName(call.fields.name) != null) ...{
           ..._inputDiagnostics(call.fields.rawInput, safeCommands, markers),
+          if (call.fields.status == AcpToolCallStatusView.failed)
+            'peerFailure': _peerFailureDiagnostic(call),
           'rawOutput': _diagnosticJson(
             _value(call.fields.rawOutput),
             safeCommands,
@@ -125,6 +132,110 @@ final class AgyHostTrace extends AgyCallValidator<AcpConversationToolItem> {
       },
   ];
 }
+
+Map<String, String> _peerFailureDiagnostic(AcpConversationToolItem call) {
+  final raw = call.fields.rawOutput;
+  if (raw case AcpJsonString(:final value)) {
+    return {'source': 'rawOutput', 'category': _peerFailureCategory(value)};
+  }
+  if (!_hasRawOutput(call)) {
+    final blocks = call.fields.content;
+    if (blocks case [
+      AcpToolContentView(content: AcpTextContentView(:final text)),
+    ]) {
+      return {'source': 'content.text', 'category': _peerFailureCategory(text)};
+    }
+  }
+  return {'source': 'unavailable', 'category': 'unclassified'};
+}
+
+// A category reports an explicit phrase from the peer. It is not proof that
+// the request crossed MCP ingress or that the peer identified the root cause.
+String _peerFailureCategory(String text) {
+  if (text.length > 16 * 1024) return 'unclassified';
+  final decoded = _wholeJson(text);
+  final message = switch (decoded.value) {
+    {'error': {'message': final String message}} => message,
+    final String message => message,
+    _ when !decoded.decodable => text,
+    _ => '',
+  };
+  for (final (pattern, category) in _peerFailurePatterns) {
+    if (pattern.hasMatch(message)) return category;
+  }
+  final code = switch (decoded.value) {
+    {'jsonrpc': '2.0', 'error': {'code': final int code}} => code,
+    _ => null,
+  };
+  return switch (code) {
+    -32602 => 'rpcInvalidParams',
+    -32601 => 'rpcMethodNotFound',
+    _ => 'unclassified',
+  };
+}
+
+final _peerFailurePatterns = [
+  (
+    RegExp(
+      r'\b(?:invalid (?:tool |function |input )?schema|'
+      r'invalid function declaration|unsupported (?:JSON )?schema keyword)\b',
+      caseSensitive: false,
+    ),
+    'schemaRejected',
+  ),
+  (
+    RegExp(r'\bschema validation failed\b', caseSensitive: false),
+    'schemaValidationFailed',
+  ),
+  (
+    RegExp(
+      r'\b(?:invalid (?:tool arguments|arguments for tool|tool input)|'
+      r'(?:failed|unable) to validate (?:MCP )?tool (?:arguments|input)|'
+      r'must match (?:exactly one|a) schema in (?:oneOf|anyOf))\b',
+      caseSensitive: false,
+    ),
+    'toolArgumentsRejected',
+  ),
+  (
+    RegExp(
+      r'''\b(?:unknown (?:MCP )?tool\b|(?:MCP )?tool (?:["'`][\w.:-]+["'`] )?not found\b)''',
+      caseSensitive: false,
+    ),
+    'toolNotFound',
+  ),
+  (
+    RegExp(
+      r'''\bMCP server (?:["'`][\w.:-]+["'`] )?(?:not found|not connected|not initialized|disconnected)\b''',
+      caseSensitive: false,
+    ),
+    'mcpServerUnavailable',
+  ),
+  (
+    RegExp(
+      r'\b(?:(?:MCP |stdio )?(?:transport|connection) (?:is |was )?closed|'
+      r'broken pipe)\b',
+      caseSensitive: false,
+    ),
+    'transportClosed',
+  ),
+  (
+    RegExp(
+      r'\b(?:connection refused|failed to connect to (?:the )?MCP server)\b',
+      caseSensitive: false,
+    ),
+    'transportConnectFailed',
+  ),
+  (
+    RegExp(
+      r'\b(?:MCP (?:request|connection|handshake) timed out|'
+      r'(?:transport|connection) timeout)\b',
+      caseSensitive: false,
+    ),
+    'transportTimeout',
+  ),
+  (RegExp(r'\bMCP error -32602\b', caseSensitive: false), 'rpcInvalidParams'),
+  (RegExp(r'\bMCP error -32601\b', caseSensitive: false), 'rpcMethodNotFound'),
+];
 
 Map<String, Object?> _inputDiagnostics(
   AcpJsonValue? raw,
@@ -308,13 +419,12 @@ const _diagnosticKeys = {
   'command',
   'cwd',
   'interactive',
-  'timeoutSeconds',
-  'maxOutputChars',
-  'chars',
-  'closeStdin',
-  'inputReceipt',
-  'acceptedBytes',
-  'closeState',
+  'maxOutputBytes',
+  'pid',
+  'domain',
+  'action',
+  'writtenBytes',
+  'closed',
   'outcome',
   'processStarted',
   'exitCode',
@@ -337,6 +447,10 @@ const _diagnosticKeys = {
   'resultCursor',
   'nextCursor',
   'totalBytes',
+  'contentBytes',
+  'archiveErrorPresent',
+  'terminal',
+  'errorCode',
   'format',
   'version',
   'content',
@@ -395,11 +509,6 @@ dynamic _diagnosticJson(
     }
     if (key == 'command') {
       return safeCommands.contains(value)
-          ? value
-          : {'redacted': true, 'length': value.length};
-    }
-    if (key == 'chars') {
-      return markers.any((marker) => value == '$marker-stdin\n')
           ? value
           : {'redacted': true, 'length': value.length};
     }

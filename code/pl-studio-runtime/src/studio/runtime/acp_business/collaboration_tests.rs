@@ -10,6 +10,9 @@ use pl_tool::collaboration::thread::{AgentControlHost, AgentMessage, AgentSpawn}
 use std::sync::Arc;
 use std::time::Duration;
 
+#[path = "../mcp_api/discovery_fixture.rs"]
+mod discovery_fixture;
+
 async fn peer_opening(fixture: &Fixture) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(20), async {
         while !tokio::fs::try_exists(fixture.home.path().join("opening")).await? {
@@ -240,6 +243,14 @@ async fn host(
     fixture: &Fixture,
     native: bool,
 ) -> Result<(SessionRuntime, crate::AgentThreadIdentity, StudioAgentHost)> {
+    host_with_model(fixture, native, None).await
+}
+
+async fn host_with_model(
+    fixture: &Fixture,
+    native: bool,
+    model: Option<crate::config::StudioConfig>,
+) -> Result<(SessionRuntime, crate::AgentThreadIdentity, StudioAgentHost)> {
     let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
     if native {
         let current = fixture.runtime.config_runtime.read()?;
@@ -248,10 +259,15 @@ async fn host(
             .config_runtime
             .update(current.revision, |config| {
                 let mut config = config.clone();
-                for account in config.models.accounts.values_mut() {
-                    account.bearer_token = Some("isolated-unused-fixture-token".into());
-                    account.bearer_token_env = None;
-                    account.base_url = "http://127.0.0.1:9".into();
+                if let Some(model) = model {
+                    config.models = model.models;
+                    config.mode_model_routes = model.mode_model_routes;
+                } else {
+                    for account in config.models.accounts.values_mut() {
+                        account.bearer_token = Some("isolated-unused-fixture-token".into());
+                        account.bearer_token_env = None;
+                        account.base_url = "http://127.0.0.1:9".into();
+                    }
                 }
                 Ok(config)
             })?;
@@ -531,75 +547,130 @@ async fn spawn_child(
 
 #[tokio::test]
 async fn native_catalog_keeps_existing_agent_controls_after_dispatch_is_disabled() -> Result<()> {
-    use any_agent::{thread::ThreadError, tool::opaque::RegistryError};
+    use discovery_fixture::Probe;
 
-    with_mixed_root(true, |fixture, owner, caller, host| {
-        Box::pin(async move {
-            let runtime = &fixture.runtime;
-            let thread = owner.observed_thread(caller.thread_id.as_str()).context("Native root")?;
-            let controls = ["list_agents", "send_message", "interrupt_agent", "close_agent"];
-            let dispatch = ["spawn_agent", "list_agent_profiles"];
-            thread.reveal_tools(dispatch.map(str::to_owned).to_vec()).await?;
-            thread.reveal_tools(vec!["read_agent_session".into()]).await?;
-            for name in controls.into_iter().chain(["evaluate_agent"]) {
-                assert!(matches!(thread.reveal_tools(vec![name.into()]).await,
-                    Err(ThreadError::Registry(RegistryError::UnknownIdentity(actual))) if actual == name));
+    let fixture = Fixture::new("replay").await?;
+    let mut provider = pl_provider_fixture::FixtureServer::start(Vec::new()).await?;
+    let scenario = async {
+        save_profile(&fixture)?;
+        let config = discovery_fixture::configuration(&provider)?;
+        let (owner, caller, host) = Box::pin(host_with_model(&fixture, true, Some(config))).await?;
+        let runtime = &fixture.runtime;
+        let thread = owner
+            .observed_thread(caller.thread_id.as_str())
+            .context("Native root")?;
+        let controls = [
+            "list_agents",
+            "send_message",
+            "interrupt_agent",
+            "close_agent",
+        ];
+        let dispatch = ["spawn_agent", "list_agent_profiles"];
+        let always = "read_agent_session";
+        let never = "evaluate_agent";
+        let ids = controls
+            .into_iter()
+            .chain(dispatch)
+            .chain([always, never])
+            .collect::<Vec<_>>();
+        let initial = Probe::queue(&mut provider, &ids).run(&thread).await?;
+        for id in dispatch.into_iter().chain([always]) {
+            anyhow::ensure!(
+                initial.found(id),
+                "missing initial agent tool {id}: {initial:?}"
+            );
+        }
+        for id in controls.into_iter().chain([never]) {
+            anyhow::ensure!(
+                !initial.found(id),
+                "unexpected initial agent tool {id}: {initial:?}"
+            );
+        }
+
+        let revision = thread.snapshot().runtime_bundle.revision;
+        spawn_child(&fixture, &owner, &caller, &host, false).await?;
+        let with_child =
+            wait_for_agent_catalog(&thread, &mut provider, &ids, revision, |catalog| {
+                controls.iter().all(|id| catalog.found(id))
+            })
+            .await
+            .context("member controls did not appear after child creation")?;
+        anyhow::ensure!(dispatch.iter().all(|id| with_child.found(id)));
+
+        let revision = thread.snapshot().runtime_bundle.revision;
+        let current = runtime.config_runtime.read()?;
+        runtime.config_runtime.update(current.revision, |config| {
+            let mut config = config.clone();
+            config.disabled_system_agents = crate::config::system_profile_ids()?;
+            Ok(config)
+        })?;
+        let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
+        let profile = profiles
+            .catalog
+            .profiles
+            .iter()
+            .find(|profile| profile.definition.definition_id == "acp-child")
+            .context("test child Profile")?;
+        runtime.save_user_agent_profile(
+            "disable-child-dispatch".into(),
+            Some(&profile.definition.revision),
+            "acp-child",
+            &crate::config::UserAgentProfile {
+                enabled: false,
+                display_name: profile.definition.display_name.clone(),
+                description: profile.definition.description.clone(),
+                when_to_use: profile.definition.when_to_use.clone(),
+                binding: profile.binding.clone(),
+                workspace_mode: profile.workspace_mode,
+            },
+        )?;
+        let after_revoke =
+            wait_for_agent_catalog(&thread, &mut provider, &ids, revision, |catalog| {
+                dispatch.iter().all(|id| !catalog.found(id))
+            })
+            .await
+            .context("dispatch tools were not revoked after disabling the profiles")?;
+        for id in controls.into_iter().chain([always]) {
+            anyhow::ensure!(
+                after_revoke.found(id),
+                "lost agent tool {id}: {after_revoke:?}"
+            );
+        }
+        anyhow::ensure!(!after_revoke.found(never));
+        Ok(())
+    };
+    let result = std::panic::AssertUnwindSafe(scenario).catch_unwind().await;
+    let closed = close_fixture(&fixture, result).await;
+    let requests = provider.finish().await;
+    closed?;
+    requests?;
+    Ok(())
+}
+
+async fn wait_for_agent_catalog(
+    thread: &any_agent::thread::AgentHost,
+    provider: &mut pl_provider_fixture::FixtureServer,
+    ids: &[&str],
+    mut revision: u64,
+    matches: impl Fn(&discovery_fixture::Discovery) -> bool,
+) -> Result<discovery_fixture::Discovery> {
+    let mut snapshots = thread.subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(snapshot) = snapshots.next().await {
+            if snapshot.runtime_bundle.revision <= revision {
+                continue;
             }
-
-            let mut snapshots = thread.subscribe();
-            let (_, _, _) = spawn_child(fixture, &owner, &caller, &host, false).await?;
-            tokio::time::timeout(Duration::from_secs(10), async {
-                loop {
-                    match thread.reveal_tools(controls.map(str::to_owned).to_vec()).await {
-                        Ok(()) => break,
-                        Err(ThreadError::Registry(RegistryError::UnknownIdentity(_))) => {},
-                        Err(error) => return Err(error.into()),
-                    }
-                    anyhow::ensure!(snapshots.next().await.is_some(), "Thread closed before member tools appeared");
-                }
-                Ok::<_, anyhow::Error>(())
-            }).await??;
-
-            let current = runtime.config_runtime.read()?;
-            runtime.config_runtime.update(current.revision, |config| {
-                let mut config = config.clone();
-                config.disabled_system_agents = crate::config::system_profile_ids()?;
-                Ok(config)
-            })?;
-            let profiles = runtime.config_runtime.agent_profiles_snapshot()?;
-            let profile = profiles.catalog.profiles.iter().find(|profile| profile.definition.definition_id == "acp-child").context("test child Profile")?;
-            runtime.save_user_agent_profile(
-                "disable-child-dispatch".into(),
-                Some(&profile.definition.revision),
-                "acp-child",
-                &crate::config::UserAgentProfile {
-                    enabled: false,
-                    display_name: profile.definition.display_name.clone(),
-                    description: profile.definition.description.clone(),
-                    when_to_use: profile.definition.when_to_use.clone(),
-                    binding: profile.binding.clone(),
-                    workspace_mode: profile.workspace_mode,
-                },
-            )?;
-            tokio::time::timeout(Duration::from_secs(10), async {
-                for name in dispatch {
-                    loop {
-                        match thread.reveal_tools(vec![name.into()]).await {
-                            Err(ThreadError::Registry(RegistryError::UnknownIdentity(actual))) if actual == name => break,
-                            Ok(()) => {},
-                            Err(error) => return Err(error.into()),
-                        }
-                        anyhow::ensure!(snapshots.next().await.is_some(), "Thread closed before dispatch tools were revoked");
-                    }
-                }
-                Ok::<_, anyhow::Error>(())
-            }).await??;
-            thread.reveal_tools(controls.into_iter().chain(["read_agent_session"]).map(str::to_owned).collect()).await?;
-            assert!(matches!(thread.reveal_tools(vec!["evaluate_agent".into()]).await,
-                Err(ThreadError::Registry(RegistryError::UnknownIdentity(_)))));
-            Ok(())
-        })
-    }).await
+            revision = snapshot.runtime_bundle.revision;
+            let catalog = discovery_fixture::Probe::queue(provider, ids)
+                .run(thread)
+                .await?;
+            if matches(&catalog) {
+                return Ok(catalog);
+            }
+        }
+        anyhow::bail!("Thread closed before the catalog matched")
+    })
+    .await?
 }
 
 #[tokio::test]

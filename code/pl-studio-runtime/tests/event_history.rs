@@ -19,75 +19,106 @@ fn demand() -> HistoryDemand {
     HistoryDemand::default()
 }
 
+async fn pending_interaction(
+    feed: &ConversationFeed,
+    input: &str,
+) -> Result<(
+    pl_studio_runtime::Turn,
+    pl_studio_runtime::InteractionRequest,
+)> {
+    loop {
+        let meta = feed.session_meta_snapshot();
+        if let Some(interaction) = meta.interactions.into_iter().find(|interaction| {
+            interaction.status() == pl_studio_runtime::InteractionStatus::Pending
+        }) && let Some(turn) = meta.active_turn
+            && turn.id == interaction.scope.turn_id
+            && turn.input_id.as_deref() == Some(input)
+            && matches!(turn.state, TurnState::Running(_))
+        {
+            return Ok((turn, interaction));
+        }
+        ensure!(
+            feed.next_event().await.is_some(),
+            "ConversationFeed ended before the original Turn suspended: {input}"
+        );
+    }
+}
+
 #[tokio::test]
-async fn approving_a_reopened_plan_commits_its_decision_and_continuation() -> Result<()> {
+async fn cold_recovery_interrupts_a_suspended_plan_without_replaying_its_program() -> Result<()> {
+    use any_agent::thread::{
+        interactions::InteractionState,
+        task::{TaskKind, TaskStatus},
+    };
     use pl_studio_runtime::{
-        CreateThreadRequest, InteractionResolution, NewThreadModelRoute, StudioPromptInput,
-        ThreadWorkspaceMode, UserInputAnswer, UserInputResolution, mode::ThreadModeId,
+        InteractionPurpose, InteractionResolution, InteractionStatus, StudioError, StudioErrorCode,
+        UserInputAnswer, UserInputResolution,
     };
 
+    const PROMPT: &str = "reopened-plan";
+    const INPUT: &str = "input-reopened-plan";
     let plan = "# Restart plan\n\nImplement the approved isolated task and report its result.";
-    let continuation = pl_provider_fixture::ReplyStage::new();
     let mut env = Environment::new(
-        vec![
-            prompt_step(
-                "reopened-plan",
-                0,
-                support::tool_reply(
-                    "plan_transition",
-                    "saved-plan",
-                    serde_json::json!({"targetState":"awaitingConfirmation","expectedRevision":0,"content":plan}),
-                ),
+        vec![prompt_step(
+            PROMPT,
+            0,
+            support::program_reply(
+                "plan_transition",
+                "saved-plan",
+                serde_json::json!({"targetState":"awaitingConfirmation","expectedRevision":0,"content":plan}),
             ),
-            prompt_step(plan, 1, support::held_reply(&continuation, "approved")),
-        ],
+        )],
         vec![],
-    )
-    .await?;
+    ).await?;
     let result = tokio::time::timeout(support::integration_test_deadline()?, async {
-        let created = env
-            .runtime
-            .create_thread_command(
-                env.project.id.clone(),
-                CreateThreadRequest {
-                    title: Some("Reopened plan".into()),
-                    input: StudioPromptInput {
-                        input_id: "input-reopened-plan".into(),
-                        text: "reopened-plan".into(),
-                        attachments: Vec::new(),
-                    },
-                    mode: ThreadModeId::auto().to_string(),
-                    route: NewThreadModelRoute {
-                        account_id: "root-fixture".into(),
-                        model_id: support::MODEL.into(),
-                        effort: None,
-                    },
-                    service_tier: None,
-                    delegation_mode: Some(pl_studio_runtime::DelegationMode::Profile),
-                    delegation_preference: None,
-                    workspace_mode: ThreadWorkspaceMode::Local,
-                },
-                None,
-            )
-            .await?;
-        let id = created.thread.id;
-        support::completed_prompt(&env.runtime, &id, "reopened-plan").await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        env.restart().await?;
+        let id = env
+            .start(ThreadWorkspaceMode::Local, PROMPT)
+            .await?
+            .thread
+            .id;
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
-        let pending = feed
-            .session_meta_snapshot()
-            .interactions
-            .into_iter()
-            .next()
-            .context("reopened pending Plan")?;
-        ensure!(
-            env.root_provider.recorded().len() == 1,
-            "passive restore invoked a model"
-        );
-        env.runtime
+        let (original, pending) = pending_interaction(&feed, INPUT).await?;
+        ensure!(matches!(
+            pending.scope.purpose,
+            InteractionPurpose::AgentSessionPlanConfirmation(_)
+        ));
+        feed.close().await;
+
+        let mut persistence = env
+            .runtime
+            .subscribe_product_topic(StudioProductTopic::PersistenceQueue)
+            .await?;
+        let suspended = loop {
+            if let Some(saved) = support::find_saved(&env.home, &id)?
+                && saved.current.state.interactions.values().any(|record| {
+                    record.request.turn_id == original.id
+                        && record.state == InteractionState::Pending
+                })
+                && saved.current.state.tasks.values().any(|task| {
+                    task.turn_id == original.id
+                        && task.kind == TaskKind::Program
+                        && !task.status.is_terminal()
+                })
+            {
+                break saved;
+            }
+            ensure!(
+                persistence.recv().await?.is_some(),
+                "persistence queue ended before saving the suspended Plan"
+            );
+        };
+        drop(persistence);
+        // Reopen the last live checkpoint after resources have been released, as if the
+        // process had stopped before the normal shutdown checkpoint could replace it.
+        env.restart_after_shutdown(|| {
+            std::fs::write(suspended.root.join("current.json"), suspended.current_bytes)?;
+            Ok(())
+        })
+        .await?;
+        let rejection = env
+            .runtime
             .resolve_interaction(
-                "approve-reopened-plan".into(),
+                "approve-interrupted-plan".into(),
                 id.clone(),
                 pending.revision,
                 pending.interaction_id.clone(),
@@ -100,44 +131,63 @@ async fn approving_a_reopened_plan_commits_its_decision_and_continuation() -> Re
                     )]),
                 }),
             )
-            .await?;
-        reached(&continuation).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        let input = loop {
-            let active = feed.session_meta_snapshot();
-            if let Some(input) = active.active_turn.and_then(|turn| turn.input_id)
-                && input != "input-reopened-plan"
-            {
-                break input;
-            }
-            ensure!(
-                feed.next_event().await.is_some(),
-                "ConversationFeed ended before the approved continuation"
-            );
-        };
-        continuation.release();
-        support::terminal(&env.runtime, &id, Some(&input)).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
-        feed.close().await;
+            .await
+            .expect_err("approval must not resume an interrupted program");
         ensure!(
-            env.root_provider.recorded().len() == 2,
-            "approval did not issue exactly one continuation"
+            rejection
+                .downcast_ref::<StudioError>()
+                .is_some_and(|error| matches!(
+                    error.code,
+                    StudioErrorCode::NotFound | StudioErrorCode::StaleRevision
+                )),
+            "unexpected rejection: {rejection:#}"
+        );
+        env.runtime.synchronize_thread_observation(&id).await?;
+        let meta = env.runtime.thread_session_meta(&id).await?;
+        ensure!(
+            meta.active_turn.is_none()
+                && meta.interactions.iter().any(|interaction| {
+                    interaction.interaction_id == pending.interaction_id
+                        && interaction.status() == InteractionStatus::Cancelled
+                }),
+            "cold recovery left the old Plan actionable: {meta:?}"
+        );
+        env.runtime.shutdown_runtime().await?;
+        let restored = support::saved(&env.home, &id).await?;
+        for task in suspended.current.state.tasks.values().filter(|task| {
+            task.turn_id == original.id
+                && task.kind == TaskKind::Program
+                && !task.status.is_terminal()
+        }) {
+            ensure!(
+                restored
+                    .current
+                    .state
+                    .tasks
+                    .get(&task.id)
+                    .is_some_and(|task| task.status == TaskStatus::Interrupted),
+                "suspended Program {} did not restore as interrupted",
+                task.id
+            );
+        }
+        ensure!(
+            env.root_provider.recorded().len() == 1,
+            "cold recovery or rejected approval invoked a model"
         );
         Ok(())
     })
     .await
-    .context("reopened Plan approval did not settle")
-    .and_then(|result| result);
-    continuation.release();
+    .context("cold Plan recovery did not settle")
+    .and_then(std::convert::identity);
     env.finish(result).await
 }
+
 #[tokio::test]
-async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
+async fn ordinary_question_answer_resumes_the_original_program_and_turn() -> Result<()> {
     use pl_provider_fixture::{GUI_QUESTION_HISTORY_PROMPT, RequestMatch};
-    use pl_studio_runtime::{InteractionResolution, ThreadWorkspaceMode, UserInputResolution};
+    use pl_studio_runtime::{InteractionResolution, UserInputResolution};
     let continuation = pl_provider_fixture::ReplyStage::new();
     let mut steps = pl_provider_fixture::gui_question_history_script();
-    // Reuse the exact native scenario; only hold the new model request so its Current can be observed.
     steps
         .iter_mut()
         .find(|step| matches!(step.request, RequestMatch::InteractionAnswers { .. }))
@@ -145,20 +195,14 @@ async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
         .reply = support::held_reply(&continuation, "question-continued");
     let env = Environment::new(steps, vec![]).await?;
     let result = tokio::time::timeout(support::integration_test_deadline()?, async {
-        let started = env
+        let id = env
             .start(ThreadWorkspaceMode::Local, GUI_QUESTION_HISTORY_PROMPT)
-            .await?;
-        let id = started.thread.id;
-        let original =
-            support::completed_prompt(&env.runtime, &id, GUI_QUESTION_HISTORY_PROMPT).await?;
-        env.runtime.synchronize_thread_observation(&id).await?;
+            .await?
+            .thread
+            .id;
+        let input = format!("input-{GUI_QUESTION_HISTORY_PROMPT}");
         let feed = env.runtime.open_conversation_feed(&id, 64).await?;
-        let pending = feed
-            .session_meta_snapshot()
-            .interactions
-            .into_iter()
-            .next()
-            .context("pending question")?;
+        let (original, pending) = pending_interaction(&feed, &input).await?;
         let answers: UserInputResolution =
             serde_json::from_str(&pl_provider_fixture::gui_question_history_answers_json())?;
         env.runtime
@@ -170,28 +214,24 @@ async fn ordinary_question_answer_completes_a_new_turn() -> Result<()> {
                 InteractionResolution::UserInput(answers),
             )
             .await?;
+        // The fixture reaches this gate only after the original Program returns the exact answers.
         reached(&continuation).await?;
-        let continued_turn = loop {
-            let meta = feed.session_meta_snapshot();
-            if let Some(turn) = meta.active_turn
-                && turn.id != original.id
-                && matches!(turn.state, TurnState::Running(_))
-            {
-                break turn;
-            }
-            ensure!(
-                feed.next_event().await.is_some(),
-                "ConversationFeed ended before answer continuation"
-            );
-        };
+        env.runtime.synchronize_thread_observation(&id).await?;
+        let resumed = feed
+            .session_meta_snapshot()
+            .active_turn
+            .context("resumed original Turn")?;
+        ensure!(
+            resumed.id == original.id
+                && resumed.input_id == original.input_id
+                && matches!(resumed.state, TurnState::Running(_)),
+            "answer replaced the original Turn: {resumed:?}"
+        );
         continuation.release();
-        let input = continued_turn
-            .input_id
-            .context("answer continuation input")?;
         let terminal = support::terminal(&env.runtime, &id, Some(&input)).await?;
         ensure!(
-            terminal.id == continued_turn.id && matches!(terminal.state, TurnState::Completed(_)),
-            "answer continuation did not complete: {terminal:?}"
+            terminal.id == original.id && matches!(terminal.state, TurnState::Completed(_)),
+            "original Turn did not complete: {terminal:?}"
         );
         feed.close().await;
         Ok(())
@@ -673,4 +713,131 @@ async fn restarted_current_keeps_owner_work_and_live_admission_independent_of_sa
     first_stage.release();
     second_stage.release();
     env.finish(result).await
+}
+
+#[tokio::test]
+async fn history_fault_fixture_records_the_process_and_program_on_the_original_turn() -> Result<()>
+{
+    use pl_provider_fixture::{
+        GUI_HISTORY_FAULT_ANSWER, GUI_HISTORY_FAULT_EXECUTIONS_FILE,
+        GUI_HISTORY_FAULT_PRIME_PROMPT, GUI_HISTORY_FAULT_PROMPT, GUI_HISTORY_FAULT_TOOL_CALL_ID,
+        GUI_HISTORY_FAULT_TOOL_MARKER, Reply,
+    };
+    // Exercise the actual tool, result delivery and canonical history with no SQLite fault.
+    // The desktop preset owns the real paced stream and lock/retry/resume window.
+    let mut script = pl_provider_fixture::gui_history_fault_script();
+    for step in &mut script {
+        if let Reply::PacedEvents { events, .. } = &mut step.reply {
+            step.reply = Reply::Sse(std::mem::take(events));
+        }
+    }
+    let env = Environment::new(script, vec![]).await?;
+    let checked = async {
+        let id = env
+            .start(ThreadWorkspaceMode::Local, GUI_HISTORY_FAULT_PRIME_PROMPT)
+            .await?
+            .thread
+            .id;
+        support::completed(&env, &id, GUI_HISTORY_FAULT_PRIME_PROMPT).await?;
+        let turn = support::submit_turn(&env, &id, GUI_HISTORY_FAULT_PROMPT).await?;
+        ensure!(
+            matches!(turn.state, TurnState::Completed(_)),
+            "fault fixture failed: {turn:?}"
+        );
+        let output = support::receipt(&env.root_provider, GUI_HISTORY_FAULT_TOOL_CALL_ID)?;
+        ensure!(output["status"] == "exited" && output["code"] == 0);
+        let pid = output["pid"].as_str().context("Process ID")?;
+        let requests = env.root_provider.recorded();
+        let input = requests.last().context("result delivery request")?.body["input"]
+            .as_array()
+            .context("Responses input")?;
+        let receipt = input
+            .iter()
+            .find(|item| {
+                item["type"] == "function_call_output"
+                    && item["call_id"] == GUI_HISTORY_FAULT_TOOL_CALL_ID
+            })
+            .context("original Program receipt")?;
+        let receipt: serde_json::Value = serde_json::from_str(
+            &pl_provider_fixture::responses_output_text(&receipt["output"])
+                .context("Program receipt text")?,
+        )?;
+        let program_id = receipt["id"].as_str().context("Program task ID")?;
+        let reader = env
+            .runtime
+            .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
+            .await?;
+        let check_originals = async {
+            let page = reader
+                .events_page(
+                    HistoryEventsQuery::Originals {
+                        scope: pl_studio_runtime::ChatScope::conversation(None),
+                    },
+                    None,
+                    None,
+                    demand(),
+                )
+                .await?;
+            let mut seen = std::collections::BTreeSet::new();
+            for event in &page.entries {
+                if event.turn_id.as_deref() != Some(turn.id.as_str())
+                    || event.payload_schema != "anywork.event/1"
+                {
+                    continue;
+                }
+                let envelope = decode_event_envelope(event)?;
+                let (key, expected) = if envelope.meta.text_channel
+                    == Some(pl_studio_runtime::ThreadTextChannel::Final)
+                {
+                    ("body", GUI_HISTORY_FAULT_ANSWER)
+                } else {
+                    let task = &envelope.data["invocation"]["taskId"];
+                    match envelope.meta.tool.as_ref().map(|tool| tool.name.as_str()) {
+                        Some("run_code") if task == program_id => {
+                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                        }
+                        Some("exec") if task == pid => {
+                            ensure!(
+                                envelope.data.pointer("/state/output/exitCode")
+                                    == Some(&serde_json::json!(0)),
+                                "Process History did not retain exit code zero"
+                            );
+                            ("tool.result", GUI_HISTORY_FAULT_TOOL_MARKER)
+                        }
+                        _ => continue,
+                    }
+                };
+                let bytes = read_event_body_bytes(&reader, event, key, None)
+                    .await?
+                    .with_context(|| {
+                        format!("missing result for {}: {envelope:?}", event.event_id)
+                    })?;
+                ensure!(std::str::from_utf8(&bytes)?.contains(expected));
+                let kind = envelope
+                    .meta
+                    .tool
+                    .as_ref()
+                    .map_or("final", |tool| tool.name.as_str());
+                ensure!(seen.insert(kind.to_owned()), "duplicated {kind} original");
+            }
+            ensure!(
+                seen == ["exec".to_owned(), "final".to_owned(), "run_code".to_owned()]
+                    .into_iter()
+                    .collect(),
+                "missing original: {seen:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        reader.close().await;
+        check_originals?;
+        ensure!(
+            std::fs::read_to_string(env.repo.join(GUI_HISTORY_FAULT_EXECUTIONS_FILE))?
+                .lines()
+                .eq([GUI_HISTORY_FAULT_TOOL_MARKER])
+        );
+        Ok(())
+    }
+    .await;
+    env.finish(checked).await
 }

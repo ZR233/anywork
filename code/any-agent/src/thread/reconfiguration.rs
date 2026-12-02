@@ -26,7 +26,7 @@ impl Owner {
                 .state
                 .tasks
                 .values()
-                .any(|task| task.status == task::TaskStatus::Running)
+                .any(|task| !task.status.is_terminal())
             || !self.pending.is_empty()
         {
             return Err(ThreadError::InputRequiresIdle);

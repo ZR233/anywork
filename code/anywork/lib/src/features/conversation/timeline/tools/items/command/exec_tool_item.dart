@@ -14,12 +14,14 @@ import '../../support/tool_detail_values.dart';
 import '../../support/tool_status_labels.dart';
 import '../../tool_item_adapter.dart';
 
-/// Adapter for `builtin.exec@2` shell command execution (and uncontracted live
-/// `exec` / `exec_command` atoms).
+/// Presents managed process starts and process results.
+///
+/// `builtin.exec@2` and `exec_command` are historical presentation only. The
+/// current author uses `builtin.exec@3` and the `exec` name.
 class ExecToolItem extends StructuredTimelineToolAdapter {
   const ExecToolItem();
 
-  static const String contractId = 'builtin.exec@2';
+  static const String contractId = 'builtin.exec@3';
 
   @override
   String get id => contractId;
@@ -27,6 +29,7 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
   @override
   TimelineToolMatcher get matcher => const TimelineToolMatcher.anyOf([
     TimelineToolMatcher.contract(contractId),
+    TimelineToolMatcher.contract('builtin.exec@2'),
     TimelineToolMatcher.toolName('exec', requireEmptyContract: true),
     TimelineToolMatcher.toolName('exec_command', requireEmptyContract: true),
   ]);
@@ -86,14 +89,34 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     final base = super.buildRowSummary(context);
     final item = context.item;
     final outputData = context.controller.toolData;
+    if (item.presentationContract == contractId &&
+        item.statusString == 'succeeded' &&
+        outputData is ToolDataArtifactPresent &&
+        outputData.value is String) {
+      // Successful spawn only proves that the process identity was admitted.
+      // Its independent activity/terminal facts arrive from the Rust owner.
+      final target = rowTarget(context.l10n, item);
+      return TimelineToolRowSummary(
+        icon: base.icon,
+        label: [context.l10n.promptAccepted, ?target].join(' · '),
+        active: base.active,
+        isIssue: base.isIssue,
+        isStopped: base.isStopped,
+        cardKey: base.cardKey,
+        disclosureKey: base.disclosureKey,
+        semanticsLabel: base.semanticsLabel,
+      );
+    }
     final artifactExitCode = switch (outputData) {
-      ToolDataArtifactPresent(value: final value) when value is Map =>
-        value['exitCode'] is int ? value['exitCode'] as int : null,
+      ToolDataArtifactPresent(value: final Map value) => switch (value) {
+        {'code': final int code} => code,
+        {'exitCode': final int code} => code,
+        _ => null,
+      },
       _ => null,
     };
     final exitCode = item.exitCode ?? artifactExitCode;
-    final showExitCode = exitCode != null && exitCode != 0;
-    if (!showExitCode) return base;
+    if (exitCode == null) return base;
     final exitLabel = context.l10n.timelineToolExitCode(exitCode);
     final target = rowTarget(context.l10n, item);
     final label =
@@ -140,14 +163,13 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
     return [
       for (final value in projected)
         if (value is! ToolDetailText ||
-            ((value.title != l10n.timelineToolDetailExitCode ||
-                    value.text != '0') &&
-                (!diagnosticTitles.contains(value.title) ||
-                    seen.add(value.text.trim()))))
+            (!diagnosticTitles.contains(value.title) ||
+                seen.add(value.text.trim())))
           value,
       if (result is Map<String, dynamic>) ...[
         for (final stream in ['stdout', 'stderr'])
-          if (result['${stream}WasTruncated'] == true)
+          if (result['${stream}Truncated'] == true ||
+              result['${stream}WasTruncated'] == true)
             ToolDetailText(
               stream == 'stdout'
                   ? l10n.timelineToolDetailStdout
@@ -223,7 +245,7 @@ class ExecToolItem extends StructuredTimelineToolAdapter {
       ...?slots.declaredContents,
       if (data is ToolDataArtifactPending)
         Text(context.l10n.timelineToolReadReading),
-      if (exitCode != null && exitCode != 0 && !texts.contains('$exitCode'))
+      if (exitCode != null && !texts.contains('$exitCode'))
         Text(context.l10n.timelineToolExitCode(exitCode)),
       if (item.timedOut &&
           !texts.contains(context.l10n.timelineToolStatusTimedOut))

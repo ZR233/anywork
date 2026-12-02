@@ -20,6 +20,8 @@ import '../work_group_member_adapter.dart';
 
 const _commandToolNames = {
   'exec',
+  // Saved uncontracted command history may contain these old names. They only
+  // control how its stored command summary is rendered, never live execution.
   'exec_command',
   'shell',
   'write_stdin',

@@ -33,11 +33,15 @@ async fn preparation_exposes_only_the_pending_turn_initiator_not_later_tool_step
         thread::input::{InputDriverOptions, ThreadInput},
     };
     let (model, _) = ScriptedModel::new(&["record"]);
-    let thread = AgentHost::start("turn-input".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("turn-input".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool_support::tool("record", &calls)])
+        .register_tools(crate::native_program::controls(vec![tool_support::tool(
+            "record", &calls,
+        )]))
         .await
         .unwrap();
     thread
@@ -218,7 +222,7 @@ async fn context_overflow_recovers_once_and_consumes_input_once() {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let dispatched = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let preparations = Arc::new(Mutex::new(Vec::new()));
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             format!("capacity-{always_exceeds}"),
             DynModelSession::new(CapacityModel {
                 observed: observed.clone(),
@@ -229,6 +233,7 @@ async fn context_overflow_recovers_once_and_consumes_input_once() {
                 fail_after_local_recovery: false,
             }),
         )
+        .await
         .unwrap();
         thread
             .replace_context(any_agent::thread::ReplaceContext {
@@ -346,13 +351,12 @@ struct ObserveUsage(
 #[derive(Debug)]
 struct ObserveFilteredUsage(Arc<Mutex<Vec<bool>>>);
 impl ContextPreparationHook for ObserveFilteredUsage {
-    async fn before_step(&self, mut request: ContextPreparationRequest) -> ContextPreparation {
+    async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
         if let Some(previous) = &request.previous_usage {
-            assert!(!previous.matches_input(&request.model));
-            request.model.tools = Default::default();
-            request.model.solo_tool_ids = Default::default();
-            request.model.tool_call_mode = any_agent::model::ToolCallMode::Parallel;
             assert!(previous.matches_input(&request.model));
+            let mut without_controls = request.model.clone();
+            without_controls.tools = Default::default();
+            assert!(!previous.matches_input(&without_controls));
             let mut altered = request.model.clone();
             Arc::make_mut(&mut altered.context.records)[0].content = vec![text("changed prefix")];
             assert!(!previous.matches_input(&altered));
@@ -378,13 +382,17 @@ impl ContextPreparationHook for ObserveFilteredUsage {
 
 #[tokio::test]
 async fn filtered_tool_plan_keeps_the_previous_measurement_available_for_final_preview() {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "filtered-measurement".into(),
         DynModelSession::new(MeasuredThenFailed(0)),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![tool_support::tool("workflow", &Arc::default())])
+        .register_tools(crate::native_program::controls(vec![tool_support::tool(
+            "workflow",
+            &Arc::default(),
+        )]))
         .await
         .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -408,10 +416,11 @@ impl ContextPreparationHook for ObserveUsage {
 
 #[tokio::test]
 async fn unmeasured_failure_preserves_bound_usage_across_checkpoint_and_next_turn() {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "measured".into(),
         DynModelSession::new(MeasuredThenFailed(0)),
     )
+    .await
     .unwrap();
     thread.run_turn(turn("measured-input")).await.unwrap();
     assert!(thread.run_turn(turn("failed-input")).await.is_err());
@@ -423,7 +432,9 @@ async fn unmeasured_failure_preserves_bound_usage_across_checkpoint_and_next_tur
         serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
     thread.close().await.unwrap();
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::restore_current(saved, Some(DynModelSession::new(model))).unwrap();
+    let thread = crate::support::restore_current(saved, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
     let seen = Arc::new(Mutex::new(Vec::new()));
     thread
         .set_context_preparation(Some(ContextPreparer::new(ObserveUsage(seen.clone()))))
@@ -459,7 +470,9 @@ async fn independent_sessions_keep_facts_inputs_extensions_and_checkpoints_priva
     let mut sessions = Vec::new();
     for marker in ["root-a", "root-b", "parent", "child-a", "child-b"] {
         let (model, requests) = ScriptedModel::new(&[]);
-        let thread = AgentHost::start(marker.into(), DynModelSession::new(model)).unwrap();
+        let thread = crate::support::start(marker.into(), DynModelSession::new(model))
+            .await
+            .unwrap();
         thread
             .update_facts(vec![RuntimeFact {
                 source_id: "workspace".into(),
@@ -483,10 +496,11 @@ async fn independent_sessions_keep_facts_inputs_extensions_and_checkpoints_priva
             .await
             .unwrap();
         thread.close().await.unwrap();
-        let restored = AgentHost::restore_current(
+        let restored = crate::support::restore_current(
             saved,
             Some(DynModelSession::new(ScriptedModel::new(&[]).0)),
         )
+        .await
         .unwrap();
         assert_eq!(
             restored.snapshot().extensions["state"].payload.content(),
@@ -511,7 +525,9 @@ async fn independent_sessions_keep_facts_inputs_extensions_and_checkpoints_priva
 #[tokio::test]
 async fn changed_facts_append_without_mutating_observed_history_and_clear_explicitly() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("facts".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("facts".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let fact = |value: &str| RuntimeFact {
         source_id: "host.state".into(),
         content: vec![text(value)],
@@ -574,7 +590,9 @@ impl ContextPreparationHook for RestoreFactAuthority {
 async fn preparation_restores_fact_authority_even_when_the_snapshot_already_exists() {
     let (model, _) = ScriptedModel::new(&[]);
     let thread =
-        AgentHost::start("restore-fact-authority".into(), DynModelSession::new(model)).unwrap();
+        crate::support::start("restore-fact-authority".into(), DynModelSession::new(model))
+            .await
+            .unwrap();
     thread
         .replace_context(any_agent::thread::ReplaceContext {
             expected_revision: 0,
@@ -625,7 +643,9 @@ impl ContextPreparationHook for ObservePreview {
 #[tokio::test]
 async fn preparation_capacity_preview_includes_the_unconsumed_user_input() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("preview".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("preview".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let previews = Arc::new(Mutex::new(Vec::new()));
     thread
         .set_context_preparation(Some(ContextPreparer::new(ObservePreview(previews.clone()))))
@@ -683,7 +703,9 @@ impl ContextPreparationHook for CancelCandidate {
 #[tokio::test]
 async fn cancelled_candidate_keeps_accounting_without_committing_state_or_success() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("cancel-candidate".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("cancel-candidate".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .update_facts(vec![RuntimeFact {
             source_id: "state".into(),
@@ -754,7 +776,9 @@ async fn a_conflict_refreezes_once_without_admitting_stale_state_or_duplicate_in
     use any_agent::{context::OpaquePayload, thread::extensions::ExtensionMutation};
     for (by_format, preexisting) in [(false, true), (false, false), (true, false)] {
         let (model, observed) = ScriptedModel::new(&[]);
-        let thread = AgentHost::start("conflict".into(), DynModelSession::new(model)).unwrap();
+        let thread = crate::support::start("conflict".into(), DynModelSession::new(model))
+            .await
+            .unwrap();
         if preexisting {
             thread
                 .mutate_extensions(vec![ExtensionMutation::Put {
@@ -812,7 +836,9 @@ impl ContextPreparationHook for FrozenMailbox {
 #[tokio::test]
 async fn messages_arriving_during_preparation_remain_for_the_next_request() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("watermark".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("watermark".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     thread
@@ -888,7 +914,7 @@ impl any_agent::model::ModelSession for VisibilityModel {
             seen.push(request.clone());
             seen.len() == 1
         };
-        let calls = if self.emit_hidden || first {
+        let calls = if first {
             vec![any_agent::model::ModelToolCall {
                 presentation_contract: None,
                 rejection: None,
@@ -896,7 +922,7 @@ impl any_agent::model::ModelSession for VisibilityModel {
                 tool_id: if self.emit_hidden {
                     "hidden"
                 } else {
-                    "visible"
+                    "run_code"
                 }
                 .into(),
                 arguments: any_agent::context::OpaquePayload::text("read frozen nested IDs"),
@@ -918,11 +944,11 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
     use any_agent::context::OpaquePayload;
     use any_agent::tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError, ToolExposure},
+        opaque::{CallContext, ToolError, ToolExposure},
     };
-    use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
+    use pl_agent_tool::{Tool, ToolDefinition};
 
-    struct VisibleTool(ToolDefinition);
+    struct VisibleTool;
     impl Tool for VisibleTool {
         type Input = OpaquePayload;
         type Context = CallContext;
@@ -930,7 +956,7 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
         type Error = ToolError;
 
         fn definition(&self) -> &ToolDefinition {
-            &self.0
+            crate::native_program::definition()
         }
 
         async fn execute(
@@ -952,26 +978,23 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
     for emit_hidden in [false, true] {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let calls = Arc::new(Mutex::new(Vec::new()));
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             format!("visibility-{emit_hidden}"),
             DynModelSession::new(VisibilityModel {
                 seen: seen.clone(),
                 emit_hidden,
             }),
         )
+        .await
         .unwrap();
-        let visible = VisibleTool(ToolDefinition::text("visible", "Tool visible").unwrap());
         thread
-            .register_tools(vec![
+            .register_tools(crate::native_program::controls(vec![
                 tool_support::tool("hidden", &calls)
-                    .with_exposure(ToolExposure::Dual { parallel: true }),
+                    .with_exposure(ToolExposure::Program { parallel: true }),
                 tool_support::tool("nested", &calls)
-                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
-                Registration::prepare("visible".into(), visible.definition().clone(), false)
-                    .unwrap()
-                    .attach(ToolHandle::new(visible))
-                    .with_nested_calls(),
-            ])
+                    .with_exposure(ToolExposure::Program { parallel: false }),
+                crate::native_program::program(VisibleTool),
+            ]))
             .await
             .unwrap();
         thread
@@ -985,7 +1008,7 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
             let visibility = effects
                 .iter()
                 .flat_map(|effect| effect.deliveries.iter())
-                .find(|delivery| delivery.tool_id == "visible")
+                .find(|delivery| delivery.tool_id == "run_code")
                 .unwrap();
             assert_eq!(
                 visibility.output.data(),
@@ -999,11 +1022,12 @@ async fn prepared_tool_visibility_controls_both_model_declarations_and_call_admi
                 "the provider must receive the restricted request"
             );
             for request in seen.iter() {
-                let [visible] = request.tools.as_ref() else {
-                    panic!("unexpected top-level catalog: {:?}", request.tools);
-                };
-                assert_eq!(visible.tool_id, "visible");
-                assert_eq!(visible.definition.description(), "Tool visible");
+                let ids: Vec<_> = request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.tool_id.as_str())
+                    .collect();
+                assert_eq!(ids, ["discover_tools", "run_code", "task"]);
             }
         }
         assert!(
@@ -1035,7 +1059,7 @@ async fn local_and_service_overflow_share_one_recovery_and_rebuild_is_not_recove
     for (rebuild, shorter) in [(false, true), (false, false), (true, true)] {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let forced = Arc::new(Mutex::new(Vec::new()));
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             format!("mixed-overflow-{rebuild}"),
             DynModelSession::new(CapacityModel {
                 observed: observed.clone(),
@@ -1046,6 +1070,7 @@ async fn local_and_service_overflow_share_one_recovery_and_rebuild_is_not_recove
                 fail_after_local_recovery: true,
             }),
         )
+        .await
         .unwrap();
         thread
             .replace_context(any_agent::thread::ReplaceContext {
@@ -1179,7 +1204,7 @@ async fn post_recovery_preparation_cannot_readmit_compaction() {
 }
 
 async fn capacity_recovery_thread(dispatched: Arc<std::sync::atomic::AtomicUsize>) -> AgentHost {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "context-repair".into(),
         DynModelSession::new(CapacityModel {
             observed: Default::default(),
@@ -1190,6 +1215,7 @@ async fn capacity_recovery_thread(dispatched: Arc<std::sync::atomic::AtomicUsize
             fail_after_local_recovery: false,
         }),
     )
+    .await
     .unwrap();
     thread
         .replace_context(any_agent::thread::ReplaceContext {
@@ -1214,7 +1240,9 @@ async fn capacity_recovery_thread(dispatched: Arc<std::sync::atomic::AtomicUsize
 #[tokio::test]
 async fn manual_compaction_commits_without_new_input_or_model_turn_and_can_continue() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("manual-compaction".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("manual-compaction".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread.run_turn(turn("original")).await.unwrap();
     let before = thread.snapshot();
     let forced = Arc::new(Mutex::new(Vec::new()));
@@ -1285,7 +1313,9 @@ impl ContextPreparationHook for ParallelBilling {
 #[tokio::test]
 async fn unrelated_billing_during_preparation_preserves_the_model_request() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("parallel-billing".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("parallel-billing".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .set_context_preparation(Some(ContextPreparer::new(ParallelBilling {
             thread: thread.clone(),

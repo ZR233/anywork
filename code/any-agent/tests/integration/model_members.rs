@@ -14,8 +14,7 @@ use any_agent::{
         ObservedPartIdentity, ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
     },
     thread::{
-        AgentHost, AttemptOutcome, AttemptStatus, HistoryExport, ModelStepLimit, TurnInput,
-        UsageSummary,
+        AttemptOutcome, AttemptStatus, HistoryExport, ModelStepLimit, TurnInput, UsageSummary,
         cold::{ColdStoreError, StoragePressure},
         history_sink::{HistorySink, HistorySinkHandle},
     },
@@ -531,7 +530,7 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
     let admitted = Arc::new(Notify::new());
     let store = Arc::new(Store::default());
     store.reject_member.store(reject_storage, Ordering::SeqCst);
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "starts".into(),
         DynModelSession::new(StartingModel {
             admitted: admitted.clone(),
@@ -542,6 +541,7 @@ async fn exercise_start(complete: bool, reject_storage: bool, content: bool) {
             identity: starting_identity(),
         }),
     )
+    .await
     .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
@@ -790,13 +790,14 @@ async fn content_available_checks_start_identity_generation_and_budget_and_drain
         ContentEnding::Failure,
     ] {
         let store = Arc::new(Store::default());
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "content-evidence".into(),
             DynModelSession::new(ContentModel {
                 ending,
                 store: store.clone(),
             }),
         )
+        .await
         .unwrap();
         thread
             .attach_history(HistorySinkHandle::new(Storage(store.clone())))
@@ -853,7 +854,7 @@ async fn queued_start_drains_and_conflicts_or_budget_refusals_do_not_publish_new
             limit,
             ..Default::default()
         });
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "starts".into(),
             DynModelSession::new(StartingModel {
                 admitted: Arc::new(Notify::new()),
@@ -864,6 +865,7 @@ async fn queued_start_drains_and_conflicts_or_budget_refusals_do_not_publish_new
                 identity: starting_identity(),
             }),
         )
+        .await
         .unwrap();
         thread
             .attach_history(HistorySinkHandle::new(Storage(store.clone())))
@@ -958,7 +960,9 @@ async fn exercise(ending: Ending) {
         ending,
         body: "authoritative member".into(),
     };
-    let thread = AgentHost::start("members".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("members".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
         .await
@@ -1152,7 +1156,9 @@ async fn durable_member_funding(reject_first_running: bool, content: Vec<Context
         ending: Ending::Complete,
         body,
     };
-    let thread = AgentHost::start("members".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("members".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
         .await
@@ -1287,7 +1293,9 @@ async fn synchronous_cold_refusal_keeps_member_in_the_original_pending_obligatio
         ending: Ending::Complete,
         body: "pending member".into(),
     };
-    let thread = AgentHost::start("members".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("members".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
         .await
@@ -1363,7 +1371,9 @@ async fn member_envelope_budget_refuses_before_effect_publication() {
         ending: Ending::Complete,
         body: "\"".repeat(1024),
     };
-    let thread = AgentHost::start("members".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("members".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
         .await
@@ -1400,7 +1410,9 @@ async fn wrong_generation_is_rejected_before_effect_publication() {
         ending: Ending::InvalidGeneration,
         body: "invalid generation".into(),
     };
-    let thread = AgentHost::start("members".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("members".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .attach_history(HistorySinkHandle::new(Storage(store.clone())))
         .await

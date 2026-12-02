@@ -104,12 +104,14 @@ impl ToolHost for Host {
             if raw_arguments.contains("\"fail\"") {
                 return Err(pl_tool_lua::CallFailure {
                     message: "deliberate mcp failure".into(),
+                    code: None,
                     output: Some(json!({"reason":"bad mcp payload","empty":[]})),
                 });
             }
             if raw_arguments.contains("\"fail_no_output\"") {
                 return Err(pl_tool_lua::CallFailure {
                     message: "deliberate mcp failure without output".into(),
+                    code: None,
                     output: None,
                 });
             }
@@ -131,6 +133,7 @@ impl ToolHost for Host {
         if value == json!("fail") {
             return Err(pl_tool_lua::CallFailure {
                 message: "deliberate tool failure".into(),
+                code: None,
                 output: Some(json!({"hidden":"PRIVATE_FAILURE_RESULT"})),
             });
         }
@@ -175,9 +178,9 @@ async fn parallel_failure_stops_queued_side_effects_before_explicit_recovery() {
 }
 fn input(code: &str) -> ExecInput {
     ExecInput {
-        background: false,
         code: code.into(),
         args: Default::default(),
+        wake_interval_ms: None,
         timeout_ms: None,
         max_output_bytes: None,
     }
@@ -689,9 +692,9 @@ async fn mcp_call_raw_json_passthrough_args_json_and_error_contract() {
     // Custom Text tool binding still receives raw string without JSON wrapping
     let patched = execute(
         ExecInput {
-            background: false,
             code: "return tools.patch_text(args.patch)".into(),
             args: serde_json::from_value(json!({"patch": "RAW_PATCH_TEXT"})).unwrap(),
+            wake_interval_ms: None,
             timeout_ms: None,
             max_output_bytes: None,
         },

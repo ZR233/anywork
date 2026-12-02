@@ -222,13 +222,16 @@ fn project_invocation(
                     .ok_or_else(|| ProjectionError::MissingToolResult(id.clone()))?;
                 ThreadToolState::Succeeded(crate::SucceededThreadTool::new(updated_at, output))
             }
-            TaskStatus::Failed => return Err(ProjectionError::MissingToolResult(id)),
-            TaskStatus::Running => {
+            TaskStatus::Failed | TaskStatus::TimedOut => {
+                return Err(ProjectionError::MissingToolResult(id));
+            }
+            TaskStatus::Queued => ThreadToolState::Queued(crate::QueuedThreadTool),
+            TaskStatus::Running | TaskStatus::Cancelling => {
                 let progress = progress
                     // The canonical item carries the completed preview as text; the live window shares its
                     // block and is materialized only here, at the projection boundary that has to encode it.
                     .map_or_else(String::new, |progress| progress.content().text());
-                if task.cancel_requested {
+                if task.cancel_requested || task.status == TaskStatus::Cancelling {
                     ThreadToolState::Cancelling(crate::CancellingThreadTool::new(progress))
                 } else if snapshot.permissions.values().any(|permission| {
                     permission.call_id == id && permission.state == PermissionState::Pending
@@ -272,13 +275,6 @@ fn project_invocation(
     if let Some(task) = task {
         invocation = invocation.with_task_id(task.id.clone());
     }
-    let wait = super::wait::project_wait(
-        Some(snapshot),
-        &id,
-        invocation.name(),
-        invocation.arguments(),
-        &state,
-    );
     items.push(ExecutionItem::new(
         super::order::tool_id(&id),
         crate::ItemStamp {
@@ -289,11 +285,7 @@ fn project_invocation(
             created_at,
             updated_at,
         },
-        ExecutionShape::Tool(
-            ThreadToolItem::new(invocation, state)
-                .with_wait(wait)
-                .with_execution(execution),
-        ),
+        ExecutionShape::Tool(ThreadToolItem::new(invocation, state).with_execution(execution)),
     ));
     Ok(items)
 }
@@ -386,6 +378,14 @@ fn terminal(delivery: &ToolDelivery, at: i64) -> Result<ThreadToolState, Project
             crate::ThreadToolFailure::new(
                 crate::ThreadToolFailureKind::Execution,
                 error.to_string(),
+            ),
+            Some(output),
+        )),
+        ToolOutcome::TimedOut => ThreadToolState::Failed(crate::FailedThreadTool::new(
+            at,
+            crate::ThreadToolFailure::new(
+                crate::ThreadToolFailureKind::TimedOut,
+                "Execution deadline elapsed; observed facts remain in the journal.".into(),
             ),
             Some(output),
         )),
@@ -503,7 +503,7 @@ mod tool_data_tests {
         ToolDelivery {
             target: Default::default(),
             call_id: "call:query".into(),
-            tool_id: "get_tool_task".into(),
+            tool_id: "task".into(),
             output: ToolOutput::new(ToolResult::new(data, content.clone())),
             delivered_context: content,
             outcome: ToolOutcome::Succeeded,
@@ -512,7 +512,7 @@ mod tool_data_tests {
     }
 
     #[test]
-    fn query_data_is_independent_of_inline_and_background_presentation() {
+    fn query_data_is_independent_of_model_presentation() {
         let data = json!({"task":{"id":"task:original","status":"succeeded"},
             "result":{"content":"original UTF-8 正文", "nextCursor":null}});
         for content in [
@@ -547,7 +547,7 @@ mod tool_data_tests {
                 ToolData::Value(json!({"execution":{"domain":"unrelated"}})),
                 vec![text("done")],
             );
-            result.tool_id = "exec_command".into();
+            result.tool_id = "exec".into();
             if let Some(domain) = domain {
                 result.output = result.output.with_details(json!({"execution":{
                     "domain":domain, "cwd":"/resolved/sub"
@@ -626,7 +626,7 @@ mod tool_data_tests {
             (proven, ToolOutcome::Cancelled, None),
         ] {
             let mut delivery = delivery(ToolData::Absent, vec![text("saved result")]);
-            delivery.tool_id = "exec".into();
+            delivery.tool_id = "run_code".into();
             delivery.output = delivery.output.with_details(details);
             delivery.outcome = outcome;
             let state = terminal(&delivery, 2)?;
@@ -695,17 +695,27 @@ mod tool_data_tests {
     #[test]
     fn stopped_tool_output_survives_product_bodies_budget_and_repair() -> anyhow::Result<()> {
         let data = json!({"observed": "partial-value-".repeat(8192)});
-        for outcome in [ToolOutcome::Cancelled, ToolOutcome::Interrupted] {
+        for outcome in [
+            ToolOutcome::Cancelled,
+            ToolOutcome::TimedOut,
+            ToolOutcome::Interrupted,
+        ] {
             let mut delivery = delivery(
                 ToolData::Value(data.clone()),
                 vec![text("observed before execution stopped")],
             );
-            delivery.tool_id = "exec_command".into();
+            delivery.tool_id = "run_code".into();
             delivery.outcome = outcome;
             let state = terminal(&delivery, 42)?;
             match (&delivery.outcome, &state) {
                 (ToolOutcome::Cancelled, ThreadToolState::Cancelled(_))
                 | (ToolOutcome::Interrupted, ThreadToolState::Interrupted(_)) => {}
+                (ToolOutcome::TimedOut, ThreadToolState::Failed(failed)) => {
+                    assert_eq!(
+                        failed.failure().kind(),
+                        crate::ThreadToolFailureKind::TimedOut
+                    );
+                }
                 _ => panic!("projection changed the execution outcome"),
             }
             let item = ExecutionItem::new(
@@ -719,7 +729,11 @@ mod tool_data_tests {
                     updated_at: 42,
                 },
                 ExecutionShape::Tool(ThreadToolItem::new(
-                    ThreadToolInvocation::new("call".into(), "exec_command".into(), "{}".into()),
+                    ThreadToolInvocation::new(
+                        "call".into(),
+                        "run_code".into(),
+                        r#"{"code":"return true"}"#.into(),
+                    ),
                     state,
                 )),
             );
@@ -757,8 +771,9 @@ mod tool_data_tests {
 
     #[test]
     fn tool_data_rust_fixture_survives_product_projection() {
-        // Synthetic author results pass through the production projection and
-        // Serialize implementation. Dart consumes the same wire fixtures.
+        // Saved legacy exec_command/write_stdin history remains readable after
+        // their executable registrations are retired. Dart shares this immutable
+        // wire fixture; it is not a current Native tool catalog.
         let cases = [
             (
                 "exec_nonzero",

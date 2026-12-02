@@ -6,12 +6,13 @@ use any_agent::{
         DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
         PreparedModelCall,
     },
-    thread::{AgentHost, ThreadError, ToolOutcome},
+    thread::{AgentHost, ThreadEffectBatch, ThreadError, ToolOutcome, TurnCompletion},
     tool::opaque::{Registration, ToolError},
 };
-use pl_agent_tool::ToolHandle;
+use anyhow::Context as _;
 use pl_tool::{
     binding::{ToolCallPolicy, prepare_registration},
+    lua::{LuaTool, TOOL_RUN_CODE},
     mcp::{
         McpConnector, McpResetScope, McpRuntime, McpRuntimeHandle, McpTurnLease,
         config::{EffectiveMcpServerConfig, McpExecutionContext, McpServerStatusKind},
@@ -20,8 +21,9 @@ use pl_tool::{
     },
     media::{RetainedToolMedia, ToolMedia, ToolMediaHost},
 };
+use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
-use tokio::sync::Notify;
+use tokio::{sync::Notify, task::JoinHandle};
 
 #[tokio::test]
 async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_new_calls()
@@ -44,20 +46,20 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
         let thread = AgentHost::start(
             "scope-change".into(),
             DynModelSession::new(FrozenResponse {
-                call: Some((
-                    "read_mcp_resource".into(),
-                    r#"{"server":"a","uri":"test://doc"}"#.into(),
+                call: Some(denied_resource_call(
+                    "read_mcp_resource",
+                    json!({"server":"a","uri":"test://doc"}),
                 )),
                 started: started.clone(),
                 release: release.clone(),
             }),
         )?;
         thread.register_tools(resources(&original)?).await?;
-        let running = {
+        let mut running = {
             let thread = thread.clone();
             tokio::spawn(async move { thread.run_turn(binding_host::turn("scope")).await })
         };
-        tokio::time::timeout(Duration::from_secs(10), started.notified()).await?;
+        wait_for_frozen_response(&started, &mut running).await?;
         let current_server = match change {
             Change::Target => {
                 config
@@ -92,9 +94,9 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
         let fresh = AgentHost::start(
             "fresh-scope".into(),
             DynModelSession::new(binding_host::Calls {
-                calls: [(
-                    "read_mcp_resource".into(),
-                    format!(r#"{{"server":"{current_server}","uri":"test://doc"}}"#),
+                calls: [program_call(
+                    "return tools.read_mcp_resource(args)",
+                    json!({"server":current_server,"uri":"test://doc"}),
                 )]
                 .into(),
                 requests: Default::default(),
@@ -107,16 +109,15 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
         drop((original, replacement));
         runtime.shutdown().await?;
         assert_eq!(outcome?.model_steps, 2);
-        assert!(effects.iter().flat_map(|effect| effect.deliveries.iter()).any(|delivery|
-            matches!(&delivery.outcome, ToolOutcome::Failed(error)
-                if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))));
+        assert_resource_revoked(&effects)?;
         fresh_outcome?;
         let delivery = fresh_effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
             .find(|delivery| delivery.tool_id == "read_mcp_resource")
             .expect("the new authorized call must deliver the received resource");
-        let received: serde_json::Value = delivery
+        assert!(matches!(delivery.outcome, ToolOutcome::Succeeded));
+        let received: Value = delivery
             .output
             .data()
             .expect("tool declares result data")
@@ -135,6 +136,69 @@ async fn target_effect_and_resource_assignment_changes_deny_old_calls_but_allow_
         }
     }
     Ok(())
+}
+
+fn program_call(code: impl Into<String>, args: Value) -> (String, String) {
+    (
+        TOOL_RUN_CODE.into(),
+        json!({"code":code.into(),"args":args,"wakeIntervalMs":-1}).to_string(),
+    )
+}
+
+fn denied_resource_call(name: &str, args: Value) -> (String, String) {
+    program_call(
+        format!(
+            r#"local ok, err = pcall(tools.{name}, args)
+               assert(not ok and type(err) == "table")
+               return err.code .. "\n" .. err.message"#,
+        ),
+        args,
+    )
+}
+
+fn assert_resource_revoked(effects: &[Arc<ThreadEffectBatch>]) -> anyhow::Result<()> {
+    let program = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .find(|delivery| delivery.tool_id == TOOL_RUN_CODE)
+        .context("missing committed result for the frozen Program")?;
+    assert!(
+        matches!(program.outcome, ToolOutcome::Succeeded),
+        "{:?}",
+        program.output.data()
+    );
+    let revoked = ThreadError::ToolPermissionRevoked;
+    let expected = format!("{}\n{revoked}", revoked.control_error_code());
+    assert_eq!(
+        program
+            .output
+            .data()
+            .and_then(|data| data["output"].as_str()),
+        Some(expected.as_str()),
+    );
+    // The owner rejects revoked authority before admitting a resource child.
+    assert_eq!(
+        program.output.details().unwrap()["nestedCallIds"],
+        json!([])
+    );
+    Ok(())
+}
+
+async fn wait_for_frozen_response(
+    started: &Notify,
+    running: &mut JoinHandle<Result<TurnCompletion, ThreadError>>,
+) -> anyhow::Result<()> {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            () = started.notified() => Ok(()),
+            outcome = running => {
+                outcome?.context("Turn failed before reaching the frozen model response")?;
+                anyhow::bail!("Turn completed before reaching the frozen model response");
+            }
+        }
+    })
+    .await
+    .context("frozen model response was not reached")?
 }
 
 #[derive(Debug)]
@@ -248,11 +312,12 @@ async fn ready(runtime: &McpRuntimeHandle, expected: &[&str]) -> anyhow::Result<
             updates.recv().await?;
         }
     })
-    .await?
+    .await
+    .with_context(|| format!("MCP lease did not publish servers {expected:?}"))?
 }
 
 fn resources(lease: &McpTurnLease) -> anyhow::Result<Vec<Registration>> {
-    McpResourceToolKind::all()
+    let business_tools = McpResourceToolKind::all()
         .iter()
         .map(|kind| {
             let definition = kind.definition();
@@ -263,12 +328,10 @@ fn resources(lease: &McpTurnLease) -> anyhow::Result<Vec<Registration>> {
             )?;
             let tool =
                 ThreadMcpResourceTool::new(lease.clone(), *kind, Arc::new(NoMedia), definition);
-            // Expose these host endpoints immediately so the fixture tests admission, not discovery.
-            Ok(prepared
-                .attach(ToolHandle::new(tool))
-                .with_authorization(lease.authorization()))
+            Ok(tool.registration(prepared))
         })
-        .collect()
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    Ok(binding_host::native_tools(LuaTool::new(), business_tools))
 }
 
 fn requests(root: &Path, id: &str) -> anyhow::Result<Vec<serde_json::Value>> {
@@ -298,25 +361,28 @@ async fn removed_or_disabled_resource_server_revokes_frozen_read_and_aggregate_l
         );
         let mut frozen = Vec::new();
         for (name, input) in [
-            ("read_mcp_resource", r#"{"server":"a","uri":"test://doc"}"#),
-            ("list_mcp_resources", "{}"),
+            (
+                "read_mcp_resource",
+                json!({"server":"a","uri":"test://doc"}),
+            ),
+            ("list_mcp_resources", json!({})),
         ] {
             let started = Arc::new(Notify::new());
             let release = Arc::new(Notify::new());
             let thread = AgentHost::start(
                 format!("{name}-{disable}"),
                 DynModelSession::new(FrozenResponse {
-                    call: Some((name.into(), input.into())),
+                    call: Some(denied_resource_call(name, input)),
                     started: started.clone(),
                     release: release.clone(),
                 }),
             )?;
             thread.register_tools(resources(&original)?).await?;
-            let running = {
+            let mut running = {
                 let thread = thread.clone();
                 tokio::spawn(async move { thread.run_turn(binding_host::turn("frozen")).await })
             };
-            tokio::time::timeout(Duration::from_secs(10), started.notified()).await?;
+            wait_for_frozen_response(&started, &mut running).await?;
             frozen.push((thread, release, running));
         }
         if disable {
@@ -343,9 +409,7 @@ async fn removed_or_disabled_resource_server_revokes_frozen_read_and_aggregate_l
         runtime.shutdown().await?;
         for (outcome, effects) in outcomes {
             assert_eq!(outcome?.model_steps, 2);
-            assert!(effects.iter().flat_map(|effect| effect.deliveries.iter()).any(|delivery|
-                matches!(&delivery.outcome, ToolOutcome::Failed(error)
-                    if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))));
+            assert_resource_revoked(&effects)?;
         }
         for id in ["a", "b"] {
             assert!(
@@ -385,7 +449,10 @@ async fn identical_transport_reset_rejects_frozen_thread_calls_not_yet_admitted(
     let thread = AgentHost::start(
         "unchanged-authorization".into(),
         DynModelSession::new(FrozenResponse {
-            call: Some((name.clone(), r#"{"mode":"success"}"#.into())),
+            call: Some(program_call(
+                format!("return mcp.call({name:?}, args_json)"),
+                json!({"mode":"success"}),
+            )),
             started: started.clone(),
             release: release.clone(),
         }),
@@ -394,24 +461,28 @@ async fn identical_transport_reset_rejects_frozen_thread_calls_not_yet_admitted(
         let definition = lease.tools()[0].definition()?;
         let prepared = prepare_registration(&name, &definition, ToolCallPolicy::DirectOnly)?;
         let tool = ThreadMcpTool::new(lease.clone(), &name, Arc::new(NoMedia))?;
-        Ok(prepared
-            .attach(ToolHandle::new(tool))
-            .with_authorization(lease.authorization()))
+        Ok(tool.registration(prepared))
     };
     thread
-        .register_tools(vec![registration(&original)?])
+        .register_tools(binding_host::native_tools(
+            LuaTool::new(),
+            [registration(&original)?],
+        ))
         .await?;
-    let running = {
+    let mut running = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(binding_host::turn("transport")).await })
     };
-    tokio::time::timeout(Duration::from_secs(10), started.notified()).await?;
+    wait_for_frozen_response(&started, &mut running).await?;
     runtime.reset(McpResetScope::All, config).await?;
     let replacement = ready(&runtime, &["a"]).await?;
     assert_ne!(original.generation(), replacement.generation());
     assert!(original.authorization() == replacement.authorization());
     thread
-        .register_tools(vec![registration(&replacement)?])
+        .register_tools(binding_host::native_tools(
+            LuaTool::new(),
+            [registration(&replacement)?],
+        ))
         .await?;
     release.notify_one();
     let outcome = running.await?;
@@ -424,10 +495,9 @@ async fn identical_transport_reset_rejects_frozen_thread_calls_not_yet_admitted(
         effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
-            .any(
-                |delivery| matches!(&delivery.outcome, ToolOutcome::Failed(error)
-            if error.source.to_string().contains("unavailable"))
-            ),
+            .any(|delivery| delivery.tool_id == name
+                && matches!(&delivery.outcome, ToolOutcome::Failed(error)
+                    if error.source.to_string().contains("unavailable"))),
         "a frozen model plan is not an accepted MCP request and must observe reset's admission fence"
     );
     let requests = requests(root.path(), "a")?;

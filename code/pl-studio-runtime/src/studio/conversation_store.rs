@@ -220,6 +220,22 @@ impl ConversationStore {
             .await
     }
 
+    pub(crate) async fn wait_with_confirmed_current<T>(
+        &self,
+        handle: &any_agent::thread::AgentHost,
+        operation: impl Future<Output = T>,
+    ) -> Result<T, crate::agent_host::current_writer::CurrentFailure> {
+        let writer = self.state.lock().await.registered_current_writer();
+        match writer {
+            Some(writer) => {
+                writer
+                    .wait_with_confirmed_current(handle.runtime_epoch(), operation)
+                    .await
+            }
+            None => Ok(operation.await),
+        }
+    }
+
     pub(crate) async fn flush_current(
         &self,
         epoch: any_agent::thread::current::RuntimeEpoch,

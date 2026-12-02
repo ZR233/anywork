@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use any_agent::{
-    Agent, AgentHost, CommittedEvents, ModelStepLimit, ThreadError, TurnOutcome, TurnState,
+    AgentHost, CommittedEvents, ModelStepLimit, ThreadError, TurnOutcome, TurnState,
     TurnStreamError, TurnStreamItem, WakePolicy,
     context::{ContextContent, OpaquePayload},
     model::{
@@ -16,7 +16,7 @@ use any_agent::{
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
 
-use super::{DEADLINE, MODEL, target};
+use super::{DEADLINE, MODEL, native_program, target};
 
 async fn snapshot_when(
     host: &AgentHost,
@@ -71,20 +71,17 @@ async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
         ),
         Step::prompt(
             Protocol::ResponsesHttp,
-            ACTIVE,
-            1,
-            Reply::Sse(responses_text("old finished", "old-final", MODEL)),
-        ),
-        Step::prompt(
-            Protocol::ResponsesHttp,
             WITH_DRIVER,
-            2,
+            1,
             Reply::Sse(responses_text("new finished", "new-final", MODEL)),
         ),
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let (_, mut commits) = host.observe();
     let _active = agent.prompt(ACTIVE).stream().await.unwrap();
@@ -128,7 +125,7 @@ async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
     first.release();
     let old_turn = next_finished_turn(&mut commits).await;
     assert_eq!(old_turn.state, TurnState::Finished(TurnOutcome::Completed));
-    assert_eq!(old_turn.model_steps, 2);
+    assert_eq!(old_turn.model_steps, 1);
     let settled = snapshot_when(host, |snapshot| snapshot.execution.is_none()).await;
     assert_eq!(
         settled.inputs.as_ref(),
@@ -151,8 +148,8 @@ async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
     );
     agent.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
-    assert_eq!(requests.len(), 3);
-    let request = requests[2].body.to_string();
+    assert_eq!(requests.len(), 2);
+    let request = requests[1].body.to_string();
     assert!(
         request.contains(WITHOUT_DRIVER)
             && request.contains(WITH_DRIVER)
@@ -181,7 +178,10 @@ async fn cancel_execution_stops_only_the_named_running_execution() {
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let (_, mut commits) = host.observe();
     let _running = agent.prompt("running").stream().await.unwrap();
@@ -216,7 +216,10 @@ async fn cancel_execution_stops_only_the_named_running_execution() {
 #[tokio::test]
 async fn releasing_admission_keeps_a_user_pause() {
     let fixture = FixtureServer::start(Vec::new()).await.unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let hold = host.hold_turn_admission().await.unwrap();
     let result = host
@@ -298,7 +301,10 @@ async fn two_waiting_inputs_keep_their_own_candidate_failures() {
     )])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let mut active = agent.prompt(active).stream().await.unwrap();
     tokio::time::timeout(DEADLINE, stage.wait_reached())
@@ -383,7 +389,10 @@ async fn check_queued_candidate_loss(loss: CandidateLoss) {
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let mut active = agent.prompt(ACTIVE).stream().await.unwrap();
     tokio::time::timeout(DEADLINE, stage.wait_reached())
@@ -426,7 +435,7 @@ async fn check_queued_candidate_loss(loss: CandidateLoss) {
                 wait_for_model_before_input: false,
                 model_context_revision: None,
                 tools: Some(RuntimeTools {
-                    registrations: Vec::new(),
+                    registrations: native_program::controls(Vec::new()),
                     binding: RuntimeBinding::new(()),
                     facts: Vec::new(),
                 }),

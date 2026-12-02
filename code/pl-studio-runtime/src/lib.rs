@@ -112,7 +112,6 @@ pub use worker_assets::RemoteHelperSource;
 pub use any_agent::model::ModelRecoveryPhase;
 pub(crate) use pl_model::completion::{
     AttachmentModality, InferenceModelObservation, InferenceTiming, MessageContent, MessageRole,
-    ToolSpec,
 };
 pub use pl_model::completion::{
     InferenceBillingRecord, Message, MessagePresentation, ModelContextItem, ToolResultRecord,
@@ -148,8 +147,6 @@ pub use pl_tool::mcp::{McpAvailabilityDescriptor, McpHealthSnapshot, McpServerDe
 pub(crate) use pl_tool::request_user_input::UserQuestionOption;
 pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};
 pub use pl_tool::todo::{TodoItem, TodoListSnapshot, TodoStatus};
-
-mod programmatic;
 
 pub mod plan_tool;
 

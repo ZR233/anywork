@@ -5,7 +5,9 @@
 pub mod input;
 mod observation;
 pub mod output;
+mod proc;
 pub mod state;
+pub use proc::*;
 
 pub use observation::*;
 pub use pl_output::TruncatedOutput;
@@ -20,11 +22,11 @@ pub const MAX_MODEL_BODY_BYTES: usize = 64 * 1024;
 #[derive(Debug)]
 pub struct ProcessRequest {
     pub command: String,
-    /// False selects null-device stdin; true retains a writable pipe for ProcessInput.
+    /// False selects null-device stdin; true retains a writable pipe for proc.write.
     pub interactive: bool,
     pub cwd: Option<PathBuf>,
     pub domain: Option<String>,
-    pub timeout: Duration,
+    pub timeout: Option<Duration>,
     pub max_output_bytes: usize,
     pub cancellation: CancellationToken,
 }
@@ -38,40 +40,5 @@ pub trait ProcessExecutor: Send + Sync + 'static {
     fn run(
         &self,
         request: ProcessRequest,
-    ) -> impl Future<Output = Result<CommandOutputSnapshot, Self::Error>> + Send;
-}
-
-#[derive(Debug)]
-pub struct InputRequest<T> {
-    pub target: T,
-    pub chars: String,
-    pub close_stdin: bool,
-    pub max_output_bytes: usize,
-    pub cancellation: CancellationToken,
-}
-
-/// A host-authorized live process, or a terminal EOF observation with no send.
-#[derive(Debug)]
-pub enum InputTarget<T> {
-    Live(T),
-    Terminal { status: String },
-}
-
-/// Resolves caller-visible receipts through the owning host and uses the same
-/// process owner as exec. The opaque target is not a task record or a physical
-/// filename that callers can synthesize.
-pub trait ProcessInput: Send + Sync + 'static {
-    type Target: Send + 'static;
-    type Error: Error + Send + Sync + 'static;
-
-    fn resolve(
-        &self,
-        receipt: &str,
-        terminal_eof: bool,
-    ) -> Result<InputTarget<Self::Target>, Self::Error>;
-
-    fn write(
-        &self,
-        request: InputRequest<Self::Target>,
     ) -> impl Future<Output = Result<CommandOutputSnapshot, Self::Error>> + Send;
 }

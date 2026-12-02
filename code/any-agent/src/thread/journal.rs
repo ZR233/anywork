@@ -251,10 +251,8 @@ impl ThreadEffectBatch {
             .to_vec()
             .into();
         // Delivered results leave resident state independently of each other, so identify the
-        // changed entries instead of relying on a retained prefix. A result is exported once under
-        // its call identity; a repair supplements the already-committed *context* record the model
-        // reads instead of re-exporting the delivery, so a call identity never appears twice in the
-        // journal and the result keeps its single identity.
+        // changed entries instead of relying on a retained prefix. Each terminal delivery is
+        // exported once under its call identity. Resource repairs have their own effect field.
         let exported_deliveries = previous
             .deliveries
             .iter()

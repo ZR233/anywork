@@ -126,7 +126,9 @@ async fn observe(
 
 #[tokio::test]
 async fn resolved_transfer_and_resident_are_distinct_cuts_and_restart_keeps_the_resident_version() {
-    let thread = AgentHost::start_current("collection".into(), None).unwrap();
+    let thread = crate::support::start_current("collection".into(), None)
+        .await
+        .unwrap();
     let capture = Capture::default();
     thread
         .attach_history(HistorySinkHandle::new(capture.clone()))
@@ -174,10 +176,11 @@ async fn resolved_transfer_and_resident_are_distinct_cuts_and_restart_keeps_the_
         .await
         .unwrap();
     thread.close().await.unwrap();
-    let reopened = AgentHost::restore_current(
+    let reopened = crate::support::restore_current(
         serde_json::from_slice(&serde_json::to_vec(&current).unwrap()).unwrap(),
         None,
     )
+    .await
     .unwrap();
     assert_eq!(reopened.snapshot().interactions["b"], pending_b);
     reopened.close().await.unwrap();
@@ -210,13 +213,14 @@ impl ModelSession for Streaming {
 async fn token_observations_terminal_usage_and_durable_ack_keep_the_resource_version() {
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     let release = CancellationToken::new();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "tokens".into(),
         DynModelSession::new(Streaming {
             progress: sender,
             release: release.clone(),
         }),
     )
+    .await
     .unwrap();
     let capture = Capture::default();
     thread
@@ -271,7 +275,6 @@ async fn token_observations_terminal_usage_and_durable_ack_keep_the_resource_ver
 #[derive(Debug)]
 struct ControlledTool {
     permission: bool,
-    reveal_hidden: bool,
     release: CancellationToken,
     executions: Arc<AtomicUsize>,
 }
@@ -318,11 +321,7 @@ impl pl_agent_tool::Tool for ControlledTool {
         } else {
             output.with_interaction(OpaquePayload::text("original question"))
         };
-        Ok(if self.reveal_hidden {
-            output.with_revealed_tools(vec!["hidden".into()])
-        } else {
-            output
-        })
+        Ok(output)
     }
 }
 
@@ -346,64 +345,34 @@ impl ModelSession for CountingModel {
     }
 }
 
-#[derive(Clone, Copy)]
-enum ToolMode {
-    Foreground,
-    Reveal,
-}
-
-async fn tool_thread(
-    permission: bool,
-) -> (AgentHost, CancellationToken, Arc<AtomicUsize>, Capture) {
-    tool_thread_with_mode(permission, ToolMode::Foreground).await
-}
-
-async fn tool_thread_with_mode(
-    permission: bool,
-    mode: ToolMode,
-) -> (AgentHost, CancellationToken, Arc<AtomicUsize>, Capture) {
+async fn tool_thread() -> (AgentHost, CancellationToken, Arc<AtomicUsize>, Capture) {
     let (model, _) = ScriptedModel::new(&["controlled"]);
     let capture = Capture::default();
     let model = CountingModel {
         inner: model,
         executed: capture.provider_calls.clone(),
     };
-    let thread = AgentHost::start("tool".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("tool".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let release = CancellationToken::new();
     let executions = Arc::new(AtomicUsize::new(0));
     thread
         .attach_history(HistorySinkHandle::new(capture.clone()))
         .await
         .unwrap();
-    let registration = prepare_text("controlled", "controlled")
-        .unwrap()
-        .attach(RuntimeTool::new(ControlledTool {
-            permission,
-            reveal_hidden: matches!(mode, ToolMode::Reveal),
-            release: release.clone(),
-            executions: executions.clone(),
-        }));
-    let mut registrations = vec![match mode {
-        ToolMode::Foreground => registration.with_interactions().foreground_coexisting(),
-        ToolMode::Reveal => registration
-            .with_interactions()
-            .with_tool_discovery()
-            .foreground_coexisting(),
-    }];
-    if matches!(mode, ToolMode::Reveal) {
-        registrations.push(
-            prepare_text("hidden", "hidden")
+    thread
+        .register_tools(crate::native_program::controls(vec![
+            prepare_text("controlled", "controlled")
                 .unwrap()
                 .attach(RuntimeTool::new(ControlledTool {
-                    permission: false,
-                    reveal_hidden: false,
+                    permission: true,
                     release: release.clone(),
                     executions: executions.clone(),
-                }))
-                .deferred(),
-        );
-    }
-    thread.register_tools(registrations).await.unwrap();
+                })),
+        ]))
+        .await
+        .unwrap();
     thread
         .step(StepInput {
             turn_id: "tool-turn".into(),
@@ -417,48 +386,12 @@ async fn tool_thread_with_mode(
 }
 
 #[tokio::test]
-async fn successful_completion_commits_discovery_together_with_its_interaction() {
-    let (thread, release, executions, capture) =
-        tool_thread_with_mode(false, ToolMode::Reveal).await;
-    release.cancel();
-    thread
-        .execute_tool("tool-turn-controlled".into(), CancellationToken::new())
-        .await
-        .unwrap();
-    let committed = thread.snapshot();
-    assert_eq!(committed.interaction_collection_revision, 1);
-    assert_eq!(committed.interactions.len(), 1);
-    assert_eq!(committed.discovered_tools.len(), 1);
-    assert_eq!(committed.discovered_tools[0].tool_id, "hidden");
-    assert_eq!(
-        capture.last().state.discovered_tools,
-        committed.discovered_tools
-    );
-    thread.reveal_tools(vec![]).await.unwrap();
-    assert_eq!(
-        thread.snapshot().discovered_tools,
-        committed.discovered_tools
-    );
-
-    assert_eq!(executions.load(Ordering::SeqCst), 1);
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
 async fn permission_record_changes_and_actual_task_pruning_advance_the_joint_collection() {
-    let (thread, release, _, capture) = tool_thread(true).await;
-    let execution = {
-        let thread = thread.clone();
-        tokio::spawn(async move {
-            thread
-                .execute_tool("tool-turn-controlled".into(), CancellationToken::new())
-                .await
-        })
-    };
+    let (thread, release, _, capture) = tool_thread().await;
     let pending = observe(&thread, |snapshot| !snapshot.permissions.is_empty()).await;
     assert_eq!(pending.interaction_collection_revision, 1);
     let resolution = PermissionResolution {
-        id: "permission:tool-turn-controlled".into(),
+        id: pending.permissions.keys().next().unwrap().clone(),
         expected_revision: 1,
         decision: PermissionDecision::Allow,
         payload: Some(OpaquePayload::text("approved")),
@@ -479,9 +412,12 @@ async fn permission_record_changes_and_actual_task_pruning_advance_the_joint_col
         .unwrap();
     assert_eq!(thread.snapshot().interaction_collection_revision, 2);
     release.cancel();
-    execution.await.unwrap().unwrap();
+    thread
+        .wait_task("task:tool-turn-controlled", CancellationToken::new())
+        .await
+        .unwrap();
     let transfer = capture.last();
-    assert_eq!(transfer.state.interaction_collection_revision, 2);
+    assert_eq!(transfer.state.interaction_collection_revision, 3);
     assert_eq!(thread.snapshot().interaction_collection_revision, 3);
     assert!(thread.snapshot().permissions.is_empty());
     let mut current_state = transfer.state.clone();

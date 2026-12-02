@@ -75,7 +75,12 @@ pub(super) fn verify(
     let call_id = format!("{}-{label}", flow.prefix);
     // Capture before the actual send, not after a later wait/status query.
     match flow.raw(label, "send_message", arguments.clone()) {
-        Err(Stop::Call(mut decision)) => {
+        Err(Stop::Call(mut decision))
+            if decision
+                .call
+                .as_ref()
+                .is_some_and(|call| call.id == call_id) =>
+        {
             decision.receipt = Some(
                 serde_json::to_value(Dispatch {
                     call_id,

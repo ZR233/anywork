@@ -18,7 +18,8 @@ use pl_studio_runtime::{
 };
 use serde_json::json;
 use support::{
-    Environment, completed, prompt_step, receipt, submit, text_reply, tool_output, tool_reply,
+    Environment, completed, program_reply, prompt_step, receipt, submit, text_reply, tool_output,
+    tool_reply,
 };
 
 fn after(steps: &mut Vec<Step>, call: &str, marker: &str, reply: pl_provider_fixture::Reply) {
@@ -45,7 +46,7 @@ fn script() -> Vec<Step> {
         &mut steps,
         "empty-discovery",
         "refresh_mcp",
-        tool_reply("refresh_mcp", "empty-refresh", json!({})),
+        program_reply("refresh_mcp", "empty-refresh", json!({})),
     );
     after(
         &mut steps,
@@ -56,7 +57,7 @@ fn script() -> Vec<Step> {
     steps.push(prompt_step(
         "invalid",
         steps.len(),
-        tool_reply(
+        support::program_error_reply(
             "refresh_mcp",
             "invalid-refresh",
             json!({"threadId":"another-thread"}),
@@ -71,7 +72,7 @@ fn script() -> Vec<Step> {
     steps.push(prompt_step(
         "refresh-live",
         steps.len(),
-        tool_reply("refresh_mcp", "live-refresh", json!({})),
+        program_reply("refresh_mcp", "live-refresh", json!({})),
     ));
     after(
         &mut steps,
@@ -82,7 +83,7 @@ fn script() -> Vec<Step> {
     steps.push(prompt_step(
         "refresh-disk",
         steps.len(),
-        tool_reply("refresh_mcp", "disk-refresh", json!({})),
+        program_reply("refresh_mcp", "disk-refresh", json!({})),
     ));
     after(
         &mut steps,
@@ -299,13 +300,12 @@ fn reconnect_script() -> Vec<Step> {
             "remains unavailable",
         ),
     ] {
-        steps.push(prompt_step(
-            phase,
-            steps.len(),
-            tool_reply("reconnect_mcp", phase, input),
-        ));
-        // The fixture selects the real declaration/binding before calling it.
-        // Keep the same terminal outcome and error checks across that round trip.
+        let reply = if phase == "reconnect" {
+            program_reply("reconnect_mcp", phase, input)
+        } else {
+            support::program_error_reply("reconnect_mcp", phase, input)
+        };
+        steps.push(prompt_step(phase, steps.len(), reply));
         after(
             &mut steps,
             phase,

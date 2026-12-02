@@ -39,6 +39,59 @@ use calls::{CallRegistry, Disposition};
 const SERVER_NAME: &str = "anywork";
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
 
+/// Trace only typed command facts from the original reply page, without its contents.
+fn command_task_query_evidence(arguments: &Value, reply: &Value) -> Option<Value> {
+    let task = reply.get("task")?;
+    if task["toolId"] != pl_tool::exec::TOOL_EXEC {
+        return None;
+    }
+    let archive_error_present = reply["archiveError"].is_string();
+    let result = reply.get("result").and_then(|page| {
+        let content = page["content"].as_str()?;
+        Some(serde_json::json!({
+            "format": page["format"],
+            "version": page["version"],
+            "nextCursor": page["nextCursor"],
+            "totalBytes": page["totalBytes"],
+            "contentBytes": content.len(),
+        }))
+    });
+    let terminal = (|| {
+        let page = reply.get("result")?;
+        let content = page["content"].as_str()?;
+        if archive_error_present
+            || arguments["resultCursor"] != 0
+            || page["format"] != "pl.host.tool-result"
+            || page["version"] != 1
+            || !page.get("nextCursor")?.is_null()
+            || page["totalBytes"].as_u64()? != content.len() as u64
+        {
+            return None;
+        }
+        let original: HostResult = serde_json::from_str(content).ok()?;
+        let process: pl_tool::command::ProcessResult =
+            serde_json::from_value(original.result.data()?.clone()).ok()?;
+        if task["taskId"] != process.info.pid {
+            return None;
+        }
+        Some(serde_json::json!({
+            "isError": original.is_error,
+            "pid": process.info.pid,
+            "status": process.info.status,
+            "code": process.info.code,
+            "signal": process.info.signal,
+            "cancelRequested": process.info.cancel_requested,
+            "errorCode": process.error.map(|error| error.code),
+        }))
+    })();
+    Some(serde_json::json!({
+        "task": {"taskId": task["taskId"], "status": task["status"]},
+        "archiveErrorPresent": archive_error_present,
+        "result": result,
+        "terminal": terminal,
+    }))
+}
+
 /// All references held by the protocol callback are weak with respect to its owner.
 pub(crate) async fn prepare_open(
     owner: &SessionRuntime,
@@ -184,7 +237,7 @@ async fn workspace_instructions(
          These host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
          Use anywork_view_image for images when present. \
-         Use anywork_exec_command for directory listing, file reading, and search when enabled. \
+         Use anywork_exec for directory listing, file reading, and search when enabled. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
          Use anywork_wait and anywork_get_tool_task to read results, not another prompt's automatic delivery. \
          Tool permissions are not an OS sandbox and cannot disable the external agent's own host tools.\n",
@@ -1573,20 +1626,22 @@ impl HostTools for Handler {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(HostError::Closed),
         }?;
-        let evidence_result = match &outcome {
-            HostCallOutcome::Direct(result) => Some(result),
+        let (evidence_result, pending_task) = match &outcome {
+            HostCallOutcome::Direct(result) => (Some(result), None),
             HostCallOutcome::Accepted(call) => match &call.state {
                 HostCallState::Complete(result) | HostCallState::AwaitingInteraction(result) => {
-                    Some(result)
+                    (Some(result), None)
                 }
-                HostCallState::Cancelled { partial_result } => partial_result.as_ref(),
-                _ => None,
+                HostCallState::Cancelled { partial_result } => (partial_result.as_ref(), None),
+                HostCallState::Pending => (None, Some(call.call_id.as_str())),
+                HostCallState::Failed(_) => (None, None),
             },
         };
-        if let (Some((arguments, host_call_id)), Some(result)) = (evidence, evidence_result) {
-            let content_summary: Vec<_> = result
-                .result
-                .content()
+        if let Some((arguments, host_call_id)) = evidence
+            && (evidence_result.is_some() || pending_task.is_some())
+        {
+            let content_summary: Vec<_> = evidence_result
+                .map_or(&[][..], |result| result.result.content())
                 .iter()
                 .map(|content| match content {
                     HostContent::Text(text) => {
@@ -1597,14 +1652,25 @@ impl HostTools for Handler {
                     }
                 })
                 .collect();
-            let is_sensitive = continued
-                || matches!(
-                    request.tool_id.as_str(),
-                    "anywork_request_user_input"
-                        | "anywork_plan_transition"
-                        | "anywork_interaction_status"
-                        | "anywork_get_tool_task"
-                );
+            let data = pending_task.map_or_else(
+                || {
+                    let data = evidence_result.and_then(|result| result.result.data())?;
+                    match (continued, request.tool_id.as_str()) {
+                        (true, _)
+                        | (
+                            _,
+                            "anywork_request_user_input"
+                            | "anywork_plan_transition"
+                            | "anywork_interaction_status",
+                        ) => None,
+                        (_, "anywork_get_tool_task") => {
+                            command_task_query_evidence(&arguments, data)
+                        }
+                        _ => Some(data.clone()),
+                    }
+                },
+                |task_id| Some(serde_json::json!({"taskId": task_id, "status": "running"})),
+            );
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
@@ -1615,9 +1681,9 @@ impl HostTools for Handler {
                     "hostCallId": host_call_id,
                     "toolId": request.tool_id,
                     "arguments": arguments,
-                    "data": if is_sensitive { None } else { result.result.data() },
+                    "data": data,
                     "content": content_summary,
-                    "isError": result.is_error,
+                    "isError": evidence_result.is_some_and(|result| result.is_error),
                 }),
                 "host_mcp_call_result"
             );
@@ -2001,6 +2067,66 @@ mod tests {
                 serde_json::from_str(record).context("host call evidence JSON")
             })
             .collect()
+    }
+
+    #[test]
+    fn command_query_evidence_reads_the_original_terminal_page_without_logging_its_body()
+    -> Result<()> {
+        let private_text = "private command output";
+        let task_id = "task:process-1";
+        let original = pl_studio_mcp::HostResult::json(
+            json!({
+                "pid": task_id,
+                "domain": "workspace",
+                "status": "failed",
+                "elapsedMs": 10,
+                "cancelRequested": true,
+                "code": null,
+                "signal": null,
+                "stdout": private_text,
+                "stderr": "",
+                "stdoutTruncated": false,
+                "stderrTruncated": false,
+                "error": {"code": "cancelled", "message": "private failure detail"},
+            }),
+            true,
+        );
+        let content = serde_json::to_string(&original)?;
+        let arguments = json!({"taskId": task_id, "resultCursor": 0});
+        let mut reply = json!({
+            "task": {"taskId": task_id, "status": "cancelled", "toolId": "exec"},
+            "result": {
+                "format": "pl.host.tool-result",
+                "version": 1,
+                "content": content,
+                "totalBytes": content.len(),
+                "nextCursor": null,
+            },
+        });
+        let evidence = super::command_task_query_evidence(&arguments, &reply)
+            .context("original command evidence")?;
+        assert_eq!(
+            evidence["terminal"],
+            json!({
+                "pid": task_id,
+                "isError": true,
+                "status": "failed",
+                "code": null,
+                "signal": null,
+                "cancelRequested": true,
+                "errorCode": "cancelled",
+            })
+        );
+        assert_eq!(evidence["archiveErrorPresent"], false);
+        assert_eq!(evidence["result"]["contentBytes"], content.len());
+        assert!(!evidence.to_string().contains(private_text));
+        assert!(!evidence.to_string().contains("private failure detail"));
+
+        reply["result"]["nextCursor"] = json!(content.len());
+        let incomplete = super::command_task_query_evidence(&arguments, &reply)
+            .context("partial command evidence")?;
+        assert!(incomplete["terminal"].is_null());
+        Ok(())
     }
 
     fn check_evidence(
@@ -2548,42 +2674,62 @@ mod tests {
     async fn native_transfer_uses_the_thread_factory_registration_and_authoritative_result()
     -> Result<()> {
         use any_agent::{
+            context::ContextContent,
             model::{
                 DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
                 ModelToolCall, PreparedModelCall,
             },
-            thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome},
+            thread::{
+                AgentHost, ModelStepLimit, ToolOutcome, TurnInput, TurnOutcome, task::TaskKind,
+            },
         };
-        struct TransferModel(Value);
+        struct TransferModel(Option<Value>);
         impl ModelSession for TransferModel {
             async fn prepare(
                 &mut self,
                 request: ModelRequest,
             ) -> Result<PreparedModelCall, ModelError> {
-                assert!(
-                    request
-                        .tools
-                        .iter()
-                        .any(|tool| tool.tool_id == "transfer_file")
-                );
-                let arguments = any_agent::context::OpaquePayload::new(
-                    "application/json",
-                    1,
-                    self.0.to_string(),
-                )
-                .expect("valid input");
+                let mut tools: Vec<_> = request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.tool_id.as_str())
+                    .collect();
+                tools.sort_unstable();
+                assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+                let (tool_calls, content) = match self.0.take() {
+                    Some(args) => (
+                        vec![ModelToolCall {
+                            call_id: "transfer-program".into(),
+                            tool_id: "run_code".into(),
+                            arguments: any_agent::context::OpaquePayload::new(
+                                "application/json",
+                                1,
+                                json!({
+                                    "code": "return tools.transfer_file(args)",
+                                    "args": args,
+                                    "wakeIntervalMs": -1,
+                                })
+                                .to_string(),
+                            )
+                            .expect("valid input"),
+                            presentation_contract: None,
+                            rejection: None,
+                        }],
+                        vec![],
+                    ),
+                    None => (
+                        vec![],
+                        vec![ContextContent::Text {
+                            text: "Transfer finished".into(),
+                        }],
+                    ),
+                };
                 Ok(PreparedModelCall::new(async move {
                     Ok(ModelStepOutput {
                         attempt_id: request.attempt_id,
                         base_context_revision: request.context.revision,
-                        tool_calls: vec![ModelToolCall {
-                            call_id: "transfer".into(),
-                            tool_id: "transfer_file".into(),
-                            arguments,
-                            presentation_contract: None,
-                            rejection: None,
-                        }],
-                        content: vec![],
+                        tool_calls,
+                        content,
                         turn_action: Default::default(),
                         private_context: None,
                         usage: Default::default(),
@@ -2604,22 +2750,44 @@ mod tests {
             crate::studio::thread_factory::bind_native_transfer(
                 &mut registrations, binding, any_agent::tool::opaque::ToolAuthorization::unique(),
             )?;
-            let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(json!({
+            registrations.push(pl_tool::lua::LuaTool::new().registration()?);
+            registrations.push(any_agent::control::discover_tools::register()?);
+            registrations.push(any_agent::control::task_control::register()?);
+            let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(Some(json!({
                 "action": "start", "source": {"kind":"attached_source", "authorization_id":id},
                 "destination": {"domain":"workspace", "path":"native-delivery.txt"},
-            }))))?;
+            })))))?;
             let outcome = async {
                 host.register_tools(registrations).await?;
-                host.step(StepInput { turn_id: "native-transfer".into(), attempt_id: "start".into(), content: vec![],
-                    cancellation: CancellationToken::new() }).await?;
-                let value = match host.execute_tool("transfer".into(), CancellationToken::new()).await? {
-                    ToolDispatch::Completed(result) => result.data().cloned().context("Native transfer receipt")?,
-                    ToolDispatch::Running(task) => {
-                        let result = host.wait_task(&task.id, CancellationToken::new()).await?;
-                        ensure!(matches!(result.outcome, ToolOutcome::Succeeded), "Native transfer failed: {:?}", result.outcome);
-                        result.output.data().cloned().context("Native transfer receipt")?
-                    }
+                let turn = host.run_turn(TurnInput {
+                    turn_id: "native-transfer".into(),
+                    attempt_prefix: "start".into(),
+                    content: vec![ContextContent::Text { text: "Transfer the authorized file".into() }],
+                    max_model_steps: ModelStepLimit::Limited(std::num::NonZeroU32::new(3).unwrap()),
+                    cancellation: CancellationToken::new(),
+                }).await?;
+                ensure!(turn.outcome == TurnOutcome::Completed && turn.model_steps == 2);
+                let snapshot = host.snapshot();
+                let tasks = || snapshot.tasks.values().chain(snapshot.terminal_tasks.iter());
+                let program = tasks().find(|task| task.kind == TaskKind::Program)
+                    .context("Native transfer program")?;
+                let receipts = crate::test_fixture_binding_host::program_receipts(&snapshot.context);
+                let [(call, receipt)] = receipts.as_slice() else {
+                    anyhow::bail!("expected one Native transfer Program receipt");
                 };
+                ensure!(*call == "transfer-program" && receipt["id"] == program.id);
+                let reports = crate::test_fixture_binding_host::program_reports(&snapshot.context);
+                let [report] = reports.as_slice() else {
+                    anyhow::bail!("expected one Native transfer Program completion");
+                };
+                ensure!(report.source_id == program.id && report.event["id"] == program.id);
+                ensure!(!report.content.is_empty());
+                let transfer = tasks().find(|task| {
+                    task.tool_id == "transfer_file" && task.origin_program_id.as_deref() == Some(program.id.as_str())
+                }).context("Transfer invocation owned by the program")?;
+                let result = host.wait_task(&transfer.id, CancellationToken::new()).await?;
+                ensure!(matches!(result.outcome, ToolOutcome::Succeeded), "Native transfer failed: {:?}", result.outcome);
+                let value = result.output.data().context("Native transfer receipt")?;
                 ensure!(value["bytes"] == bytes.len().to_string());
                 ensure!(tokio::fs::read(h.root.join("native-delivery.txt")).await? == bytes);
                 Ok::<_, anyhow::Error>(())
@@ -3493,12 +3661,13 @@ mod tests {
             let config = h.config.clone();
             let catalog = peer.request("tools/list", json!({})).await?;
             let catalog = catalog["result"]["tools"].as_array().context("catalog")?;
-            ensure!(catalog.iter().any(|tool| tool["name"] == "anywork_exec_command"));
+            ensure!(catalog.iter().any(|tool| tool["name"] == "anywork_exec"));
             ensure!(!catalog.iter().any(|tool| {
                 matches!(
                     tool["name"].as_str(),
                     Some(
-                        "anywork_exec"
+                        "anywork_exec_command"
+                            | "anywork_write_stdin"
                             | "anywork_run_code"
                             | "anywork_sleep"
                             | "anywork_read_text_file"
@@ -3513,7 +3682,7 @@ mod tests {
             }));
             let patch = catalog.iter().find(|tool| tool["name"] == "anywork_apply_patch").context("patch declaration")?;
             ensure!(patch["inputSchema"]["properties"]["input"]["type"] == "string");
-            let command = peer.completed_tool("anywork_exec_command", json!({"domain":"host", "command":"touch unexpected-host-command"})).await?;
+            let command = peer.completed_tool("anywork_exec", json!({"domain":"host", "command":"touch unexpected-host-command"})).await?;
             ensure!(command.is_error && !h.root.join("unexpected-host-command").exists());
             let patch = peer.completed_tool("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Domain: host\n*** Add File: unexpected-host-patch\n+wrong target\n*** End Patch"})).await?;
             ensure!(patch.is_error && !h.root.join("unexpected-host-patch").exists());
@@ -3536,7 +3705,7 @@ mod tests {
             file_config.runtime.tool_capabilities.git = false;
             file_config.runtime.permission_mode = crate::approval::PermissionMode::FullAccess;
             let mut files_peer = h.start(&file_config, h.binding.clone()).await?;
-            let denied = files_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"false"}})).await?;
+            let denied = files_peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"false"}})).await?;
             ensure!(denied["error"]["code"] == -32602);
             let host_target = h.fixture.home.path().join("outside/full-access-forbidden");
             let denied = files_peer.completed_tool("anywork_apply_patch", json!({"input":format!("*** Begin Patch\n*** Domain: host\n*** Add File: {}\n+bad\n*** End Patch", host_target.display())})).await?;
@@ -3554,6 +3723,8 @@ mod tests {
 
     #[tokio::test]
     async fn ssh_workspace_mcp_isolates_owned_tasks_and_retains_command_output() -> Result<()> {
+        use any_agent::context::ResourceReader;
+
         with_ssh_workspace(|h| Box::pin(async move {
             let mut peer = h.start_default().await?;
             let catalog = peer.request("tools/list", json!({})).await?;
@@ -3561,6 +3732,13 @@ mod tests {
             let declared = |name: &str| -> Result<&Value> {
                 tools.iter().find(|tool| tool["name"] == name).context("declared task tool")
             };
+            let exec = &declared("anywork_exec")?["inputSchema"];
+            let fields = exec["properties"].as_object().context("command root fields")?;
+            for name in ["command", "cwd", "interactive", "action", "pid", "data"] {
+                ensure!(fields.contains_key(name), "missing ACP command field {name}");
+            }
+            ensure!(fields["action"]["enum"] == json!(["write", "close"]));
+            ensure!(exec["oneOf"].is_null() && exec["anyOf"].is_null());
             let wait_schemas = &declared("anywork_wait")?["outputSchema"]["properties"]["result"]["anyOf"];
             let wait_schema = &wait_schemas[0];
             ensure!(wait_schema["required"] == json!(["tasks", "timedOut"]), "ACP wait declared Native readiness: {wait_schema}");
@@ -3572,9 +3750,15 @@ mod tests {
             ensure!(declared("anywork_get_tool_task")?["description"].as_str().context("query description")?.contains("result.data.value"));
             let empty_wait = peer.completed_value("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
             ensure!(empty_wait == json!({"tasks":[],"timedOut":true}));
+            let invalid_command = peer.completed_tool("anywork_exec", json!({
+                "command":"printf forbidden > mixed-command",
+                "action":"close",
+                "pid":"unallocated-process",
+            })).await?;
+            ensure!(invalid_command.is_error && !h.root.join("mixed-command").exists());
             let mut files_peer = h.start_default().await?;
             let command = peer.request("tools/call", json!({
-                "name":"anywork_exec_command",
+                "name":"anywork_exec",
                 "arguments":{"command":"printf ready; cat; printf done","interactive":true}
             })).await?;
             let task = legacy_pending_task(&command["result"])
@@ -3584,17 +3768,17 @@ mod tests {
             ensure!(status_only["task"]["taskId"] == task && status_only.get("result").is_none());
             let foreign = files_peer.request("tools/call", json!({"name":"anywork_get_tool_task","arguments":{"taskId":task,"resultCursor":0}})).await?;
             ensure!(foreign["result"]["isError"] == true, "another task owner accepted an original receipt from this instance");
-            let mut input = peer.tool("anywork_write_stdin", json!({"taskId":task,"chars":"input\n","closeStdin":true})).await?;
-            if input["status"] == "running" {
-                let input_task = input["taskId"].as_str().context("stdin operation receipt")?.to_owned();
-                input = peer.task_result(&input_task).await?;
-            }
-            ensure!(input["targetTaskId"] == task && input["inputReceipt"]["acceptedBytes"] == 6, "stdin did not use the real exec receipt: {input}");
+            let wrong = files_peer.completed_tool("anywork_exec", json!({"action":"write","pid":task,"data":"do-not-send"})).await?;
+            ensure!(wrong.is_error, "foreign task stdin succeeded");
+            let input = peer.completed_value("anywork_exec", json!({"action":"write","pid":task,"data":"input\n"})).await?;
+            ensure!(input["writtenBytes"] == 6, "stdin did not accept the full input: {input}");
+            let close = peer.completed_value("anywork_exec", json!({"action":"close","pid":task})).await?;
+            ensure!(close["closed"] == true);
             let result = peer.task_result(&task).await?;
-            ensure!(result["stdout"].as_str().context("stdout")?.contains("readyinput\ndone"));
+            ensure!(result["pid"] == task && result["stdout"] == "readyinput\ndone" && result["code"] == 0);
             let same = json!({"command":"printf 'run\\n' >> identical-runs; cat","interactive":true});
-            peer.discard_tool_response("anywork_exec_command", same.clone()).await?;
-            let second = peer.tool("anywork_exec_command", same).await?;
+            peer.discard_tool_response("anywork_exec", same.clone()).await?;
+            let second = peer.tool("anywork_exec", same).await?;
             let second = second["taskId"].as_str().context("second identical command")?;
             let unfiltered = peer.tool("anywork_list_tool_tasks", json!({})).await?;
             let receipt = unfiltered
@@ -3605,7 +3789,7 @@ mod tests {
                 .context("original receipt for the second identical command")?;
             let tool_id = receipt["toolId"].as_str().context("receipt tool ID")?;
             let listed = peer.tool("anywork_list_tool_tasks", json!({"toolId":tool_id})).await?;
-            let catalog_filter = peer.tool("anywork_list_tool_tasks", json!({"toolId":"anywork_exec_command"})).await?;
+            let catalog_filter = peer.tool("anywork_list_tool_tasks", json!({"toolId":"anywork_exec"})).await?;
             ensure!(listed == catalog_filter, "receipt and catalog tool IDs select different commands");
             let running = listed.as_array().context("command candidates")?.iter()
                 .filter(|task| task["status"] == "running")
@@ -3613,22 +3797,26 @@ mod tests {
                 .collect::<Result<Vec<_>>>()?;
             ensure!(running.len() == 2 && running.contains(&second));
             for id in running {
-                peer.completed_value("anywork_write_stdin", json!({"taskId":id,"chars":"","closeStdin":true})).await?;
+                let closed = peer.completed_value("anywork_exec", json!({"action":"close","pid":id})).await?;
+                ensure!(closed["closed"] == true);
                 peer.task_result(id).await?;
             }
             ensure!(tokio::fs::read_to_string(h.root.join("identical-runs")).await? == "run\nrun\n");
-            let wrong = peer.completed_tool("anywork_write_stdin", json!({"taskId":"task:foreign-instance","chars":"do-not-send"})).await?;
-            ensure!(wrong.is_error, "foreign task stdin succeeded");
 
-            let mut output = peer.tool("anywork_exec_command", json!({"command":"head -c 70000 /dev/zero | tr '\\0' x","maxOutputChars":64})).await?;
-            if output["status"] == "running" {
-                let task = output["taskId"].as_str().context("output command receipt")?.to_owned();
-                output = peer.task_result(&task).await?;
-            }
-            ensure!(output["stdoutWasTruncated"] == true && output["stdout"].as_str().context("preview")?.len() <= 64, "unexpected output preview: {output}");
-            let capture = output["stdoutFile"].as_str().context("capture path")?;
-            ensure!(tokio::fs::metadata(h.root.join(capture)).await?.len() == 70000);
-            let cancelled = peer.tool("anywork_exec_command", json!({"command":"cat","interactive":true})).await?;
+            let output = peer.completed_value("anywork_exec", json!({"command":"head -c 70000 /dev/zero | tr '\\0' x","maxOutputBytes":64})).await?;
+            ensure!(output["stdoutTruncated"] == true && output["stdout"].as_str().context("preview")?.len() <= 64, "unexpected output preview: {output}");
+            let expected = vec![b'x'; 70_000];
+            let capture = any_agent::context::ResourceReference::new(
+                output["stdoutRef"].as_str().context("retained stdout reference")?.into(),
+                any_agent::context::content_hash(&expected),
+                expected.len() as u64,
+                "application/octet-stream".into(),
+            )?;
+            let store = crate::resource_store::FileResourceStore::new(
+                h.fixture.runtime.store.session_resources_dir(&h.target.thread_id)?,
+            );
+            ensure!(store.read(capture, CancellationToken::new()).await?.as_ref() == expected);
+            let cancelled = peer.tool("anywork_exec", json!({"command":"cat","interactive":true})).await?;
             let cancelled = cancelled["taskId"].as_str().context("cancellable receipt")?;
             peer.tool("anywork_cancel_tool_task", json!({"taskId":cancelled})).await?;
             let ready = peer.completed_value("anywork_wait", json!({"taskIds":[cancelled],"timeoutMs":30000})).await?;
@@ -3647,7 +3835,7 @@ mod tests {
             let mut request_peer = peer.clone();
             peer.next_id += 1;
             let pending = tokio::spawn(async move {
-                request_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"printf accepted > started; while test ! -e release; do sleep 0.01; done; printf completed > completed"}})).await
+                request_peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"printf accepted > started; while test ! -e release; do sleep 0.01; done; printf completed > completed"}})).await
             });
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !h.root.join("started").exists() { tokio::task::yield_now().await; }
@@ -3680,11 +3868,14 @@ mod tests {
             };
             let mut failed_peer = h.start(&config, binding).await?;
             let failing = h.services.last().context("failing workspace tools")?.1.clone();
-            let response = failed_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"printf once >> mutation-count; printf archive-output"}})).await?;
+            let response = failed_peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"printf once >> mutation-count; printf archive-output"}})).await?;
             ensure!(response["error"].is_null(), "MCP protocol failure: {response}");
             let result = &response["result"];
             let receipt = &result["structuredContent"]["result"];
-            let failed_task = receipt["taskId"].as_str().context("original task receipt")?;
+            let failed_task = receipt["taskId"]
+                .as_str()
+                .or_else(|| receipt["pid"].as_str())
+                .context("original pending task ID or terminal process PID")?;
             if receipt["status"] == "running" {
                 ensure!(result["isError"] != true, "running tool reported failure: {response}");
                 failed_peer.completed_value("anywork_wait", json!({"taskIds":[failed_task],"timeoutMs":30000})).await?;
@@ -3720,7 +3911,7 @@ mod tests {
             let mut peer = h.start_with_timeout(&config, binding, Duration::from_secs(30)).await?;
             let owner = h.services.last().context("workspace owner")?.1.clone();
             let observed = async {
-                let valued = peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"printf once >> archive-value-count; printf original-output"}})).await?;
+                let valued = peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"printf once >> archive-value-count; printf original-output"}})).await?;
                 ensure!(valued["error"].is_null());
                 let value = &valued["result"];
                 ensure!(value["isError"] == true);
@@ -3728,7 +3919,8 @@ mod tests {
                 ensure!(data["stdout"] == "original-output" && data.get("output").is_none() && data.get("details").is_none(), "archive failure replaced author data: {valued}");
                 let content = value["content"].as_array().context("valued content")?;
                 ensure!(content.iter().any(|part| part["text"].as_str().is_some_and(|text| text.contains("original-output"))));
-                ensure!(content.last().and_then(|part| part["text"].as_str()).is_some_and(|text| text.contains("Result archive failed") && text.contains(data["taskId"].as_str().unwrap_or("missing-task"))));
+                let pid = data["pid"].as_str().context("original process PID")?;
+                ensure!(content.last().and_then(|part| part["text"].as_str()).is_some_and(|text| text.contains("Result archive failed") && text.contains(pid)));
 
                 // A domain-rejected git call fails without producing a program value, preserving absence on archive failure.
                 let absent = peer.request("tools/call", json!({"name":"anywork_git_branch","arguments":{"action":"create","name":""}})).await?;
@@ -3794,7 +3986,7 @@ mod tests {
             peer.initialize().await?;
             let task = peer
                 .tool(
-                    "anywork_exec_command",
+                    "anywork_exec",
                     json!({"command":"printf '%s' $$ > owned-command-pid; cat","interactive":true}),
                 )
                 .await?;
@@ -4600,7 +4792,7 @@ mod tests {
                     pre_updates: Vec::new(),
                     tool_call: build_tool_call(
                         "title is not a tool identity",
-                        "anywork_anywork_exec_command",
+                        "anywork_anywork_exec",
                         None,
                         None,
                     ),
@@ -4947,7 +5139,7 @@ mod tests {
             legacy.initialize().await?;
 
             let sent = legacy.request("tools/call", json!({
-                "name":"anywork_exec_command",
+                "name":"anywork_exec",
                 "arguments":{"command":"printf 'once\\n' >> cold-task-side-effect.txt && printf archived-marker"}
             })).await?;
             let old_id = sent["result"]["_meta"]["io.anywork/taskId"].as_str()
@@ -5007,7 +5199,7 @@ mod tests {
             let mut foreign = HttpMcp::from_definition(definition)?;
             foreign.initialize().await?;
             let sent = foreign.request("tools/call", json!({
-                "name":"anywork_exec_command",
+                "name":"anywork_exec",
                 "arguments":{"command":"printf foreign-marker"}
             })).await?;
             let foreign_id = sent["result"]["_meta"]["io.anywork/taskId"].as_str()

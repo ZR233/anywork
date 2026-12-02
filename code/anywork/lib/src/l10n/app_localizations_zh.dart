@@ -8595,6 +8595,17 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String get conversationTaskProcess => '进程';
+
+  @override
+  String conversationTaskWakeInterval(String interval) {
+    return '每 $interval 唤醒';
+  }
+
+  @override
+  String get conversationTaskWakeDisabled => '已关闭周期唤醒';
+
+  @override
   String agentInfoObservedCalls(int count) {
     return '已观察 $count 次调用';
   }

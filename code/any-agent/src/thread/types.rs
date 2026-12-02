@@ -577,14 +577,13 @@ impl ThreadSnapshot {
             .any(|record| record.state != interactions::InteractionState::Pending)
             || permissions.values().any(|record| {
                 !self.tasks.get(&record.task_id).is_some_and(|task| {
-                    task.status == task::TaskStatus::Running
-                        || self.deliveries.iter().any(|delivery| {
-                            delivery.call_id == task.call_id
-                                && matches!(&delivery.target, ToolDeliveryTarget::Inbox { message_id }
+                    !task.status.is_terminal() || self.deliveries.iter().any(|delivery| {
+                        delivery.call_id == task.call_id
+                            && matches!(&delivery.target, ToolDeliveryTarget::Inbox { message_id }
                                     if self.inbox.iter().any(|message|
                                         message.sequence > self.consumed_messages
                                         && message.message.id == *message_id))
-                        })
+                    })
                 })
             })
     }
@@ -787,7 +786,7 @@ impl ThreadSnapshot {
         // every finished task leaves only a bounded terminal fact behind.
         let mut terminal_tasks = self.terminal_tasks.to_vec();
         for (id, record) in self.tasks.iter() {
-            if record.status == task::TaskStatus::Running
+            if !record.status.is_terminal()
                 || undelivered_calls.contains(record.call_id.as_str())
                 || terminal_tasks.iter().any(|previous| previous.id == *id)
             {
@@ -796,8 +795,7 @@ impl ThreadSnapshot {
             terminal_tasks.push(record.clone());
         }
         self.tasks.retain(|_, record| {
-            record.status == task::TaskStatus::Running
-                || undelivered_calls.contains(record.call_id.as_str())
+            !record.status.is_terminal() || undelivered_calls.contains(record.call_id.as_str())
         });
         let task_excess = terminal_tasks
             .len()
@@ -970,6 +968,8 @@ pub enum ExecutionPhase {
     AwaitingAdmission,
     /// The Turn is executing inside the owner.
     Running,
+    /// A Program or a new event is needed before the next model request.
+    Waiting,
     /// A stop was accepted and this execution is settling.
     Stopping,
 }
@@ -1246,13 +1246,6 @@ impl ModelOutputViolation {
     }
 }
 
-/// Whether a call completed inside the delivery window or remains owned by the Thread.
-#[derive(Debug, Clone)]
-pub enum ToolDispatch {
-    Completed(crate::tool::ToolOutput),
-    Running(Box<task::TaskRecord>),
-}
-
 /// Actual destination of a tool's frozen model projection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind", content = "value")]
@@ -1334,6 +1327,7 @@ impl From<ToolDeliveryWire> for ToolDelivery {
 pub enum ToolOutcome {
     Succeeded,
     Cancelled,
+    TimedOut,
     Interrupted,
     Failed(Arc<crate::tool::opaque::ToolError>),
 }
@@ -1361,21 +1355,6 @@ impl ToolCompletion {
         match &self.outcome {
             ToolOutcome::Failed(error) => Some(error),
             _ => self.cancellation_cause.as_deref(),
-        }
-    }
-
-    pub(super) fn successful_output(&self) -> Option<&crate::tool::ToolOutput> {
-        match self.outcome {
-            ToolOutcome::Succeeded => self.output(),
-            _ => None,
-        }
-    }
-
-    pub(super) fn into_result(self) -> Result<crate::tool::ToolOutput, ThreadError> {
-        match self.outcome {
-            ToolOutcome::Succeeded => self.output.ok_or(ThreadError::InvalidOutput),
-            ToolOutcome::Cancelled | ToolOutcome::Interrupted => Err(ThreadError::Cancelled),
-            ToolOutcome::Failed(error) => Err(ThreadError::Tool(error)),
         }
     }
 }
@@ -1538,6 +1517,10 @@ pub enum ThreadError {
     InputConsumed,
     #[error("history cannot be attached after the in-memory event window has discarded commits")]
     HistoryAlreadyEvicted,
+    #[error("the Native model request needs run_code, discover_tools and task controls")]
+    MissingNativeControls,
+    #[error("review Turn ended without a valid structured report")]
+    RequiredReviewReportMissing,
     #[error("Thread model session is unavailable; replace the model binding to continue")]
     ModelUnavailable,
     #[error("frozen tool permissions were revoked before admission or execution")]
@@ -1546,7 +1529,21 @@ pub enum ThreadError {
     TaskAccessDenied,
     #[error("task control caller is no longer running")]
     TaskAccessExpired,
-    #[error("a task cannot wait for itself")]
+    #[error("invalid tool arguments: {0}")]
+    InvalidToolArguments(#[source] Arc<crate::tool::opaque::ToolError>),
+    #[error("tool binding does not support this execution mode")]
+    InvalidExecutionMode,
+    #[error(transparent)]
+    ProcessAdmission(#[from] Arc<crate::tool::opaque::ProcessAdmissionError>),
+    #[error("requested domain differs from the process's original domain")]
+    ProcessDomainMismatch,
+    #[error("requested task result is not available")]
+    TaskNotAvailable,
+    #[error("task deadline elapsed")]
+    TaskTimedOut,
+    #[error("task execution was interrupted")]
+    TaskInterrupted,
+    #[error("a task cannot wait for itself or a dependency on itself")]
     TaskSelfWait,
     #[error("task wait duration cannot be represented by the monotonic clock")]
     InvalidWaitTimeout,
@@ -1572,9 +1569,7 @@ pub enum ThreadError {
     InvalidToolExecutionMetadata,
     #[error(transparent)]
     ModelOutput(#[from] ModelOutputViolation),
-    #[error(
-        "taskId {task_id:?} was not found in this Thread; use the exact taskId from the tool receipt, or an empty taskIds list to wait for messages"
-    )]
+    #[error("task {task_id:?} was not found in this Thread")]
     TaskNotFound { task_id: String },
     #[error("context revision exhausted")]
     RevisionExhausted,
@@ -1631,6 +1626,31 @@ pub enum ThreadError {
 }
 
 impl ThreadError {
+    /// Stable model-facing error code for Native controls and process capabilities.
+    pub fn control_error_code(&self) -> &'static str {
+        match self {
+            Self::TaskNotFound { .. } => "not_found",
+            Self::TaskAccessDenied | Self::TaskAccessExpired | Self::ToolPermissionRevoked => {
+                "permission_denied"
+            }
+            Self::ProcessAdmission(error) => error.code(),
+            Self::ProcessDomainMismatch => "domain_mismatch",
+            Self::TaskNotAvailable | Self::Closed => "not_available",
+            Self::InvalidToolArguments(_)
+            | Self::InvalidExecutionMode
+            | Self::InvalidIdentity
+            | Self::TaskSelfWait
+            | Self::InvalidWaitTimeout
+            | Self::ModelOutput(_) => "invalid_argument",
+            Self::Cancelled => "cancelled",
+            Self::TaskTimedOut => "timed_out",
+            Self::TaskInterrupted => "interrupted",
+            Self::StoragePressure => "capacity_unavailable",
+            Self::Tool(error) => error.control_error_code(),
+            _ => "execution_failed",
+        }
+    }
+
     pub(crate) fn model_repair_failure(&self) -> crate::model::ModelRepairFailure {
         use crate::model::ModelRepairFailure;
         match self {

@@ -1,4 +1,4 @@
-//! Final text emitted by the explicit completion tool, decoded from the saved producer receipt.
+//! Report text decoded from the successful author's saved producer receipt.
 use super::order;
 use crate::{ExecutionItem, ExecutionShape};
 use crate::{ThreadContentLifecycle, ThreadTextChannel, ThreadTextItem};
@@ -38,9 +38,13 @@ fn completion_summary(delivery: &any_agent::thread::ToolDelivery) -> Option<Stri
 pub(crate) fn committed_finish(
     delivery: &any_agent::thread::ToolDelivery,
 ) -> Option<pl_tool::finish_turn::SavedFinishTurn> {
-    if delivery.tool_id != pl_tool::finish_turn::TOOL_FINISH_TURN
-        || !matches!(delivery.outcome, ToolOutcome::Succeeded)
-        || delivery.output.control() != any_agent::tool::ToolControl::EndTurn
+    // `finish_turn` is accepted only as a saved-history identity. The current
+    // Program-only author submits a report without controlling the Agent Step.
+    // Nested deliveries carry the same producer details as top-level history.
+    if !matches!(
+        delivery.tool_id.as_str(),
+        pl_tool::finish_turn::TOOL_SUBMIT_REPORT | "finish_turn"
+    ) || !matches!(delivery.outcome, ToolOutcome::Succeeded)
     {
         return None;
     }

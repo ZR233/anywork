@@ -1,10 +1,11 @@
 use any_agent::{
-    context::{ContextContent, OpaquePayload},
+    context::{AgentMessageKind, ContextContent, ContextSnapshot, ContextSource, OpaquePayload},
     model::{
         ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall, PreparedModelCall,
     },
     thread::{ModelStepLimit, TurnInput},
 };
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -58,4 +59,74 @@ pub fn turn(id: &str) -> TurnInput {
         max_model_steps: ModelStepLimit::Limited(4.try_into().unwrap()),
         cancellation: tokio_util::sync::CancellationToken::new(),
     }
+}
+
+pub fn program_receipts(context: &ContextSnapshot) -> Vec<(&str, Value)> {
+    context
+        .records
+        .iter()
+        .filter_map(|record| match &record.source {
+            ContextSource::ToolResult { call_id, tool_id } if tool_id == "run_code" => {
+                let [ContextContent::Text { text }] = record.content.as_slice() else {
+                    panic!("expected one submission receipt: {record:?}");
+                };
+                let receipt: Value = serde_json::from_str(text).unwrap();
+                if receipt.get("id").is_some() {
+                    assert!(record.tool_data.is_absent());
+                }
+                Some((call_id.as_str(), receipt))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Debug)]
+pub struct ProgramReport<'a> {
+    pub source_id: &'a str,
+    pub event: Value,
+    pub content: &'a [ContextContent],
+}
+
+pub fn program_reports(context: &ContextSnapshot) -> Vec<ProgramReport<'_>> {
+    context
+        .records
+        .iter()
+        .filter_map(|record| {
+            let ContextSource::AgentMessage {
+                source_id,
+                purpose: AgentMessageKind::Report,
+            } = &record.source
+            else {
+                return None;
+            };
+            let Some((ContextContent::Text { text }, content)) = record.content.split_first()
+            else {
+                return None;
+            };
+            let event: Value = serde_json::from_str(text).ok()?;
+            (event["event"] == "task_completed" && event["kind"] == "program").then_some(
+                ProgramReport {
+                    source_id,
+                    event,
+                    content,
+                },
+            )
+        })
+        .collect()
+}
+
+/// The real Native catalog requires all three control authors on every request.
+pub fn native_tools(
+    lua: pl_tool::lua::LuaTool,
+    business_tools: impl IntoIterator<Item = any_agent::tool::opaque::Registration>,
+) -> Vec<any_agent::tool::opaque::Registration> {
+    [
+        lua.registration().unwrap(),
+        any_agent::control::discover_tools::register().unwrap(),
+        any_agent::control::task_control::register().unwrap(),
+    ]
+    .into_iter()
+    .chain(business_tools)
+    .collect()
 }

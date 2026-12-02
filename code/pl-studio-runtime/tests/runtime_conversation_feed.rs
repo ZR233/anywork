@@ -24,7 +24,7 @@ async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -
         vec![prompt_step(
             "waiting-close",
             0,
-            support::tool_reply(
+            support::program_reply(
                 "request_user_input",
                 "ask",
                 serde_json::json!({"questions":[{"id":"choice","header":"Choice","question":"Choose?"}]}),
@@ -45,7 +45,10 @@ async fn closing_a_thread_waiting_for_input_drains_history_and_saves_current() -
             loop {
                 let meta = feed.session_meta_snapshot();
                 if meta.status == ThreadStatus::WaitingInteraction
-                    && meta.last_turn.is_some_and(|turn| turn.state.is_terminal())
+                    && meta.active_turn.is_some_and(|turn| {
+                        turn.input_id.as_deref() == Some("input-waiting-close")
+                            && !turn.state.is_terminal()
+                    })
                 {
                     return Ok::<_, anyhow::Error>(());
                 }

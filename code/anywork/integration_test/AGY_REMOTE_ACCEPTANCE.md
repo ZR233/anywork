@@ -154,12 +154,20 @@ Host MCP 返回、日志中生成响应、传输发送、代理消费和 ACP 显
 
 业务回执可从原 Host MCP handler 的定向 `pl_studio_runtime::acp_host_call_evidence=trace`
 事件核对；该路径同时覆盖 HTTP 和 stdio IPC，不要求外部代理把结果重发到 ACP 显示。
-事件只表达真实宿主领域返回，按进程、绑定 caller、宿主调用 ID 和原参数关联，不能把它
-填回不存在的 ACP rawOutput。日志缺失／重复／调用集合不符或尚未排空时不通过；不得
+事件按进程、绑定 caller、宿主调用 ID 和原参数关联。`data` 携带宿主返回事实，
+`content` 只携带内容类型与长度等摘要。等待中的命令须有自己的受理记录，
+其中 `data.taskId` 来自受理的原任务。日志缺失／重复／调用集合不符或尚未排空时不通过；不得
 改变业务控制来制造完整记录。只使用本次隔离合成数据，原日志私下保全，脱敏后再交付。
 阶段 C 的最后一个宿主操作读取现有 `list_agents`：本次 root 的原 `observedToolCalls`
 （包含该查询自身）须等于三个阶段捕获的 root 返回数；child 则与原 wait_agent 返回的
 计数分别核对。这补充日志集合检查，不把短暂文件稳定声明为 logger 队列深度为零。
+
+每个阶段在发送前和 ACP 终态后通过只读 Agent Info 保存 Host MCP transport、
+工具数和入口计数。计数增量为零时，ACP 侧的工具项仍可表明代理尝试了调用，
+但 Host handler 未记录受理。计数有增量且 Host 返回记录不齐时，结合失败快照的
+日志读取状态区分入口后的失败与日志缺失。终态快照保留最终 marker 的精确匹配与包含
+匹配次数及回复条数，回复正文留在原会话。最后一条回复须包含一次独立的精确阶段标识。
+原 Host 工具结果和独立 SSH 读回确认命令、文件和进程的实际结果。
 
 正式 ACP 原 `rawInput` 与 Host 原 arguments 分别保全。已核对的 agy 1.5.5 在工具报告中
 携带字符串 `toolSummary`（任务展示说明），而实际 MCP ingress 不含该字段；验收只在
@@ -179,11 +187,14 @@ Host MCP 返回、日志中生成响应、传输发送、代理消费和 ACP 显
 - 测试在隔离 Studio home 中通过公开设置命令保存一个绑定同一 agy 账号的
   ACP child Profile，在 root 创建前等待其 canonical 快照。不改操作者的配置。
 - STDIN 任务从自身 `exec` 原回执获取 taskId，并由 `list_tool_tasks` 确认，
-  再执行一次 `write_stdin`（含 EOF）。检查受理字节数与关闭状态，随后读取精确
+  再用 `anywork_exec` 的 `write` 操作向该 PID 写入一次，随后用 `close` 发送 EOF。
+  检查 `writtenBytes` 和 `closed`，随后读取精确
   taskId 的终态原件；远端 `stdin-value.txt`、`stdin-eof.txt` 和进程退出独立证明
   消费与 EOF，受理不代证消费。
-  ACP 工作区任务原件是 `pl.host.tool-result/1` 的 `HostResult`，成功时读取
-  `value`，失败时从 `value.output` 读取原命令观察；归档错误、缺页或未知包装均失败。
+  ACP 工作区查询返回 `pl.host.tool-result/1` 的 `HostResult`。宿主 trace 仅保留任务身份与状态、
+  归档是否出错、页格式与长度，并从游标 0 的完整原页提取 `terminal`，包含原 `is_error`、
+  PID、进程状态、退出码、信号、取消标志与错误码。原页正文和进程输出留在查询响应内。
+  验收同时校验原 wait 的任务身份与终态、原页完整性和进程事实。归档错误、缺页、缺少投影或未知包装均失败。
 - 取消任务同样关联原 taskId、cancel acknowledgement、wait 与终态 payload。
   两个远端进程树各记录 shell 与 sleep 子进程的 `/proc/stat`，比较 PID 和
   starttime，不把复用的 PID 当作旧进程。观察者不发送信号或代替产品回收。

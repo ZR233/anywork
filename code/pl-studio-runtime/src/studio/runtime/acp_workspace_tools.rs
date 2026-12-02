@@ -1,4 +1,5 @@
 //! Workspace and skill tools over ordinary authors and the original ACP execution owner.
+mod command;
 mod execution;
 mod read;
 pub(super) mod task_contract;
@@ -240,7 +241,7 @@ impl WorkspaceTools {
                 domains: Arc::new(domains),
             },
             &self.capabilities,
-            Some(self.commands.clone()),
+            self.commands.clone(),
         )?;
         if self.capabilities.workspace_files
             && let Some(transfer) = &self.binding.transfer
@@ -294,7 +295,10 @@ impl WorkspaceTools {
         domain: OperationDomain,
     ) -> Result<any_agent::tool::execution_policy::ExecutionGrant, ToolError> {
         use any_agent::tool::execution_policy::ExecutionGrant;
-        if matches!(domain, OperationDomain::Skill | OperationDomain::Transfer) {
+        if matches!(
+            domain,
+            OperationDomain::Command | OperationDomain::Skill | OperationDomain::Transfer
+        ) {
             // These authors check their own host-authorized endpoints.
             return Ok(ExecutionGrant::default());
         }
@@ -426,8 +430,13 @@ impl HostWorkspaceSink for McpWorkspaceSink<'_> {
             HostJsonInput::Object => pl_studio_mcp::JsonInput::Object,
             HostJsonInput::Value => pl_studio_mcp::JsonInput::Value,
         };
+        let projection = if matches!(metadata.domain, OperationDomain::Command) {
+            prepare_binding(self.tools, &command::definition(definition)?, input, false)?
+        } else {
+            prepare_binding(self.tools, definition, input, false)?
+        };
         Ok((
-            prepare_binding(self.tools, definition, input, false)?,
+            projection,
             InvocationPolicy {
                 domain: metadata.domain,
                 authorization: metadata.authorization,
@@ -445,6 +454,17 @@ impl HostWorkspaceSink for McpWorkspaceSink<'_> {
                 Error = ToolError,
             >,
     {
+        if matches!(policy.domain, OperationDomain::Command) {
+            let command = command::Exec {
+                author,
+                processes: self.owner.commands.clone(),
+            };
+            self.attach_operation(projection, command, policy, |_, output| {
+                let output = super::acp_host_mcp::data_output(output)?;
+                Ok(super::acp_host_mcp::host_result(Ok(output)))
+            });
+            return;
+        }
         self.attach_operation(projection, author, policy, move |owner, output| {
             let output = super::acp_host_mcp::data_output(output)?;
             let output = if records_skill_view {

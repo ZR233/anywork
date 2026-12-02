@@ -505,6 +505,7 @@ pub(super) fn tool_record(
         any_agent::thread::ToolOutcome::Succeeded => "committed",
         any_agent::thread::ToolOutcome::Failed(_) => "failed",
         any_agent::thread::ToolOutcome::Cancelled => "cancelled",
+        any_agent::thread::ToolOutcome::TimedOut => "timedOut",
         any_agent::thread::ToolOutcome::Interrupted => "interrupted",
     };
     CallLogRecord {

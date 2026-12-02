@@ -29,14 +29,7 @@ enum LiveAlertKind {
   error,
 }
 
-const _liveCommandTools = {
-  'exec',
-  'exec_command',
-  'run_code',
-  'shell',
-  'write_stdin',
-  'bash',
-};
+const _liveCommandTools = {'exec', 'run_code', 'shell', 'bash'};
 
 const _liveActiveToolStatuses = {
   'running',

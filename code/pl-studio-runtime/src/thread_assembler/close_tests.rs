@@ -144,7 +144,7 @@ async fn settlement_blocks_close(panic: bool) {
     )
     .unwrap();
     register_member(&owner, "broadcast-witness", None, witness.clone());
-    let witness_turn = start_turn(witness);
+    let witness_turn = start_turn(witness).await;
     let cancellation = running.await.unwrap();
     let close = owner.close_session();
     tokio::pin!(close);
@@ -277,7 +277,7 @@ async fn s2_stale_failed_retry_cannot_close_replacement_owner() {
         )
         .unwrap();
         register_member(&owner, id, None, thread.clone());
-        let turn = start_turn(thread.clone());
+        let turn = start_turn(thread.clone()).await;
         let cancellation = running.await.unwrap();
         // The retained phase can resume after lookup even when a later cleanup has retired it.
         owner
@@ -356,9 +356,17 @@ fn register_member(owner: &SessionRuntime, id: &str, parent: Option<&str>, threa
     );
 }
 
-fn start_turn(
+async fn start_turn(
     thread: AgentHost,
 ) -> tokio::task::JoinHandle<Result<any_agent::thread::TurnCompletion, ThreadError>> {
+    thread
+        .register_tools(vec![
+            pl_tool::lua::LuaTool::new().registration().unwrap(),
+            crate::agent_host::tools::discovery().unwrap(),
+            pl_tool::task_control::register().unwrap(),
+        ])
+        .await
+        .unwrap();
     tokio::spawn(async move {
         thread
             .run_turn(TurnInput {
@@ -388,7 +396,7 @@ async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_sessi
         )
         .unwrap();
         register_member(&owner, "parent-thread", None, parent.clone());
-        let parent_run = start_turn(parent.clone());
+        let parent_run = start_turn(parent.clone()).await;
         let parent_cancel = model_started.await.unwrap();
         let (started, model_started) = oneshot::channel();
         let unrelated = AgentHost::start(
@@ -399,7 +407,7 @@ async fn s2_close_cancels_parent_before_child_shutdown_and_preserves_other_sessi
         )
         .unwrap();
         register_member(&other, "unrelated-thread", None, unrelated.clone());
-        let unrelated_run = start_turn(unrelated);
+        let unrelated_run = start_turn(unrelated).await;
         let unrelated_cancel = model_started.await.unwrap();
         let child = AgentHost::start_current("child-thread".into(), None).unwrap();
         register_member(&owner, "child-thread", Some("parent-thread"), child);

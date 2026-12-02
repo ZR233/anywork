@@ -336,7 +336,7 @@ fn extract_latest_bold_segment(line: &str) -> &str {
     line
 }
 
-fn tool_progress_tail(progress: &ToolProgress) -> Option<String> {
+pub(crate) fn tool_progress_tail(progress: &ToolProgress) -> Option<String> {
     let part = progress.parts().iter().rev().find(|p| !p.is_empty())?;
     let block = part.content();
     let len = block.len();

@@ -1,4 +1,4 @@
-//! Ordinary explicit Turn handoff. Product review authority belongs to the host.
+//! Structured collaboration reports. Product review authority belongs to the host.
 use crate::{
     binding::{ToolCallPolicy, prepare_registration, program_schema},
     context::OpaquePayload,
@@ -11,11 +11,11 @@ use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-pub const TOOL_FINISH_TURN: &str = "finish_turn";
+pub const TOOL_SUBMIT_REPORT: &str = "submit_report";
 
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct FinishTurnInput {
+pub struct SubmitReportInput {
     /// Complete Markdown report; no application length limit.
     #[schemars(length(min = 1))]
     pub message: String,
@@ -36,14 +36,14 @@ pub fn validate_report(message: &str) -> Result<(), ToolError> {
 
 pub fn report_output(message: String) -> Result<ToolOutput, ToolError> {
     validate_report(&message)?;
-    Ok(ToolOutput::text(message).ending_turn())
+    Ok(ToolOutput::text(message))
 }
 
 pub fn declaration() -> ToolDefinition {
     ToolDefinition::json(
-        TOOL_FINISH_TURN,
-        "End this Turn with a complete Markdown report. This does not declare the task complete.",
-        pl_agent_tool::typed::input_schema_for::<FinishTurnInput>(),
+        TOOL_SUBMIT_REPORT,
+        "Submit a complete Markdown collaboration report.",
+        pl_agent_tool::typed::input_schema_for::<SubmitReportInput>(),
     )
     .expect("static finish declaration")
     .with_output_schema(program_schema::<String>())
@@ -51,22 +51,21 @@ pub fn declaration() -> ToolDefinition {
 }
 
 #[derive(Debug)]
-pub struct FinishTurnTool(ToolDefinition);
+pub struct SubmitReportTool(ToolDefinition);
 
 pub fn registration(prepared: PreparedRegistration, definition: ToolDefinition) -> Registration {
-    prepared
-        .attach(ToolHandle::new(FinishTurnTool(definition)))
-        .with_turn_completion()
+    prepared.attach(ToolHandle::new(SubmitReportTool(definition)))
 }
 
-/// Opts in using the standard declaration and explicit Turn-ending authority.
+/// Registers the report author for Lua programs.
 pub fn register() -> Result<Registration, crate::binding::BindingError> {
     let definition = declaration();
-    let prepared = prepare_registration(TOOL_FINISH_TURN, &definition, ToolCallPolicy::DirectOnly)?;
+    let prepared =
+        prepare_registration(TOOL_SUBMIT_REPORT, &definition, ToolCallPolicy::DirectOnly)?;
     Ok(registration(prepared, definition))
 }
 
-impl Tool for FinishTurnTool {
+impl Tool for SubmitReportTool {
     type Input = OpaquePayload;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -77,7 +76,7 @@ impl Tool for FinishTurnTool {
     }
 
     async fn execute(&self, input: OpaquePayload, _: CallContext) -> Result<ToolOutput, ToolError> {
-        let report: FinishTurnInput =
+        let report: SubmitReportInput =
             pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
         report_output(report.message)
     }

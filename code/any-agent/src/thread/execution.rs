@@ -87,6 +87,10 @@ pub(super) enum RunPhase {
     Preparing,
     RequestReady(Box<StepWork>),
     ToolBatch(ToolBatch),
+    Waiting {
+        output: ModelStepOutput,
+        control_ready: bool,
+    },
     Settling(Result<TurnCompletion, ThreadError>),
 }
 
@@ -94,9 +98,7 @@ pub(super) struct ActiveRun {
     pub(super) input: TurnInput,
     pub(super) primary_input_id: Option<String>,
     pub(super) turn_cancel: CancellationToken,
-    pub(super) step_preempt: CancellationToken,
     pub(super) waiting_for_runtime: Option<u64>,
-    pub(super) preempt_triggers: Vec<String>,
     pub(super) current_step_inputs: Vec<String>,
     pub(super) reply: RunReply,
     pub(super) phase: RunPhase,
@@ -105,67 +107,26 @@ pub(super) struct ActiveRun {
     pub(super) attempt_seq: u32,
     pub(super) next_attempt: Option<String>,
     pub(super) recovery_used: bool,
+    pub(super) review_report_committed: bool,
+    review_report_reminded: bool,
     pub(super) operation_id: Option<String>,
     pub(super) start_stops: u64,
     pub(super) restored: bool,
-    pub(super) source_plan_turn: Option<String>,
-    pub(super) suspended_plan: bool,
     // Own the cancellation installation until all primary work really returns.
     pub(super) _cancellation: cancellation::ActiveExecution,
 }
 
 impl ActiveRun {
-    fn park_tool_batch(&mut self) -> Option<(String, ToolBatch)> {
-        let RunPhase::ToolBatch(mut batch) = std::mem::replace(
-            &mut self.phase,
-            RunPhase::Settling(Err(ThreadError::Cancelled)),
-        ) else {
-            return None;
-        };
-        batch.receipt_operation = None;
-        batch.capacity_wait = None;
-        let source = self
-            .source_plan_turn
-            .as_ref()
-            .unwrap_or(&self.input.turn_id);
-        Some((source.clone(), batch))
-    }
-
     pub(super) fn is_turn_cancelled(&self, closing: bool) -> bool {
         closing || self.turn_cancel.is_cancelled()
-    }
-
-    pub(super) fn is_step_preempted(&self, closing: bool) -> bool {
-        !closing
-            && !self.turn_cancel.is_cancelled()
-            && self.step_preempt.is_cancelled()
-            && !self.preempt_triggers.is_empty()
-    }
-
-    pub(super) fn preempt_step(&mut self, trigger_input_id: &str) {
-        if !self
-            .preempt_triggers
-            .iter()
-            .any(|id| id == trigger_input_id)
-        {
-            self.preempt_triggers.push(trigger_input_id.to_owned());
-        }
-        self.step_preempt.cancel();
-    }
-
-    pub(super) fn reset_step_preempt(&mut self) -> Vec<String> {
-        self.step_preempt = self.turn_cancel.child_token();
-        std::mem::take(&mut self.preempt_triggers)
     }
 }
 
 pub(super) struct ToolBatch {
     pub(super) output: ModelStepOutput,
     pub(super) next: usize,
-    pub(super) waiting: std::collections::BTreeSet<String>,
-    pub(super) foreground: bool,
-    pub(super) plan_wait: Option<String>,
-    pub(super) control: Option<crate::tool::ToolControl>,
+    pub(super) waiting: Option<String>,
+    pub(super) ready: bool,
     pub(super) receipt_operation: Option<String>,
     capacity_wait: Option<AdmissionWatch>,
 }
@@ -175,18 +136,12 @@ impl ToolBatch {
         Self {
             output,
             next: 0,
-            waiting: Default::default(),
-            foreground: false,
-            plan_wait: None,
-            control: None,
+            waiting: None,
+            ready: false,
             receipt_operation: None,
             capacity_wait: None,
         }
     }
-}
-
-pub(super) struct ToolWaiter {
-    pub(super) reply: oneshot::Sender<Result<ToolDispatch, ThreadError>>,
 }
 
 pub(super) enum LifecycleControl {
@@ -239,11 +194,22 @@ fn clone_close_error(error: &ThreadError) -> ThreadError {
         ThreadError::StaleContinuation => ThreadError::StaleContinuation,
         ThreadError::InputConsumed => ThreadError::InputConsumed,
         ThreadError::ModelUnavailable => ThreadError::ModelUnavailable,
+        ThreadError::MissingNativeControls => ThreadError::MissingNativeControls,
+        ThreadError::RequiredReviewReportMissing => ThreadError::RequiredReviewReportMissing,
         ThreadError::ToolPermissionRevoked => ThreadError::ToolPermissionRevoked,
         ThreadError::TaskAccessDenied => ThreadError::TaskAccessDenied,
         ThreadError::TaskAccessExpired => ThreadError::TaskAccessExpired,
         ThreadError::TaskSelfWait => ThreadError::TaskSelfWait,
         ThreadError::InvalidWaitTimeout => ThreadError::InvalidWaitTimeout,
+        ThreadError::InvalidExecutionMode => ThreadError::InvalidExecutionMode,
+        ThreadError::InvalidToolArguments(error) => {
+            ThreadError::InvalidToolArguments(error.clone())
+        }
+        ThreadError::ProcessAdmission(error) => ThreadError::ProcessAdmission(error.clone()),
+        ThreadError::ProcessDomainMismatch => ThreadError::ProcessDomainMismatch,
+        ThreadError::TaskNotAvailable => ThreadError::TaskNotAvailable,
+        ThreadError::TaskTimedOut => ThreadError::TaskTimedOut,
+        ThreadError::TaskInterrupted => ThreadError::TaskInterrupted,
         ThreadError::Closed => ThreadError::Closed,
         ThreadError::Cancelled => ThreadError::Cancelled,
         ThreadError::InvalidIdentity => ThreadError::InvalidIdentity,
@@ -342,15 +308,11 @@ pub(super) enum MaintenanceCompletion {
         result: Result<(), ModelError>,
     },
     RetireAuxiliaryModel(String),
-    OutputRetry {
-        results: Vec<(
-            String,
-            u64,
-            Result<cold::OutputRetryOutcome, cold::ColdStoreError>,
-        )>,
-        reply: oneshot::Sender<super::cold::OutputRetryReply>,
-        finished: CancellationToken,
+    ProcessObservationCallback {
+        save: current::ProcessObservationSave,
+        result: Result<(), Arc<cold::ColdStoreError>>,
     },
+    OutputRetry(cold::OutputRetryCompletion),
 }
 
 impl Owner {
@@ -362,18 +324,12 @@ impl Owner {
             MaintenanceCompletion::RetiredRuntimeModel { model, result } => {
                 self.finish_retired_runtime_model(model, result);
             }
-            MaintenanceCompletion::OutputRetry {
-                results,
-                reply,
-                finished,
-            } => {
-                let result = self.finish_output_retry(results);
-                self.output_retry_active = None;
-                let _ = reply.send(super::cold::OutputRetryReply::Finished(result));
-                finished.cancel();
-            }
+            MaintenanceCompletion::OutputRetry(completion) => self.finish_output_retry(completion),
             MaintenanceCompletion::RetireAuxiliaryModel(attempt) => {
                 self.auxiliary_model_calls.remove(&attempt);
+            }
+            MaintenanceCompletion::ProcessObservationCallback { save, result } => {
+                self.finish_process_observation_callback(&save, result);
             }
         }
     }
@@ -402,35 +358,6 @@ impl Owner {
         match scope {
             StopScope::Turn => {
                 self.pause_execution();
-                if self.current_saved_lifecycle.is_some()
-                    && let Some((source, _)) = self.parked_tool_batch.take()
-                {
-                    self.current_saved_lifecycle = None;
-                    self.current_saved_execution = None;
-                    self.current_plan_tail = None;
-                    if let Some(wait) = self.current_plan_wait.take()
-                        && let Some(task) =
-                            self.state.tasks.get_mut(&format!("task:{}", wait.call_id))
-                    {
-                        task.status = task::TaskStatus::Cancelled;
-                    }
-                    if let Some(run) = self.active.as_mut() {
-                        run.suspended_plan = false;
-                    }
-                    self.state.continuation = None;
-                    self.cancel_pending_calls(Some(&source))?;
-                    self.cancel_turn_tasks(&source)?;
-                    self.stopping_turn = Some(source);
-                    self.publish()?;
-                    return Ok(true);
-                }
-                if self.suspending_wait.take().is_some() {
-                    self.current_saved_lifecycle = None;
-                    self.current_saved_execution = None;
-                    if let Some(run) = self.active.as_mut() {
-                        run.suspended_plan = false;
-                    }
-                }
                 let target_turn = self
                     .state
                     .turns
@@ -533,71 +460,6 @@ impl Owner {
         for reply in std::mem::take(&mut self.drain_waiters) {
             let _ = reply.send(Ok(()));
         }
-    }
-
-    pub(super) fn preempt_or_wake_active_run(
-        &mut self,
-        trigger_input_id: &str,
-        reopen_settling: bool,
-    ) {
-        if self.interrupt.is_closing() || self.stopping_turn.is_some() || self.turn_admission_held()
-        {
-            return;
-        }
-        let Some(run) = self.active.as_mut() else {
-            return;
-        };
-        if run.is_turn_cancelled(false) {
-            return;
-        }
-        match &run.phase {
-            RunPhase::Preparing | RunPhase::RequestReady(_) => {
-                run.preempt_step(trigger_input_id);
-                self.publish_snapshot();
-            }
-            RunPhase::Settling(Ok(completion))
-                if reopen_settling
-                    && !matches!(run.reply, RunReply::Step(_))
-                    && completion.outcome == TurnOutcome::Completed
-                    && !matches!(
-                        self.driver,
-                        input::ExecutionDriver::Stopped | input::ExecutionDriver::Failed(_)
-                    ) =>
-            {
-                run.phase = RunPhase::NextStep {
-                    content: Vec::new(),
-                    retry_of: None,
-                };
-                self.publish_snapshot();
-            }
-            RunPhase::Starting
-            | RunPhase::NextStep { .. }
-            | RunPhase::ToolBatch(_)
-            | RunPhase::Settling(_) => {}
-        }
-    }
-
-    fn soft_preempt_preparing_step(&mut self, step: StepWork) -> Result<(), ThreadError> {
-        let mut run = self.active.take().ok_or(ThreadError::InvalidIdentity)?;
-        let trigger_input_ids = run.reset_step_preempt();
-        run.current_step_inputs.clear();
-        let attempt_id = step.input.attempt_id.clone();
-        self.pending_step_preemptions.push(StepPreemptionEvent {
-            seq: self.state.commit_sequence.saturating_add(1),
-            turn_id: run.input.turn_id.clone(),
-            attempt_id: Some(attempt_id.clone()),
-            phase: PreemptedStepPhase::Preparing,
-            trigger_input_ids,
-            partial_record_id: None,
-        });
-        run.phase = RunPhase::NextStep {
-            content: step.input.content,
-            retry_of: step.retry_of,
-        };
-        self.active = Some(run);
-        self.finish_step(&attempt_id);
-        self.publish()?;
-        Ok(())
     }
 
     pub(super) fn schedule_step(
@@ -720,94 +582,37 @@ impl Owner {
         }
     }
 
-    pub(super) fn schedule_tool(
-        &mut self,
-        id: String,
-        cancellation: CancellationToken,
-        reply: oneshot::Sender<Result<ToolDispatch, ThreadError>>,
-    ) {
-        let background = self.pending.get(&id).is_some_and(|pending| {
-            pending
-                .executor
-                .requests_background(&pending.call.arguments)
-        });
-        let result = (|| {
-            if !self.storage_admission_ready() {
-                return Err(ThreadError::StoragePressure);
-            }
-            self.begin_tool_execution(id.clone(), cancellation, false)
-                .map_err(ToolStartError::into_thread_error)
-        })();
-        match result {
-            Ok(execution) => {
-                self.background.push(execution);
-                if background {
-                    let _ = reply.send(
-                        self.acknowledge_task(&id, super::background::TaskReceiptKind::Scheduled)
-                            .map(|task| ToolDispatch::Running(Box::new(task))),
-                    );
-                } else {
-                    self.tool_waiters.insert(id, ToolWaiter { reply });
-                }
-            }
-            Err(error) => {
-                let _ = reply.send(Err(error));
-            }
-        }
-    }
-
     fn dispatch_tool_batch(
         &mut self,
         batch: &mut ToolBatch,
+        turn_id: &str,
         cancellation: &CancellationToken,
         pressure_updates: Option<&watch::Receiver<()>>,
     ) -> Result<bool, ThreadError> {
-        use crate::tool::{PlanSkipReason, ToolControl};
-
-        if batch
-            .capacity_wait
-            .as_ref()
-            .is_some_and(AdmissionWatch::waiting)
-            && (batch.receipt_operation.is_none() || batch.control.is_none())
+        use crate::tool::opaque::{ExecutionMode, ToolError};
+        if batch.waiting.is_some()
+            || batch.next >= batch.output.tool_calls.len()
+            || batch
+                .capacity_wait
+                .as_ref()
+                .is_some_and(AdmissionWatch::waiting)
+            || !self.storage_admission_ready()
         {
             return Ok(false);
         }
-        if batch.receipt_operation.is_none() && batch.next < batch.output.tool_calls.len() {
-            if !self.storage_admission_ready() {
-                return Ok(false);
-            }
+        if batch.receipt_operation.is_none() {
             let operation = format!("batch-receipts:{}", batch.output.attempt_id);
-            let mut bytes = 0_u64;
-            for call in &batch.output.tool_calls[batch.next..] {
-                let pending = self
-                    .pending
-                    .get(&call.call_id)
-                    .ok_or(ThreadError::MissingCall)?;
-                let receipt = task::TaskRecord {
-                    id: format!("task:{}", call.call_id),
-                    parent_call_id: None,
-                    invocation: Some(call.clone()),
-                    call_id: call.call_id.clone(),
-                    tool_id: call.tool_id.clone(),
-                    turn_id: pending.turn_id.clone(),
-                    revision: u64::MAX,
-                    status: task::TaskStatus::Running,
-                    cancel_requested: false,
-                    acknowledgement: Some(task::TaskAcknowledgement {
-                        record_id: format!("task-receipt:{}", uuid::Uuid::max()),
-                        context_revision: u64::MAX,
-                    }),
-                    started_sequence: Some(u64::MAX),
-                };
-                let running = crate::model::encoded_member_bytes(&receipt)
-                    .map_err(|_| ThreadError::InvalidOutput)?;
-                let (record, delivery) = super::tool_execution::capacity_result(pending, u64::MAX)?;
-                let failure = crate::model::encoded_member_bytes(&(record, delivery))
-                    .map_err(|_| ThreadError::InvalidOutput)?;
-                bytes = bytes
-                    .checked_add(running.max(failure).max(512))
-                    .ok_or(ThreadError::RevisionExhausted)?;
-            }
+            let bytes =
+                batch.output.tool_calls[batch.next..]
+                    .iter()
+                    .try_fold(0_u64, |total, call| {
+                        let bytes = 2_048
+                            + (call.call_id.len() as u64) * 8
+                            + (call.tool_id.len() as u64) * 4;
+                        total
+                            .checked_add(bytes)
+                            .ok_or(ThreadError::RevisionExhausted)
+                    })?;
             let watch = AdmissionWatch::before_attempt(pressure_updates);
             let reservation = match reserve_exact(self.cold.clone(), &self.id, &operation, bytes) {
                 Ok(reservation) => reservation,
@@ -823,141 +628,55 @@ impl Owner {
             batch.receipt_operation = Some(operation);
             self.output_capacity_admitted();
         }
-        if let Some(ToolControl::SkipRemaining(reason)) = batch.control {
-            let remaining = &batch.output.tool_calls[batch.next..];
-            if !remaining.is_empty() {
-                let ids = remaining
-                    .iter()
-                    .map(|call| call.call_id.clone())
-                    .collect::<Vec<_>>();
-                self.settle_undispatched_calls(&ids, Some(reason))?;
-                self.claim_output(
-                    batch
-                        .receipt_operation
-                        .clone()
-                        .ok_or(ThreadError::InvalidIdentity)?,
-                );
-                batch.next = batch.output.tool_calls.len();
-                self.publish()?;
-            }
-            return Ok(false);
-        }
-        if !self.storage_admission_ready() {
-            return Ok(false);
-        }
-        if batch.control.is_some() {
-            batch.next = batch.output.tool_calls.len();
-            return Ok(false);
-        }
-        if batch.foreground && !batch.waiting.is_empty() {
-            return Ok(false);
-        }
-        if batch.foreground {
-            batch.foreground = false;
-            if let Some(wait_call_id) = batch.plan_wait.take()
-                && batch.next < batch.output.tool_calls.len()
-                && let Some(gate) = self.current_save_gate.clone()
-            {
-                self.current_plan_tail = Some(current::PlanTailDispatch {
-                    wait_call_id,
-                    call_ids: batch.output.tool_calls[batch.next..]
-                        .iter()
-                        .map(|call| call.call_id.clone())
-                        .collect(),
-                });
-                self.note_execution_phase(ExecutionPhase::AwaitingStorage);
-                self.publish_snapshot();
-                self.current_tail_save = Some(current::PlanTailSave::Pending(
-                    gate.confirm(self.runtime_epoch, *self.current_dirty.borrow()),
-                ));
-                return Ok(false);
-            }
-        }
-        if matches!(
-            self.current_tail_save,
-            Some(current::PlanTailSave::Pending(_))
-        ) {
-            return Ok(false);
-        }
-        if let Some(current::PlanTailSave::Finished(result)) = self.current_tail_save.take() {
-            result.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
-            if let Some(turn_id) = self
-                .state
-                .execution
-                .as_ref()
-                .and_then(|execution| execution.turn_id.clone())
-            {
-                self.enter_running_execution(&turn_id);
-            }
-        }
+        let operation = batch
+            .receipt_operation
+            .as_deref()
+            .ok_or(ThreadError::InvalidIdentity)?;
         for _ in 0..8 {
             let Some(call) = batch.output.tool_calls.get(batch.next) else {
                 return Ok(false);
             };
-            let pending = self
+            let mode = self
                 .pending
                 .get(&call.call_id)
-                .ok_or(ThreadError::MissingCall)?;
-            let foreground = pending.executor.requires_foreground_execution();
-            let plan_wait = pending.executor.plan_barrier().is_some();
-            let background = pending.executor.requests_background(&call.arguments);
-            if foreground && !batch.waiting.is_empty() {
-                return Ok(false);
-            }
-            let guarded_plan = self.current_save_gate.is_some();
-            let watch = AdmissionWatch::before_attempt(pressure_updates);
-            let execution = match self.begin_tool_execution(
-                call.call_id.clone(),
-                cancellation.clone(),
-                guarded_plan,
-            ) {
-                Ok(execution) => execution,
-                Err(ToolStartError::Capacity(refusal)) if refusal.is_temporary() => {
-                    batch.capacity_wait = Some(watch.after_refusal(self, refusal));
-                    self.pause_for_output_capacity();
-                    return Ok(false);
+                .map(|pending| pending.executor.execution_mode());
+            let rejection = match &call.rejection {
+                Some(crate::model::ModelToolCallRejection::UnknownTool { .. }) => {
+                    Some(ToolError::new(ThreadError::ToolPermissionRevoked))
                 }
-                Err(ToolStartError::Capacity(refusal)) => {
-                    refusal.release();
-                    if batch.capacity_wait.take().is_some() {
-                        self.output_capacity_admitted();
-                    }
-                    self.reject_tool_capacity(
-                        &call.call_id,
-                        batch
-                            .receipt_operation
-                            .as_deref()
-                            .ok_or(ThreadError::InvalidIdentity)?,
-                    )?;
-                    batch.next += 1;
-                    if plan_wait {
-                        batch.control =
-                            Some(ToolControl::SkipRemaining(PlanSkipReason::WaitFailed));
-                        return Ok(true);
-                    }
-                    continue;
-                }
-                Err(ToolStartError::Execution(error)) => return Err(error),
+                Some(rejection) => Some(ToolError::new(ThreadError::ModelOutput(
+                    ModelOutputViolation::ToolCallRejected {
+                        call_id: call.call_id.clone(),
+                        rejection: rejection.clone(),
+                    },
+                ))),
+                None if mode.is_none() => Some(ToolError::new(ThreadError::ToolPermissionRevoked)),
+                None => None,
             };
-            if batch.capacity_wait.take().is_some() {
-                self.output_capacity_admitted();
-            }
-            self.background.push(execution);
+            let start = if let Some(error) = rejection {
+                Err(error)
+            } else {
+                self.begin_tool_execution(call.call_id.clone(), cancellation.clone())
+                    .map_err(|error| match error {
+                        ToolStartError::Capacity(refusal) => ToolError::new(
+                            super::tool_execution::ToolCapacityUnavailable(refusal.release()),
+                        ),
+                        ToolStartError::Execution(error) => ToolError::new(error),
+                    })
+            };
             batch.next += 1;
-            if background {
-                self.acknowledge_task(
-                    &call.call_id,
-                    super::background::TaskReceiptKind::Scheduled,
-                )?;
-                continue;
-            }
-            batch.waiting.insert(call.call_id.clone());
-            if foreground {
-                if plan_wait {
-                    batch.plan_wait = Some(call.call_id.clone());
+            match start {
+                Ok(execution) => {
+                    self.background.push(execution);
+                    if mode == Some(ExecutionMode::Inline) {
+                        batch.waiting = Some(call.call_id.clone());
+                        return Ok(false);
+                    }
                 }
-                batch.foreground = true;
-                return Ok(false);
+                Err(error) => {
+                    self.reject_control_call(call, turn_id, error, operation)?;
+                    batch.ready = true;
+                }
             }
         }
         Ok(batch.next < batch.output.tool_calls.len())
@@ -1008,6 +727,9 @@ impl Owner {
         });
         let deleting = purpose == owner::ClosePurpose::Delete || self.interrupt.is_deleting();
         let _ = self.apply_execution_stop(StopScope::Shutdown { deleting });
+        // A queued writer request cannot block final handoff. A sealed write still owns its
+        // verdict, and the writer must finish it before it requests the Owner's final Current.
+        self.abandon_unsealed_process_observations();
         if deleting {
             self.publish_snapshot();
         } else if let Err(error) = self.publish() {
@@ -1046,9 +768,7 @@ impl Owner {
                 if !self.background.is_empty() {
                     return Ok(false);
                 }
-                if !deleting
-                    && (self.parked_tool_batch.is_none() || self.current_saved_lifecycle.is_none())
-                {
+                if !deleting {
                     self.cancel_pending_calls(None)?;
                 }
                 self.pending.clear();
@@ -1169,7 +889,6 @@ impl Owner {
         }
         let cancellation = self.interrupt.activate(&input.cancellation);
         let turn_cancel = cancellation.token.clone();
-        let step_preempt = turn_cancel.child_token();
         input.cancellation = turn_cancel.clone();
         if let Err(error) = self.begin_execution() {
             return Err((error, reply));
@@ -1178,7 +897,7 @@ impl Owner {
             turn_id: input.turn_id.clone(),
             attempt_id: self.turn_attempt_identity(&input.attempt_prefix, 0),
             content: input.content.clone(),
-            cancellation: step_preempt.clone(),
+            cancellation: turn_cancel.clone(),
         };
         self.begin_current_step(&first, &self.tools.freeze());
         let waiting_for_runtime = if matches!(reply, RunReply::Driver) {
@@ -1190,9 +909,7 @@ impl Owner {
             input,
             primary_input_id,
             turn_cancel,
-            step_preempt,
             waiting_for_runtime,
-            preempt_triggers: Vec::new(),
             current_step_inputs: Vec::new(),
             reply,
             phase: RunPhase::Starting,
@@ -1202,13 +919,10 @@ impl Owner {
             operation_id: None,
             start_stops: self.interrupt.stops(),
             restored: false,
-            suspended_plan: false,
-            source_plan_turn: self
-                .parked_tool_batch
-                .as_ref()
-                .map(|(turn, _)| turn.clone()),
             next_attempt: Some(first.attempt_id),
             recovery_used: false,
+            review_report_committed: false,
+            review_report_reminded: false,
             _cancellation: cancellation,
         });
         Ok(())
@@ -1229,14 +943,26 @@ impl Owner {
             run.waiting_for_runtime = pending_runtime;
         }
         self.install_ready_bundle();
-        if self.primary.is_some() || self.suspending_wait.is_some() {
+        if self.primary.is_some() {
             return Ok(false);
         }
         if self
             .active
             .as_ref()
-            .is_some_and(|r| r.is_turn_cancelled(self.interrupt.is_closing()))
+            .is_some_and(|run| run.is_turn_cancelled(self.interrupt.is_closing()))
         {
+            if let Some(run) = self
+                .active
+                .as_ref()
+                .filter(|run| self.interrupt.stops() != run.start_stops)
+            {
+                let turn_id = run.input.turn_id.clone();
+                if self.stopping_turn.as_deref() != Some(&turn_id) && !self.interrupt.is_closing() {
+                    self.stopping_turn = Some(turn_id.clone());
+                    self.pause_execution();
+                    self.cancel_turn_tasks(&turn_id)?;
+                }
+            }
             let settling = matches!(
                 self.active.as_ref().map(|r| &r.phase),
                 Some(RunPhase::Settling(_))
@@ -1274,21 +1000,11 @@ impl Owner {
                     self.state.turns = turns.into();
                 }
                 self.enter_running_execution(&run.input.turn_id);
-                run.phase = if let Some((_, batch)) = self.parked_tool_batch.take() {
-                    RunPhase::ToolBatch(batch)
-                } else {
-                    RunPhase::NextStep {
-                        content: std::mem::take(&mut run.input.content),
-                        retry_of: None,
-                    }
+                run.phase = RunPhase::NextStep {
+                    content: std::mem::take(&mut run.input.content),
+                    retry_of: None,
                 };
                 self.active = Some(run);
-                if matches!(
-                    self.active.as_ref().map(|run| &run.phase),
-                    Some(RunPhase::ToolBatch(_))
-                ) {
-                    self.mark_resume_effective();
-                }
                 self.publish()?;
                 Ok(true)
             }
@@ -1309,24 +1025,21 @@ impl Owner {
                     run.attempt_seq = next_seq;
                     self.turn_attempt_identity(&run.input.attempt_prefix, attempt_seq)
                 };
-                let _ = run.reset_step_preempt();
                 let input = StepInput {
                     turn_id: run.input.turn_id.clone(),
                     attempt_id,
                     content,
-                    cancellation: run.step_preempt.clone(),
+                    cancellation: run.turn_cancel.clone(),
                 };
                 self.active = Some(run);
+                if retry_of.is_none() {
+                    self.materialize_program_ticks()?;
+                }
                 let step = self.freeze_step(input, self.tools.freeze(), retry_of)?;
                 self.start_preparing_step(step, false)?;
                 Ok(self.primary.is_none())
             }
             RunPhase::RequestReady(step) => {
-                if run.is_step_preempted(self.interrupt.is_closing()) {
-                    self.active = Some(run);
-                    self.soft_preempt_preparing_step(*step)?;
-                    return Ok(true);
-                }
                 if !self.storage_admission_ready() {
                     run.phase = RunPhase::RequestReady(step);
                     self.active = Some(run);
@@ -1347,36 +1060,12 @@ impl Owner {
                 Ok(false)
             }
             RunPhase::ToolBatch(mut batch) => {
-                let rebinding_wait = batch
-                    .output
-                    .tool_calls
-                    .get(batch.next)
-                    .and_then(|call| self.pending.get(&call.call_id))
-                    .is_some_and(|call| call.restored_wait.is_some());
-                if batch.control.is_none()
-                    && !rebinding_wait
-                    && (!batch.foreground || batch.waiting.is_empty())
-                    && self.has_pending_immediate_inputs()
-                {
-                    for call in &batch.output.tool_calls[..batch.next] {
-                        if batch.waiting.contains(&call.call_id) {
-                            if let Err(error) = self.acknowledge_task(
-                                &call.call_id,
-                                super::background::TaskReceiptKind::DetachedToBackground,
-                            ) {
-                                run.phase = RunPhase::ToolBatch(batch);
-                                self.active = Some(run);
-                                return Err(error);
-                            }
-                            batch.waiting.remove(&call.call_id);
-                        }
-                    }
-                    batch.control = Some(crate::tool::ToolControl::SkipRemaining(
-                        crate::tool::PlanSkipReason::InterruptedByInput,
-                    ));
-                }
-                let dispatch =
-                    self.dispatch_tool_batch(&mut batch, &run.input.cancellation, pressure_updates);
+                let dispatch = self.dispatch_tool_batch(
+                    &mut batch,
+                    &run.input.turn_id,
+                    &run.turn_cancel,
+                    pressure_updates,
+                );
                 let more = match dispatch {
                     Ok(more) => more,
                     Err(error) => {
@@ -1385,35 +1074,27 @@ impl Owner {
                         return Err(error);
                     }
                 };
-                if batch.waiting.is_empty() && batch.next == batch.output.tool_calls.len() {
-                    if batch.capacity_wait.take().is_some() {
-                        self.output_capacity_admitted();
-                    }
-                    self.current_plan_tail = None;
-                    self.current_tail_save = None;
+                if batch.waiting.is_none() && batch.next == batch.output.tool_calls.len() {
                     if let Some(operation) = batch.receipt_operation.take() {
                         self.settle_operation_output(&operation);
                     }
-                    let outcome = match batch.control {
-                        Some(crate::tool::ToolControl::AwaitInteraction) => {
-                            Some(TurnOutcome::WaitingInteraction)
-                        }
-                        Some(crate::tool::ToolControl::EndTurn) => Some(TurnOutcome::Completed),
-                        _ if run.input.max_model_steps.reached(run.steps) => {
-                            Some(TurnOutcome::StepLimit)
-                        }
-                        _ => None,
-                    };
-                    run.phase = match outcome {
-                        Some(outcome) => RunPhase::Settling(Ok(TurnCompletion {
+                    run.phase = if matches!(run.reply, RunReply::Step(_))
+                        || run.input.max_model_steps.reached(run.steps)
+                    {
+                        RunPhase::Settling(Ok(TurnCompletion {
                             model_steps: run.steps,
-                            outcome,
+                            outcome: if matches!(run.reply, RunReply::Step(_)) {
+                                TurnOutcome::Completed
+                            } else {
+                                TurnOutcome::StepLimit
+                            },
                             last_output: batch.output,
-                        })),
-                        None => RunPhase::NextStep {
-                            content: Vec::new(),
-                            retry_of: None,
-                        },
+                        }))
+                    } else {
+                        RunPhase::Waiting {
+                            output: batch.output,
+                            control_ready: batch.ready,
+                        }
                     };
                     self.active = Some(run);
                     Ok(true)
@@ -1422,6 +1103,61 @@ impl Owner {
                     self.active = Some(run);
                     Ok(more)
                 }
+            }
+            RunPhase::Waiting {
+                output,
+                control_ready,
+            } => {
+                let ready = !self.turn_admission_held() && (control_ready || self.ready_for_step());
+                if ready
+                    && !self.has_pending_model_switch()
+                    && !run.input.max_model_steps.reached(run.steps)
+                {
+                    run.phase = RunPhase::NextStep {
+                        content: Vec::new(),
+                        retry_of: None,
+                    };
+                    self.active = Some(run);
+                    return Ok(true);
+                }
+                if !self.has_live_program() {
+                    if self.tools.requires_review_report() && !run.review_report_committed {
+                        if run.review_report_reminded
+                            || run.input.max_model_steps.reached(run.steps)
+                        {
+                            run.phase =
+                                RunPhase::Settling(Err(ThreadError::RequiredReviewReportMissing));
+                        } else {
+                            if let Err(error) =
+                                self.queue_review_report_reminder(&run.input.turn_id)
+                            {
+                                self.active = Some(run);
+                                return Err(error);
+                            }
+                            run.review_report_reminded = true;
+                            run.phase = RunPhase::Waiting {
+                                output,
+                                control_ready: false,
+                            };
+                        }
+                        self.active = Some(run);
+                        return Ok(true);
+                    }
+                    run.phase = RunPhase::Settling(Ok(TurnCompletion {
+                        model_steps: run.steps,
+                        outcome: TurnOutcome::Completed,
+                        last_output: output,
+                    }));
+                    self.active = Some(run);
+                    return Ok(true);
+                }
+                run.phase = RunPhase::Waiting {
+                    output,
+                    control_ready,
+                };
+                self.active = Some(run);
+                self.note_execution_phase(ExecutionPhase::Waiting);
+                Ok(false)
             }
             RunPhase::Settling(result) => {
                 if !matches!(run.reply, RunReply::Step(_))
@@ -1447,13 +1183,17 @@ impl Owner {
                     return Ok(true);
                 }
                 if matches!(result, Err(ThreadError::Cancelled))
-                    && !run.suspended_plan
-                    && self.state.tasks.values().any(|t| {
-                        t.status == task::TaskStatus::Running
-                            && (t.turn_id == run.input.turn_id
-                                || run.source_plan_turn.as_deref() == Some(t.turn_id.as_str()))
-                            && self.executions.token(&t.id).is_some()
-                    })
+                    && (self.state.tasks.values().any(|task| {
+                        !task.status.is_terminal()
+                            && task.turn_id == run.input.turn_id
+                            && self.executions.token(&task.id).is_some()
+                    }) || self.state.live_calls.iter().any(|(call_id, turn_id)| {
+                        turn_id == &run.input.turn_id
+                            && self
+                                .executions
+                                .token(&super::tool_execution::tool_output_operation(call_id))
+                                .is_some()
+                    }))
                 {
                     run.phase = RunPhase::Settling(result);
                     self.active = Some(run);
@@ -1532,19 +1272,6 @@ impl Owner {
                     completion,
                     forced && step.recovery_error.is_some(),
                 );
-                if matches!(result, Err(ThreadError::Cancelled))
-                    && !matches!(
-                        self.active.as_ref().map(|r| &r.reply),
-                        Some(RunReply::Compact(_))
-                    )
-                    && self
-                        .active
-                        .as_ref()
-                        .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
-                {
-                    self.soft_preempt_preparing_step(step)?;
-                    return Ok(());
-                }
                 if !has_compaction_candidate
                     && step.preparation_refresh == 0
                     && matches!(
@@ -1576,12 +1303,6 @@ impl Owner {
                         if let RunReply::Compact(reply) = run.reply {
                             let _ = reply.send(Ok(self.state.context.clone()));
                         }
-                    } else if self
-                        .active
-                        .as_ref()
-                        .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
-                    {
-                        self.soft_preempt_preparing_step(step)?;
                     } else {
                         self.stage_model_request(step)?;
                     }
@@ -1593,14 +1314,6 @@ impl Owner {
                 result,
             } => {
                 self.model = Some(model);
-                if self
-                    .active
-                    .as_ref()
-                    .is_some_and(|r| r.is_step_preempted(self.interrupt.is_closing()))
-                {
-                    self.soft_preempt_preparing_step(step)?;
-                    return Ok(());
-                }
                 if step.input.cancellation.is_cancelled() {
                     return Err(ThreadError::Cancelled);
                 }
@@ -1661,18 +1374,6 @@ impl Owner {
         result: Result<ModelStepOutput, ThreadError>,
     ) -> Result<(), ThreadError> {
         let mut run = self.active.take().ok_or(ThreadError::InvalidIdentity)?;
-        if matches!(result, Err(ThreadError::Cancelled))
-            && run.is_step_preempted(self.interrupt.is_closing())
-        {
-            let _ = run.reset_step_preempt();
-            run.current_step_inputs.clear();
-            run.phase = RunPhase::NextStep {
-                content: Vec::new(),
-                retry_of: None,
-            };
-            self.active = Some(run);
-            return Ok(());
-        }
         run.current_step_inputs.clear();
         let Some(steps) = run.steps.checked_add(1) else {
             self.active = Some(run);
@@ -1681,36 +1382,28 @@ impl Owner {
         run.steps = steps;
         match result {
             Ok(output) => {
-                if matches!(run.reply, RunReply::Step(_)) {
+                if !output.tool_calls.is_empty() {
+                    run.phase = RunPhase::ToolBatch(ToolBatch::new(output));
+                } else if matches!(run.reply, RunReply::Step(_)) {
                     run.phase = RunPhase::Settling(Ok(TurnCompletion {
                         model_steps: run.steps,
                         outcome: TurnOutcome::Completed,
                         last_output: output,
                     }));
-                } else if output.tool_calls.is_empty()
-                    && output.turn_action == crate::model::ModelTurnAction::Finish
+                } else if self.has_live_program()
+                    || self.ready_for_step()
+                    || self.tools.requires_review_report()
                 {
-                    if !run.input.max_model_steps.reached(run.steps)
-                        && !matches!(
-                            self.driver,
-                            input::ExecutionDriver::Stopped | input::ExecutionDriver::Failed(_)
-                        )
-                        && self.has_pending_immediate_inputs()
-                        && !self.has_pending_model_switch()
-                    {
-                        run.phase = RunPhase::NextStep {
-                            content: Vec::new(),
-                            retry_of: None,
-                        };
-                    } else {
-                        run.phase = RunPhase::Settling(Ok(TurnCompletion {
-                            model_steps: run.steps,
-                            outcome: TurnOutcome::Completed,
-                            last_output: output,
-                        }));
-                    }
+                    run.phase = RunPhase::Waiting {
+                        output,
+                        control_ready: false,
+                    };
                 } else {
-                    run.phase = RunPhase::ToolBatch(ToolBatch::new(output));
+                    run.phase = RunPhase::Settling(Ok(TurnCompletion {
+                        model_steps: run.steps,
+                        outcome: TurnOutcome::Completed,
+                        last_output: output,
+                    }));
                 }
             }
             Err(ThreadError::ModelOutput(reason))
@@ -1742,7 +1435,7 @@ impl Owner {
                     turn_id: run.input.turn_id.clone(),
                     attempt_id: self.turn_attempt_identity(&run.input.attempt_prefix, attempt_seq),
                     content: Vec::new(),
-                    cancellation: run.step_preempt.clone(),
+                    cancellation: run.turn_cancel.clone(),
                 };
                 self.active = Some(run);
                 let mut recovery = self
@@ -1784,11 +1477,6 @@ impl Owner {
     ) -> Result<(), ThreadError> {
         let turn_id = &run.input.turn_id;
         let was_stopping = self.stopping_turn.as_ref() == Some(turn_id);
-        if !run.suspended_plan {
-            self.parked_tool_batch = None;
-        }
-        self.current_plan_tail = None;
-        self.current_tail_save = None;
         if let Some(attempt_id) = self
             .current_call
             .as_ref()
@@ -1796,7 +1484,7 @@ impl Owner {
         {
             self.finish_step(&attempt_id);
         }
-        if run.restored && result.is_err() && !run.suspended_plan {
+        if run.restored && result.is_err() {
             self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
             let scoped_cancellation = matches!(result, Err(ThreadError::Cancelled))
                 && was_stopping
@@ -1804,28 +1492,13 @@ impl Owner {
             if !scoped_cancellation {
                 self.pause_execution();
             }
-            if run.source_plan_turn.is_some()
-                && let Some(wait) = &self.current_plan_wait
-                && self.pending.contains_key(&wait.call_id)
-            {
-                let task_id = format!("task:{}", wait.call_id);
-                if let Some(task) = self.state.tasks.get_mut(&task_id) {
-                    task.status = task::TaskStatus::Cancelled;
-                }
-                self.current_plan_wait = None;
-            }
         }
         let installation_failure = match &result {
             Err(ThreadError::RuntimeInstallation(cause)) => Some(cause.clone()),
             _ => None,
         };
-        let result = if result.is_err() && !run.suspended_plan {
-            let pending = self.cancel_pending_calls(Some(turn_id)).and_then(|()| {
-                run.source_plan_turn
-                    .as_deref()
-                    .map_or(Ok(()), |source| self.cancel_pending_calls(Some(source)))
-            });
-            match pending {
+        let result = if result.is_err() {
+            match self.cancel_pending_calls(Some(turn_id)) {
                 Ok(()) => result,
                 Err(error) => Err(error),
             }
@@ -1856,9 +1529,7 @@ impl Owner {
         if !matches!(run.reply, RunReply::Step(_) | RunReply::Compact(_)) {
             let state = match &result {
                 Ok(completion) => TurnState::Finished(completion.outcome),
-                Err(ThreadError::Cancelled)
-                    if run.suspended_plan || self.stopping_turn.as_ref() == Some(turn_id) =>
-                {
+                Err(ThreadError::Cancelled) if self.stopping_turn.as_ref() == Some(turn_id) => {
                     TurnState::Interrupted
                 }
                 Err(ThreadError::Cancelled) => TurnState::Cancelled,
@@ -1940,7 +1611,6 @@ impl Owner {
                     ..
                 }) => (),
                 Err(ThreadError::RuntimeInstallation(_)) if scoped_installation_failure => (),
-                Err(ThreadError::Cancelled) if run.suspended_plan => {}
                 Err(ThreadError::Cancelled)
                     if was_stopping && run.start_stops == self.interrupt.stops() => {}
                 Err(ThreadError::Cancelled) | Ok(_) => self.pause_execution(),
@@ -1963,81 +1633,15 @@ impl Owner {
             }
         }
         if was_stopping
-            && !self.state.tasks.values().any(|task| {
-                task.turn_id == run.input.turn_id && task.status == task::TaskStatus::Running
-            })
+            && !self
+                .state
+                .tasks
+                .values()
+                .any(|task| task.turn_id == run.input.turn_id && !task.status.is_terminal())
         {
             self.stopping_turn = None;
             self.publish_snapshot();
         }
         Ok(())
-    }
-
-    /// Suspension drops the wait's live subscription while retaining its unpaired invocation.
-    /// Already dispatched independent tasks keep the existing owners and capabilities.
-    pub(super) fn suspend_active_tool_plan(
-        &mut self,
-        execution: &ActiveExecution,
-    ) -> Option<Result<bool, ThreadError>> {
-        if self.suspending_wait.is_some() {
-            return Some(Ok(false));
-        }
-        let run = self.active.as_mut()?;
-        let RunPhase::ToolBatch(batch) = &mut run.phase else {
-            return None;
-        };
-        if batch.waiting.is_empty() || (batch.foreground && batch.plan_wait.is_none()) {
-            return None;
-        }
-        if let Some(call_id) = &batch.plan_wait {
-            if self
-                .current_plan_wait
-                .as_ref()
-                .is_none_or(|wait| &wait.call_id != call_id)
-            {
-                return None;
-            }
-            let token = self.executions.token(&format!("task:{call_id}"))?;
-            self.suspending_wait = Some(call_id.clone());
-            token.cancel();
-        } else {
-            self.parked_tool_batch = run.park_tool_batch();
-        }
-        run.suspended_plan = true;
-        self.current_saved_execution = Some(execution.clone());
-        self.current_saved_lifecycle = Some(ThreadLifecycle::Open);
-        self.note_execution_phase(ExecutionPhase::Stopping);
-        self.pause_execution();
-        let turn_id = execution.turn_id.clone();
-        let source = turn_id
-            .as_ref()
-            .map_or_else(|| "execution".to_owned(), |id| format!("turn:{id}"));
-        self.form_continuation(ContinuationReason::UserStop, turn_id, &source);
-        Some(self.publish().map(|()| true))
-    }
-
-    pub(super) fn retain_suspended_wait(&mut self, mut call: PendingCall) {
-        let id = call.call.call_id.clone();
-        self.suspending_wait = None;
-        let operation = super::tool_execution::tool_output_operation(&id);
-        self.release_tool_execution(&id, &operation);
-        if let Some(metadata) = self.task_metadata.remove(&id) {
-            metadata.release();
-        }
-        self.finish_operation_output(&operation);
-        let Some(run) = self.active.as_mut() else {
-            return;
-        };
-        let Some((resumed_from, mut batch)) = run.park_tool_batch() else {
-            return;
-        };
-        batch.next -= 1;
-        batch.waiting.clear();
-        batch.foreground = false;
-        batch.plan_wait = None;
-        call.restored_wait = self.current_plan_wait.clone();
-        self.pending.insert(id, call);
-        self.parked_tool_batch = Some((resumed_from, batch));
-        self.publish_snapshot();
     }
 }

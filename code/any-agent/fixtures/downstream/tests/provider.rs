@@ -1,10 +1,14 @@
-use any_agent::{Agent, AgentState, ModelTarget, TurnOutcome, TurnState};
+use any_agent::{AgentState, ModelTarget, TurnOutcome, TurnState};
 use any_agent_consumer::Add;
 use pl_provider_fixture::{
-    FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_text, responses_tool_calls,
+    FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_output_text, responses_text,
+    responses_tool_calls,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
+
+#[path = "../../../tests/support/native_program.rs"]
+mod native_program;
 
 const MODEL: &str = "fixture";
 const PROTOCOL: Protocol = Protocol::ResponsesHttp;
@@ -22,10 +26,7 @@ fn assert_blank(request: &Value) {
         request.get("instructions").is_none_or(|value| value == ""),
         "unexpected instructions: {request}",
     );
-    assert!(
-        request.get("tools").is_none_or(|value| value == &json!([])),
-        "unexpected tools: {request}",
-    );
+    native_program::assert_controls(request);
     assert!(
         request["input"]
             .as_array()
@@ -37,7 +38,7 @@ fn assert_blank(request: &Value) {
 }
 
 #[tokio::test]
-async fn blank_agent_finishes_plain_text_and_continues_after_commentary_only() {
+async fn blank_agent_finishes_plain_text_and_settles_with_no_pending_program() {
     let mut commentary = responses_text("checking", "commentary", MODEL);
     commentary[1]["item"]["phase"] = json!("commentary");
     commentary[3]["item"]["phase"] = json!("commentary");
@@ -45,28 +46,25 @@ async fn blank_agent_finishes_plain_text_and_continues_after_commentary_only() {
     let fixture = FixtureServer::start(vec![
         Step::prompt(PROTOCOL, "first", 0, text("one", "ordinary")),
         Step::prompt(PROTOCOL, "second", 1, Reply::Sse(commentary)),
-        Step::prompt(PROTOCOL, "second", 2, text("two", "continued")),
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let first = wait(agent.prompt("first")).await.unwrap().unwrap();
     assert_eq!(first.text, "one");
     assert_eq!(first.model_steps, 1);
     assert_eq!(first.state, TurnState::Finished(TurnOutcome::Completed));
     assert_eq!(first.billing.len(), 1);
     let second = wait(agent.prompt("second")).await.unwrap().unwrap();
-    assert_eq!(second.text, "two");
-    assert_eq!(second.model_steps, 2);
+    assert_eq!(second.model_steps, 1);
     assert_eq!(second.state, TurnState::Finished(TurnOutcome::Completed));
-    assert_eq!(second.billing.len(), 2);
-    assert_ne!(
-        second.billing[0].inference_id,
-        second.billing[1].inference_id
-    );
+    assert_eq!(second.billing.len(), 1);
     agent.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 2);
     for request in requests {
         assert_blank(&request.body);
     }
@@ -77,8 +75,8 @@ async fn opt_in_tool_result_survives_close_and_restore_without_reexecution() {
     let calls = [RealtimeToolCall {
         item_id: "add-item",
         call_id: "add-call",
-        name: "add",
-        arguments: r#"{"left":12,"right":30}"#.into(),
+        name: "run_code",
+        arguments: r#"{"tool":"add","arguments":{"left":12,"right":30}}"#.into(),
     }];
     let fixture = FixtureServer::start(vec![
         Step::prompt(
@@ -92,7 +90,7 @@ async fn opt_in_tool_result_survives_close_and_restore_without_reexecution() {
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture))
+    let agent = native_program::builder(target(&fixture))
         .tool(Add)
         .build()
         .await
@@ -103,7 +101,10 @@ async fn opt_in_tool_result_survives_close_and_restore_without_reexecution() {
     agent.close().await.unwrap();
     let saved = serde_json::to_vec(&agent.export_state().await.unwrap()).unwrap();
     let state: AgentState = serde_json::from_slice(&saved).unwrap();
-    let restored = Agent::restore(state, target(&fixture)).await.unwrap();
+    let restored = native_program::builder(target(&fixture))
+        .restore(state)
+        .await
+        .unwrap();
     let (cut, _) = restored.host().observe();
     assert!(matches!(
         cut.view.input_execution,
@@ -116,22 +117,39 @@ async fn opt_in_tool_result_survives_close_and_restore_without_reexecution() {
     restored.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
     assert_eq!(requests.len(), 3);
-    assert_eq!(requests[0].body["tools"].as_array().unwrap().len(), 1);
-    assert_eq!(requests[0].body["tools"][0]["name"], "add");
-    assert_blank(&requests[2].body);
-    assert!(
-        requests[2].body["input"]
-            .as_array()
-            .unwrap()
+    for request in &requests {
+        native_program::assert_controls(&request.body);
+    }
+    for request in &requests[1..] {
+        let input = request.body["input"].as_array().unwrap();
+        let outputs: Vec<_> = input
             .iter()
-            .any(|item| {
-                item["type"] == "function_call_output"
-                    && item["call_id"] == "add-call"
-                    && item["output"].to_string().contains("42")
-            }),
-        "restored request did not replay the recorded result: {}",
-        requests[2].body,
-    );
+            .filter(|item| item["type"] == "function_call_output" && item["call_id"] == "add-call")
+            .collect();
+        assert_eq!(outputs.len(), 1, "{}", request.body);
+        let receipt: Value =
+            serde_json::from_str(&responses_output_text(&outputs[0]["output"]).unwrap()).unwrap();
+        let task_id = receipt["id"].as_str().unwrap();
+        assert!(task_id.starts_with("task:") && task_id.ends_with(":add-call"));
+        assert_eq!(receipt, json!({"id": task_id, "status": "running"}));
+        let reports: Vec<_> = input
+            .iter()
+            .filter(|item| {
+                item["role"] == "user"
+                    && item["content"][0]["text"].as_str().is_some_and(|text| {
+                        serde_json::from_str::<Value>(text).is_ok_and(|report| {
+                            report
+                                == json!({
+                                    "event": "task_completed", "id": task_id, "kind": "program",
+                                    "preview": "42", "resultRef": task_id, "status": "succeeded",
+                                })
+                        })
+                    })
+            })
+            .collect();
+        assert_eq!(reports.len(), 1, "{}", request.body);
+        assert_eq!(reports[0]["content"][1]["text"], "42");
+    }
 }
 
 fn wait<F: std::future::IntoFuture>(future: F) -> tokio::time::Timeout<F::IntoFuture> {

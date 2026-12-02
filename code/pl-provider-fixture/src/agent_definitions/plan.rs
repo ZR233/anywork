@@ -145,10 +145,6 @@ impl AgentPhase {
         format!("agent-{self:?}-action")
     }
 
-    pub fn wait_call(self) -> String {
-        format!("agent-{self:?}-wait")
-    }
-
     pub fn child_phase(self) -> Option<Self> {
         match self {
             Self::SpawnSystem => Some(Self::ChildSystem),
@@ -265,47 +261,49 @@ pub(super) fn reply(
             ))),
         };
     }
-    let output = wire::tool_output(body, &phase.action_call())?;
+    let call = phase.action_call();
+    let (message, terminal) = crate::program_terminal_message(body, &call)
+        .context("missing completion for the current observation Program")?;
+    let rejected = matches!(
+        phase,
+        RefuseMain | RefuseFeishu | RefuseWritable | RefuseReview
+    );
+    ensure!(
+        terminal.status == if rejected { "failed" } else { "succeeded" },
+        "unexpected observation Program terminal status"
+    );
+    let (_, output) = crate::runtime_message(message).context("missing Program payload")?;
     if let Some(child) = phase.child_phase() {
         let profile = phase.profile().context("delegated Profile missing")?;
-        if ordinal == 1 {
-            if matches!(phase, SpawnSystem | SpawnUser | SpawnDefaultSystem) {
-                #[derive(serde::Deserialize)]
-                #[serde(rename_all = "camelCase")]
-                struct Receipt {
-                    agent_id: String,
-                    profile_id: String,
-                    message_accepted: bool,
-                }
-                let receipt: Receipt =
-                    serde_json::from_str(&output).context("real spawn result")?;
-                ensure!(
-                    receipt.message_accepted
-                        && receipt.profile_id == profile
-                        && !receipt.agent_id.is_empty(),
-                    "invalid spawn receipt"
-                );
-                ensure!(
-                    children.insert(profile.into(), receipt.agent_id).is_none(),
-                    "Profile spawned twice"
-                );
+        if ordinal == 1 && matches!(phase, SpawnSystem | SpawnUser | SpawnDefaultSystem) {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Receipt {
+                agent_id: String,
+                profile_id: String,
+                message_accepted: bool,
             }
-            return Ok(Reply::Sse(responses_tool_calls(
-                &format!("{phase:?}-wait"),
-                model,
-                &[RealtimeToolCall {
-                    item_id: &phase.wait_call(),
-                    call_id: &phase.wait_call(),
-                    name: "wait",
-                    arguments: json!({"kind":"event","source":"inbox", "timeoutMs": 45000})
-                        .to_string(),
-                }],
-            )));
+            let receipt: Receipt = serde_json::from_str(&output).context("real spawn result")?;
+            ensure!(
+                receipt.message_accepted
+                    && receipt.profile_id == profile
+                    && !receipt.agent_id.is_empty(),
+                "invalid spawn receipt"
+            );
+            ensure!(
+                children.insert(profile.into(), receipt.agent_id).is_none(),
+                "Profile spawned twice"
+            );
         }
-        wire::tool_output(body, &phase.wait_call())?;
         let id = children
             .get(profile)
             .context("child identity missing at completion")?;
+        if ordinal == 1 && !wire::has_child_report(body, id) {
+            return Ok(Reply::Sse(crate::empty_model_events(
+                &format!("{phase:?}-pending"),
+                model,
+            )));
+        }
         let (turn_child, turn) = child_turns
             .get(&child)
             .context("public current child Turn was never bound")?;
@@ -327,8 +325,8 @@ fn call(phase: AgentPhase, name: &str, arguments: Value, model: &str) -> Result<
         &[RealtimeToolCall {
             item_id: &id,
             call_id: &id,
-            name,
-            arguments: arguments.to_string(),
+            name: "run_code",
+            arguments: crate::lua::arguments(name, &arguments).to_string(),
         }],
     )))
 }

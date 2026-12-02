@@ -141,6 +141,54 @@ pub(in crate::thread) enum LoopEvent {
         cancellation: CancellationToken,
         reply: oneshot::Sender<Result<ToolCompletion, ThreadError>>,
     },
+    SpawnNested {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        tool_id: String,
+        arguments: OpaquePayload,
+        cancellation: CancellationToken,
+        reply: oneshot::Sender<Result<task::TaskReceipt, ThreadError>>,
+    },
+    AuthorizeProcess {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        tool_id: String,
+        reply: oneshot::Sender<Result<(), ThreadError>>,
+    },
+    RegisterProcessWait {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        target: String,
+        domain: Option<String>,
+        dropped: CancellationToken,
+        reply: oneshot::Sender<Result<u64, ThreadError>>,
+    },
+    ObserveProcessTerminal {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        observation: u64,
+        reply: oneshot::Sender<Result<(), ThreadError>>,
+    },
+    AttachProcessObservationPersistence {
+        persistence: current::ProcessObservationPersistence,
+        reply: oneshot::Sender<Result<(), ThreadError>>,
+    },
+    AdmitProcessObservationSave {
+        save: current::ProcessObservationSave,
+        reply: oneshot::Sender<Result<bool, ThreadError>>,
+    },
+    FinishProcessObservationSave {
+        save: current::ProcessObservationSave,
+        result: Result<(), Arc<cold::ColdStoreError>>,
+        reply: oneshot::Sender<Result<(), ThreadError>>,
+    },
+    CancelProcess {
+        caller: String,
+        executor: crate::tool::opaque::ExecutionAuthority,
+        target: String,
+        domain: Option<String>,
+        reply: oneshot::Sender<Result<task::TaskCancellationReceipt, ThreadError>>,
+    },
     InstallRuntimeBundle(
         Box<RuntimeBundle>,
         crate::tool::opaque::RegistrationBatch,
@@ -161,11 +209,6 @@ pub(in crate::thread) enum LoopEvent {
         caller: String,
         executor: crate::tool::opaque::ExecutionAuthority,
         update: crate::model::ToolProgressUpdate,
-        reply: oneshot::Sender<Result<(), ThreadError>>,
-    },
-    AutomaticHandoff {
-        caller: String,
-        executor: crate::tool::opaque::ExecutionAuthority,
         reply: oneshot::Sender<Result<(), ThreadError>>,
     },
     ToolExecutionMetadata {
@@ -240,7 +283,6 @@ pub(in crate::thread) enum LoopEvent {
         Option<context_preparation::ContextPreparer>,
         oneshot::Sender<Result<(), ThreadError>>,
     ),
-    Reveal(Vec<String>, oneshot::Sender<Result<(), ThreadError>>),
     RequestInteraction(
         interactions::InteractionRequest,
         oneshot::Sender<Result<interactions::InteractionRecord, ThreadError>>,
@@ -259,10 +301,6 @@ pub(in crate::thread) enum LoopEvent {
         cancellation: CancellationToken,
         reply: oneshot::Sender<Result<ModelStepOutput, ThreadError>>,
     },
-    AttachCurrentSaveGate(
-        current::CurrentSaveGate,
-        oneshot::Sender<Result<(), ThreadError>>,
-    ),
     AttachHistory(
         super::super::history_sink::HistorySinkHandle,
         oneshot::Sender<Result<(), ThreadError>>,
@@ -284,11 +322,6 @@ pub(in crate::thread) enum LoopEvent {
     ReplaceContext(
         ReplaceContext,
         oneshot::Sender<Result<ContextSnapshot, ThreadError>>,
-    ),
-    Execute(
-        String,
-        CancellationToken,
-        oneshot::Sender<Result<ToolDispatch, ThreadError>>,
     ),
     Step(
         StepInput,
@@ -316,13 +349,20 @@ impl LoopEvent {
             Self::RuntimeAuthorizationChanged => {}
             Self::ReadResume(_, reply) => closed(reply),
             Self::InvokeNested { reply, .. } => closed(reply),
+            Self::SpawnNested { reply, .. } => closed(reply),
+            Self::RegisterProcessWait { reply, .. } => closed(reply),
+            Self::ToolCancelTask { reply, .. } | Self::CancelProcess { reply, .. } => closed(reply),
+            Self::AdmitProcessObservationSave { reply, .. } => closed(reply),
+            Self::AuthorizeProcess { reply, .. }
+            | Self::ObserveProcessTerminal { reply, .. }
+            | Self::AttachProcessObservationPersistence { reply, .. }
+            | Self::FinishProcessObservationSave { reply, .. } => closed(reply),
             Self::InstallRuntimeBundle(_, _, reply) => closed(reply),
             Self::RegisterTools(_, reply)
             | Self::RetryToolCleanup(reply)
             | Self::RetireTools(_, reply)
             | Self::QueueRuntimeFacts(_, reply)
             | Self::ToolProgress { reply, .. }
-            | Self::AutomaticHandoff { reply, .. }
             | Self::ToolExecutionMetadata { reply, .. }
             | Self::ToolOutputStorageFault { reply, .. }
             | Self::RecordTaskObservation { reply, .. }
@@ -330,14 +370,11 @@ impl LoopEvent {
             | Self::ResumeStorage { reply, .. } => closed(reply),
             Self::ValidateExecution { reply, .. } => closed(reply),
             Self::RequestPermission { reply, .. } => closed(reply),
-            Self::ToolCancelTask { reply, .. } => closed(reply),
             Self::Message(_, _, reply) | Self::MessageWithExtensions { reply, .. } => closed(reply),
             Self::MutateExtensions(_, reply) => closed(reply),
             Self::WakeAcceptedMessage { reply, .. } => closed(reply),
             Self::ContextPreparation(_, reply)
-            | Self::Reveal(_, reply)
             | Self::Resources(_, reply)
-            | Self::AttachCurrentSaveGate(_, reply)
             | Self::AttachHistory(_, reply)
             | Self::Capacity(_, reply) => closed(reply),
             Self::RequestInteraction(_, reply) => closed(reply),
@@ -347,7 +384,6 @@ impl LoopEvent {
             | Self::UpdateFacts(_, reply)
             | Self::CompactContext(_, _, reply)
             | Self::ReplaceContext(_, reply) => closed(reply),
-            Self::Execute(_, _, reply) => closed(reply),
         }
     }
 }

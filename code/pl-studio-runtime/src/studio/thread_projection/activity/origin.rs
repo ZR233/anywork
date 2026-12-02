@@ -2,8 +2,8 @@ use super::*;
 
 /// 当前活动的真实来源；执行准备可以早于 Turn 建立。
 ///
-/// Turn 记录只保留运行中的 Turn，但**原生 `exec` 超过 1s 默认转后台**：一个已经完成的 Turn 仍可能
-/// 有正在运行的工具任务，其 Turn 记录已经离开运行集合。因此活动不能只看 `TurnState::Running`，
+/// Turn 记录只保留运行中的 Turn；Thread 所有的 Process 可以在发起 Program 和 Turn 结束后继续。
+/// 因此活动不能只看 `TurnState::Running`，
 /// 还要由运行中的任务事实、正在进行的打断，以及**仍在等待用户回答的交互**确定当前 Turn：否则
 /// “等待输入”会因为 Turn 记录离场而整条消失。
 pub(super) struct ActivityOrigin<'a> {
@@ -61,14 +61,14 @@ pub(super) fn active_origin(state: &ThreadSnapshot) -> Option<ActivityOrigin<'_>
             input_id: None,
         });
     }
-    // Turn 已结束但后台任务仍在运行：以最近仍在运行的调用所属 Turn 作为当前活动。
+    // Turn 已结束但独立任务仍在运行：启动序号来自 Owner，不按 Turn/call 字符串猜测新旧。
     let background = state
         .tasks
         .values()
-        .filter(|task| task.status == TaskStatus::Running)
+        .filter(|task| !task.status.is_terminal())
         .max_by(|left, right| {
-            left.turn_id
-                .cmp(&right.turn_id)
+            left.started_sequence
+                .cmp(&right.started_sequence)
                 .then_with(|| left.call_id.cmp(&right.call_id))
         });
     if let Some(background) = background {
@@ -107,13 +107,13 @@ pub(super) fn turn_attempt<'a>(
 
 /// 仍在运行的任务（不限 Turn）。
 ///
-/// 原生 `exec` 超过 1s 默认转后台，后台调用可能属于一个已经结束的 Turn，也可能与新的 Turn 并行；
-/// 它们都是当前活动里“还在跑”的事实，因此一律列出，由前台阶段决定谁是前台工具。
+/// Program 和 Process 生命周期独立于前台 Turn。排队和取消请求都不是终态，
+/// 因此不能仅筛 Running，也不能在创建 Program 结束时移除其仍存活的 Process。
 pub(super) fn active_tasks(state: &ThreadSnapshot) -> Vec<&TaskRecord> {
     state
         .tasks
         .values()
-        .filter(|task| task.status == TaskStatus::Running)
+        .filter(|task| !task.status.is_terminal())
         .collect()
 }
 
@@ -152,10 +152,7 @@ pub(super) fn kind(
     if matches!(
         &state.input_execution,
         InputExecution::Interrupting { turn_id: Some(id) } if id.as_str() == turn_id
-    ) || active_tasks
-        .iter()
-        .any(|task| task.turn_id == turn_id && task.cancel_requested)
-    {
+    ) {
         return ThreadActivityKind::Stopping;
     }
     if active_tasks
@@ -168,6 +165,11 @@ pub(super) fn kind(
         record.request.turn_id == turn_id && record.state == InteractionState::Pending
     }) {
         return ThreadActivityKind::AwaitingInput;
+    }
+    if state.execution.as_ref().is_some_and(|execution| {
+        execution.turn_id.as_deref() == Some(turn_id) && execution.phase == ExecutionPhase::Waiting
+    }) {
+        return ThreadActivityKind::Waiting;
     }
     if let Some(attempt) = attempt
         && matches!(attempt.status, AttemptStatus::Running)
@@ -188,16 +190,23 @@ pub(super) fn kind(
     {
         return phase_kind(phase);
     }
-    if active_tasks.iter().any(|task| task.turn_id == turn_id) {
-        return ThreadActivityKind::RunningTool;
-    }
-    let Some(attempt) = attempt else {
-        return ThreadActivityKind::Preparing;
-    };
-    match committed_output(state, attempt) {
-        Some(output) if !output.tool_calls.is_empty() => ThreadActivityKind::Planning,
-        Some(_) => ThreadActivityKind::Responding,
-        None => ThreadActivityKind::Preparing,
+    // Without a foreground execution, tasks can outlive their originating Turn.
+    // A live Program means WAIT; an independent Process alone does not hold a Turn open.
+    // Never keep showing a committed attempt's old text as current model work.
+    if active_tasks
+        .iter()
+        .any(|task| task.kind == TaskKind::Program)
+    {
+        ThreadActivityKind::Waiting
+    } else if active_tasks.iter().any(|task| task.kind == TaskKind::Tool) {
+        ThreadActivityKind::RunningTool
+    } else if state.execution.as_ref().is_some_and(|execution| {
+        execution.turn_id.as_deref() == Some(turn_id)
+            && execution.phase == ExecutionPhase::Preparing
+    }) {
+        ThreadActivityKind::Preparing
+    } else {
+        ThreadActivityKind::Idle
     }
 }
 

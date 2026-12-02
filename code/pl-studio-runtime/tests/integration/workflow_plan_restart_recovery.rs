@@ -126,29 +126,36 @@ async fn responses_handler(
                         }
                     })
                     .to_string(),
-                }],
+                }
+                .program("workflow_transition")],
             )
         }
         // Turn 1, request 1: update plan via forced jump to approved so turn 1 finishes cleanly
-        1 => responses_tool_calls(
-            "resp-1",
-            support::MODEL,
-            &[RealtimeToolCall {
-                item_id: "item-plan-1",
-                call_id: "call-plan-1",
-                name: "plan_transition",
-                arguments: json!({
-                    "targetState": "approved",
-                    "force": true,
-                    "expectedRevision": 0,
-                    "content": "# Native Restart Blueprint\n\n- Step A: persist\n- Step B: verify after restart",
-                    "reason": "commit plan for restart recovery test"
-                })
-                .to_string(),
-            }],
-        ),
+        1 => {
+            assert_program_completed(&body_json, "call-wf-1");
+            responses_tool_calls(
+                "resp-1",
+                support::MODEL,
+                &[RealtimeToolCall {
+                    item_id: "item-plan-1",
+                    call_id: "call-plan-1",
+                    name: "plan_transition",
+                    arguments: json!({
+                        "targetState": "approved",
+                        "force": true,
+                        "expectedRevision": 0,
+                        "content": "# Native Restart Blueprint\n\n- Step A: persist\n- Step B: verify after restart",
+                        "reason": "commit plan for restart recovery test"
+                    })
+                    .to_string(),
+                }.program("plan_transition")],
+            )
+        }
         // Turn 1, request 2: finish turn 1 before runtime shutdown
-        2 => responses_text("turn 1 done at planning", "resp-2", support::MODEL),
+        2 => {
+            assert_program_completed(&body_json, "call-plan-1");
+            responses_text("turn 1 done at planning", "resp-2", support::MODEL)
+        }
         // Turn 2, request 3: advance the restored workflow from planning to working.
         3 => responses_tool_calls(
             "resp-3",
@@ -169,9 +176,14 @@ async fn responses_handler(
                     }
                 })
                 .to_string(),
-            }],
+            }
+            .program("workflow_transition")],
         ),
-        _ => responses_text("turn 2 continued from planning", "resp-4", support::MODEL),
+        4 => {
+            assert_program_completed(&body_json, "call-wf-2");
+            responses_text("turn 2 continued from planning", "resp-4", support::MODEL)
+        }
+        _ => panic!("unexpected Workflow fixture request {step}"),
     };
 
     let mut sse = String::new();
@@ -182,6 +194,16 @@ async fn responses_handler(
     }
     sse.push_str("data: [DONE]\n\n");
     ([("content-type", "text/event-stream")], sse)
+}
+
+fn assert_program_completed(body: &Value, call: &str) {
+    assert!(
+        pl_provider_fixture::observed_tool_output(body, call).is_some(),
+        "request did not carry the successful Program result for {call}: {:?}",
+        body["input"]
+            .as_array()
+            .and_then(|input| input.get(input.len().saturating_sub(4)..))
+    );
 }
 
 #[tokio::test]
@@ -360,6 +382,7 @@ async fn native_workflow_and_plan_state_recover_after_shutdown_and_restart() -> 
         run2.visited_state_ids,
         vec!["triage", "planning", "working"]
     );
+    assert_eq!(state.lock().unwrap().calls, 5);
 
     restarted.shutdown_runtime().await?;
     server_handle.abort();

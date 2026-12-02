@@ -14,7 +14,7 @@ const agyHostEvidenceFilter =
 const _target = 'pl_studio_runtime::acp_host_call_evidence';
 const _message = 'host_mcp_call_result';
 
-// Raw values stay private to this acceptance process. They are not ACP fields.
+// Host trace data and content summaries stay separate from ACP fields.
 final class AgyHostRecord {
   AgyHostRecord._(
     this.pid,
@@ -22,7 +22,8 @@ final class AgyHostRecord {
     this.hostCallId,
     this.toolId,
     this.arguments,
-    this.value,
+    this.data,
+    this.content,
     this.isError,
     this.file,
     this.line,
@@ -32,7 +33,8 @@ final class AgyHostRecord {
   final String hostCallId;
   final String toolId;
   final Map<String, dynamic> arguments;
-  final dynamic value;
+  final dynamic data;
+  final List<dynamic> content;
   final bool isError;
   final String file;
   final int line;
@@ -51,7 +53,8 @@ final class AgyHostRecord {
       'hostCallId',
       'toolId',
       'arguments',
-      'value',
+      'data',
+      'content',
       'isError',
     };
     if (data is! Map<String, dynamic> ||
@@ -64,6 +67,8 @@ final class AgyHostRecord {
         data['pid'] != expectedPid ||
         expectedPid <= 0 ||
         data['arguments'] is! Map<String, dynamic> ||
+        data['content'] is! List ||
+        !(data['content'] as List).every(_isContentSummary) ||
         data['isError'] is! bool) {
       throw StateError('Invalid directed Host evidence schema/version/pid');
     }
@@ -82,13 +87,20 @@ final class AgyHostRecord {
     )) {
       throw StateError('Host domain argument conflicts with agy toolSummary');
     }
+    final payload = data['data'];
+    if (data['toolId'] == 'anywork_get_tool_task' &&
+        payload != null &&
+        !_isTaskReadProjection(payload)) {
+      throw StateError('Invalid redacted Host task read projection');
+    }
     return AgyHostRecord._(
       expectedPid,
       data['callerAgentId'],
       data['hostCallId'],
       data['toolId'],
       _freeze(data['arguments']) as Map<String, dynamic>,
-      _freeze(data['value']),
+      _freeze(payload),
+      _freeze(data['content']) as List<dynamic>,
       data['isError'],
       file,
       line,
@@ -111,12 +123,64 @@ final class AgyHostRecord {
           safeCommands: commands,
           markers: markers,
         ),
-        'value': agyEvidenceDiagnostic(
-          value,
+        'data': agyEvidenceDiagnostic(
+          data,
           safeCommands: commands,
           markers: markers,
         ),
+        'content': content,
       };
+}
+
+bool _isContentSummary(dynamic entry) => switch (entry) {
+  {'contentType': 'text', 'bytes': final int bytes} =>
+    entry.length == 2 && bytes >= 0,
+  {'contentType': 'image', 'mimeType': final String mimeType} =>
+    entry.length == 2 && RegExp(r'^image/[a-zA-Z0-9.+-]+$').hasMatch(mimeType),
+  _ => false,
+};
+
+bool _isTaskReadProjection(dynamic data) {
+  if (data is! Map<String, dynamic> ||
+      !data.keys.every(
+        const {'task', 'archiveErrorPresent', 'result', 'terminal'}.contains,
+      ) ||
+      data['archiveErrorPresent'] is! bool) {
+    return false;
+  }
+  if (data['task'] case {'taskId': final String id, 'status': String()}) {
+    if (id.isEmpty || (data['task'] as Map).length != 2) return false;
+  } else {
+    return false;
+  }
+  final page = data['result'];
+  if (page != null) {
+    if (page is! Map<String, dynamic> ||
+        page.length != 5 ||
+        page['format'] is! String ||
+        page['version'] is! int ||
+        !page.containsKey('nextCursor') ||
+        (page['nextCursor'] != null && page['nextCursor'] is! int) ||
+        page['totalBytes'] is! int ||
+        page['contentBytes'] is! int) {
+      return false;
+    }
+  }
+  final terminal = data['terminal'];
+  return terminal == null ||
+      (page != null &&
+          terminal is Map<String, dynamic> &&
+          terminal.length == 7 &&
+          terminal['isError'] is bool &&
+          terminal['pid'] is String &&
+          terminal['status'] is String &&
+          terminal['cancelRequested'] is bool &&
+          terminal.containsKey('code') &&
+          (terminal['code'] == null || terminal['code'] is int) &&
+          terminal.containsKey('signal') &&
+          (terminal['signal'] == null || terminal['signal'] is int) &&
+          terminal.containsKey('errorCode') &&
+          (terminal['errorCode'] == null || terminal['errorCode'] is String));
 }
 
 final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
@@ -136,7 +200,27 @@ final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
       isFalse,
       reason: 'Host domain returned an error; body private',
     );
-    return call.value;
+    return call.data;
+  }
+
+  @override
+  bool archiveHasError(Map<String, dynamic> response) =>
+      response['archiveErrorPresent'] != false;
+
+  @override
+  int? pageContentBytes(Map<String, dynamic> page) =>
+      page['contentBytes'] as int?;
+
+  @override
+  Map<String, dynamic> terminalFacts(
+    Map<String, dynamic> response,
+    Map<String, dynamic> page,
+  ) {
+    final terminal = response['terminal'];
+    if (terminal is! Map<String, dynamic>) {
+      throw StateError('Missing projected facts from the original HostResult');
+    }
+    return terminal;
   }
 
   List<Map<String, Object?>> diagnostics(
@@ -542,7 +626,8 @@ String _identity(AgyHostRecord r) => jsonEncode([
   r.hostCallId,
   r.toolId,
   agyCanonicalJson(r.arguments),
-  agyCanonicalJson(r.value),
+  agyCanonicalJson(r.data),
+  agyCanonicalJson(r.content),
   r.isError,
 ]);
 void _add(Map<String, int> map, String key) => map[key] = (map[key] ?? 0) + 1;

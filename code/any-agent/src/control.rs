@@ -1,19 +1,34 @@
-//! Explicit opt-in controls. No control tool is installed by default.
+//! Native controls and Program-only interaction/report helpers.
 pub mod discover_tools;
-pub mod finish_turn;
 pub mod request_user_input;
-pub mod sleep;
+pub mod submit_report;
 pub mod task_control;
 
 use crate::{
     binding::{BindingError, ToolCallPolicy, TypedTool, prepare_native_tool, prepare_registration},
+    context::OpaquePayload,
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError},
+        opaque::{CallContext, Registration, RegistryError, ToolError},
     },
 };
+use std::time::Duration;
 
-/// Prepares both declarations before transferring a stateless control tool.
+/// Validated Program timing supplied by the Lua author before Owner admission.
+#[derive(Debug, Clone, Copy)]
+pub struct ProgramTiming {
+    pub wake_interval: Option<Duration>,
+    pub timeout: Option<Duration>,
+}
+
+/// Transfers the host's `run_code` author to the Native Program control boundary.
+pub fn register_run_code(
+    registration: Registration,
+    validate: fn(&OpaquePayload) -> Result<ProgramTiming, ToolError>,
+) -> Result<Registration, RegistryError> {
+    registration.into_program_control(validate)
+}
+
 fn register_native<T>(tool: T) -> Result<Registration, BindingError>
 where
     T: TypedTool<Context = CallContext, Output = ToolOutput, Error = ToolError>,
@@ -22,6 +37,35 @@ where
     let registration =
         prepare_registration(T::NAME, prepared.definition(), ToolCallPolicy::DirectOnly)?;
     Ok(registration.attach(pl_agent_tool::ToolHandle::new(prepared.attach(tool))))
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ControlInputError {
+    #[error("invalid control argument")]
+    InvalidArgument,
+    #[error("pagination cursor is stale or invalid")]
+    StaleCursor,
+}
+
+fn page_limit(limit: Option<usize>, default: usize, max: usize) -> Result<usize, ToolError> {
+    let limit = limit.unwrap_or(default);
+    if (1..=max).contains(&limit) {
+        Ok(limit)
+    } else {
+        Err(ToolError::new(ControlInputError::InvalidArgument))
+    }
+}
+
+fn page_start(cursor: Option<&str>, generation: &str, len: usize) -> Result<usize, ToolError> {
+    let Some(cursor) = cursor else {
+        return Ok(0);
+    };
+    cursor
+        .split_once(':')
+        .filter(|(bound, _)| *bound == generation)
+        .and_then(|(_, offset)| offset.parse::<usize>().ok())
+        .filter(|start| *start < len)
+        .ok_or_else(|| ToolError::new(ControlInputError::StaleCursor))
 }
 
 #[cfg(test)]

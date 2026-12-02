@@ -816,7 +816,7 @@ fn response_inner(
                     ),
                 },
                 None => (
-                    String::new(),
+                    call.name.clone(),
                     raw_arguments()?,
                     Some(ModelToolCallRejection::UnknownTool {
                         name: call.name.clone(),

@@ -75,9 +75,9 @@ async fn authorization_change_during_response(rejected: ModelToolCall, revoke: b
     let release = Arc::new(tokio::sync::Notify::new());
     let requests = Arc::new(AtomicUsize::new(0));
     let returned = Arc::new(Mutex::new(None));
-    let calls = vec![rejected, call("valid-but-unexecuted", "record", None)];
+    let calls = vec![rejected, call("valid-sibling", "run_code", None)];
     let log = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "authorization-change".into(),
         DynModelSession::new(GatedResponse {
             gate_preparation: false,
@@ -88,9 +88,13 @@ async fn authorization_change_during_response(rejected: ModelToolCall, revoke: b
             returned: returned.clone(),
         }),
     )
+    .await
     .unwrap();
+    let authority = any_agent::tool::opaque::ToolAuthorization::unique();
     thread
-        .register_tools(vec![tool_support::tool("record", &log)])
+        .register_tools(crate::native_program::controls(vec![
+            tool_support::recording_program(&log).with_authorization(authority.clone()),
+        ]))
         .await
         .unwrap();
     let runner = {
@@ -98,36 +102,27 @@ async fn authorization_change_during_response(rejected: ModelToolCall, revoke: b
         tokio::spawn(async move { thread.run_turn(support::turn("authorization-change")).await })
     };
     started.notified().await;
-    // The prepared execution is suspended while the owner processes and acknowledges this change.
-    // The non-revoking case replaces the executor and adds a tool without changing its authority.
-    thread
-        .register_tools(if revoke {
-            vec![]
-        } else {
-            vec![
-                tool_support::tool("record", &log),
-                tool_support::tool("added", &log),
-            ]
-        })
-        .await
-        .unwrap();
+    if revoke {
+        authority.revoke();
+        thread
+            .register_tools(crate::native_program::controls(Vec::new()))
+            .await
+            .unwrap();
+    }
     release.notify_one();
     let result = runner.await.unwrap();
-    assert_eq!(result.unwrap().model_steps, 2);
-    assert_eq!(requests.load(Ordering::SeqCst), 2);
-    assert!(log.lock().unwrap().is_empty());
+    let result = result.unwrap();
+    assert_eq!(result.model_steps, requests.load(Ordering::SeqCst) as u32);
+    assert!(result.model_steps >= 2);
+    assert_eq!(log.lock().unwrap().len(), usize::from(!revoke));
     let effects = thread.effects().await.unwrap();
-    let (output, _) = effects
+    let output = effects
         .iter()
-        .filter_map(|effect| effect.attempt.as_ref())
-        .find_map(|attempt| {
-            if let AttemptOutcome::Rejected { output, reason } = &attempt.outcome {
-                Some((output, reason))
-            } else {
-                None
-            }
+        .find_map(|effect| match &effect.attempt.as_ref()?.outcome {
+            AttemptOutcome::Committed(output) if !output.tool_calls.is_empty() => Some(output),
+            _ => None,
         })
-        .expect("returned response must remain in rejected attempt facts");
+        .unwrap();
     assert_eq!(output.tool_calls, calls);
     assert_eq!(output.usage.input_tokens, Some(13));
     assert_eq!(output.usage.output_tokens, Some(7));
@@ -135,11 +130,9 @@ async fn authorization_change_during_response(rejected: ModelToolCall, revoke: b
         serde_json::to_value(output).unwrap(),
         serde_json::to_value(returned.lock().unwrap().as_ref().unwrap()).unwrap()
     );
-    assert!(
-        !thread.snapshot().context.records.iter().any(|record| {
-            record.source == ContextSource::Assistant && record.tool_calls == calls
-        })
-    );
+    for call in calls {
+        assert_eq!(thread.snapshot().context.records.iter().filter(|r| matches!(&r.source, ContextSource::ToolResult { call_id, .. } if call_id == &call.call_id)).count(), 1);
+    }
     thread.close().await.unwrap();
 }
 
@@ -154,7 +147,7 @@ async fn parent_and_guard_revocation_deliver_call_failure_and_continue() {
         let started = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let log = Arc::new(Mutex::new(Vec::new()));
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "revoked-frozen".into(),
             DynModelSession::new(GatedResponse {
                 gate_preparation: false,
@@ -165,11 +158,12 @@ async fn parent_and_guard_revocation_deliver_call_failure_and_continue() {
                 returned: Arc::new(Mutex::new(None)),
             }),
         )
+        .await
         .unwrap();
         thread
-            .register_tools(vec![
+            .register_tools(crate::native_program::controls(vec![
                 tool_support::tool("record", &log).with_authorization(authorization.clone()),
-            ])
+            ]))
             .await
             .unwrap();
         let runner = {
@@ -205,7 +199,7 @@ async fn parent_and_guard_revocation_deliver_call_failure_and_continue() {
 }
 
 #[tokio::test]
-async fn revoked_catalog_and_unknown_name_are_correctable_without_execution() {
+async fn revoked_program_and_unknown_name_get_paired_without_execution() {
     authorization_change_during_response(unknown("unknown"), true).await;
 }
 
@@ -218,11 +212,14 @@ async fn catalog_removal_only_denies_the_affected_call() {
         let release = Arc::new(tokio::sync::Notify::new());
         let requests = Arc::new(AtomicUsize::new(0));
         let log = Arc::new(Mutex::new(Vec::new()));
-        let mut calls = vec![call("healthy-call", "record", None)];
+        let mut calls = vec![support::program_call(call("healthy-call", "record", None))];
         if call_removed_tool {
-            calls.insert(0, call("removed-call", "query", None));
+            calls.insert(
+                0,
+                support::program_call(call("removed-call", "query", None)),
+            );
         }
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "catalog-removal".into(),
             DynModelSession::new(GatedResponse {
                 gate_preparation,
@@ -233,12 +230,13 @@ async fn catalog_removal_only_denies_the_affected_call() {
                 returned: Arc::new(Mutex::new(None)),
             }),
         )
+        .await
         .unwrap();
         thread
-            .register_tools(vec![
+            .register_tools(crate::native_program::controls(vec![
                 tool_support::tool("record", &log),
                 tool_support::tool("query", &log),
-            ])
+            ]))
             .await
             .unwrap();
         let runner = {
@@ -247,19 +245,19 @@ async fn catalog_removal_only_denies_the_affected_call() {
         };
         started.notified().await;
         thread
-            .register_tools(vec![tool_support::tool("record", &log)])
+            .register_tools(crate::native_program::controls(vec![tool_support::tool(
+                "record", &log,
+            )]))
             .await
             .unwrap();
         release.notify_one();
-        assert_eq!(runner.await.unwrap().unwrap().model_steps, 2);
-        assert_eq!(*log.lock().unwrap(), vec!["healthy-call"]);
-        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        assert!(runner.await.unwrap().unwrap().model_steps >= 2);
+        assert_eq!(log.lock().unwrap().len(), 1);
         let effects = thread.effects().await.unwrap();
         let deliveries = effects
             .iter()
-            .flat_map(|e| e.deliveries.iter())
+            .flat_map(|effect| effect.deliveries.iter())
             .collect::<Vec<_>>();
-        assert_eq!(deliveries.len(), if call_removed_tool { 2 } else { 1 });
         if call_removed_tool {
             assert!(deliveries.iter().any(|d| d.call_id == "removed-call"
                 && matches!(&d.outcome, any_agent::thread::ToolOutcome::Failed(error)
@@ -282,7 +280,7 @@ impl pl_agent_tool::Tool for FailingDuringStop {
     type Error = any_agent::tool::opaque::ToolError;
 
     fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-        Solo.definition()
+        crate::native_program::definition()
     }
 
     async fn execute(
@@ -303,19 +301,14 @@ impl pl_agent_tool::Tool for FailingDuringStop {
 #[tokio::test]
 async fn tool_error_during_interrupt_does_not_poison_input_driver() {
     let entered = Arc::new(tokio::sync::Notify::new());
-    let (thread, _, _) = start(vec![vec![call("failing", "query", None)], vec![]], false).await;
+    let (thread, _, _) = start(vec![vec![call("failing", "run_code", None)], vec![]], false).await;
     thread
-        .register_tools(vec![
-            prepare_text("query", "query")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    FailingDuringStop {
-                        entered: entered.clone(),
-                        wait_for_stop: true,
-                    },
-                ))
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(FailingDuringStop {
+                entered: entered.clone(),
+                wait_for_stop: true,
+            }),
+        ]))
         .await
         .unwrap();
     thread
@@ -328,9 +321,22 @@ async fn tool_error_during_interrupt_does_not_poison_input_driver() {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(support::turn("stop-error")).await })
     };
-    entered.notified().await;
-    thread.interrupt();
-    assert!(matches!(runner.await.unwrap(), Err(ThreadError::Cancelled)));
+    tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+        .await
+        .unwrap();
+    assert!(
+        thread
+            .cancel_running_turn("stop-error".into())
+            .await
+            .unwrap()
+    );
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), runner)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
     assert!(matches!(
         thread.snapshot().input_execution,
         any_agent::thread::input::InputExecution::Ready
@@ -349,19 +355,18 @@ async fn tool_error_during_interrupt_does_not_poison_input_driver() {
 #[tokio::test]
 async fn tool_internal_error_is_delivered_before_next_model_request() {
     let (model, requests) = support::ScriptedModel::new(&["query"]);
-    let thread = AgentHost::start("internal-error".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("internal-error".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("query", "query")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    FailingDuringStop {
-                        entered: Default::default(),
-                        wait_for_stop: false,
-                    },
-                ))
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            prepare_text("query", "query").unwrap().attach(
+                any_agent::tool::opaque::RuntimeTool::new(FailingDuringStop {
+                    entered: Default::default(),
+                    wait_for_stop: false,
+                }),
+            ),
+        ]))
         .await
         .unwrap();
     assert_eq!(
@@ -373,19 +378,19 @@ async fn tool_internal_error_is_delivered_before_next_model_request() {
         2
     );
     assert!(requests.lock().unwrap()[1].records.iter().any(|record| {
-        matches!(&record.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "query")
+        matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == "task:internal-error-query")
             && record.content.iter().any(|content| matches!(content, ContextContent::Text { text } if text.contains("language server disconnected")))
     }));
     thread.close().await.unwrap();
 }
 
 #[tokio::test]
-async fn revoked_catalog_and_invalid_arguments_are_correctable_without_execution() {
+async fn revoked_program_and_invalid_arguments_get_paired_without_execution() {
     authorization_change_during_response(invalid("invalid"), true).await;
 }
 
 #[tokio::test]
-async fn tool_addition_and_executor_reconnection_keep_correction_authorized() {
+async fn unknown_call_does_not_discard_an_authorized_program() {
     authorization_change_during_response(unknown("unknown"), false).await;
 }
 
@@ -430,7 +435,7 @@ fn unknown(id: &str) -> ModelToolCall {
     // A rejected name can equal a registered stable ID, but it still cannot execute.
     call(
         id,
-        "",
+        "wire-unknown",
         Some(ModelToolCallRejection::UnknownTool {
             name: "record".into(),
         }),
@@ -439,7 +444,7 @@ fn unknown(id: &str) -> ModelToolCall {
 fn invalid(id: &str) -> ModelToolCall {
     call(
         id,
-        "record",
+        "run_code",
         Some(ModelToolCallRejection::InvalidArguments {
             name: "wire-record".into(),
             reason: "missing field `input`".into(),
@@ -456,7 +461,7 @@ async fn start(
 ) {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "correction".into(),
         DynModelSession::new(Sequence {
             batches: batches.into(),
@@ -464,12 +469,13 @@ async fn start(
             cancel_response,
         }),
     )
+    .await
     .unwrap();
     thread
-        .register_tools(vec![
+        .register_tools(crate::native_program::controls(vec![
             tool_support::tool("record", &log),
             tool_support::tool("hidden", &log),
-        ])
+        ]))
         .await
         .unwrap();
     (thread, requests, log)
@@ -482,10 +488,7 @@ struct RestrictCorrections {
 impl ContextPreparationHook for RestrictCorrections {
     async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
         let correcting = request.model.context.records.iter().any(|record| {
-            record.source
-                == ContextSource::Runtime {
-                    source_id: "model-output-correction".into(),
-                }
+            matches!(&record.source, ContextSource::ToolResult { call_id, .. } if call_id == "bad")
         });
         if correcting && self.cancel {
             request.model.cancellation.cancel();
@@ -507,132 +510,60 @@ impl ContextPreparationHook for RestrictCorrections {
 }
 
 #[tokio::test]
-async fn corrected_batches_keep_rejection_facts_but_commit_only_valid_calls() {
+async fn rejected_calls_preserve_response_facts_and_pair_before_the_next_step() {
     let first = vec![unknown("unknown"), call("not-executed", "record", None)];
     let second = vec![invalid("invalid")];
-    let (thread, requests, log) = start(
-        vec![
-            vec![call("completed-before-rejection", "record", None)],
-            first.clone(),
-            second.clone(),
-            vec![call("executed-once", "record", None)],
-            vec![],
-        ],
-        false,
-    )
-    .await;
-    thread
-        .set_context_preparation(Some(ContextPreparer::new(RestrictCorrections {
-            cancel: false,
-        })))
-        .await
-        .unwrap();
-    let mut input = support::turn("recover");
-    input.max_model_steps = ModelStepLimit::Limited(5.try_into().unwrap());
-    assert_eq!(thread.run_turn(input).await.unwrap().model_steps, 5);
+    let (thread, requests, log) = start(vec![first.clone(), second.clone(), vec![]], false).await;
     assert_eq!(
-        *log.lock().unwrap(),
-        vec!["completed-before-rejection", "executed-once"]
+        thread
+            .run_turn(support::turn("paired-rejections"))
+            .await
+            .unwrap()
+            .model_steps,
+        3
     );
+    assert!(log.lock().unwrap().is_empty());
     let effects = thread.effects().await.unwrap();
-    let terminal = effects
+    let outputs: Vec<_> = effects
         .iter()
-        .filter_map(|effect| effect.attempt.as_ref())
-        .filter(|fact| {
-            matches!(
-                fact.outcome,
-                AttemptOutcome::Rejected { .. } | AttemptOutcome::Committed(_)
-            )
+        .filter_map(|effect| match &effect.attempt.as_ref()?.outcome {
+            AttemptOutcome::Committed(output) => Some(output),
+            _ => None,
         })
-        .collect::<Vec<_>>();
-    assert_eq!(terminal.len(), 5);
-    assert_eq!(
-        terminal[2].retry_of.as_deref(),
-        Some(terminal[1].attempt_id.as_str())
-    );
-    assert_eq!(
-        terminal[3].retry_of.as_deref(),
-        Some(terminal[2].attempt_id.as_str())
-    );
-    assert_eq!(terminal[4].retry_of, None);
-    let rejected = effects
-        .iter()
-        .filter_map(|effect| effect.attempt.as_ref())
-        .filter_map(|fact| {
-            if let AttemptOutcome::Rejected { output, .. } = &fact.outcome {
-                Some(output)
-            } else {
-                None
-            }
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(rejected.len(), 2);
-    for (output, expected) in rejected.into_iter().zip([first, second]) {
+        .collect();
+    for (output, expected) in outputs.iter().zip([first, second]) {
         assert_eq!(output.tool_calls, expected);
         assert_eq!(output.usage.output_tokens, Some(7));
-        // The actual recorded output, not a synthetic payload, survives persistence encoding.
-        let decoded: any_agent::model::ModelStepOutput =
-            serde_json::from_str(&serde_json::to_string(output).unwrap()).unwrap();
+        let decoded: ModelStepOutput =
+            serde_json::from_value(serde_json::to_value(output).unwrap()).unwrap();
         assert_eq!(decoded.tool_calls, output.tool_calls);
     }
     {
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 5);
-        assert_eq!(requests[0].tools.len(), 2);
-        for request in &requests[2..] {
-            assert_eq!(
-                request
-                    .tools
-                    .iter()
-                    .map(|t| t.tool_id.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["record"]
-            );
-            assert!(
-                !request
-                    .context
-                    .records
-                    .iter()
-                    .flat_map(|r| &r.tool_calls)
-                    .any(|call| {
-                        ["unknown", "not-executed", "invalid"].contains(&call.call_id.as_str())
-                    })
-            );
-        }
-        for request in &requests[1..4] {
+        assert_eq!(requests.len(), 3);
+        for (request, previous) in requests[1..].iter().zip(outputs) {
             assert_eq!(
                 request.committed_private_context,
-                Some(OpaquePayload::text(terminal[0].attempt_id.clone()))
+                Some(OpaquePayload::text(previous.attempt_id.clone()))
             );
-        }
-        assert_eq!(
-            requests[4].committed_private_context,
-            Some(OpaquePayload::text(terminal[3].attempt_id.clone()))
-        );
-        let feedback = requests[3]
-            .context
-            .records
-            .iter()
-            .flat_map(|r| &r.content)
-            .filter_map(|c| {
-                if let ContextContent::Text { text } = c {
-                    Some(text.as_ref())
-                } else {
-                    None
+            for call in &previous.tool_calls {
+                let result = request.context.records.iter().find(|record| matches!(&record.source, ContextSource::ToolResult { call_id, .. } if call_id == &call.call_id)).unwrap();
+                let value = result.tool_data.as_value().unwrap();
+                assert_eq!(value["notStarted"], true);
+                if matches!(
+                    &call.rejection,
+                    Some(ModelToolCallRejection::InvalidArguments { .. })
+                ) {
+                    assert_eq!(value["error"]["code"], "invalid_argument");
+                    assert!(
+                        value["error"]["message"]
+                            .as_str()
+                            .unwrap()
+                            .contains("missing field `input`")
+                    );
                 }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(
-            feedback.contains("wire-record")
-                && feedback.contains("invalid")
-                && feedback.contains("missing field `input`")
-        );
-        assert!(
-            feedback.contains("no tool side effects")
-                && feedback.contains("declarations in this request")
-        );
-        assert!(!feedback.contains("Tool hidden"));
+            }
+        }
     }
     thread.close().await.unwrap();
 }
@@ -679,47 +610,7 @@ async fn identity_errors_cannot_be_hidden_by_recoverable_calls() {
 }
 
 #[tokio::test]
-async fn solo_unknown_and_argument_rejections_continue_beyond_two_corrections() {
-    let (thread, requests, log) = start(
-        vec![
-            vec![call("solo", "solo", None), call("other", "record", None)],
-            vec![unknown("bad")],
-            vec![invalid("invalid")],
-            vec![],
-        ],
-        false,
-    )
-    .await;
-    // Foreground registrations are Solo; keep the existing coexisting tool in this replacement.
-    thread
-        .register_tools(vec![
-            tool_support::tool("record", &log),
-            prepare_text("solo", "solo")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(Solo))
-                .foreground(),
-        ])
-        .await
-        .unwrap();
-    let mut input = support::turn("limit");
-    input.max_model_steps = ModelStepLimit::Limited(10.try_into().unwrap());
-    assert_eq!(thread.run_turn(input).await.unwrap().model_steps, 4);
-    assert_eq!(requests.lock().unwrap().len(), 4);
-    assert!(log.lock().unwrap().is_empty());
-    assert!(thread.effects().await.unwrap().iter().any(|effect| {
-        matches!(
-            effect.attempt.as_ref().map(|a| &a.outcome),
-            Some(AttemptOutcome::Rejected {
-                reason: ModelOutputViolation::SoloBatch { .. },
-                ..
-            })
-        )
-    }));
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn absent_rejection_facts_preserve_unknown_identity_and_allow_correction() {
+async fn legacy_rejection_decodes_and_missing_registration_still_gets_a_result() {
     let legacy_call = serde_json::json!({
         "callId": "old-call", "toolId": "",
         "arguments": OpaquePayload::new("pl.model.invalid-call", 1, " original ").unwrap(),
@@ -729,7 +620,6 @@ async fn absent_rejection_facts_preserve_unknown_identity_and_allow_correction()
     assert_eq!(serde_json::to_value(&decoded).unwrap(), legacy_call);
     let (thread, requests, log) = start(
         vec![
-            vec![decoded],
             vec![call("unregistered-call", "unregistered", None)],
             vec![],
         ],
@@ -742,9 +632,9 @@ async fn absent_rejection_facts_preserve_unknown_identity_and_allow_correction()
             .await
             .unwrap()
             .model_steps,
-        3
+        2
     );
-    assert_eq!(requests.lock().unwrap().len(), 3);
+    assert_eq!(requests.lock().unwrap().len(), 2);
     assert!(log.lock().unwrap().is_empty());
     assert!(
         thread
@@ -752,41 +642,11 @@ async fn absent_rejection_facts_preserve_unknown_identity_and_allow_correction()
             .await
             .unwrap()
             .iter()
-            .any(|effect| matches!(
-                effect.attempt.as_ref().map(|a| &a.outcome),
-                Some(AttemptOutcome::Rejected {
-                    reason: ModelOutputViolation::UnknownTool { .. },
-                    ..
-                })
-            ))
+            .flat_map(|effect| effect.deliveries.iter())
+            .any(|delivery| delivery.call_id == "unregistered-call"
+                && delivery.output.data().unwrap()["notStarted"] == true)
     );
     thread.close().await.unwrap();
-}
-
-#[derive(Debug)]
-struct Solo;
-impl pl_agent_tool::Tool for Solo {
-    type Input = any_agent::context::OpaquePayload;
-    type Context = any_agent::tool::opaque::CallContext;
-    type Output = any_agent::tool::ToolOutput;
-    type Error = any_agent::tool::opaque::ToolError;
-
-    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-        static DEFINITION: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
-            std::sync::LazyLock::new(|| {
-                pl_agent_tool::ToolDefinition::text("Solo", "Text tool for core runtime tests")
-                    .expect("valid definition")
-            });
-        &DEFINITION
-    }
-
-    async fn execute(
-        &self,
-        _: OpaquePayload,
-        _: any_agent::tool::opaque::CallContext,
-    ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
-        panic!("rejected batch executed a tool")
-    }
 }
 
 #[tokio::test]
@@ -797,14 +657,11 @@ async fn step_budget_and_cancellation_stop_correction_before_another_request() {
         if !cancel {
             input.max_model_steps = ModelStepLimit::Limited(1.try_into().unwrap());
         }
-        let error = thread.run_turn(input).await.unwrap_err();
+        let result = thread.run_turn(input).await;
         if cancel {
-            assert!(matches!(error, ThreadError::Cancelled));
+            assert!(matches!(result, Err(ThreadError::Cancelled)));
         } else {
-            assert!(matches!(
-                error,
-                ThreadError::ModelOutput(ModelOutputViolation::ToolCallRejected { .. })
-            ));
+            assert_eq!(result.unwrap().outcome, any_agent::TurnOutcome::StepLimit);
         }
         assert_eq!(requests.lock().unwrap().len(), 1);
         assert!(log.lock().unwrap().is_empty());

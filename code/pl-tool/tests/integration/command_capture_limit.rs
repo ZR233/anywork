@@ -4,7 +4,8 @@ use pl_tool::command::{CommandBackend, ExecutorCommandBackend};
 #[cfg(unix)]
 use pl_tool::command::{
     CommandCaptureState, CommandCaptureStream, CommandProcessManager, CommandStartRequest,
-    MAX_CAPTURE_BYTES,
+    MAX_CAPTURE_BYTES, ProcessControl, ProcessEncoding, ProcessErrorCode, ProcessReadOptions,
+    ProcessStatus, ProcessWaitResult,
 };
 use pl_tool::workspace_file::{
     WorkspaceFileBackend, WorkspaceFileReadBytesRequest, WorkspaceFileReadRequest,
@@ -351,9 +352,8 @@ fn request(command: String, key: &str) -> CommandStartRequest {
         command,
         cwd: None,
 
-        timeout: Duration::from_secs(30),
-        yield_time: Duration::ZERO,
-        max_output_chars: 4096,
+        timeout: Some(Duration::from_secs(30)),
+        max_output_bytes: 4096,
         session_id: "capture-product".into(),
         tool_id: key.into(),
         call_id: key.into(),
@@ -367,12 +367,16 @@ async fn invalid_input_is_rejected_with_its_typed_diagnostic() -> anyhow::Result
         ("{", "exec.invalid_json"),
         (r#"{"command":"   "}"#, "exec.empty_command"),
         (
-            r#"{"command":"touch forbidden","timeoutSeconds":0}"#,
+            r#"{"command":"touch forbidden","timeoutMs":0}"#,
             "exec.argument_out_of_range",
         ),
         (
             r#"{"command":"echo x","working_directory":"/outside"}"#,
             "exec.invalid_arguments",
+        ),
+        (
+            r#"{"command":"echo x","maxOutputBytes":65537}"#,
+            "exec.argument_out_of_range",
         ),
     ] {
         let error = pl_tool::exec::parse_and_validate_exec_input(raw).expect_err("invalid input");
@@ -423,40 +427,107 @@ while left:
         anyhow::ensure!(actual == len.min(MAX_CAPTURE_BYTES));
         anyhow::ensure!(std::fs::read(&snapshot.stderr_capture_file)? == b"\xff\x00");
         anyhow::ensure!(snapshot.stdout.content.len() + snapshot.stderr.content.len() <= 4096);
+        let page = manager
+            .read(
+                "task-capture-budget",
+                2,
+                ProcessReadOptions {
+                    encoding: Some(ProcessEncoding::Base64),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        anyhow::ensure!(page.data == "/wA=" && page.next_cursor == 2 && page.eof);
+        let stdout = manager
+            .read("task-capture-budget", 1, ProcessReadOptions::default())
+            .await?;
+        anyhow::ensure!(stdout.truncated == (delta > 0));
+        manager.close().await;
         backend.executor().close().await?;
     }
     Ok(())
 }
 #[cfg(unix)]
 #[tokio::test]
-async fn stdin_eof_delivers_utf8_and_yield_keeps_the_same_process() -> anyhow::Result<()> {
+async fn local_stdin_eof_delivers_utf8_to_the_original_process() -> anyhow::Result<()> {
     let root = tempfile::tempdir()?;
     let backend = Arc::new(ExecutorCommandBackend::local(root.path())?);
-    let manager = CommandProcessManager::new(backend.clone());
-    let mut command = request("cat; printf stderr >&2".into(), "input");
+    exercise_stdio(backend.clone()).await?;
+    backend.executor().close().await?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn ssh_helper_stdin_eof_delivers_utf8_to_the_original_process() -> anyhow::Result<()> {
+    let helper =
+        crate::remote_support::Helper::start(crate::helper::remote_helper_executable()).await?;
+    assert!(!helper.executor.is_local());
+    let result = exercise_stdio(Arc::new(helper.commands()?)).await;
+    helper.close().await?;
+    result
+}
+
+#[cfg(unix)]
+async fn exercise_stdio(backend: Arc<ExecutorCommandBackend>) -> anyhow::Result<()> {
+    let manager = CommandProcessManager::new(backend);
+    let id = "pid:stdio";
+    let mut command = request("cat; printf stderr >&2; exit 7".into(), "input");
     command.interactive = true;
-    let snapshot = manager.start(command).await?;
-    let id = snapshot
-        .process_id
-        .context("still running without stdin EOF")?;
-    let snapshot = manager
-        .write_stdin(pl_tool::command::CommandWriteRequest {
-            process_id: id,
-            chars: "中文输入\n".into(),
-            close_stdin: true,
-            yield_time: Duration::from_secs(2),
-            max_output_chars: 4096,
-            cancellation: CancellationToken::new(),
-        })
+    let control = async {
+        tokio::time::timeout(Duration::from_secs(5), manager.wait_for_registration(id)).await??;
+        let info = manager.ps(Some(id), None).await?.remove(0);
+        anyhow::ensure!(info.pid == id && info.status == ProcessStatus::Running);
+        let wrong_domain = manager.ps(Some(id), Some("host")).await.unwrap_err();
+        anyhow::ensure!(wrong_domain.code == ProcessErrorCode::DomainMismatch);
+        let no_output_yet = manager.read(id, 1, ProcessReadOptions::default()).await?;
+        anyhow::ensure!(no_output_yet.data.is_empty() && !no_output_yet.eof);
+        let waited = manager
+            .wait(
+                id,
+                None,
+                Some(Duration::from_millis(10)),
+                CancellationToken::new(),
+            )
+            .await?;
+        let ProcessWaitResult::Timeout(timeout) = waited else {
+            anyhow::bail!("waiting before EOF unexpectedly settled: {waited:?}");
+        };
+        anyhow::ensure!(timeout.pid == id && timeout.timed_out);
+        let receipt = manager
+            .write(
+                id,
+                0,
+                "中文输入\n".as_bytes(),
+                None,
+                CancellationToken::new(),
+            )
+            .await?;
+        anyhow::ensure!(receipt.written_bytes == 13);
+        for _ in 0..2 {
+            anyhow::ensure!(
+                ProcessControl::close(&manager, id, 0, None, CancellationToken::new())
+                    .await?
+                    .closed
+            );
+        }
+        let rejected = manager
+            .write(id, 0, b"after EOF", None, CancellationToken::new())
+            .await
+            .unwrap_err();
+        anyhow::ensure!(rejected.code == ProcessErrorCode::NotAvailable);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (snapshot, ()) =
+        tokio::try_join!(async { Ok(manager.run_task(id, command).await?) }, control)?;
+    let waited = manager
+        .wait(id, None, None, CancellationToken::new())
         .await?;
-    anyhow::ensure!(
-        snapshot
-            .input_receipt
-            .as_ref()
-            .context("receipt")?
-            .accepted_bytes
-            == 13
-    );
+    let ProcessWaitResult::Terminal(result) = waited else {
+        anyhow::bail!("finished process unexpectedly timed out: {waited:?}");
+    };
+    anyhow::ensure!(result.info.pid == id && result.info.status == ProcessStatus::Exited);
+    anyhow::ensure!(result.info.code == Some(7) && result.info.signal.is_none());
     anyhow::ensure!(snapshot.stdout.content == "中文输入\n" && snapshot.stderr.content == "stderr");
     anyhow::ensure!(
         snapshot
@@ -464,8 +535,50 @@ async fn stdin_eof_delivers_utf8_and_yield_keeps_the_same_process() -> anyhow::R
             .as_ref()
             .is_some_and(|capture| capture.complete())
     );
-    let stdout = snapshot.confirmed_bytes(CommandCaptureStream::Stdout);
-    anyhow::ensure!(stdout == Some(13));
-    backend.executor().close().await?;
+    anyhow::ensure!(snapshot.confirmed_bytes(CommandCaptureStream::Stdout) == Some(13));
+    let page = manager
+        .read(
+            id,
+            1,
+            ProcessReadOptions {
+                limit: Some(4),
+                ..Default::default()
+            },
+        )
+        .await?;
+    anyhow::ensure!(page.data == "中" && page.next_cursor == 3 && !page.eof);
+    let tail = manager
+        .read(
+            id,
+            1,
+            ProcessReadOptions {
+                cursor: Some(page.next_cursor),
+                ..Default::default()
+            },
+        )
+        .await?;
+    anyhow::ensure!(tail.data == "文输入\n" && tail.next_cursor == 13 && tail.eof);
+    let stderr = manager.read(id, 2, ProcessReadOptions::default()).await?;
+    anyhow::ensure!(stderr.data == "stderr" && stderr.next_cursor == 6 && stderr.eof);
+
+    let id = "pid:kill";
+    let mut command = request("cat; printf should-not-run".into(), "kill");
+    command.interactive = true;
+    let kill = async {
+        tokio::time::timeout(Duration::from_secs(5), manager.wait_for_registration(id)).await??;
+        let receipt = manager.kill(id, None).await?;
+        anyhow::ensure!(receipt.id == id && receipt.cancel_requested);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (snapshot, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::try_join!(async { Ok(manager.run_task(id, command).await?) }, kill)
+    })
+    .await??;
+    anyhow::ensure!(matches!(
+        snapshot.state.final_result(),
+        Some(pl_tool::command::CommandProcessFinalResult::Cancelled)
+    ));
+    anyhow::ensure!(snapshot.stdout.content.is_empty());
+    manager.close().await;
     Ok(())
 }

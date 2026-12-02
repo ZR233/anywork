@@ -1,11 +1,34 @@
 //! Shared legacy ACP task-control projection.
 
-use any_agent::thread::cold::OutputRepair;
+use any_agent::thread::{cold::OutputRepair, task::TaskStatus};
 use anyhow::Result;
-use pl_agent_tool::{ToolDefinition, typed::output_schema_for};
-use pl_tool::task_control::TaskStatusView;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::studio::runtime) struct TaskStatusView {
+    pub task_id: String,
+    pub tool_id: String,
+    #[schemars(with = "String")]
+    pub status: TaskStatus,
+    pub cancel_requested: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::studio::runtime) struct QueryTaskInput {
+    pub task_id: String,
+    /// UTF-8 byte offset into the immutable complete result. Omit to read status only.
+    #[serde(default)]
+    pub result_cursor: Option<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(in crate::studio::runtime) struct CancelTaskInput {
+    pub task_id: String,
+}
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -98,31 +121,4 @@ pub(in crate::studio::runtime) fn result_page(bytes: &[u8], start: usize) -> Res
         total_bytes: text.len(),
         next_cursor: (end < text.len()).then_some(end),
     })
-}
-
-pub(in crate::studio::runtime) fn definition(
-    native: ToolDefinition,
-    operation: &str,
-) -> Result<ToolDefinition> {
-    use pl_tool::task_control::{ListTasksInput, QueryTaskInput};
-    let (description, input, output) = match operation {
-        "list" => (
-            "List tasks accepted by this ACP session, including tasks that completed in the original call. Listing leaves their results available.",
-            pl_agent_tool::typed::input_schema_for::<ListTasksInput>(),
-            output_schema_for::<Vec<TaskStatusView>>(),
-        ),
-        "wait" => (
-            "Wait for any selected ACP task to reach a terminal state, or for the timeout. Use exact task IDs. Empty taskIds waits for the timeout. The selected tasks continue when this observation is cancelled or times out. Read results with anywork_get_tool_task.",
-            pl_agent_tool::typed::input_schema_for::<WaitInput>(),
-            output_schema_for::<WaitOutput>(),
-        ),
-        "get" => (
-            "Read the status and original result of an ACP task without consuming or repeating it. Omit resultCursor for status only. resultCursor=0 starts UTF-8 pages; append result.content in cursor order until nextCursor is null, then decode the joined HostResult JSON. The author value, when present, is at result.data.value; result.content holds content and is_error records failure. archiveError and outputRepairs report retention failures and subsequent repairs. This cursor does not page raw stdout/stderr files.",
-            pl_agent_tool::typed::input_schema_for::<QueryTaskInput>(),
-            output_schema_for::<QueryOutput>(),
-        ),
-        "cancel" => return Ok(native),
-        _ => anyhow::bail!("unknown ACP task contract"),
-    };
-    Ok(ToolDefinition::json(native.name(), description, input)?.with_output_schema(output)?)
 }

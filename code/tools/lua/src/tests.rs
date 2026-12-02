@@ -1,0 +1,409 @@
+use super::{
+    Binding, CallFailure, ExecContext, ExecError, ExecOutput, ExecTool, ProcessCall, ProcessError,
+    ProcessOutput, ReadEncoding, ToolHost, ValidatedRunCodeInput,
+};
+use pl_agent_tool::{InputFormat, Tool};
+use serde_json::{Value, json};
+use std::{
+    future::pending,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::Duration,
+};
+use tokio_util::sync::CancellationToken;
+
+#[test]
+fn submission_schema_exposes_only_strict_input_and_the_async_receipt() {
+    let declaration = super::run_code_definition();
+    let InputFormat::JsonSchema(schema) = declaration.input() else {
+        panic!("run_code requires a JSON object");
+    };
+    assert_eq!(declaration.name(), "run_code");
+    assert_eq!(schema["type"], "object");
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["code"]));
+    let fields = schema["properties"].as_object().unwrap();
+    let mut field_names = fields.keys().map(String::as_str).collect::<Vec<_>>();
+    field_names.sort_unstable();
+    assert_eq!(
+        field_names,
+        [
+            "args",
+            "code",
+            "maxOutputBytes",
+            "timeoutMs",
+            "wakeIntervalMs"
+        ]
+    );
+    assert_eq!(fields["code"]["type"], "string");
+    assert_eq!(fields["code"]["pattern"], r"\S");
+    assert_eq!(fields["args"]["type"], "object");
+    assert_eq!(fields["args"]["default"], json!({}));
+    let wake = &fields["wakeIntervalMs"];
+    assert_eq!(wake["type"], "integer");
+    assert_eq!(wake["default"], 300_000);
+    assert_eq!(wake["minimum"], -1);
+    assert_eq!(wake["maximum"], 9_007_199_254_740_991_u64);
+    assert_eq!(wake["not"], json!({"const": 0}));
+    let timeout = &fields["timeoutMs"];
+    assert_eq!(timeout["type"], "integer");
+    assert_eq!(timeout["minimum"], 1);
+    assert_eq!(timeout["maximum"], 9_007_199_254_740_991_u64);
+    assert!(timeout.get("default").is_none());
+    let preview = &fields["maxOutputBytes"];
+    assert_eq!(preview["type"], "integer");
+    assert_eq!(preview["minimum"], 1);
+    assert_eq!(preview["maximum"], 16_777_216);
+    assert_eq!(preview["default"], 32_768);
+    assert_eq!(
+        declaration.output_schema(),
+        Some(&json!({
+            "type": "object",
+            "properties": {"id": {"type": "string"}, "status": {"enum": ["queued", "running"]}},
+            "required": ["id", "status"],
+            "additionalProperties": false
+        })),
+    );
+}
+
+#[test]
+fn admission_resolves_defaults_and_keeps_wakeup_and_timeout_independent() {
+    let defaults = ValidatedRunCodeInput::parse(r#"{"code":"return 1"}"#).unwrap();
+    assert_eq!(defaults.wake_interval(), Some(Duration::from_secs(300)));
+    assert_eq!(defaults.timeout(), None);
+    assert_eq!(defaults.max_output_bytes, 32_768);
+    assert!(defaults.args.is_empty());
+
+    let disabled = ValidatedRunCodeInput::parse(
+        r#"{"code":"return 1","wakeIntervalMs":-1,"timeoutMs":70,"maxOutputBytes":1}"#,
+    )
+    .unwrap();
+    assert_eq!(disabled.wake_interval(), None);
+    assert_eq!(disabled.timeout(), Some(Duration::from_millis(70)));
+    assert_eq!(disabled.max_output_bytes, 1);
+
+    let custom = ValidatedRunCodeInput::parse(
+        r#"{"code":"return 1","wakeIntervalMs":1,"maxOutputBytes":16777216}"#,
+    )
+    .unwrap();
+    assert_eq!(custom.wake_interval(), Some(Duration::from_millis(1)));
+    assert_eq!(custom.timeout(), None);
+    assert_eq!(custom.max_output_bytes, 16_777_216);
+}
+
+#[test]
+fn admission_rejects_legacy_fields_and_invalid_supplied_values() {
+    for invalid in [
+        json!({}),
+        json!({"code": " \n\u{2003}"}),
+        json!({"code": "return 1", "args": []}),
+        json!({"code": "return 1", "args": null}),
+        json!({"code": "return 1", "args": "{}"}),
+        json!({"code": "return 1", "background": false}),
+        json!({"code": "return 1", "yield": 0}),
+        json!({"code": "return 1", "domain": "workspace"}),
+    ] {
+        assert_invalid_input(&invalid.to_string());
+    }
+    for (field, values) in [
+        (
+            "wakeIntervalMs",
+            vec![
+                json!(null),
+                json!(0),
+                json!(-2),
+                json!(1.5),
+                json!("1"),
+                json!(9_007_199_254_740_992_u64),
+            ],
+        ),
+        (
+            "timeoutMs",
+            vec![
+                json!(null),
+                json!(0),
+                json!(-1),
+                json!(1.5),
+                json!(u64::MAX),
+            ],
+        ),
+        (
+            "maxOutputBytes",
+            vec![
+                json!(null),
+                json!(0),
+                json!(-1),
+                json!(1.5),
+                json!(16_777_217),
+            ],
+        ),
+    ] {
+        for value in values {
+            let mut input = json!({"code": "return 1"});
+            input[field] = value;
+            assert_invalid_input(&input.to_string());
+        }
+    }
+    assert_invalid_input(r#"{"code":"return 1","code":"return 2"}"#);
+}
+
+fn assert_invalid_input(input: &str) {
+    let result = ValidatedRunCodeInput::parse(input);
+    assert!(
+        matches!(result, Err(ExecError::InvalidInput(_))),
+        "{input}: {result:?}"
+    );
+}
+
+#[derive(Clone, Default)]
+struct ProcessHost {
+    acknowledged: Arc<AtomicUsize>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl ToolHost for ProcessHost {
+    fn bindings(&self) -> Vec<Binding> {
+        Vec::new()
+    }
+
+    async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+        panic!("unexpected business call {name}")
+    }
+
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput, ProcessError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let value = match call {
+            ProcessCall::Ps {
+                pid: None,
+                domain: None,
+            } => json!([{"pid": "task:p", "status": "running"}]),
+            ProcessCall::Ps {
+                pid: Some(pid),
+                domain: Some(domain),
+            } => {
+                assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
+                json!({"pid": pid, "status": "running"})
+            }
+            ProcessCall::Read {
+                pid,
+                fd: 2,
+                domain: None,
+                cursor: 0,
+                limit: 16_384,
+                encoding: ReadEncoding::Utf8,
+            } => {
+                assert_eq!(pid, "task:p");
+                json!({"pid": pid, "fd": 2, "cursor": 0, "nextCursor": 3, "data": "雪", "eof": false, "truncated": false})
+            }
+            ProcessCall::Read {
+                pid,
+                fd: 1,
+                domain: Some(domain),
+                cursor: 3,
+                limit: 9,
+                encoding: ReadEncoding::Base64,
+            } => {
+                assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
+                json!({"pid": pid, "fd": 1, "cursor": 3, "nextCursor": 4, "data": "/w==", "eof": true, "truncated": false})
+            }
+            ProcessCall::Write {
+                pid,
+                domain: Some(domain),
+                data,
+            } => {
+                assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
+                assert_eq!(data, [0, 255, b'a']);
+                json!({"writtenBytes": 2})
+            }
+            ProcessCall::Close { pid, domain: None } => {
+                assert_eq!(pid, "task:p");
+                json!({"closed": true})
+            }
+            ProcessCall::Kill {
+                pid,
+                domain: Some(domain),
+            } => {
+                assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
+                json!({"id": pid, "cancellation": "alreadyRequested"})
+            }
+            ProcessCall::Wait {
+                pid,
+                domain: None,
+                timeout: Some(timeout),
+            } => {
+                assert_eq!(pid, "task:p");
+                assert_eq!(timeout, Duration::from_millis(10));
+                json!({"pid": pid, "domain": "host", "status": "running", "timedOut": true})
+            }
+            ProcessCall::Wait {
+                pid,
+                domain: Some(domain),
+                timeout: None,
+            } => {
+                assert_eq!((pid.as_str(), domain.as_str()), ("task:p", "host"));
+                let acknowledged = self.acknowledged.clone();
+                return Ok(ProcessOutput::new(
+                    json!({"pid": pid, "status": "exited", "code": 7, "signal": null}),
+                )
+                .with_observation(async move {
+                    acknowledged.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                }));
+            }
+            ProcessCall::Kill { pid, domain: None } if pid == "task:other" => {
+                return Err(ProcessError::new(
+                    "permission_denied",
+                    "unavailable to caller",
+                ));
+            }
+            other => panic!("unexpected process operation {other:?}"),
+        };
+        Ok(ProcessOutput::new(value))
+    }
+}
+
+async fn run_script(
+    code: &str,
+    host: impl ToolHost,
+    cancellation: CancellationToken,
+) -> ExecOutput {
+    ExecTool::new(super::definition())
+        .execute(
+            json!({"code": code}).to_string(),
+            ExecContext { host, cancellation },
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn lua_process_calls_preserve_handles_binary_input_and_return_shapes() {
+    let host = ProcessHost::default();
+    let result = run_script(
+        r#"
+        local p = "task:p"
+        local domain = {domain="host"}
+        return {
+            listed = proc.ps()[1].pid,
+            one = proc.ps({pid=p,domain="host"}).status,
+            text = proc.read(p,2).data,
+            raw = proc.read(p,1,{domain="host",cursor=3,limit=9,encoding="base64"}),
+            written = proc.write(p,0,string.char(0,255) .. "a",domain).writtenBytes,
+            closed = proc.close(p,0).closed,
+            kill = proc.kill(p,domain).cancellation,
+            timeout = proc.wait(p,{timeoutMs=10}),
+            finished = proc.wait(p,domain)
+        }
+        "#,
+        host.clone(),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.error, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap(),
+        json!({
+            "listed": "task:p", "one": "running", "text": "雪",
+            "raw": {"pid": "task:p", "fd": 1, "cursor": 3, "nextCursor": 4, "data": "/w==", "eof": true, "truncated": false},
+            "written": 2, "closed": true, "kill": "alreadyRequested",
+            "timeout": {"pid": "task:p", "domain": "host", "status": "running", "timedOut": true},
+            "finished": {"pid": "task:p", "status": "exited", "code": 7, "signal": null}
+        })
+    );
+    assert_eq!(host.acknowledged.load(Ordering::SeqCst), 1);
+    assert_eq!(host.calls.load(Ordering::SeqCst), 9);
+}
+
+#[tokio::test]
+async fn lua_rejects_invalid_process_arguments_before_host_dispatch() {
+    let host = ProcessHost::default();
+    let result = run_script(
+        r#"
+        local rejected = parallel({
+            function() return table.pack(pcall(proc.wait,"task:p",{timeoutMs=0})) end,
+            function() return table.pack(pcall(proc.read,"task:p",0)) end,
+            function() return table.pack(pcall(proc.read,"task:p",1,{limit=65537})) end,
+            function() return table.pack(pcall(proc.write,"task:p",0,7)) end,
+            function() return table.pack(pcall(proc.close,"task:p",2)) end,
+            function() return table.pack(pcall(proc.ps,{unknown=true})) end,
+            function() return table.pack(pcall(proc.kill,42)) end,
+        })
+        local errors = json.array({})
+        for i, response in ipairs(rejected) do
+            assert(response[1] == false)
+            errors[i] = response[2].code
+        end
+        local ok, denied = pcall(proc.kill,"task:other")
+        assert(not ok)
+        return {rejected=errors, denied=denied.code, message=tostring(denied)}
+        "#,
+        host.clone(),
+        CancellationToken::new(),
+    )
+    .await;
+    assert_eq!(result.error, None);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.output).unwrap(),
+        json!({
+            "rejected": vec!["invalid_argument"; 7],
+            "denied": "permission_denied",
+            "message": "unavailable to caller",
+        })
+    );
+    assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+}
+
+#[derive(Clone, Default)]
+struct WaitingHost {
+    entered: CancellationToken,
+    released: CancellationToken,
+}
+
+impl ToolHost for WaitingHost {
+    fn bindings(&self) -> Vec<Binding> {
+        Vec::new()
+    }
+
+    async fn call(&self, name: String, _: String) -> Result<Option<Value>, CallFailure> {
+        panic!("unexpected business call {name}")
+    }
+
+    async fn process(&self, call: ProcessCall) -> Result<ProcessOutput, ProcessError> {
+        assert!(matches!(call, ProcessCall::Wait { .. }), "{call:?}");
+        let _release = self.released.clone().drop_guard();
+        self.entered.cancel();
+        pending().await
+    }
+}
+
+#[tokio::test]
+async fn cancellation_releases_a_process_wait_and_ends_a_sleeping_sibling() {
+    let host = WaitingHost::default();
+    let cancellation = CancellationToken::new();
+    let worker = tokio::spawn(run_script(
+        r#"
+        print("started")
+        parallel({
+            function() sleep(60000); proc.kill("task:p") end,
+            function() return proc.wait("task:p") end,
+        })
+        print("after wait")
+        "#,
+        host.clone(),
+        cancellation.clone(),
+    ));
+    let limit = Duration::from_secs(5);
+    tokio::time::timeout(limit, host.entered.cancelled())
+        .await
+        .unwrap();
+    cancellation.cancel();
+    let result = tokio::time::timeout(limit, worker).await.unwrap().unwrap();
+    assert_eq!(result.output, "started\n");
+    assert_eq!(result.error.as_deref(), Some("Lua execution cancelled"));
+    assert!(
+        host.released.is_cancelled(),
+        "worker settled before releasing the wait"
+    );
+}

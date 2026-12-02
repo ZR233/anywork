@@ -1,9 +1,12 @@
 //! Canonical History event bodies for the facts owned by one prepared effect.
 
-use anyhow::Result;
-use std::collections::BTreeSet;
+use anyhow::{Context, Result};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
-use crate::studio::thread_projection::live::PreparedEffect;
+use crate::studio::{
+    storage::tool_task,
+    thread_projection::{live::PreparedEffect, order::tool_id},
+};
 
 use crate::history::{
     HistoryBodyRole, HistoryBusinessRowScope, HistoryEvent, HistoryEventKind, HistoryStore,
@@ -211,6 +214,34 @@ pub(crate) fn delivery_event(
     Ok(event)
 }
 
+async fn repair_turn(
+    history: &HistoryStore,
+    prior_events: &[HistoryEvent],
+    call_id: &str,
+) -> Result<String> {
+    // The original can precede the repair in this same atomic prefix. The writer must not
+    // wait for that prefix to become durable while it is preparing the transaction.
+    let original_id = tool_id(call_id);
+    if let Some(turn_id) = prior_events
+        .iter()
+        .find(|event| {
+            event.event_id == original_id
+                && event.kind == HistoryEventKind::ToolCompleted
+                && event.call_id.as_deref() == Some(call_id)
+        })
+        .and_then(|event| event.turn_id.as_ref())
+    {
+        return Ok(turn_id.clone());
+    }
+    let reader = history.reader();
+    let saved = tool_task::read_by_call(&reader, call_id).await;
+    reader.close().await;
+    Ok(saved?
+        .with_context(|| format!("missing original task result for archive repair of `{call_id}`"))?
+        .task
+        .turn_id)
+}
+
 /// Encodes one committed effect without consulting the desktop catalog or live feed.
 pub(in crate::studio) async fn prepare_effect_events(
     history: &HistoryStore,
@@ -219,11 +250,26 @@ pub(in crate::studio) async fn prepare_effect_events(
     recorded_at: i64,
     run: &str,
     local_anchors: &mut BTreeSet<String>,
+    prior_events: &[HistoryEvent],
 ) -> Result<Vec<HistoryEvent>> {
     let database_id = history.database_id();
     let mut events = Vec::new();
-    // Resolve every anchor predicate before allocating body IDs. Cancellation can then occur only
-    // before this stage's immutable producer bytes exist; once they exist they are retained below.
+    // Resolve original identities and anchor predicates before allocating body IDs.
+    let mut repaired_turns = BTreeMap::new();
+    for fact in prepared
+        .retained_resources
+        .iter()
+        .filter(|fact| fact.turn_id.is_none())
+    {
+        if let Entry::Vacant(entry) = repaired_turns.entry(fact.call_id.as_str())
+            && effect
+                .delivery_repairs
+                .iter()
+                .any(|repair| repair.call_id == fact.call_id)
+        {
+            entry.insert(repair_turn(history, prior_events, &fact.call_id).await?);
+        }
+    }
     let mut turn_anchors = Vec::with_capacity(prepared.history_turns.len());
     for turn in prepared.history_turns.iter() {
         let row = format!("turn:{}", turn.turn_id);
@@ -273,11 +319,16 @@ pub(in crate::studio) async fn prepare_effect_events(
         )?);
     }
     for fact in prepared.retained_resources.iter() {
+        let turn_id = fact.turn_id.as_deref().or_else(|| {
+            repaired_turns
+                .get(fact.call_id.as_str())
+                .map(String::as_str)
+        });
         events.push(crate::studio::history_resources::observed_event(
             &fact.reference,
             run,
             &fact.call_id,
-            fact.turn_id.as_deref(),
+            turn_id,
             prepared.sequence,
             recorded_at,
             database_id,

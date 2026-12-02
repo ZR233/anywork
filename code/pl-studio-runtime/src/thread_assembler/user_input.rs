@@ -1,16 +1,13 @@
-//! Ordinary question projection and atomic user-answer continuation.
+//! Ordinary question projection and resolution of the original Program call.
 use super::SessionRuntime;
 use crate::{
     InteractionCommand, InteractionRequest, InteractionScope, ResolveUserInput, UserInputResolution,
 };
 use any_agent::{
     context::{ContextContent, OpaquePayload},
-    thread::{
-        input::ThreadInput,
-        interactions::{
-            InteractionRecord, InteractionResolution as CoreResolution, InteractionResponse,
-            InteractionState,
-        },
+    thread::interactions::{
+        InteractionRecord, InteractionResolution as CoreResolution, InteractionResponse,
+        InteractionState,
     },
 };
 use std::collections::BTreeMap;
@@ -33,8 +30,6 @@ pub enum UserInteractionError {
     Payload(#[from] any_agent::context::PayloadError),
     #[error("Thread rejected user answer")]
     Thread(#[from] any_agent::thread::ThreadError),
-    #[error("user answer continuation model is unavailable")]
-    Admission(#[from] super::ThreadAssemblyError),
 }
 fn decode<T: serde::de::DeserializeOwned>(
     payload: &OpaquePayload,
@@ -76,10 +71,7 @@ pub fn project_user_input(
         },
         questions,
         record.created_at,
-    )
-    .with_continuation(crate::InteractionContinuationPreset::resolution(
-        crate::MessagePresentation::Hidden,
-    ));
+    );
     let command = match &record.state {
         InteractionState::Pending => None,
         InteractionState::Resolved(response) => {
@@ -129,14 +121,7 @@ fn prepare_resolution(
     let encoded = serde_json::to_string(
         &serde_json::json!({"answers":answers,"operationId":resolution.operation_id}),
     )?;
-    let payload = OpaquePayload::new("pl.studio.user-answer", 1, encoded.clone())?;
-    let continuation_metadata = OpaquePayload::new(
-        "pl.studio.interaction-continuation",
-        1,
-        serde_json::to_string(
-            &serde_json::json!({"interactionId":record.request.id,"presentation":crate::MessagePresentation::Hidden}),
-        )?,
-    )?;
+    let payload = OpaquePayload::new("pl.studio.user-answer", 1, encoded)?;
     Ok(CoreResolution {
         id: record.request.id.clone(),
         expected_revision: record.revision,
@@ -147,24 +132,12 @@ fn prepare_resolution(
                 text: "User response received.".into(),
             }],
         },
-        continuation: Some(ThreadInput {
-            purpose: any_agent::thread::input::InputPurpose::Message,
-            id: format!("interaction:{}:continuation", record.request.id),
-            payload: continuation_metadata,
-            context: vec![ContextContent::Text {
-                text: encoded.into(),
-            }],
-        }),
+        continuation: None,
     })
 }
 
 impl SessionRuntime {
-    /// Validates an answer and commits it with its continuation.
-    ///
-    /// Only the main session resumes its own queue: the answer is a user decision, so its own work
-    /// continues exactly like before. A child answer is a decision fact for its parent to act on, so
-    /// the child keeps the decision and its pending continuation input and is not started here; the
-    /// parent agent decides whether and how to schedule that member again.
+    /// Resolves the parked call so the owning Program receives the answer in place.
     ///
     /// # Errors
     /// Rejects unknown owners, stale questions, invalid answers and failed core admission.
@@ -176,22 +149,13 @@ impl SessionRuntime {
         let thread_id = thread_id.to_owned();
         resolution.interaction_id = local_id.to_owned();
         let _operation = self.agent_operation(&thread_id).await;
-        let (thread, execution, is_root) = {
+        let thread = {
             self.0
                 .state()
                 .members
                 .entries
                 .get(&thread_id)
-                .and_then(|entry| {
-                    let native = entry.native().ok()?;
-                    Some({
-                        (
-                            native.thread.clone(),
-                            native.execution,
-                            entry.identity.parent_agent_id.is_none(),
-                        )
-                    })
-                })
+                .and_then(|entry| entry.native().ok().map(|native| native.thread.clone()))
         }
         .ok_or(UserInteractionError::Identity)?;
         let snapshot = thread.snapshot();
@@ -208,13 +172,9 @@ impl SessionRuntime {
             }
             return Err(UserInteractionError::Identity);
         }
-        self.prepare_input_admission(&thread_id, &thread).await?;
         let committed = thread
             .resolve_interaction(prepare_resolution(&thread_id, current, resolution)?)
             .await?;
-        if is_root {
-            thread.drive_pending(execution).await?;
-        }
         project_user_input(&thread_id, &committed)
     }
 }

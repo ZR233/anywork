@@ -183,6 +183,8 @@ pub enum ExecutionDomainError {
     Unknown(String),
     #[error("execution domain {id:?} is unavailable: {reason}")]
     Unavailable { id: String, reason: String },
+    #[error("execution domain {0:?} permission was revoked")]
+    PermissionDenied(String),
     #[error("execution domain {0:?} has no command capability")]
     NoCommands(String),
     #[error("execution domain {0:?} has no patch capability")]
@@ -357,6 +359,26 @@ impl<B: CommandBackend> ThreadExecutionDomains<B> {
         self.lookup(Some(id)).map(|(_, lease, _)| lease)
     }
 
+    /// Checks the policy for retained process facts without requiring a live executor.
+    pub(crate) fn authorize_process(&self, id: &str) -> Result<(), ExecutionDomainError> {
+        let route = ExecutionDomainId::new(id)?;
+        let summary = &self
+            .routes
+            .get(&route)
+            .ok_or_else(|| ExecutionDomainError::Unknown(id.into()))?
+            .summary;
+        if !summary.commands {
+            return Err(ExecutionDomainError::NoCommands(id.into()));
+        }
+        match self.lease(id) {
+            Ok(lease) if !lease.authorization.is_active() => {
+                Err(ExecutionDomainError::PermissionDenied(id.into()))
+            }
+            Ok(_) | Err(ExecutionDomainError::Unavailable { .. }) => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn canonical_domain_id(
         &self,
         id: &str,
@@ -475,10 +497,14 @@ impl<B: CommandBackend> ThreadExecutionDomains<B> {
             .commands
             .as_ref()
             .ok_or_else(|| ExecutionDomainError::NoCommands(summary.id.0.clone()))?;
+        // A process keeps the selected public domain ID even when that route aliases
+        // the same physical lease. Owner registered this ID before physical startup.
+        let mut metadata = summary.metadata(requested);
+        metadata.domain = admission.domain.clone();
         Ok(CommandTarget {
             backend: commands.backend.clone(),
             archive: Some(commands.archive.clone()),
-            metadata: summary.metadata(requested),
+            metadata,
             executor: Some(lease.executor().id()),
             stable_endpoint: lease.storage.stable_endpoint.clone(),
             output_root: Some(lease.storage.canonical_root.clone()),
@@ -530,10 +556,16 @@ pub(crate) struct DomainAdmission {
 }
 
 impl DomainAdmission {
+    fn check_authority(&self) -> Result<(), ExecutionDomainError> {
+        if !self.authorization.is_active() {
+            return Err(ExecutionDomainError::PermissionDenied(self.domain.clone()));
+        }
+        Ok(())
+    }
+
     pub(crate) fn check(&self) -> Result<(), ExecutionDomainError> {
-        let reason = if !self.authorization.is_active() {
-            "execution lease was revoked"
-        } else if self.executor.is_closed() {
+        self.check_authority()?;
+        let reason = if self.executor.is_closed() {
             "executor is closed"
         } else {
             return Ok(());
@@ -564,6 +596,13 @@ pub(crate) struct CommandTarget<B> {
 }
 
 impl<B> CommandTarget<B> {
+    pub(crate) fn check_authority(&self) -> Result<(), ExecutionDomainError> {
+        if let Some(admission) = &self.admission {
+            admission.check_authority()?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn standalone(backend: Arc<B>) -> Self {
         Self {
             backend,

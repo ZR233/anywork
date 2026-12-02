@@ -108,7 +108,9 @@ async fn completed_presentation_item_does_not_prevent_safe_recovery() {
             .open_session()
             .await
             .unwrap();
-            let thread = AgentHost::start("recovery-thread".into(), session).unwrap();
+            let thread = crate::support::start("recovery-thread".into(), session)
+                .await
+                .unwrap();
             let result = thread.run_turn(turn("recover", "recover-turn", 1)).await;
             let effects = thread.effects().await.unwrap();
             thread.close().await.unwrap();
@@ -319,7 +321,9 @@ async fn thread(fixture: &FixtureServer) -> AgentHost {
         .open_session()
         .await
         .unwrap();
-    AgentHost::start("recovery-thread".into(), session).unwrap()
+    crate::support::start("recovery-thread".into(), session)
+        .await
+        .unwrap()
 }
 
 fn turn(prompt: &str, id: &str, steps: u32) -> TurnInput {
@@ -613,7 +617,7 @@ fn tool_events(call_id: &str, argument: &str) -> Vec<serde_json::Value> {
         &[pl_provider_fixture::RealtimeToolCall {
             item_id: "same-tool-item",
             call_id,
-            name: "lookup",
+            name: "run_code",
             arguments: json!({"term":argument}).to_string(),
         }],
     )
@@ -641,24 +645,21 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
             0,
             Reply::WebSocket(tool_events("first-call", "preceding argument")),
         ),
-        Step::tool_output(
+        super::program_completion_step(
             Protocol::ResponsesWebSocket,
             "first-call",
-            "preceding argument",
             1,
             Reply::WebSocketScript(actions),
         ),
-        Step::tool_output(
+        super::program_completion_step(
             Protocol::ResponsesWebSocket,
             "first-call",
-            "preceding argument",
             2,
             Reply::WebSocket(tool_events("second-call", "successful argument")),
         ),
-        Step::tool_output(
+        super::program_completion_step(
             Protocol::ResponsesWebSocket,
             "second-call",
-            "successful argument",
             3,
             Reply::WebSocket(responses_text("tools finished", "final", "recovery-model")),
         ),
@@ -668,20 +669,29 @@ async fn retry_never_executes_discarded_tool_call_or_reexecutes_preceding_result
     let thread = thread(&fixture).await;
     let calls = Arc::new(Mutex::new(Vec::new()));
     let definition = ToolDefinition::json(
-        "lookup",
+        "run_code",
         "Lookup",
         json!({"type":"object","properties":{"term":{"type":"string"}}}),
     )
     .unwrap();
     thread
-        .register_tools(vec![
-            Registration::prepare("lookup".into(), definition.clone(), false)
-                .unwrap()
-                .attach(ToolHandle::new(RecordingLookup {
-                    calls: calls.clone(),
-                    definition,
-                })),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            any_agent::control::register_run_code(
+                Registration::prepare("run_code".into(), definition.clone(), false)
+                    .unwrap()
+                    .attach(ToolHandle::new(RecordingLookup {
+                        calls: calls.clone(),
+                        definition,
+                    })),
+                |_| {
+                    Ok(any_agent::control::ProgramTiming {
+                        wake_interval: None,
+                        timeout: None,
+                    })
+                },
+            )
+            .unwrap(),
+        ]))
         .await
         .unwrap();
     let completed = thread
@@ -1134,7 +1144,9 @@ async fn controlled_http_idle_remains_180_seconds() {
     .open_session()
     .await
     .unwrap();
-    let thread = AgentHost::start("http-idle-thread".into(), session).unwrap();
+    let thread = crate::support::start("http-idle-thread".into(), session)
+        .await
+        .unwrap();
     let mut subscription = thread.subscribe();
     let invocation = thread.run_turn(turn("http idle", "http-idle-turn", 1));
     tokio::pin!(invocation);
