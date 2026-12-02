@@ -400,22 +400,23 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
         run: AcpRunId,
-        mut content: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
-        inject_workflow_prompt(&resources, &mut content).await?;
+        let host_context = workflow_host_context(&resources).await?;
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .replace(
+            .replace_with_host_context(
                 sdk::RunId {
                     instance: run.instance,
                     sequence: run.sequence,
                 },
                 content,
+                host_context,
             )
             .await
             .map(projection::run)
@@ -793,35 +794,34 @@ async fn recover_resident(
     )))
 }
 
-async fn inject_workflow_prompt(
+async fn workflow_host_context(
     resources: &AcpResources,
-    content: &mut Vec<ContentBlock>,
-) -> Result<(), AcpBusinessFailure> {
+) -> Result<Vec<ContentBlock>, AcpBusinessFailure> {
+    let mut host_context = Vec::new();
     if let Some(wp) = resources.workflow_plan.get()
         && let Some(host_state) = wp
             .reconcile_run_for_turn()
             .await
             .map_err(|error| projection::preparation(&error.to_string()))?
     {
-        content.insert(
-            0,
-            ContentBlock::Text(sdk::schema::TextContent::new(host_state).annotations(
+        host_context.push(ContentBlock::Text(
+            sdk::schema::TextContent::new(host_state).annotations(
                 sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]),
-            )),
-        );
+            ),
+        ));
     }
-    Ok(())
+    Ok(host_context)
 }
 
 async fn submit_acp_prompt(
     resources: &AcpResources,
-    mut content: Vec<ContentBlock>,
+    content: Vec<ContentBlock>,
 ) -> Result<sdk::RunId, AcpBusinessFailure> {
-    inject_workflow_prompt(resources, &mut content).await?;
+    let host_context = workflow_host_context(resources).await?;
     resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?
-        .submit(content)
+        .submit_with_host_context(content, host_context)
         .await
         .map_err(projection::failure)
 }

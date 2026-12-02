@@ -59,7 +59,7 @@ final class AcpComposerViewModelProvider
 }
 
 String _$acpComposerViewModelHash() =>
-    r'd3d1e23f2c44665655a8b5711501ae9a8884fca5';
+    r'd599e6648e2d214fdc01bcdd7155b7f1de557049';
 
 final class AcpComposerViewModelFamily extends $Family
     with

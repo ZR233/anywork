@@ -171,8 +171,8 @@ mod real_transport {
 
     use super::*;
     use crate::api::studio::types::{
-        BridgeAcpContentBlock, BridgeAcpRunId, BridgeAcpSessionEvent, BridgeAcpSessionUpdate,
-        BridgeAcpSettlement,
+        BridgeAcpContentBlock, BridgeAcpEntryChange, BridgeAcpEntryKind, BridgeAcpRunId,
+        BridgeAcpSessionEvent, BridgeAcpSettlement,
     };
 
     use acp_transport_fixture::AcpTransportFixture as Fixture;
@@ -366,18 +366,24 @@ mod real_transport {
                 match frame(&handle).await? {
                     BridgeAcpSessionFrame::Event { event } => match *event {
                         BridgeAcpSessionEvent::Initialized { .. } => {}
-                        BridgeAcpSessionEvent::ContentPage { updates } => {
-                            for update in updates {
-                                ensure!(update.session_id.value == "remote-one");
-                                let BridgeAcpSessionUpdate::AgentMessageChunk { chunk } =
-                                    update.update
+                        BridgeAcpSessionEvent::EntryPage { changes } => {
+                            for change in changes {
+                                let BridgeAcpEntryChange::Message {
+                                    index: 0,
+                                    part: 0,
+                                    kind: BridgeAcpEntryKind::Text,
+                                    chunks,
+                                } = change
                                 else {
-                                    anyhow::bail!("unexpected replay update");
+                                    anyhow::bail!("expected the assistant text entry");
                                 };
-                                let BridgeAcpContentBlock::Text { text, .. } = chunk.content else {
-                                    anyhow::bail!("expected replay text");
-                                };
-                                texts.push(text);
+                                for chunk in chunks {
+                                    let BridgeAcpContentBlock::Text { text, .. } = chunk.content
+                                    else {
+                                        anyhow::bail!("expected replay text");
+                                    };
+                                    texts.push(text);
+                                }
                             }
                         }
                         BridgeAcpSessionEvent::Ready { .. } => ready = true,

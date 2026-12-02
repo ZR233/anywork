@@ -791,11 +791,8 @@ mod tests {
                     .context("HTTP open ended before publication")?
                 {
                     AcpSessionFrame::Event { event } => match *event {
-                        AcpSessionEvent::ContentPage { updates } => {
+                        AcpSessionEvent::EntryPage { .. } => {
                             ensure!(ready == 0, "replay page arrived after Ready");
-                            for update in updates {
-                                ensure!(update.session_id.to_string() == "remote-one");
-                            }
                         }
                         AcpSessionEvent::Ready { response } => {
                             ensure!(response.session_id.to_string() == "remote-one");
@@ -860,14 +857,22 @@ mod tests {
                 let Some(AcpSessionFrame::Event { event }) = stream.next().await? else {
                     anyhow::bail!("missing pre-release original update");
                 };
-                let AcpSessionEvent::ContentPage { mut updates } = *event else {
+                let AcpSessionEvent::EntryPage { mut changes } = *event else {
                     anyhow::bail!("Ready/Settled overtook held Load result");
                 };
-                ensure!(updates.len() == 1);
-                let update = updates.remove(0);
-                ensure!(update.session_id.to_string() == "remote-one");
+                ensure!(changes.len() == 1);
+                let AcpEntryChange::Message {
+                    index: 0,
+                    part: 0,
+                    kind: AcpEntryKind::Text,
+                    mut chunks,
+                } = changes.remove(0)
+                else {
+                    anyhow::bail!("expected the first assistant text entry");
+                };
+                ensure!(chunks.len() == 1);
                 ensure!(
-                    serde_json::to_value(update)?["update"]["content"]["text"]
+                    serde_json::to_value(chunks.remove(0))?["content"]["text"]
                         == "history before ready"
                 );
                 ensure!(
@@ -1068,11 +1073,25 @@ mod tests {
                     match frame {
                         AcpSessionFrame::Event { event } => match *event {
                             AcpSessionEvent::Initialized { .. } => {}
-                            AcpSessionEvent::ContentPage { updates } => {
-                                for update in updates {
-                                    ensure!(update.session_id.to_string() == "remote-one");
-                                    texts.push(serde_json::to_value(update)?["update"]["content"]["text"]
-                                        .as_str().context("replay text")?.to_owned());
+                            AcpSessionEvent::EntryPage { changes } => {
+                                for change in changes {
+                                    let AcpEntryChange::Message {
+                                        index: 0,
+                                        part: 0,
+                                        kind: AcpEntryKind::Text,
+                                        chunks,
+                                    } = change
+                                    else {
+                                        anyhow::bail!("expected the assistant text entry");
+                                    };
+                                    for chunk in chunks {
+                                        texts.push(
+                                            serde_json::to_value(chunk)?["content"]["text"]
+                                                .as_str()
+                                                .context("replay text")?
+                                                .to_owned(),
+                                        );
+                                    }
                                 }
                             }
                             AcpSessionEvent::Ready { .. } => ready = true,

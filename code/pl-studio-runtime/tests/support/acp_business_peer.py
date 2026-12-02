@@ -148,6 +148,9 @@ for line in sys.stdin:
     elif method == 'session/prompt':
         sid=msg['params']['sessionId']
         assert sid
+        if sid not in probe_sessions:
+            with (root / 'business-prompts.jsonl').open('a') as log:
+                log.write(json.dumps(msg['params']['prompt']) + '\n')
         if (root / 'mode').read_text() == 'mcp-permission':
             permission_id = 'permission-' + str(rid)
             permission_prompts[permission_id] = (sid, rid)

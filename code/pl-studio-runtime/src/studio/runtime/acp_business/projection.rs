@@ -1,6 +1,28 @@
 use crate::protocol::*;
 use pl_acp::session as sdk;
 
+pub(super) fn entry_change(change: sdk::EntryChange) -> AcpEntryChange {
+    match change {
+        sdk::EntryChange::Message {
+            index,
+            part,
+            kind,
+            chunks,
+        } => AcpEntryChange::Message {
+            index,
+            part,
+            kind: match kind {
+                sdk::EntryKind::User => AcpEntryKind::User,
+                sdk::EntryKind::Text => AcpEntryKind::Text,
+                sdk::EntryKind::Thought => AcpEntryKind::Thought,
+            },
+            chunks,
+        },
+        sdk::EntryChange::Tool { index, call } => AcpEntryChange::Tool { index, call },
+        sdk::EntryChange::Other { index, update } => AcpEntryChange::Other { index, update },
+    }
+}
+
 pub(super) fn failure(error: sdk::Error) -> AcpBusinessFailure {
     let kind = match &error {
         sdk::Error::Busy => AcpBusinessFailureKind::Busy,
@@ -321,6 +343,39 @@ mod tests {
             completed_turns: 0,
             updated_at: None,
         }
+    }
+
+    #[test]
+    fn entry_page_wire_preserves_explicit_position_kind_and_raw_chunk() {
+        let chunk: sdk::schema::ContentChunk = serde_json::from_value(serde_json::json!({
+            "content": {"type": "text", "text": "raw text"},
+            "messageId": "remote-message",
+            "_meta": {"source": "peer"}
+        }))
+        .unwrap();
+        let event = AcpSessionEvent::EntryPage {
+            changes: vec![entry_change(sdk::EntryChange::Message {
+                index: u64::MAX,
+                part: 7,
+                kind: sdk::EntryKind::Thought,
+                chunks: vec![chunk],
+            })],
+        };
+        let value = serde_json::to_value(&event).unwrap();
+        assert_eq!(value["kind"], "entryPage");
+        let change = &value["changes"][0];
+        assert_eq!(change["kind"], "message");
+        assert_eq!(change["entryKind"], "thought");
+        assert_eq!(change["index"], u64::MAX);
+        assert_eq!(change["part"], 7);
+        assert_eq!(change["chunks"][0]["content"]["text"], "raw text");
+        assert_eq!(change["chunks"][0]["messageId"], "remote-message");
+        assert_eq!(change["chunks"][0]["_meta"]["source"], "peer");
+        let decoded: AcpSessionEvent = serde_json::from_value(value).unwrap();
+        assert!(matches!(decoded, AcpSessionEvent::EntryPage { changes }
+        if matches!(changes.as_slice(), [AcpEntryChange::Message {
+            index: u64::MAX, part: 7, kind: AcpEntryKind::Thought, ..
+        }])));
     }
 
     #[test]

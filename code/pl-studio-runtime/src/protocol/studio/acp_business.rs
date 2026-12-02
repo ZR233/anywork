@@ -267,6 +267,41 @@ pub struct AcpCompletedRun {
     pub text_performance: Option<AcpTextPerformance>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub enum AcpEntryKind {
+    User,
+    Text,
+    Thought,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AcpEntryChange {
+    Message {
+        index: u64,
+        part: u64,
+        #[serde(rename = "entryKind")]
+        kind: AcpEntryKind,
+        #[schema(value_type = Vec<Object>)]
+        chunks: Vec<acp_schema::ContentChunk>,
+    },
+    Tool {
+        index: u64,
+        #[schema(value_type = Object)]
+        call: acp_schema::ToolCall,
+    },
+    Other {
+        index: u64,
+        #[schema(value_type = Object)]
+        update: acp_schema::SessionUpdate,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[serde(
     tag = "kind",
@@ -287,9 +322,12 @@ pub enum AcpSessionEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text_performance_run: Option<AcpRunId>,
     },
-    ContentPage {
-        #[schema(value_type = Vec<Object>)]
-        updates: Vec<SessionNotification>,
+    EntryPage {
+        changes: Vec<AcpEntryChange>,
+    },
+    TextPerformance {
+        performance: AcpTextPerformance,
+        run: AcpRunId,
     },
     Ready {
         #[schema(value_type = Object)]
