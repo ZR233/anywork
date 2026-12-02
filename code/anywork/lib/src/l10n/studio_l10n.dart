@@ -43,12 +43,16 @@ extension StudioLocalizationsX on BuildContext {
     };
   }
 
-  /// 吞吐量标签：数值由领域层提供，单位按 locale 追加（如“词元/秒”）。
-  String tokenThroughputLabel(double? tokensPerSecond) {
+  /// 吞吐量标签：数值由运行时提供，单位按 locale 追加（如“词元/秒”）；
+  /// 估算值带 `≈`，实测与未知来源不加标记。纯展示入口，不依赖证据枚举。
+  String tokenThroughputLabel(
+    double? tokensPerSecond, {
+    bool estimated = false,
+  }) {
     final value = formatTokenThroughputValue(tokensPerSecond);
-    return value == null
-        ? l10n.statusThroughputUnavailable
-        : l10n.statusThroughputValue(value);
+    if (value == null) return l10n.statusThroughputUnavailable;
+    final label = l10n.statusThroughputValue(value);
+    return estimated ? '≈ $label' : label;
   }
 
   /// Maps a canonical account protocol (vendor adapter) to its display label.

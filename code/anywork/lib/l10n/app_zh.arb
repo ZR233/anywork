@@ -3626,5 +3626,15 @@
         "type": "String"
       }
     }
-  }
+  },
+  "statisticsSource": "来源",
+  "statisticsEvidence": "证据",
+  "statisticsUnit": "单位",
+  "statisticsSourceNativeApi": "Native API",
+  "statisticsSourceAcpProtocol": "ACP 协议",
+  "statisticsSourceAgyLog": "AGY 日志",
+  "statisticsEvidenceMeasured": "实测",
+  "statisticsEvidenceEstimated": "估算",
+  "statisticsUnitApiAttempt": "API 调用",
+  "statisticsUnitAcpPrompt": "ACP 提示"
 }

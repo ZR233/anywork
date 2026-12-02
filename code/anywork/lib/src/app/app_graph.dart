@@ -28,6 +28,7 @@ class AppGraph {
     required this.closeLifecycleRoot,
     required StudioTransport transport,
     required StatisticsFeedPort statisticsFeed,
+    required AgentStatisticsPort agentStatistics,
     String? clientId,
     StudioUpdateApi? updateApi,
     bool updatesEnabled = false,
@@ -91,6 +92,10 @@ class AppGraph {
       feed: statisticsFeed,
       owner: client.clientId,
     );
+    agentStatisticsRepository = createAgentStatisticsRepository(
+      port: agentStatistics,
+      owner: client.clientId,
+    );
     client.updates.attach();
     timeline = TimelineSessionOwner(client: client);
     _conversationObservation = client.conversations.visibleThreadId.watch(
@@ -134,6 +139,7 @@ class AppGraph {
 
   late final AnyworkClient client;
   late final StatisticsRepository statisticsRepository;
+  late final AgentStatisticsRepository agentStatisticsRepository;
   late final TimelineSessionOwner timeline;
   late final AccountDomainResources accountDomains;
   AccountsRepository get accounts => accountDomains.accounts;
@@ -279,12 +285,16 @@ class AppGraph {
     final timelineClose = timeline.close(budget: budget);
     final clientClose = client.close(budget: budget);
     final statisticsClose = statisticsRepository.close(budget: budget);
+    final agentStatisticsClose = agentStatisticsRepository.close(
+      budget: budget,
+    );
     final accountClose = accountDomains.close(budget: budget);
     final scopeClose = scope.close(budget: budget);
     final reports = await Future.wait([
       timelineClose,
       clientClose,
       statisticsClose,
+      agentStatisticsClose,
       accountClose,
       scopeClose,
     ]);

@@ -1,7 +1,9 @@
 import 'package:anywork_client/lifecycle.dart';
 
+import '../infrastructure/demo/statistics/demo_agent_statistics_port.dart';
 import '../infrastructure/demo/statistics/demo_statistics_feed.dart';
 import '../infrastructure/demo/studio_demo_api.dart';
+import '../infrastructure/frb/statistics/frb_agent_statistics_port.dart';
 import '../infrastructure/frb/statistics/frb_statistics_feed.dart';
 import '../infrastructure/frb/studio_api.dart';
 import '../infrastructure/frb/studio_file_download.dart';
@@ -42,6 +44,7 @@ AppGraph createProductionAppGraph({
               destination: destination,
             ),
     statisticsFeed: const FrbStatisticsFeedPort(),
+    agentStatistics: const FrbAgentStatisticsPort(),
     updateApi: FrbStudioUpdateApi(ensureReady: runtime.ensureReady),
     updatesEnabled:
         const bool.fromEnvironment('dart.vm.product') &&
@@ -62,6 +65,7 @@ AppGraph createDemoAppGraph({ClipboardImageStager? clipboardImageStager}) {
       lspActivityLoop: true,
     ),
     statisticsFeed: DemoStatisticsFeedPort(),
+    agentStatistics: DemoAgentStatisticsPort(),
     startupHost: ImmediateStudioStartupHost(),
     clipboardImageStager: clipboardImageStager,
   );

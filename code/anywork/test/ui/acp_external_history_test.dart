@@ -10,6 +10,7 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_external_h
 import 'package:anywork/src/features/conversation/acp/view_models/acp_session_view_model.dart'
     show acpConversationOwnerProvider;
 import 'package:anywork/src/l10n/app_localizations.dart';
+import 'package:anywork/src/presentation/providers/agent_statistics_providers.dart';
 import 'package:anywork/src/presentation/providers/client_provider.dart';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:anywork_client/studio_client.dart';
@@ -323,6 +324,9 @@ final class _HistoryHarness {
   }) => ProviderScope(
     overrides: [
       anyworkClientProvider.overrideWithValue(client),
+      // The readout's speed is owned by the AppGraph agent statistics; this
+      // Client-only harness has none and never asserts the speed.
+      agentTokenSpeedProvider('thread-source').overrideWithValue(null),
       if (ownerFuture != null)
         acpConversationOwnerProvider.overrideWith(
           (ref, threadId) => ownerFuture,

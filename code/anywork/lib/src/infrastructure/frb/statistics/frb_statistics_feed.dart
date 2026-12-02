@@ -4,8 +4,8 @@ import 'package:anywork_client/statistics_ports.dart';
 import '../../../rust/api/studio/statistics/feed.dart' as frb_statistics;
 import '../../../rust/api/studio/statistics/types.dart' as frb_types;
 import '../../../rust/api/studio/types/error.dart' as frb_error;
-import '../studio_bridge_error.dart';
 import '../usage_diagnostics.dart';
+import 'frb_statistics_bridge.dart';
 
 /// Native statistics adapter. It speaks only to the dedicated typed feed/scope API.
 final class FrbStatisticsFeedPort implements StatisticsFeedPort {
@@ -13,7 +13,7 @@ final class FrbStatisticsFeedPort implements StatisticsFeedPort {
 
   @override
   Future<StatisticsFeedConnection> open() async {
-    final feed = await _statisticsBridgeCall(frb_statistics.openStatisticsFeed);
+    final feed = await statisticsBridgeCall(frb_statistics.openStatisticsFeed);
     return _FrbStatisticsFeedConnection(feed);
   }
 }
@@ -37,7 +37,7 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
           case frb_types.BridgeStatisticsFeedEvent_Data(:final publication):
             yield StatisticsFeedData(_identityFromFrb(publication));
           case frb_types.BridgeStatisticsFeedEvent_Failure(:final error):
-            yield StatisticsFeedFailure(_statisticsFailureFromBridge(error));
+            yield StatisticsFeedFailure(statisticsFailureFromBridge(error));
             return;
           case frb_types.BridgeStatisticsFeedEvent_Closed():
             yield const StatisticsFeedClosed();
@@ -45,7 +45,7 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
         }
       }
     } on frb_error.BridgeError catch (error) {
-      yield StatisticsFeedFailure(_statisticsFailureFromBridge(error));
+      yield StatisticsFeedFailure(statisticsFailureFromBridge(error));
       return;
     } on Object catch (error) {
       yield StatisticsFeedFailure(
@@ -77,10 +77,10 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
       statisticsGap: publication.statisticsGap,
       readFailed: publication.readFailed,
     );
-    final scope = await _statisticsBridgeCall(
+    final scope = await statisticsBridgeCall(
       () => feed.openScope(header: header),
     );
-    final identity = await _statisticsBridgeCall(scope.identity);
+    final identity = await statisticsBridgeCall(scope.identity);
     return _FrbStatisticsReadScope(
       scope,
       ownerEpoch: identity.ownerEpoch,
@@ -92,7 +92,7 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
 
   @override
   Future<void> acknowledge(int deliverySequence) async {
-    await _statisticsBridgeCall(
+    await statisticsBridgeCall(
       () => _requireFeed().acknowledge(
         deliverySequence: BigInt.from(deliverySequence),
       ),
@@ -104,7 +104,7 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
     final feed = _feed;
     if (feed == null || _closeRequested) return;
     _closeRequested = true;
-    _closeRequest = _statisticsBridgeCall(feed.requestClose);
+    _closeRequest = statisticsBridgeCall(feed.requestClose);
   }
 
   @override
@@ -129,7 +129,7 @@ final class _FrbStatisticsFeedConnection implements StatisticsFeedConnection {
       rethrow;
     }
     try {
-      await _statisticsBridgeCall(feed.close);
+      await statisticsBridgeCall(feed.close);
       _feed = null;
       feed.dispose();
     } on Object {
@@ -179,7 +179,7 @@ final class _FrbStatisticsReadScope implements StatisticsReadScope {
     int offset,
     int limit,
   ) async {
-    final page = await _statisticsBridgeCall(
+    final page = await statisticsBridgeCall(
       () => _requireScope().readSummaries(
         offset: BigInt.from(offset),
         limit: limit,
@@ -220,7 +220,7 @@ final class _FrbStatisticsReadScope implements StatisticsReadScope {
     int offset,
     int limit,
   ) async {
-    final page = await _statisticsBridgeCall(
+    final page = await statisticsBridgeCall(
       () => _requireScope().readHistory(
         offset: BigInt.from(offset),
         limit: limit,
@@ -246,7 +246,7 @@ final class _FrbStatisticsReadScope implements StatisticsReadScope {
     int offset,
     int limit,
   ) async {
-    final page = await _statisticsBridgeCall(
+    final page = await statisticsBridgeCall(
       () => _requireScope().readEfforts(
         summaryIndex: BigInt.from(summaryIndex),
         offset: BigInt.from(offset),
@@ -295,7 +295,7 @@ final class _FrbStatisticsReadScope implements StatisticsReadScope {
     final scope = _scope;
     if (scope == null) return;
     try {
-      await _statisticsBridgeCall(scope.close);
+      await statisticsBridgeCall(scope.close);
       _scope = null;
       scope.dispose();
     } on Object {
@@ -372,34 +372,3 @@ StatisticsFeedIdentity _identityFromFrb(
   statisticsGap: value.statisticsGap,
   readFailed: value.readFailed,
 );
-
-StatisticsFailure _statisticsFailureFromBridge(frb_error.BridgeError error) {
-  final category = switch (error.code) {
-    frb_error.BridgeErrorCode.protocol => StatisticsFailureCategory.protocol,
-    frb_error.BridgeErrorCode.overloaded => StatisticsFailureCategory.capacity,
-    frb_error.BridgeErrorCode.busy => StatisticsFailureCategory.busy,
-    frb_error.BridgeErrorCode.cancelled => StatisticsFailureCategory.cancelled,
-    frb_error.BridgeErrorCode.runtimeStopped =>
-      StatisticsFailureCategory.closed,
-    _ => StatisticsFailureCategory.stream,
-  };
-  return StatisticsFailure.fromStudioFailure(
-    StudioFailure(
-      code: studioFailureCodeFromBridge(error.code),
-      message: error.message,
-      retryable: error.retryable,
-      correlationId: error.correlationId,
-      detailsJson: error.detailsJson,
-    ),
-    category: category,
-    cause: error,
-  );
-}
-
-Future<T> _statisticsBridgeCall<T>(Future<T> Function() call) async {
-  try {
-    return await call();
-  } on frb_error.BridgeError catch (error) {
-    throw _statisticsFailureFromBridge(error);
-  }
-}

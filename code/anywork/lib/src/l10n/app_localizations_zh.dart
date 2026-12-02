@@ -8333,4 +8333,34 @@ class AppLocalizationsZh extends AppLocalizations {
   String workGroupSkillActivated(String name) {
     return '激活技能 · $name';
   }
+
+  @override
+  String get statisticsSource => '来源';
+
+  @override
+  String get statisticsEvidence => '证据';
+
+  @override
+  String get statisticsUnit => '单位';
+
+  @override
+  String get statisticsSourceNativeApi => 'Native API';
+
+  @override
+  String get statisticsSourceAcpProtocol => 'ACP 协议';
+
+  @override
+  String get statisticsSourceAgyLog => 'AGY 日志';
+
+  @override
+  String get statisticsEvidenceMeasured => '实测';
+
+  @override
+  String get statisticsEvidenceEstimated => '估算';
+
+  @override
+  String get statisticsUnitApiAttempt => 'API 调用';
+
+  @override
+  String get statisticsUnitAcpPrompt => 'ACP 提示';
 }

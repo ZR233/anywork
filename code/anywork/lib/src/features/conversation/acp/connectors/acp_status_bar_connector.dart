@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../../presentation/providers/agent_statistics_providers.dart';
 import '../../../../app/theme/studio_tokens.dart';
 import '../../../../l10n/studio_l10n.dart';
 import '../../../../shared/studio_driver_keys.dart';
@@ -249,10 +251,14 @@ class _AcpThroughputConnector extends ConsumerWidget {
   final String threadId;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => AcpThroughputReadoutView(
-    tokensPerSecond: ref.watch(acpThroughputViewModelProvider(threadId)),
-    triggerKey: ValueKey(AcpViewKeyValues.throughput(threadId)),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    final speed = ref.watch(agentTokenSpeedProvider(threadId));
+    return AcpThroughputReadoutView(
+      tokensPerSecond: speed?.tokensPerSecond,
+      estimated: speed?.evidence == StatisticsEvidence.estimated,
+      triggerKey: ValueKey(AcpViewKeyValues.throughput(threadId)),
+    );
+  }
 }
 
 class AcpConnectionStatusConnector extends ConsumerWidget {

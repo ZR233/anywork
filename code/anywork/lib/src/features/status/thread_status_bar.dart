@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:anywork_client/statistics.dart' show StatisticsEvidence;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -231,7 +232,10 @@ class ThreadThroughputReadout extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final projection = ref.watch(statusThroughputProjectionProvider(threadId));
-    return TokenThroughputReadout(tokensPerSecond: projection?.tokensPerSecond);
+    return TokenThroughputReadout(
+      tokensPerSecond: projection?.tokensPerSecond,
+      evidence: projection?.evidence ?? StatisticsEvidence.unknown,
+    );
   }
 }
 

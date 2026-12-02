@@ -260,7 +260,16 @@ final class FakeAgentStatisticsFeed implements AgentStatisticsFeed {
       throw StateError('Injected agent feed close failure');
     }
     _closeCompleted = true;
-    if (!_events.isClosed) await _events.close();
+    // Like the bridge handle, closing never depends on a listener: a handle
+    // retired before its stream was listened to has nothing to drain, and a
+    // controller's done future would otherwise wait forever.
+    if (!_events.isClosed) {
+      if (_events.hasListener) {
+        await _events.close();
+      } else {
+        unawaited(_events.close());
+      }
+    }
     if (!_closed.isCompleted) _closed.complete();
   }
 }

@@ -8,6 +8,7 @@ import 'package:anywork/src/features/settings/settings_mcp_tab.dart';
 import 'package:anywork/src/features/settings/settings_scope.dart';
 import 'package:anywork/src/features/status/thread_status_bar.dart';
 import 'package:anywork/src/features/status/status_view.dart';
+import 'package:anywork/src/infrastructure/demo/statistics/demo_agent_statistics_port.dart';
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -189,6 +190,9 @@ void main() {
       final transport = _RecordingMcpReconnectTransport();
       final graph = testAppGraph(
         statisticsFeed: const TestStatisticsFeedPort(),
+        // The demo runtime's saved Turn pair reaches the readout through the
+        // demo agent statistics, as in the Demo composition root.
+        agentStatistics: DemoAgentStatisticsPort(),
         transport: transport,
         clientId: 'thread-mcp-status-ui',
       );

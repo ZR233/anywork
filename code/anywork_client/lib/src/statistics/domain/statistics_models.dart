@@ -3,6 +3,8 @@ import 'dart:collection';
 
 import '../../models/collection_equality.dart';
 import '../../models/usage_diagnostics.dart';
+import '../agent/domain/agent_statistics_models.dart'
+    show ObservationUnit, StatisticsEvidence, StatisticsSource;
 
 export '../../models/usage_diagnostics.dart'
     show FirstOutputSource, UsageReportStatus, MetricAvailability;
@@ -205,6 +207,33 @@ final class StatisticsSample {
   final String callId;
   final String? purpose;
   bool get isAcpTextEstimate => purpose == 'acpTextEstimate';
+
+  /// Producer, unit and evidence of this sample, read from the material the
+  /// global feed already carries.
+  ///
+  /// This mirrors the statistics service's own classification of the same
+  /// `performance_samples` row: `purpose == 'acpTextEstimate'` is the legacy
+  /// ACP text estimate (an ACP prompt, estimated), a row without a configured
+  /// model is a legacy row whose facts are unknown, and every other row is a
+  /// Native API attempt reported by the model. Evidence is the quality of the
+  /// observation and never substitutes [usageStatus].
+  late final StatisticsSource source = isAcpTextEstimate
+      ? StatisticsSource.acpTextEstimate
+      : modelMatchState == StatisticsModelMatchState.legacyUnknown
+      ? StatisticsSource.legacyUnknown
+      : StatisticsSource.nativeApi;
+
+  /// What this sample counts as; an ACP prompt is never an API request.
+  late final ObservationUnit unit = isAcpTextEstimate
+      ? ObservationUnit.acpPrompt
+      : ObservationUnit.apiAttempt;
+
+  late final StatisticsEvidence evidence = switch (source) {
+    StatisticsSource.acpTextEstimate => StatisticsEvidence.estimated,
+    StatisticsSource.legacyUnknown => StatisticsEvidence.unknown,
+    _ => StatisticsEvidence.measured,
+  };
+
   final FirstOutputSource firstOutputSource;
   final UsageReportStatus usageStatus;
   final MetricAvailability ttftAvailability;

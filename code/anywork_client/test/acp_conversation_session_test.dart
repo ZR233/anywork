@@ -103,16 +103,6 @@ AcpCompletedRunView _completion(
   truncated: false,
   textPerformance: textPerformance,
 );
-AcpMeasuredThroughputView _measurement(AcpRunIdView run, {int tokens = 90}) => (
-  run: run,
-  outputTokens: BigInt.from(tokens),
-  responseMillis: BigInt.from(600),
-  calls: BigInt.two,
-);
-
-AcpSessionFrameView _measured(AcpRunIdView run, {int tokens = 90}) => _event(
-  AcpMeasuredThroughputUpdatedEventView(_measurement(run, tokens: tokens)),
-);
 
 AcpPermissionEventView _permission() => AcpPermissionEventView(
   id: _permissionId,
@@ -299,19 +289,9 @@ void main() {
     expect(finished.completedTurns, 1);
     expect(finished.lastStopReasonRaw, 'endTurn');
 
-    _push(source, _measured(_run));
-    final measured = await owner.source.waitFor(
-      (state) => state.measuredTokensPerSecond != null,
-    );
-    expect(measured.measuredTokensPerSecond, 150);
-    expect(measured.textPerformance, finalSample);
-    expect(measured.metricsLive, finished.metricsLive);
-    expect(measured.snapshotUpdatedAt, finished.snapshotUpdatedAt);
-
     port.run = _nextRun;
     await owner.send(_input);
     expect(owner.state.textPerformance, finalSample);
-    expect(owner.state.measuredTokensPerSecond, 150);
     _push(
       source,
       _event(AcpGapEventView(AcpObservationGapView.windowExceeded)),
@@ -319,132 +299,8 @@ void main() {
     final gap = await owner.source.waitFor((state) => state.observationEnded);
     expect(gap.disconnected, isFalse);
     expect(gap.textPerformance, finalSample);
-    expect(gap.measuredTokensPerSecond, 150);
     expect(gap.metricsLive, isFalse);
   });
-
-  test('the latest completed measurement yields to new text', () async {
-    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
-    final port = _port(source);
-    final client = AcpSessionClient(port: port);
-    addTearDown(client.dispose);
-    final owner = await _open(client);
-
-    await owner.send(_input);
-    _push(source, _measured(_run));
-    _push(source, _event(AcpCompletedEventView(_completion(_run))));
-    await owner.source.waitFor((state) => state.lastCompleted?.run == _run);
-    expect(owner.state.measuredTokensPerSecond, isNull);
-    _push(source, _measured(_run));
-    await owner.source.waitFor((state) => state.measuredTokensPerSecond == 150);
-
-    final receipt = Completer<AcpRunIdView>();
-    port.promptResult = receipt;
-    final sending = owner.send(_input);
-    expect(owner.state.measuredTokensPerSecond, 150);
-    _push(source, _event(AcpCompletedEventView(_completion(_run))));
-    _push(source, _measured(_run, tokens: 60));
-    _push(source, _event(_permission()));
-    await owner.source.waitFor((state) => state.pendingPermissions.isNotEmpty);
-    expect(owner.state.sendPending, isTrue);
-    expect(owner.state.measuredTokensPerSecond, 150);
-
-    receipt.complete(_nextRun);
-    await sending;
-    const live = (estimatedOutputTokens: 8, responseMillis: 500);
-    _push(source, _measured(_run, tokens: 60));
-    _push(source, _event(AcpActiveSkillsUpdatedEventView(['skill'])));
-    await owner.source.waitFor((state) => state.activeSkills.isNotEmpty);
-    expect(owner.state.activeRun, _nextRun);
-    expect(owner.state.measuredTokensPerSecond, 150);
-    _push(
-      source,
-      _event(
-        AcpUpdateEventView(
-          const AcpSessionNotificationView(
-            sessionId: _remote,
-            update: AcpAgentMessageChunkView(
-              AcpContentChunkView(content: AcpTextContentView(text: 'next')),
-            ),
-          ),
-          textPerformance: live,
-        ),
-      ),
-    );
-    await owner.source.waitFor((state) => state.textPerformance == live);
-    expect(owner.state.measuredTokensPerSecond, isNull);
-
-    const estimate = (estimatedOutputTokens: 8, responseMillis: 800);
-    _push(
-      source,
-      _event(
-        AcpCompletedEventView(_completion(_nextRun, textPerformance: estimate)),
-      ),
-    );
-    await owner.source.waitFor((state) => state.lastCompleted?.run == _nextRun);
-    _push(source, _event(AcpCompletedEventView(_completion(_run))));
-    _push(source, _measured(_run, tokens: 60));
-    _push(source, _event(_permission()));
-    await owner.source.waitFor((state) => state.pendingPermissions.isNotEmpty);
-    expect(owner.state.lastCompleted?.run, _nextRun);
-    expect(owner.state.measuredTokensPerSecond, isNull);
-    expect(owner.state.textPerformance, estimate);
-
-    final foreign = AcpRunIdView(
-      instance: _nextRun.instance + BigInt.one,
-      sequence: _nextRun.sequence,
-    );
-    _push(source, _measured(foreign, tokens: 60));
-    _push(source, _measured(_nextRun, tokens: 0));
-    _push(source, _event(AcpActiveSkillsUpdatedEventView([])));
-    await owner.source.waitFor((state) => state.activeSkills.isEmpty);
-    expect(owner.state.measuredTokensPerSecond, isNull);
-    _push(source, _measured(_nextRun, tokens: 120));
-    await owner.source.waitFor((state) => state.measuredTokensPerSecond == 200);
-  });
-
-  test(
-    'measurements from cancelled or older runs cannot replace the last reading',
-    () async {
-      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
-      final firstReceipt = Completer<AcpRunIdView>();
-      final port = _port(source)..promptResult = firstReceipt;
-      final client = AcpSessionClient(port: port);
-      addTearDown(client.dispose);
-      final owner = await _open(client);
-
-      final first = owner.send(_input);
-      _push(source, _event(AcpCompletedEventView(_completion(_run))));
-      await owner.source.waitFor((state) => state.lastCompleted?.run == _run);
-      _push(source, _measured(_run));
-      await owner.source.waitFor(
-        (state) => state.measuredTokensPerSecond == 150,
-      );
-
-      port.run = _nextRun;
-      port.promptResult = null;
-      await owner.send(_input);
-      firstReceipt.complete(_run);
-      await first;
-      await owner.interrupt();
-      _push(
-        source,
-        _event(
-          AcpCompletedEventView(
-            _completion(_nextRun, stopReason: AcpStopReasonView.cancelled),
-          ),
-        ),
-      );
-      await owner.source.waitFor(
-        (state) => state.lastCompleted?.run == _nextRun,
-      );
-      _push(source, _measured(_nextRun, tokens: 60));
-      _push(source, _measured(_run, tokens: 30));
-      _push(source, null);
-      await owner.source.waitFor((state) => state.observationEnded);
-      expect(owner.state.measuredTokensPerSecond, 150);
-    },
-  );
 
   test(
     'load replay usage hydrates baseline snapshot without marking metricsLive',
@@ -1453,7 +1309,6 @@ void main() {
         responseMillis: 2500,
         updatedAt: 1700000012,
       ),
-      measuredThroughput: _measurement(_run),
       lastStopReason: 'endTurn',
       serverInfo: const AcpServerInfoView(
         name: 'claude-code',
@@ -1510,7 +1365,6 @@ void main() {
       estimatedOutputTokens: 120,
       responseMillis: 2500,
     ));
-    expect(owner.state.measuredTokensPerSecond, 150);
     expect(owner.state.serverInfo?.version, '1.4.5');
     expect(owner.state.snapshotConfig.single.valueLabel, 'Claude Sonnet');
     expect(owner.state.lastStopReasonRaw, 'endTurn');
@@ -1532,87 +1386,6 @@ void main() {
       DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
     );
   });
-
-  test(
-    'resident measurement survives retained text through its completion',
-    () async {
-      const baseline = (estimatedOutputTokens: 120, responseMillis: 2500);
-      const backlog = (estimatedOutputTokens: 10, responseMillis: 500);
-      const live = (estimatedOutputTokens: 8, responseMillis: 600);
-
-      final source = ControlledAcpObservation([
-        AcpAcceptedFrameView(
-          target: _target,
-          hasObservation: true,
-          infoSnapshot: AcpSessionInfoSnapshotView(
-            textPerformance: const AcpTextPerformanceSnapshotView(
-              estimatedOutputTokens: 120,
-              responseMillis: 2500,
-              updatedAt: 1700000012,
-            ),
-            measuredThroughput: _measurement(_nextRun),
-            completedTurns: 2,
-            updatedAt: 1700000012,
-          ),
-        ),
-        _ready(),
-        _settled,
-      ]);
-      final receipt = Completer<AcpRunIdView>();
-      final client = AcpSessionClient(
-        port: _port(source)..promptResult = receipt,
-      );
-      addTearDown(client.dispose);
-      final owner = await _open(client);
-      expect(owner.state.measuredTokensPerSecond, 150);
-      final sending = owner.send(_input);
-
-      _push(source, _timedText('earlier run', backlog));
-      _push(source, _event(AcpCompletedEventView(_completion(_run))));
-      _push(source, _timedText('measured run', backlog));
-      _push(
-        source,
-        _event(AcpActiveSkillsUpdatedEventView(['backlog consumed'])),
-      );
-      await owner.source.waitFor(
-        (state) => state.activeSkills.contains('backlog consumed'),
-      );
-      expect(owner.state.measuredTokensPerSecond, 150);
-      expect(owner.state.textPerformance, baseline);
-      expect(owner.state.sendPending, isTrue);
-
-      _push(
-        source,
-        _event(
-          AcpCompletedEventView(
-            _completion(_nextRun, textPerformance: baseline),
-          ),
-        ),
-      );
-      _push(source, _event(AcpActiveSkillsUpdatedEventView(['skill'])));
-      await owner.source.waitFor(
-        (state) => state.activeSkills.contains('skill'),
-      );
-      expect(owner.state.measuredTokensPerSecond, 150);
-      expect(owner.state.completedTurns, 2);
-      expect(owner.state.sendPending, isTrue);
-
-      // The new run can stream before its command returns. No watch update
-      // will replay the measurement that was already delivered in Accepted.
-      _push(source, _timedText('new run', live));
-      await owner.source.waitFor((state) => state.textPerformance == live);
-      expect(owner.state.measuredTokensPerSecond, isNull);
-      expect(owner.state.textPerformance, live);
-      expect(owner.state.sendPending, isTrue);
-      final newRun = AcpRunIdView(
-        instance: _nextRun.instance,
-        sequence: _nextRun.sequence + BigInt.one,
-      );
-      receipt.complete(newRun);
-      expect(await sending, newRun);
-      expect(owner.state.activeRun, newRun);
-    },
-  );
 
   test(
     'resident estimate keeps its run and progress across retained text',
@@ -1672,36 +1445,6 @@ void main() {
         (state) => state.activeSkills.contains('skill'),
       );
       expect(owner.state.textPerformance, live);
-    },
-  );
-
-  test(
-    'external run text rejects a delayed measurement for the preceding run',
-    () async {
-      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
-      final client = AcpSessionClient(port: _port(source));
-      addTearDown(client.dispose);
-      final owner = await _open(client);
-      const live = (estimatedOutputTokens: 8, responseMillis: 600);
-
-      await owner.send(_input);
-      _push(source, _event(AcpCompletedEventView(_completion(_run))));
-      await owner.source.waitFor((state) => state.lastCompleted?.run == _run);
-
-      _push(source, _timedText('externally started run', live, run: _nextRun));
-      _push(source, _measured(_run));
-      _push(source, _event(AcpActiveSkillsUpdatedEventView(['skill'])));
-      await owner.source.waitFor((state) => state.activeSkills.isNotEmpty);
-      expect(owner.state.activeRun, isNull);
-      expect(owner.state.sendPending, isFalse);
-      expect(owner.state.measuredTokensPerSecond, isNull);
-      expect(owner.state.textPerformance, live);
-
-      _push(source, _event(AcpCompletedEventView(_completion(_nextRun))));
-      _push(source, _measured(_nextRun, tokens: 120));
-      await owner.source.waitFor(
-        (state) => state.measuredTokensPerSecond == 200,
-      );
     },
   );
 

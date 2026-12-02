@@ -1,8 +1,7 @@
 import 'package:anywork_client/accounts.dart';
 import 'package:anywork_client/acp_sessions.dart';
-import 'package:anywork_client/models.dart'
-    show AcpAgentBackendView, tokenThroughput;
-import 'package:riverpod/riverpod.dart' show Provider, ProviderListenableSelect;
+import 'package:anywork_client/models.dart' show AcpAgentBackendView;
+import 'package:riverpod/riverpod.dart' show ProviderListenableSelect;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../presentation/providers/account_domains.dart';
@@ -175,22 +174,6 @@ AcpCostViewState? acpCostViewModel(Ref ref, String threadId) {
     }),
   );
 }
-
-/// Readout-only projection. Equal rates do not invalidate the speed widget.
-final acpThroughputViewModelProvider = Provider.autoDispose
-    .family<double?, String>((ref, threadId) {
-      return ref.watch(
-        acpConversationStateProvider(threadId).select((asyncState) {
-          final state = asyncState.value;
-          final sample = state?.textPerformance;
-          return state?.measuredTokensPerSecond ??
-              tokenThroughput(
-                sample?.estimatedOutputTokens,
-                sample?.responseMillis,
-              );
-        }),
-      );
-    });
 
 @riverpod
 AcpContextDetailViewState acpContextDetailViewModel(Ref ref, String threadId) {

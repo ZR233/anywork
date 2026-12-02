@@ -2,9 +2,11 @@ import 'package:anywork/src/features/conversation/acp/acp_views.dart';
 import 'package:anywork/src/features/conversation/acp/connectors/acp_status_bar_connector.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_external_history_view_model.dart';
 import 'package:anywork/src/features/conversation/acp/view_models/acp_status_bar_view_model.dart';
+import 'package:anywork/src/presentation/providers/agent_statistics_providers.dart';
 import 'package:anywork/src/shared/studio_context_usage_ring.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/statistics.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +30,54 @@ const _capabilities = AcpAgentCapabilitiesView(
   loadSession: true,
   listSessions: true,
   resumeSession: true,
+);
+
+/// The runtime's answer for one agent: a last completed ACP prompt measured
+/// at [tokensPerSecond] and, while a prompt is producing, its [liveRate].
+AgentStatisticsSnapshot _agentSnapshot(
+  AgentKey agent, {
+  int revision = 1,
+  double? tokensPerSecond,
+  double? liveTokensPerSecond,
+  StatisticsEvidence evidence = StatisticsEvidence.measured,
+}) => AgentStatisticsSnapshot(
+  agent: agent,
+  ownerEpoch: 'owner-1',
+  revision: revision,
+  updatedAt: 1700000000,
+  active: liveTokensPerSecond == null
+      ? null
+      : ActiveStatistics(
+          instanceId: 'instance',
+          runId: 'run',
+          transportAttempt: 1,
+          phase: StatisticsPhase.running,
+          evidence: evidence,
+          sourceSequence: 1,
+          elapsedMs: 600,
+          liveRate: LiveRate(
+            tokensPerSecond: liveTokensPerSecond,
+            intervalTokens: (liveTokensPerSecond * 0.6).round(),
+            intervalMillis: 600,
+            evidence: evidence,
+          ),
+        ),
+  lastCompleted: tokensPerSecond == null
+      ? null
+      : CompletedStatistics(
+          recordId: 'record-$revision',
+          source: StatisticsSource.acpProtocol,
+          unit: ObservationUnit.acpPrompt,
+          outcome: ObservationOutcome.succeeded,
+          completedAt: 1700000000,
+          tokensPerSecond: tokensPerSecond,
+          usage: const UsageCounters(),
+          usageStatus: UsageReportStatus.reported,
+          evidence: evidence,
+        ),
+  totals: const AgentUsageTotals(),
+  cost: AgentCostSummary.empty,
+  health: const StatisticsHealth(),
 );
 
 void main() {
@@ -173,7 +223,7 @@ void main() {
         (_, _) => changes[3]++,
       ),
       container.listen(
-        acpThroughputViewModelProvider('thread'),
+        agentTokenSpeedProvider('thread'),
         (_, _) => changes[4]++,
       ),
     ];
@@ -257,6 +307,8 @@ void main() {
     await h.owner.send(const [AcpTextContentView(text: 'question')]);
     await tester.pumpAndSettle();
     expectChanges([1, 0, 0, 0, 0]);
+    // Text performance is no longer a speed source: only the agent's
+    // statistics snapshot moves the readout.
     h.emit(
       AcpTextPerformanceEventView(
         performance: (estimatedOutputTokens: 4, responseMillis: 100),
@@ -264,12 +316,27 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('40 词元/秒'), findsOneWidget);
+    expect(find.text('40 词元/秒'), findsNothing);
+    expectChanges([0, 0, 0, 0, 0]);
+    final agent = h.agentKeyOf('thread');
+    final feed = await h.agentStatistics.waitForFeed(agent);
+    feed.emitSnapshot(
+      _agentSnapshot(
+        agent,
+        tokensPerSecond: 40,
+        evidence: StatisticsEvidence.estimated,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expectChanges([0, 0, 0, 0, 1]);
-    h.emit(
-      AcpTextPerformanceEventView(
-        performance: (estimatedOutputTokens: 8, responseMillis: 200),
-        run: run,
+    // An equal rate at a newer revision does not rebuild the readout.
+    feed.emitSnapshot(
+      _agentSnapshot(
+        agent,
+        revision: 2,
+        tokensPerSecond: 40,
+        evidence: StatisticsEvidence.estimated,
       ),
     );
     await tester.pumpAndSettle();
@@ -290,7 +357,7 @@ void main() {
     await tester.pumpAndSettle();
     // Completing without a textPerformance override retains last valid speed.
     expectChanges([1, 0, 0, 0, 0]);
-    expect(find.text('40 词元/秒'), findsOneWidget);
+    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expect(
       tester
           .widget<AcpConnectionStatusView>(find.byType(AcpConnectionStatusView))
@@ -307,8 +374,9 @@ void main() {
       0.5,
     );
     expect(find.text('2.0 USD'), findsOneWidget);
-    expect(find.text('40 词元/秒'), findsOneWidget);
+    expect(find.text('≈ 40 词元/秒'), findsOneWidget);
     expect(h.port.calls.where((call) => call.$1 == 'open'), hasLength(1));
+    expect(h.agentStatistics.openCalls[agent], 1);
   });
 
   for (final end in ['eof', 'failure']) {
@@ -323,12 +391,11 @@ void main() {
         h.scope(const AcpStatusBarConnector(threadId: 'thread')),
       );
       await tester.pumpAndSettle();
-      h.emit(
-        AcpTextPerformanceEventView(
-          performance: (estimatedOutputTokens: 12, responseMillis: 200),
-          run: AcpRunIdView(instance: BigInt.one, sequence: BigInt.one),
-        ),
-      );
+      // A measured completed prompt of the agent is the last known speed;
+      // it outlives the conversation stream.
+      final agent = h.agentKeyOf('thread');
+      final feed = await h.agentStatistics.waitForFeed(agent);
+      feed.emitSnapshot(_agentSnapshot(agent, tokensPerSecond: 60));
       await tester.pumpAndSettle();
       expect(find.byType(ContextUsageRing), findsOneWidget);
       expect(find.text('1.0 USD'), findsOneWidget);
@@ -647,6 +714,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // The completed prompt's text estimate is not a speed source.
+      expect(find.text('80 词元/秒'), findsNothing);
+      final agent = h.agentKeyOf('thread');
+      final feed = await h.agentStatistics.waitForFeed(agent);
+      feed.emitSnapshot(_agentSnapshot(agent, tokensPerSecond: 80));
+      await tester.pumpAndSettle();
 
       final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
       addTearDown(mouse.removePointer);
@@ -669,13 +742,15 @@ void main() {
       }
 
       await expectSpeedWithoutPopover('80 词元/秒');
-      h.emit(
-        AcpMeasuredThroughputUpdatedEventView((
-          run: run,
-          outputTokens: BigInt.from(90),
-          responseMillis: BigInt.from(600),
-          calls: BigInt.one,
-        )),
+      // A producing prompt replaces the last completed rate with its live
+      // rate.
+      feed.emitSnapshot(
+        _agentSnapshot(
+          agent,
+          revision: 2,
+          tokensPerSecond: 80,
+          liveTokensPerSecond: 150,
+        ),
       );
       await tester.pumpAndSettle();
       expect(find.text('80 词元/秒'), findsNothing);
