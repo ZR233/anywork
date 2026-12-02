@@ -3550,6 +3550,8 @@ pub fn gui_plan_recovery_script() -> Vec<Step> {
         };
         continuation
     });
+    // The live approval session can generate its title after its decision reply.
+    script.optional_title(&approve_title);
     // The revision session submits its initial live Plan.
     script.optional_title(&revise_title);
     script.optional_plan_summary();
