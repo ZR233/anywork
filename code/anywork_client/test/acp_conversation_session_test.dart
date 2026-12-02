@@ -736,6 +736,102 @@ void main() {
     );
   }
 
+  test('reattachment carries the real completed run without changing the active run or splitting its text', () async {
+    final first = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final port = _port(first);
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    _push(first, _event(const AcpGapEventView(AcpObservationGapView.encoding)));
+    await owner.source.waitFor((state) => state.observationEnded);
+
+    const prefix = AcpAgentMessageChunkView(
+      AcpContentChunkView(content: AcpTextContentView(text: 'prefix ')),
+    );
+    final completed = _completion(_run);
+    final replacement = ControlledAcpObservation([
+      AcpAcceptedFrameView(
+        target: _target,
+        hasObservation: true,
+        activeRun: _nextRun,
+        infoSnapshot: AcpSessionInfoSnapshotView(
+          completedTurns: 1,
+          updatedAt: 1,
+        ),
+      ),
+      _page([prefix]),
+      _event(AcpCompletedEventView(completed)),
+      _ready(),
+      _settled,
+    ]);
+    port.sources.add(replacement);
+    final attached = await client.openConversation(
+      OpenAcpSessionRequestView(
+        accountId: _request.accountId,
+        expectedConnectionRevision: _request.expectedConnectionRevision,
+        workspaceId: _request.workspaceId,
+        threadId: _request.threadId,
+        intent: const AcpRecoverIntentView(_remote),
+      ),
+    );
+    await attached.source.waitFor((state) => state.ready && !state.openPending);
+    final baseline = attached.state;
+    expect(baseline.lastCompleted, same(completed));
+    expect(baseline.activeRun, _nextRun);
+    expect(baseline.completedTurns, 1);
+
+    _push(
+      replacement,
+      _timedText('suffix', (
+        estimatedOutputTokens: 12,
+        responseMillis: 200,
+      ), run: _nextRun),
+    );
+    _push(replacement, _event(AcpCompletedEventView(completed)));
+    _push(replacement, _event(AcpActiveSkillsUpdatedEventView(['marker'])));
+    final live = await attached.source.waitFor(
+      (state) => state.activeSkills.isNotEmpty,
+    );
+    expect(live.activeRun, _nextRun);
+    expect(live.lastCompleted, same(completed));
+    expect(live.completedTurns, 1);
+    expect(
+      (live.content.single as AcpConversationMessageItem).chunks.map(
+        (chunk) => (chunk.content as AcpTextContentView).text,
+      ),
+      ['prefix ', 'suffix'],
+    );
+    expect(
+      (baseline.content.single as AcpConversationMessageItem).chunks,
+      hasLength(1),
+    );
+    for (var i = 1; i <= 130; i++) {
+      _push(
+        replacement,
+        _timedText('!', (
+          estimatedOutputTokens: 12 + i,
+          responseMillis: 200 + i,
+        ), run: _nextRun),
+      );
+    }
+    final extended = await attached.source.waitFor(
+      (state) => state.textPerformance?.estimatedOutputTokens == 142,
+    );
+    final output = extended.content.single as AcpConversationMessageItem;
+    expect(output.chunks, hasLength(132));
+    expect((output.chunks[64].content as AcpTextContentView).text, '!');
+    expect(
+      () => output.chunks[64] = output.chunks.first,
+      throwsUnsupportedError,
+    );
+    expect(() => extended.content.clear(), throwsUnsupportedError);
+    expect(
+      (live.content.single as AcpConversationMessageItem).chunks,
+      hasLength(2),
+    );
+    expect(port.calls.map((call) => call.$1), ['open', 'open']);
+  });
+
   test(
     'one owner and shared admission return before replay and Settled',
     () async {

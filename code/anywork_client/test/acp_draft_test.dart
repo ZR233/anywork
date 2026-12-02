@@ -1095,6 +1095,30 @@ void main() {
     final previous = await h.open();
     await previous.send([const AcpTextContentView(text: 'already running')]);
     h.push(
+      _page(const [
+        AcpUserMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'protocol echo'),
+          ),
+        ),
+      ]),
+    );
+    await previous.source.waitFor(
+      (state) =>
+          (state.content.single as AcpConversationMessageItem)
+                  .chunks
+                  .single
+                  .content
+              is AcpTextContentView &&
+          ((state.content.single as AcpConversationMessageItem)
+                          .chunks
+                          .single
+                          .content
+                      as AcpTextContentView)
+                  .text ==
+              'protocol echo',
+    );
+    h.push(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.windowExceeded),
       ),
@@ -1112,7 +1136,7 @@ void main() {
       _page(const [
         AcpUserMessageChunkView(
           AcpContentChunkView(
-            content: AcpTextContentView(text: 'already running'),
+            content: AcpTextContentView(text: 'protocol echo'),
           ),
         ),
         AcpAgentMessageChunkView(
@@ -1151,9 +1175,12 @@ void main() {
       messages.map(
         (item) => (item.chunks.single.content as AcpTextContentView).text,
       ),
-      ['already running', 'previous response', 'recovered after the gap'],
+      ['protocol echo', 'previous response', 'recovered after the gap'],
     );
-    expect(messages.first.submittedContent, isNull);
+    expect(
+      (messages.first.submittedContent!.single as AcpTextContentView).text,
+      'already running',
+    );
     expect(owner.state.pendingPermissions, isEmpty);
     expect(owner.state.activeRun, h.port.run);
     expect(h.port.calls.map((call) => call.$1), ['open', 'prompt', 'open']);
@@ -1269,6 +1296,85 @@ void main() {
     expect(composer.state.draft, isEmpty);
     expect(failedSource.closes, 1);
   });
+
+  for (final eof in [true, false]) {
+    test(
+      'unsettled recovery ${eof ? 'EOF' : 'pull error'} ends loading and preserves the draft and actual replay',
+      () async {
+        final h = _Harness();
+        final previous = await h.open();
+        h.push(
+          const AcpEventFrameView(
+            AcpGapEventView(AcpObservationGapView.encoding),
+          ),
+        );
+        await previous.source.waitFor((state) => state.observationEnded);
+        expect(previous.state.content, isEmpty);
+        final draft = await h.composer();
+        draft.updateDraft('keep typed input');
+        final target = AcpSessionTargetView(
+          sessionId: _target.sessionId,
+          agentId: _target.agentId,
+          threadId: _target.threadId,
+          instance: _target.instance + BigInt.one,
+        );
+        final source = ControlledAcpObservation([
+          AcpAcceptedFrameView(target: target, hasObservation: true),
+          _page(const [
+            AcpAgentMessageChunkView(
+              AcpContentChunkView(
+                content: AcpTextContentView(text: 'visible partial replay'),
+              ),
+            ),
+          ]),
+          if (eof) _ready,
+        ]);
+        h.port.sources.add(source);
+        final sending = draft.submit();
+        await source.waitingForFrame.future;
+        final failure = StateError('pull terminated before settlement');
+        if (eof) {
+          source.read!.complete(null);
+        } else {
+          source.read!.completeError(failure);
+        }
+        await sending;
+        final replaced = h.sessions.conversationForThread('thread')!;
+        expect(replaced.state.openPending, isFalse);
+        expect(replaced.state.ready, isFalse);
+        expect(replaced.state.observationEnded, isTrue);
+        expect(replaced.state.disconnected, isFalse);
+        if (eof) {
+          expect(
+            (replaced.state.error as AcpBusinessFailureView).message,
+            contains('before open settled'),
+          );
+        } else {
+          expect(replaced.state.error, same(failure));
+        }
+        expect(replaced.state.contentTarget, target);
+        final item =
+            replaced.state.content.single as AcpConversationMessageItem;
+        expect(
+          (item.chunks.single.content as AcpTextContentView).text,
+          'visible partial replay',
+        );
+        expect(draft.state.draft, 'keep typed input');
+        expect(h.calls('prompt'), isEmpty);
+
+        h.port.sources.add(
+          ControlledAcpObservation([
+            AcpAcceptedFrameView(target: target, hasObservation: true),
+            _ready,
+            _accepted,
+          ]),
+        );
+        await draft.submit();
+        expect(h.calls('prompt'), hasLength(1));
+        expect(draft.state.draft, isEmpty);
+      },
+    );
+  }
 
   test('Accepted without observation, Settled success and EOF releases each failed send and permits manual recovery', () async {
     final h = _Harness();
@@ -1544,7 +1650,7 @@ void main() {
     );
   }
 
-  test('a real Completed on a reattached owner of the same target admits only a different unknown-result draft', () async {
+  test('same-target replay completion in the observation gap admits only a different unknown-result draft', () async {
     final h = _Harness();
     final original = await h.open();
     final beforeRun = h.port.run;
@@ -1612,21 +1718,6 @@ void main() {
       hasLength(1),
       reason: 'old completion cannot unlock input',
     );
-    final pending = owner.source.waitFor(
-      (state) => state.lastCompleted?.run == unknownRun,
-    );
-    if (replacement.read?.isCompleted == false) {
-      replacement.read!.complete(completed(unknownRun));
-    } else {
-      replacement.frames.add(completed(unknownRun));
-    }
-    await pending;
-    expect(
-      h.calls('prompt'),
-      hasLength(1),
-      reason: 'completion never automatically sends',
-    );
-    final realCompleted = owner.state.lastCompleted!;
     replacement.read!.complete(
       const AcpEventFrameView(
         AcpGapEventView(AcpObservationGapView.disconnected),
@@ -1635,6 +1726,7 @@ void main() {
     await owner.source.waitFor((state) => state.observationEnded);
     final latestSource = ControlledAcpObservation([
       AcpAcceptedFrameView(target: _target, hasObservation: true),
+      completed(unknownRun),
       _ready,
       _accepted,
     ]);
@@ -1651,11 +1743,8 @@ void main() {
     await latest.source.waitFor((state) => state.ready && !state.openPending);
     expect(latest, isNot(same(owner)));
     expect(latest.state.target, _target);
-    expect(
-      latest.state.lastCompleted,
-      same(realCompleted),
-      reason: 'a second same-instance handoff retains the real terminal fact',
-    );
+    expect(latest.state.lastCompleted?.run, unknownRun);
+    expect(h.calls('prompt'), hasLength(1), reason: 'completion never sends');
     expect(latest.state.activeRun, isNull);
     expect(latest.state.pendingPermissions, isEmpty);
     h.port.run = AcpRunIdView(

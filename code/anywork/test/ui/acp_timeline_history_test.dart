@@ -262,6 +262,188 @@ void main() {
     expect(_rowIds(tester).last, 'thread:91');
   });
 
+  testWidgets('同实例重附着保留本地提交归属，并接续活跃消息', (tester) async {
+    const independent = AcpUserMessageChunkView(
+      AcpContentChunkView(content: AcpTextContentView(text: '仅本地提交')),
+    );
+    const firstAnswer = AcpAgentMessageChunkView(
+      AcpContentChunkView(content: AcpTextContentView(text: '第一轮回答')),
+    );
+    const echo = AcpUserMessageChunkView(
+      AcpContentChunkView(content: AcpTextContentView(text: '对端无标注回显')),
+    );
+    const prefix = AcpAgentMessageChunkView(
+      AcpContentChunkView(content: AcpTextContentView(text: '前半')),
+    );
+    const suffix = AcpAgentMessageChunkView(
+      AcpContentChunkView(content: AcpTextContentView(text: '后半')),
+    );
+    final h = await AcpComponentHarness.create(updates: [independent]);
+    addTearDown(() => h.close(tester));
+    await tester.pumpWidget(
+      h.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await pumpClientUntil(
+      tester,
+      () => h.owner.state.ready && !h.owner.state.openPending,
+      'initial ACP Ready and Settled',
+    );
+
+    final firstRun = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
+    h.port.run = firstRun;
+    await pumpClientFuture(
+      tester,
+      h.owner.send(const [AcpTextContentView(text: '仅本地提交')]),
+      'prompt accepted without peer echo',
+    );
+    h.update(firstAnswer);
+    final completed = AcpCompletedRunView(
+      run: firstRun,
+      completionSequence: BigInt.one,
+      result: const AcpSuccessView(
+        AcpPromptResponseView(stopReason: AcpStopReasonView.endTurn),
+      ),
+      summary: '',
+      truncated: false,
+    );
+    h.emit(AcpCompletedEventView(completed));
+    await pumpClientUntil(
+      tester,
+      () => h.owner.state.lastCompleted == completed,
+      'first ACP prompt completed',
+    );
+
+    final secondRun = AcpRunIdView(
+      instance: firstRun.instance,
+      sequence: BigInt.two,
+    );
+    h.port.run = secondRun;
+    await pumpClientFuture(
+      tester,
+      h.owner.send(const [AcpTextContentView(text: '实际提交')]),
+      'second prompt accepted',
+    );
+    h.update(echo);
+    h.update(prefix);
+    await pumpClientUntil(
+      tester,
+      () => h.owner.state.content.length == 5,
+      'old owner received echo and active output',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('实际提交'), findsOneWidget);
+    expect(find.text('对端无标注回显'), findsNothing);
+    expect(find.text('仅本地提交'), findsNWidgets(2));
+
+    h.emit(const AcpGapEventView(AcpObservationGapView.encoding));
+    await pumpClientUntil(
+      tester,
+      () => h.owner.state.observationEnded,
+      'old observation retired',
+    );
+    final target = h.owner.state.target!;
+    final replacement = ControlledAcpObservation([
+      AcpAcceptedFrameView(
+        target: target,
+        hasObservation: true,
+        activeRun: secondRun,
+      ),
+      _initialized,
+      _page(const []),
+      _page([independent, firstAnswer]),
+      _page([echo, prefix]),
+      AcpEventFrameView(AcpCompletedEventView(completed)),
+      _ready,
+      _settled,
+    ]);
+    final owner = await _open(
+      tester,
+      h,
+      replacement,
+      target,
+      const AcpRecoverIntentView(acpRemoteFixture),
+    );
+    await pumpClientUntil(
+      tester,
+      () => owner.state.ready && !owner.state.openPending,
+      'replacement installed',
+    );
+    _push(
+      replacement,
+      AcpEventFrameView(
+        AcpUpdateEventView(
+          AcpSessionNotificationView(
+            sessionId: acpRemoteFixture,
+            update: suffix,
+          ),
+          textPerformance: (estimatedOutputTokens: 8, responseMillis: 200),
+          textPerformanceRun: secondRun,
+        ),
+      ),
+    );
+    await pumpClientUntil(
+      tester,
+      () => owner.state.textPerformance != null,
+      'active measured suffix',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('仅本地提交'), findsNWidgets(2));
+    expect(find.text('实际提交'), findsOneWidget);
+    expect(find.text('对端无标注回显'), findsNothing);
+    expect(find.text('前半后半'), findsOneWidget);
+    expect(_rowIds(tester), hasLength(5));
+    expect(owner.state.activeRun, secondRun);
+    final messages = owner.state.content
+        .whereType<AcpConversationMessageItem>()
+        .toList();
+    expect(messages[0].submittedContent, isNull);
+    expect(messages[1].submittedContent, [
+      isA<AcpTextContentView>().having(
+        (block) => block.text,
+        'local only',
+        '仅本地提交',
+      ),
+    ]);
+    _push(
+      replacement,
+      const AcpEventFrameView(AcpGapEventView(AcpObservationGapView.encoding)),
+    );
+    await pumpClientUntil(
+      tester,
+      () => owner.state.observationEnded,
+      'reattached observation retired',
+    );
+    final coldTarget = AcpSessionTargetView(
+      sessionId: target.sessionId,
+      agentId: target.agentId,
+      threadId: target.threadId,
+      instance: target.instance + BigInt.one,
+    );
+    final coldOwner = await _open(
+      tester,
+      h,
+      ControlledAcpObservation([
+        AcpAcceptedFrameView(target: coldTarget, hasObservation: true),
+        _initialized,
+        _page([independent, firstAnswer, echo, prefix]),
+        _ready,
+        _settled,
+      ]),
+      coldTarget,
+      const AcpRecoverIntentView(acpRemoteFixture),
+    );
+    await pumpClientUntil(
+      tester,
+      () => coldOwner.state.ready && !coldOwner.state.openPending,
+      'cold replacement installed',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('仅本地提交'), findsOneWidget);
+    expect(find.text('实际提交'), findsNothing);
+    expect(find.text('对端无标注回显'), findsOneWidget);
+    expect(h.port.calls.where((call) => call.$1 == 'prompt'), hasLength(2));
+  });
+
   testWidgets('ACP 过程组在同实例重新观察时保留展开，冷替换从折叠开始', (tester) async {
     final harness = await AcpComponentHarness.create(updates: [_tool('原工具')]);
     final visible = ValueNotifier(true);

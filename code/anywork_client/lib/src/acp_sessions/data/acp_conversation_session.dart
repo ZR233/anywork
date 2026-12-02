@@ -16,14 +16,11 @@ sealed class AcpConversationContentItem {
 
 /// Consecutive chunks retain their original blocks, IDs and metadata.
 final class AcpConversationMessageItem extends AcpConversationContentItem {
-  AcpConversationMessageItem._(
+  const AcpConversationMessageItem._(
     this.kind,
-    Iterable<AcpContentChunkView> chunks, {
-    Iterable<AcpContentBlockView>? submittedContent,
-  }) : chunks = List.unmodifiable(chunks),
-       submittedContent = submittedContent == null
-           ? null
-           : List.unmodifiable(submittedContent);
+    this.chunks, {
+    this.submittedContent,
+  });
   final AcpConversationMessageKind kind;
 
   /// Original peer chunks, including any context added outside the Client.
@@ -32,6 +29,18 @@ final class AcpConversationMessageItem extends AcpConversationContentItem {
   /// This owner's original submission, retained across its formal echo.
   /// Absent for replay or independently received messages; never persisted.
   final List<AcpContentBlockView>? submittedContent;
+}
+
+/// Local provenance is scoped to one Rust target. Message ordinals count all
+/// raw user, agent and thought chunks, including hidden blocks. These chunks
+/// are retained in order by the Rust model even when it folds tool updates.
+final class _AcpLocalSubmission {
+  _AcpLocalSubmission(this.item, this.afterChunk);
+
+  final AcpConversationMessageItem item;
+  final int afterChunk;
+  int? echoChunk;
+  bool admitted = false;
 }
 
 /// A partial tool update never invents missing title, kind or status values.
@@ -166,11 +175,13 @@ final class AcpConversationSession {
     AcpSessionTargetView? previousTarget,
     AcpCompletedRunView? previousCompleted,
     AcpConversationHistory? previousHistory,
+    List<_AcpLocalSubmission>? previousSubmissions,
   }) : _retainedContent = retainedContent,
        _retainedContentTarget = retainedContentTarget,
        _previousTarget = previousTarget,
        _previousCompleted = previousCompleted,
        _previousHistory = previousHistory,
+       _previousSubmissions = previousSubmissions,
        _history = switch (intent) {
          AcpNewIntentView() ||
          AcpDraftIntentView() => AcpConversationHistory.newSession,
@@ -187,6 +198,11 @@ final class AcpConversationSession {
   final AcpSessionTargetView? _previousTarget;
   final AcpCompletedRunView? _previousCompleted;
   final AcpConversationHistory? _previousHistory;
+  List<_AcpLocalSubmission>? _previousSubmissions;
+  final _localSubmissions = <_AcpLocalSubmission>[];
+  final _replayEchoes = <int, _AcpLocalSubmission>{};
+  final _replayLocalBubbles = <int, List<_AcpLocalSubmission>>{};
+  int _messageChunkOrdinal = 0;
   List<AcpConversationContentItem>? _retainedContent;
   bool _openFailed = false;
   final Completer<void> _accepted = Completer<void>();
@@ -196,8 +212,7 @@ final class AcpConversationSession {
   Future<void>? _pump;
   bool _disposing = false;
   bool _released = false;
-  bool _canMergeMessage = false;
-  AcpConversationMessageItem? _pendingUserEcho;
+  ({int index, _AcpLocalSubmission submission})? _pendingUserEcho;
   int _sendGeneration = 0;
   Object? _configOperation;
   bool _configFutureDone = false;
@@ -228,11 +243,11 @@ final class AcpConversationSession {
   bool _disconnected = false;
   bool? _hasObservation;
   AcpConversationHistory _history;
-  final List<AcpConversationContentItem> _content = [];
-  List<AcpConversationContentItem>? _contentSnapshot;
+  final _content = _AcpContentBuffer<AcpConversationContentItem>();
   ({
+    int index,
     AcpConversationMessageKind kind,
-    List<AcpContentChunkView> chunks,
+    _AcpContentBuffer<AcpContentChunkView> chunks,
     List<AcpContentBlockView>? submittedContent,
   })?
   _messageInProgress;
@@ -288,8 +303,7 @@ final class AcpConversationSession {
     history: _hasObservation == false
         ? AcpConversationHistory.residentWithoutObservation
         : _history,
-    content:
-        _retainedContent ?? (_contentSnapshot ??= List.unmodifiable(_content)),
+    content: _retainedContent ?? _content.snapshot(),
     configOptions: _configOptions,
     modes: _modes,
     plan: _plan,
@@ -341,12 +355,12 @@ final class AcpConversationSession {
             // confirms membership, not readiness of this display owner.
             await _observation.close();
             if (_disposing) break;
-          } else if (!_observationEnded && !_openFailed) {
+          } else if (!_observationEnded && !_openFailed && !_openPending) {
             // A clean end of an admitted source without Gap or Failed is
             // the session driver ending. A failed pull only retires observation.
             _disconnected = true;
           }
-          _loseObservation();
+          _endObservation();
           _publish();
           break;
         }
@@ -369,7 +383,9 @@ final class AcpConversationSession {
             if (sameInstance) {
               _lastCompleted = _previousCompleted;
               _history = _previousHistory ?? _history;
+              _prepareLocalReplay(hasObservation: hasObservation);
             }
+            _previousSubmissions = null;
             // The resident wire snapshot flags an instance opened by Resume.
             if (historyIncomplete) {
               _history = AcpConversationHistory.resumedWithoutHistory;
@@ -402,8 +418,7 @@ final class AcpConversationSession {
       }
     } catch (error, stack) {
       if (!_disposing) {
-        _error ??= error;
-        _loseObservation();
+        _endObservation(error);
         _publish();
       }
       if (!_accepted.isCompleted) _accepted.completeError(error, stack);
@@ -476,6 +491,45 @@ final class AcpConversationSession {
     _metricsLive = false;
   }
 
+  void _endObservation([Object? error]) {
+    _error ??= error;
+    if (_openPending) {
+      _openPending = false;
+      _openFailed = true;
+      _error ??= AcpBusinessFailureView(
+        kind: AcpBusinessFailureKindView.closed,
+        message: 'ACP observation ended before open settled',
+      );
+    }
+    _loseObservation();
+  }
+
+  void _prepareLocalReplay({required bool hasObservation}) {
+    final submissions = _previousSubmissions;
+    if (submissions == null) return;
+    for (final submission in submissions) {
+      final echo = submission.echoChunk;
+      if (echo == null && !submission.admitted) continue;
+      _localSubmissions.add(submission);
+      if (!hasObservation) continue;
+      if (echo == null) {
+        (_replayLocalBubbles[submission.afterChunk] ??= []).add(submission);
+      } else {
+        _replayEchoes[echo] = submission;
+      }
+    }
+    _restoreLocalBubbles();
+  }
+
+  void _restoreLocalBubbles() {
+    final local = _replayLocalBubbles.remove(_messageChunkOrdinal);
+    if (local == null) return;
+    _finishMessage();
+    for (final submission in local) {
+      _content.add(submission.item);
+    }
+  }
+
   void _loseObservation() {
     _observationEnded = true;
     _ready = false;
@@ -490,8 +544,10 @@ final class AcpConversationSession {
         event is! AcpContentPageEventView &&
         event is! AcpWorkflowStateUpdatedEventView &&
         event is! AcpActiveSkillsUpdatedEventView &&
-        event is! AcpMeasuredThroughputUpdatedEventView) {
-      _canMergeMessage = false;
+        event is! AcpMeasuredThroughputUpdatedEventView &&
+        !(event is AcpReadyEventView && _activeRun != null) &&
+        event is! AcpCompletedEventView) {
+      _finishMessage();
     }
     switch (event) {
       case AcpInitializedEventView(:final capabilities, :final serverInfo):
@@ -523,9 +579,22 @@ final class AcpConversationSession {
         _permissions = List.unmodifiable([..._permissions, event]);
       case AcpCompletedEventView(:final completed):
         final run = completed.run;
-        // The retained SDK stream orders text before its completion. Advance
-        // this boundary even when the completion is older than the live send.
         if (_retainedSpeedThroughRun == run) _retainedSpeedThroughRun = null;
+        if (!_ready) {
+          // Reobserve supplies the real completion at the replay cut. The
+          // Accepted snapshot already accounts for it and may have a newer run.
+          final previous = _lastCompleted;
+          if (previous == null ||
+              (completed.completionSequence > previous.completionSequence &&
+                  !_isStaleRun(run, previous.run) &&
+                  run != previous.run)) {
+            _lastCompleted = completed;
+          }
+          break;
+        }
+        // A duplicate of the replay-cut completion has no live boundary.
+        if (run == _lastCompleted?.run) break;
+        _finishMessage();
         final previous = _lastCompleted?.run ?? _measuredThroughput?.run;
         // An older completion cannot clear a newer pending send or roll back
         // the completed run that qualifies a measurement.
@@ -577,7 +646,7 @@ final class AcpConversationSession {
         _observationGap = gap;
         _loseObservation();
       case AcpContentPageEventView(:final updates):
-        if (updates.isEmpty) _canMergeMessage = false;
+        if (updates.isEmpty) _finishMessage();
         for (final notification in updates) {
           _update(notification.update, replaying: !_ready);
         }
@@ -683,11 +752,14 @@ final class AcpConversationSession {
         _snapshotUpdatedAt = now;
       }
     }
-    if (update is! AcpUserMessageChunkView &&
-        update is! AcpAgentMessageChunkView &&
-        update is! AcpAgentThoughtChunkView) {
-      _flushMessage();
-      _canMergeMessage = false;
+    final isMessage =
+        update is AcpUserMessageChunkView ||
+        update is AcpAgentMessageChunkView ||
+        update is AcpAgentThoughtChunkView;
+    if (isMessage) {
+      _messageChunkOrdinal++;
+    } else {
+      _finishMessage();
     }
     switch (update) {
       case AcpUserMessageChunkView(:final chunk):
@@ -695,17 +767,21 @@ final class AcpConversationSession {
           break;
         }
         final provisional = replaying ? null : _pendingUserEcho;
+        final submission =
+            provisional?.submission ??
+            (replaying ? _replayEchoes.remove(_messageChunkOrdinal) : null);
         if (provisional != null) {
-          // Formal user content replaces this prompt's temporary display, not
-          // another turn or load replay. Do not deduplicate by text.
+          // Only the live send/echo handshake can qualify a submission.
+          _finishMessage();
           _pendingUserEcho = null;
-          _content.remove(provisional);
-          _canMergeMessage = false;
+          _content.removeAt(provisional.index);
+          provisional.submission.echoChunk = _messageChunkOrdinal;
         }
+        if (submission != null) _finishMessage();
         _message(
           AcpConversationMessageKind.user,
           chunk,
-          submittedContent: provisional?.submittedContent,
+          submittedContent: submission?.item.submittedContent,
         );
       case AcpAgentMessageChunkView(:final chunk):
         _pendingUserEcho = null;
@@ -746,8 +822,8 @@ final class AcpConversationSession {
           AcpCompactionUpdateView() ||
           AcpCompactionSummaryChunkView():
         _content.add(AcpConversationUpdateItem._(update));
-        _contentSnapshot = null;
     }
+    if (isMessage && replaying) _restoreLocalBubbles();
   }
 
   void _message(
@@ -756,46 +832,47 @@ final class AcpConversationSession {
     List<AcpContentBlockView>? submittedContent,
   }) {
     if (_messageInProgress case final pending?
-        when _canMergeMessage &&
-            pending.kind == kind &&
+        when pending.kind == kind &&
             pending.chunks.last.messageId == chunk.messageId) {
       pending.chunks.add(chunk);
       return;
     }
     _flushMessage();
-    final last = _content.lastOrNull;
-    if (last is AcpConversationMessageItem &&
-        _canMergeMessage &&
-        last.kind == kind &&
-        last.chunks.last.messageId == chunk.messageId) {
-      _content.removeLast();
-      _messageInProgress = (
-        kind: kind,
-        chunks: [...last.chunks, chunk],
-        submittedContent: last.submittedContent,
-      );
-    } else {
-      _messageInProgress = (
-        kind: kind,
-        chunks: [chunk],
-        submittedContent: submittedContent,
-      );
-    }
-    _canMergeMessage = true;
+    _messageInProgress = (
+      index: _content.length,
+      kind: kind,
+      chunks: _AcpContentBuffer<AcpContentChunkView>()..add(chunk),
+      submittedContent: submittedContent,
+    );
   }
 
   void _flushMessage() {
-    if (_messageInProgress case final pending?) {
-      _content.add(
-        AcpConversationMessageItem._(
-          pending.kind,
-          pending.chunks,
-          submittedContent: pending.submittedContent,
-        ),
-      );
-      _messageInProgress = null;
-      _contentSnapshot = null;
+    final pending = _messageInProgress;
+    if (pending == null) return;
+    final chunks = pending.chunks.snapshot();
+    final index = pending.index;
+    if (index < _content.length &&
+        identical(
+          (_content[index] as AcpConversationMessageItem).chunks,
+          chunks,
+        )) {
+      return;
     }
+    final message = AcpConversationMessageItem._(
+      pending.kind,
+      chunks,
+      submittedContent: pending.submittedContent,
+    );
+    if (index == _content.length) {
+      _content.add(message);
+    } else {
+      _content[index] = message;
+    }
+  }
+
+  void _finishMessage() {
+    _flushMessage();
+    _messageInProgress = null;
   }
 
   void _tool(
@@ -830,7 +907,6 @@ final class AcpConversationSession {
     } else {
       _content[index] = item;
     }
-    _contentSnapshot = null;
   }
 
   AcpSessionTargetView _requireTarget({bool ready = true}) {
@@ -875,24 +951,28 @@ final class AcpConversationSession {
     }
     final generation = ++_sendGeneration;
     _sendPending = true;
-    _canMergeMessage = false;
+    _finishMessage();
     _pendingUserEcho = null;
-    // A new submitted message cannot merge with a previous run's user message.
+    _AcpLocalSubmission? submission;
     if (content.isNotEmpty) {
       final provisional = AcpConversationMessageItem._(
         AcpConversationMessageKind.user,
-        content.map((block) => AcpContentChunkView(content: block)),
-        submittedContent: content,
+        List.unmodifiable(
+          content.map((block) => AcpContentChunkView(content: block)),
+        ),
+        submittedContent: List.unmodifiable(content),
       );
-      _pendingUserEcho = provisional;
+      submission = _AcpLocalSubmission(provisional, _messageChunkOrdinal);
+      _localSubmissions.add(submission);
+      _pendingUserEcho = (index: _content.length, submission: submission);
       _content.add(provisional);
-      _contentSnapshot = null;
     }
     _publish();
     try {
       final run = await _client.prompt(
         AcpPromptRequestView(target: target, content: content),
       );
+      submission?.admitted = true;
       if (!_disposing && generation == _sendGeneration) {
         _sendPending = false;
         if (_lastCompleted?.run != run) _activeRun = run;
@@ -900,6 +980,9 @@ final class AcpConversationSession {
       }
       return run;
     } catch (error) {
+      if (submission != null && submission.echoChunk == null) {
+        _localSubmissions.remove(submission);
+      }
       if (!_disposing && generation == _sendGeneration) {
         _pendingUserEcho = null;
         _sendPending = false;
