@@ -239,7 +239,7 @@ async fn releasing_admission_keeps_a_user_pause() {
     let snapshot = host.snapshot();
     assert!(matches!(snapshot.input_execution, InputExecution::Paused));
     assert!(snapshot.execution.is_none());
-    assert_eq!(snapshot.inputs.as_ref(), [queued.clone()]);
+    assert_eq!(snapshot.inputs.as_ref(), std::slice::from_ref(&queued));
     assert_eq!(
         host.discard_input(queued.input.id).await.unwrap().state,
         InputState::Discarded
