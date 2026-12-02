@@ -185,7 +185,7 @@ pub(super) struct Owner {
     /// same call and reference never duplicates. It is released by the commit that applies it, so it
     /// is bounded by the operations still finishing, never by history.
     pub(super) pending_output_repairs:
-        std::collections::BTreeMap<String, Vec<crate::context::ResourceReference>>,
+        std::collections::BTreeMap<String, Vec<cold::PendingOutputRepair>>,
     /// Stable identities of obligations this generation already re-stored.
     ///
     /// A producer reports the same failure twice — once through its live channel and again on the

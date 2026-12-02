@@ -799,6 +799,39 @@ impl TaskAccess {
         Ok(record)
     }
 
+    /// Reads a committed capture supplement through the calling Program's original authority.
+    pub async fn repaired_process_capture(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+        stream: cold::ProcessCaptureStream,
+    ) -> Result<Option<cold::ProcessCaptureRepair>, ThreadError> {
+        let task = self.process(pid, domain).await?;
+        if !task.status.is_terminal() {
+            return Err(ThreadError::TaskNotAvailable);
+        }
+        self.validate_execution().await?;
+        let Some(storage) = self.storage.as_ref().and_then(Weak::upgrade) else {
+            return Ok(None);
+        };
+        let repair = tokio::select! {
+            biased;
+            _ = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
+            read = storage.read_saved_process_capture(&self.thread_id, &task.call_id, stream) => read,
+        }.map_err(|error| ThreadError::Storage(Arc::new(error)))?;
+        self.validate_execution().await?;
+        self.authorize_process(&task.tool_id).await?;
+        if repair.as_ref().is_some_and(|repair| {
+            repair.pid != task.id
+                || repair.call_id != task.call_id
+                || repair.stream != stream
+                || task.process_domain.as_deref() != Some(repair.domain.as_str())
+        }) {
+            return Err(ThreadError::InvalidIdentity);
+        }
+        Ok(repair)
+    }
+
     pub async fn cancel_process(
         &self,
         id: &str,

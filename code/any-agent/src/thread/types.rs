@@ -462,6 +462,9 @@ pub struct ThreadSnapshot {
     /// resident snapshot never grows with repairs.
     #[serde(skip)]
     pub delivery_repairs: Arc<[cold::OutputRepair]>,
+    /// Transient export buffer for descriptor evidence in the resource supplements.
+    #[serde(skip)]
+    pub process_capture_repairs: Arc<[cold::ProcessCaptureRepair]>,
     /// Complete current fact set, one entry per stable host source.
     pub runtime_facts: Arc<[RuntimeFact]>,
     /// Current opaque application records; superseded revisions are history.
@@ -644,6 +647,7 @@ impl ThreadSnapshot {
         self.interaction_changes = Default::default();
         self.context_replacements = Default::default();
         self.delivery_repairs = Default::default();
+        self.process_capture_repairs = Default::default();
 
         if let Some(attempt) = self.attempts.last()
             && let Some(facts) = &attempt.facts

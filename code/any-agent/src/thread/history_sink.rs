@@ -1,7 +1,10 @@
 //! Independent immutable History handoff and the existing reliable-output resource boundary.
 //! The sink never receives a checkpoint and cannot acknowledge a Current save.
 
-use super::cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure};
+use super::cold::{
+    ColdStoreError, DurableToolTask, ProcessCaptureRepair, ProcessCaptureStream, StorageIdleStatus,
+    StoragePressure,
+};
 use super::{HistoryExport, ThreadEffectBatch, UsageSummary};
 use futures::future::BoxFuture;
 use std::{fmt, sync::Arc};
@@ -40,6 +43,17 @@ pub trait HistorySink: Send + Sync + fmt::Debug + 'static {
         _thread_id: &str,
         _id: &str,
     ) -> impl Future<Output = Result<Option<DurableToolTask>, ColdStoreError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    /// Reads a committed descriptor supplement from the original terminal's History.
+    /// Backends without supplemental capture support can still serve unmodified originals.
+    fn read_saved_process_capture(
+        &self,
+        _thread_id: &str,
+        _call_id: &str,
+        _stream: ProcessCaptureStream,
+    ) -> impl Future<Output = Result<Option<ProcessCaptureRepair>, ColdStoreError>> + Send {
         std::future::ready(Ok(None))
     }
 }
@@ -115,5 +129,13 @@ impl<T: HistorySink> super::cold::ErasedStorage for ErasedHistorySink<T> {
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<DurableToolTask>, ColdStoreError>> {
         Box::pin(self.0.read_saved_tool_task(thread, id))
+    }
+    fn read_saved_process_capture<'a>(
+        &'a self,
+        thread: &'a str,
+        call: &'a str,
+        stream: ProcessCaptureStream,
+    ) -> BoxFuture<'a, Result<Option<ProcessCaptureRepair>, ColdStoreError>> {
+        Box::pin(self.0.read_saved_process_capture(thread, call, stream))
     }
 }

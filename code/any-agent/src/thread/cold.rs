@@ -3,12 +3,21 @@ use super::*;
 use futures::future::BoxFuture;
 use std::{collections::BTreeSet, fmt, sync::Arc};
 
+mod process_capture;
+pub use process_capture::{ProcessCaptureHandoff, ProcessCaptureRepair, ProcessCaptureStream};
+
 #[derive(Debug)]
 pub(super) enum OutputRetryReply {
     Finished(Result<(), ThreadError>),
     /// Another original retry still owns the I/O. Re-enter after it settles, preserving serial
     /// retry semantics without retaining a list of reply waiters.
     Waiting(CancellationToken),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct PendingOutputRepair {
+    reference: crate::context::ResourceReference,
+    capture: Option<ProcessCaptureRepair>,
 }
 
 type ArchiveRetryResult = (String, u64, Result<OutputRetryOutcome, ColdStoreError>);
@@ -142,6 +151,10 @@ pub trait OutputRetryObligation: fmt::Debug + Send + Sync + 'static {
     /// # Errors
     /// Returns the retry's own typed storage failure; the obligation stays owed.
     fn retry(&self) -> OutputRetryFuture<'_>;
+    /// Identifies a repaired capture without changing the author's generic resource supplement.
+    fn process_capture_repair(&self, _repair: &OutputRepair) -> Option<ProcessCaptureRepair> {
+        None
+    }
     /// Bytes accepted and kept for this obligation.
     fn received_bytes(&self) -> u64;
     /// Stable, readable location of the retained capture, for display and retry.
@@ -373,6 +386,12 @@ pub(crate) trait ErasedStorage: Send + Sync + fmt::Debug {
         thread: &'a str,
         id: &'a str,
     ) -> BoxFuture<'a, Result<Option<DurableToolTask>, ColdStoreError>>;
+    fn read_saved_process_capture<'a>(
+        &'a self,
+        thread: &'a str,
+        call: &'a str,
+        stream: ProcessCaptureStream,
+    ) -> BoxFuture<'a, Result<Option<ProcessCaptureRepair>, ColdStoreError>>;
 }
 
 /// Shared store handle; Thread ownership and mutable model/tool instances remain private.
@@ -751,22 +770,29 @@ impl Owner {
         let mut repairs = Vec::new();
         for (identity, generation, result) in results {
             // An old completion can discharge only the obligation it actually retried.
-            if !self
+            let Some((_, obligation)) = self
                 .output_obligations
                 .get(&identity)
-                .is_some_and(|(current, _)| *current == generation)
-            {
+                .filter(|(current, _)| *current == generation)
+            else {
                 continue;
-            }
+            };
             match result {
                 Ok(OutputRetryOutcome::Stored) => {
                     self.output_obligations.remove(&identity);
                     self.satisfied_output_obligations.insert(identity);
                 }
                 Ok(OutputRetryOutcome::StoredWithRepair(repair)) => {
+                    let capture = obligation.process_capture_repair(&repair);
                     self.output_obligations.remove(&identity);
                     self.satisfied_output_obligations.insert(identity);
-                    repairs.push(repair);
+                    repairs.push((
+                        repair.call_id,
+                        PendingOutputRepair {
+                            reference: repair.reference,
+                            capture,
+                        },
+                    ));
                 }
                 Ok(OutputRetryOutcome::Unsupported) => unsupported = true,
                 Err(error) => {
@@ -991,14 +1017,14 @@ impl Owner {
     }
 
     /// Queues each stored reference until the original terminal delivery has committed.
-    fn apply_output_repairs(&mut self, repairs: Vec<OutputRepair>) -> Result<(), ThreadError> {
-        for repair in repairs {
-            let pending = self
-                .pending_output_repairs
-                .entry(repair.call_id)
-                .or_default();
-            if !pending.contains(&repair.reference) {
-                pending.push(repair.reference);
+    fn apply_output_repairs(
+        &mut self,
+        repairs: Vec<(String, PendingOutputRepair)>,
+    ) -> Result<(), ThreadError> {
+        for (call_id, repair) in repairs {
+            let pending = self.pending_output_repairs.entry(call_id).or_default();
+            if !pending.contains(&repair) {
+                pending.push(repair);
             }
         }
         if self.flush_pending_output_repairs() {
@@ -1022,13 +1048,14 @@ impl Owner {
         }
         let pending = std::mem::take(&mut self.pending_output_repairs);
         let mut repairs = self.state.delivery_repairs.to_vec();
-        let original_len = repairs.len();
-        for (call_id, references) in pending {
+        let mut captures = self.state.process_capture_repairs.to_vec();
+        let before = (repairs.len(), captures.len());
+        for (call_id, pending) in pending {
             if !verified_cold.contains(&call_id) && !self.has_committed_delivery(&call_id) {
-                self.pending_output_repairs.insert(call_id, references);
+                self.pending_output_repairs.insert(call_id, pending);
                 continue;
             }
-            for reference in references {
+            for PendingOutputRepair { reference, capture } in pending {
                 if !repairs
                     .iter()
                     .any(|existing| existing.call_id == call_id && existing.reference == reference)
@@ -1038,12 +1065,18 @@ impl Owner {
                         reference,
                     });
                 }
+                if let Some(capture) = capture
+                    && !captures.contains(&capture)
+                {
+                    captures.push(capture);
+                }
             }
         }
-        if repairs.len() == original_len {
+        if (repairs.len(), captures.len()) == before {
             return false;
         }
         self.state.delivery_repairs = repairs.into();
+        self.state.process_capture_repairs = captures.into();
         true
     }
 

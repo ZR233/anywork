@@ -137,6 +137,44 @@ impl<B: CommandBackend> CommandProcessManager<B> {
                 return None;
             }
         }
+        Some(self.terminal_handoff(pid, &entry).await)
+    }
+
+    /// Binds retirement to the original physical entry before archiving either descriptor.
+    /// The Native producer acknowledges the terminal and each retained descriptor separately.
+    pub(crate) async fn prepare_native_capture_handoff(
+        &self,
+        snapshot: &CommandOutputSnapshot,
+        domain: &str,
+    ) -> Option<CommandTerminalHandoff> {
+        let pid = &snapshot.process_id;
+        let entry = self.entry(pid).await?;
+        if entry.execution.domain != domain {
+            return None;
+        }
+        {
+            let state = entry.state.lock().await;
+            let capture = state.capture_result.as_ref()?;
+            if !state.is_final()
+                || ![CommandCaptureStream::Stdout, CommandCaptureStream::Stderr]
+                    .into_iter()
+                    .all(|stream| {
+                        snapshot.confirmed_bytes(stream).is_some_and(|bytes| {
+                            capture.stream(stream).confirmed_bytes == Some(bytes)
+                        })
+                    })
+            {
+                return None;
+            }
+        }
+        Some(self.terminal_handoff(pid, &entry).await)
+    }
+
+    async fn terminal_handoff(
+        &self,
+        pid: &str,
+        entry: &Arc<CommandProcessEntry<B>>,
+    ) -> CommandTerminalHandoff {
         let access = RetiredProcessAccess {
             domain: entry.execution.domain.clone(),
             authorization: entry.target.authorization().cloned(),
@@ -146,9 +184,9 @@ impl<B: CommandBackend> CommandProcessManager<B> {
                 == crate::command::StdinCloseState::Closed,
         };
         let manager = Arc::downgrade(&self.state);
-        let original = Arc::downgrade(&entry);
+        let original = Arc::downgrade(entry);
         let pid = pid.to_owned();
-        Some(CommandTerminalHandoff(Box::new(move |keep_access| {
+        CommandTerminalHandoff(Box::new(move |keep_access| {
             let Some(manager) = manager.upgrade() else {
                 return;
             };
@@ -171,7 +209,7 @@ impl<B: CommandBackend> CommandProcessManager<B> {
             };
             // Dropping the backend and any reservation may reenter the manager.
             drop(removed);
-        })))
+        }))
     }
 
     fn retired_pipe_access(

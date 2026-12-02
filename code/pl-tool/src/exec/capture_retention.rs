@@ -1,12 +1,22 @@
 //! Archive only a target-confirmed prefix. Unknown output cannot be recovered by replay.
 use super::{ExecFailure, FrozenCommandOutputArchive};
-use crate::command::CommandOutputSnapshot;
-use any_agent::{context::ResourceReference, tool::opaque::ToolError};
+use crate::command::{CommandCaptureStream, CommandOutputSnapshot};
+use any_agent::{
+    context::ResourceReference, thread::cold::ProcessCaptureStream, tool::opaque::ToolError,
+};
+
+pub(super) fn process_capture_stream(stream: CommandCaptureStream) -> ProcessCaptureStream {
+    match stream {
+        CommandCaptureStream::Stdout => ProcessCaptureStream::Stdout,
+        CommandCaptureStream::Stderr => ProcessCaptureStream::Stderr,
+    }
+}
+
 pub(super) async fn retain(
     archive: &dyn FrozenCommandOutputArchive,
     thread_id: &str,
     snapshot: &CommandOutputSnapshot,
-    stream: crate::command::CommandCaptureStream,
+    stream: CommandCaptureStream,
 ) -> Result<ResourceReference, ToolError> {
     let expected = snapshot.confirmed_bytes(stream).ok_or_else(|| {
         ToolError::new(ExecFailure::Process(

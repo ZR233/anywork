@@ -167,7 +167,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         resources: &any_agent::context::ResourceAccess,
     ) -> Result<ProcessReadPage, ProcessError> {
         let delivery = self.terminal_delivery(record).await?;
-        let page = read_retained(record, &delivery, fd, options, resources).await?;
+        let page = read_retained(&self.tasks, record, &delivery, fd, options, resources).await?;
         self.authorize_process(&record.id, record.process_domain.as_deref())
             .await?;
         Ok(page)
@@ -382,6 +382,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
 }
 
 async fn read_retained(
+    tasks: &TaskAccess,
     task: &TaskRecord,
     delivery: &ToolDelivery,
     fd: u8,
@@ -413,11 +414,32 @@ async fn read_retained(
             "limit must be in 1..65536",
         ));
     }
-    let reference = crate::command::process_manager::retained_capture_reference(
-        delivery.output.details(),
-        stream,
-        expected_id,
-    )?;
+    let reference = if expected_id.is_some() {
+        crate::command::process_manager::retained_capture_reference(
+            delivery.output.details(),
+            stream,
+            expected_id,
+        )?
+    } else {
+        let proof = tasks
+            .repaired_process_capture(
+                &task.id,
+                task.process_domain.as_deref(),
+                super::capture_retention::process_capture_stream(stream),
+            )
+            .await
+            .map_err(owner_error)?
+            .ok_or_else(|| {
+                ProcessError::new(
+                    ProcessErrorCode::NotAvailable,
+                    "process has no retained raw capture for this fd",
+                )
+            })?;
+        proof.validate_original(task, delivery).map_err(|error| {
+            ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
+        })?;
+        proof.reference
+    };
     let cursor = options.cursor.unwrap_or(0);
     if cursor > 9_007_199_254_740_991 || cursor > reference.byte_len() {
         return Err(ProcessError::new(

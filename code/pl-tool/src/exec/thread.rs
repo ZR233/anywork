@@ -4,7 +4,7 @@ use std::{fmt, future::Future, sync::Arc};
 use any_agent::context::{ContextContent, OpaquePayload, ResourceReference};
 use any_agent::thread::cold::{
     ColdStoreError, OutputRepair, OutputRetryFuture, OutputRetryObligation, OutputRetryOutcome,
-    OutputStorageFault, StorageFaultKind,
+    OutputStorageFault, ProcessCaptureHandoff, ProcessCaptureRepair, StorageFaultKind,
 };
 use any_agent::tool::{
     ToolOutput,
@@ -179,6 +179,8 @@ struct ArchiveRetentionObligation {
     binding: String,
     thread_id: String,
     call_id: String,
+    native_domain: Option<String>,
+    handoff: Option<Arc<ProcessCaptureHandoff>>,
     snapshot: CommandOutputSnapshot,
     kind: StorageFaultKind,
     stream: crate::command::CommandCaptureStream,
@@ -199,6 +201,8 @@ impl ArchiveRetentionObligation {
             binding,
             thread_id: thread_id.to_owned(),
             call_id: call_id.to_owned(),
+            native_domain: None,
+            handoff: None,
             snapshot,
             kind,
             stream,
@@ -248,6 +252,25 @@ impl OutputRetryObligation for ArchiveRetentionObligation {
                 call_id: self.call_id.clone(),
                 reference,
             }))
+        })
+    }
+
+    fn process_capture_repair(&self, repair: &OutputRepair) -> Option<ProcessCaptureRepair> {
+        let domain = self.native_domain.as_ref()?;
+        if repair.call_id != self.call_id {
+            return None;
+        }
+        let proof = ProcessCaptureRepair::new(
+            self.call_id.clone(),
+            self.snapshot.process_id.clone(),
+            domain.clone(),
+            super::capture_retention::process_capture_stream(self.stream),
+            self.received_bytes(),
+            repair.reference.clone(),
+        );
+        Some(match &self.handoff {
+            Some(handoff) => proof.with_handoff(handoff.clone()),
+            None => proof,
         })
     }
 
@@ -381,7 +404,7 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
         };
         let result = super::progress::drive(execution, previews, context.tasks.as_deref()).await;
         let metadata = call.execution();
-        let mut result = pl_tool_command::exec::ExecResult {
+        let result = pl_tool_command::exec::ExecResult {
             snapshot: result.map_err(|error| {
                 super::output::start_error(error, &context, metadata.or(Some(&target.metadata)))
             })?,
@@ -391,7 +414,19 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
             .archive
             .as_ref()
             .expect("thread commands have an archive");
-        let snapshot = &mut result.snapshot;
+        let snapshot = &result.snapshot;
+        let handoff = if native {
+            self.processes
+                .prepare_native_capture_handoff(snapshot, &target.metadata.domain)
+                .await
+                .map(|retirement| {
+                    Arc::new(ProcessCaptureHandoff::new(move || {
+                        retirement.acknowledge_native();
+                    }))
+                })
+        } else {
+            None
+        };
         let mut resources = Vec::new();
         let mut archive_error = None;
         for stream in [
@@ -411,10 +446,10 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                         error,
                         archive.clone(),
                         &target,
-                        &context.owner_id,
-                        &context.call_id,
+                        &context,
                         snapshot,
                         stream,
+                        handoff.clone(),
                     );
                     if let Some(fault) = error.source.downcast_ref::<OutputStorageFault>() {
                         report_output_storage_fault(
@@ -447,13 +482,13 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
             authored.map_content(|text| ContextContent::Text { text: text.into() }),
         )
         .with_committed_external_effect();
-        if native
-            && let Some(handoff) = self
-                .processes
-                .prepare_terminal_handoff(&task_id, output.data(), output.details())
-                .await
-        {
-            output = output.with_process_output_handoff(|| handoff.acknowledge_native());
+        if let Some(handoff) = handoff {
+            let retained = resources
+                .iter()
+                .map(|(stream, _)| super::capture_retention::process_capture_stream(*stream))
+                .collect::<Vec<_>>();
+            output =
+                output.with_process_output_handoff(move || handoff.acknowledge_original(&retained));
         }
         if let Some(error) = archive_error {
             return Err(error.with_output(output));
@@ -528,17 +563,17 @@ fn attach_archive_obligation<B>(
     error: ToolError,
     archive: Arc<dyn FrozenCommandOutputArchive>,
     target: &crate::execution_domain::CommandTarget<B>,
-    thread_id: &str,
-    call_id: &str,
+    context: &crate::invocation::WorkspaceInvocation,
     snapshot: &CommandOutputSnapshot,
     stream: crate::command::CommandCaptureStream,
+    handoff: Option<Arc<ProcessCaptureHandoff>>,
 ) -> ToolError {
     let Some(fault) = error.source.downcast_ref::<OutputStorageFault>() else {
         return error;
     };
     let kind = fault.kind;
     let source = fault.source.clone();
-    let obligation: Arc<dyn OutputRetryObligation> = Arc::new(ArchiveRetentionObligation::new(
+    let mut obligation = ArchiveRetentionObligation::new(
         archive,
         serde_json::json!([
             target.metadata.domain,
@@ -546,13 +581,21 @@ fn attach_archive_obligation<B>(
             target.executor.map(|id| id.to_string())
         ])
         .to_string(),
-        thread_id,
-        call_id,
+        &context.owner_id,
+        &context.call_id,
         snapshot.clone(),
         kind,
         stream,
-    ));
-    ToolError::new(OutputStorageFault::new(kind, source).with_obligation(obligation))
+    );
+    if context
+        .tasks
+        .as_ref()
+        .is_some_and(|tasks| tasks.requires_process_bootstrap())
+    {
+        obligation.native_domain = Some(target.metadata.domain.clone());
+        obligation.handoff = handoff;
+    }
+    ToolError::new(OutputStorageFault::new(kind, source).with_obligation(Arc::new(obligation)))
 }
 
 /// Reports one typed output fault through the running call's reliable channel, if it has one.

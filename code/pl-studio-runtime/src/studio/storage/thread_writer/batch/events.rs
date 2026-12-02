@@ -324,8 +324,15 @@ pub(in crate::studio) async fn prepare_effect_events(
                 .get(fact.call_id.as_str())
                 .map(String::as_str)
         });
+        let captures = effect
+            .process_capture_repairs
+            .iter()
+            .filter(|capture| {
+                capture.call_id == fact.call_id && capture.reference == fact.reference
+            })
+            .collect::<Vec<_>>();
         events.push(crate::studio::history_resources::observed_event(
-            &fact.reference,
+            (&fact.reference, &captures),
             run,
             &fact.call_id,
             turn_id,
