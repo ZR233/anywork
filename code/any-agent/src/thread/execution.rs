@@ -1,5 +1,6 @@
 //! Execution decisions belong to the owner; futures own only the concrete I/O they perform.
 use super::model_step::StepWork;
+use super::tool_admission::{AdmissionWatch, ToolStartError, reserve_exact};
 use super::*;
 use futures::future::BoxFuture;
 use std::future::Future;
@@ -122,6 +123,7 @@ impl ActiveRun {
             return None;
         };
         batch.receipt_operation = None;
+        batch.capacity_wait = None;
         let source = self
             .source_plan_turn
             .as_ref()
@@ -165,6 +167,7 @@ pub(super) struct ToolBatch {
     pub(super) plan_wait: Option<String>,
     pub(super) control: Option<crate::tool::ToolControl>,
     pub(super) receipt_operation: Option<String>,
+    capacity_wait: Option<AdmissionWatch>,
 }
 
 impl ToolBatch {
@@ -177,6 +180,7 @@ impl ToolBatch {
             plan_wait: None,
             control: None,
             receipt_operation: None,
+            capacity_wait: None,
         }
     }
 }
@@ -731,8 +735,8 @@ impl Owner {
             if !self.storage_admission_ready() {
                 return Err(ThreadError::StoragePressure);
             }
-            self.try_reserve_operation_output(&super::tool_execution::tool_output_operation(&id))?;
             self.begin_tool_execution(id.clone(), cancellation, false)
+                .map_err(ToolStartError::into_thread_error)
         })();
         match result {
             Ok(execution) => {
@@ -756,13 +760,22 @@ impl Owner {
         &mut self,
         batch: &mut ToolBatch,
         cancellation: &CancellationToken,
+        pressure_updates: Option<&watch::Receiver<()>>,
     ) -> Result<bool, ThreadError> {
         use crate::tool::{PlanSkipReason, ToolControl};
 
-        if batch.receipt_operation.is_none() && !self.storage_admission_ready() {
+        if batch
+            .capacity_wait
+            .as_ref()
+            .is_some_and(AdmissionWatch::waiting)
+            && (batch.receipt_operation.is_none() || batch.control.is_none())
+        {
             return Ok(false);
         }
         if batch.receipt_operation.is_none() && batch.next < batch.output.tool_calls.len() {
+            if !self.storage_admission_ready() {
+                return Ok(false);
+            }
             let operation = format!("batch-receipts:{}", batch.output.attempt_id);
             let mut bytes = 0_u64;
             for call in &batch.output.tool_calls[batch.next..] {
@@ -795,22 +808,16 @@ impl Owner {
                     .checked_add(running.max(failure).max(512))
                     .ok_or(ThreadError::RevisionExhausted)?;
             }
-            let reservation = crate::model::OutputBudget::reserve(
-                self.cold.clone(),
-                &self.id,
-                &operation,
-                bytes,
-                None,
-            );
-            let Ok(reservation) = reservation else {
-                self.pause_for_output_capacity();
-                return Ok(false);
+            let watch = AdmissionWatch::before_attempt(pressure_updates);
+            let reservation = match reserve_exact(self.cold.clone(), &self.id, &operation, bytes) {
+                Ok(reservation) => reservation,
+                Err(refusal) => {
+                    batch.capacity_wait = Some(watch.after_refusal(self, refusal));
+                    self.pause_for_output_capacity();
+                    return Ok(false);
+                }
             };
-            if reservation.charge(bytes).is_err() {
-                reservation.release();
-                self.pause_for_output_capacity();
-                return Ok(false);
-            }
+            batch.capacity_wait = None;
             self.operation_budgets
                 .insert(operation.clone(), Arc::new(reservation));
             batch.receipt_operation = Some(operation);
@@ -897,15 +904,24 @@ impl Owner {
             if foreground && !batch.waiting.is_empty() {
                 return Ok(false);
             }
-            let operation = super::tool_execution::tool_output_operation(&call.call_id);
             let guarded_plan = self.current_save_gate.is_some();
-            let execution = self.try_reserve_operation_output(&operation).and_then(|_| {
-                self.begin_tool_execution(call.call_id.clone(), cancellation.clone(), guarded_plan)
-            });
-            let execution = match execution {
+            let watch = AdmissionWatch::before_attempt(pressure_updates);
+            let execution = match self.begin_tool_execution(
+                call.call_id.clone(),
+                cancellation.clone(),
+                guarded_plan,
+            ) {
                 Ok(execution) => execution,
-                Err(ThreadError::StoragePressure) => {
-                    self.finish_operation_output(&operation);
+                Err(ToolStartError::Capacity(refusal)) if refusal.is_temporary() => {
+                    batch.capacity_wait = Some(watch.after_refusal(self, refusal));
+                    self.pause_for_output_capacity();
+                    return Ok(false);
+                }
+                Err(ToolStartError::Capacity(refusal)) => {
+                    refusal.release();
+                    if batch.capacity_wait.take().is_some() {
+                        self.output_capacity_admitted();
+                    }
                     self.reject_tool_capacity(
                         &call.call_id,
                         batch
@@ -921,11 +937,11 @@ impl Owner {
                     }
                     continue;
                 }
-                Err(error) => {
-                    self.finish_operation_output(&operation);
-                    return Err(error);
-                }
+                Err(ToolStartError::Execution(error)) => return Err(error),
             };
+            if batch.capacity_wait.take().is_some() {
+                self.output_capacity_admitted();
+            }
             self.background.push(execution);
             batch.next += 1;
             if background {
@@ -1199,7 +1215,10 @@ impl Owner {
     }
 
     /// Only bounded, local transitions run here. Returning true requests another fair loop tick.
-    pub(super) fn start_ready_work(&mut self) -> Result<bool, ThreadError> {
+    pub(super) fn start_ready_work(
+        &mut self,
+        pressure_updates: Option<&watch::Receiver<()>>,
+    ) -> Result<bool, ThreadError> {
         self.retire_revoked_runtime_tools()?;
         let pending_runtime = self.pending_input_model_generation();
         if let Some(run) = self.active.as_mut()
@@ -1356,7 +1375,8 @@ impl Owner {
                         crate::tool::PlanSkipReason::InterruptedByInput,
                     ));
                 }
-                let dispatch = self.dispatch_tool_batch(&mut batch, &run.input.cancellation);
+                let dispatch =
+                    self.dispatch_tool_batch(&mut batch, &run.input.cancellation, pressure_updates);
                 let more = match dispatch {
                     Ok(more) => more,
                     Err(error) => {
@@ -1366,6 +1386,9 @@ impl Owner {
                     }
                 };
                 if batch.waiting.is_empty() && batch.next == batch.output.tool_calls.len() {
+                    if batch.capacity_wait.take().is_some() {
+                        self.output_capacity_admitted();
+                    }
                     self.current_plan_tail = None;
                     self.current_tail_save = None;
                     if let Some(operation) = batch.receipt_operation.take() {
@@ -1882,8 +1905,6 @@ impl Owner {
                     ContinuationNotExecuted::PreparationFailed
                 });
         }
-        self.output_backpressure = false;
-        self.refresh_storage_pressure();
         let receipts: Vec<_> = self
             .operation_budgets
             .keys()
@@ -1893,6 +1914,7 @@ impl Owner {
         for operation in receipts {
             self.settle_operation_output(&operation);
         }
+        self.clear_output_capacity_pause();
         let cleared_execution = self.state.execution.as_ref().is_some_and(|execution| {
             execution.turn_id.is_none() || execution.turn_id.as_deref() == Some(turn_id)
         });
