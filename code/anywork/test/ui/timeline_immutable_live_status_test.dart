@@ -12,6 +12,8 @@ import 'package:anywork/src/features/conversation/timeline/tools/tool_item_view.
 import 'package:anywork/src/features/conversation/timeline/views/timeline_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/conversation_current_views.dart';
+import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -47,6 +49,181 @@ class _ImageAttachmentTransport extends RecordingDemoTransport {
 }
 
 void main() {
+  testWidgets(
+    'live footer follows the projected status while a background command runs',
+    (tester) async {
+      final transport = RecordingDemoTransport();
+      final graph = testAppGraph(
+        transport: transport,
+        statisticsFeed: const TestStatisticsFeedPort(),
+        clientId: 'live-status-background-command',
+      );
+      addTearDown(() async {
+        await tester.pumpWidget(const SizedBox.shrink());
+        final report = await pumpClientFuture(
+          tester,
+          graph.close(budget: testCloseBudget()),
+          'close live footer fixture',
+        );
+        expect(report.complete, isTrue);
+      });
+      await pumpClientFuture(tester, graph.client.bootstrap(), 'bootstrap');
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appGraphProvider.overrideWithValue(graph)],
+          child: MaterialApp(
+            theme: pureStudioTheme(),
+            locale: const Locale('en'),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(
+              body: Column(
+                children: [
+                  Expanded(child: TimelineConnector(threadId: _threadId)),
+                  Flexible(child: LiveStatusBar(threadId: _threadId)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      graph.setConversationPageVisible(true);
+      await pumpClientFuture(
+        tester,
+        graph.client.directoryCommands.selectThread(_threadId),
+        'open conversation',
+      );
+      await pumpClientFuture(
+        tester,
+        timelineReady(graph.timeline, _threadId),
+        'initial reset',
+      );
+      final feed = transport.feedFor(_threadId);
+      final session = graph.client.conversations.session(_threadId);
+      const background = ThreadActivityToolEntry(
+        callId: 'background-command',
+        name: 'exec',
+        summary: 'sleep 60',
+        arguments: ThreadActivityArgumentsKind.commandLine,
+        state: ThreadActivityToolState.running,
+        backgroundExecution: ToolExecutionMetadata(
+          domain: 'host',
+          cwd: '/host/background',
+        ),
+      );
+      final activity = ThreadActivityView(
+        threadId: _threadId,
+        identity: 'background-command',
+        revision: 0,
+        turnId: null,
+        kind: ThreadActivityKind.runningTool,
+        summary: background.summary,
+        tools: ThreadActivityTools(
+          count: 1,
+          background: 1,
+          active: const [background],
+          latestStarted: background,
+        ),
+      );
+      await pumpClientFuture(
+        tester,
+        transport.publishWorkspace(
+          session.state.workspace!.copyWith(activity: activity),
+        ),
+        'publish background command in session metadata',
+      );
+      expect(session.state.activity?.tools.active, [background]);
+
+      var revision = feed.liveStatusSnapshot.revision;
+      Future<void> show(LiveStatusPhase phase) async {
+        await pumpClientFuture(
+          tester,
+          feed.emitAndWait(
+            ConversationLiveStatus(
+              snapshot: LiveStatusSnapshot(
+                revision: ++revision,
+                phase: phase,
+                attentions: const [],
+                suppressedByInteraction: false,
+              ),
+            ),
+          ),
+          'deliver ${phase.runtimeType}',
+        );
+        await tester.pump();
+      }
+
+      Finder inFooter(Finder child) =>
+          find.descendant(of: find.byType(LiveStatusBar), matching: child);
+      final rows = inFooter(find.byType(TimelineActivityRow));
+      final members = inFooter(find.byType(WorkGroupMemberView));
+      final backgroundPath = inFooter(find.textContaining('/host/background'));
+      final currentPath = inFooter(find.textContaining('/workspace/current'));
+      final header = find.byKey(const ValueKey('live-work-header:thread-main'));
+
+      await show(
+        LiveStatusWorking(
+          reasoningPreview: 'Checking current directory',
+          items: [
+            WorkGroupToolCall(
+              id: 'tool:current-command',
+              seq: 1,
+              callId: 'current-command',
+              toolName: 'exec',
+              presentationContract: 'builtin.exec@2',
+              status: 'running',
+              summary: 'pwd',
+              arguments: '{"command":"pwd"}',
+              payloadJson: '{}',
+              bodies: const [],
+              execution: const ToolExecutionMetadata(
+                domain: 'workspace',
+                cwd: '/workspace/current',
+              ),
+            ),
+          ],
+        ),
+      );
+      expect(header, findsOneWidget);
+      expect(members, findsNothing);
+      expect(backgroundPath, findsNothing);
+      expect(rows, findsOneWidget);
+
+      await tester.tap(header);
+      await tester.pump();
+      expect(members, findsOneWidget);
+      expect(currentPath, findsOneWidget);
+      expect(backgroundPath, findsNothing);
+      await tester.tap(header);
+      await tester.pump();
+      expect(currentPath, findsNothing);
+      expect(rows, findsOneWidget);
+
+      await show(
+        const LiveStatusStreamingText(
+          attemptId: 'attempt-1',
+          itemId: 'reply',
+          text: 'Current reply',
+        ),
+      );
+      expect(
+        inFooter(find.byType(ConversationCurrentWindowView)),
+        findsOneWidget,
+      );
+      expect(rows, findsOneWidget);
+      expect(backgroundPath, findsNothing);
+
+      await show(const LiveStatusIdle());
+      expect(session.state.activity?.tools.active, [background]);
+      expect(
+        inFooter(find.byType(ConversationCurrentWindowView)),
+        findsNothing,
+      );
+      expect(backgroundPath, findsNothing);
+      expect(rows, findsNothing);
+    },
+  );
+
   testWidgets('live and loaded historical groups share forwarding disclosure', (
     tester,
   ) async {

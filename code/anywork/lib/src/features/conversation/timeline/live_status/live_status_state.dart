@@ -68,17 +68,7 @@ sealed class LiveStatusState {
 
 /// 隐藏状态（空闲或被根线程交互覆盖）。
 final class LiveStatusHidden extends LiveStatusState {
-  const LiveStatusHidden({required this.suppressed});
-
-  final bool suppressed;
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is LiveStatusHidden && suppressed == other.suppressed;
-
-  @override
-  int get hashCode => Object.hash(LiveStatusHidden, suppressed);
+  const LiveStatusHidden();
 }
 
 /// 思考中或执行工具容器状态（包含可折叠的单行工作条目列表与单行思考摘要）。
