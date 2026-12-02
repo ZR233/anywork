@@ -103,6 +103,11 @@ impl SessionRuntime {
         incarnation: &Arc<()>,
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
+        if purpose == ClosePurpose::Preserve {
+            // A failed History save retains the original binding and physical captures for retry.
+            self.drain_observation_for_purpose(id, purpose).await?;
+            self.join_close_storage_for_purpose(id, purpose).await?;
+        }
         let services = self.0.state().agent_services.clone();
         if let Some(services) = services {
             services
@@ -114,8 +119,10 @@ impl SessionRuntime {
                     source: source.into_boxed_dyn_error(),
                 })?;
         }
-        self.drain_observation_for_purpose(id, purpose).await?;
-        self.join_close_storage_for_purpose(id, purpose).await?;
+        if purpose == ClosePurpose::Delete {
+            self.drain_observation_for_purpose(id, purpose).await?;
+            self.join_close_storage_for_purpose(id, purpose).await?;
+        }
         self.close_published_resources(id, incarnation).await?;
         let retired = !self
             .0

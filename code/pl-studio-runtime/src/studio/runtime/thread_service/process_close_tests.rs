@@ -1,0 +1,312 @@
+//! Desktop Native process retirement through the real History writer.
+
+use super::{StudioRuntime, test_support};
+use crate::studio::{
+    paths::{SqliteFileMode, sqlite_file_options},
+    storage::tool_task,
+};
+use any_agent::{
+    context::{ContextContent, OpaquePayload},
+    model::{
+        DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
+        ModelStepOutput, ModelToolCall, PreparedModelCall,
+    },
+    thread::{
+        AgentHost, CoreEvent, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, task::TaskKind,
+    },
+};
+use anyhow::{Context, Result, ensure};
+use pl_tool::command::ProcessManagerLifecycle;
+use sea_orm::{ConnectionTrait, Database, Statement};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+const TIMEOUT: Duration = Duration::from_secs(20);
+const DROP_GATE: &str = "DROP TRIGGER IF EXISTS hold_original_exec_terminal";
+
+#[derive(Clone)]
+struct Program(Option<ModelToolCall>);
+
+impl Model for Program {
+    async fn open_session(&self) -> Result<DynModelSession, ModelError> {
+        Ok(DynModelSession::new(self.clone()))
+    }
+}
+
+impl ModelSession for Program {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let (tool_calls, content) = match self.0.take() {
+            Some(call) => (vec![call], Vec::new()),
+            None => (
+                Vec::new(),
+                vec![ContextContent::Text {
+                    text: "fixture complete".into(),
+                }],
+            ),
+        };
+        Ok(PreparedModelCall::new(async move {
+            Ok(ModelStepOutput {
+                attempt_id: request.attempt_id,
+                base_context_revision: request.context.revision,
+                tool_calls,
+                content,
+                turn_action: Default::default(),
+                private_context: None,
+                usage: Default::default(),
+            })
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
+}
+
+async fn install_program(owner: &AgentHost, call_id: &str, code: &str, args: Value) -> Result<()> {
+    let call = ModelToolCall {
+        call_id: call_id.into(),
+        tool_id: "run_code".into(),
+        arguments: OpaquePayload::new(
+            "application/json",
+            1,
+            json!({"code": code, "args": args, "wakeIntervalMs": -1}).to_string(),
+        )?,
+        presentation_contract: None,
+        rejection: None,
+    };
+    owner
+        .replace_model(ModelFactory::new(Program(Some(call))))
+        .await?;
+    Ok(())
+}
+
+fn turn(id: &str) -> TurnInput {
+    TurnInput {
+        turn_id: id.into(),
+        attempt_prefix: id.into(),
+        content: vec![ContextContent::Text { text: id.into() }],
+        max_model_steps: ModelStepLimit::Unlimited,
+        cancellation: Default::default(),
+    }
+}
+
+#[tokio::test]
+async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let home = temp.path().join("home");
+    let endpoint = test_support::configure(&home).await?;
+    let project = temp.path().join("project");
+    tokio::fs::create_dir(&project).await?;
+    let runtime = StudioRuntime::initialize(test_support::options(&home)).await?;
+    let workspace = runtime.open_project(&project).await?;
+    let thread = runtime
+        .create_thread_with_id("original-process-close", &workspace.id, "process close")
+        .await?;
+    let id = &thread.id;
+    let owner = runtime.ensure_thread_owner(id).await?;
+    let session = runtime.require_session(id)?;
+    let processes = session
+        .native_resources(&owner)?
+        .binding()
+        .context("physical tool binding")?
+        .lifetime
+        .commands
+        .clone();
+    let history = runtime.store.history(id).await?;
+    let reader = history.reader();
+    let channel = session
+        .projection_storage_binding(id)?
+        .context("original History writer")?
+        .channel
+        .clone();
+    let db = Database::connect(
+        sqlite_file_options(
+            &runtime
+                .store
+                .session_paths(&workspace.id, id)?
+                .history_database(),
+            SqliteFileMode::ReadWrite,
+            |options| options,
+        )
+        .await?,
+    )
+    .await?;
+    db.execute_unprepared(
+        "CREATE TRIGGER hold_original_exec_terminal BEFORE INSERT ON history_events
+         WHEN NEW.kind = 'tool_completed' AND NEW.tool_name = 'exec'
+         BEGIN SELECT RAISE(ABORT, 'hold original Process terminal'); END",
+    )
+    .await?;
+
+    let exercise = async {
+        install_program(
+            &owner,
+            "held-process-program",
+            r#"
+            local pid = tools.exec({command="printf stdout; printf stderr >&2"})
+            assert(proc.wait(pid).code == 0)
+            return pid
+        "#,
+            json!({}),
+        )
+        .await?;
+        let mut history_status = channel.subscribe();
+        let mut commits = owner.subscribe_events().receiver;
+        let fault = async {
+            loop {
+                let status = history_status.borrow_and_update().clone();
+                if status.fault.is_some() {
+                    return Ok::<_, anyhow::Error>(status);
+                }
+                history_status.changed().await?;
+            }
+        };
+        tokio::pin!(fault);
+        let run = owner.run_turn(turn("original-turn"));
+        tokio::pin!(run);
+        let blocked = tokio::select! {
+            status = &mut fault => status?,
+            result = &mut run => {
+                match result {
+                    Ok(_) | Err(ThreadError::Storage(_) | ThreadError::StoragePressure) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                fault.await?
+            }
+        };
+        ensure!(
+            blocked
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("hold original Process terminal")),
+            "expected SQLite terminal write fault, got {blocked:?}"
+        );
+        let task = 'original: loop {
+            let batch = commits.recv().await?;
+            for event in batch.events.iter() {
+                if let CoreEvent::Durable(commit) = event
+                    && let Some(task) =
+                        commit.export.effect.tasks.iter().find(|task| {
+                            task.kind == TaskKind::Process && task.status.is_terminal()
+                        })
+                {
+                    break 'original task.clone();
+                }
+            }
+        };
+        ensure!(
+            tool_task::read(&reader, &task.id).await?.is_none(),
+            "terminal receipt escaped the SQL gate"
+        );
+        ensure!(
+            processes.process_metadata(&task.id).await.is_some(),
+            "entry missing before close"
+        );
+
+        ensure!(
+            session.close(id).await.is_err(),
+            "desktop preserve-close accepted an undurable terminal"
+        );
+        ensure!(
+            session
+                .observed_thread(id)
+                .is_some_and(|current| current.same_instance(&owner)),
+            "failed close must keep the original Native owner"
+        );
+        let lifecycle = processes.lifecycle();
+        ensure!(
+            lifecycle == ProcessManagerLifecycle::Closing,
+            "failed preserve-close left the physical manager {lifecycle:?}, expected its retained Closing state"
+        );
+        let physical = processes
+            .snapshot(&task.id, 0)
+            .await
+            .context("failed close lost the original physical entry")?;
+        assert_eq!(tokio::fs::read(physical.capture_file).await?, b"stdout");
+        assert_eq!(
+            tokio::fs::read(physical.stderr_capture_file).await?,
+            b"stderr"
+        );
+
+        db.execute_unprepared(DROP_GATE).await?;
+        runtime
+            .retry_thread_history(id, blocked.fault_generation)
+            .await?;
+        assert!(
+            processes.process_metadata(&task.id).await.is_none(),
+            "History ACK did not reclaim the original entry"
+        );
+        session.close(id).await?;
+        assert_eq!(processes.lifecycle(), ProcessManagerLifecycle::Closed);
+        assert!(session.observed_thread(id).is_none());
+        let saved = tool_task::read(&reader, &task.id)
+            .await?
+            .context("durable original PID")?;
+        assert_eq!(saved.task.id, task.id);
+        let delivery = saved
+            .delivery
+            .context("durable original terminal delivery")?;
+        assert!(matches!(delivery.outcome, ToolOutcome::Succeeded));
+        let count = db
+            .query_one_raw(Statement::from_sql_and_values(
+                sea_orm::DbBackend::Sqlite,
+                "SELECT COUNT(*) AS n FROM history_events WHERE kind = 'tool_completed' AND call_id = ?",
+                [task.call_id.into()],
+            ))
+            .await?
+            .context("terminal count")?
+            .try_get::<i64>("", "n")?;
+        assert_eq!(count, 1);
+
+        let cold = runtime.ensure_thread_owner(id).await?;
+        assert!(!cold.same_instance(&owner));
+        install_program(
+            &cold,
+            "cold-process-program",
+            r#"
+            local pid = args.pid
+            assert(proc.ps({pid=pid}).pid == pid)
+            assert(proc.wait(pid).code == 0)
+            for fd, expected in ipairs({'stdout', 'stderr'}) do
+                local first = proc.read(pid, fd, {limit=2})
+                local rest = proc.read(pid, fd, {cursor=first.nextCursor})
+                assert(first.data .. rest.data == expected and rest.eof)
+            end
+            return 'original dual streams'
+        "#,
+            json!({"pid": task.id}),
+        )
+        .await?;
+        cold.run_turn(turn("cold-turn")).await?;
+        runtime
+            .require_session(id)?
+            .synchronize_observation(id)
+            .await?;
+        let cold_receipt = tool_task::read_by_call(&reader, "cold-process-program")
+            .await?
+            .and_then(|fact| fact.delivery)
+            .context("durable cold Lua result")?;
+        assert!(
+            matches!(cold_receipt.outcome, ToolOutcome::Succeeded),
+            "{cold_receipt:?}"
+        );
+        assert_eq!(
+            cold_receipt
+                .output
+                .data()
+                .context("cold Lua author result")?["output"],
+            "original dual streams"
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = tokio::time::timeout(TIMEOUT, exercise).await;
+    db.execute_unprepared(DROP_GATE).await?;
+    reader.close().await;
+    db.close().await?;
+    let stopped = runtime.shutdown_runtime().await;
+    let fixture = endpoint.finish().await;
+    result??;
+    stopped?;
+    fixture?;
+    Ok(())
+}
