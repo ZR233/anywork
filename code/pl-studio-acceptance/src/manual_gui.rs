@@ -5635,8 +5635,12 @@ fn history_fault_wire_evidence(bytes: &[u8]) -> Result<HistoryFaultWireEvidence>
         receipt["status"] == "running",
         "invalid fault Program acknowledgement: {receipt}"
     );
+    // The model receives the compact Lua return value before any output resource descriptors.
+    let result_text = output
+        .split_once("\nResource reference: ")
+        .map_or(output.as_str(), |(result, _)| result);
     let result: pl_tool::command::ProcessResult =
-        serde_json::from_str(&output).context("fault Program must return the ProcessResult")?;
+        serde_json::from_str(result_text).context("fault Program must return the ProcessResult")?;
     let exit_code = result.info.code.context("fault Process exit code")?;
     ensure!(
         !result.info.pid.is_empty()

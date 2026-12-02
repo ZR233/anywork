@@ -744,25 +744,43 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
             matches!(turn.state, TurnState::Completed(_)),
             "fault fixture failed: {turn:?}"
         );
-        let output = support::receipt(&env.root_provider, GUI_HISTORY_FAULT_TOOL_CALL_ID)?;
-        ensure!(output["status"] == "exited" && output["code"] == 0);
-        let pid = output["pid"].as_str().context("Process ID")?;
+        let call = GUI_HISTORY_FAULT_TOOL_CALL_ID;
         let requests = env.root_provider.recorded();
-        let input = requests.last().context("result delivery request")?.body["input"]
-            .as_array()
-            .context("Responses input")?;
+        let (body, output) = requests
+            .iter()
+            .filter(|request| request.accepted)
+            .find_map(|request| {
+                pl_provider_fixture::observed_tool_output(&request.body, call)
+                    .map(|output| (&request.body, output))
+            })
+            .context("result delivery request")?;
+        // The wire projection appends resource descriptors after the compact Lua return value.
+        let result_text = output
+            .split_once("\nResource reference: ")
+            .map_or(output.as_str(), |(result, _)| result);
+        let result: pl_tool::command::ProcessResult =
+            serde_json::from_str(result_text).context("fault Program ProcessResult")?;
+        ensure!(
+            result.info.status == pl_tool::command::ProcessStatus::Exited
+                && result.info.code == Some(0)
+                && result.info.domain == "workspace"
+                && result.info.signal.is_none()
+                && !result.stdout_truncated
+                && result.stdout.lines().eq([GUI_HISTORY_FAULT_TOOL_MARKER]),
+            "unexpected fault Process result: {result:?}"
+        );
+        let pid = result.info.pid.as_str();
+        let input = body["input"].as_array().context("Responses input")?;
         let receipt = input
             .iter()
-            .find(|item| {
-                item["type"] == "function_call_output"
-                    && item["call_id"] == GUI_HISTORY_FAULT_TOOL_CALL_ID
-            })
+            .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
             .context("original Program receipt")?;
         let receipt: serde_json::Value = serde_json::from_str(
             &pl_provider_fixture::responses_output_text(&receipt["output"])
                 .context("Program receipt text")?,
         )?;
         let program_id = receipt["id"].as_str().context("Program task ID")?;
+        ensure!(receipt["status"] == "running" && program_id != pid);
         let reader = env
             .runtime
             .open_history_reader(&id, HISTORY_PROTOCOL_VERSION)
@@ -786,6 +804,14 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
                     continue;
                 }
                 let envelope = decode_event_envelope(event)?;
+                if !matches!(
+                    envelope.meta.state,
+                    HistoryEntityState::KnownTerminal {
+                        outcome: pl_studio_runtime::ChatTerminalOutcome::Completed
+                    }
+                ) {
+                    continue;
+                }
                 let (key, expected) = if envelope.meta.text_channel
                     == Some(pl_studio_runtime::ThreadTextChannel::Final)
                 {
@@ -812,12 +838,17 @@ async fn history_fault_fixture_records_the_process_and_program_on_the_original_t
                     .with_context(|| {
                         format!("missing result for {}: {envelope:?}", event.event_id)
                     })?;
-                ensure!(std::str::from_utf8(&bytes)?.contains(expected));
                 let kind = envelope
                     .meta
                     .tool
                     .as_ref()
                     .map_or("final", |tool| tool.name.as_str());
+                ensure!(
+                    std::str::from_utf8(&bytes)?.contains(expected),
+                    "{kind} original {} lacks the expected marker in {key} ({} bytes)",
+                    event.event_id,
+                    bytes.len()
+                );
                 ensure!(seen.insert(kind.to_owned()), "duplicated {kind} original");
             }
             ensure!(
