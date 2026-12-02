@@ -10,9 +10,19 @@ pub fn exec_definition_for_domains<'a>(
     domains: impl IntoIterator<Item = &'a str>,
 ) -> pl_agent_tool::ToolDefinition {
     let mut schema = pl_agent_tool::typed::input_schema_for::<ExecInput>();
-    let mut values: Vec<_> = domains.into_iter().map(serde_json::Value::from).collect();
-    values.push(serde_json::Value::Null);
-    schema["properties"]["domain"]["enum"] = values.into();
+    let values: Vec<_> = domains.into_iter().map(serde_json::Value::from).collect();
+    if let Some(domain) = schema["properties"]["domain"].as_object_mut() {
+        // Emit an optional string enum without `null` or `anyOf` + `default: null`
+        // so strict OpenAPI/Gemini/ACP MCP adapters accept `exec_command`.
+        domain.remove("anyOf");
+        domain.remove("default");
+        domain.insert("type".into(), json!("string"));
+        if values.is_empty() {
+            domain.remove("enum");
+        } else {
+            domain.insert("enum".into(), values.into());
+        }
+    }
     build_definition(schema)
 }
 
@@ -57,4 +67,30 @@ fn execution_schema() -> serde_json::Value {
         "targetLabel":{"type":"string"},"transport":{"type":"string"},
         "cwd":{"type":"string"}
     },"required":["domain","cwd"],"additionalProperties":false})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pl_agent_tool::InputFormat;
+
+    #[test]
+    fn exec_definition_for_domains_emits_optional_string_enum() {
+        let def = exec_definition_for_domains(["workspace", "host"]);
+        let InputFormat::JsonSchema(schema) = def.input() else {
+            panic!("expected JSON schema");
+        };
+        let domain = &schema["properties"]["domain"];
+        assert_eq!(domain["type"], "string");
+        assert_eq!(domain["enum"], json!(["workspace", "host"]));
+        assert!(domain.get("anyOf").is_none());
+        assert!(domain.get("default").is_none());
+        assert!(domain.get("description").is_some());
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("domain"))
+        );
+    }
 }

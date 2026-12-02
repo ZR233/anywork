@@ -251,9 +251,9 @@ async fn lua_program_receipts_wait_for_their_own_terminal_output() {
         let client = reqwest::Client::new();
         let url = format!("{}/responses", fixture.base_url());
         let mut body = json!({"stream":true,"input":[
-            {"type":"function_call","name":"exec","call_id":"parent","arguments":"{}"},
+            {"type":"function_call","name":"run_code","call_id":"parent","arguments":"{}"},
             {"type":"function_call_output","call_id":"parent","output":
-                json!({"taskId":"task:parent","toolName":"exec","status":"running"}).to_string()}
+                json!({"taskId":"task:parent","toolName":"run_code","status":"running"}).to_string()}
         ]});
         if content_array {
             let receipt = body["input"][1]["output"].take();
@@ -267,7 +267,7 @@ async fn lua_program_receipts_wait_for_their_own_terminal_output() {
             .as_array_mut()
             .unwrap()
             .push(json!({"role":"user","content":
-            "Task task:other for tool exec finished: Succeeded.\nterminal marker"}));
+            "Task task:other for tool run_code finished: Succeeded.\nterminal marker"}));
         let unrelated = client.post(&url).json(&body).send().await.unwrap();
         assert!(unrelated.status().is_success());
         assert!(
@@ -281,11 +281,11 @@ async fn lua_program_receipts_wait_for_their_own_terminal_output() {
             .as_array_mut()
             .unwrap()
             .push(json!({"role":"user","content":
-            format!("Task task:parent for tool exec finished: {status}.\nwrong output")}));
+            format!("Task task:parent for tool run_code finished: {status}.\nwrong output")}));
         let wrong = client.post(&url).json(&body).send().await.unwrap();
         assert_eq!(wrong.status(), reqwest::StatusCode::BAD_REQUEST);
         body["input"].as_array_mut().unwrap().last_mut().unwrap()["content"] = json!(format!(
-            "Task task:parent for tool exec finished: {status}.\nterminal marker"
+            "Task task:parent for tool run_code finished: {status}.\nterminal marker"
         ));
         assert_eq!(
             pl_provider_fixture::observed_tool_output(&body, "parent").as_deref(),
@@ -319,9 +319,9 @@ async fn chat_lua_running_receipt_returns_a_chat_wait_call() {
     .await
     .unwrap();
     let body = json!({"stream":true,"messages":[
-        {"role":"assistant","tool_calls":[{"id":"parent","type":"function","function":{"name":"exec","arguments":"{}"}}]},
+        {"role":"assistant","tool_calls":[{"id":"parent","type":"function","function":{"name":"run_code","arguments":"{}"}}]},
         {"role":"tool","tool_call_id":"parent","content":
-            json!({"taskId":"task:parent","toolName":"exec","status":"running"}).to_string()}
+            json!({"taskId":"task:parent","toolName":"run_code","status":"running"}).to_string()}
     ]});
     let reply = reqwest::Client::new()
         .post(format!("{}/chat/completions", fixture.base_url()))

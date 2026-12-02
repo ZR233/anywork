@@ -111,8 +111,7 @@ fn requested_paths_for_tool(name: &str, arguments: &serde_json::Value) -> Vec<St
     }
     match name {
         "write_stdin" => Vec::new(),
-        "write_file" | "stat_path" | "view_image" | "read_text_file" | "create_directory"
-        | "delete_path" => argument_path(arguments, "path").into_iter().collect(),
+        "view_image" => argument_path(arguments, "path").into_iter().collect(),
         "show_files" => {
             serde_json::from_value::<crate::file_display::ShowFilesInput>(arguments.clone())
                 .map(|input| {
@@ -129,10 +128,6 @@ fn requested_paths_for_tool(name: &str, arguments: &serde_json::Value) -> Vec<St
                 .unwrap_or_default()
         }
         "lsp_query" => argument_path(arguments, "filePath").into_iter().collect(),
-        "copy_path" | "move_path" => ["from", "to"]
-            .into_iter()
-            .filter_map(|key| argument_path(arguments, key))
-            .collect(),
         _ => Vec::new(),
     }
 }

@@ -401,8 +401,8 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
     )?;
     let call = calls[0];
     require(
-        call.name.as_deref() == Some("exec"),
-        "noHEAD setting call was not exec",
+        call.name.as_deref() == Some("run_code"),
+        "noHEAD setting call was not run_code",
     )?;
     let arguments: Value = serde_json::from_str(
         call.arguments
@@ -412,7 +412,7 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
     .context("decode original noHEAD setting arguments")?;
     let (index, output) = flow
         .request
-        .tool_call_output(&call_id, "exec", &arguments)?
+        .tool_call_output(&call_id, "run_code", &arguments)?
         .context("noHEAD setting has no committed output; outcome unknown")?;
     let task_id = match &output {
         ToolCallOutput::Immediate(_) => format!("task:{call_id}"),
@@ -425,7 +425,7 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
     )?;
     require(
         query.task.task_id == task_id
-            && query.task.tool_id == "exec"
+            && query.task.tool_id == "run_code"
             && query.task.status != ToolTaskStatus::Running,
         &format!(
             "noHEAD setting task {task_id} has no verified terminal status; restoration refused"
@@ -437,7 +437,7 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
             // Observe only the original committed completion; never start a
             // second waiting path after the setting owner has already failed.
             flow.request
-                .task_completion_after(index, &task_id, "exec")?
+                .task_completion_after(index, &task_id, "run_code")?
                 .context("noHEAD setting has no terminal process delivery; restoration unconfirmed/not attempted")?
                 .projection
         }

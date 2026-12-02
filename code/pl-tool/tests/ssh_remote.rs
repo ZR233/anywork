@@ -176,7 +176,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             "nested/copied.txt".to_string(),
             None,
             false,
-            pl_tool_filesystem::PathCollision::FailIfExists,
+            pl_tool::workspace_file::PathCollision::FailIfExists,
         )
         .await?;
     files
@@ -184,7 +184,7 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
             "nested/copied.txt".to_string(),
             "nested/moved.txt".to_string(),
             None,
-            pl_tool_filesystem::PathCollision::FailIfExists,
+            pl_tool::workspace_file::PathCollision::FailIfExists,
         )
         .await?;
     let processes = CommandProcessManager::new(Arc::new(host.commands().clone()));
@@ -1159,7 +1159,6 @@ root = "{workspaceRoot}/init"
         })
         .await?;
     let execution = host.execution.clone();
-    let environment = host.execution_environment.clone();
     let sample = || async {
         run_remote(
             &execution.git(),
@@ -1211,7 +1210,7 @@ root = "{workspaceRoot}/init"
                 Default::default(),
                 Some(execution.root().into()),
                 pl_tool::mcp::config::McpExecutionContext::Remote {
-                    commands: execution.commands(environment),
+                    binding: execution.clone(),
                 },
             ),
         })

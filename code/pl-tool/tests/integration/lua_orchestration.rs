@@ -215,7 +215,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
         };
         let model = host::Calls {
             calls: std::collections::VecDeque::from([(
-                "exec".into(),
+                "run_code".into(),
                 json!({"code":code,"args":{"n":7}}).to_string(),
             )]),
             requests: requests.clone(),
@@ -244,7 +244,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             )
             .with_exposure(ToolExposure::NestedOnly { parallel: true });
         let tool = pl_tool::lua::LuaTool::new();
-        let exec = prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+        let exec = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
             .unwrap()
             .attach(ToolHandle::new(tool))
             .with_nested_calls()
@@ -274,7 +274,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             .expect("nested call retained");
         let parent = deliveries
             .iter()
-            .find(|delivery| delivery.tool_id == "exec")
+            .find(|delivery| delivery.tool_id == "run_code")
             .unwrap();
         assert!(pl_tool::lua::saved_forwarded_call_ids(parent.output.details()).is_empty());
         assert!(
@@ -354,7 +354,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
 
 fn lua_registration() -> any_agent::tool::opaque::Registration {
     let tool = pl_tool::lua::LuaTool::new();
-    prepare_registration("exec", tool.definition(), ToolCallPolicy::DirectOnly)
+    prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
         .unwrap()
         .attach(ToolHandle::new(tool))
         .with_nested_calls()
@@ -434,7 +434,7 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         "lua-catalog".into(),
         DynModelSession::new(host::Calls {
             calls: [(
-                "exec".into(),
+                "run_code".into(),
                 json!({"code":code,"args":{"east":{"category":"books"},"west":{"inStock":true}}})
                     .to_string(),
             )]
@@ -512,7 +512,7 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
         panic!("only the exec result should reach the model: {results:?}");
     };
     assert!(
-        matches!(&result.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "exec")
+        matches!(&result.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "run_code")
     );
     let [ContextContent::Text { text }] = result.content.as_slice() else {
         panic!("expected selected JSON text: {:?}", result.content);
@@ -537,7 +537,7 @@ async fn real_thread_admits_more_than_256_children_under_ordinary_owner_governan
     let calls = Arc::new(AtomicUsize::new(0));
     let model = host::Calls {
         calls: std::collections::VecDeque::from([(
-            "exec".into(),
+            "run_code".into(),
             json!({"code":"for i=1,257 do tools.child({n=7}) end; return 'done'"}).to_string(),
         )]),
         requests: Default::default(),
@@ -699,7 +699,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 1,
                 response_call(
                     "probe",
-                    "exec",
+                    "run_code",
                     json!({"code":r#"
                     local ok, err = pcall(mcp.call, "mcp__fixture__read", args_json)
                     assert(not ok and tostring(err):find("frozen bindings", 1, true))
@@ -727,7 +727,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 3,
                 response_call(
                     "run",
-                    "exec",
+                    "run_code",
                     json!({"code":r#"
                     assert(json.decode(mcp.call("mcp__fixture__write", raw_args.first)) == '{"n":7}')
                     assert(json.decode(mcp.call("mcp__fixture__read", raw_args.second)) == '{"n":8}')
@@ -865,7 +865,10 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                     .iter()
                     .all(|tool| !tool["name"].as_str().unwrap().starts_with("mcp__"))
             );
-            let exec = tools.iter().find(|tool| tool["name"] == "exec").unwrap();
+            let exec = tools
+                .iter()
+                .find(|tool| tool["name"] == "run_code")
+                .unwrap();
             let bytes = serde_json::to_vec(exec).unwrap();
             assert_eq!(
                 exec_declaration.get_or_insert_with(|| bytes.clone()),
@@ -897,7 +900,7 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
         Step::prompt(RESPONSES, "Run the registered tool", 2, select("repeat")),
         Step::tool_output(RESPONSES, "repeat", "Edit authored text", 3, done("repeated")),
         Step::prompt(RESPONSES, "Run the registered tool", 4, select("revoked")),
-        Step::tool_output(RESPONSES, "revoked", "unavailableIds", 5, response_call("stale", "exec", json!({
+        Step::tool_output(RESPONSES, "revoked", "unavailableIds", 5, response_call("stale", "run_code", json!({
             "code": r#"local ok, err = pcall(function() return tools["edit_text"]("edit") end)
                 assert(not ok and tostring(err):find("frozen bindings", 1, true))
                 return "stale guidance denied""#,
@@ -1045,7 +1048,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
                             .to_string(),
                     ),
                     (
-                        "exec".into(),
+                        "run_code".into(),
                         json!({"code": r#"
                     for _, name in ipairs({"scope_direct", "scope_deferred"}) do
                         assert(not pcall(function() return tools[name]({}) end))
@@ -1140,7 +1143,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     let exec = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
-        .find(|delivery| delivery.tool_id == "exec")
+        .find(|delivery| delivery.tool_id == "run_code")
         .unwrap();
     assert_eq!(
         exec.output.data().unwrap()["output"],
@@ -1221,7 +1224,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     let thread = AgentHost::start(
         "lua-cancelled-media".into(),
         DynModelSession::new(host::Calls {
-            calls: [("exec".into(), json!({"code":code}).to_string())].into(),
+            calls: [("run_code".into(), json!({"code":code}).to_string())].into(),
             requests: Default::default(),
         }),
     )
@@ -1268,7 +1271,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
         .find(|delivery| delivery.tool_id == "gate")
         .unwrap();
     let parent = deliveries
-        .find(|delivery| delivery.tool_id == "exec")
+        .find(|delivery| delivery.tool_id == "run_code")
         .unwrap();
     assert!(matches!(child.outcome, ToolOutcome::Cancelled));
     assert!(
@@ -1300,7 +1303,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
         let code = "tools.gate({}); local ok,err=pcall(function() tools.child({n=7}) end); assert(not ok); return 'denied'";
         let model = host::Calls {
             calls: std::collections::VecDeque::from([(
-                "exec".into(),
+                "run_code".into(),
                 json!({"code":code}).to_string(),
             )]),
             requests: Default::default(),

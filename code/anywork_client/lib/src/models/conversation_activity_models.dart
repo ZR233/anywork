@@ -168,6 +168,8 @@ class ConversationActivityView {
         (tool) =>
             (tool.name == 'exec' ||
                 tool.name == 'exec_command' ||
+                tool.name == 'run_code' ||
+                tool.name == 'builtin.run_code@1' ||
                 tool.name == 'builtin.exec@2') &&
             tool.state == ThreadActivityToolState.running,
       );

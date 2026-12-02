@@ -166,7 +166,7 @@ mod tests {
 
     #[test]
     fn selection_is_exclusive_and_does_not_emit_business_calls_early() -> Result<()> {
-        let body = json!({"tools":[{"name":"exec"},{"name":"discover_tools"}]});
+        let body = json!({"tools":[{"name":"run_code"},{"name":"discover_tools"}]});
         let mut business = reply("lsp_query", json!({"operation":"hover"}));
         let mut selection = prepare(&mut business, &body, "0")?.context("selection response")?;
         let calls = frames(&mut selection)
@@ -279,7 +279,7 @@ mod tests {
         .await?;
         let result = async {
             let client = reqwest::Client::new();
-            let mut body = json!({"stream":true,"tools":[{"type":"function","name":"discover_tools"},{"type":"function","name":"exec"}],"input":[{"role":"user","content":"inspect"}]});
+            let mut body = json!({"stream":true,"tools":[{"type":"function","name":"discover_tools"},{"type":"function","name":"run_code"}],"input":[{"role":"user","content":"inspect"}]});
             let send = |body: Value| client.post(format!("{}/responses", server.base_url())).json(&body).send();
             let first = send(body.clone()).await?.error_for_status()?.text().await?;
             ensure!(first.contains("discover_tools") && !first.contains("tools["));
@@ -289,9 +289,9 @@ mod tests {
                 json!({"type":"function_call_output","call_id":id,"output":json!({"tools":[{"id":"lsp_query","topLevel":false,"lua":{"call":"tools.lsp_query(args)"}}],"unavailableIds":[]}).to_string()}),
             ]);
             let second = send(body.clone()).await?.error_for_status()?.text().await?;
-            ensure!(second.contains("lsp_query") && second.contains("hover") && second.contains("exec"));
+            ensure!(second.contains("lsp_query") && second.contains("hover") && second.contains("run_code"));
             body["input"].as_array_mut().unwrap().extend([
-                json!({"type":"function_call","name":"exec","call_id":"call","arguments":lua::arguments("lsp_query", &json!({"operation":"hover"})).to_string()}),
+                json!({"type":"function_call","name":"run_code","call_id":"call","arguments":lua::arguments("lsp_query", &json!({"operation":"hover"})).to_string()}),
                 json!({"type":"function_call_output","call_id":"call","output":"fixture hover"}),
             ]);
             let third = send(body).await?.error_for_status()?.text().await?;

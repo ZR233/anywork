@@ -351,7 +351,7 @@ ACP 任务工具由本实例的实际回执类型生成输出声明。`anywork_w
 
 宿主指令分别标明 ACP 本机目录与业务执行端、Shell、根目录及执行侧会话文件路径，要求远程操作使用上述 MCP 工具；项目指令也由原业务文件后端读取。工具输入不能选择 caller、SSH 目标或扩大工作区权限。外部代理自带的本机工具不受这些 MCP 权限约束，不能把提示词或前缀声称为沙箱。
 
-本地与 SSH 项目的文本和图片读取都通过 ACP 会话注入的标准 Host MCP。`workspace_files` 开启时，`anywork_read_text_file` 读取最多 256 KiB 的 UTF-8 文本并返回 MCP `text`。`anywork_view_image` 读取 PNG、JPEG、WebP 或 GIF，按共享媒体规则准备图片，在最多 2 MiB 的图片数据内返回含 MIME 类型的 MCP `image`。读取受会话工作区和文件权限约束，可独立于命令执行启用。两种读取在短时观察内完成时直接交付结果，超出观察时间时先交付原任务 ID，调用方可据此等待或查询。HTTP 与 stdio 共用同一结果投影，保留文本、图像及超限或格式错误等原工具结果。
+本地与 SSH 项目的图片读取通过 ACP 会话注入的标准 Host MCP 提供：`workspace_files` 开启时，`anywork_view_image` 读取 PNG、JPEG、WebP 或 GIF，按共享媒体规则准备图片，在最多 2 MiB 的图片数据内返回含 MIME 类型的 MCP `image`。工作区文本与文件检查不再额外暴露 `anywork_read_text_file`，统一使用 `anywork_exec_command`；工作区写入编辑使用 `anywork_apply_patch`。读取受会话工作区和权限约束，可独立于命令执行启用；在短时观察内完成时直接交付结果，超出观察时间时先交付原任务 ID，调用方可据此等待或查询。HTTP 与 stdio 共用同一结果投影，保留图像及超限或格式错误等原工具结果。
 
 Native 与 ACP 共用受控工作区文件后端和图片准备逻辑。Native 由其媒体所有者交付模型内容并保存历史。ACP 以标准 MCP 内容块交付文件内容，ACP 文件回调维持关闭。
 

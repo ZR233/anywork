@@ -197,7 +197,7 @@ pub fn gui_context_replay_recovery_script() -> Vec<Step> {
         let call = RealtimeToolCall {
             item_id: &first_call_id,
             call_id: &first_call_id,
-            name: "exec",
+            name: "run_code",
             arguments: replay_tool_arguments(),
         };
         let first = replay_output(
@@ -312,7 +312,7 @@ pub fn gui_context_replay_recovery_script() -> Vec<Step> {
         let call = RealtimeToolCall {
             item_id: &resume_call_id,
             call_id: &resume_call_id,
-            name: "exec",
+            name: "run_code",
             arguments: replay_tool_arguments(),
         };
         let resumed = replay_output(

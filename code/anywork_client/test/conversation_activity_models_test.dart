@@ -189,7 +189,13 @@ void main() {
     });
 
     test('isRunningExecTool matches running command tools only', () {
-      for (final name in const ['exec', 'exec_command', 'builtin.exec@2']) {
+      for (final name in const [
+        'exec',
+        'exec_command',
+        'run_code',
+        'builtin.run_code@1',
+        'builtin.exec@2',
+      ]) {
         final running = ConversationActivityView(
           identity: 'run-$name',
           kind: ConversationActivityKind.runningTool,

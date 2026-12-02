@@ -205,7 +205,7 @@ fn show_files_reply(call: &str, arguments: serde_json::Value) -> pl_provider_fix
     input["code"] =
         format!("local r={invocation}; return {{caption=r.caption, id=r.files[1].resource.id}}")
             .into();
-    support::tool_reply("exec", call, input)
+    support::tool_reply("run_code", call, input)
 }
 
 #[tokio::test]

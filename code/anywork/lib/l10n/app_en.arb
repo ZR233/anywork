@@ -3668,6 +3668,7 @@
   "timelineToolFileTypeDirectory": "Directory",
   "timelineToolFileTypeOther": "Other",
   "timelineToolNameExec": "Execute command",
+  "timelineToolNameRunCode": "Run code",
   "timelineToolNameWriteStdin": "Write standard input",
   "timelineToolNameReadSessionNote": "Read session note",
   "timelineToolNameSearchSessionNote": "Search session note",

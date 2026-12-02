@@ -616,13 +616,7 @@ fn catalog_fingerprint(
         .find(|task| {
             matches!(
                 task.tool_id.as_str(),
-                "exec_command"
-                    | "write_stdin"
-                    | "write_file"
-                    | "apply_patch"
-                    | "copy_path"
-                    | "move_path"
-                    | "delete_path"
+                "exec_command" | "write_stdin" | "apply_patch"
             )
         })
         .map(|task| &task.call_id);

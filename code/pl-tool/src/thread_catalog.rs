@@ -7,14 +7,8 @@ use pl_agent_tool::ToolDefinition;
 pub enum ThreadBuiltin {
     ViewImage,
     ShowFiles,
-    CreateDirectory,
-    DeletePath,
-    CopyPath,
-    MovePath,
     ListTasks,
     Sleep,
-    WriteFile,
-    StatPath,
     Exec,
     WriteStdin,
     File(crate::workspace_file::WorkspaceFileToolKind),
@@ -30,18 +24,10 @@ impl ThreadBuiltin {
     /// Returns the deterministic declaration for this implementation's actual input contract.
     pub fn declaration(self) -> ToolDefinition {
         match self {
-            Self::CreateDirectory => {
-                crate::workspace_file::WorkspaceMutationKind::CreateDirectory.definition()
-            }
-            Self::DeletePath => crate::workspace_file::WorkspaceMutationKind::Delete.definition(),
-            Self::CopyPath => crate::workspace_file::WorkspaceMutationKind::Copy.definition(),
-            Self::MovePath => crate::workspace_file::WorkspaceMutationKind::Move.definition(),
             Self::ListTasks => crate::task_control::ListTasksTool::declaration(),
             Self::Sleep => any_agent::control::sleep::SleepTool::declaration(),
             Self::ViewImage => crate::image::thread_view_image_tool_definition(),
             Self::ShowFiles => crate::file_display::thread_show_files_tool_definition(),
-            Self::StatPath => crate::workspace_file::thread_stat_path_tool_definition(),
-            Self::WriteFile => crate::workspace_file::thread_write_file_tool_definition(),
             Self::File(kind) => kind.definition(),
             Self::WriteStdin => crate::exec::write_stdin_definition(),
             Self::Exec => crate::exec::exec_definition(),

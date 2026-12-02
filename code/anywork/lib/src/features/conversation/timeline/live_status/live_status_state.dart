@@ -32,6 +32,7 @@ enum LiveAlertKind {
 const _liveCommandTools = {
   'exec',
   'exec_command',
+  'run_code',
   'shell',
   'write_stdin',
   'bash',

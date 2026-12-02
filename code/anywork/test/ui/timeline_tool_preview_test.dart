@@ -19,19 +19,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 const _expectedReadableText = <String, String>{
+  'builtin.run_code@1': 'local res = tools.exec_command({ command = "pwd" })',
   'builtin.exec@2': 'cargo test -p pl-core',
   'builtin.write_stdin@1': 'continue',
   'builtin.read_session_note@1': '会话约定：先验证调用方，再更新行为。',
   'builtin.search_session_note@1': '时间线工具详情由生产组件渲染。',
   'builtin.write_session_note@1': '下一步：核对窄屏布局。',
   'builtin.apply_session_note_patch@1': '核对窄屏布局',
-  'builtin.stat_path@1': 'main.dart',
-  'builtin.write_file@1': '验证了搜索结果与返回路径。',
   'builtin.apply_patch@1': '核验后的结果',
-  'builtin.create_directory@1': '/workspace/sample-project/reports',
-  'builtin.delete_path@1': 'old-index.json',
-  'builtin.copy_path@1': 'input.txt',
-  'builtin.move_path@1': 'drafts/report.md',
   'builtin.spawn_agent@1': '核对离线搜索结果的标题',
   'builtin.send_message@1': '已确认失败状态与错误正文均可见。',
   'builtin.wait@1': '已成功',
@@ -372,6 +367,15 @@ void main() {
           find.textContaining('Finished unit tests: 18 passed'),
           findsOneWidget,
         );
+      }
+      if (fixture.contract == 'builtin.run_code@1') {
+        expect(find.text('lua'), findsOneWidget);
+        expect(
+          find.textContaining('/workspace/sample-project'),
+          findsOneWidget,
+        );
+        expect(find.textContaining('nestedCallIds'), findsNothing);
+        expect(find.textContaining('modelOutputBytes'), findsNothing);
       }
       expect(tester.takeException(), isNull, reason: fixture.contract);
       await tester.pumpWidget(const SizedBox.shrink());

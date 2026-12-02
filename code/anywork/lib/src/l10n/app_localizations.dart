@@ -13785,6 +13785,12 @@ abstract class AppLocalizations {
   /// **'Execute command'**
   String get timelineToolNameExec;
 
+  /// No description provided for @timelineToolNameRunCode.
+  ///
+  /// In en, this message translates to:
+  /// **'Run code'**
+  String get timelineToolNameRunCode;
+
   /// No description provided for @timelineToolNameWriteStdin.
   ///
   /// In en, this message translates to:

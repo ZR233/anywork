@@ -8,6 +8,7 @@ import '../../../state/tool_presentation.dart';
 import '../../../widgets/timeline_activity_row.dart';
 import '../../../widgets/timeline_patch_diff_view.dart';
 import '../../../widgets/timeline_copy_path_button.dart';
+import '../../support/run_code_detail_body.dart';
 import '../../support/tool_detail_values.dart';
 import '../../tool_item_adapter.dart';
 import 'acp_tool_details_scope.dart';
@@ -121,7 +122,9 @@ class AcpToolItem extends TimelineToolItemAdapter {
 
     return TimelineToolRowSummary(
       icon: TimelineToolIcon.data(
-        acpToolKindIcon(kind),
+        hasCodeExecutionPayload(item.arguments)
+            ? Icons.code
+            : acpToolKindIcon(kind),
         activeIndicatorStyle: TimelineActivityIndicatorStyle.circularProgress,
         preserveWhenIssue: true,
       ),
@@ -155,7 +158,14 @@ class AcpToolItem extends TimelineToolItemAdapter {
     final contentBlocks =
         scope?.contentBlocksBuilder?.call(buildContext) ?? const <Widget>[];
     final hasArguments = item.arguments.trim().isNotEmpty;
-    final hasOutput = item.output.trim().isNotEmpty;
+    final isCodePayload = hasCodeExecutionPayload(item.arguments);
+    final decodedOutput = isCodePayload
+        ? decodeRunCodeOutput(item.output)
+        : null;
+    final hasOutput = isCodePayload
+        ? (decodedOutput!.output.isNotEmpty ||
+              (decodedOutput.error?.isNotEmpty ?? false))
+        : item.output.trim().isNotEmpty;
 
     if (locations.isEmpty &&
         terminals.isEmpty &&
@@ -222,12 +232,21 @@ class AcpToolItem extends TimelineToolItemAdapter {
               diffs.isNotEmpty ||
               contentBlocks.isNotEmpty)
             const SizedBox(height: 8),
-          StudioCodeBlock(
-            text: item.arguments,
-            language: l10n.timelineToolArguments,
-            horizontalScroll: false,
-            backgroundColor: nestedCardColor,
-          ),
+          if (isCodePayload)
+            RunCodeDetailBody(
+              arguments: item.arguments,
+              showOutput: false,
+              includeError: false,
+              codeBackgroundColor: nestedCardColor,
+              outputBackgroundColor: nestedCardColor,
+            )
+          else
+            StudioCodeBlock(
+              text: item.arguments,
+              language: l10n.timelineToolArguments,
+              horizontalScroll: false,
+              backgroundColor: nestedCardColor,
+            ),
         ],
         if (hasOutput) ...[
           if (locations.isNotEmpty ||
@@ -236,12 +255,20 @@ class AcpToolItem extends TimelineToolItemAdapter {
               contentBlocks.isNotEmpty ||
               hasArguments)
             const SizedBox(height: 8),
-          StudioCodeBlock(
-            text: item.output,
-            language: l10n.timelineToolOutput,
-            horizontalScroll: false,
-            backgroundColor: nestedCardColor,
-          ),
+          if (isCodePayload)
+            RunCodeDetailBody(
+              output: item.output,
+              showCode: false,
+              codeBackgroundColor: nestedCardColor,
+              outputBackgroundColor: nestedCardColor,
+            )
+          else
+            StudioCodeBlock(
+              text: item.output,
+              language: l10n.timelineToolOutput,
+              horizontalScroll: false,
+              backgroundColor: nestedCardColor,
+            ),
         ],
       ],
     );

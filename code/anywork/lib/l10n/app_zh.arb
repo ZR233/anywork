@@ -3141,6 +3141,7 @@
   "timelineToolFileTypeDirectory": "目录",
   "timelineToolFileTypeOther": "其他",
   "timelineToolNameExec": "执行命令",
+  "timelineToolNameRunCode": "运行代码",
   "timelineToolNameWriteStdin": "写入标准输入",
   "timelineToolNameReadSessionNote": "读取会话笔记",
   "timelineToolNameSearchSessionNote": "搜索会话笔记",

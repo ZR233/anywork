@@ -1,6 +1,5 @@
 #[cfg(test)]
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use super::super::{ConfigPaths, McpCatalogResource, McpDocumentError};
 use super::{ConfigRuntime, ConfigRuntimeResult, config_runtime_poisoned};
@@ -70,7 +69,7 @@ impl ConfigRuntime {
         scope: &McpScope,
         workspace_root: &std::path::Path,
         host_base_cwd: &std::path::Path,
-        remote_commands: Option<Arc<pl_tool::command::ExecutorCommandBackend>>,
+        remote_binding: Option<pl_tool::command::WorkspaceExecutionBinding>,
     ) -> ConfigRuntimeResult<BTreeMap<String, super::super::ResolvedThreadMcpServer>> {
         let _command = self
             .command_lock
@@ -83,7 +82,7 @@ impl ConfigRuntime {
             scope,
             workspace_root,
             host_base_cwd,
-            remote_commands,
+            remote_binding,
         )?)
     }
 
@@ -93,7 +92,7 @@ impl ConfigRuntime {
         scope: &McpScope,
         workspace_root: &std::path::Path,
         host_base_cwd: &std::path::Path,
-        remote_commands: Option<Arc<pl_tool::command::ExecutorCommandBackend>>,
+        remote_binding: Option<pl_tool::command::WorkspaceExecutionBinding>,
     ) -> ConfigRuntimeResult<super::super::mcp_resource::ResolvedThreadMcpSnapshot> {
         let _command = self
             .command_lock
@@ -116,7 +115,7 @@ impl ConfigRuntime {
             scope,
             workspace_root,
             host_base_cwd,
-            remote_commands,
+            remote_binding,
         )?)
     }
 

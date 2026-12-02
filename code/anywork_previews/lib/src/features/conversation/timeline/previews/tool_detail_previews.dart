@@ -110,6 +110,8 @@ Widget toolDetailPreviewMediaSlot(TimelineToolPresentation item) {
   );
 }
 
+@Preview(name: '工具展开 / run_code', group: '工具详情', size: Size(960, 640))
+Widget runCodeToolDetailPreview() => _tool('builtin.run_code@1');
 @Preview(name: '工具展开 / exec', group: '工具详情', size: Size(960, 640))
 Widget execToolDetailPreview() => _tool('builtin.exec@2');
 @Preview(name: '工具展开 / exec 失败与退出码', group: '工具详情', size: Size(960, 640))
@@ -173,21 +175,8 @@ Widget writeSessionNoteToolDetailPreview() =>
 )
 Widget applySessionNotePatchToolDetailPreview() =>
     _tool('builtin.apply_session_note_patch@1');
-@Preview(name: '工具展开 / stat_path', group: '工具详情', size: Size(960, 640))
-Widget statPathToolDetailPreview() => _tool('builtin.stat_path@1');
-@Preview(name: '工具展开 / write_file', group: '工具详情', size: Size(960, 640))
-Widget writeFileToolDetailPreview() => _tool('builtin.write_file@1');
 @Preview(name: '工具展开 / apply_patch', group: '工具详情', size: Size(960, 640))
 Widget applyPatchToolDetailPreview() => _tool('builtin.apply_patch@1');
-@Preview(name: '工具展开 / create_directory', group: '工具详情', size: Size(960, 640))
-Widget createDirectoryToolDetailPreview() =>
-    _tool('builtin.create_directory@1');
-@Preview(name: '工具展开 / delete_path', group: '工具详情', size: Size(960, 640))
-Widget deletePathToolDetailPreview() => _tool('builtin.delete_path@1');
-@Preview(name: '工具展开 / copy_path', group: '工具详情', size: Size(960, 640))
-Widget copyPathToolDetailPreview() => _tool('builtin.copy_path@1');
-@Preview(name: '工具展开 / move_path', group: '工具详情', size: Size(960, 640))
-Widget movePathToolDetailPreview() => _tool('builtin.move_path@1');
 @Preview(name: '工具展开 / spawn_agent', group: '工具详情', size: Size(960, 640))
 Widget spawnAgentToolDetailPreview() => _tool('builtin.spawn_agent@1');
 @Preview(name: '工具展开 / send_message', group: '工具详情', size: Size(960, 640))
@@ -491,8 +480,8 @@ Widget expandedWorkGroupScrollToolPreview() => _toolHost(
       children: [
         for (final fixture in [
           toolDetailPreviewFixtures.first,
-          toolDetailPreviewFixtures[19],
-          toolDetailPreviewFixtures[33],
+          _fixture('builtin.exec@2'),
+          toolDetailPreviewFixtures.last,
         ])
           TimelineToolItemView(
             item: fixture.toPresentation('preview-group-${fixture.name}'),

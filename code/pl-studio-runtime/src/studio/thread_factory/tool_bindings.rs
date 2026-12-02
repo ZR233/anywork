@@ -42,17 +42,7 @@ impl ToolBinding {
     ) -> Option<any_agent::tool::opaque::Registration> {
         let workspace_only = matches!(
             registration.tool_id(),
-            "stat_path"
-                | "write_file"
-                | "create_directory"
-                | "delete_path"
-                | "copy_path"
-                | "move_path"
-                | "show_files"
-                | "view_image"
-                | "skills_list"
-                | "skill_view"
-                | "skill_manage"
+            "show_files" | "view_image" | "skills_list" | "skill_view" | "skill_manage"
         ) || registration.tool_id().starts_with("git_")
             || registration.tool_id().starts_with("lsp_");
         if workspace_only && self.workspace_unavailable {

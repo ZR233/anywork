@@ -3912,7 +3912,7 @@ impl<'a> RealtimeToolCall<'a> {
         let arguments: Value =
             serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
         Self {
-            name: "exec",
+            name: "run_code",
             arguments: lua::arguments(name, &arguments).to_string(),
             ..self
         }
@@ -3922,7 +3922,7 @@ impl<'a> RealtimeToolCall<'a> {
     pub fn program_background(self, name: &str) -> Self {
         let arguments = serde_json::from_str(&self.arguments).expect("fixture JSON arguments");
         Self {
-            name: "exec",
+            name: "run_code",
             arguments: lua::background_arguments(name, &arguments).to_string(),
             ..self
         }
@@ -5455,8 +5455,8 @@ fn tool_images_pending(
             immediate_media.push(position);
         } else {
             let task_id = running_task_id(body, &image.call_id)?;
-            let lua = call_tool_name(body, &image.call_id) == Some("exec");
-            let tool = if lua { "exec" } else { "view_image" };
+            let lua = call_tool_name(body, &image.call_id) == Some("run_code");
+            let tool = if lua { "run_code" } else { "view_image" };
             let prefix = format!("Task {task_id} for tool {tool} finished: ");
             let deliveries = items
                 .iter()
@@ -5614,7 +5614,7 @@ fn tool_delivery_contains(body: &Value, call_id: &str, tool_id: &str, marker: &s
 }
 
 fn tool_running_receipt(call_id: &str) -> String {
-    json!({"taskId": format!("task:{call_id}"), "toolName": "exec", "status": "running"})
+    json!({"taskId": format!("task:{call_id}"), "toolName": "run_code", "status": "running"})
         .to_string()
 }
 
