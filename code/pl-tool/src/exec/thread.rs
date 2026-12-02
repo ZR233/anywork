@@ -1,6 +1,4 @@
 //! Command execution through the opaque Thread contract.
-#[cfg(test)]
-use std::time::Duration;
 use std::{fmt, future::Future, sync::Arc};
 
 use any_agent::context::{ContextContent, OpaquePayload, ResourceReference};
@@ -574,6 +572,7 @@ fn safe_identity(id: &str) -> String {
 mod archive_tests {
     use super::*;
     use crate::command::{CommandCaptureStream, ExecutorCommandBackend};
+    use std::time::Duration;
 
     #[derive(Debug)]
     struct Archive;
