@@ -837,17 +837,22 @@ void main() {
             ),
           ),
         );
-        harness.update(
-          const AcpAgentMessageChunkView(
-            AcpContentChunkView(
-              content: AcpEmbeddedResourceView(
-                resource: AcpTextResourceContentsView(
-                  uri: 'file:///docs/notes.md',
-                  mimeType: 'text/markdown',
-                  text: '# Temporary notes',
+        harness.entry(
+          AcpMessageEntryChangeView(
+            index: 0,
+            part: 0,
+            kind: AcpEntryKindView.text,
+            chunks: const [
+              AcpContentChunkView(
+                content: AcpEmbeddedResourceView(
+                  resource: AcpTextResourceContentsView(
+                    uri: 'file:///docs/notes.md',
+                    mimeType: 'text/markdown',
+                    text: '# Temporary notes',
+                  ),
                 ),
               ),
-            ),
+            ],
           ),
         );
         await tester.pumpAndSettle();
@@ -1188,17 +1193,22 @@ void main() {
             ],
           ),
         );
-        harness.update(
-          const AcpAgentMessageChunkView(
-            AcpContentChunkView(
-              content: AcpEmbeddedResourceView(
-                resource: AcpTextResourceContentsView(
-                  uri: 'file:///docs/spec.md',
-                  mimeType: 'text/markdown',
-                  text: '# Spec Preview\n\nOpened inside unified sidebar.',
+        harness.entry(
+          AcpMessageEntryChangeView(
+            index: 0,
+            part: 0,
+            kind: AcpEntryKindView.text,
+            chunks: const [
+              AcpContentChunkView(
+                content: AcpEmbeddedResourceView(
+                  resource: AcpTextResourceContentsView(
+                    uri: 'file:///docs/spec.md',
+                    mimeType: 'text/markdown',
+                    text: '# Spec Preview\n\nOpened inside unified sidebar.',
+                  ),
                 ),
               ),
-            ),
+            ],
           ),
         );
         await tester.pumpAndSettle();

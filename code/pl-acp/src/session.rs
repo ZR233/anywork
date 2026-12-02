@@ -1,4 +1,4 @@
-//! 单个 ACP 业务会话；不启动进程、不保存历史。
+//! 单个 ACP 业务会话；内容随实例驻留内存，历史由对端 Load 提供。
 //!
 //! [`channel`] 在发出 open 请求前交付观察入口。宿主必须恰好一次运行 [`Driver::run`]，
 //! 自行 spawn/join 该 future，并拥有 OS 进程、stderr 和最终回收。句柄方法只等待该命令的
@@ -13,7 +13,7 @@ use std::time::SystemTime;
 
 use agent_client_protocol::schema::{MaybeUndefined, ProtocolVersion};
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{Agent, JsonRpcMessage, JsonRpcResponse};
+use agent_client_protocol::{Agent, JsonRpcMessage};
 #[cfg(test)]
 use agent_client_protocol::{ByteStreams, Client};
 use sha2::{Digest, Sha256};
@@ -30,7 +30,9 @@ use crate::auth::{AsyncRead, AsyncWrite};
 pub use agent_client_protocol::v1::schema;
 use schema::*;
 
+mod entries;
 mod observe;
+pub use entries::{EntryChange, EntryKind};
 pub use observe::{Event, Gap, Observer};
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(1);
@@ -264,6 +266,8 @@ pub struct Snapshot {
     pub session_id: Option<SessionId>,
     pub capabilities: AgentCapabilities,
     pub ready: bool,
+    /// The actual open request was Resume, which supplies no earlier history.
+    pub resumed_without_history: bool,
     pub closing: bool,
     pub config_pending: bool,
     pub config_options: Option<Vec<SessionConfigOption>>,
@@ -313,9 +317,21 @@ fn deliver<T>(slot: &ReplySlot<T>, result: Result<T, Error>) {
     }
 }
 
+struct PromptContent {
+    user: Vec<ContentBlock>,
+    host: Vec<ContentBlock>,
+}
+
+impl PromptContent {
+    fn validate(&self, capabilities: &PromptCapabilities) -> Result<(), Error> {
+        validate_content(capabilities, &self.user)?;
+        validate_content(capabilities, &self.host)
+    }
+}
+
 enum Command {
-    Submit(Vec<ContentBlock>, Reply<RunId>),
-    Replace(RunId, Vec<ContentBlock>, Reply<RunId>),
+    Submit(PromptContent, Reply<RunId>),
+    Replace(RunId, PromptContent, Reply<RunId>),
     Interrupt(RunId, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
     Mode(SessionModeId, Reply<()>),
@@ -430,13 +446,41 @@ impl Session {
 
     /// 接纳一次新 prompt；仅真实 PromptResponse/error 完成运行。
     pub async fn submit(&self, content: Vec<ContentBlock>) -> Result<RunId, Error> {
-        self.call(|reply| Command::Submit(content, reply)).await
+        self.submit_with_host_context(content, Vec::new()).await
+    }
+
+    /// Send the host prefix and user input in one prompt. The local entry contains user input.
+    pub async fn submit_with_host_context(
+        &self,
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+    ) -> Result<RunId, Error> {
+        let prompt = PromptContent {
+            user: content,
+            host: host_context,
+        };
+        self.call(|reply| Command::Submit(prompt, reply)).await
     }
 
     /// 取消指定运行，等待真实终态，再发出一个替换输入。第二个替换返回 Busy。
     /// 丢弃等待 future 不撤回已接纳的替换；不会重发输入。
     pub async fn replace(&self, run: RunId, content: Vec<ContentBlock>) -> Result<RunId, Error> {
-        self.call(|reply| Command::Replace(run, content, reply))
+        self.replace_with_host_context(run, content, Vec::new())
+            .await
+    }
+
+    /// Replace a running prompt with frozen user input and its host prefix.
+    pub async fn replace_with_host_context(
+        &self,
+        run: RunId,
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+    ) -> Result<RunId, Error> {
+        let prompt = PromptContent {
+            user: content,
+            host: host_context,
+        };
+        self.call(|reply| Command::Replace(run, prompt, reply))
             .await
     }
 
@@ -482,8 +526,8 @@ impl Session {
         !state.finished && state.events.gap().is_none()
     }
 
-    /// Reattach only after observation loss. The returned snapshot and initial
-    /// events describe one cut of the live state. No transcript is replayed.
+    /// Reattach only after observation loss. Replacement content and the latest
+    /// completion at the snapshot cut precede Ready and subsequent live events.
     pub fn reobserve(&self) -> Result<Option<(Observer, Snapshot)>, Error> {
         let mut state = lock(&self.state);
         let id = state.ready()?;
@@ -491,35 +535,23 @@ impl Session {
             return Ok(None);
         }
         state.lose_observation();
-        let (events, observer) = observe::channel();
-        state.events = events;
         state.observation_lost = false;
         if let Some(active) = state.active.as_mut().filter(|active| !active.cancelling) {
             // New interactions may use this window. Claims from the old window stay cancelled.
             active.input_lifetime = CancellationToken::new();
         }
-        let snapshot = state.snapshot();
-        let initialized = InitializeResponse::new(ProtocolVersion::V1)
-            .agent_info(snapshot.server_info.clone())
-            .agent_capabilities(snapshot.capabilities.clone());
-        let size = initialized
-            .into_json("initialize")
-            .map(|value| value.to_string().len());
-        state.emit(
-            Event::Initialized {
-                capabilities: Box::new(snapshot.capabilities.clone()),
-                server_info: snapshot.server_info.clone(),
-            },
-            size,
-        );
+        let initialized = Event::Initialized {
+            capabilities: Box::new(state.capabilities.clone()),
+            server_info: state.server_info.clone(),
+        };
         let response = NewSessionResponse::new(id)
-            .config_options(snapshot.config_options.clone())
-            .modes(snapshot.modes.clone());
-        let size = response
-            .clone()
-            .into_json("session/new")
-            .map(|value| value.to_string().len());
-        state.emit(Event::Ready(response), size);
+            .config_options(state.config_options.clone())
+            .modes(state.modes.clone());
+        // A released observation may have lost the submit reply or the terminal
+        // frame. The owner's last_completed is the same fact used by the snapshot.
+        let completed = state.last_completed.clone();
+        let observer = state.events.reobserve(initialized, completed, response);
+        let snapshot = state.snapshot();
         state.wake.notify_one();
         Ok(Some((observer, snapshot)))
     }
@@ -624,8 +656,18 @@ fn unix_seconds() -> i64 {
 
 /// 必须先取得 Observer，再启动 driver，才能看到 Load 响应前的历史回放。
 pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
+    make_channel(request, observe::channel())
+}
+
+pub(crate) fn probe_channel(request: OpenRequest) -> (Session, Observer, Driver) {
+    make_channel(request, observe::probe_channel())
+}
+
+fn make_channel(
+    request: OpenRequest,
+    (events, observer): (observe::Sender, Observer),
+) -> (Session, Observer, Driver) {
     let (tx, commands) = mpsc::channel(16);
-    let (events, observer) = observe::channel();
     let (opened, open_result) = watch::channel(None);
     let (completion_changes, completion_receiver) = watch::channel(0);
     let (title_changes, title_receiver) = watch::channel(None);
@@ -638,6 +680,8 @@ pub fn channel(request: OpenRequest) -> (Session, Observer, Driver) {
         instance: NEXT_INSTANCE.fetch_add(1, Ordering::Relaxed),
         session_id,
         ready: false,
+        accepting_updates: false,
+        resumed_without_history: false,
         finished: false,
         opened,
         initialized: None,
@@ -789,6 +833,7 @@ struct Permission {
     run: RunId,
     options: Vec<PermissionOptionId>,
     responder: Responder<RequestPermissionResponse>,
+    position: usize,
     _bytes: OwnedSemaphorePermit,
 }
 
@@ -796,6 +841,8 @@ pub(crate) struct State {
     pub(crate) instance: u64,
     pub(crate) session_id: Option<SessionId>,
     ready: bool,
+    accepting_updates: bool,
+    resumed_without_history: bool,
     pub(crate) finished: bool,
     // DriverLifetime settles pending open and closes completion/title/events even when
     // Session retains this original State after the driver exits or is cancelled.
@@ -816,7 +863,7 @@ pub(crate) struct State {
     permission_sequence: u64,
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
-    replacement: Option<(Vec<ContentBlock>, Reply<RunId>)>,
+    replacement: Option<(PromptContent, Reply<RunId>)>,
     config_pending: bool,
     config_reply: Option<ReplySlot<()>>,
     list_reply: Option<ReplySlot<ListSessionsResponse>>,
@@ -885,10 +932,20 @@ impl State {
     }
 
     fn finish_driver(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.settle_open(Err(Error::Closed));
+        let failure = match self.opened.borrow().as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if let Some(error) = failure {
+            self.emit(Event::Failed(error));
+        }
         self.finished = true;
         self.closing = true;
         self.ready = false;
-        self.settle_open(Err(Error::Closed));
         self.cancel_prompt_input();
         self.cancel_permissions();
         if let Some(reply) = self.config_reply.take() {
@@ -927,6 +984,7 @@ impl State {
             session_id: self.session_id.clone(),
             capabilities: self.capabilities.clone(),
             ready: self.ready,
+            resumed_without_history: self.resumed_without_history,
             closing: self.closing,
             config_pending: self.config_pending,
             config_options: self.config_options.clone(),
@@ -955,7 +1013,10 @@ impl State {
     }
 
     pub(crate) fn update(&mut self, notification: SessionNotification) {
-        if self.finished || self.session_id.as_ref() != Some(&notification.session_id) {
+        if self.finished
+            || !self.accepting_updates
+            || self.session_id.as_ref() != Some(&notification.session_id)
+        {
             return;
         }
         let mut text_performance = None;
@@ -1063,8 +1124,10 @@ impl State {
             }
             _ => {}
         }
-        let size = message_size(&notification);
-        self.emit(Event::Update(notification, text_performance), size);
+        self.events.update(notification, text_performance);
+        if self.events.gap().is_some() {
+            self.lose_observation();
+        }
     }
 
     pub(crate) fn setup(
@@ -1077,10 +1140,6 @@ impl State {
         match result {
             Ok(response) => {
                 // New acquires its real ID only here, in the ordered result callback.
-                let size = response
-                    .clone()
-                    .into_json("session/new")
-                    .map(|v| v.to_string().len());
                 self.session_id = Some(response.session_id.clone());
                 self.config_options = response.config_options.clone();
                 self.modes = response.modes.clone();
@@ -1092,7 +1151,7 @@ impl State {
                     return;
                 }
                 self.settle_open(Ok(response.session_id.clone()));
-                self.emit(Event::Ready(response), size);
+                self.emit(Event::Ready(response));
             }
             Err(error) => self.fail_open(error.into()),
         }
@@ -1103,19 +1162,16 @@ impl State {
         if self.finished {
             return;
         }
+        self.accepting_updates = false;
         self.settle_open(Err(error.clone()));
-        let size = match &error {
-            Error::Rpc(error) => rpc_error_size(error),
-            Error::Preparation(message) => message.len().saturating_add(256),
-            _ => 256,
-        };
-        self.emit(Event::Failed(error.clone()), Ok(size));
-        self.reason = Some(ExitReason::OpenFailed(error));
+        self.reason.get_or_insert(ExitReason::OpenFailed(error));
+        self.close_done = true;
         self.wake.notify_one();
     }
 
     fn cancel_permissions(&mut self) {
         for permission in self.permissions.drain(..) {
+            self.events.retire_permission(permission.position);
             if let Err(error) = permission.responder.respond(RequestPermissionResponse::new(
                 RequestPermissionOutcome::Cancelled,
             )) {
@@ -1135,13 +1191,10 @@ impl State {
         }
     }
 
-    fn emit(&mut self, event: Event, size: Result<usize, agent_client_protocol::Error>) -> bool {
-        let delivered = self.events.send(event, size);
-        if self.events.gap().is_some() {
+    fn emit(&mut self, event: Event) {
+        if self.events.send(event, None).is_none() {
             self.lose_observation();
-            return false;
         }
-        delivered
     }
 
     fn reply_permission(
@@ -1231,8 +1284,8 @@ impl State {
             return;
         }
 
-        // Only IDs (not tool-call content or option labels) are retained after delivery.
-        // Charge the retained vector, ID bytes, responder identity and fixed record storage.
+        // The responder holds the option IDs until an answer. The same budget also
+        // covers the rest of the request for as long as it is queued for observation.
         let options: Vec<_> = request
             .options
             .iter()
@@ -1242,26 +1295,35 @@ impl State {
             agent_client_protocol::RawJsonRpcId::Str(id) => id.len(),
             _ => 0,
         };
-        let bytes = options.iter().fold(
-            std::mem::size_of::<Permission>()
-                .saturating_add(
-                    options
-                        .capacity()
-                        .saturating_mul(std::mem::size_of::<PermissionOptionId>()),
-                )
-                .saturating_add(responder.method().len())
-                .saturating_add(identity_bytes),
-            |bytes, option| bytes.saturating_add(option.0.len()),
-        );
-        let permit = if bytes <= PERMISSION_BYTES {
-            self.permission_bytes
+        let option_bytes = options
+            .iter()
+            .fold(0usize, |bytes, option| bytes.saturating_add(option.0.len()));
+        let retained = std::mem::size_of::<Permission>()
+            .saturating_add(
+                options
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<PermissionOptionId>()),
+            )
+            .saturating_add(responder.method().len())
+            .saturating_add(identity_bytes)
+            .saturating_add(option_bytes);
+        let permits = message_size(&request).ok().and_then(|size| {
+            let queued = size
+                .saturating_sub(option_bytes)
+                .saturating_add(std::mem::size_of::<Event>());
+            let total = retained.saturating_add(queued);
+            if total > PERMISSION_BYTES {
+                return None;
+            }
+            let mut permit = self
+                .permission_bytes
                 .clone()
-                .try_acquire_many_owned(bytes as u32)
-                .ok()
-        } else {
-            None
-        };
-        let Some(permit) = permit else {
+                .try_acquire_many_owned(total as u32)
+                .ok()?;
+            let delivery = permit.split(queued).expect("queued permission budget");
+            Some((permit, delivery))
+        });
+        let Some((permit, delivery)) = permits else {
             self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
             return;
         };
@@ -1270,17 +1332,21 @@ impl State {
             instance: self.instance,
             sequence: self.permission_sequence,
         };
-        let size = message_size(&request);
-        if self.emit(Event::Permission { id, request }, size) {
+        if let Some(position) = self
+            .events
+            .send(Event::Permission { id, request }, Some(delivery))
+        {
             self.permissions.push(Permission {
                 id,
                 run,
                 options,
                 responder,
+                position,
                 _bytes: permit,
             });
             self.publish_activity();
         } else {
+            self.lose_observation();
             self.reply_permission(responder, RequestPermissionOutcome::Cancelled);
         }
     }
@@ -1290,13 +1356,6 @@ fn message_size(message: &impl JsonRpcMessage) -> Result<usize, agent_client_pro
     message
         .to_untyped_message()
         .map(|value| value.params.to_string().len())
-}
-
-fn rpc_error_size(error: &agent_client_protocol::Error) -> usize {
-    // JSON string escaping can expand each input byte to at most six bytes.
-    256usize
-        .saturating_add(error.message.len().saturating_mul(6))
-        .saturating_add(error.data.as_ref().map_or(0, |data| data.to_string().len()))
 }
 
 impl Driver {
@@ -1351,14 +1410,6 @@ impl Driver {
         if !state.ready && !matches!(state.reason, Some(ExitReason::OpenFailed(_))) {
             let error = failure.unwrap_or(Error::Closed);
             state.settle_open(Err(error.clone()));
-            state.emit(
-                Event::Failed(error.clone()),
-                Ok(match &error {
-                    Error::Rpc(error) => rpc_error_size(error),
-                    Error::Preparation(message) => message.len().saturating_add(256),
-                    _ => 256,
-                }),
-            );
             if state.reason.is_none() {
                 state.reason = Some(ExitReason::OpenFailed(error));
             }
@@ -1398,12 +1449,6 @@ impl Driver {
                 if let Some(initialize) = owner.initialized.take() {
                     match initialize {
                         Ok(initialize) if initialize.protocol_version == ProtocolVersion::V1 => {
-                            // Conservatively charge the complete official initialize response,
-                            // including every capability and its metadata, to the original window.
-                            let size = initialize
-                                .clone()
-                                .into_json("initialize")
-                                .map(|value| value.to_string().len());
                             owner.auth_methods =
                                 crate::auth::declared_methods(&initialize.auth_methods);
                             owner.server_info = initialize.agent_info;
@@ -1419,13 +1464,11 @@ impl Driver {
                             } else if !owner.closing {
                                 let capabilities = owner.capabilities.clone();
                                 let server_info = owner.server_info.clone();
-                                owner.emit(
-                                    Event::Initialized {
-                                        capabilities: Box::new(capabilities.clone()),
-                                        server_info,
-                                    },
-                                    size,
-                                );
+                                owner.emit(Event::Initialized {
+                                    capabilities: Box::new(capabilities.clone()),
+                                    server_info,
+                                });
+                                owner.accepting_updates = true;
                                 prepare_capabilities = Some(capabilities);
                             } else {
                                 owner.close_done = true;
@@ -1494,7 +1537,10 @@ impl Driver {
                     begin_close(&connection, &mut lock(&state));
                 }
                 () = connection.incoming_closed() => {
-                    lock(&state).reason = Some(ExitReason::IncomingClosed);
+                    let mut owner = lock(&state);
+                    if !matches!(owner.reason, Some(ExitReason::OpenFailed(_))) {
+                        owner.reason = Some(ExitReason::IncomingClosed);
+                    }
                     break;
                 }
                 () = wake.notified() => {}
@@ -1576,7 +1622,7 @@ impl Driver {
                 if owner.capabilities.session_capabilities.resume.is_some() =>
             {
                 let id = id.clone();
-                connection
+                let result = connection
                     .prepare_request(
                         ResumeSessionRequest::new(id.clone(), cwd)
                             .mcp_servers(setup.mcp_servers)
@@ -1593,7 +1639,9 @@ impl Driver {
                             }),
                         );
                         Ok(())
-                    })
+                    });
+                owner.resumed_without_history = result.is_ok();
+                result
             }
             _ => {
                 owner.fail_open(Error::Unsupported);
@@ -1654,7 +1702,7 @@ impl Driver {
                     if owner.replacement.is_some() {
                         return Err(Error::Busy);
                     }
-                    validate_content(&owner.capabilities.prompt_capabilities, &content)?;
+                    content.validate(&owner.capabilities.prompt_capabilities)?;
                     cancel(connection, owner, run)
                 });
                 match result {
@@ -1739,13 +1787,15 @@ fn start_prompt(
     connection: &ConnectionTo<Agent>,
     state: &Shared,
     owner: &mut State,
-    mut content: Vec<ContentBlock>,
+    prompt: PromptContent,
 ) -> Result<RunId, Error> {
     let session_id = owner.ready()?;
     if owner.active.is_some() {
         return Err(Error::Busy);
     }
-    validate_content(&owner.capabilities.prompt_capabilities, &content)?;
+    prompt.validate(&owner.capabilities.prompt_capabilities)?;
+    let user_entry = prompt.user.clone();
+    let mut content = prompt.host;
     if let Some(instructions) = &owner.prompt_instructions {
         content.insert(
             0,
@@ -1755,6 +1805,7 @@ fn start_prompt(
             ),
         );
     }
+    content.extend(prompt.user);
     owner.next_run += 1;
     let id = RunId {
         instance: owner.instance,
@@ -1790,9 +1841,9 @@ fn start_prompt(
         tool_name_bytes: 0,
     });
     let state = state.clone();
-    let result = connection
-        .prepare_request(PromptRequest::new(session_id, content))
-        .on_receiving_result(async move |result| {
+    let request = connection.prepare_request(PromptRequest::new(session_id, content));
+    let result = owner.events.publish_prompt(user_entry, || {
+        request.on_receiving_result(async move |result| {
             let mut owner = lock(&state);
             if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
                 let active = owner.active.take().expect("matched run");
@@ -1842,16 +1893,7 @@ fn start_prompt(
                     text_performance,
                     successful_prompt_window,
                 };
-                let size = completed
-                    .result
-                    .clone()
-                    .map(|r| {
-                        r.into_json("session/prompt")
-                            .map(|value| value.to_string().len())
-                    })
-                    .unwrap_or_else(|error| Ok(rpc_error_size(&error)))
-                    .map(|size| size + completed.summary.len());
-                owner.emit(Event::Completed(completed.clone()), size);
+                owner.emit(Event::Completed(completed.clone()));
                 let sequence = completed.completion_sequence;
                 owner.last_completed = Some(completed);
                 if let Some(changes) = &owner.completion_changes {
@@ -1860,7 +1902,8 @@ fn start_prompt(
                 owner.wake.notify_one();
             }
             Ok(())
-        });
+        })
+    });
     if let Err(error) = result {
         owner.active = None;
         return Err(error.into());
@@ -1938,6 +1981,7 @@ fn answer_permission(
         return Err(Error::InvalidOption);
     }
     let permission = owner.permissions.remove(index);
+    owner.events.retire_permission(permission.position);
     owner.publish_activity();
     permission
         .responder
@@ -2014,11 +2058,7 @@ impl Driver {
                 if let Ok(response) = &result {
                     owner.config_options = Some(response.config_options.clone());
                     owner.updated_at = Some(unix_seconds());
-                    let size = response
-                        .clone()
-                        .into_json("session/set_config_option")
-                        .map(|v| v.to_string().len());
-                    owner.emit(Event::Configured(response.clone()), size);
+                    owner.emit(Event::Configured(response.clone()));
                 }
                 deliver(&callback_reply, result.map(|_| ()).map_err(Error::from));
                 Ok(())
@@ -2079,8 +2119,7 @@ impl Driver {
                 {
                     modes.current_mode_id = id.clone();
                     owner.updated_at = Some(unix_seconds());
-                    let size = Ok(id.to_string().len());
-                    owner.emit(Event::ModeSet(id), size);
+                    owner.emit(Event::ModeSet(id));
                 }
                 deliver(&callback_reply, result.map(|_| ()).map_err(Error::from));
                 Ok(())
@@ -2265,6 +2304,7 @@ mod tests {
         session: Session,
         observer: Observer,
         initialized: bool,
+        page: VecDeque<SessionNotification>,
         driver: tokio::task::JoinHandle<Exit>,
         peer: tokio::task::JoinHandle<Result<(), RpcError>>,
         state: PeerShared,
@@ -2450,6 +2490,7 @@ mod tests {
                 session,
                 observer,
                 initialized: false,
+                page: VecDeque::new(),
                 driver,
                 peer,
                 state,
@@ -2472,11 +2513,8 @@ mod tests {
             .expect("peer received expected real SDK request");
         }
 
-        async fn event(&mut self) -> Event {
-            let event = tokio::time::timeout(Duration::from_secs(5), self.observer.recv())
-                .await
-                .unwrap()
-                .unwrap();
+        async fn frame(&mut self) -> Event {
+            let event = receive(&mut self.observer).await;
             if matches!(event, Event::Initialized { .. }) {
                 assert!(
                     !self.initialized,
@@ -2485,6 +2523,29 @@ mod tests {
                 self.initialized = true;
             }
             event
+        }
+
+        async fn event(&mut self) -> Event {
+            loop {
+                let event = self.event_including_samples().await;
+                if !matches!(event, Event::TextPerformance(_)) {
+                    return event;
+                }
+            }
+        }
+
+        // Existing protocol-control tests read individual remote text/tool changes.
+        // Tests of the entry contract use frame() and assert the actual positions.
+        async fn event_including_samples(&mut self) -> Event {
+            while self.page.is_empty() {
+                match self.frame().await {
+                    Event::EntryPage { changes } => {
+                        self.page.extend(remote_display_updates(changes))
+                    }
+                    event => return event,
+                }
+            }
+            Event::Update(self.page.pop_front().expect("nonempty content page"), None)
         }
 
         async fn ready(&mut self) -> NewSessionResponse {
@@ -2536,6 +2597,68 @@ mod tests {
                 .unwrap();
             exit
         }
+    }
+
+    async fn receive(observer: &mut Observer) -> Event {
+        tokio::time::timeout(Duration::from_secs(5), observer.recv())
+            .await
+            .expect("observer must produce a frame")
+            .expect("observer must still be active")
+    }
+
+    fn remote_display_updates(changes: Vec<EntryChange>) -> Vec<SessionNotification> {
+        let mut result = Vec::new();
+        for change in changes {
+            match change {
+                EntryChange::Message {
+                    kind: EntryKind::User,
+                    ..
+                } => {}
+                EntryChange::Message { kind, chunks, .. } => {
+                    result.extend(chunks.into_iter().map(|chunk| {
+                        update(
+                            "business",
+                            if kind == EntryKind::Text {
+                                SessionUpdate::AgentMessageChunk(chunk)
+                            } else {
+                                SessionUpdate::AgentThoughtChunk(chunk)
+                            },
+                        )
+                    }))
+                }
+                EntryChange::Tool { call, .. } => {
+                    result.push(update("business", SessionUpdate::ToolCall(call)))
+                }
+                EntryChange::Other { update: note, .. } => result.push(update("business", note)),
+            }
+        }
+        result
+    }
+
+    async fn entry_page(observer: &mut Observer) -> Vec<EntryChange> {
+        let Event::EntryPage { changes } = receive(observer).await else {
+            panic!("expected an entry page");
+        };
+        assert!(!changes.is_empty());
+        changes
+    }
+
+    fn message_entry(
+        index: u64,
+        part: u64,
+        kind: EntryKind,
+        chunks: Vec<ContentChunk>,
+    ) -> EntryChange {
+        EntryChange::Message {
+            index,
+            part,
+            kind,
+            chunks,
+        }
+    }
+
+    fn chunk(text: &str) -> ContentChunk {
+        ContentChunk::new(ContentBlock::Text(TextContent::new(text)))
     }
 
     fn send_permission(
@@ -2689,7 +2812,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn title_projection_survives_observer_gap_and_late_subscription() {
+    async fn title_projection_survives_slow_observation_and_late_subscription() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let mut updates: Vec<_> = (0..70)
@@ -2697,7 +2820,7 @@ mod tests {
             .collect();
         updates.push(title_update(
             "business",
-            SessionInfoUpdate::new().title("after gap"),
+            SessionInfoUpdate::new().title("after unread content"),
         ));
         harness.updates(updates).await;
         let mut titles = harness.session.title_changes();
@@ -2710,12 +2833,9 @@ mod tests {
         .unwrap();
         assert_eq!(
             *titles.borrow_and_update(),
-            Some(SessionTitleUpdate::Set("after gap".into()))
+            Some(SessionTitleUpdate::Set("after unread content".into()))
         );
-        assert!(matches!(
-            harness.event().await,
-            Event::Gap(Gap::WindowExceeded)
-        ));
+        assert!(harness.session.has_observation());
         harness
             .updates(vec![title_update(
                 "business",
@@ -3248,7 +3368,10 @@ mod tests {
                 .await;
             tokio::time::advance(Duration::from_millis(300)).await;
             harness.updates(vec![update("business", text("风🌧"))]).await;
-            let Event::Update(_, Some(live)) = harness.event().await else {
+            assert!(
+                matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("风🌧"))
+            );
+            let Event::TextPerformance(live) = harness.event_including_samples().await else {
                 panic!("expected live sample before the prompt response");
             };
             assert_eq!(
@@ -3270,16 +3393,21 @@ mod tests {
             harness
                 .updates(vec![update("business", text("云雨雪"))])
                 .await;
-            let Event::Update(_, later) = harness.event().await else {
-                panic!("expected a text update");
-            };
-            assert_eq!(
-                later.map(|sample| sample.performance),
-                (!disqualify).then_some(TextPerformance {
-                    characters: 5,
-                    response_millis: 500,
-                })
+            assert!(
+                matches!(harness.event_including_samples().await, Event::Update(update, None) if update.update == text("云雨雪"))
             );
+            if !disqualify {
+                let Event::TextPerformance(sample) = harness.event_including_samples().await else {
+                    panic!("expected the second live sample");
+                };
+                assert_eq!(
+                    sample.performance,
+                    TextPerformance {
+                        characters: 5,
+                        response_millis: 500
+                    }
+                );
+            }
             tokio::time::advance(Duration::from_millis(100)).await;
             harness.complete(StopReason::EndTurn).await;
             let Event::Completed(completed) = harness.event().await else {
@@ -3404,6 +3532,10 @@ mod tests {
             assert_eq!(ready.config_options, Some(configs("a")));
             let snapshot = harness.session.snapshot().await.unwrap();
             assert_eq!(
+                snapshot.resumed_without_history,
+                matches!(intent, Open::Resume(_))
+            );
+            assert_eq!(
                 snapshot.config_options,
                 Some(configs("a")),
                 "setup response follows pre-load update"
@@ -3466,7 +3598,7 @@ mod tests {
         assert!(peer_lock(&unsupported.state).opens.is_empty());
         unsupported.join().await;
 
-        let reject = Harness::new(
+        let mut reject = Harness::new(
             Open::Recover("business".into()),
             Scenario {
                 load_replay: true,
@@ -3483,6 +3615,24 @@ mod tests {
         assert!(
             matches!(opened(&reject.session).await, Err(Error::Rpc(error)) if error == failure)
         );
+        assert!(matches!(reject.frame().await, Event::Initialized { .. }));
+        assert_eq!(
+            entry_page(&mut reject.observer).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::Text,
+                vec![chunk("replayed before response")]
+            )]
+        );
+        assert!(
+            matches!(reject.frame().await, Event::Update(actual, None) if actual == config_update(configs("b")))
+        );
+        assert!(matches!(
+            reject.frame().await,
+            Event::Failed(Error::Rpc(error)) if error == failure
+        ));
+        assert!(reject.observer.recv().await.is_none());
         assert_eq!(peer_lock(&reject.state).opens, ["load"]);
         reject.join().await;
     }
@@ -3494,7 +3644,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn initialized_capabilities_use_the_original_byte_window_without_failing_open() {
+    async fn initialized_capabilities_survive_a_payload_above_the_old_byte_window() {
         let mut meta = Meta::new();
         meta.insert("large".into(), "x".repeat(8 * 1024 * 1024).into());
         let mut harness = Harness::new(
@@ -3504,18 +3654,24 @@ mod tests {
                 ..Scenario::default()
             },
         );
-        assert!(matches!(
-            harness.event().await,
-            Event::Gap(Gap::WindowExceeded)
-        ));
-        assert!(harness.observer.recv().await.is_none());
+        let Event::Initialized { capabilities, .. } = harness.frame().await else {
+            panic!("initialize capabilities must be delivered");
+        };
+        assert_eq!(
+            capabilities.meta.as_ref().unwrap()["large"]
+                .as_str()
+                .unwrap()
+                .len(),
+            8 * 1024 * 1024
+        );
+        assert!(matches!(harness.frame().await, Event::Ready(_)));
         assert_eq!(
             opened(&harness.session).await.unwrap().to_string(),
             "business"
         );
         assert_eq!(peer_lock(&harness.state).opens, vec!["new"]);
         let exit = harness.finish().await;
-        assert_eq!(exit.observation_gap, Some(Gap::WindowExceeded));
+        assert_eq!(exit.observation_gap, None);
     }
 
     #[tokio::test]
@@ -3575,8 +3731,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn opened_survives_load_replay_gap_and_direct_observer_drop() {
-        for drop_observer in [false, true] {
+    async fn load_replays_both_large_backlogs_before_ready_and_boundary_live() {
+        for chunks in [
+            (0..70)
+                .map(|index| update("business", text(&format!("history {index}"))))
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"]
+                .map(|symbol| update("business", text(&symbol.repeat(3 * 1024 * 1024))))
+                .to_vec(),
+        ] {
             let mut harness = Harness::new(
                 Open::Load("business".into()),
                 Scenario {
@@ -3585,25 +3748,19 @@ mod tests {
                 },
             );
             harness.wait(|state| state.held_load.is_some()).await;
-            if drop_observer {
-                drop(std::mem::replace(
-                    &mut harness.observer,
-                    observe::channel().1,
-                ));
-            } else {
-                harness
-                    .updates(
-                        (0..65)
-                            .map(|_| update("business", text("history")))
-                            .collect(),
-                    )
-                    .await;
-            }
+            harness.updates(chunks.clone()).await;
+            let replayed_tool = update(
+                "business",
+                SessionUpdate::ToolCall(
+                    ToolCall::new("tool", "Replayed tool").raw_output("before Ready"),
+                ),
+            );
+            let title = title_update(
+                "business",
+                SessionInfoUpdate::new().title("load replay title"),
+            );
             harness
-                .updates(vec![title_update(
-                    "business",
-                    SessionInfoUpdate::new().title("load replay title"),
-                )])
+                .updates(vec![replayed_tool.clone(), title.clone()])
                 .await;
             let mut titles = harness.session.title_changes();
             tokio::time::timeout(
@@ -3626,20 +3783,501 @@ mod tests {
                 .send(PeerCommand::ReleaseLoad)
                 .await
                 .unwrap();
+            let live_tool = update(
+                "business",
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    "tool",
+                    ToolCallUpdateFields::new().raw_output("after Ready"),
+                )),
+            );
+            let live = update("business", text("first live after the load response"));
+            harness.updates(vec![live_tool.clone(), live.clone()]).await;
             assert_eq!(
                 opened(&harness.session).await.unwrap().to_string(),
                 "business"
             );
-            if !drop_observer {
-                assert!(matches!(
-                    harness.event().await,
-                    Event::Gap(Gap::WindowExceeded)
-                ));
-                assert!(harness.observer.recv().await.is_none());
+            harness
+                .session
+                .list(ListSessionsRequest::new())
+                .await
+                .unwrap();
+            assert!(harness.session.has_observation());
+            assert!(matches!(harness.frame().await, Event::Initialized { .. }));
+            let expected = [
+                update("business", text("replayed before response")),
+                config_update(configs("b")),
+            ]
+            .into_iter()
+            .chain(chunks)
+            .chain([replayed_tool, title])
+            .collect::<Vec<_>>();
+            let mut received = Vec::new();
+            let mut pages = 0;
+            loop {
+                match harness.frame().await {
+                    Event::EntryPage { changes } => {
+                        assert!(!changes.is_empty());
+                        pages += 1;
+                        received.extend(remote_display_updates(changes));
+                    }
+                    Event::Update(update, None) => received.push(update),
+                    Event::Ready(response) => {
+                        assert_eq!(response.session_id, SessionId::new("business"));
+                        break;
+                    }
+                    other => panic!("unexpected frame in load replay: {other:?}"),
+                }
             }
+            assert!(pages > 1);
+            assert!(received == expected, "replay order or payload changed");
+            assert_eq!(
+                entry_page(&mut harness.observer).await,
+                [EntryChange::Tool {
+                    index: 1,
+                    call: ToolCall::new("tool", "Replayed tool").raw_output("after Ready"),
+                }]
+            );
+            assert!(matches!(harness.event().await, Event::Update(actual, None) if actual == live));
             let session = harness.session.clone();
             harness.finish().await;
             assert_eq!(opened(&session).await.unwrap().to_string(), "business");
+        }
+    }
+
+    #[tokio::test]
+    async fn observer_dropped_before_load_does_not_lose_replayed_history() {
+        let mut harness = Harness::new(
+            Open::Load("business".into()),
+            Scenario {
+                load_replay: true,
+                ..Scenario::default()
+            },
+        );
+        drop(std::mem::replace(
+            &mut harness.observer,
+            observe::channel().1,
+        ));
+        harness.wait(|state| state.held_load.is_some()).await;
+        harness
+            .control
+            .send(PeerCommand::ReleaseLoad)
+            .await
+            .unwrap();
+        assert_eq!(
+            opened(&harness.session).await.unwrap(),
+            SessionId::new("business")
+        );
+        let (mut restored, snapshot) = harness.session.reobserve().unwrap().unwrap();
+        assert!(!snapshot.resumed_without_history);
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::Initialized { .. }
+        ));
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::Text,
+                vec![chunk("replayed before response")]
+            )]
+        );
+        assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
+        assert_eq!(peer_lock(&harness.state).opens, ["load"]);
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn optimistic_user_entry_matches_structured_echoes_and_claims_compatible_ids() {
+        fn echo(content: ContentBlock, id: Option<&str>) -> SessionNotification {
+            update(
+                "business",
+                SessionUpdate::UserMessageChunk(
+                    ContentChunk::new(content).message_id(id.map(MessageId::new)),
+                ),
+            )
+        }
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("SDK instructions".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        harness.ready().await;
+        let user = ContentBlock::Text(TextContent::new("same text"));
+        let annotated = ContentBlock::Text(
+            TextContent::new("same text")
+                .annotations(Annotations::new().audience(vec![Role::User])),
+        );
+        let host = ContentBlock::Text(
+            TextContent::new("host workflow")
+                .annotations(Annotations::new().audience(vec![Role::Assistant])),
+        );
+        harness
+            .session
+            .submit_with_host_context(vec![user.clone()], vec![host.clone()])
+            .await
+            .unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            [
+                ContentBlock::Text(
+                    TextContent::new("SDK instructions")
+                        .annotations(Annotations::new().audience(vec![Role::Assistant]))
+                ),
+                host,
+                user.clone(),
+            ]
+        );
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::User,
+                vec![ContentChunk::new(user.clone())]
+            )]
+        );
+        harness
+            .updates(vec![
+                echo(user.clone(), None),
+                echo(user.clone(), Some("claimed")),
+                echo(annotated.clone(), Some("claimed")),
+                echo(user.clone(), Some("other")),
+                echo(user.clone(), Some("other")),
+            ])
+            .await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [
+                message_entry(
+                    0,
+                    0,
+                    EntryKind::User,
+                    vec![ContentChunk::new(annotated).message_id("claimed")]
+                ),
+                message_entry(
+                    1,
+                    0,
+                    EntryKind::User,
+                    vec![ContentChunk::new(user.clone()).message_id("other"); 2]
+                ),
+            ]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.frame().await, Event::Completed(_)));
+
+        harness.session.submit(vec![user.clone()]).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                2,
+                0,
+                EntryKind::User,
+                vec![ContentChunk::new(user.clone())]
+            )]
+        );
+        let unmatched = ContentBlock::Text(TextContent::new("different text"));
+        harness
+            .updates(vec![
+                echo(unmatched.clone(), Some("new")),
+                echo(user.clone(), Some("new")),
+            ])
+            .await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                3,
+                0,
+                EntryKind::User,
+                vec![
+                    ContentChunk::new(unmatched).message_id("new"),
+                    ContentChunk::new(user).message_id("new"),
+                ]
+            ),]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.frame().await, Event::Completed(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn cold_load_keeps_repeated_blocks_and_adjacent_assistant_parts() {
+        let mut harness = Harness::new(
+            Open::Load("business".into()),
+            Scenario {
+                load_replay: true,
+                ..Scenario::default()
+            },
+        );
+        harness.wait(|peer| peer.held_load.is_some()).await;
+        let repeat = chunk("same old block");
+        let thought = chunk("thinking").message_id("thought");
+        let first = chunk("first").message_id("answer");
+        let second = chunk("second");
+        let third = chunk("third").message_id("new answer");
+        let last = chunk("thinking again").message_id("thought");
+        harness
+            .updates(
+                [
+                    SessionUpdate::UserMessageChunk(repeat.clone()),
+                    SessionUpdate::UserMessageChunk(repeat.clone()),
+                    SessionUpdate::AgentThoughtChunk(thought.clone()),
+                    SessionUpdate::AgentMessageChunk(first.clone()),
+                    SessionUpdate::AgentMessageChunk(second.clone()),
+                    SessionUpdate::AgentMessageChunk(third.clone()),
+                    SessionUpdate::AgentThoughtChunk(last.clone()),
+                ]
+                .into_iter()
+                .map(|note| update("business", note))
+                .collect(),
+            )
+            .await;
+        harness
+            .control
+            .send(PeerCommand::ReleaseLoad)
+            .await
+            .unwrap();
+        opened(&harness.session).await.unwrap();
+
+        assert!(matches!(harness.frame().await, Event::Initialized { .. }));
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                0,
+                0,
+                EntryKind::Text,
+                vec![chunk("replayed before response")]
+            )]
+        );
+        assert!(
+            matches!(harness.frame().await, Event::Update(update, None) if update == config_update(configs("b")))
+        );
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [
+                message_entry(1, 0, EntryKind::User, vec![repeat.clone(), repeat]),
+                message_entry(2, 0, EntryKind::Thought, vec![thought]),
+                message_entry(2, 1, EntryKind::Text, vec![first, second]),
+                message_entry(2, 2, EntryKind::Text, vec![third]),
+                message_entry(2, 3, EntryKind::Thought, vec![last]),
+            ]
+        );
+        assert!(matches!(harness.frame().await, Event::Ready(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn unknown_tool_patch_creates_zed_diagnostic_then_official_call_replaces_it() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        harness
+            .updates(vec![update(
+                "business",
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    "tool",
+                    ToolCallUpdateFields::new()
+                        .title("ignored")
+                        .status(ToolCallStatus::Completed)
+                        .raw_output("must not be applied"),
+                )),
+            )])
+            .await;
+        let diagnosis = "Tool call not found";
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [EntryChange::Tool {
+                index: 0,
+                call: ToolCall::new("tool", diagnosis)
+                    .kind(ToolKind::Fetch)
+                    .status(ToolCallStatus::Failed)
+                    .content(vec![diagnosis.into()]),
+            }]
+        );
+        let actual = ToolCall::new("tool", "Actual call")
+            .kind(ToolKind::Read)
+            .raw_output("official result");
+        harness
+            .updates(vec![update(
+                "business",
+                SessionUpdate::ToolCall(actual.clone()),
+            )])
+            .await;
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [EntryChange::Tool {
+                index: 0,
+                call: actual
+            }]
+        );
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn reattach_reads_folded_tools_at_its_cut_then_live_updates_and_preserves_history_origin()
+    {
+        for (intent, load_supported, resumed) in [
+            (Open::New, false, false),
+            (Open::Resume("business".into()), true, true),
+            (Open::Recover("business".into()), false, true),
+        ] {
+            let scenario = Scenario {
+                capabilities: Scenario::default()
+                    .capabilities
+                    .load_session(load_supported),
+                ..Scenario::default()
+            };
+            let mut harness = Harness::new(intent, scenario);
+            harness.ready().await;
+            let run = harness.session.submit(input("do the work")).await.unwrap();
+            harness.wait(|state| !state.prompts.is_empty()).await;
+
+            let initial = ToolCall::new("code", "Original title")
+                .name("test_tool")
+                .kind(ToolKind::Execute);
+            harness
+                .updates(vec![update(
+                    "business",
+                    SessionUpdate::ToolCall(initial.clone()),
+                )])
+                .await;
+            assert!(
+                matches!(harness.event().await, Event::Update(actual, None) if actual.update == SessionUpdate::ToolCall(initial.clone()))
+            );
+            harness
+                .updates(vec![update(
+                    "business",
+                    SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                        "code",
+                        ToolCallUpdateFields::new().status(ToolCallStatus::InProgress),
+                    )),
+                )])
+                .await;
+            assert!(
+                matches!(harness.event().await, Event::Update(actual, None) if actual.update == SessionUpdate::ToolCall(initial.clone().status(ToolCallStatus::InProgress)))
+            );
+            drop(std::mem::replace(
+                &mut harness.observer,
+                observe::channel().1,
+            ));
+
+            let answer = update("business", text("answer"));
+            let terminal = update(
+                "business",
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    "code",
+                    ToolCallUpdateFields::new()
+                        .status(ToolCallStatus::Completed)
+                        .raw_output("saved output"),
+                )),
+            );
+            let after_tool = update("business", text("after the tool"));
+            harness
+                .updates(vec![answer.clone(), terminal, after_tool.clone()])
+                .await;
+            harness.complete(StopReason::EndTurn).await;
+            harness
+                .session
+                .list(ListSessionsRequest::new())
+                .await
+                .unwrap();
+            assert!(!harness.session.has_observation());
+            assert!(matches!(
+                harness.session.interrupt(run).await,
+                Err(Error::Stale)
+            ));
+            let (mut restored, cut) = harness.session.reobserve().unwrap().unwrap();
+            assert_eq!(cut.resumed_without_history, resumed);
+            assert!(cut.active_run.is_none());
+            let completed = cut.last_completed.unwrap();
+            assert_eq!(completed.run, run);
+            assert_eq!(completed.result.unwrap().stop_reason, StopReason::EndTurn);
+            assert_eq!(completed.summary, "answerafter the tool");
+
+            let after_cut = update(
+                "business",
+                SessionUpdate::ToolCallUpdate(ToolCallUpdate::new(
+                    "code",
+                    ToolCallUpdateFields::new().title("Updated title"),
+                )),
+            );
+            harness.updates(vec![after_cut.clone()]).await;
+            harness
+                .session
+                .list(ListSessionsRequest::new())
+                .await
+                .unwrap();
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::Initialized { .. }
+            ));
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [message_entry(
+                    0,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("do the work")]
+                )]
+            );
+            let folded = initial
+                .status(ToolCallStatus::Completed)
+                .raw_output("saved output");
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [EntryChange::Tool {
+                    index: 1,
+                    call: folded.clone()
+                }]
+            );
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [message_entry(
+                    2,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("answer"), chunk("after the tool")]
+                )]
+            );
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::Completed(done) if done.run == run && done.completion_sequence == 1
+            ));
+            assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
+            let mut edited = folded;
+            edited.title = "Updated title".into();
+            assert_eq!(
+                entry_page(&mut restored).await,
+                [EntryChange::Tool {
+                    index: 1,
+                    call: edited
+                }]
+            );
+            assert_eq!(
+                peer_lock(&harness.state).opens,
+                if resumed { ["resume"] } else { ["new"] }
+            );
+            harness.finish().await;
         }
     }
 
@@ -3693,7 +4331,7 @@ mod tests {
     #[tokio::test]
     async fn opened_ends_on_eof_close_or_driver_cancellation_before_ready() {
         for ending in ["eof", "close", "close-then-response", "driver-drop"] {
-            let harness = Harness::new(
+            let mut harness = Harness::new(
                 Open::Load("business".into()),
                 Scenario {
                     load_replay: true,
@@ -3701,6 +4339,19 @@ mod tests {
                 },
             );
             harness.wait(|state| state.held_load.is_some()).await;
+            let title = title_update("business", SessionInfoUpdate::new().title("before failure"));
+            harness.updates(vec![title.clone()]).await;
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                harness
+                    .session
+                    .title_changes()
+                    .wait_for(|value| value.is_some()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let mut observer = std::mem::replace(&mut harness.observer, observe::channel().1);
             match ending {
                 "eof" => harness.control.send(PeerCommand::Eof).await.unwrap(),
                 "close" | "close-then-response" => {
@@ -3728,12 +4379,41 @@ mod tests {
             } else {
                 harness.join().await;
             }
+            assert!(matches!(
+                receive(&mut observer).await,
+                Event::Initialized { .. }
+            ));
+            assert_eq!(
+                entry_page(&mut observer).await,
+                [message_entry(
+                    0,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("replayed before response")]
+                )]
+            );
+            for expected in [config_update(configs("b")), title] {
+                assert!(
+                    matches!(receive(&mut observer).await, Event::Update(actual, None) if actual == expected)
+                );
+            }
+            let Event::Failed(observed_failure) = receive(&mut observer).await else {
+                panic!("unfinished Load must deliver its actual failure after the replay");
+            };
+            assert!(observer.recv().await.is_none());
             for _ in 0..2 {
                 let result = opened(&session).await;
                 if ending == "eof" {
-                    assert!(matches!(result, Err(Error::Closed | Error::Rpc(_))));
+                    match (result, &observed_failure) {
+                        (Err(Error::Closed), Error::Closed) => {}
+                        (Err(Error::Rpc(error)), Error::Rpc(observed)) => {
+                            assert_eq!(error, *observed)
+                        }
+                        other => panic!("observation disagrees with open result: {other:?}"),
+                    }
                 } else {
                     assert!(matches!(result, Err(Error::Closed)));
+                    assert!(matches!(observed_failure, Error::Closed));
                 }
             }
         }
@@ -4100,8 +4780,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn permission_window_gap_cancels_existing_and_undeliverable_requests_without_prompt_cancel()
-     {
+    async fn slow_observer_keeps_permission_eligibility_until_the_prompt_completes() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let run = harness
@@ -4115,53 +4794,51 @@ mod tests {
             Event::Permission { id, .. } => id,
             event => panic!("{event:?}"),
         };
-        // The next permission itself exceeds the event window, rather than an unrelated update.
+        // Delay reading a second permission until its run has already finished.
         harness
             .updates((0..64).map(|_| update("business", text("x"))).collect())
             .await;
         harness.control.send(PeerCommand::Permission).await.unwrap();
-        harness
-            .wait(|state| state.permission_results.len() == 2)
-            .await;
-        assert!(matches!(
-            harness.event().await,
-            Event::Gap(Gap::WindowExceeded)
-        ));
-        assert!(matches!(
-            harness
-                .session
-                .answer_permission(id, Some("allow".into()))
-                .await,
-            Err(Error::Stale)
-        ));
-        for _ in 0..5 {
-            harness.control.send(PeerCommand::Permission).await.unwrap();
-        }
-        harness
-            .wait(|state| state.permission_results.len() == 7)
-            .await;
-        assert!(
-            peer_lock(&harness.state)
-                .permission_results
-                .iter()
-                .all(|outcome| matches!(outcome, RequestPermissionOutcome::Cancelled))
-        );
-        assert_eq!(peer_lock(&harness.state).cancels, 0);
         assert_eq!(
             harness.session.snapshot().await.unwrap().active_run,
             Some(run)
         );
         harness
             .session
-            .list(ListSessionsRequest::new())
+            .answer_permission(id, Some("allow".into()))
             .await
             .unwrap();
         harness.complete(StopReason::EndTurn).await;
         harness
-            .session
-            .list(ListSessionsRequest::new())
-            .await
-            .unwrap();
+            .wait(|state| state.permission_results.len() == 2)
+            .await;
+        assert!(harness.session.has_observation());
+        assert_eq!(peer_lock(&harness.state).cancels, 0);
+        assert!(matches!(
+            &peer_lock(&harness.state).permission_results[..],
+            [
+                RequestPermissionOutcome::Selected(_),
+                RequestPermissionOutcome::Cancelled
+            ]
+        ));
+        let mut received = 0;
+        loop {
+            match harness.frame().await {
+                Event::EntryPage { changes } => received += remote_display_updates(changes).len(),
+                Event::TextPerformance(_) => {}
+                Event::Completed(completed) => {
+                    assert_eq!(completed.run, run);
+                    assert_eq!(completed.result.unwrap().stop_reason, StopReason::EndTurn);
+                    break;
+                }
+                other => panic!("stale permission or unexpected event {other:?}"),
+            }
+        }
+        assert_eq!(received, 64);
+        assert!(matches!(
+            harness.session.answer_permission(id, None).await,
+            Err(Error::Stale)
+        ));
         assert_eq!(
             harness
                 .session
@@ -4175,7 +4852,7 @@ mod tests {
         );
         assert_eq!(
             peer_lock(&harness.state).permission_results.len(),
-            7,
+            2,
             "no duplicate answers"
         );
         harness.finish().await;
@@ -4376,6 +5053,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reading_permissions_releases_payload_bytes_and_keeps_responders_answerable() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        harness.session.submit(input("large labels")).await.unwrap();
+        harness.wait(|state| !state.prompts.is_empty()).await;
+        let label = "x".repeat(3 * 1024 * 1024);
+        let mut pending = Vec::new();
+        for _ in 0..3 {
+            harness
+                .control
+                .send(PeerCommand::PermissionOptions(vec![PermissionOption::new(
+                    "allow",
+                    label.clone(),
+                    PermissionOptionKind::AllowOnce,
+                )]))
+                .await
+                .unwrap();
+            let Event::Permission { id, request } = harness.event().await else {
+                panic!("a previous delivered label must not use the remaining payload budget");
+            };
+            assert!(request.options[0].name == label);
+            pending.push(id);
+        }
+        for id in pending {
+            harness
+                .session
+                .answer_permission(id, Some("allow".into()))
+                .await
+                .unwrap();
+        }
+        harness
+            .wait(|state| state.permission_results.len() == 3)
+            .await;
+        assert!(
+            peer_lock(&harness.state)
+                .permission_results
+                .iter()
+                .all(|outcome| matches!(outcome, RequestPermissionOutcome::Selected(_)))
+        );
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(_)));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
     async fn close_cancels_permission_and_waits_for_real_prompt_tail() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
@@ -4543,6 +5265,13 @@ mod tests {
             restored.recv().await,
             Some(Event::Initialized { .. })
         ));
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [
+                message_entry(0, 0, EntryKind::User, vec![chunk("no observer")]),
+                message_entry(1, 0, EntryKind::Text, vec![chunk("still driven")]),
+            ]
+        );
         assert!(
             matches!(restored.recv().await, Some(Event::Ready(response)) if response.session_id == SessionId::new("business"))
         );
@@ -4610,7 +5339,241 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observation_window_gap_does_not_cancel_prompt_or_control() {
+    async fn reattach_recovers_a_completion_after_a_lost_submit_reply_before_ready() {
+        for newer_active_at_cut in [false, true] {
+            let mut harness = Harness::new(Open::New, Scenario::default());
+            harness.ready().await;
+            let first_input = input("first draft with a lost submit reply");
+            let next_input = input("different draft");
+            let mut lost_reply = Box::pin(harness.session.submit(first_input.clone()));
+            tokio::select! {
+                biased;
+                result = &mut lost_reply => panic!("driver has not yet read the command: {result:?}"),
+                () = std::future::ready(()) => {}
+            }
+            harness.wait(|state| state.prompt_requests.len() == 1).await;
+            drop(lost_reply);
+            let first_run = harness
+                .session
+                .snapshot()
+                .await
+                .unwrap()
+                .active_run
+                .unwrap();
+            drop(std::mem::replace(
+                &mut harness.observer,
+                observe::channel().1,
+            ));
+            assert!(!harness.session.has_observation());
+
+            let offline_text = update("business", text("output before reattachment"));
+            harness.updates(vec![offline_text.clone()]).await;
+            let mut completions = harness.session.completion_changes();
+            let failure = RpcError::invalid_params().data("actual prompt failure");
+            if newer_active_at_cut {
+                harness
+                    .control
+                    .send(PeerCommand::FailPrompt(failure.clone()))
+                    .await
+                    .unwrap();
+            } else {
+                harness.complete(StopReason::EndTurn).await;
+            }
+            completion_changed(&mut completions).await.unwrap();
+            assert_eq!(*completions.borrow_and_update(), 1);
+            assert!(matches!(
+                harness.session.interrupt(first_run).await,
+                Err(Error::Stale)
+            ));
+
+            let next_started = if newer_active_at_cut {
+                Some(harness.session.submit(next_input.clone()).await.unwrap())
+            } else {
+                None
+            };
+            let (mut restored, cut) = harness.session.reobserve().unwrap().unwrap();
+            assert_eq!(cut.active_run, next_started);
+            assert_eq!(cut.last_completed.unwrap().run, first_run);
+            assert_eq!(cut.completed_turns, u64::from(!newer_active_at_cut));
+            let live_text = update("business", text("output after reattachment"));
+            if next_started.is_some() {
+                harness.wait(|state| state.prompt_requests.len() == 2).await;
+                harness.updates(vec![live_text.clone()]).await;
+                harness.complete(StopReason::EndTurn).await;
+                completion_changed(&mut completions).await.unwrap();
+            }
+
+            assert!(matches!(
+                receive(&mut restored).await,
+                Event::Initialized { .. }
+            ));
+            let mut history = vec![
+                message_entry(
+                    0,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("first draft with a lost submit reply")],
+                ),
+                message_entry(
+                    1,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("output before reattachment")],
+                ),
+            ];
+            if newer_active_at_cut {
+                history.push(message_entry(
+                    2,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("different draft")],
+                ));
+            }
+            assert_eq!(entry_page(&mut restored).await, history);
+            let Event::Completed(recovered) = receive(&mut restored).await else {
+                panic!("the lost completion must be delivered before Ready");
+            };
+            assert_eq!(recovered.run, first_run);
+            assert_eq!(recovered.completion_sequence, 1);
+            assert_eq!(recovered.summary, "output before reattachment");
+            if newer_active_at_cut {
+                assert_eq!(recovered.result.unwrap_err(), failure);
+            } else {
+                assert_eq!(recovered.result.unwrap().stop_reason, StopReason::EndTurn);
+            }
+            assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
+
+            let next_run = match next_started {
+                Some(run) => run,
+                None => {
+                    let run = harness.session.submit(next_input.clone()).await.unwrap();
+                    harness.wait(|state| state.prompt_requests.len() == 2).await;
+                    harness.updates(vec![live_text.clone()]).await;
+                    harness.complete(StopReason::EndTurn).await;
+                    run
+                }
+            };
+            assert_eq!(next_run.instance, first_run.instance);
+            assert!(next_run.sequence > first_run.sequence);
+            let mut live_entries = Vec::new();
+            let live = loop {
+                match receive(&mut restored).await {
+                    Event::EntryPage { changes } => live_entries.extend(changes),
+                    Event::TextPerformance(sample) => assert_eq!(sample.run, next_run),
+                    Event::Completed(completion) => break completion,
+                    event => panic!("unexpected new run event: {event:?}"),
+                }
+            };
+            let mut expected = Vec::new();
+            if !newer_active_at_cut {
+                expected.push(message_entry(
+                    2,
+                    0,
+                    EntryKind::User,
+                    vec![chunk("different draft")],
+                ));
+            }
+            expected.push(message_entry(
+                3,
+                0,
+                EntryKind::Text,
+                vec![chunk("output after reattachment")],
+            ));
+            assert_eq!(live_entries, expected);
+            assert_eq!(live.run, next_run);
+            assert_eq!(live.completion_sequence, 2);
+            assert_eq!(live.result.unwrap().stop_reason, StopReason::EndTurn);
+            let request_inputs: Vec<_> = peer_lock(&harness.state)
+                .prompt_requests
+                .iter()
+                .map(|request| request.prompt.clone())
+                .collect();
+            assert_eq!(request_inputs, [first_input, next_input]);
+            assert_eq!(
+                harness.session.snapshot().await.unwrap().completed_turns,
+                cut.completed_turns + 1,
+            );
+            harness.finish().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn reattach_keeps_the_same_message_contiguous_across_ready() {
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let earlier = harness.session.submit(input("earlier run")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 1).await;
+        harness.complete(StopReason::EndTurn).await;
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == earlier));
+
+        let active = harness.session.submit(input("active run")).await.unwrap();
+        harness.wait(|state| state.prompt_requests.len() == 2).await;
+        drop(std::mem::replace(
+            &mut harness.observer,
+            observe::channel().1,
+        ));
+        let before_cut = update("business", text("same message, first chunk"));
+        harness.updates(vec![before_cut.clone()]).await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        let (mut restored, cut) = harness.session.reobserve().unwrap().unwrap();
+        assert_eq!(cut.active_run, Some(active));
+        assert_eq!(cut.last_completed.unwrap().run, earlier);
+        let after_cut = update("business", text("same message, second chunk"));
+        harness.updates(vec![after_cut.clone()]).await;
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            receive(&mut restored).await,
+            Event::Initialized { .. }
+        ));
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [
+                message_entry(0, 0, EntryKind::User, vec![chunk("earlier run")]),
+                message_entry(1, 0, EntryKind::User, vec![chunk("active run")]),
+                message_entry(
+                    2,
+                    0,
+                    EntryKind::Text,
+                    vec![chunk("same message, first chunk")]
+                ),
+            ]
+        );
+        assert!(
+            matches!(receive(&mut restored).await, Event::Completed(done) if done.run == earlier)
+        );
+        assert!(matches!(receive(&mut restored).await, Event::Ready(_)));
+        assert_eq!(
+            entry_page(&mut restored).await,
+            [message_entry(
+                2,
+                0,
+                EntryKind::Text,
+                vec![chunk("same message, second chunk")]
+            )]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        let completion = receive(&mut restored).await;
+        let completion = if let Event::TextPerformance(sample) = completion {
+            assert_eq!(sample.run, active);
+            receive(&mut restored).await
+        } else {
+            completion
+        };
+        assert!(matches!(completion, Event::Completed(done) if done.run == active));
+        harness.finish().await;
+    }
+
+    #[tokio::test]
+    async fn slow_observation_preserves_prompt_control_and_host_input() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         let run = harness.session.submit(input("long")).await.unwrap();
@@ -4631,28 +5594,19 @@ mod tests {
             .list(ListSessionsRequest::new())
             .await
             .unwrap();
-        assert!(matches!(
-            harness.event().await,
-            Event::Gap(Gap::WindowExceeded)
-        ));
-        assert!(harness.observer.recv().await.is_none());
-        tokio::time::timeout(
-            std::time::Duration::from_secs(3),
-            host_input.cancellation().cancelled(),
-        )
-        .await
-        .expect("observation gap retires pending host input");
-        assert_eq!(*activity.borrow_and_update(), Some(PromptActivity::Running));
-        assert!(matches!(
-            harness.session.active_prompt_input(),
-            Err(Error::Stale)
-        ));
+        assert!(!host_input.cancellation().is_cancelled());
+        assert_eq!(
+            *activity.borrow_and_update(),
+            Some(PromptActivity::WaitingInteraction)
+        );
+        assert!(harness.session.has_observation());
         assert_eq!(
             harness.session.snapshot().await.unwrap().active_run,
             Some(run)
         );
         harness.session.interrupt(run).await.unwrap();
         harness.wait(|state| state.cancels == 1).await;
+        assert!(host_input.cancellation().is_cancelled());
         harness.complete(StopReason::Cancelled).await;
         // Wait for the true completion via protocol-ordered list, not an idle hint.
         harness
@@ -4663,11 +5617,19 @@ mod tests {
         let snapshot = harness.session.snapshot().await.unwrap();
         assert!(snapshot.active_run.is_none());
         assert_eq!(snapshot.last_completed.unwrap().summary, "x".repeat(65));
+        for _ in 0..65 {
+            assert!(
+                matches!(harness.event().await, Event::Update(actual, _) if actual == update("business", text("x")))
+            );
+        }
+        assert!(
+            matches!(harness.event().await, Event::Completed(done) if done.run == run && done.result.as_ref().is_ok_and(|result| result.stop_reason == StopReason::Cancelled))
+        );
         harness.finish().await;
     }
 
     #[tokio::test]
-    async fn bytes_window_is_reusable_and_summary_is_utf8_bounded() {
+    async fn an_indivisible_update_above_eight_mib_and_the_utf8_bounded_summary_are_delivered() {
         let mut harness = Harness::new(Open::New, Scenario::default());
         harness.ready().await;
         harness.session.submit(input("long")).await.unwrap();
@@ -4678,13 +5640,8 @@ mod tests {
                 .await;
             assert!(matches!(harness.event().await, Event::Update(..)));
         }
-        harness
-            .updates(vec![update("business", text(&"x".repeat(8 * 1024 * 1024)))])
-            .await;
-        assert!(matches!(
-            harness.event().await,
-            Event::Gap(Gap::WindowExceeded)
-        ));
+        let large = update("business", text(&"x".repeat(8 * 1024 * 1024 + 1)));
+        harness.updates(vec![large.clone()]).await;
         harness.complete(StopReason::EndTurn).await;
         harness
             .session
@@ -4701,6 +5658,14 @@ mod tests {
         assert!(completed.truncated);
         assert!(completed.summary.len() <= SUMMARY_LIMIT);
         assert_eq!(completed.summary.chars().last(), Some('界'));
+        assert!(matches!(harness.event().await, Event::Update(actual, _) if actual == large));
+        assert!(
+            matches!(harness.event().await, Event::Completed(done) if done.run == completed.run)
+        );
+        assert_eq!(
+            harness.session.snapshot().await.unwrap().observation_gap,
+            None
+        );
         harness.finish().await;
     }
 
@@ -4926,8 +5891,14 @@ mod tests {
                 ),
             ])
             .await;
-        assert!(matches!(harness.event().await, Event::Update(_, Some(_))));
-        assert!(matches!(harness.event().await, Event::Update(_, _)));
+        assert!(
+            matches!(harness.event_including_samples().await, Event::Update(actual, None) if actual.update == text("hello world"))
+        );
+        assert!(matches!(
+            harness.event_including_samples().await,
+            Event::TextPerformance(_)
+        ));
+        assert!(matches!(harness.event().await, Event::Update(_, None)));
         tokio::time::advance(Duration::from_millis(250)).await;
         harness.complete(StopReason::EndTurn).await;
         assert!(matches!(harness.event().await, Event::Completed(_)));
@@ -5181,9 +6152,19 @@ mod tests {
                 ),
             ])
             .await;
-        for _ in 0..3 {
-            assert!(matches!(harness.event().await, Event::Update(..)));
-        }
+        harness
+            .session
+            .list(ListSessionsRequest::new())
+            .await
+            .unwrap();
+        assert!(
+            matches!(harness.event().await, Event::Update(actual, None) if actual.update ==
+            SessionUpdate::ToolCall(ToolCall::new("tc-done", "Done").name("mcp_anywork_exec").status(ToolCallStatus::Completed)))
+        );
+        assert!(
+            matches!(harness.event().await, Event::Update(actual, None) if actual.update ==
+            SessionUpdate::ToolCall(ToolCall::new("tc-cross", "Cross").name("mcp_anywork_exec")))
+        );
 
         harness
             .control

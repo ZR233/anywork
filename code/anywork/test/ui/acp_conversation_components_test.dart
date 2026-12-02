@@ -78,98 +78,39 @@ Future<void> _pasteShortcut(WidgetTester tester) async {
 }
 
 void main() {
-  testWidgets('ACP 回显丢失标注时仍展示真实提交的 hi，协议原文完整保留', (tester) async {
+  testWidgets('ACP 普通发送等待会话条目并原样显示对端块', (tester) async {
     final harness = await AcpComponentHarness.create();
     harness.port.run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
       harness.scope(const AcpTimelineConnector(threadId: 'thread')),
     );
-    await harness.owner.send([const AcpTextContentView(text: 'hi')]);
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(text: 'Host instructions\n'),
-        ),
-      ),
-    );
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: 'hi')),
-      ),
-    );
     await tester.pumpAndSettle();
-    expect(find.text('hi'), findsOneWidget);
-    expect(find.textContaining('Host instructions'), findsNothing);
-    final user = harness.owner.state.content
-        .whereType<AcpConversationMessageItem>()
-        .single;
-    expect(
-      user.chunks.map((chunk) => (chunk.content as AcpTextContentView).text),
-      ['Host instructions\n', 'hi'],
-    );
-  });
-
-  testWidgets('ACP 消息遵循受众标注，隐藏宿主上下文且保留原始协议块', (tester) async {
-    final hidden = AcpContentChunkView(
+    await harness.owner.send([const AcpTextContentView(text: 'hi')]);
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsNothing);
+    harness.entry(acpTextEntry(0, 'hi', kind: AcpEntryKindView.user));
+    final host = AcpContentChunkView(
       content: AcpTextContentView(
-        text: 'Host instructions',
+        text: '[Studio Host State] 对端回放',
         annotations: AcpAnnotationsView(
           audience: [AcpContentRoleView.assistant],
         ),
       ),
     );
-    final harness = await AcpComponentHarness.create(
-      updates: [AcpUserMessageChunkView(hidden)],
-    );
-    addTearDown(() => harness.close(tester));
-    await tester.pumpWidget(
-      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Host instructions'), findsNothing);
-    expect(
-      find.byType(AcpTimelineEntryView),
-      findsNothing,
-      reason: '仅助手可见的内容不能留下空白气泡',
-    );
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: 'hi')),
-      ),
-    );
-    harness.update(
-      AcpAgentMessageChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(
-            text: '你好！',
-            annotations: AcpAnnotationsView(
-              audience: [AcpContentRoleView.user, AcpContentRoleView.assistant],
-            ),
-          ),
-        ),
+    harness.entry(
+      AcpMessageEntryChangeView(
+        index: 1,
+        part: 0,
+        kind: AcpEntryKindView.user,
+        chunks: [host],
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('hi'), findsOneWidget);
-    expect(find.text('你好！'), findsOneWidget);
-    final user = harness.owner.state.content
-        .whereType<AcpConversationMessageItem>()
-        .first;
-    expect(user.chunks, [same(hidden), isA<AcpContentChunkView>()]);
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(text: 'Host instructions'),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(
-      find.text('Host instructions'),
-      findsOneWidget,
-      reason: '用户输入相同文字仍原样显示，不按内容猜测是否为宿主指令',
-    );
+    expect(find.text('[Studio Host State] 对端回放'), findsOneWidget);
+    final last = harness.owner.state.content.last as AcpConversationMessageItem;
+    expect(last.parts.single.chunks.single, same(host));
   });
 
   testWidgets('ACP 发送中提示仅保留无障碍图标，停止原位切换且错误不丢失', (tester) async {
@@ -485,10 +426,8 @@ void main() {
             ),
           ],
         ),
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '第一段')),
-        ),
       ],
+      entries: [acpTextEntry(0, '第一段')],
     );
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -515,11 +454,7 @@ void main() {
     );
     addTearDown(planWatch.close);
     addTearDown(configWatch.close);
-    harness.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: '后续')),
-      ),
-    );
+    harness.entry(acpTextEntry(0, '后续'));
     await tester.pumpAndSettle();
     expect(find.text('第一段后续'), findsOneWidget);
     expect(planChanges, 0);
@@ -638,11 +573,7 @@ void main() {
     );
     await tester.pump();
     expect(harness.port.calls.any((call) => call.$1 == 'prompt'), isFalse);
-    harness.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: '异步内容')),
-      ),
-    );
+    harness.entry(acpTextEntry(0, '异步内容'));
     await tester.pump();
     expect(field.controller!.text, '保留我的草稿');
     expect(field.controller!.selection.baseOffset, 2);
@@ -670,7 +601,7 @@ void main() {
     expect(harness.port.calls.any((call) => call.$1 == 'prompt'), isFalse);
   });
 
-  testWidgets('Resume 与观察缺口不宣称历史完整', (tester) async {
+  testWidgets('Resume 历史来源与观察缺口各自呈现', (tester) async {
     final harness = await AcpComponentHarness.create(resume: true);
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -683,6 +614,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('观察出现缺口'), findsOneWidget);
     expect(find.textContaining('当前内容可能缺失'), findsOneWidget);
+    expect(find.textContaining('不能据此认为历史完整'), findsOneWidget);
+    expect(find.textContaining('ACP 连接已断开'), findsNothing);
+    expect(find.text('ACP 会话观察已结束。'), findsNothing);
+    expect(find.textContaining('历史记录未完整加载'), findsNothing);
   });
 
   testWidgets('发送走真实草稿 owner，冻结正文且受理后清空草稿', (tester) async {

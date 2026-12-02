@@ -57,8 +57,8 @@ AcpTimelineHeaderViewState acpTimelineHeaderViewModel(
         ? false
         : hasConversationalAcpContent(state.content),
     capabilities: mapAcpCapabilities(state?.capabilities),
-    availableCommands: extractLatestAcpAvailableCommands(
-      state?.content ?? const [],
+    availableCommands: mapAcpSlashCommands(
+      state?.availableCommands ?? const [],
     ),
     errorMessage: rawError == null ? null : formatAcpError(rawError),
     gapKind: mapAcpGapKind(state?.observationGap),
@@ -77,6 +77,8 @@ AcpTimelineHistory acpTimelineRowsViewModel(Ref ref, String threadId) {
         running: value?.activeRun != null,
         replaying:
             value?.ready == false &&
+            value?.observationEnded == false &&
+            value?.error == null &&
             value?.target == value?.contentTarget &&
             value?.history == AcpConversationHistory.loadReplay,
       );
@@ -113,8 +115,8 @@ final class AcpTimelineHistory {
     required this.running,
     this.contentTarget,
     this.replaying = false,
-  }) : _latest = _latestUpdates(content) {
-    _rows = _indexRows(content, _latest);
+  }) {
+    _rows = _indexRows(content);
   }
 
   final String threadId;
@@ -122,7 +124,6 @@ final class AcpTimelineHistory {
   final List<AcpConversationContentItem> content;
   final bool running;
   final bool replaying;
-  final _LatestUpdates _latest;
   late final List<_RowRange> _rows;
 }
 
@@ -132,8 +133,8 @@ final class AcpTimelineWindow {
   static const _pageSize = 30;
 
   AcpTimelineHistory? _history;
-  final _presented = <int, _PresentedItem>{};
-  int? _firstBoundary;
+  final _presented = <_ItemPosition, _PresentedItem>{};
+  _RowRange? _firstBoundary;
   var _readingHistory = false;
   var _firstRow = 0;
   var _generation = 0;
@@ -163,8 +164,8 @@ final class AcpTimelineWindow {
         ((next.replaying || previous?.replaying == true) && !_readingHistory)) {
       _firstRow = (index.length - _pageSize).clamp(0, index.length);
     } else {
-      _firstRow = index.indexWhere((row) => _rowOrder(row) >= boundary);
-      // The leading group can disappear when its last update is superseded.
+      _firstRow = index.indexWhere((row) => _compareRows(row, boundary) >= 0);
+      // The replacement history may have fewer entries.
       if (_firstRow < 0) {
         _firstRow = (index.length - _pageSize).clamp(0, index.length);
       }
@@ -192,129 +193,96 @@ final class AcpTimelineWindow {
 
   void _refresh(AcpTimelineHistory history) {
     final index = history._rows;
-    if (_firstRow < index.length) _firstBoundary = _rowOrder(index[_firstRow]);
+    if (_firstRow < index.length) _firstBoundary = index[_firstRow];
     _rows = _projectRows(history, _firstRow, _presented);
   }
 }
 
-typedef _RowRange = ({int boundary, int start, int end, bool isMessage});
-int _rowOrder(_RowRange row) => row.boundary * 2 + (row.isMessage ? 0 : 1);
+typedef _ItemPosition = ({int entry, int part});
+typedef _RowRange = ({
+  _ItemPosition boundary,
+  List<_ItemPosition> items,
+  bool isMessage,
+});
+
+int _compareRows(_RowRange left, _RowRange right) {
+  final entry = left.boundary.entry.compareTo(right.boundary.entry);
+  if (entry != 0) return entry;
+  final part = left.boundary.part.compareTo(right.boundary.part);
+  if (part != 0) return part;
+  return (left.isMessage ? 0 : 1).compareTo(right.isMessage ? 0 : 1);
+}
 
 typedef _PresentedItem = ({
-  AcpConversationContentItem source,
+  Object source,
   bool active,
   AcpTimelineItemPresentation item,
 });
 
-List<_RowRange> _indexRows(
-  List<AcpConversationContentItem> content,
-  _LatestUpdates latest,
-) {
+List<_RowRange> _indexRows(List<AcpConversationContentItem> content) {
   final rows = <_RowRange>[];
-  var boundary = -1;
-  var processStart = -1;
-  for (var i = 0; i < content.length; i++) {
-    final source = content[i];
-    if (source case AcpConversationMessageItem(:final kind)
-        when kind != AcpConversationMessageKind.thought &&
-            _hasVisibleBody(source)) {
-      if (processStart >= 0) {
-        rows.add((
-          boundary: boundary,
-          start: processStart,
-          end: i,
-          isMessage: false,
-        ));
-        processStart = -1;
+  var boundary = (entry: -1, part: 0);
+  var process = <_ItemPosition>[];
+
+  void flushProcess() {
+    if (process.isEmpty) return;
+    rows.add((boundary: boundary, items: process, isMessage: false));
+    process = [];
+  }
+
+  for (final (index, source) in content.indexed) {
+    if (source case AcpConversationMessageItem(:final parts)) {
+      for (final (partIndex, part) in parts.indexed) {
+        final position = (entry: index, part: partIndex);
+        if (part.kind == AcpEntryKindView.thought) {
+          process.add(position);
+        } else {
+          flushProcess();
+          rows.add((boundary: position, items: const [], isMessage: true));
+          boundary = position;
+        }
       }
-      rows.add((boundary: i, start: i, end: i + 1, isMessage: true));
-      boundary = i;
-    } else if (processStart < 0 && _isVisibleProcessItem(source, i, latest)) {
-      processStart = i;
+    } else {
+      process.add((entry: index, part: 0));
     }
   }
-  if (processStart >= 0) {
-    rows.add((
-      boundary: boundary,
-      start: processStart,
-      end: content.length,
-      isMessage: false,
-    ));
-  }
+  flushProcess();
   return rows;
 }
-
-bool _hasVisibleBody(AcpConversationMessageItem item) {
-  final blocks =
-      item.submittedContent ?? item.chunks.map((chunk) => chunk.content);
-  return blocks.any(
-    (block) =>
-        (block.annotations?.audience?.contains(AcpContentRoleView.user) ??
-            true) &&
-        (block is! AcpTextContentView || block.text.trim().isNotEmpty),
-  );
-}
-
-typedef _LatestUpdates = ({int commands, int usage});
-
-_LatestUpdates _latestUpdates(List<AcpConversationContentItem> content) {
-  var commands = -1;
-  var usage = -1;
-  for (var i = content.length - 1; i >= 0 && (commands < 0 || usage < 0); i--) {
-    if (content[i] case AcpConversationUpdateItem(:final update)) {
-      if (commands < 0 && update is AcpAvailableCommandsUpdateView) {
-        commands = i;
-      }
-      if (usage < 0 && update is AcpUsageUpdateView) usage = i;
-    }
-  }
-  return (commands: commands, usage: usage);
-}
-
-bool _isVisibleProcessItem(
-  AcpConversationContentItem source,
-  int i,
-  _LatestUpdates latest,
-) => switch (source) {
-  AcpConversationUpdateItem(
-    update: AcpAvailableCommandsUpdateView(:final commands),
-  ) =>
-    i == latest.commands && commands.isNotEmpty,
-  AcpConversationUpdateItem(update: AcpUsageUpdateView()) => i == latest.usage,
-  AcpConversationMessageItem(kind: AcpConversationMessageKind.thought) =>
-    _hasVisibleBody(source),
-  AcpConversationMessageItem() => false,
-  AcpConversationUpdateItem(update: AcpSessionInfoUpdateView()) => false,
-  _ => true,
-};
 
 List<AcpTimelineRow> _projectRows(
   AcpTimelineHistory history,
   int firstRow,
-  Map<int, _PresentedItem> presented,
+  Map<_ItemPosition, _PresentedItem> presented,
 ) {
-  final nextPresented = <int, _PresentedItem>{};
-  AcpTimelineItemPresentation project(int index) {
-    final source = history.content[index];
+  final nextPresented = <_ItemPosition, _PresentedItem>{};
+  AcpTimelineItemPresentation project(_ItemPosition position) {
+    final source = history.content[position.entry];
+    final part = source is AcpConversationMessageItem
+        ? source.parts[position.part]
+        : null;
     final active =
         history.running &&
-        index == history.content.length - 1 &&
+        position.entry == history.content.length - 1 &&
         source is AcpConversationMessageItem &&
-        source.kind == AcpConversationMessageKind.thought;
-    final cached = presented[index];
+        position.part == source.parts.length - 1 &&
+        part?.kind == AcpEntryKindView.thought;
+    final identity = part ?? source;
+    final cached = presented[position];
     if (cached != null &&
-        identical(cached.source, source) &&
+        identical(cached.source, identity) &&
         cached.active == active) {
-      nextPresented[index] = cached;
+      nextPresented[position] = cached;
       return cached.item;
     }
     final item = mapAcpTimelineItem(
       threadId: history.threadId,
-      index: index,
+      index: position.entry,
+      partIndex: position.part,
       item: source,
       isLastAndRunning: active,
-    )!;
-    nextPresented[index] = (source: source, active: active, item: item);
+    );
+    nextPresented[position] = (source: identity, active: active, item: item);
     return item;
   }
 
@@ -326,23 +294,20 @@ List<AcpTimelineRow> _projectRows(
   for (var i = firstRow; i < history._rows.length; i++) {
     final row = history._rows[i];
     if (row.isMessage) {
-      rows.add(AcpTimelineMessageRow(project(row.start)));
+      rows.add(AcpTimelineMessageRow(project(row.boundary)));
     } else {
-      final boundary = row.boundary < 0 ? 'start' : '${row.boundary}';
+      final (entry: entry, part: part) = row.boundary;
+      final boundary = entry < 0
+          ? 'start'
+          : part == 0
+          ? '$entry'
+          : '$entry:$part';
       // The process shell persists expansion using its row ID. Keep the same
       // key throughout paging and reattachment, while qualifying a new replay.
       rows.add(
         AcpTimelineProcessRow(
           id: '$processScope:$boundary:process',
-          items: [
-            for (var index = row.start; index < row.end; index++)
-              if (_isVisibleProcessItem(
-                history.content[index],
-                index,
-                history._latest,
-              ))
-                project(index),
-          ],
+          items: row.items.map(project).toList(),
         ),
       );
     }

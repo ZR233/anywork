@@ -125,7 +125,7 @@ for line in sys.stdin:
             (root / 'opening').write_text('received')
             while not (root / 'release').exists():
                 time.sleep(0.01)
-        if mode == 'gap':
+        if mode == 'large-replay':
             for i in range(65):
                 update(sid, 'history ' + str(i))
         if mode in ['hang', 'hang-auth']:
@@ -148,6 +148,9 @@ for line in sys.stdin:
     elif method == 'session/prompt':
         sid=msg['params']['sessionId']
         assert sid
+        if sid not in probe_sessions:
+            with (root / 'business-prompts.jsonl').open('a') as log:
+                log.write(json.dumps(msg['params']['prompt']) + '\n')
         if (root / 'mode').read_text() == 'mcp-permission':
             permission_id = 'permission-' + str(rid)
             permission_prompts[permission_id] = (sid, rid)
