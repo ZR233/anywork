@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -18,8 +19,19 @@ pub(super) async fn apply(content: Option<String>, patch: &str) -> Result<String
             "session note patches do not support moves",
         ));
     }
+    // 笔记工具已解码完整 JSON 字符串，可以补上共享补丁解析器需要的结束行。
+    let patch = if patch.trim_start().lines().next().map(str::trim) == Some("*** Begin Patch")
+        && !patch.lines().any(|line| line.trim() == "*** End Patch")
+    {
+        Cow::Owned(format!(
+            "{}\n*** End Patch",
+            patch.trim_end_matches(['\r', '\n'])
+        ))
+    } else {
+        Cow::Borrowed(patch)
+    };
     let backend = SessionNotePatchBackend::new(content);
-    pl_patch::apply_patch(patch, &backend)
+    pl_patch::apply_patch(&patch, &backend)
         .await
         .map_err(|error| tool_error(TOOL_APPLY_SESSION_NOTE_PATCH, error.into_message()))?;
     Ok(backend.content().unwrap_or_default())
@@ -128,4 +140,31 @@ fn validate_path_value(path: &Path) -> Result<(), PatchError> {
     path.to_str()
         .ok_or_else(|| PatchError::new("session note patch path must be UTF-8"))
         .and_then(validate_path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn accepts_note_patch_without_closing_marker() {
+        let body = "*** Begin Patch\n*** Update File: session-note.md\n@@\n-old\n+new\n";
+        for patch in [body.to_owned(), format!("{body}*** End Patch")] {
+            assert_eq!(apply(Some("old\n".into()), &patch).await.unwrap(), "new\n");
+        }
+    }
+
+    #[tokio::test]
+    async fn omitted_closing_marker_does_not_accept_invalid_hunks() {
+        let patch = "*** Begin Patch\n*** Update File: another.md\n@@\n-old\n+new";
+        assert!(
+            apply(Some("old\n".into()), patch)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains(SESSION_NOTE_PATH)
+        );
+        let patch = "*** Begin Patch\n*** Update File: session-note.md\n@@\n";
+        assert!(apply(Some("old\n".into()), patch).await.is_err());
+    }
 }

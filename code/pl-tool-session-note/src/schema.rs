@@ -51,7 +51,7 @@ impl SessionNoteToolKind {
                 "Create or replace the persistent session note when its revision still matches."
             }
             Self::ApplyPatch => {
-                "Atomically apply a complete Codex-style patch to session-note.md at the expected revision. The `patch` string must begin with `*** Begin Patch` and end with `*** End Patch`, each on its own line."
+                "Atomically apply Codex-style hunks to session-note.md at the expected revision. Start `patch` with `*** Begin Patch` on its own line. The final `*** End Patch` line is optional. Use write_session_note when replacing the entire note."
             }
         }
     }
@@ -184,7 +184,7 @@ impl WriteInput {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ApplyPatchWire {
-    /// Codex-style patch targeting session-note.md.
+    /// Codex-style patch targeting session-note.md. Starts with `*** Begin Patch` on its own line and may omit the final `*** End Patch` line.
     patch: String,
     /// Revision that must still be current when the mutation is applied.
     expected_revision: u64,
