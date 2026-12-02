@@ -26,6 +26,7 @@ pub mod config;
 mod config_editor;
 mod connectors;
 mod context_preparation;
+pub mod diagnostics;
 mod error_mapping;
 pub mod history;
 mod instruction;

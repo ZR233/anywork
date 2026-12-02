@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import '../../models/attachment_models.dart';
 import '../domain/acp_composer.dart';
@@ -10,6 +11,7 @@ import '../domain/acp_session_payloads.dart';
 import '../domain/acp_updates.dart';
 import '../domain/acp_values.dart';
 
+part 'acp_content_buffer.dart';
 part 'acp_conversation_session.dart';
 
 /// Application-owned ACP commands and borrowed observation lifetimes.
@@ -99,11 +101,13 @@ final class AcpSessionClient {
         this,
         observation,
         request.intent,
-        retainedContent: previous?.state.content,
+        retainedContent: previous?.state.content.isNotEmpty == true
+            ? previous!.state.content
+            : null,
         retainedContentTarget: previous?.state.contentTarget,
         previousTarget: previous?.state.target,
         previousCompleted: previous?.state.lastCompleted,
-        previousGap: previous?.state.observationGap,
+        previousHistory: previous?._history,
       );
       _owners.add(owner);
       try {

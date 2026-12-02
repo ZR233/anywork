@@ -1,4 +1,4 @@
-//! ACP task receipts describe the ACP execution owner, without Native inbox semantics.
+//! Shared legacy ACP task-control projection.
 
 use any_agent::thread::cold::OutputRepair;
 use anyhow::Result;
@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(super) struct WaitInput {
-    /// Exact task IDs returned by this ACP instance. Any selected terminal task wakes the wait.
-    /// An empty list waits only for the timeout; it does not observe Native messages.
+pub(in crate::studio::runtime) struct WaitInput {
+    /// Exact task IDs accepted by this ACP session. Any selected terminal task wakes the wait.
+    /// An empty list waits for the timeout.
     #[serde(default)]
     pub task_ids: Vec<String>,
     /// Maximum wait in milliseconds; defaults to sixty seconds.
@@ -22,14 +22,14 @@ pub(super) struct WaitInput {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct WaitOutput {
+pub(in crate::studio::runtime) struct WaitOutput {
     pub tasks: Vec<TaskStatusView>,
     pub timed_out: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct QueryOutput {
+pub(in crate::studio::runtime) struct QueryOutput {
     pub task: TaskStatusView,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transfer_progress: Option<crate::studio::transfer::ProgressView>,
@@ -43,7 +43,7 @@ pub(super) struct QueryOutput {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ResultPage {
+pub(in crate::studio::runtime) struct ResultPage {
     pub format: String,
     pub version: u32,
     pub content: String,
@@ -53,7 +53,7 @@ pub(super) struct ResultPage {
 
 #[derive(Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct RepairView {
+pub(in crate::studio::runtime) struct RepairView {
     call_id: String,
     reference: ResourceView,
 }
@@ -81,16 +81,38 @@ impl From<&OutputRepair> for RepairView {
     }
 }
 
-pub(super) fn definition(native: ToolDefinition, operation: &str) -> Result<ToolDefinition> {
+pub(in crate::studio::runtime) fn result_page(bytes: &[u8], start: usize) -> Result<ResultPage> {
+    let text = std::str::from_utf8(bytes)?;
+    anyhow::ensure!(
+        start <= text.len() && text.is_char_boundary(start),
+        "invalid UTF-8 result cursor"
+    );
+    let mut end = start.saturating_add(8192).min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    Ok(ResultPage {
+        format: "pl.host.tool-result".into(),
+        version: 1,
+        content: text[start..end].to_owned(),
+        total_bytes: text.len(),
+        next_cursor: (end < text.len()).then_some(end),
+    })
+}
+
+pub(in crate::studio::runtime) fn definition(
+    native: ToolDefinition,
+    operation: &str,
+) -> Result<ToolDefinition> {
     use pl_tool::task_control::{ListTasksInput, QueryTaskInput};
     let (description, input, output) = match operation {
         "list" => (
-            "List tasks owned by this ACP instance without consuming their results.",
+            "List tasks accepted by this ACP session, including tasks that completed in the original call. Listing leaves their results available.",
             pl_agent_tool::typed::input_schema_for::<ListTasksInput>(),
             output_schema_for::<Vec<TaskStatusView>>(),
         ),
         "wait" => (
-            "Wait for any selected ACP task to reach a terminal state, or for the timeout. Use exact task IDs. Empty taskIds waits only for the timeout; this tool does not observe Native messages. Cancellation or timeout stops this observation, not the selected tasks. Read results with anywork_get_tool_task.",
+            "Wait for any selected ACP task to reach a terminal state, or for the timeout. Use exact task IDs. Empty taskIds waits for the timeout. The selected tasks continue when this observation is cancelled or times out. Read results with anywork_get_tool_task.",
             pl_agent_tool::typed::input_schema_for::<WaitInput>(),
             output_schema_for::<WaitOutput>(),
         ),

@@ -1,16 +1,19 @@
 //! Instance-owned ACP Host MCP transport. Domain authority remains in StudioAgentHost.
+mod calls;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use any_agent::tool::task::ExecutionIdentity;
 use anyhow::{Context, Result};
 use axum::{Router, body::Body, middleware::Next, response::Response};
 use http::{Request, StatusCode, header::AUTHORIZATION};
 use pl_acp::session::{AllowOnceForTool, PermissionToolCall, PrepareOpen, schema};
 use pl_agent_tool::{ToolData, ToolDefinition, ToolResult};
 use pl_studio_mcp::{
-    HostCatalog, HostContent, HostError, HostInvocation, HostMcpService, HostResult, HostTool,
-    HostTools, ipc::IpcServer,
+    HostCall, HostCallOutcome, HostCallState, HostCatalog, HostContent, HostError, HostInvocation,
+    HostMcpService, HostResult, HostTool, HostTools, ipc::IpcServer,
 };
 use pl_tool::collaboration::control::{AgentCallContext, ControlError};
 use rmcp::transport::streamable_http_server::{
@@ -24,11 +27,14 @@ use tokio_util::{
     task::{TaskTracker, task_tracker::TaskTrackerToken},
 };
 
-use super::acp_business::AcpResources;
+use super::acp_business::{
+    AcpInteractionRun, AcpPlanConfirmation, AcpResources, InteractionStatus,
+};
 use crate::{
     config::ConfigRuntime,
     thread_assembler::{SessionRuntime, StudioAgentHost},
 };
+use calls::{CallRegistry, Disposition};
 
 const SERVER_NAME: &str = "anywork";
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
@@ -295,6 +301,7 @@ pub(crate) struct HostMcp {
     caller: crate::AgentId,
     domain_closed: CancellationToken,
     tools: Arc<BTreeMap<String, HostBinding>>,
+    calls: Arc<CallRegistry>,
     protocol_closed: bool,
 }
 
@@ -316,6 +323,7 @@ impl HostMcp {
             caller,
             domain_closed,
             tools: Arc::new(BTreeMap::new()),
+            calls: Arc::new(CallRegistry::default()),
             protocol_closed: false,
         }
     }
@@ -328,6 +336,9 @@ impl HostMcp {
         workflow_plan: Option<Arc<super::acp_business::AcpWorkflowPlanOwner>>,
     ) -> Result<schema::McpServer> {
         let tools = Arc::get_mut(&mut self.tools).context("Host MCP tools already published")?;
+        let calls = Arc::get_mut(&mut self.calls).context("Host MCP calls already published")?;
+        calls.workspace = workspace.clone();
+        calls.workflow = workflow_plan.clone();
         let (has_children, _) = self
             .host
             .owner()?
@@ -348,10 +359,12 @@ impl HostMcp {
         if let Some(wp) = workflow_plan {
             attach_workflow_and_plan_tools(tools, wp, is_root, allow_interaction)?;
         }
+        calls::attach_management(tools)?;
         let handler = Handler {
             host: self.host.clone(),
             caller: self.caller.clone(),
             tools: self.tools.clone(),
+            calls: self.calls.clone(),
             domain_closed: self.domain_closed.clone(),
             observed_calls: self.observed_calls.clone(),
             _lifetime: self.handlers.token(),
@@ -428,16 +441,41 @@ impl HostMcp {
         })
     }
 
+    pub(super) fn ordinary_task_observation(&self) -> impl Fn(&str) -> bool + Send + 'static {
+        let calls = Arc::downgrade(&self.calls);
+        let closed = self.domain_closed.clone();
+        move |task_id| {
+            !closed.is_cancelled()
+                && calls
+                    .upgrade()
+                    .is_some_and(|calls| calls.has_ordinary_origin(task_id))
+        }
+    }
+
     pub(super) fn append_tool_instructions(&self, instructions: &mut String) {
+        instructions.push_str(
+            "\nA host tool may return a taskId before its result is ready. Use \
+             `anywork_get_tool_task` to read that invocation. If a response is lost before \
+             you learn the ID, use `anywork_list_tool_tasks` with the tool name and scope to find \
+             candidates. Each ordinary invocation has its own ID, even with identical input. \
+             Query candidates before deciding whether another invocation is needed. If a wait \
+             call returns its own taskId, query that ID as well. If a reopened session reports \
+             that an earlier result cannot be recovered, treat its outcome as unknown. \
+             Ordinary task completion does not start a new turn.\n",
+        );
         if self.tools.contains_key("anywork_request_user_input") {
             instructions.push_str(
                 "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
                  Submit a Plan with `anywork_plan_transition`: set `targetState` to \
                  `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`. Call each interactive tool on its own and wait for the \
-                 host card decision. Continue dependent work after an accepted \
-                 `snapshot.state=approved`. Apply revision feedback and resubmit. If \
-                 the prompt ended before a decision, move the Plan to `drafting` first.\n",
+                 `expectedRevision`. Submit each interaction once, on its own. A pending \
+                 receipt means Studio is showing the card. End this turn and wait for Studio \
+                 to notify this session when the user responds. On notification, read \
+                 `anywork_interaction_status` with the interaction ID. If submission timed out \
+                 before you received an ID, call `anywork_interaction_status` without an ID \
+                 before submitting again. Use the recorded answer or revision feedback. \
+                 Continue work that requires Plan approval only after `anywork_plan_current` \
+                 shows the submitted version approved.\n",
             );
         }
         if !self.tools.contains_key("anywork_spawn_agent") {
@@ -473,8 +511,13 @@ impl HostMcp {
         self.protocol_closed
     }
 
+    pub(super) async fn join_calls(&self) {
+        self.calls.join().await;
+    }
+
     /// The owning resources call this only after accepted business tasks have joined.
     pub(super) async fn close_tools(&self) -> Result<()> {
+        self.join_calls().await;
         let mut failure = None;
         for binding in self.tools.values() {
             if let Err(error) = binding.close().await {
@@ -490,6 +533,7 @@ impl HostMcp {
 
     /// Join the selected transport and original handler lifetimes in place.
     pub(crate) async fn close(&mut self) -> Result<()> {
+        self.calls.stop();
         self.shutdown.cancel();
         let mut failure = None;
         if let Some(sessions) = self.sessions.as_ref() {
@@ -533,6 +577,7 @@ impl HostMcp {
 
 impl Drop for HostMcp {
     fn drop(&mut self) {
+        self.calls.stop();
         self.shutdown.cancel();
     }
 }
@@ -542,6 +587,7 @@ struct Handler {
     host: Arc<StudioAgentHost>,
     caller: crate::AgentId,
     tools: Arc<BTreeMap<String, HostBinding>>,
+    calls: Arc<CallRegistry>,
     domain_closed: CancellationToken,
     observed_calls: Arc<AtomicU64>,
     // Clones remain alive until rmcp has finished their sessions/requests.
@@ -549,11 +595,30 @@ struct Handler {
 }
 
 type DomainResult = Result<HostResult, ControlError>;
+type InvocationResult = Result<BindingReply, ControlError>;
+enum BindingReply {
+    Tool(HostResult),
+    Interaction {
+        id: String,
+        first_acceptance: bool,
+        status: InteractionStatus,
+        receipt: HostResult,
+    },
+    Workspace(HostCallOutcome),
+}
+
+enum InvocationMode {
+    Call,
+    Prompt(AcpInteractionRun),
+    Resume(String),
+}
+
 type DomainInvocation = dyn Fn(
         Arc<StudioAgentHost>,
         any_agent::context::OpaquePayload,
         AgentCallContext,
-    ) -> futures::future::BoxFuture<'static, DomainResult>
+        InvocationMode,
+    ) -> futures::future::BoxFuture<'static, InvocationResult>
     + Send
     + Sync;
 type CloseInvocation = dyn Fn() -> futures::future::BoxFuture<'static, Result<(), any_agent::tool::opaque::ToolError>>
@@ -570,7 +635,8 @@ pub(super) type HostHandle<C, O = any_agent::tool::ToolOutput> = pl_agent_tool::
 pub(super) struct HostBinding {
     declaration: HostTool,
     projection: pl_studio_mcp::ToolProjection,
-    invoke: Box<DomainInvocation>,
+    disposition: Disposition,
+    invoke: Arc<DomainInvocation>,
     close: Box<CloseInvocation>,
     closed: tokio::sync::Mutex<bool>,
 }
@@ -625,6 +691,80 @@ pub(super) fn attach_binding<C, O, T, F>(
         + Sync
         + 'static,
 {
+    attach_with_disposition(
+        tools,
+        projection,
+        tool,
+        move |handle, host, input, context| {
+            let invoked = invoke(handle, host, input, context);
+            Box::pin(async move { invoked.await.map(BindingReply::Tool) })
+        },
+        Disposition::Owned,
+    );
+}
+
+pub(super) fn attach_workspace<C, O, T, F>(
+    tools: &mut BTreeMap<String, HostBinding>,
+    projection: pl_studio_mcp::ToolProjection,
+    tool: T,
+    invoke: F,
+) where
+    C: Send + 'static,
+    O: Send + 'static,
+    T: pl_agent_tool::Tool<
+            Input = any_agent::context::OpaquePayload,
+            Context = C,
+            Output = O,
+            Error = any_agent::tool::opaque::ToolError,
+        >,
+    F: Fn(
+            Arc<HostHandle<C, O>>,
+            Arc<StudioAgentHost>,
+            any_agent::context::OpaquePayload,
+            AgentCallContext,
+        ) -> futures::future::BoxFuture<'static, Result<HostCallOutcome, ControlError>>
+        + Send
+        + Sync
+        + 'static,
+{
+    attach_with_disposition(
+        tools,
+        projection,
+        tool,
+        move |handle, host, input, context| {
+            let invoked = invoke(handle, host, input, context);
+            Box::pin(async move { invoked.await.map(BindingReply::Workspace) })
+        },
+        Disposition::Workspace,
+    );
+}
+
+fn attach_with_disposition<C, O, T, F>(
+    tools: &mut BTreeMap<String, HostBinding>,
+    projection: pl_studio_mcp::ToolProjection,
+    tool: T,
+    invoke: F,
+    disposition: Disposition,
+) where
+    C: Send + 'static,
+    O: Send + 'static,
+    T: pl_agent_tool::Tool<
+            Input = any_agent::context::OpaquePayload,
+            Context = C,
+            Output = O,
+            Error = any_agent::tool::opaque::ToolError,
+        >,
+    F: Fn(
+            Arc<HostHandle<C, O>>,
+            Arc<StudioAgentHost>,
+            any_agent::context::OpaquePayload,
+            AgentCallContext,
+        ) -> futures::future::BoxFuture<'static, InvocationResult>
+        + Send
+        + Sync
+        + 'static,
+{
+    let projection = projection.with_pending_output_schema();
     let handle = Arc::new(pl_agent_tool::ToolHandle::new(tool));
     let closing = handle.clone();
     let declaration = projection.declaration().clone();
@@ -632,7 +772,13 @@ pub(super) fn attach_binding<C, O, T, F>(
     let binding = HostBinding {
         declaration,
         projection,
-        invoke: Box::new(move |host, input, context| invoke(handle.clone(), host, input, context)),
+        disposition,
+        invoke: Arc::new(move |host, input, context, mode| {
+            if !matches!(mode, InvocationMode::Call) {
+                return Box::pin(async { Err(ControlError::service(HostError::InvalidRequest)) });
+            }
+            invoke(handle.clone(), host, input, context)
+        }),
         close: Box::new(move || {
             let handle = closing.clone();
             Box::pin(async move { handle.close().await })
@@ -719,7 +865,42 @@ pub(super) fn host_result(
     if let Some(details) = observed.and_then(|output| output.details()) {
         result = result.with_details(details.clone());
     }
-    HostResult { result, is_error }
+    HostResult {
+        result,
+        is_error,
+        interaction_id: None,
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("the host tool observed cancellation")]
+struct ObservedCancellation(HostResult);
+
+fn direct_tool_result(
+    result: Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError>,
+    cancellation: &CancellationToken,
+) -> DomainResult {
+    let cancelled = result.as_ref().err().is_some_and(|error| {
+        matches!(
+            error
+                .source
+                .downcast_ref::<any_agent::thread::ThreadError>(),
+            Some(any_agent::thread::ThreadError::Cancelled)
+        ) || (cancellation.is_cancelled()
+            && matches!(
+                error.source.downcast_ref::<ControlError>(),
+                Some(ControlError::Closed)
+            ))
+    });
+    let result = host_result(result);
+    if cancelled {
+        return Err(ControlError::service(ObservedCancellation(result)));
+    }
+    Ok(result)
+}
+
+fn control_result(error: ControlError) -> HostResult {
+    host_result(Err(any_agent::tool::opaque::ToolError::new(error)))
 }
 
 struct AgentMcpTools<'a>(&'a mut BTreeMap<String, HostBinding>);
@@ -738,10 +919,12 @@ pub(super) fn attach_direct<T>(
 {
     attach_binding(tools, projection, tool, |handle, host, input, context| {
         Box::pin(async move {
-            host.authorize_workspace_call(&context).await?;
-            Ok(host_result(
+            host.caller(&context)?;
+            let cancellation = context.cancellation.clone();
+            direct_tool_result(
                 handle.execute(input, context).await.and_then(data_output),
-            ))
+                &cancellation,
+            )
         })
     });
 }
@@ -843,6 +1026,7 @@ fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Resul
 #[derive(Debug, Clone, Copy)]
 enum AcpPlanToolKind {
     AskUser,
+    InteractionStatus,
     Current,
     Next,
     History,
@@ -884,35 +1068,81 @@ impl From<AcpPlanTransitionInput> for pl_tool_plan::PlanTransitionArgs {
     }
 }
 
-struct AcpPlanBindingTool {
-    definition: ToolDefinition,
-    kind: AcpPlanToolKind,
-    owner: Arc<super::acp_business::AcpWorkflowPlanOwner>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InteractionStatusInput {
+    /// ID from the receipt. Omit to read the latest interaction in this session.
+    #[serde(default)]
+    #[schemars(with = "String", transform = omit_plan_argument_default)]
+    interaction_id: Option<String>,
 }
 
-impl pl_agent_tool::Tool for AcpPlanBindingTool {
-    type Input = any_agent::context::OpaquePayload;
-    type Context = AgentCallContext;
-    type Output = any_agent::tool::ToolOutput;
-    type Error = any_agent::tool::opaque::ToolError;
-
-    fn definition(&self) -> &ToolDefinition {
-        &self.definition
-    }
-
+impl AcpPlanToolKind {
     async fn execute(
-        &self,
-        input: any_agent::context::OpaquePayload,
+        self,
+        owner: &super::acp_business::AcpWorkflowPlanOwner,
+        tool_id: String,
+        payload: any_agent::context::OpaquePayload,
         context: AgentCallContext,
-    ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
-        use crate::tool_json::{JsonToolInput, json_output};
+        mode: InvocationMode,
+    ) -> Result<BindingReply, any_agent::tool::opaque::ToolError> {
+        use crate::tool_json::JsonToolInput;
         use any_agent::tool::opaque::ToolError;
         use pl_tool_plan::PlanHost;
 
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
-        let input = JsonToolInput::new(&input)?;
+        let domain_error = |error: anyhow::Error| ToolError::new(std::io::Error::other(error));
+        let input = JsonToolInput::new(&payload)?;
+        let argument_hash = || -> Result<String, ToolError> {
+            let args: Value = input.decode()?;
+            Ok(crate::hash::canonical_json_hash(&args))
+        };
+        if let InvocationMode::Resume(id) = mode {
+            if !matches!(
+                self,
+                Self::AskUser
+                    | Self::Transition {
+                        allow_confirmation: true
+                    }
+            ) {
+                return Err(ToolError::new(HostError::InvalidRequest));
+            }
+            let arguments: serde_json::Map<String, Value> = input.decode()?;
+            let reply = if arguments.is_empty() {
+                let receipts = owner
+                    .list_interaction_receipts()
+                    .await
+                    .map_err(domain_error)?;
+                if !receipts
+                    .iter()
+                    .any(|receipt| receipt.interaction_id == id && receipt.tool_id == tool_id)
+                {
+                    return Err(ToolError::new(HostError::InvalidRequest));
+                }
+                owner
+                    .query_interaction_receipt(&id, &context.cancellation)
+                    .await
+                    .map_err(domain_error)?
+                    .ok_or_else(|| ToolError::new(HostError::InvalidRequest))?
+            } else {
+                owner.repair_persistence().await.map_err(domain_error)?;
+                owner
+                    .interaction_status(
+                        Some(id),
+                        Some((
+                            tool_id,
+                            crate::hash::canonical_json_hash(&Value::Object(arguments)),
+                        )),
+                        &context.cancellation,
+                    )
+                    .map_err(domain_error)?
+            };
+            let status = reply.status();
+            let (value, _) = reply.into_parts().map_err(ToolError::new)?;
+            return Ok(interaction_binding(value, None, status));
+        }
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -922,57 +1152,101 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
             turn_id: context.call_id,
             now_ms,
         };
-        let value = match self.kind {
-            AcpPlanToolKind::AskUser => {
+        let origin = match &mode {
+            InvocationMode::Prompt(origin) => Some(origin),
+            _ => None,
+        };
+        let value = match self {
+            Self::AskUser => {
                 let args: pl_tool::request_user_input::AskUserInput = input.decode()?;
-                let resolution = self
-                    .owner
-                    .ask_user(
+                let reply = owner
+                    .ask_user_for_run(
                         plan_ctx.call_id,
                         args.into_questions()?,
+                        tool_id,
+                        argument_hash()?,
                         &context.cancellation,
+                        origin.ok_or_else(|| ToolError::new(HostError::InvalidRequest))?,
                     )
                     .await
-                    .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
-                serde_json::to_value(resolution).map_err(ToolError::new)?
+                    .map_err(domain_error)?;
+                let status = reply.status();
+                let (value, accepted) = reply.into_parts().map_err(ToolError::new)?;
+                return Ok(interaction_binding(value, accepted, status));
             }
-            AcpPlanToolKind::Current => {
+            Self::InteractionStatus => {
+                let args: InteractionStatusInput = input.decode()?;
+                owner.repair_persistence().await.map_err(domain_error)?;
+                let reply = owner
+                    .interaction_status(args.interaction_id, None, &context.cancellation)
+                    .map_err(domain_error)?;
+                reply.into_parts().map_err(ToolError::new)?.0
+            }
+            Self::Current => {
                 let _: pl_tool_plan::PlanEmptyArgs = input.decode()?;
-                serde_json::to_value(self.owner.current(plan_ctx).await.map_err(ToolError::new)?)
+                serde_json::to_value(owner.current(plan_ctx).await.map_err(ToolError::new)?)
                     .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::Next => {
+            Self::Next => {
                 let _: pl_tool_plan::PlanEmptyArgs = input.decode()?;
-                serde_json::to_value(self.owner.next(plan_ctx).await.map_err(ToolError::new)?)
+                serde_json::to_value(owner.next(plan_ctx).await.map_err(ToolError::new)?)
                     .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::History => {
+            Self::History => {
                 let args: pl_tool_plan::PlanHistoryArgs = input.decode()?;
                 serde_json::to_value(
-                    self.owner
+                    owner
                         .history(args, plan_ctx)
                         .await
                         .map_err(ToolError::new)?,
                 )
                 .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::Transition { allow_confirmation } => {
+            Self::Transition { allow_confirmation } => {
                 let args: AcpPlanTransitionInput = input.decode()?;
-                let outcome = self
-                    .owner
-                    .transition_from_tool(
+                let origin = origin.ok_or_else(|| ToolError::new(HostError::InvalidRequest))?;
+                let confirmation = if allow_confirmation {
+                    AcpPlanConfirmation::Enabled(origin)
+                } else {
+                    AcpPlanConfirmation::Disabled(origin)
+                };
+                let outcome = owner
+                    .transition_from_tool_for_run(
                         args.into(),
                         plan_ctx,
                         &context.cancellation,
-                        allow_confirmation,
+                        confirmation,
+                        tool_id,
+                        argument_hash()?,
                     )
                     .await
-                    .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
-                serde_json::to_value(&outcome).map_err(ToolError::new)?
+                    .map_err(domain_error)?;
+                let status = outcome.interaction_status();
+                let (value, accepted) = outcome.into_parts().map_err(ToolError::new)?;
+                if let Some(status) = status {
+                    return Ok(interaction_binding(value, accepted, status));
+                }
+                value
             }
         };
-        json_output(&value)
+        Ok(BindingReply::Tool(HostResult::json(value, false)))
     }
+}
+
+fn interaction_binding(
+    value: Value,
+    first_acceptance: Option<String>,
+    status: InteractionStatus,
+) -> BindingReply {
+    if let Some(id) = value["interactionId"].as_str() {
+        return BindingReply::Interaction {
+            id: id.into(),
+            first_acceptance: first_acceptance.is_some(),
+            status,
+            receipt: HostResult::json(value, false),
+        };
+    }
+    BindingReply::Tool(HostResult::json(value, false))
 }
 
 struct AcpWorkflowBindingTool {
@@ -1073,12 +1347,42 @@ fn attach_workflow_and_plan_tools(
     };
 
     type Owner = super::acp_business::AcpWorkflowPlanOwner;
-    let question = allow_interaction.then(|| {
-        (
+    let mut interactions = Vec::new();
+    if allow_interaction {
+        let question = pl_tool::request_user_input::ask_user_tool_definition();
+        interactions.push((
             AcpPlanToolKind::AskUser,
-            pl_tool::request_user_input::ask_user_tool_definition(),
-        )
-    });
+            ToolDefinition::json(
+                question.name(),
+                "Ask structured questions and receive a pending interaction receipt. End the turn while waiting for the user.",
+                input_schema_for::<pl_tool::request_user_input::AskUserInput>(),
+            )?,
+        ));
+    }
+    if is_root {
+        interactions.push((
+            AcpPlanToolKind::InteractionStatus,
+            ToolDefinition::json(
+                "interaction_status",
+                "Read the status or decision for an interaction in this session. Omit interactionId to find the latest request when the original reply was lost.",
+                input_schema_for::<InteractionStatusInput>(),
+            )?,
+        ));
+    }
+    let transition = ToolDefinition::json(
+        PlanTransitionTool::<Owner>::NAME,
+        if allow_interaction {
+            "Submit Markdown with targetState=awaitingConfirmation and content. End the turn after a pending receipt. Read the decision with anywork_interaction_status. Use targetState=drafting to withdraw."
+        } else {
+            "Record or update this agent's Plan. User confirmation is unavailable in this session."
+        },
+        input_schema_for::<AcpPlanTransitionInput>(),
+    )?;
+    let transition = if allow_interaction {
+        transition
+    } else {
+        transition.with_output_schema(output_schema_for::<pl_tool_plan::PlanTransitionOutcome>())?
+    };
     let plan_defs = [
         (
             AcpPlanToolKind::Current,
@@ -1111,29 +1415,52 @@ fn attach_workflow_and_plan_tools(
             AcpPlanToolKind::Transition {
                 allow_confirmation: allow_interaction,
             },
-            ToolDefinition::json(
-                PlanTransitionTool::<Owner>::NAME,
-                if allow_interaction {
-                    "Submit Markdown for host confirmation with targetState=awaitingConfirmation and content. Use targetState=drafting to withdraw or revise."
-                } else {
-                    "Record or update this agent's Plan. User confirmation is unavailable in this session."
-                },
-                input_schema_for::<AcpPlanTransitionInput>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanTransitionOutcome>())?,
+            transition,
         ),
     ];
-    for (kind, definition) in question.into_iter().chain(plan_defs) {
+    for (kind, definition) in interactions.into_iter().chain(plan_defs) {
         let projection =
             prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
-        attach_direct(
-            tools,
+        let projection = if matches!(kind, AcpPlanToolKind::InteractionStatus) {
+            projection
+        } else {
+            projection.with_pending_output_schema()
+        };
+        let declaration = projection.declaration().clone();
+        let tool_id = declaration.tool_id.clone();
+        let id = tool_id.clone();
+        let owner = Arc::clone(&owner);
+        let binding = HostBinding {
+            declaration,
             projection,
-            AcpPlanBindingTool {
-                definition,
-                kind,
-                owner: Arc::clone(&owner),
+            disposition: match kind {
+                AcpPlanToolKind::InteractionStatus => Disposition::InteractionStatus,
+                AcpPlanToolKind::AskUser => Disposition::PromptBound { may_interact: true },
+                AcpPlanToolKind::Transition { allow_confirmation } => Disposition::PromptBound {
+                    may_interact: allow_confirmation,
+                },
+                _ => Disposition::Owned,
             },
+            invoke: Arc::new(move |host, input, context, mode| {
+                let owner = Arc::clone(&owner);
+                let tool_id = tool_id.clone();
+                Box::pin(async move {
+                    host.caller(&context)?;
+                    let cancellation = context.cancellation.clone();
+                    match kind.execute(&owner, tool_id, input, context, mode).await {
+                        Ok(reply) => Ok(reply),
+                        Err(error) => {
+                            direct_tool_result(Err(error), &cancellation).map(BindingReply::Tool)
+                        }
+                    }
+                })
+            }),
+            close: Box::new(|| Box::pin(async { Ok(()) })),
+            closed: tokio::sync::Mutex::new(false),
+        };
+        assert!(
+            tools.insert(id, binding).is_none(),
+            "prepared Host MCP identity changed"
         );
     }
 
@@ -1207,12 +1534,13 @@ impl HostTools for Handler {
         &self,
         request: HostInvocation,
         cancellation: CancellationToken,
-    ) -> Result<HostResult, HostError> {
+    ) -> Result<HostCallOutcome, HostError> {
         if !self.tools.contains_key(&request.tool_id) {
             return Err(HostError::InvalidRequest);
         }
         self.observed_calls.fetch_add(1, Ordering::AcqRel);
         let arguments = Value::Object(request.arguments);
+        let continued = request.request_state.is_some();
         // The transport owns the supplied token. Completing a domain call must
         // retire only its own context, not cancel the IPC stream before its reply.
         let cancellation = cancellation.child_token();
@@ -1231,15 +1559,27 @@ impl HostTools for Handler {
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
         // this transport boundary, rather than inlining them through rmcp's request poll
         // frames. This changes allocation, not operation ownership or cancellation.
-        let invoke = Box::pin(self.invoke_domain(&request.tool_id, arguments, context));
-        let result = tokio::select! {
+        let invoke = Box::pin(self.invoke_domain(
+            &request.tool_id,
+            arguments,
+            context,
+            request.request_state,
+        ));
+        let outcome = tokio::select! {
             result = invoke => result,
-            () = self.domain_closed.cancelled() => Err(ControlError::Closed),
+            () = self.domain_closed.cancelled() => Err(HostError::Closed),
+        }?;
+        let evidence_result = match &outcome {
+            HostCallOutcome::Direct(result) => Some(result),
+            HostCallOutcome::Accepted(call) => match &call.state {
+                HostCallState::Complete(result) | HostCallState::AwaitingInteraction(result) => {
+                    Some(result)
+                }
+                HostCallState::Cancelled { partial_result } => partial_result.as_ref(),
+                _ => None,
+            },
         };
-        let result = result.unwrap_or_else(|error| {
-            host_result(Err(any_agent::tool::opaque::ToolError::new(error)))
-        });
-        if let Some((arguments, host_call_id)) = evidence {
+        if let (Some((arguments, host_call_id)), Some(result)) = (evidence, evidence_result) {
             let content_summary: Vec<_> = result
                 .result
                 .content()
@@ -1253,7 +1593,14 @@ impl HostTools for Handler {
                     }
                 })
                 .collect();
-            let is_question = request.tool_id == "anywork_request_user_input";
+            let is_sensitive = continued
+                || matches!(
+                    request.tool_id.as_str(),
+                    "anywork_request_user_input"
+                        | "anywork_plan_transition"
+                        | "anywork_interaction_status"
+                        | "anywork_get_tool_task"
+                );
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
@@ -1264,33 +1611,252 @@ impl HostTools for Handler {
                     "hostCallId": host_call_id,
                     "toolId": request.tool_id,
                     "arguments": arguments,
-                    "data": if is_question { None } else { result.result.data() },
+                    "data": if is_sensitive { None } else { result.result.data() },
                     "content": content_summary,
                     "isError": result.is_error,
                 }),
                 "host_mcp_call_result"
             );
         }
-        Ok(result)
+        Ok(outcome)
+    }
+
+    async fn get_call(
+        &self,
+        call_id: String,
+        cancellation: CancellationToken,
+    ) -> Result<HostCall, HostError> {
+        tokio::select! {
+            biased;
+            _ = self.domain_closed.cancelled() => Err(HostError::Closed),
+            result = async {
+                self.authorize_query(cancellation.clone()).await?;
+                self.calls.get(&call_id, cancellation).await
+            } => result,
+        }
+    }
+
+    async fn cancel_call(
+        &self,
+        call_id: String,
+        cancellation: CancellationToken,
+    ) -> Result<(), HostError> {
+        tokio::select! {
+            biased;
+            _ = self.domain_closed.cancelled() => Err(HostError::Closed),
+            result = async {
+                self.authorize_query(cancellation).await?;
+                self.calls.cancel(&call_id).await.map(|_| ())
+            } => result,
+        }
     }
 }
 
 impl Handler {
+    async fn authorize_query(&self, cancellation: CancellationToken) -> Result<(), HostError> {
+        if self.domain_closed.is_cancelled() {
+            return Err(HostError::Closed);
+        }
+        let context = AgentCallContext {
+            caller: self.caller.clone(),
+            call_id: crate::studio::ids::new_id("acp-call"),
+            cancellation,
+        };
+        self.host
+            .authorize_workspace_call(&context)
+            .await
+            .map_err(|_| HostError::Closed)
+    }
+
     async fn invoke_domain(
         &self,
         tool_id: &str,
         arguments: Value,
         context: AgentCallContext,
-    ) -> DomainResult {
-        let binding = self.tools.get(tool_id).ok_or(ControlError::Closed)?;
+        request_state: Option<String>,
+    ) -> Result<HostCallOutcome, HostError> {
+        let binding = self.tools.get(tool_id).ok_or(HostError::InvalidRequest)?;
         let Value::Object(arguments) = arguments else {
-            return Err(ControlError::service(HostError::InvalidRequest));
+            return Err(HostError::InvalidRequest);
         };
         let input = binding
             .projection
             .decode(arguments)
-            .map_err(ControlError::service)?;
-        (binding.invoke)(self.host.clone(), projected_input(input), context).await
+            .map_err(|_| HostError::InvalidRequest)?;
+        if let Err(error) = self.host.authorize_workspace_call(&context).await {
+            return Ok(HostCallOutcome::Direct(control_result(error)));
+        }
+        let input = projected_input(input);
+        if let Some(request_state) = request_state {
+            if !matches!(
+                binding.disposition,
+                Disposition::PromptBound { may_interact: true }
+            ) {
+                return Err(HostError::InvalidRequest);
+            }
+            return match (binding.invoke)(
+                self.host.clone(),
+                input,
+                context,
+                InvocationMode::Resume(request_state),
+            )
+            .await
+            {
+                Ok(BindingReply::Interaction {
+                    id,
+                    status,
+                    receipt,
+                    ..
+                }) => self.calls.resume_interaction(id, status, receipt),
+                Ok(BindingReply::Tool(result)) => Ok(HostCallOutcome::Direct(result)),
+                _ => Err(HostError::InvalidRequest),
+            };
+        }
+        match binding.disposition {
+            Disposition::Management(calls::Management::Wait) => {
+                let run = self
+                    .host
+                    .acp_host_run()
+                    .await
+                    .map_err(|_| HostError::Closed)?;
+                let identity = ExecutionIdentity::new(context.call_id, tool_id.into());
+                let owner = self.calls.clone();
+                let cancellation = self.domain_closed.child_token();
+                let wait_cancellation = cancellation.clone();
+                self.calls
+                    .invoke_owned(
+                        identity,
+                        run,
+                        false,
+                        context.cancellation,
+                        cancellation,
+                        async move {
+                            match owner
+                                .manage(
+                                    calls::Management::Wait,
+                                    input,
+                                    run,
+                                    wait_cancellation.clone(),
+                                )
+                                .await
+                            {
+                                Ok(result) => Ok(BindingReply::Tool(result)),
+                                Err(_) if wait_cancellation.is_cancelled() => {
+                                    Err(ControlError::Closed)
+                                }
+                                Err(error) => {
+                                    Err(ControlError::Service(error.into_boxed_dyn_error()))
+                                }
+                            }
+                        },
+                    )
+                    .await
+            }
+            Disposition::Management(kind) => {
+                let run = if matches!(kind, calls::Management::List) {
+                    self.host
+                        .acp_host_run()
+                        .await
+                        .map_err(|_| HostError::Closed)?
+                } else {
+                    None
+                };
+                let result = self
+                    .calls
+                    .manage(kind, input, run, context.cancellation)
+                    .await
+                    .unwrap_or_else(|error| {
+                        control_result(ControlError::Service(error.into_boxed_dyn_error()))
+                    });
+                Ok(HostCallOutcome::Direct(result))
+            }
+            Disposition::InteractionStatus => {
+                match (binding.invoke)(self.host.clone(), input, context, InvocationMode::Call)
+                    .await
+                {
+                    Ok(BindingReply::Tool(result)) => Ok(HostCallOutcome::Direct(result)),
+                    Err(error) => Ok(HostCallOutcome::Direct(control_result(error))),
+                    _ => Err(HostError::InvalidRequest),
+                }
+            }
+            disposition => {
+                let (run, mode, may_interact) =
+                    if let Disposition::PromptBound { may_interact } = disposition {
+                        let owner = self.calls.workflow.as_ref().ok_or(HostError::Closed)?;
+                        let origin = match owner.capture_interaction_run().await {
+                            Ok(origin) => origin,
+                            Err(error) => {
+                                return Ok(HostCallOutcome::Direct(control_result(
+                                    ControlError::Service(error.into_boxed_dyn_error()),
+                                )));
+                            }
+                        };
+                        (
+                            origin.run_id(),
+                            InvocationMode::Prompt(origin),
+                            may_interact,
+                        )
+                    } else {
+                        (
+                            self.host
+                                .acp_host_run()
+                                .await
+                                .map_err(|_| HostError::Closed)?,
+                            InvocationMode::Call,
+                            false,
+                        )
+                    };
+                let identity = ExecutionIdentity::new(context.call_id.clone(), tool_id.into());
+                if matches!(disposition, Disposition::Workspace) {
+                    let _admission = self.calls.register_workspace(
+                        identity.task_id.clone(),
+                        tool_id.into(),
+                        run,
+                    );
+                    return match (binding.invoke)(self.host.clone(), input, context, mode).await {
+                        Ok(BindingReply::Workspace(outcome)) => Ok(outcome),
+                        Err(error) => Ok(HostCallOutcome::Direct(control_result(error))),
+                        _ => Err(HostError::InvalidRequest),
+                    };
+                }
+                let observer = context.cancellation.clone();
+                let cancellation = self.domain_closed.child_token();
+                let context = AgentCallContext {
+                    cancellation: cancellation.clone(),
+                    ..context
+                };
+                let execute = binding.invoke.clone();
+                let host = self.host.clone();
+                #[cfg(all(test, target_os = "linux"))]
+                let gate =
+                    self.calls
+                        .interaction_dispatch_gate
+                        .get()
+                        .and_then(|(gated_run, gate)| {
+                            (may_interact && run == Some(*gated_run)).then(|| gate.clone())
+                        });
+                let operation = async move {
+                    #[cfg(all(test, target_os = "linux"))]
+                    if let Some(gate) = gate {
+                        tokio::select! {
+                            _ = gate.cancelled() => {},
+                            _ = context.cancellation.cancelled() => return Err(ControlError::Closed),
+                        }
+                    }
+                    execute(host, input, context, mode).await
+                };
+                self.calls
+                    .invoke_owned(
+                        identity,
+                        run,
+                        may_interact,
+                        observer,
+                        cancellation,
+                        operation,
+                    )
+                    .await
+            }
+        }
     }
 }
 
@@ -1458,12 +2024,27 @@ mod tests {
         Ok(())
     }
 
+    fn completed_ipc_reply(
+        outcome: pl_studio_mcp::HostCallOutcome,
+    ) -> Result<pl_studio_mcp::HostResult> {
+        use pl_studio_mcp::{HostCallOutcome, HostCallState};
+        match outcome {
+            HostCallOutcome::Accepted(call) => match call.state {
+                HostCallState::Complete(result) => Ok(result),
+                state => anyhow::bail!("IPC call did not complete: {state:?}"),
+            },
+            HostCallOutcome::Direct(_) => anyhow::bail!("business call was not admitted"),
+        }
+    }
+
     #[derive(Clone)]
     struct HttpMcp {
         client: Client,
         url: String,
         bearer: String,
         session_id: Option<String>,
+        modern: bool,
+        task_capability: bool,
         next_id: u64,
     }
 
@@ -1484,11 +2065,13 @@ mod tests {
                 url: server.url,
                 bearer,
                 session_id: None,
+                modern: false,
+                task_capability: false,
                 next_id: 1,
             })
         }
 
-        async fn post(&self, body: Value, bearer: Option<&str>) -> Result<reqwest::Response> {
+        async fn post(&self, mut body: Value, bearer: Option<&str>) -> Result<reqwest::Response> {
             let mut request = self
                 .client
                 .post(&self.url)
@@ -1497,8 +2080,38 @@ mod tests {
             if let Some(bearer) = bearer {
                 request = request.bearer_auth(bearer);
             }
-            if let Some(session_id) = &self.session_id {
+            if !self.modern
+                && let Some(session_id) = &self.session_id
+            {
                 request = request.header("mcp-session-id", session_id);
+            }
+            if self.modern {
+                use rmcp::model::{
+                    ClientCapabilities, Implementation, ProtocolVersion, RequestMetaObject,
+                };
+                let version = ProtocolVersion::V_2026_07_28;
+                let method = body["method"].as_str().context("MCP method")?;
+                request = request
+                    .header("mcp-protocol-version", version.as_str())
+                    .header("mcp-method", method);
+                let name_field = match method {
+                    "tasks/get" | "tasks/update" | "tasks/cancel" => "taskId",
+                    _ => "name",
+                };
+                if let Some(name) = body["params"][name_field].as_str() {
+                    request = request.header("mcp-name", name);
+                }
+                let capabilities = if self.task_capability {
+                    ClientCapabilities::builder().enable_tasks().build()
+                } else {
+                    ClientCapabilities::default()
+                };
+                body["params"]["_meta"] =
+                    serde_json::to_value(RequestMetaObject::with_client_context(
+                        version,
+                        Implementation::default(),
+                        capabilities,
+                    ))?;
             }
             Ok(request.json(&body).send().await?)
         }
@@ -1508,11 +2121,7 @@ mod tests {
             expected_id: u64,
             operation: &str,
         ) -> Result<Value> {
-            ensure!(
-                response.status().is_success(),
-                "MCP {operation} failed with HTTP status {}",
-                response.status()
-            );
+            let status = response.status();
             let content_type = response
                 .headers()
                 .get(header::CONTENT_TYPE)
@@ -1520,6 +2129,11 @@ mod tests {
                 .unwrap_or("<missing>")
                 .to_owned();
             let body = response.bytes().await?;
+            ensure!(
+                status.is_success(),
+                "MCP {operation} request {expected_id} failed with HTTP status {status}: {}",
+                String::from_utf8_lossy(&body[..body.len().min(512)])
+            );
             if content_type.starts_with("application/json") {
                 return serde_json::from_slice(&body)
                     .with_context(|| format!("decode MCP {operation} JSON response"));
@@ -1600,6 +2214,31 @@ mod tests {
             Ok(result)
         }
 
+        async fn discard_tool_response(&mut self, name: &str, arguments: Value) -> Result<()> {
+            let id = self.next_id;
+            self.next_id += 1;
+            let response = self
+                .post(
+                    json!({
+                        "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                        "params":{"name":name,"arguments":arguments}
+                    }),
+                    Some(&self.bearer),
+                )
+                .await?;
+            ensure!(
+                response.status().is_success(),
+                "MCP request did not reach the service"
+            );
+            // Read the finite HTTP response and discard its undecoded frame. The caller
+            // gets no receipt or identity, even though the original host has replied.
+            ensure!(
+                !response.bytes().await?.is_empty(),
+                "no original reply to discard"
+            );
+            Ok(())
+        }
+
         async fn tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
             let response = self
                 .request("tools/call", json!({"name":name,"arguments":arguments}))
@@ -1632,11 +2271,12 @@ mod tests {
                 "MCP protocol failure: {response}"
             );
             let result = &response["result"];
-            if result["structuredContent"]["result"]["status"] == "running" {
-                let task = result["structuredContent"]["result"]["taskId"]
-                    .as_str()
-                    .context("pending tool receipt")?;
-                Ok(serde_json::from_value(self.task_reply(task).await?)?)
+            if let Some(task) = legacy_pending_task(result) {
+                let original = self
+                    .task_reply(task)
+                    .await
+                    .with_context(|| format!("waiting for {name} task {task}"))?;
+                Ok(serde_json::from_value(original)?)
             } else {
                 let response: rmcp::model::CallToolResult = serde_json::from_value(result.clone())?;
                 let data = response
@@ -1667,6 +2307,7 @@ mod tests {
                 Ok(pl_studio_mcp::HostResult {
                     result: pl_agent_tool::ToolResult::new(data, content),
                     is_error: response.is_error.unwrap_or(false),
+                    interaction_id: None,
                 })
             }
         }
@@ -1686,8 +2327,22 @@ mod tests {
         }
 
         async fn task_reply(&mut self, task: &str) -> Result<Value> {
-            self.tool("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
-                .await?;
+            Ok(serde_json::from_str(&self.task_reply_bytes(task).await?)?)
+        }
+
+        async fn task_reply_bytes(&mut self, task: &str) -> Result<String> {
+            tokio::time::timeout(Duration::from_secs(30), async {
+                loop {
+                    let state = self
+                        .tool("anywork_get_tool_task", json!({"taskId": task}))
+                        .await?;
+                    if state["task"]["status"] != "running" {
+                        break Ok::<_, anyhow::Error>(());
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await??;
             let mut content = String::new();
             let mut cursor = 0;
             loop {
@@ -1707,7 +2362,7 @@ mod tests {
                     None => break,
                 }
             }
-            Ok(serde_json::from_str(&content)?)
+            Ok(content)
         }
 
         async fn cancel_request(&self, request_id: u64) -> Result<()> {
@@ -1728,6 +2383,18 @@ mod tests {
             );
             Ok(())
         }
+    }
+
+    fn legacy_pending_task(result: &Value) -> Option<&str> {
+        let task = result["_meta"]["io.anywork/taskId"].as_str()?;
+        let receipt = result["structuredContent"]["result"].as_object()?;
+        (!task.is_empty()
+            && result["isError"] != true
+            && receipt.len() == 3
+            && receipt.get("taskId").and_then(Value::as_str) == Some(task)
+            && receipt.get("status").and_then(Value::as_str) == Some("running")
+            && receipt.get("message").is_some_and(Value::is_string))
+        .then_some(task)
     }
 
     fn save_acp_child_profile(fixture: &Fixture) -> Result<()> {
@@ -2098,10 +2765,15 @@ mod tests {
                 let task = pending["taskId"]
                     .as_str()
                     .context("handoff transfer task")?;
+                ensure!(pending["status"] == "running");
                 tokio::time::timeout(Duration::from_secs(30), pause.reached.notified()).await?;
                 let progress = peer
                     .tool("anywork_get_tool_task", json!({"taskId":task}))
                     .await?;
+                ensure!(
+                    progress["task"]["taskId"] == task && progress["task"]["status"] == "running",
+                    "transfer progress did not use the original running task: {progress}"
+                );
                 let transfer = progress["transferProgress"]["transferId"]
                     .as_str()
                     .context("transfer progress ID")?;
@@ -2110,8 +2782,18 @@ mod tests {
                     .tool("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
                     .await?;
                 ensure!(
-                    wait["tasks"][0]["status"] == "failed",
+                    wait["tasks"][0]["taskId"] == task && wait["tasks"][0]["status"] == "failed",
                     "interrupted task: {wait}"
+                );
+                let terminal = peer
+                    .tool("anywork_get_tool_task", json!({"taskId":task,"resultCursor":0}))
+                    .await?;
+                ensure!(
+                    terminal["task"]["taskId"] == task
+                        && terminal["task"]["status"] == "failed"
+                        && terminal.get("transferProgress").is_none()
+                        && terminal["result"]["content"].is_string(),
+                    "interrupted transfer lost its original paged result: {terminal}"
                 );
                 ensure!(!h.root.join("large.bin").try_exists()?);
                 ensure!(
@@ -2511,21 +3193,62 @@ mod tests {
     #[tokio::test]
     async fn ssh_workspace_mcp_reads_typed_content_without_exec() -> Result<()> {
         use base64::{Engine as _, engine::general_purpose::STANDARD};
+        use pl_studio_mcp::HostContent;
 
         with_ssh_workspace(|h| {
             Box::pin(async move {
                 let mut config = h.config.clone();
                 config.runtime.tool_capabilities.exec = false;
-                let mut peer = h.start(&config, h.binding.clone()).await?;
+                // Cover the completed first response independently of the production handoff window.
+                let mut peer = h
+                    .start_with_timeout(&config, h.binding.clone(), Duration::from_secs(30))
+                    .await?;
                 let listed = peer.request("tools/list", json!({})).await?;
-                let names = listed["result"]["tools"].as_array().context("workspace catalog")?
-                    .iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>();
-                for name in ["anywork_apply_patch", "anywork_stat_path", "anywork_git_status"] {
+                let tools = listed["result"]["tools"]
+                    .as_array()
+                    .context("workspace catalog")?;
+                let names = tools
+                    .iter()
+                    .filter_map(|tool| tool["name"].as_str())
+                    .collect::<Vec<_>>();
+                for name in [
+                    "anywork_apply_patch",
+                    "anywork_stat_path",
+                    "anywork_git_status",
+                ] {
                     assert!(names.contains(&name), "{name}");
                 }
-                for name in ["anywork_exec", "anywork_exec_command", "anywork_write_stdin"] {
+                for name in [
+                    "anywork_exec",
+                    "anywork_exec_command",
+                    "anywork_write_stdin",
+                ] {
                     assert!(!names.contains(&name), "{name}");
                 }
+                let text = tools
+                    .iter()
+                    .find(|tool| tool["name"] == "anywork_read_text_file")
+                    .context("text read declaration")?;
+                let schema = &text["outputSchema"]["properties"]["result"];
+                let branches = schema["anyOf"]
+                    .as_array()
+                    .context("text read result branches")?;
+                let [author, pending] = branches.as_slice() else {
+                    anyhow::bail!("expected two text read result branches: {schema}");
+                };
+                ensure!(
+                    author["type"] == "string" && author.get("anyOf").is_none(),
+                    "original text schema: {author}"
+                );
+                ensure!(
+                    pending["type"] == "object"
+                        && pending.get("anyOf").is_none()
+                        && pending["required"] == json!(["taskId", "status", "message"])
+                        && pending["properties"]["taskId"]["type"] == "string"
+                        && pending["properties"]["status"]["const"] == "running"
+                        && pending["properties"]["message"]["type"] == "string",
+                    "pending text read schema: {pending}"
+                );
                 let mut png = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
                     10,
@@ -2543,34 +3266,83 @@ mod tests {
                 let text = peer
                     .request(
                         "tools/call",
-                        json!({"name":"anywork_read_text_file","arguments":{"path":"notes.txt"}}),
+                        json!({
+                            "name":"anywork_read_text_file", "arguments":{"path":"notes.txt"}
+                        }),
                     )
                     .await?;
-                ensure!(text["result"]["content"] == json!([{"type":"text","text":"远端内容\n"}]));
-                ensure!(text["result"]["structuredContent"] == json!({"result":"远端内容\n"}));
+                ensure!(
+                    text["error"].is_null() && text["result"]["isError"] != true,
+                    "{text}"
+                );
+                let text = &text["result"];
+                ensure!(
+                    text["structuredContent"] == json!({"result":"远端内容\n"}),
+                    "{text}"
+                );
+                ensure!(
+                    text["content"] == json!([{"type":"text","text":"远端内容\n"}]),
+                    "{text}"
+                );
 
                 let image = peer
                     .request(
                         "tools/call",
-                        json!({"name":"anywork_view_image","arguments":{"path":"plot"}}),
+                        json!({
+                            "name":"anywork_view_image", "arguments":{"path":"plot"}
+                        }),
                     )
                     .await?;
-                let blocks = image["result"]["content"]
-                    .as_array()
-                    .context("image response")?;
                 ensure!(
-                    blocks.len() == 1
-                        && blocks[0]["type"] == "image"
-                        && blocks[0]["mimeType"] == "image/png"
+                    image["error"].is_null() && image["result"]["isError"] != true,
+                    "{image}"
                 );
-                ensure!(image["result"].get("structuredContent").is_none());
+                let image = &image["result"];
+                ensure!(image.get("structuredContent").is_none());
+                let [block] = image["content"]
+                    .as_array()
+                    .context("first image response")?
+                    .as_slice()
+                else {
+                    anyhow::bail!("image read did not return one typed image block");
+                };
+                ensure!(block["type"] == "image" && block["mimeType"] == "image/png");
                 let pixels = image::load_from_memory(
-                    &STANDARD.decode(blocks[0]["data"].as_str().context("image data")?)?,
+                    &STANDARD.decode(block["data"].as_str().context("first image data")?)?,
                 )?
                 .into_rgb8();
                 ensure!(
                     pixels.dimensions() == (10, 12) && pixels.get_pixel(0, 0).0 == [18, 91, 144]
                 );
+
+                let mut modern = peer.clone();
+                modern.modern = true;
+                modern.task_capability = true;
+                for first in [text, image] {
+                    ensure!(
+                        legacy_pending_task(first).is_none(),
+                        "unexpected pending receipt"
+                    );
+                    let task = first["_meta"]["io.anywork/taskId"]
+                        .as_str()
+                        .context("first reply task ID")?;
+                    let reply = modern.request("tasks/get", json!({"taskId":task})).await?;
+                    let queried: rmcp::model::GetTaskResult =
+                        serde_json::from_value(reply["result"].clone())?;
+                    let rmcp::model::TaskPayload::Completed { mut result } = queried.task.payload
+                    else {
+                        anyhow::bail!(
+                            "standard query did not return completed task {task}: {reply}"
+                        );
+                    };
+                    // rmcp omits this discriminator on the legacy tools/call response.
+                    ensure!(result.remove("resultType") == Some(json!("complete")));
+                    let queried = Value::Object(result);
+                    ensure!(
+                        first == &queried,
+                        "first reply and original task projection differ for {task}: {first} vs {queried}"
+                    );
+                }
 
                 for (name, path) in [
                     ("anywork_read_text_file", "large.txt"),
@@ -2582,7 +3354,7 @@ mod tests {
                         failed.is_error
                             && failed.result.data().is_none()
                             && failed.result.content().iter().any(|content| {
-                                matches!(content, pl_studio_mcp::HostContent::Text(text) if !text.is_empty())
+                                matches!(content, HostContent::Text(text) if !text.is_empty())
                             }),
                         "{name} should reject {path}"
                     );
@@ -2667,18 +3439,25 @@ mod tests {
             let declared = |name: &str| -> Result<&Value> {
                 tools.iter().find(|tool| tool["name"] == name).context("declared task tool")
             };
-            let wait_schema = &declared("anywork_wait")?["outputSchema"]["properties"]["result"];
+            let wait_schemas = &declared("anywork_wait")?["outputSchema"]["properties"]["result"]["anyOf"];
+            let wait_schema = &wait_schemas[0];
             ensure!(wait_schema["required"] == json!(["tasks", "timedOut"]), "ACP wait declared Native readiness: {wait_schema}");
             ensure!(wait_schema["properties"].get("messagesReady").is_none());
+            ensure!(wait_schemas[1]["required"] == json!(["taskId", "status", "message"]));
             let query_schema = &declared("anywork_get_tool_task")?["outputSchema"]["properties"]["result"];
             ensure!(query_schema["properties"].get("archiveError").is_some());
             ensure!(query_schema["properties"].get("outputRepairs").is_some());
             ensure!(declared("anywork_get_tool_task")?["description"].as_str().context("query description")?.contains("result.data.value"));
-            let empty_wait = peer.tool("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
+            let empty_wait = peer.completed_value("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
             ensure!(empty_wait == json!({"tasks":[],"timedOut":true}));
             let mut files_peer = h.start_default().await?;
-            let command = peer.tool("anywork_exec_command", json!({"command":"printf ready; cat; printf done","interactive":true})).await?;
-            let task = command["taskId"].as_str().context("running exec receipt")?.to_owned();
+            let command = peer.request("tools/call", json!({
+                "name":"anywork_exec_command",
+                "arguments":{"command":"printf ready; cat; printf done","interactive":true}
+            })).await?;
+            let task = legacy_pending_task(&command["result"])
+                .context("interactive command did not return a running receipt")?
+                .to_owned();
             let status_only = peer.tool("anywork_get_tool_task", json!({"taskId":task})).await?;
             ensure!(status_only["task"]["taskId"] == task && status_only.get("result").is_none());
             let foreign = files_peer.request("tools/call", json!({"name":"anywork_get_tool_task","arguments":{"taskId":task,"resultCursor":0}})).await?;
@@ -2691,6 +3470,31 @@ mod tests {
             ensure!(input["targetTaskId"] == task && input["inputReceipt"]["acceptedBytes"] == 6, "stdin did not use the real exec receipt: {input}");
             let result = peer.task_result(&task).await?;
             ensure!(result["stdout"].as_str().context("stdout")?.contains("readyinput\ndone"));
+            let same = json!({"command":"printf 'run\\n' >> identical-runs; cat","interactive":true});
+            peer.discard_tool_response("anywork_exec_command", same.clone()).await?;
+            let second = peer.tool("anywork_exec_command", same).await?;
+            let second = second["taskId"].as_str().context("second identical command")?;
+            let unfiltered = peer.tool("anywork_list_tool_tasks", json!({})).await?;
+            let receipt = unfiltered
+                .as_array()
+                .context("unfiltered command candidates")?
+                .iter()
+                .find(|candidate| candidate["taskId"] == second)
+                .context("original receipt for the second identical command")?;
+            let tool_id = receipt["toolId"].as_str().context("receipt tool ID")?;
+            let listed = peer.tool("anywork_list_tool_tasks", json!({"toolId":tool_id})).await?;
+            let catalog_filter = peer.tool("anywork_list_tool_tasks", json!({"toolId":"anywork_exec_command"})).await?;
+            ensure!(listed == catalog_filter, "receipt and catalog tool IDs select different commands");
+            let running = listed.as_array().context("command candidates")?.iter()
+                .filter(|task| task["status"] == "running")
+                .map(|task| task["taskId"].as_str().context("command task ID"))
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(running.len() == 2 && running.contains(&second));
+            for id in running {
+                peer.completed_value("anywork_write_stdin", json!({"taskId":id,"chars":"","closeStdin":true})).await?;
+                peer.task_result(id).await?;
+            }
+            ensure!(tokio::fs::read_to_string(h.root.join("identical-runs")).await? == "run\nrun\n");
             let wrong = peer.completed_tool("anywork_write_stdin", json!({"taskId":"task:foreign-instance","chars":"do-not-send"})).await?;
             ensure!(wrong.is_error, "foreign task stdin succeeded");
 
@@ -2705,7 +3509,7 @@ mod tests {
             let cancelled = peer.tool("anywork_exec_command", json!({"command":"cat","interactive":true})).await?;
             let cancelled = cancelled["taskId"].as_str().context("cancellable receipt")?;
             peer.tool("anywork_cancel_tool_task", json!({"taskId":cancelled})).await?;
-            let ready = peer.tool("anywork_wait", json!({"taskIds":[cancelled],"timeoutMs":30000})).await?;
+            let ready = peer.completed_value("anywork_wait", json!({"taskIds":[cancelled],"timeoutMs":30000})).await?;
             ensure!(ready["tasks"][0]["status"] == "cancelled");
 
             Ok(())
@@ -2736,7 +3540,7 @@ mod tests {
             let listed = peer.tool("anywork_list_tool_tasks", json!({})).await?;
             let listed = listed.as_array().context("task list")?;
             let running = listed.iter().filter_map(|task| task["taskId"].as_str()).map(str::to_owned).collect::<Vec<_>>();
-            peer.tool("anywork_wait", json!({"taskIds":running,"timeoutMs":30000})).await?;
+            peer.completed_value("anywork_wait", json!({"taskIds":running,"timeoutMs":30000})).await?;
             Ok(())
         })).await
     }
@@ -2761,7 +3565,7 @@ mod tests {
             let failed_task = receipt["taskId"].as_str().context("original task receipt")?;
             if receipt["status"] == "running" {
                 ensure!(result["isError"] != true, "running tool reported failure: {response}");
-                failed_peer.tool("anywork_wait", json!({"taskIds":[failed_task],"timeoutMs":30000})).await?;
+                failed_peer.completed_value("anywork_wait", json!({"taskIds":[failed_task],"timeoutMs":30000})).await?;
             } else {
                 ensure!(result["isError"] == true && result["content"].as_array().is_some_and(|content| content.iter().any(|part| part["text"].as_str().is_some_and(|text| text.contains("Result archive failed")))), "missing archive failure: {response}");
                 ensure!(receipt.get("output").is_none(), "archive envelope replaced the author value");
@@ -2874,18 +3678,50 @@ mod tests {
                 )
                 .await?;
             ensure!(task["taskId"].is_string());
-            let pid = tokio::fs::read_to_string(
-                std::path::Path::new(&fixture.workspace.path).join("owned-command-pid"),
-            )
-            .await?;
+            let pid_file = PathBuf::from(&fixture.workspace.path).join("owned-command-pid");
+            let pid = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    match tokio::fs::read_to_string(&pid_file).await {
+                        Ok(pid) if !pid.is_empty() => break Ok(pid),
+                        Ok(_) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => break Err(error),
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .context("original command did not start")??;
             ensure!(std::path::Path::new(&format!("/proc/{pid}")).exists());
-            let closed = fixture
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let mut closed = fixture
                 .runtime
                 .close_acp_session(open.target.clone())
                 .await?;
+            while !closed.local_complete {
+                let retained = owner
+                    .resident_acp(&open.target.thread_id)?
+                    .context("incomplete close dropped the ACP resources")?;
+                ensure!(
+                    Arc::ptr_eq(&retained, &resources)
+                        && resources.has_obligations()
+                        && closed
+                            .owner_failures
+                            .iter()
+                            .any(|failure| failure.thread_id == open.target.thread_id),
+                    "incomplete close did not retain and report the original member: {closed:?}"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                closed = tokio::time::timeout_at(
+                    deadline,
+                    fixture.runtime.close_acp_session(open.target.clone()),
+                )
+                .await
+                .with_context(|| format!("workspace close did not settle after {closed:?}"))??;
+            }
             ensure!(
-                closed.local_complete,
-                "workspace command prevented actual resource close: {closed:?}"
+                closed.owner_failures.is_empty() && !resources.has_obligations(),
+                "completed close retained an owner failure or resource: {closed:?}"
             );
             ensure!(
                 !std::path::Path::new(&format!("/proc/{pid}")).exists(),
@@ -3001,11 +3837,13 @@ mod tests {
                     HostInvocation {
                         tool_id: "anywork_list_agents".into(),
                         arguments: Default::default(),
+                        request_state: None,
                     },
                     CancellationToken::new(),
                 )
                 .await
                 .context("invoke original member list")?;
+            let listed = completed_ipc_reply(listed)?;
             ensure!(
                 !listed.is_error
                     && listed
@@ -3028,11 +3866,13 @@ mod tests {
                     HostInvocation {
                         tool_id: "anywork_list_agent_profiles".into(),
                         arguments: Default::default(),
+                        request_state: None,
                     },
                     CancellationToken::new(),
                 )
                 .await
                 .context("invoke original profile list")?;
+            let profiles = completed_ipc_reply(profiles)?;
             ensure!(
                 !profiles.is_error && profiles.result.data().is_some_and(Value::is_object),
                 "profile domain query failed"
@@ -3062,10 +3902,12 @@ mod tests {
                     HostInvocation {
                         tool_id: "anywork_list_agents".into(),
                         arguments: forged.as_object().unwrap().clone(),
+                        request_state: None,
                     },
                     CancellationToken::new(),
                 )
                 .await?;
+            let failed = completed_ipc_reply(failed)?;
             ensure!(
                 failed.is_error,
                 "invalid original domain arguments unexpectedly succeeded"
@@ -3741,6 +4583,747 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_lost_wait_receipt_is_discoverable_with_identical_calls_and_turn_filter()
+    -> Result<()> {
+        let fixture = Fixture::new("prompt-hold").await?;
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target.clone();
+        let owner = fixture
+            .runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("session owner")?;
+        let resources = owner
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let identity = owner
+            .acp_identity(&target.thread_id)
+            .context("ACP identity")?;
+        let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
+        let host = owner.acp_agent_host(
+            &identity,
+            &resources,
+            &profiles,
+            fixture.runtime.config_runtime.read()?.config.delegation,
+        )?;
+        let (mut service, definition) = HostMcp::start(
+            host,
+            identity.agent_id,
+            resources.cancellation.clone(),
+            true,
+            None,
+        )
+        .await?;
+        let result = async {
+            let mut peer = HttpMcp::from_definition(definition)?;
+            peer.initialize().await?;
+            ensure!(resources.session()?.snapshot().await?.active_run.is_none());
+            let outside_turn = peer
+                .request(
+                    "tools/call",
+                    json!({"name":"anywork_list_agents","arguments":{}}),
+                )
+                .await?;
+            let outside_receipt = &outside_turn["result"];
+            let outside_id = outside_receipt["_meta"]["io.anywork/taskId"]
+                .as_str()
+                .context("out-of-turn call task ID")?;
+            let outside_result = peer.task_result(outside_id).await?;
+            let outside_value = &outside_receipt["structuredContent"]["result"];
+            if outside_value["status"] == "running" {
+                ensure!(outside_value["taskId"] == outside_id);
+            } else {
+                ensure!(*outside_value == outside_result);
+            }
+            let run = fixture
+                .runtime
+                .prompt_acp_session(
+                    target.clone(),
+                    vec![crate::acp_schema::ContentBlock::Text(
+                        crate::acp_schema::TextContent::new("hold"),
+                    )],
+                )
+                .await?;
+            ensure!(
+                fixture
+                    .runtime
+                    .acp_session_snapshot(target.clone())
+                    .await?
+                    .active_run
+                    == Some(run),
+                "the fixture must hold the original ACP run before admitting the waits"
+            );
+
+            let input = json!({"timeoutMs": 30000});
+            peer.discard_tool_response("anywork_wait", input.clone())
+                .await?;
+            let second = peer
+                .request(
+                    "tools/call",
+                    json!({"name":"anywork_wait","arguments":input}),
+                )
+                .await?;
+            let second_id = second["result"]["_meta"]["io.anywork/taskId"]
+                .as_str()
+                .context("second wait task ID")?;
+            let turn = peer
+                .tool("anywork_list_tool_tasks", json!({"scope":"turn"}))
+                .await?;
+            let waits = turn.as_array().context("turn candidates")?;
+            ensure!(
+                waits.len() == 2
+                    && waits
+                        .iter()
+                        .all(|row| row["toolId"] == "anywork_wait" && row["status"] == "running"),
+                "run {run:?} returned unexpected candidates: {turn}"
+            );
+            let first_id = waits
+                .iter()
+                .find_map(|row| row["taskId"].as_str().filter(|id| *id != second_id))
+                .context("recover the first ID after losing its response")?;
+            ensure!(waits.iter().any(|row| row["taskId"] == second_id));
+
+            let targeted = peer
+                .request(
+                    "tools/call",
+                    json!({
+                        "name":"anywork_wait",
+                        "arguments":{"taskIds":[first_id],"timeoutMs":30000}
+                    }),
+                )
+                .await?;
+            let target_wait_id = targeted["result"]["_meta"]["io.anywork/taskId"]
+                .as_str()
+                .context("wait on first task has its own query ID")?;
+            let mut modern = peer.clone();
+            modern.modern = true;
+            modern.task_capability = true;
+            let completed = modern
+                .request("tasks/get", json!({"taskId":outside_id}))
+                .await?;
+            let completed: rmcp::model::GetTaskResult =
+                serde_json::from_value(completed["result"].clone())?;
+            let rmcp::model::TaskPayload::Completed { result } = completed.task.payload else {
+                anyhow::bail!("tasks/get did not return the completed original result");
+            };
+            ensure!(result["structuredContent"]["result"] == outside_result);
+            let status = modern
+                .request("tasks/get", json!({"taskId":target_wait_id}))
+                .await?;
+            let status: rmcp::model::GetTaskResult =
+                serde_json::from_value(status["result"].clone())?;
+            ensure!(matches!(
+                status.task.payload,
+                rmcp::model::TaskPayload::Working
+            ));
+            let cancelled = peer
+                .tool("anywork_cancel_tool_task", json!({"taskId":target_wait_id}))
+                .await?;
+            ensure!(cancelled["cancellation"] == "requested");
+            let status = peer
+                .tool("anywork_get_tool_task", json!({"taskId":first_id}))
+                .await?;
+            ensure!(
+                status["task"]["status"] == "running",
+                "cancelling an observation cancelled its target"
+            );
+            for id in [first_id, second_id] {
+                peer.tool("anywork_cancel_tool_task", json!({"taskId":id}))
+                    .await?;
+            }
+            let actual = peer
+                .tool("anywork_list_tool_tasks", json!({"scope":"session"}))
+                .await?;
+            let all = actual.as_array().context("session candidates")?;
+            ensure!(
+                all.len() == 4 && all.iter().any(|row| row["taskId"] == outside_id),
+                "the session includes all four business calls and no list/get/cancel calls"
+            );
+            let observed = peer
+                .completed_value(
+                    "anywork_wait",
+                    json!({"taskIds":[target_wait_id],"timeoutMs":1000}),
+                )
+                .await?;
+            ensure!(observed["tasks"][0]["status"] == "cancelled" && observed["timedOut"] == false);
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        let transport_closed = service.close().await;
+        let tools_closed = service.close_tools().await;
+        let _ = std::fs::write(fixture.home.path().join("release"), "");
+        let session_closed = fixture.runtime.close_acp_session(target).await;
+        let shutdown = fixture.runtime.shutdown_runtime().await;
+        result?;
+        transport_closed?;
+        tools_closed?;
+        ensure!(session_closed?.local_complete);
+        shutdown?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_workspace_cold_queries_require_the_original_call_association() -> Result<()> {
+        use any_agent::context::{ResourceReader, ResourceReference, content_hash};
+
+        let fixture = Fixture::new("mcp-http").await?;
+        let mut targets = Vec::new();
+        let mut services = Vec::new();
+        // Bind an HTTP client to the workspace tools of each publicly opened instance.
+        let bind = |target: crate::AcpSessionTarget| {
+            let runtime = &fixture.runtime;
+            async move {
+                let owner = runtime
+                    .sessions
+                    .get(&crate::SessionId::new(target.session_id.clone())?)
+                    .context("session owner")?;
+                let resources = owner
+                    .resident_acp(&target.thread_id)?
+                    .context("ACP resources")?;
+                let identity = owner
+                    .acp_identity(&target.thread_id)
+                    .context("ACP identity")?;
+                let workspace = resources
+                    .workspace_tools
+                    .get()
+                    .cloned()
+                    .context("workspace tools")?;
+                let host = owner.acp_agent_host(
+                    &identity,
+                    &resources,
+                    &runtime.config_runtime.agent_profiles_snapshot()?,
+                    runtime.config_runtime.read()?.config.delegation,
+                )?;
+                let (service, definition) = HostMcp::start_fixture(
+                    host,
+                    identity.agent_id.clone(),
+                    resources.cancellation.clone(),
+                    true,
+                    None,
+                    Some(workspace),
+                    resources.workflow_plan.get().cloned(),
+                )
+                .await?;
+                Ok::<_, anyhow::Error>((service, definition, identity.agent_id, resources.instance))
+            }
+        };
+        let checked = async {
+            let mut first = fixture.open().await?;
+            targets.push(first.target.clone());
+            Fixture::ready(&mut first).await?;
+            first.completion.wait().await?;
+            let remote_id = fixture.runtime.acp_session_snapshot(first.target.clone()).await?
+                .acp_session_id.context("original peer session ID")?;
+            let sessions = fixture.business_sessions()?;
+            let cwd = sessions.first().and_then(|session| session["cwd"].as_str())
+                .context("original workspace path")?;
+            let effect = PathBuf::from(cwd).join("cold-task-side-effect.txt");
+            let (service, definition, original_member, original_instance) = bind(first.target.clone()).await?;
+            services.push(service);
+            let mut legacy = HttpMcp::from_definition(definition)?;
+            legacy.initialize().await?;
+
+            let sent = legacy.request("tools/call", json!({
+                "name":"anywork_exec_command",
+                "arguments":{"command":"printf 'once\\n' >> cold-task-side-effect.txt && printf archived-marker"}
+            })).await?;
+            let old_id = sent["result"]["_meta"]["io.anywork/taskId"].as_str()
+                .context("original command receipt")?;
+            let bytes = legacy.task_reply_bytes(old_id).await?;
+            let original: pl_studio_mcp::HostResult = serde_json::from_str(&bytes)?;
+            ensure!(!original.is_error, "original command failed: {bytes}");
+            let data = original.result.data().context("original command result")?;
+            ensure!(data["stdout"].as_str().context("command stdout")?.contains("archived-marker"));
+            let page = legacy.tool("anywork_get_tool_task", json!({
+                "taskId":old_id, "resultCursor":0
+            })).await?;
+            ensure!(page["task"]["status"] == "succeeded" && page["archiveError"].is_null(), "{page}");
+            ensure!(tokio::fs::read_to_string(&effect).await? == "once\n");
+
+            // Verify the actual CAS object by the digest of the bytes the owner returned.
+            let digest = content_hash(bytes.as_bytes());
+            let reference = ResourceReference::new(
+                format!(
+                    "{}{}",
+                    crate::resource_store::RESOURCE_ID_PREFIX,
+                    digest.strip_prefix("sha256:").context("resource SHA-256")?
+                ),
+                digest,
+                bytes.len() as u64,
+                "application/json".into(),
+            )?;
+            let store = crate::resource_store::FileResourceStore::new(
+                fixture.runtime.store.session_resources_dir(&first.target.thread_id)?,
+            );
+            ensure!(store.read(reference.clone(), CancellationToken::new()).await?.as_ref() == bytes.as_bytes());
+            let mut modern = legacy.clone();
+            modern.modern = true;
+            modern.task_capability = true;
+            let reply = modern.request("tasks/get", json!({"taskId":old_id})).await?;
+            let completed: rmcp::model::GetTaskResult = serde_json::from_value(reply["result"].clone())?;
+            let rmcp::model::TaskPayload::Completed { result } = completed.task.payload else {
+                anyhow::bail!("standard query did not return the original command: {reply}");
+            };
+            ensure!(result["structuredContent"]["result"] == *data);
+
+            let service = services.last_mut().context("original transport")?;
+            service.close().await?;
+            service.close_tools().await?;
+            services.pop();
+            let closed = fixture.runtime.close_acp_session(first.target.clone()).await?;
+            ensure!(closed.local_complete, "original session close: {closed:?}");
+            targets.pop();
+
+            let mut outside = fixture.open().await?;
+            targets.push(outside.target.clone());
+            Fixture::ready(&mut outside).await?;
+            outside.completion.wait().await?;
+            let (service, definition, foreign_member, _) = bind(outside.target.clone()).await?;
+            services.push(service);
+            ensure!(foreign_member != original_member);
+            let mut foreign = HttpMcp::from_definition(definition)?;
+            foreign.initialize().await?;
+            let sent = foreign.request("tools/call", json!({
+                "name":"anywork_exec_command",
+                "arguments":{"command":"printf foreign-marker"}
+            })).await?;
+            let foreign_id = sent["result"]["_meta"]["io.anywork/taskId"].as_str()
+                .context("foreign session receipt")?;
+            let outside_result = foreign.task_result(foreign_id).await?;
+            ensure!(
+                outside_result["stdout"].as_str().context("foreign command stdout")?
+                    .contains("foreign-marker")
+            );
+
+            let mut reopened = fixture.runtime.open_acp_session(crate::OpenAcpSessionRequest {
+                account_id:"business-peer".into(),
+                expected_connection_revision:fixture.revision,
+                workspace_id:fixture.workspace.id.clone(),
+                thread_id:Some(first.target.thread_id.clone()),
+                intent:crate::AcpOpenIntent::Load { session_id:remote_id },
+            }).await?;
+            targets.push(reopened.target.clone());
+            Fixture::ready(&mut reopened).await?;
+            reopened.completion.wait().await?;
+            let (service, definition, member, instance) = bind(reopened.target.clone()).await?;
+            services.push(service);
+            ensure!(reopened.target.thread_id == first.target.thread_id);
+            ensure!(member == original_member && instance != original_instance);
+            ensure!(store.read(reference, CancellationToken::new()).await?.as_ref() == bytes.as_bytes());
+            let mut legacy = HttpMcp::from_definition(definition)?;
+            legacy.initialize().await?;
+            let mut modern = legacy.clone();
+            modern.modern = true;
+            modern.task_capability = true;
+
+            let candidates = legacy.tool("anywork_list_tool_tasks", json!({})).await?;
+            ensure!(candidates == json!([]), "cold registry invented candidates: {candidates}");
+            let reason = pl_studio_mcp::HostError::CallUnavailable.to_string();
+            for id in [old_id, foreign_id] {
+                let standard = modern.request("tasks/get", json!({"taskId":id})).await?;
+                ensure!(
+                    standard["result"].is_null()
+                        && standard["error"]["code"] == -32602
+                        && standard["error"]["message"] == reason,
+                    "unexpected standard task failure: {standard}"
+                );
+                for arguments in [json!({"taskId":id}), json!({"taskId":id,"resultCursor":0})] {
+                    let reply = legacy.request("tools/call", json!({
+                        "name":"anywork_get_tool_task", "arguments":arguments
+                    })).await?;
+                    ensure!(reply["error"].is_null() && reply["result"]["isError"] == true, "{reply}");
+                    ensure!(reply["result"]["structuredContent"].is_null(), "{reply}");
+                    ensure!(
+                        reply["result"]["content"] == json!([{"type":"text","text":standard["error"]["message"]}]),
+                        "legacy task query disagreed with tasks/get: {reply}"
+                    );
+                }
+            }
+            ensure!(tokio::fs::read_to_string(&effect).await? == "once\n");
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        let mut cleanup = Ok(());
+        for mut service in services {
+            cleanup = cleanup.and(service.close().await);
+            cleanup = cleanup.and(service.close_tools().await);
+        }
+        for target in targets {
+            cleanup = cleanup.and(fixture.runtime.close_acp_session(target).await.and_then(
+                |close| {
+                    ensure!(close.local_complete, "ACP session close: {close:?}");
+                    Ok(())
+                },
+            ));
+        }
+        let shutdown = fixture.runtime.shutdown_runtime().await;
+        checked?;
+        cleanup?;
+        shutdown?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn http_interaction_dispatch_keeps_the_original_prompt_qualification() -> Result<()> {
+        let fixture = Fixture::new("prompt-hold").await?;
+        let mut service = None;
+        let mut target = None;
+        let release = fixture.home.path().join("release");
+        let gate = CancellationToken::new();
+        let checked = async {
+            let mut open = fixture.open().await?;
+            target = Some(open.target.clone());
+            Fixture::ready(&mut open).await?;
+            open.completion.wait().await?;
+            let owner = fixture
+                .runtime
+                .sessions
+                .get(&crate::SessionId::new(open.target.session_id.clone())?)
+                .context("session owner")?;
+            let resources = owner
+                .resident_acp(&open.target.thread_id)?
+                .context("ACP resources")?;
+            let identity = owner.acp_identity(&open.target.thread_id).context("ACP identity")?;
+            let plan = resources.workflow_plan.get().cloned().context("Plan owner")?;
+            let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
+            let host = owner.acp_agent_host(
+                &identity,
+                &resources,
+                &profiles,
+                fixture.runtime.config_runtime.read()?.config.delegation,
+            )?;
+            let (bound, definition) = HostMcp::start_with_workflow(
+                host,
+                identity.agent_id,
+                resources.cancellation.clone(),
+                true,
+                None,
+                Some(plan.clone()),
+            )
+            .await?;
+            service = Some(bound);
+            let mut peer = HttpMcp::from_definition(definition)?;
+            peer.initialize().await?;
+            let session = resources.session()?;
+            let mut completions = session.completion_changes();
+            let prompt = |text| {
+                fixture.runtime.prompt_acp_session(
+                    open.target.clone(),
+                    vec![schema::ContentBlock::Text(schema::TextContent::new(text))],
+                )
+            };
+            let sdk_run = |run: crate::AcpRunId| pl_acp::session::RunId {
+                instance: run.instance,
+                sequence: run.sequence,
+            };
+            let run_a = sdk_run(prompt("original prompt").await?);
+            ensure!(session.snapshot().await?.active_run == Some(run_a));
+            service.as_ref().context("bound transport")?.calls.interaction_dispatch_gate
+                .set((run_a, gate.clone()))
+                .map_err(|_| anyhow::anyhow!("interaction dispatch gate was already set"))?;
+            let initial_plan = plan.snapshot().plan.context("original Plan state")?;
+            let ask = peer.tool("anywork_request_user_input", json!({
+                "questions":[{"id":"scope","header":"Scope","question":"Which scope?"}]
+            })).await?;
+            let submit = peer.tool("anywork_plan_transition", json!({
+                "targetState":"awaitingConfirmation",
+                "expectedRevision":initial_plan.revision,
+                "content":"# Plan\n\nInspect the change."
+            })).await?;
+            let withdraw = peer.tool("anywork_plan_transition", json!({
+                "targetState":"drafting"
+            })).await?;
+            ensure!(submit["taskId"] != withdraw["taskId"]);
+            let calls = [
+                ("anywork_request_user_input", &ask),
+                ("anywork_plan_transition", &submit),
+                ("anywork_plan_transition", &withdraw),
+            ];
+            let listed = peer.tool("anywork_list_tool_tasks", json!({"scope":"turn"})).await?;
+            let rows = listed.as_array().context("original turn tasks")?;
+            ensure!(rows.len() == calls.len(), "original turn: {listed}");
+            for (tool, receipt) in calls {
+                let id = receipt["taskId"].as_str().context("accepted task ID")?;
+                ensure!(receipt["status"] == "running", "unexpected receipt: {receipt}");
+                ensure!(
+                    rows.iter().any(|row| row["taskId"] == id && row["toolId"] == tool
+                        && row["status"] == "running"),
+                    "A did not own {id}: {listed}"
+                );
+            }
+            ensure!(plan.list_interaction_receipts().await?.is_empty());
+
+            tokio::fs::write(&release, "").await?;
+            tokio::time::timeout(Duration::from_secs(10), completions.wait_for(|count| *count == 1))
+                .await.context("prompt A did not end")??;
+            let completed = session.snapshot().await?;
+            ensure!(completed.active_run.is_none());
+            ensure!(completed.last_completed.context("prompt A completion")?.run == run_a);
+            tokio::fs::remove_file(&release).await?;
+
+            let run_b = sdk_run(prompt("next prompt").await?);
+            ensure!(run_b != run_a && session.snapshot().await?.active_run == Some(run_b));
+            session.active_prompt_input().context("prompt B can accept input")?;
+            let workflow = peer.completed_value("anywork_workflow_current", json!({})).await?;
+            if workflow["currentStateId"] != "planning" {
+                let planning = peer.completed_value("anywork_workflow_transition", json!({
+                    "expectedRunId":workflow["runId"],
+                    "expectedRevision":workflow["revision"],
+                    "expectedStateId":workflow["currentStateId"],
+                    "targetStateId":"planning",
+                    "completion":{"reason":"needs a plan","summary":"enter planning","evidence":["test"]}
+                })).await?;
+                ensure!(planning["accepted"] == true, "cannot enter planning: {planning}");
+            }
+            ensure!(plan.snapshot().plan.as_ref() == Some(&initial_plan));
+            let b_submission = peer.tool("anywork_plan_transition", json!({
+                "targetState":"awaitingConfirmation",
+                "expectedRevision":initial_plan.revision,
+                "content":"# Prompt B plan\n\nConfirm the next change."
+            })).await?;
+            let crate::AcpPendingInteraction::PlanConfirmation { id: card } =
+                next_host_interaction(open.observation.as_mut().context("ACP observation")?).await?
+            else {
+                anyhow::bail!("prompt B did not create a Plan confirmation");
+            };
+            let b_task = format!("task:{card}");
+            ensure!(b_submission["interactionId"] == card || b_submission["taskId"] == b_task);
+            let b_plan = plan.snapshot();
+            let pending_plan = b_plan.plan.as_ref().context("prompt B Plan")?;
+            ensure!(pending_plan.revision == initial_plan.revision + 1);
+            ensure!(b_plan.pending_interaction == Some(crate::AcpPendingInteraction::PlanConfirmation {
+                id: card.clone()
+            }));
+            ensure!(plan.claim_interaction_wake().is_none());
+
+            gate.cancel();
+            for (tool, receipt) in calls {
+                let id = receipt["taskId"].as_str().context("original task ID")?;
+                let result: pl_studio_mcp::HostResult =
+                    serde_json::from_value(peer.task_reply(id).await?)?;
+                ensure!(result.is_error, "deferred call {id} succeeded");
+                ensure!(
+                    result.result.content().iter().any(|content| matches!(
+                        content,
+                        pl_studio_mcp::HostContent::Text(text)
+                            if text == "The original ACP prompt can no longer change the Plan or request user input"
+                    )),
+                    "deferred call {id} returned the wrong error: {}",
+                    serde_json::to_string(&result)?
+                );
+                let listed = peer.tool("anywork_list_tool_tasks", json!({
+                    "scope":"session", "toolId":tool
+                })).await?;
+                let rows = listed.as_array().context("session tasks")?;
+                ensure!(rows.iter().any(|row| row["taskId"] == id && row["status"] == "failed"),
+                    "original task was lost or replaced: {listed}");
+            }
+            let listed = peer.tool("anywork_list_tool_tasks", json!({"scope":"turn"})).await?;
+            let b_rows = listed.as_array().context("prompt B tasks")?;
+            ensure!(
+                b_rows.iter().any(|row| row["taskId"] == b_task && row["status"] == "running"),
+                "B does not own its pending Plan: {listed}"
+            );
+            for (_, receipt) in calls {
+                ensure!(b_rows.iter().all(|row| row["taskId"] != receipt["taskId"]),
+                    "B adopted a task from A: {listed}");
+            }
+            ensure!(session.snapshot().await?.active_run == Some(run_b));
+            let after_dispatch = plan.snapshot();
+            ensure!(after_dispatch.pending_interaction == b_plan.pending_interaction);
+            ensure!(after_dispatch.plan == b_plan.plan, "deferred submissions changed the Plan");
+            let receipts = plan.list_interaction_receipts().await?;
+            ensure!(receipts.len() == 1 && receipts[0].interaction_id == card);
+            let status = peer.completed_value("anywork_interaction_status", json!({
+                "interactionId":card
+            })).await?;
+            ensure!(
+                status["status"] == "pending" && status["submittedPlanRevision"] == pending_plan.revision,
+                "old withdrawal changed the original card: {status}"
+            );
+            ensure!(plan.claim_interaction_wake().is_none());
+
+            let withdrawal = peer.completed_value("anywork_plan_transition", json!({
+                "targetState":"drafting"
+            })).await?;
+            ensure!(withdrawal["accepted"] == true, "B failed to withdraw its own Plan: {withdrawal}");
+            let withdrawn = plan.snapshot();
+            ensure!(withdrawn.pending_interaction.is_none());
+            ensure!(withdrawn.plan.context("withdrawn Plan")?.revision == pending_plan.revision + 1);
+            let status = peer.completed_value("anywork_interaction_status", json!({
+                "interactionId":card
+            })).await?;
+            ensure!(status["status"] == "cancelled" && status["decision"] == "cancelled", "{status}");
+            ensure!(plan.claim_interaction_wake().is_none());
+            tokio::fs::write(&release, "").await?;
+            tokio::time::timeout(Duration::from_secs(10), completions.wait_for(|count| *count == 2))
+                .await.context("prompt B did not end")??;
+            ensure!(session.snapshot().await?.last_completed.context("prompt B completion")?.run == run_b);
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        gate.cancel();
+        let released = tokio::fs::write(&release, "").await;
+        let service_closed = if let Some(mut service) = service {
+            let transport = service.close().await;
+            transport.and(service.close_tools().await)
+        } else {
+            Ok(())
+        };
+        let session_closed = if let Some(target) = target {
+            fixture
+                .runtime
+                .close_acp_session(target)
+                .await
+                .and_then(|close| {
+                    ensure!(close.local_complete, "ACP close: {close:?}");
+                    Ok(())
+                })
+        } else {
+            Ok(())
+        };
+        let shutdown = fixture.runtime.shutdown_runtime().await;
+        checked?;
+        released?;
+        service_closed?;
+        session_closed?;
+        shutdown?;
+        let peer_calls =
+            tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
+        ensure!(
+            peer_calls
+                .lines()
+                .filter(|method| *method == "session/prompt")
+                .count()
+                == 2,
+            "a withdrawal produced an unexpected user-decision reminder"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn withdrawing_plan_releases_an_already_subscribed_wait_without_a_reminder() -> Result<()>
+    {
+        let fixture = Fixture::new("prompt-hold").await?;
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target;
+        let owner = fixture
+            .runtime
+            .sessions
+            .get(&crate::SessionId::new(target.session_id.clone())?)
+            .context("session owner")?;
+        let resources = owner
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let plan = resources
+            .workflow_plan
+            .get()
+            .cloned()
+            .context("Plan owner")?;
+        let identity = owner
+            .acp_identity(&target.thread_id)
+            .context("ACP identity")?;
+        let profiles = fixture.runtime.config_runtime.agent_profiles_snapshot()?;
+        let host = owner.acp_agent_host(
+            &identity,
+            &resources,
+            &profiles,
+            fixture.runtime.config_runtime.read()?.config.delegation,
+        )?;
+        let (mut service, definition) = HostMcp::start_with_workflow(
+            host,
+            identity.agent_id,
+            resources.cancellation.clone(),
+            true,
+            None,
+            Some(plan.clone()),
+        )
+        .await?;
+        let mut completions = resources.session()?.completion_changes();
+        let result = async {
+            let mut peer = HttpMcp::from_definition(definition)?;
+            peer.initialize().await?;
+            fixture.runtime.prompt_acp_session(
+                target.clone(),
+                vec![crate::acp_schema::ContentBlock::Text(crate::acp_schema::TextContent::new("hold the original prompt"))],
+            ).await?;
+            let workflow = peer.completed_value("anywork_workflow_current", json!({})).await?;
+            let planning = peer.completed_value("anywork_workflow_transition", json!({
+                "expectedRunId":workflow["runId"],
+                "expectedRevision":workflow["revision"],
+                "expectedStateId":workflow["currentStateId"],
+                "targetStateId":"planning",
+                "completion":{"reason":"needs a plan","summary":"enter planning","evidence":["test"]}
+            })).await?;
+            ensure!(planning["accepted"] == true, "cannot enter planning: {planning}");
+            let sent = peer.tool("anywork_plan_transition", json!({
+                "targetState":"awaitingConfirmation", "expectedRevision":0, "content":"# Plan\n\nReview changes."
+            })).await?;
+            let crate::AcpPendingInteraction::PlanConfirmation { id } =
+                next_host_interaction(open.observation.as_mut().context("original ACP observation")?).await?
+            else {
+                anyhow::bail!("expected the original Plan confirmation");
+            };
+            let task_id = format!("task:{id}");
+            ensure!(sent["interactionId"] == id || sent["taskId"] == task_id);
+            let pending = peer.completed_value("anywork_interaction_status", json!({"interactionId":id})).await?;
+            let wait = peer.tool("anywork_wait", json!({"taskIds":[task_id],"timeoutMs":30000})).await?;
+            let wait_id = wait["taskId"].as_str().context("wait handed off")?;
+            ensure!(wait["status"] == "running");
+            tokio::time::timeout(Duration::from_secs(5), service.calls.interaction_wait_ready.notified())
+                .await.context("wait did not subscribe to a pending Plan")?;
+            let withdraw = peer.completed_value("anywork_plan_transition", json!({
+                "targetState":"drafting", "expectedRevision":pending["submittedPlanRevision"]
+            })).await?;
+            ensure!(withdraw["accepted"] == true && plan.snapshot().pending_interaction.is_none());
+            let observed = tokio::time::timeout(Duration::from_secs(5), peer.task_result(wait_id))
+                .await.context("withdrawal did not release the wait before its deadline")??;
+            ensure!(observed["timedOut"] == false && observed["tasks"][0]["taskId"] == task_id);
+            ensure!(observed["tasks"][0]["status"] == "cancelled");
+            let receipt = peer.completed_value("anywork_interaction_status", json!({"interactionId":id})).await?;
+            ensure!(receipt["status"] == "cancelled" && receipt["decision"] == "cancelled");
+            ensure!(plan.claim_interaction_wake().is_none(), "a withdrawal armed a user-decision reminder");
+            Ok::<_, anyhow::Error>(())
+        }.await;
+        let released = tokio::fs::write(fixture.home.path().join("release"), "").await;
+        let original_completion = async {
+            result
+                .as_ref()
+                .ok()
+                .context("withdrawal assertions failed")?;
+            let count = *tokio::time::timeout(
+                Duration::from_secs(10),
+                completions.wait_for(|count| *count > 0),
+            )
+            .await??;
+            Ok::<_, anyhow::Error>(count)
+        }
+        .await;
+        let transport_closed = service.close().await;
+        let tools_closed = service.close_tools().await;
+        let session_closed = fixture.runtime.close_acp_session(target).await;
+        let shutdown = fixture.runtime.shutdown_runtime().await;
+        result?;
+        released?;
+        ensure!(original_completion? == 1);
+        transport_closed?;
+        tools_closed?;
+        ensure!(session_closed?.local_complete);
+        shutdown?;
+        let calls = tokio::fs::read_to_string(fixture.home.path().join("calls")).await?;
+        ensure!(
+            calls
+                .lines()
+                .filter(|call| *call == "session/prompt")
+                .count()
+                == 1
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn http_spawn_wait_cancellation_and_service_close_preserve_child_run() -> Result<()> {
         use std::time::Duration;
 
@@ -3748,7 +5331,6 @@ mod tests {
         let mut root_target = None;
         let mut host_service = None;
         let mut waiting_task = None;
-        let mut long_wait_task = None;
         let result = async {
             save_acp_child_profile(&fixture)?;
             let mut open = fixture.open().await?;
@@ -3811,23 +5393,16 @@ mod tests {
             assert!(child["properties"].get("taskSummary").is_none());
 
             let spawned = client
-                .request(
-                    "tools/call",
+                .completed_value(
+                    "anywork_spawn_agent",
                     json!({
-                        "name": "anywork_spawn_agent",
-                        "arguments": {
-                            "profileId": "acp-child",
-                            "taskSummary": "Complete the held ACP task",
-                            "message": "Run the held task"
-                        }
+                        "profileId": "acp-child",
+                        "taskSummary": "Complete the held ACP task",
+                        "message": "Run the held task"
                     }),
                 )
                 .await?;
-            ensure!(
-                spawned["result"]["isError"] != true,
-                "the real ACP child spawn failed"
-            );
-            let child_id = spawned["result"]["structuredContent"]["result"]["agentId"]
+            let child_id = spawned["agentId"]
                 .as_str()
                 .context("spawn result agent id")?
                 .to_owned();
@@ -3859,8 +5434,6 @@ mod tests {
                 .active_run
                 .context("held child active run")?;
 
-            let service = host_service.as_ref().context("running Host MCP service")?;
-            let observed_calls = service.observed_counter();
             let wait_target = child_id.clone();
             let mut waiting_client = client.clone();
             let wait_request_id = waiting_client.next_id;
@@ -3879,13 +5452,21 @@ mod tests {
                     )
                     .await
             }));
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while observed_calls.load(std::sync::atomic::Ordering::Acquire) < 2 {
-                    tokio::task::yield_now().await;
+            let first_id = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let listed = client
+                        .tool(
+                            "anywork_list_tool_tasks",
+                            json!({"toolId":"anywork_wait_agent"}),
+                        )
+                        .await?;
+                    if let Some(task) = listed[0]["taskId"].as_str() {
+                        break Ok::<_, anyhow::Error>(task.to_owned());
+                    }
                 }
             })
             .await
-            .context("Host MCP did not observe the long wait call")?;
+            .context("Host MCP did not admit the long wait call")??;
 
             client.cancel_request(wait_request_id).await?;
             let mut waiting = waiting_task.take().context("waiting HTTP task")?;
@@ -3910,24 +5491,7 @@ mod tests {
             );
 
             std::fs::write(fixture.home.path().join("release"), "")?;
-            let report = client
-                .request(
-                    "tools/call",
-                    json!({
-                        "name": "anywork_wait_agent",
-                        "arguments": {
-                            "target": child_id,
-                            "timeoutMs": 300000
-                        }
-                    }),
-                )
-                .await?;
-            ensure!(
-                report["result"]["isError"] != true,
-                "wait for completed ACP child report failed: {}",
-                report["result"]["structuredContent"]["result"]["error"]
-            );
-            let report = &report["result"]["structuredContent"]["result"];
+            let report = client.task_result(&first_id).await?;
             ensure!(
                 report["reports"]
                     .as_array()
@@ -3943,66 +5507,27 @@ mod tests {
                 .context("completed report cursor")?
                 .to_owned();
 
-            let long_wait_target = child_id.clone();
-            let long_wait_cursor = cursor;
-            let mut long_wait_client = client.clone();
-            let long_wait_id = long_wait_client.next_id;
-            client.next_id += 1;
-            long_wait_task = Some(tokio::spawn(async move {
-                long_wait_client
-                    .request(
-                        "tools/call",
-                        json!({
-                            "name": "anywork_wait_agent",
-                            "arguments": {
-                                "target": long_wait_target,
-                                "after": long_wait_cursor,
-                                "timeoutMs": 300000
-                            }
-                        }),
-                    )
-                    .await
-            }));
-            let service = host_service.as_ref().context("running Host MCP service")?;
-            let observed_calls = service.observed_counter();
-            tokio::time::timeout(Duration::from_secs(10), async {
-                while observed_calls.load(std::sync::atomic::Ordering::Acquire) < 4 {
-                    tokio::task::yield_now().await;
-                }
-            })
-            .await
-            .context("Host MCP did not observe the cursor-based long wait")?;
-            let mut probe = client.clone();
-            probe.request("tools/list", json!({})).await?;
-            ensure!(
-                !long_wait_task
-                    .as_ref()
-                    .is_some_and(tokio::task::JoinHandle::is_finished),
-                "cursor-based wait returned before its HTTP service was closed"
-            );
-
-            host_service
-                .as_mut()
-                .context("running Host MCP service")?
-                .close()
+            let pending = client
+                .request(
+                    "tools/call",
+                    json!({
+                        "name": "anywork_wait_agent",
+                        "arguments": {"target": child_id, "after": cursor, "timeoutMs": 300000}
+                    }),
+                )
                 .await?;
-            let mut long_wait = long_wait_task.take().context("cursor wait HTTP task")?;
-            let closed_wait = tokio::time::timeout(Duration::from_secs(10), &mut long_wait)
+            let id = pending["result"]["_meta"]["io.anywork/taskId"]
+                .as_str()
+                .context("cursor wait task ID")?;
+            let status = client
+                .tool("anywork_get_tool_task", json!({"taskId":id}))
+                .await?;
+            ensure!(status["task"]["status"] == "running");
+            let service = host_service.as_mut().context("running Host MCP service")?;
+            service.close().await?;
+            tokio::time::timeout(Duration::from_secs(10), service.close_tools())
                 .await
-                .context("closing Host MCP did not end the cursor-based wait");
-            let closed_wait = match closed_wait {
-                Ok(result) => result,
-                Err(error) => {
-                    long_wait.abort();
-                    let _ = long_wait.await;
-                    return Err(error);
-                }
-            };
-            ensure!(
-                closed_wait.is_ok(),
-                "cursor-based HTTP wait task failed to join"
-            );
-            let _ = (long_wait_id, closed_wait.unwrap());
+                .context("closing Host MCP did not join the original report wait")??;
             Ok::<_, anyhow::Error>(())
         }
         .await;
@@ -4028,27 +5553,6 @@ mod tests {
                     if cleanup.is_ok() {
                         cleanup = Err(anyhow::anyhow!(
                             "waiting HTTP task did not stop during cleanup"
-                        ));
-                    }
-                }
-            }
-        }
-        if let Some(mut task) = long_wait_task.take() {
-            match tokio::time::timeout(Duration::from_secs(10), &mut task).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => {
-                    if cleanup.is_ok() {
-                        cleanup = Err(anyhow::anyhow!(
-                            "cursor wait HTTP task failed to join: {error}"
-                        ));
-                    }
-                }
-                Err(_) => {
-                    task.abort();
-                    let _ = task.await;
-                    if cleanup.is_ok() {
-                        cleanup = Err(anyhow::anyhow!(
-                            "cursor wait HTTP task did not stop during cleanup"
                         ));
                     }
                 }
@@ -4198,11 +5702,10 @@ mod tests {
         ] {
             ensure!(child_names.iter().any(|name| name == expected));
         }
-        ensure!(
-            !child_names
-                .iter()
-                .any(|name| name == "anywork_request_user_input")
-        );
+        ensure!(!child_names.iter().any(|name| matches!(
+            name.as_str(),
+            "anywork_request_user_input" | "anywork_interaction_status"
+        )));
         ensure!(
             !child_names
                 .iter()
@@ -4212,7 +5715,7 @@ mod tests {
 
         // Read initial workflow state (`triage`), test non-forced invalid jump returns rich hints.
         let current = root_peer
-            .tool("anywork_workflow_current", json!({}))
+            .completed_value("anywork_workflow_current", json!({}))
             .await?;
         let run_id = current["runId"].as_str().context("runId")?.to_owned();
         let rev = current["revision"].as_u64().context("revision")?;
@@ -4227,7 +5730,7 @@ mod tests {
         ensure!(wp.snapshot().pending_interaction.is_none());
 
         let rejected = root_peer
-            .tool(
+            .completed_value(
                 "anywork_workflow_transition",
                 json!({
                     "expectedRunId": run_id,
@@ -4250,7 +5753,7 @@ mod tests {
 
         // Valid path: triage -> simple -> planning, then forced jump to completed.
         let to_simple = root_peer
-            .tool(
+            .completed_value(
                 "anywork_workflow_transition",
                 json!({
                     "expectedRunId": run_id,
@@ -4266,7 +5769,7 @@ mod tests {
         );
         let rev2 = to_simple["snapshot"]["revision"].as_u64().context("rev2")?;
         let escalate = root_peer
-            .tool(
+            .completed_value(
                 "anywork_workflow_transition",
                 json!({
                     "expectedRunId": run_id,
@@ -4280,14 +5783,89 @@ mod tests {
         ensure!(
             escalate["accepted"] == true && escalate["snapshot"]["currentStateId"] == "planning"
         );
-        let interactions =
-            exercise_host_interactions(&fixture.runtime, &mut open, run, &mut root_peer).await;
+        let plan_file = fixture
+            .runtime
+            .store
+            .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+            .join("acp-plan.json");
+        let interactions = async {
+            exercise_host_interactions(
+                &fixture.runtime,
+                &mut open,
+                &mut root_peer,
+                &plan_file,
+                &wp,
+                run,
+            )
+            .await?;
+
+            wp.fail_next_install_confirmation();
+            let response = root_peer
+                .request(
+                    "tools/call",
+                    json!({"name":"anywork_request_user_input","arguments":{"questions":[
+                        {"id":"next","header":"Next","question":"Continue?"}
+                    ]}}),
+                )
+                .await?;
+            ensure!(response["error"].is_null(), "question submission failed at the protocol boundary: {response}");
+            let crate::AcpPendingInteraction::Question { id, questions } =
+                next_host_interaction(open.observation.as_mut().context("original ACP observer")?).await?
+            else {
+                anyhow::bail!("expected the repaired original question");
+            };
+            ensure!(questions.len() == 1 && questions[0].id == "next");
+            let receipt = &response["result"];
+            ensure!(
+                receipt["isError"] == true
+                    || (receipt["structuredContent"]["result"]["status"] == "running"
+                        && receipt["structuredContent"]["result"]["taskId"] == format!("task:{id}")),
+                "registration must report the injected failure or hand off the same task: {response}"
+            );
+            let installed: Value = serde_json::from_slice(&tokio::fs::read(&plan_file).await?)?;
+            let installed_id = installed["interactions"]
+                .as_array()
+                .and_then(|records| records.last())
+                .and_then(|record| record["view"]["id"].as_str())
+                .context("newly installed question ID")?;
+            let pending = root_peer
+                .completed_value("anywork_interaction_status", json!({"interactionId":id}))
+                .await?;
+            ensure!(pending["interactionId"] == installed_id && pending["status"] == "pending");
+            let interrupted_id = pending["interactionId"]
+                .as_str()
+                .context("interrupted question ID")?;
+            fixture
+                .runtime
+                .interrupt_acp_session(target.clone(), run)
+                .await?;
+            let recovered = root_peer
+                .completed_value("anywork_interaction_status", json!({}))
+                .await?;
+            ensure!(recovered == pending && recovered["status"] == "pending");
+            fixture
+                .runtime
+                .answer_acp_host_interaction(
+                    target.clone(),
+                    interrupted_id.into(),
+                    crate::AcpHostInteractionAnswer::Cancel,
+                )
+                .await?;
+            let cancelled = root_peer
+                .completed_value("anywork_interaction_status", json!({}))
+                .await?;
+            ensure!(
+                cancelled["status"] == "cancelled" && cancelled["interactionId"] == interrupted_id
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
         tokio::fs::write(fixture.home.path().join("release"), b"complete").await?;
         interactions?;
 
         let rev3 = escalate["snapshot"]["revision"].as_u64().context("rev3")?;
         let forced = root_peer
-            .tool(
+            .completed_value(
                 "anywork_workflow_transition",
                 json!({
                     "expectedRunId": run_id,
@@ -4305,9 +5883,13 @@ mod tests {
                 && forced["snapshot"]["currentStateId"] == "completed"
         );
 
-        let root_plan = root_peer.tool("anywork_plan_current", json!({})).await?;
+        let root_plan = root_peer
+            .completed_value("anywork_plan_current", json!({}))
+            .await?;
         ensure!(root_plan["state"] == "approved" && root_plan["revision"] == 6);
-        let child_plan = child_peer.tool("anywork_plan_current", json!({})).await?;
+        let child_plan = child_peer
+            .completed_value("anywork_plan_current", json!({}))
+            .await?;
         ensure!(child_plan["state"] == "drafting" && child_plan["revision"] == 0);
 
         let snap = fixture.runtime.acp_session_snapshot(target.clone()).await?;
@@ -4321,7 +5903,72 @@ mod tests {
 
         root_service.close().await?;
         child_service.close().await?;
-        fixture.runtime.close_acp_session(target).await?;
+        let closed = fixture.runtime.close_acp_session(target.clone()).await?;
+        ensure!(
+            closed.local_complete,
+            "ACP resources did not close: {closed:?}"
+        );
+        let reopened = AcpWorkflowPlanOwner::load_or_init(
+            target.thread_id,
+            true,
+            plan_file.parent().context("Plan resources")?.into(),
+            fixture.runtime.thread_modes.clone(),
+            None,
+        )
+        .await?;
+        let restored = reopened.snapshot().plan.context("restored Plan")?;
+        ensure!(
+            restored.revision == 6
+                && restored.state == crate::plan_tool::AgentSessionPlanPhase::Approved
+        );
+        let mut disabled_catalog = std::collections::BTreeMap::new();
+        super::attach_workflow_and_plan_tools(
+            &mut disabled_catalog,
+            reopened.clone(),
+            true,
+            false,
+        )?;
+        let status = disabled_catalog
+            .get("anywork_interaction_status")
+            .context("saved receipt tool with ask disabled")?;
+        ensure!(!disabled_catalog.contains_key("anywork_request_user_input"));
+        let args = status.projection.decode(Default::default())?;
+        let reply = super::AcpPlanToolKind::InteractionStatus
+            .execute(
+                &reopened,
+                status.declaration.tool_id.clone(),
+                super::projected_input(args),
+                AgentCallContext {
+                    caller: identity.agent_id.clone(),
+                    call_id: "read-restored-receipt".into(),
+                    cancellation: CancellationToken::new(),
+                },
+                super::InvocationMode::Call,
+            )
+            .await?;
+        let super::BindingReply::Tool(reply) = reply else {
+            anyhow::bail!("status should directly read the original interaction");
+        };
+        let receipt = reply
+            .result
+            .data()
+            .context("restored interaction receipt")?;
+        ensure!(receipt["status"] == "cancelled");
+        let id = receipt["interactionId"]
+            .as_str()
+            .context("restored interaction ID")?;
+        let mut cold_calls = super::CallRegistry::default();
+        cold_calls.workflow = Some(reopened);
+        let recovered = cold_calls
+            .get(&format!("task:{id}"), CancellationToken::new())
+            .await?;
+        let super::HostCallState::Cancelled {
+            partial_result: Some(recovered),
+        } = recovered.state
+        else {
+            anyhow::bail!("cold query did not return the saved terminal decision");
+        };
+        ensure!(recovered.result.data() == Some(receipt));
         fixture.runtime.shutdown_runtime().await?;
         Ok(())
     }
@@ -4349,66 +5996,191 @@ mod tests {
     async fn exercise_host_interactions(
         runtime: &crate::StudioRuntime,
         open: &mut crate::AcpSessionOpen,
-        run: crate::AcpRunId,
         peer: &mut HttpMcp,
+        plan_file: &std::path::Path,
+        owner: &super::super::acp_business::AcpWorkflowPlanOwner,
+        run: crate::AcpRunId,
     ) -> Result<()> {
         use crate::{AcpHostInteractionAnswer as Answer, AcpPendingInteraction, UserInputAnswer};
 
         let target = &open.target;
+        ensure!(
+            runtime
+                .acp_session_snapshot(target.clone())
+                .await?
+                .active_run
+                == Some(run)
+        );
         let observer = open.observation.as_mut().context("original ACP observer")?;
         let question = json!({"questions":[
             {"id":"scope","header":"Scope","question":"Which scope?"},
-            {"id":"optional","header":"Notes","question":"Anything else?"}
+            {"id":"secret","header":"Secret","question":"What is the token?","isSecret":true}
         ]});
-        let (result, ()) = tokio::try_join!(
-            peer.completed_value("anywork_request_user_input", question.clone()),
-            async {
-                let AcpPendingInteraction::Question { id, questions } =
-                    next_host_interaction(observer).await?
-                else {
-                    anyhow::bail!("expected a question card");
-                };
-                ensure!(
-                    questions
-                        .iter()
-                        .map(|q| q.id.as_str())
-                        .eq(["scope", "optional"])
-                );
-                ensure!(
-                    runtime
-                        .answer_acp_host_interaction(
-                            target.clone(),
-                            id.clone(),
-                            Answer::ApprovePlan
-                        )
-                        .await
-                        .is_err()
-                );
-                runtime
-                    .answer_acp_host_interaction(
-                        target.clone(),
-                        id,
-                        Answer::Question {
-                            answers: [
-                                (
-                                    "scope".into(),
-                                    UserInputAnswer {
-                                        answers: vec!["This project".into()],
-                                    },
-                                ),
-                                ("optional".into(), UserInputAnswer { answers: vec![] }),
-                            ]
-                            .into(),
-                        },
-                    )
-                    .await?;
-                Ok(())
-            }
-        )?;
+        peer.discard_tool_response("anywork_request_user_input", question.clone())
+            .await?;
+        let AcpPendingInteraction::Question { id, questions } =
+            next_host_interaction(observer).await?
+        else {
+            anyhow::bail!("expected a question card");
+        };
         ensure!(
-            result
-                == json!({"answers":{"scope":{"answers":["This project"]},"optional":{"answers":[]}}})
+            questions
+                .iter()
+                .map(|q| q.id.as_str())
+                .eq(["scope", "secret"])
         );
+        let result = peer
+            .completed_value("anywork_interaction_status", json!({}))
+            .await?;
+        ensure!(result["status"] == "pending" && result["interactionId"] == id);
+        let task_id = format!("task:{id}");
+        let candidates = peer
+            .tool(
+                "anywork_list_tool_tasks",
+                json!({"scope":"turn","toolId":"anywork_request_user_input"}),
+            )
+            .await?;
+        let rows = candidates
+            .as_array()
+            .context("question calls in the original run")?;
+        ensure!(
+            rows.len() == 2,
+            "run {run:?} returned unexpected question calls: {candidates}"
+        );
+        ensure!(
+            rows.iter()
+                .any(|row| row["taskId"] == task_id && row["status"] == "running")
+        );
+        ensure!(
+            rows.iter()
+                .any(|row| row["taskId"] != task_id && row["status"] == "failed")
+        );
+        let status = peer
+            .tool(
+                "anywork_get_tool_task",
+                json!({"taskId":task_id,"resultCursor":0}),
+            )
+            .await?;
+        ensure!(status["task"]["status"] == "running" && status.get("result").is_none());
+        let persisted = tokio::fs::read_to_string(plan_file).await?;
+        ensure!(
+            persisted.contains(&id),
+            "card appeared before its ID was saved"
+        );
+        let duplicate = peer
+            .tool("anywork_request_user_input", question.clone())
+            .await?;
+        let duplicate_task = if duplicate["status"] == "running" {
+            Some(
+                duplicate["taskId"]
+                    .as_str()
+                    .context("duplicate question call ID")?,
+            )
+        } else {
+            ensure!(duplicate == result);
+            None
+        };
+        let valid_resume = peer
+            .request(
+                "tools/call",
+                json!({
+                    "name":"anywork_request_user_input", "requestState":id
+                }),
+            )
+            .await?;
+        ensure!(valid_resume["result"]["structuredContent"]["result"] == result);
+        for (tool, args) in [
+            (
+                "anywork_request_user_input",
+                json!({"questions":[{"id":"different"}]}),
+            ),
+            ("anywork_plan_transition", question.clone()),
+        ] {
+            let forged = peer
+                .request(
+                    "tools/call",
+                    json!({"name":tool,"arguments":args,"requestState":id}),
+                )
+                .await?;
+            ensure!(
+                forged["result"]["isError"] == true,
+                "different tool or arguments accepted the receipt"
+            );
+        }
+        ensure!(
+            runtime
+                .answer_acp_host_interaction(target.clone(), id.clone(), Answer::ApprovePlan)
+                .await
+                .is_err()
+        );
+        runtime
+            .answer_acp_host_interaction(
+                target.clone(),
+                id.clone(),
+                Answer::Question {
+                    answers: [
+                        (
+                            "scope".into(),
+                            UserInputAnswer {
+                                answers: vec!["This project".into()],
+                            },
+                        ),
+                        (
+                            "secret".into(),
+                            UserInputAnswer {
+                                answers: vec!["fixture-secret-answer".into()],
+                            },
+                        ),
+                    ]
+                    .into(),
+                },
+            )
+            .await?;
+        let decided = peer
+            .completed_value("anywork_request_user_input", question)
+            .await?;
+        ensure!(
+            decided["status"] == "resolved"
+                && decided["decision"] == "answered"
+                && decided["interactionId"] == id
+        );
+        ensure!(owner.snapshot().pending_interaction.is_none());
+        ensure!(
+            decided["answers"]
+                == json!({"scope":{"answers":["This project"]},"secret":{"answers":["fixture-secret-answer"]}})
+        );
+        ensure!(peer.task_result(&task_id).await? == decided);
+        if let Some(duplicate) = duplicate_task {
+            ensure!(peer.task_result(duplicate).await? == decided);
+        }
+        let persisted = tokio::fs::read_to_string(plan_file).await?;
+        ensure!(persisted.contains("This project"));
+        ensure!(!persisted.contains("fixture-secret-answer"));
+        let persisted: Value = serde_json::from_str(&persisted)?;
+        ensure!(
+            persisted["interactions"]
+                .as_array()
+                .context("saved interactions")?
+                .len()
+                == 1
+        );
+
+        // Dropping a terminal query response must not settle the only reminder.
+        let claim = owner
+            .claim_interaction_wake()
+            .context("claim question reminder")?;
+        ensure!(claim == id);
+        peer.discard_tool_response("anywork_interaction_status", json!({"interactionId": id}))
+            .await?;
+        ensure!(owner.begin_interaction_wake(&id).await?);
+        let before_rearm = plan_file.with_extension("before-rearm.json");
+        tokio::fs::rename(plan_file, &before_rearm).await?;
+        tokio::fs::create_dir(plan_file).await?;
+        let failed_rearm = owner.finish_interaction_wake(&id, false).await;
+        tokio::fs::remove_dir(plan_file).await?;
+        tokio::fs::rename(before_rearm, plan_file).await?;
+        ensure!(failed_rearm.is_err() && owner.claim_interaction_wake().is_none());
+        owner.finish_interaction_wake(&id, false).await?;
 
         for args in [
             json!({"targetState":"approved","force":true}),
@@ -4422,88 +6194,286 @@ mod tests {
             );
         }
 
-        for (expected_revision, answer, expected_state) in [
+        let stale = peer
+            .completed_value(
+                "anywork_plan_transition",
+                json!({
+                    "targetState":"awaitingConfirmation", "expectedRevision":99, "content":"# Stale"
+                }),
+            )
+            .await?;
+        ensure!(stale["accepted"] == false && stale["error"]["code"] == "staleRevision");
+        ensure!(
+            peer.completed_value("anywork_interaction_status", json!({}))
+                .await?
+                == decided
+        );
+
+        ensure!(owner.claim_interaction_wake().as_deref() == Some(id.as_str()));
+        owner.finish_interaction_wake(&id, false).await?;
+
+        let mut modern = peer.clone();
+        modern.modern = true;
+        modern.task_capability = true;
+        let catalog = modern.request("tools/list", json!({})).await?;
+        ensure!(
+            catalog["result"]["tools"].is_array(),
+            "modern HTTP tool discovery failed: {catalog}"
+        );
+        let missing = "acp-call-missing";
+        let lookup = peer
+            .completed_value(
+                "anywork_interaction_status",
+                json!({"interactionId":missing}),
+            )
+            .await?;
+        ensure!(lookup["status"] == "notFound" && lookup["interactionId"] == missing);
+        let task_lookup = modern
+            .request("tasks/get", json!({"taskId":format!("task:{missing}")}))
+            .await?;
+        ensure!(task_lookup["result"].is_null() && task_lookup["error"].is_object());
+        for (expected_revision, answer, expected_state, expected_decision) in [
             (
                 0,
                 Answer::RevisePlan {
                     feedback: "Include rollback checks".into(),
                 },
                 "revisionRequested",
+                "revisionRequested",
             ),
-            (2, Answer::Cancel, "drafting"),
-            (4, Answer::ApprovePlan, "approved"),
+            (2, Answer::Cancel, "drafting", "cancelled"),
+            (4, Answer::ApprovePlan, "approved", "approved"),
         ] {
-            let (result, ()) = tokio::try_join!(
-                peer.completed_tool(
-                    "anywork_plan_transition",
-                    json!({
-                        "targetState": "awaitingConfirmation",
-                        "expectedRevision": expected_revision,
-                        "content": "# Plan\n\nVerify rollback checks."
-                    })
-                ),
-                async {
-                    let AcpPendingInteraction::PlanConfirmation { id } =
-                        next_host_interaction(observer).await?
-                    else {
-                        anyhow::bail!("expected a Plan confirmation card");
-                    };
-                    let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
-                    let plan = snapshot
-                        .workflow_state
-                        .and_then(|state| state.plan)
-                        .context("submitted Plan")?;
-                    ensure!(plan.revision == expected_revision + 1 && plan.document.is_some());
-                    runtime
-                        .answer_acp_host_interaction(target.clone(), id, answer)
-                        .await?;
-                    Ok(())
-                },
-            )?;
-            if expected_state == "drafting" {
-                ensure!(result.is_error && result.result.data().is_none());
+            let args = json!({
+                "targetState": "awaitingConfirmation",
+                "expectedRevision": expected_revision,
+                "content": "# Plan\n\nVerify rollback checks."
+            });
+            let initial = if expected_revision == 0 {
+                modern
+                    .discard_tool_response("anywork_plan_transition", args.clone())
+                    .await?;
+                None
             } else {
-                let value = result.result.data().context("user's Plan decision")?;
-                ensure!(!result.is_error && value["accepted"] == true);
-                ensure!(value["snapshot"]["state"] == expected_state);
-                ensure!(value["record"]["actor"] == "user" && value["record"]["forced"] == false);
-                if expected_state == "revisionRequested" {
-                    ensure!(value["snapshot"]["lastRevisionFeedback"] == "Include rollback checks");
+                let client = if expected_revision == 2 {
+                    &mut modern
+                } else {
+                    &mut *peer
+                };
+                Some(
+                    client
+                        .request(
+                            "tools/call",
+                            json!({
+                                "name":"anywork_plan_transition", "arguments":args
+                            }),
+                        )
+                        .await?,
+                )
+            };
+            let AcpPendingInteraction::PlanConfirmation { id } =
+                next_host_interaction(observer).await?
+            else {
+                anyhow::bail!("expected a Plan confirmation card");
+            };
+            let task_id = format!("task:{id}");
+            let receipt = peer
+                .completed_value("anywork_interaction_status", json!({}))
+                .await?;
+            if let Some(initial) = initial {
+                ensure!(
+                    initial["error"].is_null() && initial["result"]["isError"] != true,
+                    "Plan submission failed: {initial}"
+                );
+                let initial = &initial["result"];
+                match initial["resultType"].as_str() {
+                    Some("input_required") => {
+                        ensure!(
+                            expected_revision == 2
+                                && *initial
+                                    == json!({"resultType":"input_required","requestState":id})
+                        );
+                    }
+                    Some("task") => ensure!(
+                        expected_revision == 2
+                            && initial["taskId"] == task_id
+                            && initial["status"] == "working"
+                    ),
+                    _ => {
+                        ensure!(
+                            expected_revision == 4,
+                            "modern Plan submission omitted its request state or task: {initial}"
+                        );
+                        let value = &initial["structuredContent"]["result"];
+                        if value["status"] == "running" {
+                            ensure!(value["taskId"] == task_id);
+                        } else {
+                            ensure!(
+                                *value == receipt,
+                                "wrong Plan submission receipt: {initial}"
+                            );
+                        }
+                    }
                 }
             }
+            if expected_revision < 4 {
+                let resumed = modern
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name":"anywork_plan_transition", "requestState":id
+                        }),
+                    )
+                    .await?;
+                ensure!(
+                    resumed["result"]["structuredContent"]["result"] == receipt,
+                    "requestState recheck did not observe the original Plan: {resumed}"
+                );
+            }
+            ensure!(receipt["status"] == "pending" && receipt["interactionId"] == id);
+            ensure!(receipt["submittedPlanRevision"] == expected_revision + 1);
+            let pending_task = modern
+                .request("tasks/get", json!({"taskId":task_id}))
+                .await?;
+            let pending_task: rmcp::model::GetTaskResult =
+                serde_json::from_value(pending_task["result"].clone())?;
+            ensure!(matches!(
+                pending_task.task.payload,
+                rmcp::model::TaskPayload::Working
+            ));
+            let persisted: Value = serde_json::from_slice(&tokio::fs::read(plan_file).await?)?;
+            ensure!(persisted["revision"] == expected_revision + 1);
+            let records = persisted["interactions"]
+                .as_array()
+                .context("saved ACP interactions")?;
+            ensure!(records.last().context("saved Plan interaction")?["view"]["id"] == id);
+            if expected_revision == 0 {
+                ensure!(
+                    runtime
+                        .answer_acp_host_interaction(
+                            target.clone(),
+                            id.clone(),
+                            Answer::RevisePlan {
+                                feedback: "  ".into()
+                            }
+                        )
+                        .await
+                        .is_err()
+                );
+            }
+            if expected_revision == 4 {
+                owner.set_persistence_confirmation_blocked_for_test(true);
+                owner.fail_next_install_confirmation();
+                let failed = runtime
+                    .answer_acp_host_interaction(target.clone(), id.clone(), answer.clone())
+                    .await;
+                let before_repair =
+                    owner.interaction_status(Some(id.clone()), None, &CancellationToken::new());
+                owner.set_persistence_confirmation_blocked_for_test(false);
+                ensure!(
+                    failed.is_err(),
+                    "the injected post-replacement failure must reach the caller"
+                );
+                let installed = tokio::fs::read(plan_file).await?;
+                let disk: Value = serde_json::from_slice(&installed)?;
+                ensure!(disk["state"] == "approved" && disk["revision"] == 6);
+                ensure!(before_repair.is_err());
+                let conflicting = runtime
+                    .answer_acp_host_interaction(
+                        target.clone(),
+                        id.clone(),
+                        Answer::RevisePlan {
+                            feedback: "A late conflicting click".into(),
+                        },
+                    )
+                    .await;
+                ensure!(conflicting.is_err());
+                ensure!(tokio::fs::read(plan_file).await? == installed);
+            }
+            runtime
+                .answer_acp_host_interaction(target.clone(), id.clone(), answer.clone())
+                .await?;
+            runtime
+                .answer_acp_host_interaction(target.clone(), id.clone(), answer)
+                .await?;
             let plan = peer
                 .completed_value("anywork_plan_current", json!({}))
                 .await?;
             ensure!(plan["state"] == expected_state && plan["revision"] == expected_revision + 2);
+            let value = peer
+                .completed_value("anywork_interaction_status", json!({"interactionId": id}))
+                .await?;
+            ensure!(
+                value["decision"] == expected_decision
+                    && value["planRevision"] == expected_revision + 2
+            );
+            let expected_task_status = if expected_decision == "cancelled" {
+                "cancelled"
+            } else {
+                "succeeded"
+            };
+            let listed = peer
+                .tool(
+                    "anywork_list_tool_tasks",
+                    json!({"toolId":"plan_transition"}),
+                )
+                .await?;
+            ensure!(
+                listed
+                    .as_array()
+                    .context("Plan task candidates")?
+                    .iter()
+                    .any(|task| {
+                        task["taskId"] == task_id && task["status"] == expected_task_status
+                    })
+            );
+            let waited = peer
+                .completed_value(
+                    "anywork_wait",
+                    json!({"taskIds":[task_id],"timeoutMs":1000}),
+                )
+                .await?;
+            ensure!(
+                waited["timedOut"] == false && waited["tasks"][0]["status"] == expected_task_status
+            );
+            ensure!(peer.task_result(&task_id).await? == value);
+            let task = modern
+                .request("tasks/get", json!({"taskId":task_id}))
+                .await?;
+            let task: rmcp::model::GetTaskResult = serde_json::from_value(task["result"].clone())?;
+            match (expected_decision, task.task.payload) {
+                ("cancelled", rmcp::model::TaskPayload::Cancelled) => {
+                    let partial = task
+                        .meta
+                        .context("standard cancellation lost the decision")?;
+                    ensure!(
+                        partial.0["io.anywork/partialResult"]["structuredContent"]["result"]
+                            == value
+                    );
+                }
+                (
+                    "revisionRequested" | "approved",
+                    rmcp::model::TaskPayload::Completed { result },
+                ) => {
+                    ensure!(result["structuredContent"]["result"] == value);
+                }
+                (_, observed) => anyhow::bail!("unexpected standard task payload: {observed:?}"),
+            }
+            if expected_revision < 4 {
+                let final_result = modern
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name":"anywork_plan_transition", "arguments":args, "requestState":id
+                        }),
+                    )
+                    .await?;
+                ensure!(final_result["result"]["structuredContent"]["result"] == value);
+            }
+            if expected_state == "revisionRequested" {
+                ensure!(value["feedback"] == "Include rollback checks");
+            }
         }
-
-        let (interrupted, stale_id) = tokio::try_join!(
-            peer.completed_tool("anywork_request_user_input", question),
-            async {
-                let AcpPendingInteraction::Question { id, .. } =
-                    next_host_interaction(observer).await?
-                else {
-                    anyhow::bail!("expected a question card");
-                };
-                runtime.interrupt_acp_session(target.clone(), run).await?;
-                Ok(id)
-            },
-        )?;
-        ensure!(interrupted.is_error);
-        let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
-        ensure!(
-            snapshot
-                .workflow_state
-                .context("workflow snapshot")?
-                .pending_interaction
-                .is_none()
-        );
-        ensure!(
-            runtime
-                .answer_acp_host_interaction(target.clone(), stale_id, Answer::Cancel)
-                .await
-                .is_err()
-        );
         Ok(())
     }
 }
@@ -4534,7 +6504,8 @@ mod host_mcp_match {
                 HostBinding {
                     declaration,
                     projection,
-                    invoke: Box::new(|_, _, _| {
+                    disposition: super::Disposition::Owned,
+                    invoke: std::sync::Arc::new(|_, _, _, _| {
                         Box::pin(async { unreachable!("matcher catalog is not invoked") })
                     }),
                     close: Box::new(|| Box::pin(async { Ok(()) })),
@@ -4708,7 +6679,7 @@ mod future_sizes {
     fn host_mcp_handler_future_sizes() {
         bounded(
             |(handler, value, context): (&'static Handler, Value, AgentCallContext)| {
-                handler.invoke_domain("anywork_wait_agent", value, context)
+                handler.invoke_domain("anywork_wait_agent", value, context, None)
             },
         );
         let request = bounded(

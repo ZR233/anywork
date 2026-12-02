@@ -207,16 +207,7 @@ class _AcpConversationContentViewState
           tone: StudioNoticeTone.warning,
         ),
       );
-    } else if (header.observationEnded) {
-      notices.add(
-        StudioNotice(
-          icon: Icons.info_outline_rounded,
-          message: l10n.acpNoticeObservationEnded,
-          tone: StudioNoticeTone.neutral,
-        ),
-      );
-    }
-    if (header.gapKind case final gap?) {
+    } else if (header.gapKind case final gap?) {
       notices.add(
         StudioNotice(
           icon: Icons.warning_amber_rounded,
@@ -228,9 +219,20 @@ class _AcpConversationContentViewState
           tone: StudioNoticeTone.warning,
         ),
       );
+    } else if (header.observationEnded &&
+        header.errorMessage == null &&
+        header.historyKind != AcpHistoryOriginKind.residentWithoutObservation) {
+      notices.add(
+        StudioNotice(
+          icon: Icons.info_outline_rounded,
+          message: l10n.acpNoticeObservationEnded,
+          tone: StudioNoticeTone.neutral,
+        ),
+      );
     }
     switch (header.historyKind) {
-      case AcpHistoryOriginKind.resumedWithoutHistory:
+      case AcpHistoryOriginKind.resumedWithoutHistory
+          when !header.loading && header.errorMessage == null:
         notices.add(
           StudioNotice(
             icon: Icons.history_toggle_off_rounded,
@@ -246,7 +248,8 @@ class _AcpConversationContentViewState
             tone: StudioNoticeTone.info,
           ),
         );
-      case AcpHistoryOriginKind.incomplete:
+      case AcpHistoryOriginKind.incomplete
+          when notices.isEmpty && !header.loading:
         notices.add(
           StudioNotice(
             icon: Icons.warning_amber_rounded,
@@ -256,6 +259,8 @@ class _AcpConversationContentViewState
         );
       case AcpHistoryOriginKind.loadReplay:
       case AcpHistoryOriginKind.newSession:
+      case AcpHistoryOriginKind.resumedWithoutHistory:
+      case AcpHistoryOriginKind.incomplete:
       case null:
         break;
     }

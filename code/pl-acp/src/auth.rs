@@ -538,6 +538,7 @@ mod tests {
         deny_after_auth: bool,
         close_failure: bool,
         prompt_failure: bool,
+        probe_thought_bytes: Option<usize>,
         cancel_at: Option<AuthStage>,
         choice: Choice,
         unrestricted_version: bool,
@@ -629,8 +630,10 @@ mod tests {
                 let observed = agent_observed.clone();
                 async move |request: PromptRequest, responder: Responder<PromptResponse>, connection: ConnectionTo<Client>| {
                     observed.lock().unwrap_or_else(PoisonError::into_inner).prompts.push(request.prompt);
+                    let thought = scenario.probe_thought_bytes
+                        .map_or_else(|| "not quota".into(), |bytes| "x".repeat(bytes));
                     connection.send_notification(SessionNotification::new(request.session_id.clone(),
-                        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new("not quota"))))))?;
+                        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(thought))))))?;
                     connection.send_notification(SessionNotification::new(request.session_id,
                         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::Text(TextContent::new(REPORT))))))?;
                     if scenario.prompt_failure { responder.respond_with_error(RpcError::auth_required()) }
@@ -1006,6 +1009,30 @@ mod tests {
         assert_eq!(observed.authenticates, 0);
         assert_eq!(observed.closes, 1);
         assert_eq!(observed.prompts.len(), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quota_probe_retains_its_resource_limit_for_non_report_content() {
+        let (outcome, observed) = run(
+            AuthAction::Probe(ProbeRequest {
+                prompt: "/usage".into(),
+                budget: std::time::Duration::from_secs(60),
+                max_bytes: 256 * 1024,
+            }),
+            Scenario {
+                probe_thought_bytes: Some(8 * 1024 * 1024 + 1),
+                ..Scenario::default()
+            },
+        )
+        .await;
+        assert!(matches!(
+            outcome,
+            Ok(AuthOutcome::Verified {
+                report: Some(ProbeReport::Failed(ProbeFailure::ResourceLimit)),
+                ..
+            })
+        ));
+        assert_eq!(observed.closes, 1);
     }
 
     #[tokio::test(start_paused = true)]

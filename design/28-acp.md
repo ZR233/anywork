@@ -24,7 +24,7 @@ Studio 装配完成及有效配置提交后，为每个已启用的 ACP 账户�
 
 协议层只负责宿主提供的 I/O 与官方 SDK 驱动。连接建立时一次注册官方类型化通知与权限回调，复用原 `State` 的短处理；回调按正式 session 身份直接定位该连接内唯一领域会话状态集合，不复制消息队列、transcript 或第二份会话状态，不实现 JSON-RPC 编解码、请求 ID/响应表、传输或通用路由器。领域集合只表示这条连接实际拥有的 session，不跨账户或连接代次；load/resume 的原 State 在请求发布前加入该集合，New 仅在有序 setup 响应写入真实 ID 后可接收更新，同一外部 ID 不可绑定两个活动状态。移除会话及实例资格校验阻止迟到消息复活，未知 session 更新不创建成员，权限请求必须明确拒绝。
 
-控制响应继续通过 SDK 有序结果回调写同一 State，保留响应前回放、setup/set 与通知入站顺序及 64 项／8 MiB 观察窗口。这里使用官方低层类型化接收扩展而非新增协议组件：当前 SDK 的 ActiveSession 在加载响应前使用应用不可消费的无界队列，动态 handler 注册又没有公开安装确认，两者均不能承载业务接收保证。不得用固定等待、额外探测 RPC、私有屏障或降低测试要求补偿；不能同时安装两条消费同一消息的通路。认证/额度仅在保持相应预算与隔离的条件下复用 SDK session 能力。
+控制响应继续通过 SDK 有序结果回调写同一 State，保留响应前回放、setup/set 与通知入站顺序，将内容写入所属实例的内存模型。这里使用官方低层类型化接收扩展而非新增协议组件：当前 SDK 的 ActiveSession 在加载响应前使用应用不可消费的无界队列，动态 handler 注册又没有公开安装确认，两者均不能承载业务接收保证。不得用固定等待、额外探测 RPC、私有屏障或降低测试要求补偿；不能同时安装两条消费同一消息的通路。认证/额度仅在保持相应预算与隔离的条件下复用 SDK session 能力。
 
 宿主的账户所有者统一管理期望配置、认证操作、后台准备、连接实例、退避和回收；业务成员仍独占运行状态、权限 responder、观察窗口、工作区租约及 Host MCP。配置连接修订与物理进程实例不同：重连与受管同大版本热切换不改写配置修订，状态发布还须核对原实例及操作资格。通用生命周期复用官方 SDK、公共执行器和 Tokio，差异使用封闭策略分派：Generic 不猜品牌及专有额度能力；Antigravity 保留受管安装、`1.x` 版本范围校验及固定额度命令、预算和报告解析。`pl-acp` 仅消费宿主提供的受限探测请求，不硬编码 `/usage`。
 
@@ -201,11 +201,11 @@ SSH 业务通过 [28.12](#2812-host-mcp-与宿主指令) 的工作区工具复�
 
 已有成员的发送可显式恢复原关联。恢复使用原产品成员、账号、协议 cwd 和远端会话 ID。宿主先判定现有运行实例和观察是否可用，避免干扰仍在执行的请求。确需替换失效实例时，串行回收该实例后重开同一成员，保留目录记录和其他成员。新实例与旧操作的运行资格独立。应用退出或通信故障期间结果未知的旧 prompt、工具和互动请求仍由原实例结算。此次发送只在恢复成功后提交本次冻结的输入。
 
-### 唯一协议接收与有界观察
+### 会话内容与观察
 
 官方 SDK 的类型化回调是唯一 session 更新和权限接收入口，正式会话请求、prompt 结果与 responder 继续使用 SDK；`PreparedRequest.on_receiving_result` 在请求发布前注册有序响应处理，setup/set 结果与通知在同一实例按入站顺序短处理。不能按普通 future 完成时间覆盖协议状态，不同时透传回调和 `ActiveSession` 中的同一批更新，不自建 JSON-RPC 路由表、连接管理器或通用 Thread actor。单一实例只绑定自己的会话，打开失败、取消及迟到事件均校验该实例和当前操作资格；未知会话不能通过任意通知取得成员资格。
 
-Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回放/实时更新及 Ready/Failed，不能先等待 load 完成再订阅。协议源保持原内容块、工具调用更新、配置和权限选项，不伪造 Native review 或重执行 ACP 私有工具。观察待交付窗口最多 64 项、累计 8 MiB；超限或断开明确终止该失效观察并交付内容缺口，不能等待容量阻塞协议驱动、权限、控制或关闭，也不因此取消后台 prompt。后续由显式发送恢复连接，历史可以仍有缺口。已有活动产品成员复用原资源，恢复过程中不发出 `session/new`。
+Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回放/实时更新及 Ready/Failed，不能先等待 load 完成再订阅。协议源保持原内容块、工具调用更新、配置和权限选项，不伪造 Native review 或重执行 ACP 私有工具。Rust 在发送 Load 前登记原会话的内容模型。协议通知按实例、远端会话和入站顺序写入内存，工具更新归入对应调用。读取端从模型分批获取正文，并接续同一实例后续的修改。页面迟读、切页或重建不截断历史。打开响应界定 ACP v1 回放结束，失败保留已知内容和错误。控制与权限独立推进；业务关闭时释放实例内容，跨进程恢复仍使用对端历史。已有活动产品成员复用原资源，恢复过程中不发出 `session/new`。
 
 同次初始化成功并通过版本门槛后，在业务打开请求前向这条原观察流发布 `Initialized`，携带本次对端声明的正式 `AgentCapabilities`；HTTP 保留官方能力形状，FRB 与 Client 只做显式类型映射，供会话 owner 判断实际 prompt 附件和 load/list/resume 能力。未知能力不推导为支持，未取得初始化值时不启用相应入口；不增加能力探测会话、静态供应商能力表、轮询或第二条显示通路。该事件不代表认证或业务打开成功，原 Ready 与 Settled 的含义保持不变。
 
@@ -213,9 +213,11 @@ Open 在发送 new/load/resume 前交付本次观察入口，同一流保留回�
 
 准备 owner 通过 `Session::opened() -> Result<schema::SessionId, Error>` 取得同一次 open 的最终结算，结算只保留真实对端 ID 或真实失败，不复制内容更新或配置列表。它由原有序 setup/fail_open 写入口完成，观察窗口失效不丢结算，重复等待返回原结果，等待者取消不撤销 open；连接先断开或关闭等未成功路径也必须结束等待。观察入口仍在请求前交付，owner 不能消费或转发显示 Observer 来等待 Ready，显示缺口也不能驱动目录提交。这个结算只证明协议打开结果，不证明产品发布、进程或租约已收束。
 
-Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`。`completion.wait()` 可重复等待原 Preparation 的结算结果，New/Load/Resume/Recover 为产品发布，Draft 为可配置草稿准备就绪。并发冷重开共享同一准备结果，已发布实例返回已完成句柄。原观察失效但会话仍存活时，Recover 重建该实例的有界观察，并交付内容缺口及当时实际运行的 prompt 身份。`observation=None` 只表示没有新观察流。接收方先取得完整 open 返回并开始消费回放。等待取消不撤销已受理准备，失败仍返回原准备错误。
+Studio 的 `AcpSessionOpen` 同时交付 target、可选的唯一观察入口及 `completion: AcpSessionCompletion`。`completion.wait()` 可重复等待原 Preparation 的结算结果，New/Load/Resume/Recover 为产品发布，Draft 为可配置草稿准备就绪。并发冷重开共享同一准备结果，已发布实例返回已完成句柄。原观察失效但会话仍存活时，Recover 从该实例重新建立内容基线，并交付当时实际运行的 prompt 身份。`observation=None` 只表示没有新观察流。接收方先取得完整 open 返回并开始消费回放。等待取消不撤销已受理准备，失败仍返回原准备错误。
 
-传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 逐项交付观察内容。回放事件可早于 Settled，后者只证明产品准备已结算。HTTP open 直接返回同次 POST 的 SSE 流，其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
+传输使用 `AcpSessionFrame` 薄封装。首帧 `Accepted` 交付实例、观察资格及恢复时的状态，`Settled` 只映射一次原准备结算，`Event` 按序交付会话内容页与控制状态。回放事件可早于 Settled，后者只证明产品准备已结算。HTTP open 直接返回同次 POST 的 SSE 流，其他控制和查询使用 target 的独立类型化请求。FRB open 返回持有同一准备与观察资源的具体句柄，逐次读取上述帧，并发 next 明确 Busy。关闭或丢弃观察只释放观察与等待。关闭业务成员仍须调用原 Session close。无新观察的驻留流仍交 Accepted 和原准备 Settled。
+
+同一会话只有一份展示条目。写入端保留用户和助手的内容块、正文与思考的分组，以及工具第一次出现的位置。后续工具变化按调用 ID 修改原条目。HTTP 和 FRB 按实例、条目位置分批交付，已显示的消息接收后续内容块即可继续显示。页边界只用于传输。驻留实例重新附着时，界面从原列表取得当前内容及运行状态。已有 `Completed` 仍属于其原运行，较新的活动轮次可以继续输出。
 
 业务启动失败保留安全且可操作的类型分类：`InstallRequired`（模板尚未准备）、`InstallationInvalid`、`UnsupportedPlatform`、`MissingExecutable`、`InvalidWorkingDirectory`、`InvalidDefinition`、`Io` 和 `Cancelled`。原启动边界的 `Template(PreparationRequired)` 对应 `InstallRequired`，其他模板准备及普通 command 错误分别映射上述类别，不能全部压成 `Preparation`；后者仍表示未进一步分类的产品准备失败。HTTP、FRB 与 SDK-only Client 保留同一类别和固定安全说明，不暴露原始路径、env、凭据或错误输入，不自动安装、重试或重新打开。
 
@@ -281,7 +283,13 @@ Host MCP 在原领域运行时之上提供传输无关的服务。`AgentHost` / 
 
 initialize 后，真实声明 `mcpCapabilities.http` 时准备实例独占的 rmcp Streamable HTTP 服务，监听 `127.0.0.1:0` 的 `/mcp`，handler 在原进程直接调用领域端口。否则准备原实例本地 IPC 端点，并注入 ACP v1 标准 stdio 定义，由 Agent 启动宿主原生 `pl-studio-mcp --stdio`；该程序是正式 MCP server，通过 IPC 调用原运行时，stdio 路径不创建 HTTP MCP listener。HTTP/SSE 为 false 不等于没有 MCP，外层 ACP stdio 与内层 MCP stdio 是独立通道。new/load/resume 共用准备与选择逻辑，resume 仍受其真实能力约束；准备失败明确返回错误。能力声明、接收配置、实际连接与真实工具调用分别核对，不以注入成功推断可用。
 
-领域端口只交付工具目录和执行调用。目录项与可调用绑定由同一装配结果产生，`HostInvocation` 携带该实例目录中的工具身份和参数，`HostResult` 携带结构化结果及业务错误标记；不维护另一份九项操作枚举或名称白名单。目录直接投影原作者声明，不回解 `ToolDefinition`，不复制 schema；Grammar/Text 输入只在 MCP 边界以明确的字符串字段承载原文。MCP 握手、request ID、通知和结果封装由官方 rmcp server 处理，不跨 IPC 传递 JSON-RPC envelope、HTTP MCP session 或协议控制消息，不进行第二次 MCP 握手。
+领域端口交付工具目录、业务调用，以及对原调用的查询和显式取消。目录项与可调用绑定由同一装配结果产生，`HostInvocation` 携带该实例目录中的工具身份和参数，`HostResult` 携带原业务数据、内容和错误。目录直接投影原作者声明，Grammar/Text 输入在 MCP 边界以字符串字段承载原文。MCP 握手、request ID、通知和结果封装由官方 rmcp server 处理。HTTP 与 stdio/IPC 共享同一协议服务，IPC 只承载访问原 owner 所需的类型化业务操作。
+
+每一个 Host MCP 业务绑定在注册时装配可查询适配。受理先于执行，调用身份属于原业务会话，由宿主分配。快调用在本次观察内返回原结果，长调用返回可查询的 ID。首次回包丢失时，可列举本会话的调用，并用回执里的 `toolId` 筛选。并发同名调用各有独立 ID。执行、直接返回和后续查询共用同一结果投影，保留原错误、部分输出、媒体及结果分页。列举、读取、取消调用的管理入口直接访问原记录。
+
+工作区工具沿用 `ExecutionTasks` 与产物归档，子代理等待沿用原成员报告和游标，人工交互沿用原会话的决定记录。观察断开后，已受理操作继续执行，显式取消由原 owner 裁定。重开后按原业务能证明的状态恢复。对于工作区工具，资源库存储结果字节，运行中的任务记录保存调用 ID 与资源引用的关联。若实例退出后只剩按内容摘要保存的字节，普通查询和标准任务查询均报告原结果在当前会话不可恢复。有持久身份的交互则可从原记录按 ID 读取。普通后台操作完成后由调用方查询，只有 Studio 的人工决定触发本节所述的会话提醒。
+
+对当前请求确实声明 `io.modelcontextprotocol/tasks` 的现代客户端，长调用可返回标准任务响应，`tasks/get` 投影同一 owner 的状态、终态结果或错误。其他客户端通过普通工具回执和同一会话查询入口取得结果。人工交互的即时复查与 Studio 的批准规则见下文。[MCP Tasks 扩展](https://modelcontextprotocol.io/seps/2663-tasks-extension)
 
 Host MCP 注入成功时，Studio 以同一份实例目录提供 ACP 权限过滤。它仅检验对端提供的结构化工具身份：包括按常见 MCP 命名空间分隔符（`__`、`_`、`:`、`/`、`.`、`-`）解析 `mcp<sep>anywork<sep><tool>` 或 `anywork<sep><tool>` 中的程序化 `name`，以及结构化 `_meta.mcp`（要求 `server == "anywork"`、目录内精确 `tool`，且若存在 `is_mcp_tool_call` 则必须为 `true`）。当 `name` 与 `_meta.mcp` 同时存在时两者必须指向同一目录工具；显式非宿主 `name`、非法或冲突的 `_meta`、显示标题（`title`）、裸工具名、未知命名形式及目录外工具继续走待确认流程。自动答复只处理 ACP 对端的一次许可。实际 MCP 请求仍由实例凭据、原会话绑定和业务权限校验。
 
@@ -289,7 +297,7 @@ Host MCP 注入成功时，Studio 以同一份实例目录提供 ACP 权限过�
 
 对端工具通知不必回显 HostResult。隔离验收需要核对原返回值时，按 [24](./24-testing.md) 使用原 handler 的定向 TRACE 诊断；它不新增执行通路或产品结果镜像，不修改 ACP 更新，不把宿主 call ID 伪装为 MCP／ACP ID，也不改变任务的受理、取消和关闭语义。普通会话不依赖或读取该日志。
 
-同样，ACP 工具通知的 `rawInput` 与 MCP `arguments` 分属对端报告和宿主执行边界，不能由 SDK 类型相同推导逐字段等值。供应商已核实的展示元字段只可在 [24](./24-testing.md) 指定的窄验收适配中表达，完整原通知仍原样交付 Client；生产映射不删除 `toolSummary` 或其他字段，Host MCP 也不为配合显示而改写实际参数。
+ACP 工具通知的 `rawInput` 由对端报告，执行参数以 Host MCP 实际收到的 `arguments` 为准。供应商已核实的展示元字段只可在 [24](./24-testing.md) 指定的窄验收适配中表达。Studio 将同一 ACP 工具调用 ID 的通知合并到同一个 `EntryPage` 条目。涉及敏感决定的回显在写入展示条目前脱敏，实时观察和历史恢复使用同一规则。
 
 IPC 在 Linux/macOS 使用私有短路径 Unix socket，在 Windows 使用拒绝远程连接并限定本机用户的 named pipe，复用锁定 Tokio、h2 与 prost。每个 h2 stream 对应一次目录读取或执行调用，protobuf 外层承载原 JSON 参数/结果；收发上限为 4 MiB，超限明确失败，不截断。h2 负责并发关联、流控、reset 和连接关闭，不新增请求账本、业务 deadline、重放、重连或结果缓存，也不把产品调用塞入 SSH helper 协议。
 
@@ -303,7 +311,15 @@ IPC 在 Linux/macOS 使用私有短路径 Unix socket，在 Windows 使用拒绝
 
 ACP v1 的 `mcpServers` 描述服务器连接。MCP 的 `tools/list` 提供目录发现，外部代理再把所选工具转换为模型请求中的函数声明。宿主以会话角色、实际启用能力和分派资格装配目录，关键状态转换和派发保留直接调用。MCP 分页控制目录响应大小，模型函数的数量和 schema 兼容性由外部代理及模型接口决定。兼容验证同时核对目录、宿主实际收到的调用与业务结果。 [ACP 会话设置](https://agentclientprotocol.com/protocol/v1/session-setup) · [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools)
 
-ACP 根会话在规划阶段可以发出结构化提问，并为当前 Plan 请求用户决定。待决交互绑定原会话和调用；批准、反馈或取消由宿主按对应交互和计划版本处理，并返回原工具调用。用户取消计划确认时回到起草。普通中断撤去关联交互，保留已经保存的计划。子会话维护各自独立的 Plan，并由根会话主持需要用户参与的决定。具体状态与持久化见 [13](./13-plan.md)。
+ACP 根会话在规划阶段可以发出结构化提问，并为当前 Plan 请求用户决定。宿主在交接受理的调用前固定原轮次资格。业务 owner 以该资格创建交互，并在显示卡片前保存原会话、交互身份和对应计划修订。若原轮已结束，后继轮的开始不会重新授权旧调用创建卡片。已受理的交互在原轮结束、MCP 回包丢失或观察取消后仍可查询。重复提交同一待决请求复用原卡。用户取消计划确认时回到起草。子会话维护各自独立的 Plan，需要用户参与的决定由根会话主持。计划状态与持久化见 [13](./13-plan.md)。
+
+支持 MCP `2026-07-28` 的调用可先取得 `input_required` 和不透明的 `requestState`，在原工具上即时复查一次。若用户仍在考虑，复查直接返回带交互 ID 的待决回执。旧协议直接取得业务回执。`anywork_interaction_status` 按当前会话和可选交互 ID 返回实际状态，首次回包丢失时也能定位原请求。关闭新提问能力后，原会话仍可取回已受理的交互。agent 在结果未知时先查询，待决时结束本轮。`anywork_plan_current` 继续提供计划正文、修订与状态。
+
+用户取消时，普通任务查询和标准 `tasks/get` 都返回取消终态，并保留原交互决定。用户要求修改 Plan 时，本次确认已完成，结果携带修改意见。代理把待确认 Plan 撤回起草时，Plan owner 在写入前核验发起调用的轮次仍有资格撤回，即使调用省略了 `expectedRevision`。旧轮排队的撤回因此不会关闭后继轮的确认卡。撤回成功后，原卡结束，已在 `anywork_wait` 中等待这张卡的调用随即返回。代理撤回只通知状态观察者。
+
+用户决定落定后，宿主等待原轮结束，在同一 ACP 会话发送包含交互 ID 的 `session/prompt`，提示读取结果。已打开的客户端从 `HostPromptStarted` 取得这次运行的身份，按正常运行显示停止操作。交互查询是只读操作，生成查询回包后仍保留提醒，以覆盖回包在途中丢失的情况。会话可重试确定尚未发送的提醒。提交结果不明时保留按 ID 查询决定的入口，模型是否取到决定以实际对话或对端证据为准。
+
+重开会话可恢复已保存且仍适用的交互，迟到和重复的操作按原交互身份及计划修订核对。若原子替换决定后目录同步失败，原会话主动核对该次写入，遇到持续错误时退避重试，确认后继续处理原决定的提醒。敏感答案仅供当前活动会话按需取回。Studio 存储、诊断和交互详情沿用保密规则。对端回显查询页时，只有能够确认可公开的内容才进入交互详情。提醒只包含查询所需的身份。
 
 同一目录按原能力与授权提供可复用的普通对话工具，包括工作区命令、stdin、任务列举/等待/结果读取/取消，以及文件、补丁和 Git。宿主技能发现与读取使用相同的技能目录、来源策略与工具作者，通过 `anywork_` 工具提供，不要求外部代理能直接读取宿主系统技能目录。本地与 SSH 分别使用实际业务工作区，目录列举和搜索由命令完成。工作区工具复用原有的路径和符号链接检查、写锁、进程管理和输出归档。
 
@@ -331,11 +347,11 @@ SSH 工具沿普通会话的远程权限评估与物理后端准入：远程分�
 
 任务受理、执行 future 所有权、取消、等待、结果访问和关闭共享普通会话的必要任务基础。Native 的 TaskRecord、Turn、Current writer、History writer/reader 和 pending marker 仍归 Native owner；ACP 只使用真实实例及调用身份，不伪造 Native 对象、轮次或持久序号，不新增任务数据库，也不承诺跨实例恢复。一次 MCP 请求结束只结束观察；已受理执行由任务 owner 持有，stdin 和结果查询使用真实原回执，不能从文件名或 MCP request ID 合成。长输出与归档失败继续由原捕获/可靠资源责任收束。
 
-ACP 任务工具由本实例的实际回执类型生成输出声明。`anywork_wait` 观察选中的任务，返回 `tasks` 与 `timedOut`；空列表仅等待截止时间，不声明 Native 消息唤醒能力。`anywork_get_tool_task` 不传游标时读取状态，传 `resultCursor` 时返回原 `HostResult` 的 UTF-8 分页；拼接解码后的作者值位于 `result.data.value`，没有程序值时该字段缺失。分页回执的 `archiveError` 和 `outputRepairs` 分别保留归档失败及后续修复事实，不能从 Native 的输出声明推导 ACP 的返回形状。
+ACP 任务工具由本实例的实际回执类型生成输出声明。`anywork_wait` 观察选中的任务，返回 `tasks` 与 `timedOut`；空列表仅等待截止时间。`anywork_get_tool_task` 不传游标时读取状态，在途传输可用同一个 `taskId` 读取 `transferProgress`，取得 `transferId` 和已持久化的传输进度。传 `resultCursor` 时返回原 `HostResult` 的 UTF-8 分页，拼接解码后的作者值位于 `result.data.value`，没有程序值时该字段缺失。分页回执的 `archiveError` 和 `outputRepairs` 分别保留归档失败及后续修复事实。
 
 宿主指令分别标明 ACP 本机目录与业务执行端、Shell、根目录及执行侧会话文件路径，要求远程操作使用上述 MCP 工具；项目指令也由原业务文件后端读取。工具输入不能选择 caller、SSH 目标或扩大工作区权限。外部代理自带的本机工具不受这些 MCP 权限约束，不能把提示词或前缀声称为沙箱。
 
-本地与 SSH 项目的文本和图片读取都通过 ACP 会话注入的标准 Host MCP。`workspace_files` 开启时，`anywork_read_text_file` 读取最多 256 KiB 的 UTF-8 文本并返回 MCP `text`。`anywork_view_image` 读取 PNG、JPEG、WebP 或 GIF，按共享媒体规则准备图片，在最多 2 MiB 的图片数据内返回含 MIME 类型的 MCP `image`。HTTP 与 stdio 共用同一结果投影。两种读取直接交付当前请求，无需启用命令或轮询任务。读取受会话工作区和权限约束，超限或格式错误直接返回工具错误。
+本地与 SSH 项目的文本和图片读取都通过 ACP 会话注入的标准 Host MCP。`workspace_files` 开启时，`anywork_read_text_file` 读取最多 256 KiB 的 UTF-8 文本并返回 MCP `text`。`anywork_view_image` 读取 PNG、JPEG、WebP 或 GIF，按共享媒体规则准备图片，在最多 2 MiB 的图片数据内返回含 MIME 类型的 MCP `image`。读取受会话工作区和文件权限约束，可独立于命令执行启用。两种读取在短时观察内完成时直接交付结果，超出观察时间时先交付原任务 ID，调用方可据此等待或查询。HTTP 与 stdio 共用同一结果投影，保留文本、图像及超限或格式错误等原工具结果。
 
 Native 与 ACP 共用受控工作区文件后端和图片准备逻辑。Native 由其媒体所有者交付模型内容并保存历史。ACP 以标准 MCP 内容块交付文件内容，ACP 文件回调维持关闭。
 
@@ -343,7 +359,9 @@ Native 与 ACP 共用受控工作区文件后端和图片准备逻辑。Native �
 
 根与子智能体共用的宿主指令要求主动发送可见阶段进展：非平凡任务首个工具前、重要发现、阶段切换、长操作前后和阻塞时，用 1–3 句说明已完成内容、关键结果或阻塞及下一步；持续工作超过一分钟时提供有信息量的更新，不机械重复状态。进展使用 ACP 普通用户可见消息，隐藏思考不代替汇报，不要求 Native phase 或文本标签，也不输出隐藏推理。最终消息报告实际结果、验证和未完成项，受理回执不等同于成功。此要求通过本地／SSH、new／load／resume 的共享准备入口交付，已驻留实例不因页面重建重新注入；提示词是对外部 agent 的行为引导，不构成遵循保证。消息间的过程组呈现见 [19](./19-studio-ui.md)。
 
-上述 prompt 宿主块使用官方 `annotations.audience=["assistant"]` 标记受众。对端可能丢失标注或先于提交回执推送 `UserMessageChunk`，因此 Client 在首个 await 前按 `operationId / instance` 预登记紧凑展示信息，Rust 后端在 `submitComposer` 返回同代次的紧凑 `submittedPresentation`（槽位、投递方式、回退原因与受限预览句柄，不再向 Dart 回传整份 Base64 `Vec<ContentBlock>`）与 `AcpRunId`，先到的 chunk 与后到的 receipt 按同一 `operationId` 结算合并；用户气泡优先展示这份权威提交展示，首条会话标题仅取用户原正文而不混入位置说明或宿主指令；原 `chunks` 继续完整保留对端回显，不按文本前缀猜测或删改。无本地提交来源的回放或独立消息仍按协议内容呈现，仅展示未指定受众或包含 `user` 的内容块，隐藏块不产生空白气泡。本地提交来源仅随当前 owner 存在，不持久化 transcript，也不推断无标注历史中的宿主内容。受众标注是呈现提示，不是保密或权限边界。
+上述 prompt 宿主块使用官方 `annotations.audience=["assistant"]` 标记受众。Client 在首次等待前按发送操作和会话实例登记用户实际提交的内容。`submitComposer` 返回 `AcpRunId` 和紧凑的 `submittedPresentation`，其中包含附件槽位、投递方式、回退原因和受限预览句柄。当前会话将对应的对端条目与本地提交合并为一个用户气泡，显示原正文和附件展示信息，同时保留对端返回的原始块与标注。首条会话标题取自用户原正文。
+
+本地提交展示随当前会话所有者存在。冷恢复时，Client 按 ACP v1 和 Zed 的会话条目显示规则呈现对端返回的内容及标注。若服务将宿主指令作为无标注的用户文本回放，冷恢复后也会显示该文本。受众标注描述预期读者，权限控制由执行入口承担。
 
 宿主指令要求派发、成员管理、结果等待与关闭使用 `anywork_` 工具。前缀帮助识别，提示词引导选择，两者不构成权限控制。稳定 ACP 没有统一关闭 agent 自带工具的开关；客户端不声明文件或终端能力，只限制由客户端执行的 ACP 方法，不能禁止 agent 自己运行工具。`systemPrompt` 同样不改变工具可用性、MCP 服务、权限或会话配置；具体服务的私有选项不解释成通用禁用策略。
 

@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'support/acp_acceptance_fixture.dart' as f;
 import '../integration_test/support/agy_host_evidence.dart';
-import '../integration_test/support/agy_host_trace.dart';
 import '../integration_test/support/agy_json_evidence.dart';
 
 void main() {
@@ -92,7 +91,13 @@ void main() {
       final before = jsonEncode(arguments);
       final fixture = await f.Fixture.open();
       final trace = await fixture.calls([
-        {'name': 'anywork_exec_command', 'input': arguments, 'output': null},
+        f.tool(
+          0,
+          id: 'fixture-call-0',
+          name: 'anywork_exec_command',
+          rawInput: f.raw(arguments),
+          rawOutput: const AcpJsonNull(),
+        ),
       ]);
       final record = AgyHostRecord.parse(
         {
@@ -147,25 +152,14 @@ void main() {
       ];
       for (final (raw, state, type) in samples) {
         final fixture = await f.Fixture.open();
-        f.push(
-          fixture.source,
-          f.update(
-            AcpToolCallSessionUpdateView(
-              AcpToolCallView(
-                toolCallId: const AcpToolCallId('input-shape'),
-                title: 'Fixture',
-                name: 'anywork_exec_command',
-                kind: AcpToolKindView.execute,
-                status: AcpToolCallStatusView.completed,
-                rawInput: raw,
-              ),
-            ),
+        final trace = await fixture.calls([
+          f.tool(
+            0,
+            id: 'input-shape',
+            name: 'anywork_exec_command',
+            rawInput: raw,
           ),
-        );
-        await fixture.owner.source.waitFor(
-          (s) => s.content.whereType<AcpConversationToolItem>().isNotEmpty,
-        );
-        final trace = AgyHostTrace(fixture.owner.state.content);
+        ]);
         final diagnostic = trace
             .diagnostics(safeCommands: {}, markers: {})
             .single;

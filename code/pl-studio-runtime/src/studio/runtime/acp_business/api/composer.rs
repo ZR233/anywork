@@ -248,11 +248,11 @@ impl ComposerChannel for AcpChannel<'_> {
                     records.extend(part.record);
                     uploads.extend(part.temporary);
                 }
-                tokio::select! {
+                let host_context = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
-                    prepared = inject_workflow_prompt(&resources, &mut content) => prepared?,
-                }
+                    prepared = workflow_host_context(&resources) => prepared?,
+                };
                 let publication = studio
                     .store
                     .record_attachments(&target.thread_id, records, authorities)
@@ -272,7 +272,15 @@ impl ComposerChannel for AcpChannel<'_> {
                     if cancellation.is_cancelled() || studio.shutdown_committed() {
                         return Err(projection::failure(sdk::Error::Closed).into());
                     }
-                    let run = submit_prepared_acp_prompt(&resources, content).await?;
+                    let run = submit_acp_prompt(
+                        &resources,
+                        AcpPrompt::PreparedUser {
+                            content,
+                            host_context,
+                            operation_id: operation_id.clone(),
+                        },
+                    )
+                    .await?;
                     Ok::<_, anyhow::Error>(projection::run(run))
                 }
                 .await;

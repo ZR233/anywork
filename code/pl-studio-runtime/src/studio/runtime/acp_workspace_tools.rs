@@ -1,37 +1,26 @@
 //! Workspace and skill tools over ordinary authors and the original ACP execution owner.
+mod execution;
 mod read;
-mod task_contract;
+pub(super) mod task_contract;
 
-use super::acp_host_mcp::{HostBinding, HostHandle, attach_binding, prepare_binding};
+use super::acp_host_mcp::{HostBinding, attach_workspace, prepare_binding};
 use crate::studio::thread_factory::PreparedAcpWorkspace;
-use crate::tool_json::{JsonToolInput, json_output};
 use any_agent::{
-    context::{OpaquePayload, ResourceReader, ResourceReference},
-    thread::{
-        cold::{OutputRepair, OutputRetryOutcome, OutputStorageFault},
-        task::TaskStatus,
-    },
-    tool::{
-        ToolOutput,
-        opaque::ToolError,
-        task::{ExecutionIdentity, ExecutionSnapshot, ExecutionTasks},
-    },
+    context::OpaquePayload,
+    thread::cold::{OutputRepair, OutputRetryOutcome, OutputStorageFault},
+    tool::{ToolOutput, opaque::ToolError, task::ExecutionTasks},
 };
 use anyhow::Result;
+use execution::Completion;
 use futures::future::BoxFuture;
 use pl_agent_tool::{Tool, ToolDefinition};
-use pl_studio_mcp::{HostContent, HostResult};
-use pl_tool::{
-    collaboration::control::{AgentCallContext, ControlError},
-    invocation::{CommandTask, CommandTaskAccess, WorkspaceInvocation},
-    task_control::TaskStatusView,
-};
+use pl_studio_mcp::HostResult;
+use pl_tool::invocation::{CommandTask, CommandTaskAccess, WorkspaceInvocation};
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, Weak},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
-use task_contract::{QueryOutput, ResultPage, WaitInput, WaitOutput};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -43,22 +32,11 @@ use crate::thread_assembler::host_workspace_tools::{
 struct InvocationPolicy {
     domain: OperationDomain,
     authorization: Option<any_agent::tool::opaque::ToolAuthorization>,
-    records_skill_view: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 #[error("tool permission denied: {0}")]
 struct WorkspacePermissionDenied(&'static str);
-
-struct Completion {
-    status: TaskStatus,
-    retention: tokio::sync::Mutex<Retention>,
-    archive_error: Option<String>,
-}
-struct Retention {
-    reference: Option<ResourceReference>,
-    pending: Option<Arc<[u8]>>,
-}
 
 pub(super) struct WorkspaceTools {
     thread_id: String,
@@ -68,11 +46,13 @@ pub(super) struct WorkspaceTools {
     capabilities: pl_tool::workspace::ToolCapabilityConfig,
     permission_mode: crate::approval::PermissionMode,
     tasks: ExecutionTasks<Completion>,
+    // Supplemental timing for the live owner's tasks. ExecutionTasks owns all execution state.
+    admitted_at: Mutex<BTreeMap<String, SystemTime>>,
     closed: CancellationToken,
     active_skills: watch::Sender<Vec<String>>,
     faults: Mutex<Vec<Arc<OutputStorageFault>>>,
     repairs: Mutex<Vec<OutputRepair>>,
-    transfer_progress: Mutex<BTreeMap<String, crate::studio::transfer::ProgressView>>,
+    transfer_progress: Mutex<BTreeMap<String, Option<crate::studio::transfer::ProgressView>>>,
     foreground_handoff_timeout: Duration,
 }
 impl std::fmt::Debug for WorkspaceTools {
@@ -120,6 +100,7 @@ impl WorkspaceTools {
             capabilities: config.runtime.tool_capabilities.clone(),
             permission_mode: config.runtime.permission_mode,
             tasks: ExecutionTasks::default(),
+            admitted_at: Mutex::default(),
             closed: CancellationToken::new(),
             active_skills: watch::Sender::new(Vec::new()),
             faults: Mutex::new(Vec::new()),
@@ -202,21 +183,7 @@ impl WorkspaceTools {
                     });
             }
         }
-        for task in self.tasks.list() {
-            let (_, lease) = self.tasks.get(&task.identity.task_id)?;
-            if let Some(Ok(completion)) = lease.result() {
-                let mut retention = completion.retention.lock().await;
-                if let Some(bytes) = &retention.pending {
-                    retention.reference = Some(
-                        self.binding
-                            .store
-                            .retain_bytes(bytes.clone(), "application/json")
-                            .await?,
-                    );
-                    retention.pending = None;
-                }
-            }
-        }
+        self.retry_result_archives().await?;
         lsp_closed?;
         Ok(())
     }
@@ -315,16 +282,8 @@ impl WorkspaceTools {
             .await?;
         }
         if self.capabilities.workspace_files {
-            read::bind(self, resources.files, sink.tools)?;
+            read::bind(resources.files, &mut sink)?;
         }
-        self.bind_task_tools(sink.tools)?;
-        Ok(())
-    }
-
-    fn bind_task_tools(self: &Arc<Self>, tools: &mut BTreeMap<String, HostBinding>) -> Result<()> {
-        let mut sink = McpTaskTools { owner: self, tools };
-        crate::thread_assembler::host_task_tools::list(&mut sink)?;
-        crate::thread_assembler::host_task_tools::controls(&mut sink)?;
         Ok(())
     }
 
@@ -382,273 +341,6 @@ impl WorkspaceTools {
         Err(ToolError::new(error))
     }
 
-    async fn invoke(
-        self: Arc<Self>,
-        context: AgentCallContext,
-        name: String,
-        input: OpaquePayload,
-        policy: InvocationPolicy,
-        operation: Arc<HostHandle<WorkspaceInvocation>>,
-    ) -> Result<HostResult, ControlError> {
-        let identity = ExecutionIdentity::new(context.call_id.clone(), name.clone());
-        let task_id = identity.task_id.clone();
-        let cancellation = self.closed.child_token();
-        let observer = context.cancellation;
-        if observer.is_cancelled() {
-            return Err(ControlError::Closed);
-        }
-        let owner = self.clone();
-        let running_task = task_id.clone();
-        let invocation = WorkspaceInvocation {
-            owner_id: self.thread_id.clone(),
-            call_id: context.call_id,
-            cancellation: cancellation.clone(),
-            grant: Default::default(),
-            tasks: Some(Arc::new(TaskPort {
-                owner: Arc::downgrade(&self),
-                current: task_id.clone(),
-                authorization: policy.authorization.clone(),
-                cancellation: cancellation.clone(),
-            })),
-        };
-        let lease = self
-            .tasks
-            .start(identity, cancellation, async move {
-                let output = async {
-                    let mut invocation = invocation;
-                    if policy
-                        .authorization
-                        .as_ref()
-                        .is_some_and(|authorization| !authorization.is_active())
-                    {
-                        return Err(ToolError::new(
-                            any_agent::thread::ThreadError::ToolPermissionRevoked,
-                        ));
-                    }
-                    invocation.grant = owner.authorize(&name, &input, policy.domain).await?;
-                    let output = operation
-                        .execute(input, invocation)
-                        .await
-                        .and_then(super::acp_host_mcp::data_output)?;
-                    if policy.records_skill_view {
-                        owner.record_skill_view(output)
-                    } else {
-                        Ok(output)
-                    }
-                }
-                .await;
-                if let Err(error) = &output
-                    && let Some(fault) = error.source.downcast_ref::<OutputStorageFault>()
-                {
-                    owner.record_fault(Arc::new(fault.clone()));
-                }
-                let status = match &output {
-                    Ok(_) => TaskStatus::Succeeded,
-                    Err(error)
-                        if matches!(
-                            error
-                                .source
-                                .downcast_ref::<any_agent::thread::ThreadError>(),
-                            Some(any_agent::thread::ThreadError::Cancelled)
-                        ) =>
-                    {
-                        TaskStatus::Cancelled
-                    }
-                    Err(_) => TaskStatus::Failed,
-                };
-                let reply = super::acp_host_mcp::host_result(output);
-                owner
-                    .transfer_progress
-                    .lock()
-                    .expect("ACP transfer progress")
-                    .remove(&running_task);
-                // Encoding these fixed JSON values is infallible; no operation can be replayed here.
-                let bytes: Arc<[u8]> = serde_json::to_vec(&reply).expect("JSON host result").into();
-                let (stored, archive_error) = match owner
-                    .binding
-                    .store
-                    .retain_bytes(bytes.clone(), "application/json")
-                    .await
-                {
-                    Ok(reference) => (Some(reference), None),
-                    Err(error) => (None, Some(error.to_string())),
-                };
-                let pending = stored.is_none().then_some(bytes);
-                Completion {
-                    status: if archive_error.is_some() {
-                        TaskStatus::Failed
-                    } else {
-                        status
-                    },
-                    retention: tokio::sync::Mutex::new(Retention {
-                        reference: stored,
-                        pending,
-                    }),
-                    archive_error,
-                }
-            })
-            .map_err(ControlError::service)?;
-        tokio::select! {
-            output = lease.wait() => {
-                let output = output.map_err(ControlError::service)?;
-                let bytes = self.result_bytes(&output, observer.clone()).await.map_err(|error| ControlError::Service(error.into_boxed_dyn_error()))?;
-                let reply: HostResult = serde_json::from_slice(&bytes).map_err(ControlError::service)?;
-                if let Some(error) = &output.archive_error {
-                    return Ok(HostResult {
-                        result: reply.result.with_appended_content(HostContent::Text(format!(
-                            "Result archive failed for task {task_id}: {error}. The observed result is retained by this owner; query the same task with anywork_get_tool_task. Do not repeat the operation."
-                        ))),
-                        is_error: true,
-                    });
-                }
-                Ok(reply)
-            },
-            _ = observer.cancelled() => Err(ControlError::Closed),
-            _ = tokio::time::sleep(self.foreground_handoff_timeout) => Ok(HostResult::json(
-                serde_json::json!({"taskId":task_id,"status":"running","message":"Execution is owned by this instance; observe with anywork_wait and anywork_get_tool_task."}), false,
-            )),
-        }
-    }
-
-    fn status(&self, task: &ExecutionSnapshot) -> TaskStatus {
-        if !task.finished {
-            return TaskStatus::Running;
-        }
-        match self
-            .tasks
-            .get(&task.identity.task_id)
-            .ok()
-            .and_then(|(_, lease)| lease.result())
-        {
-            None => TaskStatus::Running,
-            Some(Ok(result)) => result.status,
-            Some(Err(_)) => TaskStatus::Failed,
-        }
-    }
-    fn view(&self, task: &ExecutionSnapshot) -> TaskStatusView {
-        TaskStatusView {
-            task_id: task.identity.task_id.clone(),
-            tool_id: task.identity.tool_id.clone(),
-            status: self.status(task),
-            cancel_requested: task.cancel_requested,
-        }
-    }
-    async fn control(
-        &self,
-        operation: &str,
-        value: serde_json::Value,
-        cancellation: CancellationToken,
-    ) -> Result<serde_json::Value> {
-        use pl_tool::task_control::{CancelTaskInput, ListTasksInput, QueryTaskInput};
-        match operation {
-            "list" => {
-                let _: ListTasksInput = serde_json::from_value(value)?;
-                Ok(serde_json::to_value(
-                    self.tasks
-                        .list()
-                        .iter()
-                        .map(|task| self.view(task))
-                        .collect::<Vec<_>>(),
-                )?)
-            }
-            "wait" => {
-                let input: WaitInput = serde_json::from_value(value)?;
-                let timeout = input.timeout_ms.unwrap_or(60_000);
-                anyhow::ensure!(
-                    (1..=300_000).contains(&timeout),
-                    "wait timeout must be between 1 and 300000 milliseconds"
-                );
-                let (tasks, timed_out) = self
-                    .tasks
-                    .wait(
-                        &input.task_ids,
-                        Duration::from_millis(timeout),
-                        cancellation,
-                    )
-                    .await?;
-                Ok(serde_json::to_value(WaitOutput {
-                    tasks: tasks.iter().map(|task| self.view(task)).collect(),
-                    timed_out,
-                })?)
-            }
-            "cancel" => {
-                let input: CancelTaskInput = serde_json::from_value(value)?;
-                Ok(
-                    serde_json::json!({"taskId":input.task_id,"cancellation":self.tasks.cancel(&input.task_id)?}),
-                )
-            }
-            "get" => {
-                let input: QueryTaskInput = serde_json::from_value(value)?;
-                let (mut task, lease) = self.tasks.get(&input.task_id)?;
-                let result = lease.result();
-                task.finished = result.is_some();
-                let mut value = QueryOutput {
-                    task: self.view(&task),
-                    transfer_progress: self
-                        .transfer_progress
-                        .lock()
-                        .expect("ACP transfer progress")
-                        .get(&input.task_id)
-                        .cloned(),
-                    result: None,
-                    archive_error: None,
-                    output_repairs: Vec::new(),
-                };
-                if let Some(start) = input.result_cursor
-                    && let Some(result) = result
-                {
-                    let result = result?;
-                    let bytes = self.result_bytes(&result, cancellation).await?;
-                    let text = std::str::from_utf8(&bytes)?;
-                    anyhow::ensure!(
-                        start <= text.len() && text.is_char_boundary(start),
-                        "invalid UTF-8 result cursor"
-                    );
-                    let mut end = start.saturating_add(8192).min(text.len());
-                    while !text.is_char_boundary(end) {
-                        end -= 1;
-                    }
-                    value.result = Some(ResultPage {
-                        format: "pl.host.tool-result".into(),
-                        version: 1,
-                        content: text[start..end].to_owned(),
-                        total_bytes: text.len(),
-                        next_cursor: (end < text.len()).then_some(end),
-                    });
-                    value.archive_error = result.archive_error.clone();
-                }
-                let repairs = self
-                    .repairs
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .iter()
-                    .filter(|repair| repair.call_id == task.identity.call_id)
-                    .map(task_contract::RepairView::from)
-                    .collect::<Vec<_>>();
-                value.output_repairs = repairs;
-                Ok(serde_json::to_value(value)?)
-            }
-            _ => anyhow::bail!("unknown task control binding"),
-        }
-    }
-    async fn result_bytes(
-        &self,
-        completion: &Completion,
-        cancellation: CancellationToken,
-    ) -> Result<Arc<[u8]>> {
-        let retention = completion.retention.lock().await;
-        match &retention.reference {
-            Some(reference) => Ok(self
-                .binding
-                .store
-                .read(reference.clone(), cancellation)
-                .await?),
-            None => retention
-                .pending
-                .clone()
-                .ok_or_else(|| anyhow::anyhow!("original task result is unavailable")),
-        }
-    }
     fn record_fault(&self, fault: Arc<OutputStorageFault>) {
         if let Some(obligation) = &fault.obligation {
             let mut faults = self
@@ -672,8 +364,57 @@ struct McpWorkspaceSink<'a> {
     tools: &'a mut BTreeMap<String, HostBinding>,
 }
 
+impl McpWorkspaceSink<'_> {
+    fn attach_operation<T, O, P>(
+        &mut self,
+        projection: pl_studio_mcp::ToolProjection,
+        tool: T,
+        policy: InvocationPolicy,
+        project: P,
+    ) where
+        O: Send + 'static,
+        T: Tool<
+                Input = OpaquePayload,
+                Context = WorkspaceInvocation,
+                Output = O,
+                Error = ToolError,
+            >,
+        P: Fn(&WorkspaceTools, O) -> Result<HostResult, ToolError> + Clone + Send + Sync + 'static,
+    {
+        let owner = self.owner.clone();
+        let name = tool.definition().name().to_owned();
+        attach_workspace(
+            self.tools,
+            projection,
+            tool,
+            move |handle, host, input, context| {
+                let owner = owner.clone();
+                let name = name.clone();
+                let policy = policy.clone();
+                let project = project.clone();
+                Box::pin(async move {
+                    host.authorize_workspace_call(&context).await?;
+                    let projection_owner = owner.clone();
+                    owner
+                        .invoke(
+                            context,
+                            name,
+                            input,
+                            policy,
+                            move |input, invocation| async move {
+                                let output = handle.execute(input, invocation).await?;
+                                project(&projection_owner, output)
+                            },
+                        )
+                        .await
+                })
+            },
+        );
+    }
+}
+
 impl HostWorkspaceSink for McpWorkspaceSink<'_> {
-    type Prepared = (pl_studio_mcp::ToolProjection, String, InvocationPolicy);
+    type Prepared = (pl_studio_mcp::ToolProjection, InvocationPolicy, bool);
     type Error = anyhow::Error;
 
     fn prepare(
@@ -687,16 +428,15 @@ impl HostWorkspaceSink for McpWorkspaceSink<'_> {
         };
         Ok((
             prepare_binding(self.tools, definition, input, false)?,
-            definition.name().to_owned(),
             InvocationPolicy {
                 domain: metadata.domain,
                 authorization: metadata.authorization,
-                records_skill_view: metadata.records_skill_view,
             },
+            metadata.records_skill_view,
         ))
     }
 
-    fn attach<T>(&mut self, (projection, name, policy): Self::Prepared, author: T)
+    fn attach<T>(&mut self, (projection, policy, records_skill_view): Self::Prepared, author: T)
     where
         T: Tool<
                 Input = OpaquePayload,
@@ -705,101 +445,15 @@ impl HostWorkspaceSink for McpWorkspaceSink<'_> {
                 Error = ToolError,
             >,
     {
-        let owner = self.owner.clone();
-        attach_binding(
-            self.tools,
-            projection,
-            author,
-            move |handle, host, input, context| {
-                let owner = owner.clone();
-                let name = name.clone();
-                let policy = policy.clone();
-                Box::pin(async move {
-                    host.authorize_workspace_call(&context).await?;
-                    owner.invoke(context, name, input, policy, handle).await
-                })
-            },
-        );
-    }
-}
-
-struct McpTaskTools<'a> {
-    owner: &'a Arc<WorkspaceTools>,
-    tools: &'a mut BTreeMap<String, HostBinding>,
-}
-
-impl McpTaskTools<'_> {
-    fn add(&mut self, definition: ToolDefinition, operation: &'static str) -> Result<()> {
-        let definition = task_contract::definition(definition, operation)?;
-        let projection = prepare_binding(
-            self.tools,
-            &definition,
-            pl_studio_mcp::JsonInput::Object,
-            true,
-        )?;
-        let author = WorkspaceTaskTool {
-            definition,
-            owner: Arc::downgrade(self.owner),
-            operation,
-        };
-        super::acp_host_mcp::attach_direct(self.tools, projection, author);
-        Ok(())
-    }
-}
-
-impl crate::thread_assembler::host_task_tools::HostTaskSink for McpTaskTools<'_> {
-    type Error = anyhow::Error;
-    fn list(
-        &mut self,
-        prepared: pl_tool::binding::PreparedNativeTool<pl_tool::task_control::ListTasksTool>,
-    ) -> Result<()> {
-        self.add(prepared.definition().clone(), "list")
-    }
-    fn control(
-        &mut self,
-        definition: ToolDefinition,
-        kind: pl_tool::task_control::TaskControlKind,
-    ) -> Result<()> {
-        let operation = match kind {
-            pl_tool::task_control::TaskControlKind::Wait => "wait",
-            pl_tool::task_control::TaskControlKind::Query => "get",
-            pl_tool::task_control::TaskControlKind::Cancel => "cancel",
-        };
-        self.add(definition, operation)
-    }
-}
-
-struct WorkspaceTaskTool {
-    definition: ToolDefinition,
-    owner: Weak<WorkspaceTools>,
-    operation: &'static str,
-}
-
-impl Tool for WorkspaceTaskTool {
-    type Input = OpaquePayload;
-    type Context = AgentCallContext;
-    type Output = ToolOutput;
-    type Error = ToolError;
-
-    fn definition(&self) -> &ToolDefinition {
-        &self.definition
-    }
-
-    async fn execute(
-        &self,
-        input: OpaquePayload,
-        context: AgentCallContext,
-    ) -> Result<ToolOutput, ToolError> {
-        let input = JsonToolInput::new(&input)?;
-        let owner = self
-            .owner
-            .upgrade()
-            .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
-        let value = owner
-            .control(self.operation, input.decode()?, context.cancellation)
-            .await
-            .map_err(|error| ToolError::new(ControlError::Service(error.into_boxed_dyn_error())))?;
-        json_output(&value)
+        self.attach_operation(projection, author, policy, move |owner, output| {
+            let output = super::acp_host_mcp::data_output(output)?;
+            let output = if records_skill_view {
+                owner.record_skill_view(output)?
+            } else {
+                output
+            };
+            Ok(super::acp_host_mcp::host_result(Ok(output)))
+        });
     }
 }
 
@@ -862,12 +516,12 @@ impl CommandTaskAccess for TaskPort {
             .owner
             .upgrade()
             .ok_or_else(|| ToolError::new(any_agent::thread::ThreadError::Closed))?;
-        let (task, _) = owner.tasks.get(receipt).map_err(ToolError::new)?;
+        let (task, lease) = owner.tasks.get(receipt).map_err(ToolError::new)?;
         Ok(CommandTask {
             task_id: task.identity.task_id.clone(),
             call_id: task.identity.call_id.clone(),
             tool_id: task.identity.tool_id.clone(),
-            status: owner.status(&task),
+            status: execution::status(lease.result().as_ref()),
             cancel_requested: task.cancel_requested,
         })
     }
@@ -881,11 +535,14 @@ impl CommandTaskAccess for TaskPort {
                 && let Some(owner) = self.owner.upgrade()
             {
                 let progress = serde_json::from_str(&text).map_err(ToolError::new)?;
-                owner
+                if let Some(latest) = owner
                     .transfer_progress
                     .lock()
-                    .expect("ACP transfer progress")
-                    .insert(self.current.clone(), progress);
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_mut(&self.current)
+                {
+                    *latest = Some(progress);
+                }
             }
             Ok(())
         })

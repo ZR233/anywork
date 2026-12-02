@@ -74,7 +74,7 @@ final class AcpTimelineHeaderViewModelProvider
 }
 
 String _$acpTimelineHeaderViewModelHash() =>
-    r'8281cdef95793e94bd22bd7d72fa15a306dde2b4';
+    r'0595799b1f6fbf2e3a6dca1324bac5c777013be6';
 
 final class AcpTimelineHeaderViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpTimelineHeaderViewState, String> {
@@ -159,7 +159,7 @@ final class AcpTimelineRowsViewModelProvider
 }
 
 String _$acpTimelineRowsViewModelHash() =>
-    r'739cbdb7992ac3e359f4b4fac8dc00491ada23b5';
+    r'0d586acb36a36f16bca0ea52c5d64ab21046242b';
 
 final class AcpTimelineRowsViewModelFamily extends $Family
     with $FunctionalFamilyOverride<AcpTimelineHistory, String> {

@@ -1,5 +1,6 @@
 //! Frozen tool execution, control validation and atomic result commit.
 use super::barrier::{BarrierAlreadyActive, BarrierResolveContext, PreparedBarrier};
+use super::tool_admission::ToolStartError;
 use super::*;
 use crate::tool::{ToolOutput, opaque::ToolError};
 use pl_agent_tool::{ToolData, ToolResult};
@@ -118,41 +119,25 @@ impl Owner {
         id: String,
         cancellation: CancellationToken,
         guarded_plan: bool,
-    ) -> Result<ToolExecutionFuture, ThreadError> {
-        if self.state.lifecycle != ThreadLifecycle::Open {
-            return Err(ThreadError::Closed);
-        }
+    ) -> Result<ToolExecutionFuture, ToolStartError> {
         if cancellation.is_cancelled() || self.interrupt.is_closing() {
+            return Err(ThreadError::Cancelled.into());
+        }
+        self.reserve_tool_output(&id)?;
+        self.start_admitted_tool(id, cancellation, guarded_plan)
+            .map_err(Into::into)
+    }
+
+    pub(super) fn start_admitted_tool(
+        &mut self,
+        id: String,
+        cancellation: CancellationToken,
+        guarded_plan: bool,
+    ) -> Result<ToolExecutionFuture, ThreadError> {
+        if cancellation.is_cancelled() || self.interrupt.is_closing() {
+            self.release_tool_admission(&id);
             return Err(ThreadError::Cancelled);
         }
-        let call = self.pending.get(&id).ok_or(ThreadError::MissingCall)?;
-        // Bodies, context and frozen catalogs are shared with the original owner. Charge the new
-        // owned identities and task slots, without serializing another PendingCall mirror.
-        let metadata_bytes = 1024_u64
-            .saturating_add(
-                (std::mem::size_of::<PendingCall>() + std::mem::size_of::<task::TaskRecord>())
-                    as u64,
-            )
-            .saturating_add(
-                (call.call.call_id.len() * 4
-                    + call.call.tool_id.len() * 3
-                    + call.turn_id.len()
-                    + call.parent_call_id.as_ref().map_or(0, String::len)) as u64,
-            );
-        let metadata_id = format!("task-metadata:{id}");
-        let metadata = crate::model::OutputBudget::reserve(
-            self.cold.clone(),
-            &self.id,
-            &metadata_id,
-            metadata_bytes,
-            None,
-        )
-        .map_err(|_| ThreadError::StoragePressure)?;
-        if metadata.charge(metadata_bytes).is_err() {
-            metadata.release();
-            return Err(ThreadError::StoragePressure);
-        }
-        self.task_metadata.insert(id.clone(), metadata);
         let call = self.pending.remove(&id).ok_or(ThreadError::MissingCall)?;
         let authorized = call.executor.remains_authorized(&self.tools);
         let codec = call.executor.plan_barrier();
@@ -188,9 +173,7 @@ impl Owner {
             })
         });
         if let Err(error) = self.start_task(&call) {
-            if let Some(metadata) = self.task_metadata.remove(&id) {
-                metadata.release();
-            }
+            self.release_tool_admission(&id);
             self.pending.insert(id, call);
             return Err(error);
         }
@@ -288,7 +271,10 @@ impl Owner {
         let (execution, work) = self
             .executions
             .prepare(identity, token, work)
-            .map_err(|_| ThreadError::Closed)?;
+            .map_err(|_| {
+                self.finish_operation_output(&tool_output_operation(&failed_call.call.call_id));
+                ThreadError::Closed
+            })?;
         let work = if inline {
             Some(work)
         } else {

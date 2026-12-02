@@ -17,7 +17,7 @@ pub mod workspace;
 pub mod binding;
 pub mod finish_turn;
 pub mod request_user_input;
-pub mod session_note;
+pub use pl_tool_session_note as session_note;
 pub mod todo;
 
 fn unix_seconds() -> i64 {

@@ -5,6 +5,15 @@ use crate::{
 pub use pl_model_runtime::runtime::*;
 pub use pl_model_wire::files::LocationResolver;
 
+/// OpenAI 独立搜索端点的公共选用接口。
+pub mod openai_search {
+    pub use pl_model_openai::endpoint::SEARCH_DIALECT;
+    pub use pl_model_openai::search::{
+        ExternalWebAccess, ExternalWebAccessMode, SearchAllowedCaller, SearchEndpoint,
+        SearchRequest, SearchSettings, WebSearchClient, WebSearchError,
+    };
+}
+
 /// Creates the runtime for the account and model selected by the product.
 pub fn from_route(route: &ResolvedModelRoute) -> Result<ModelRuntime> {
     let registry = crate::protocol::builtin_protocols();

@@ -1370,6 +1370,439 @@ as BridgeAcpConfigValueId,
 }
 
 /// @nodoc
+mixin _$BridgeAcpEntryChange {
+
+ BigInt get index;
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpEntryChangeCopyWith<BridgeAcpEntryChange> get copyWith => _$BridgeAcpEntryChangeCopyWithImpl<BridgeAcpEntryChange>(this as BridgeAcpEntryChange, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+  final _this = this as BridgeAcpEntryChange;
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange&&(identical(other.index, _this.index) || other.index == _this.index));
+}
+
+
+@override
+int get hashCode {
+  final _this = this as BridgeAcpEntryChange;
+  return Object.hash(runtimeType,_this.index);
+}
+
+@override
+String toString() {
+  final _this = this as BridgeAcpEntryChange;
+  return 'BridgeAcpEntryChange(index: ${_this.index})';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpEntryChangeCopyWith<$Res>  {
+  factory $BridgeAcpEntryChangeCopyWith(BridgeAcpEntryChange value, $Res Function(BridgeAcpEntryChange) _then) = _$BridgeAcpEntryChangeCopyWithImpl;
+@useResult
+$Res call({
+ BigInt index
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpEntryChangeCopyWithImpl<$Res>
+    implements $BridgeAcpEntryChangeCopyWith<$Res> {
+  _$BridgeAcpEntryChangeCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpEntryChange _self;
+  final $Res Function(BridgeAcpEntryChange) _then;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') @override $Res call({Object? index = null,}) {
+  return _then(_self.copyWith(
+index: null == index ? _self.index : index // ignore: cast_nullable_to_non_nullable
+as BigInt,
+  ));
+}
+
+}
+
+
+/// Adds pattern-matching-related methods to [BridgeAcpEntryChange].
+extension BridgeAcpEntryChangePatterns on BridgeAcpEntryChange {
+/// A variant of `map` that fallback to returning `orElse`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpEntryChange_Message value)?  message,TResult Function( BridgeAcpEntryChange_Tool value)?  tool,TResult Function( BridgeAcpEntryChange_Other value)?  other,required TResult orElse(),}){
+final _that = this;
+switch (_that) {
+case BridgeAcpEntryChange_Message() when message != null:
+return message(_that);case BridgeAcpEntryChange_Tool() when tool != null:
+return tool(_that);case BridgeAcpEntryChange_Other() when other != null:
+return other(_that);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// Callbacks receives the raw object, upcasted.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case final Subclass2 value:
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpEntryChange_Message value)  message,required TResult Function( BridgeAcpEntryChange_Tool value)  tool,required TResult Function( BridgeAcpEntryChange_Other value)  other,}){
+final _that = this;
+switch (_that) {
+case BridgeAcpEntryChange_Message():
+return message(_that);case BridgeAcpEntryChange_Tool():
+return tool(_that);case BridgeAcpEntryChange_Other():
+return other(_that);}
+}
+/// A variant of `map` that fallback to returning `null`.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case final Subclass value:
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpEntryChange_Message value)?  message,TResult? Function( BridgeAcpEntryChange_Tool value)?  tool,TResult? Function( BridgeAcpEntryChange_Other value)?  other,}){
+final _that = this;
+switch (_that) {
+case BridgeAcpEntryChange_Message() when message != null:
+return message(_that);case BridgeAcpEntryChange_Tool() when tool != null:
+return tool(_that);case BridgeAcpEntryChange_Other() when other != null:
+return other(_that);case _:
+  return null;
+
+}
+}
+/// A variant of `when` that fallback to an `orElse` callback.
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return orElse();
+/// }
+/// ```
+
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,required TResult orElse(),}) {final _that = this;
+switch (_that) {
+case BridgeAcpEntryChange_Message() when message != null:
+return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
+return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other() when other != null:
+return other(_that.index,_that.update);case _:
+  return orElse();
+
+}
+}
+/// A `switch`-like method, using callbacks.
+///
+/// As opposed to `map`, this offers destructuring.
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case Subclass2(:final field2):
+///     return ...;
+/// }
+/// ```
+
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)  message,required TResult Function( BigInt index,  BridgeAcpToolCall call)  tool,required TResult Function( BigInt index,  BridgeAcpSessionUpdate update)  other,}) {final _that = this;
+switch (_that) {
+case BridgeAcpEntryChange_Message():
+return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool():
+return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other():
+return other(_that.index,_that.update);}
+}
+/// A variant of `when` that fallback to returning `null`
+///
+/// It is equivalent to doing:
+/// ```dart
+/// switch (sealedClass) {
+///   case Subclass(:final field):
+///     return ...;
+///   case _:
+///     return null;
+/// }
+/// ```
+
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BigInt index,  BigInt part_,  BridgeAcpEntryKind kind,  String? operationId,  List<BridgeAcpContentChunk> chunks)?  message,TResult? Function( BigInt index,  BridgeAcpToolCall call)?  tool,TResult? Function( BigInt index,  BridgeAcpSessionUpdate update)?  other,}) {final _that = this;
+switch (_that) {
+case BridgeAcpEntryChange_Message() when message != null:
+return message(_that.index,_that.part_,_that.kind,_that.operationId,_that.chunks);case BridgeAcpEntryChange_Tool() when tool != null:
+return tool(_that.index,_that.call);case BridgeAcpEntryChange_Other() when other != null:
+return other(_that.index,_that.update);case _:
+  return null;
+
+}
+}
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpEntryChange_Message extends BridgeAcpEntryChange {
+  const BridgeAcpEntryChange_Message({required this.index, required this.part_, required this.kind, this.operationId, required  List<BridgeAcpContentChunk> chunks}): _chunks = chunks,super._();
+
+
+@override final  BigInt index;
+ final  BigInt part_;
+ final  BridgeAcpEntryKind kind;
+ final  String? operationId;
+ final  List<BridgeAcpContentChunk> _chunks;
+ List<BridgeAcpContentChunk> get chunks {
+  if (_chunks is EqualUnmodifiableListView) return _chunks;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_chunks);
+}
+
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpEntryChange_MessageCopyWith<BridgeAcpEntryChange_Message> get copyWith => _$BridgeAcpEntryChange_MessageCopyWithImpl<BridgeAcpEntryChange_Message>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange_Message&&(identical(other.index, index) || other.index == index)&&(identical(other.part_, part_) || other.part_ == part_)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.operationId, operationId) || other.operationId == operationId)&&const DeepCollectionEquality().equals(other.chunks, _chunks));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,index,part_,kind,operationId,const DeepCollectionEquality().hash(_chunks));
+}
+
+@override
+String toString() {
+    return 'BridgeAcpEntryChange.message(index: $index, part_: $part_, kind: $kind, operationId: $operationId, chunks: $chunks)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpEntryChange_MessageCopyWith<$Res> implements $BridgeAcpEntryChangeCopyWith<$Res> {
+  factory $BridgeAcpEntryChange_MessageCopyWith(BridgeAcpEntryChange_Message value, $Res Function(BridgeAcpEntryChange_Message) _then) = _$BridgeAcpEntryChange_MessageCopyWithImpl;
+@override @useResult
+$Res call({
+ BigInt index, BigInt part_, BridgeAcpEntryKind kind, String? operationId, List<BridgeAcpContentChunk> chunks
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpEntryChange_MessageCopyWithImpl<$Res>
+    implements $BridgeAcpEntryChange_MessageCopyWith<$Res> {
+  _$BridgeAcpEntryChange_MessageCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpEntryChange_Message _self;
+  final $Res Function(BridgeAcpEntryChange_Message) _then;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? index = null,Object? part_ = null,Object? kind = null,Object? operationId = freezed,Object? chunks = null,}) {
+  return _then(BridgeAcpEntryChange_Message(
+index: null == index ? _self.index : index // ignore: cast_nullable_to_non_nullable
+as BigInt,part_: null == part_ ? _self.part_ : part_ // ignore: cast_nullable_to_non_nullable
+as BigInt,kind: null == kind ? _self.kind : kind // ignore: cast_nullable_to_non_nullable
+as BridgeAcpEntryKind,operationId: freezed == operationId ? _self.operationId : operationId // ignore: cast_nullable_to_non_nullable
+as String?,chunks: null == chunks ? _self._chunks : chunks // ignore: cast_nullable_to_non_nullable
+as List<BridgeAcpContentChunk>,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpEntryChange_Tool extends BridgeAcpEntryChange {
+  const BridgeAcpEntryChange_Tool({required this.index, required this.call}): super._();
+
+
+@override final  BigInt index;
+ final  BridgeAcpToolCall call;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpEntryChange_ToolCopyWith<BridgeAcpEntryChange_Tool> get copyWith => _$BridgeAcpEntryChange_ToolCopyWithImpl<BridgeAcpEntryChange_Tool>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange_Tool&&(identical(other.index, index) || other.index == index)&&(identical(other.call, call) || other.call == call));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,index,call);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpEntryChange.tool(index: $index, call: $call)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpEntryChange_ToolCopyWith<$Res> implements $BridgeAcpEntryChangeCopyWith<$Res> {
+  factory $BridgeAcpEntryChange_ToolCopyWith(BridgeAcpEntryChange_Tool value, $Res Function(BridgeAcpEntryChange_Tool) _then) = _$BridgeAcpEntryChange_ToolCopyWithImpl;
+@override @useResult
+$Res call({
+ BigInt index, BridgeAcpToolCall call
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpEntryChange_ToolCopyWithImpl<$Res>
+    implements $BridgeAcpEntryChange_ToolCopyWith<$Res> {
+  _$BridgeAcpEntryChange_ToolCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpEntryChange_Tool _self;
+  final $Res Function(BridgeAcpEntryChange_Tool) _then;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? index = null,Object? call = null,}) {
+  return _then(BridgeAcpEntryChange_Tool(
+index: null == index ? _self.index : index // ignore: cast_nullable_to_non_nullable
+as BigInt,call: null == call ? _self.call : call // ignore: cast_nullable_to_non_nullable
+as BridgeAcpToolCall,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpEntryChange_Other extends BridgeAcpEntryChange {
+  const BridgeAcpEntryChange_Other({required this.index, required this.update}): super._();
+
+
+@override final  BigInt index;
+ final  BridgeAcpSessionUpdate update;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpEntryChange_OtherCopyWith<BridgeAcpEntryChange_Other> get copyWith => _$BridgeAcpEntryChange_OtherCopyWithImpl<BridgeAcpEntryChange_Other>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpEntryChange_Other&&(identical(other.index, index) || other.index == index)&&(identical(other.update, update) || other.update == update));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,index,update);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpEntryChange.other(index: $index, update: $update)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpEntryChange_OtherCopyWith<$Res> implements $BridgeAcpEntryChangeCopyWith<$Res> {
+  factory $BridgeAcpEntryChange_OtherCopyWith(BridgeAcpEntryChange_Other value, $Res Function(BridgeAcpEntryChange_Other) _then) = _$BridgeAcpEntryChange_OtherCopyWithImpl;
+@override @useResult
+$Res call({
+ BigInt index, BridgeAcpSessionUpdate update
+});
+
+
+$BridgeAcpSessionUpdateCopyWith<$Res> get update;
+
+}
+/// @nodoc
+class _$BridgeAcpEntryChange_OtherCopyWithImpl<$Res>
+    implements $BridgeAcpEntryChange_OtherCopyWith<$Res> {
+  _$BridgeAcpEntryChange_OtherCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpEntryChange_Other _self;
+  final $Res Function(BridgeAcpEntryChange_Other) _then;
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override @pragma('vm:prefer-inline') $Res call({Object? index = null,Object? update = null,}) {
+  return _then(BridgeAcpEntryChange_Other(
+index: null == index ? _self.index : index // ignore: cast_nullable_to_non_nullable
+as BigInt,update: null == update ? _self.update : update // ignore: cast_nullable_to_non_nullable
+as BridgeAcpSessionUpdate,
+  ));
+}
+
+/// Create a copy of BridgeAcpEntryChange
+/// with the given fields replaced by the non-null parameter values.
+@override
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionUpdateCopyWith<$Res> get update {
+
+  return $BridgeAcpSessionUpdateCopyWith<$Res>(_self.update, (value) {
+    return _then(_self.copyWith(update: value));
+  });
+}
+}
+
+/// @nodoc
 mixin _$BridgeAcpHostInteractionAnswer {
 
 
@@ -4175,12 +4608,14 @@ extension BridgeAcpSessionEventPatterns on BridgeAcpSessionEvent {
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult Function( BridgeAcpSessionEvent_Update value)?  update,TResult Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult Function( BridgeAcpSessionEvent_Gap value)?  gap,required TResult orElse(),}){
+@optionalTypeArgs TResult maybeMap<TResult extends Object?>({TResult Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult Function( BridgeAcpSessionEvent_Update value)?  update,TResult Function( BridgeAcpSessionEvent_EntryPage value)?  entryPage,TResult Function( BridgeAcpSessionEvent_TextPerformance value)?  textPerformance,TResult Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,required TResult orElse(),}){
 final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that);case BridgeAcpSessionEvent_Update() when update != null:
-return update(_that);case BridgeAcpSessionEvent_Ready() when ready != null:
+return update(_that);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
+return entryPage(_that);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
+return textPerformance(_that);case BridgeAcpSessionEvent_Ready() when ready != null:
 return ready(_that);case BridgeAcpSessionEvent_Failed() when failed != null:
 return failed(_that);case BridgeAcpSessionEvent_Permission() when permission != null:
 return permission(_that);case BridgeAcpSessionEvent_Configured() when configured != null:
@@ -4190,7 +4625,8 @@ return completed(_that);case BridgeAcpSessionEvent_MeasuredThroughputUpdated() w
 return measuredThroughputUpdated(_that);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that);case _:
+return gap(_that);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that);case _:
   return orElse();
 
 }
@@ -4208,12 +4644,14 @@ return gap(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionEvent_Initialized value)  initialized,required TResult Function( BridgeAcpSessionEvent_Update value)  update,required TResult Function( BridgeAcpSessionEvent_Ready value)  ready,required TResult Function( BridgeAcpSessionEvent_Failed value)  failed,required TResult Function( BridgeAcpSessionEvent_Permission value)  permission,required TResult Function( BridgeAcpSessionEvent_Configured value)  configured,required TResult Function( BridgeAcpSessionEvent_ModeSet value)  modeSet,required TResult Function( BridgeAcpSessionEvent_Completed value)  completed,required TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)  measuredThroughputUpdated,required TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)  workflowStateUpdated,required TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)  activeSkillsUpdated,required TResult Function( BridgeAcpSessionEvent_Gap value)  gap,}){
+@optionalTypeArgs TResult map<TResult extends Object?>({required TResult Function( BridgeAcpSessionEvent_Initialized value)  initialized,required TResult Function( BridgeAcpSessionEvent_Update value)  update,required TResult Function( BridgeAcpSessionEvent_EntryPage value)  entryPage,required TResult Function( BridgeAcpSessionEvent_TextPerformance value)  textPerformance,required TResult Function( BridgeAcpSessionEvent_Ready value)  ready,required TResult Function( BridgeAcpSessionEvent_Failed value)  failed,required TResult Function( BridgeAcpSessionEvent_Permission value)  permission,required TResult Function( BridgeAcpSessionEvent_Configured value)  configured,required TResult Function( BridgeAcpSessionEvent_ModeSet value)  modeSet,required TResult Function( BridgeAcpSessionEvent_Completed value)  completed,required TResult Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)  measuredThroughputUpdated,required TResult Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)  workflowStateUpdated,required TResult Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)  activeSkillsUpdated,required TResult Function( BridgeAcpSessionEvent_Gap value)  gap,required TResult Function( BridgeAcpSessionEvent_HostPromptStarted value)  hostPromptStarted,}){
 final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized():
 return initialized(_that);case BridgeAcpSessionEvent_Update():
-return update(_that);case BridgeAcpSessionEvent_Ready():
+return update(_that);case BridgeAcpSessionEvent_EntryPage():
+return entryPage(_that);case BridgeAcpSessionEvent_TextPerformance():
+return textPerformance(_that);case BridgeAcpSessionEvent_Ready():
 return ready(_that);case BridgeAcpSessionEvent_Failed():
 return failed(_that);case BridgeAcpSessionEvent_Permission():
 return permission(_that);case BridgeAcpSessionEvent_Configured():
@@ -4223,7 +4661,8 @@ return completed(_that);case BridgeAcpSessionEvent_MeasuredThroughputUpdated():
 return measuredThroughputUpdated(_that);case BridgeAcpSessionEvent_WorkflowStateUpdated():
 return workflowStateUpdated(_that);case BridgeAcpSessionEvent_ActiveSkillsUpdated():
 return activeSkillsUpdated(_that);case BridgeAcpSessionEvent_Gap():
-return gap(_that);}
+return gap(_that);case BridgeAcpSessionEvent_HostPromptStarted():
+return hostPromptStarted(_that);}
 }
 /// A variant of `map` that fallback to returning `null`.
 ///
@@ -4237,12 +4676,14 @@ return gap(_that);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult? Function( BridgeAcpSessionEvent_Update value)?  update,TResult? Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult? Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult? Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult? Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult? Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult? Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult? Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult? Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult? Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult? Function( BridgeAcpSessionEvent_Gap value)?  gap,}){
+@optionalTypeArgs TResult? mapOrNull<TResult extends Object?>({TResult? Function( BridgeAcpSessionEvent_Initialized value)?  initialized,TResult? Function( BridgeAcpSessionEvent_Update value)?  update,TResult? Function( BridgeAcpSessionEvent_EntryPage value)?  entryPage,TResult? Function( BridgeAcpSessionEvent_TextPerformance value)?  textPerformance,TResult? Function( BridgeAcpSessionEvent_Ready value)?  ready,TResult? Function( BridgeAcpSessionEvent_Failed value)?  failed,TResult? Function( BridgeAcpSessionEvent_Permission value)?  permission,TResult? Function( BridgeAcpSessionEvent_Configured value)?  configured,TResult? Function( BridgeAcpSessionEvent_ModeSet value)?  modeSet,TResult? Function( BridgeAcpSessionEvent_Completed value)?  completed,TResult? Function( BridgeAcpSessionEvent_MeasuredThroughputUpdated value)?  measuredThroughputUpdated,TResult? Function( BridgeAcpSessionEvent_WorkflowStateUpdated value)?  workflowStateUpdated,TResult? Function( BridgeAcpSessionEvent_ActiveSkillsUpdated value)?  activeSkillsUpdated,TResult? Function( BridgeAcpSessionEvent_Gap value)?  gap,TResult? Function( BridgeAcpSessionEvent_HostPromptStarted value)?  hostPromptStarted,}){
 final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that);case BridgeAcpSessionEvent_Update() when update != null:
-return update(_that);case BridgeAcpSessionEvent_Ready() when ready != null:
+return update(_that);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
+return entryPage(_that);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
+return textPerformance(_that);case BridgeAcpSessionEvent_Ready() when ready != null:
 return ready(_that);case BridgeAcpSessionEvent_Failed() when failed != null:
 return failed(_that);case BridgeAcpSessionEvent_Permission() when permission != null:
 return permission(_that);case BridgeAcpSessionEvent_Configured() when configured != null:
@@ -4252,7 +4693,8 @@ return completed(_that);case BridgeAcpSessionEvent_MeasuredThroughputUpdated() w
 return measuredThroughputUpdated(_that);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that);case _:
+return gap(_that);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that);case _:
   return null;
 
 }
@@ -4269,11 +4711,13 @@ return gap(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<String> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>({TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult Function( BridgeAcpNewSessionResponse response)?  ready,TResult Function( BridgeAcpBusinessFailure failure)?  failed,TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult Function( BridgeAcpModeId modeId)?  modeSet,TResult Function( BridgeAcpCompletedRun completed)?  completed,TResult Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult Function( List<String> activeSkills)?  activeSkillsUpdated,TResult Function( BridgeAcpObservationGap gap)?  gap,TResult Function( BridgeAcpRunId run)?  hostPromptStarted,required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
-return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_Ready() when ready != null:
+return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
+return entryPage(_that.changes);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
+return textPerformance(_that.performance,_that.run);case BridgeAcpSessionEvent_Ready() when ready != null:
 return ready(_that.response);case BridgeAcpSessionEvent_Failed() when failed != null:
 return failed(_that.failure);case BridgeAcpSessionEvent_Permission() when permission != null:
 return permission(_that.id,_that.request);case BridgeAcpSessionEvent_Configured() when configured != null:
@@ -4283,7 +4727,8 @@ return completed(_that.completed);case BridgeAcpSessionEvent_MeasuredThroughputU
 return measuredThroughputUpdated(_that.throughput);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that.state);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that.activeSkills);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that.gap);case _:
+return gap(_that.gap);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that.run);case _:
   return orElse();
 
 }
@@ -4301,11 +4746,13 @@ return gap(_that.gap);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpMeasuredThroughput throughput)  measuredThroughputUpdated,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<String> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,}) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>({required TResult Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)  initialized,required TResult Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)  update,required TResult Function( List<BridgeAcpEntryChange> changes)  entryPage,required TResult Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)  textPerformance,required TResult Function( BridgeAcpNewSessionResponse response)  ready,required TResult Function( BridgeAcpBusinessFailure failure)  failed,required TResult Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)  permission,required TResult Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)  configured,required TResult Function( BridgeAcpModeId modeId)  modeSet,required TResult Function( BridgeAcpCompletedRun completed)  completed,required TResult Function( BridgeAcpMeasuredThroughput throughput)  measuredThroughputUpdated,required TResult Function( BridgeAcpWorkflowStateSnapshot state)  workflowStateUpdated,required TResult Function( List<String> activeSkills)  activeSkillsUpdated,required TResult Function( BridgeAcpObservationGap gap)  gap,required TResult Function( BridgeAcpRunId run)  hostPromptStarted,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized():
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update():
-return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_Ready():
+return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_EntryPage():
+return entryPage(_that.changes);case BridgeAcpSessionEvent_TextPerformance():
+return textPerformance(_that.performance,_that.run);case BridgeAcpSessionEvent_Ready():
 return ready(_that.response);case BridgeAcpSessionEvent_Failed():
 return failed(_that.failure);case BridgeAcpSessionEvent_Permission():
 return permission(_that.id,_that.request);case BridgeAcpSessionEvent_Configured():
@@ -4315,7 +4762,8 @@ return completed(_that.completed);case BridgeAcpSessionEvent_MeasuredThroughputU
 return measuredThroughputUpdated(_that.throughput);case BridgeAcpSessionEvent_WorkflowStateUpdated():
 return workflowStateUpdated(_that.state);case BridgeAcpSessionEvent_ActiveSkillsUpdated():
 return activeSkillsUpdated(_that.activeSkills);case BridgeAcpSessionEvent_Gap():
-return gap(_that.gap);}
+return gap(_that.gap);case BridgeAcpSessionEvent_HostPromptStarted():
+return hostPromptStarted(_that.run);}
 }
 /// A variant of `when` that fallback to returning `null`
 ///
@@ -4329,11 +4777,13 @@ return gap(_that.gap);}
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<String> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,}) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>({TResult? Function( BridgeAcpAgentCapabilities capabilities,  BridgeAcpServerInfoSnapshot? serverInfo)?  initialized,TResult? Function( BridgeAcpSessionNotification update,  BridgeAcpTextPerformance? textPerformance,  BridgeAcpRunId? textPerformanceRun)?  update,TResult? Function( List<BridgeAcpEntryChange> changes)?  entryPage,TResult? Function( BridgeAcpTextPerformance performance,  BridgeAcpRunId run)?  textPerformance,TResult? Function( BridgeAcpNewSessionResponse response)?  ready,TResult? Function( BridgeAcpBusinessFailure failure)?  failed,TResult? Function( BridgeAcpPermissionId id,  BridgeAcpPermissionRequest request)?  permission,TResult? Function( List<BridgeAcpConfigOption> configOptions,  Map<String, BridgeAcpJsonValue>? meta)?  configured,TResult? Function( BridgeAcpModeId modeId)?  modeSet,TResult? Function( BridgeAcpCompletedRun completed)?  completed,TResult? Function( BridgeAcpMeasuredThroughput throughput)?  measuredThroughputUpdated,TResult? Function( BridgeAcpWorkflowStateSnapshot state)?  workflowStateUpdated,TResult? Function( List<String> activeSkills)?  activeSkillsUpdated,TResult? Function( BridgeAcpObservationGap gap)?  gap,TResult? Function( BridgeAcpRunId run)?  hostPromptStarted,}) {final _that = this;
 switch (_that) {
 case BridgeAcpSessionEvent_Initialized() when initialized != null:
 return initialized(_that.capabilities,_that.serverInfo);case BridgeAcpSessionEvent_Update() when update != null:
-return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_Ready() when ready != null:
+return update(_that.update,_that.textPerformance,_that.textPerformanceRun);case BridgeAcpSessionEvent_EntryPage() when entryPage != null:
+return entryPage(_that.changes);case BridgeAcpSessionEvent_TextPerformance() when textPerformance != null:
+return textPerformance(_that.performance,_that.run);case BridgeAcpSessionEvent_Ready() when ready != null:
 return ready(_that.response);case BridgeAcpSessionEvent_Failed() when failed != null:
 return failed(_that.failure);case BridgeAcpSessionEvent_Permission() when permission != null:
 return permission(_that.id,_that.request);case BridgeAcpSessionEvent_Configured() when configured != null:
@@ -4343,7 +4793,8 @@ return completed(_that.completed);case BridgeAcpSessionEvent_MeasuredThroughputU
 return measuredThroughputUpdated(_that.throughput);case BridgeAcpSessionEvent_WorkflowStateUpdated() when workflowStateUpdated != null:
 return workflowStateUpdated(_that.state);case BridgeAcpSessionEvent_ActiveSkillsUpdated() when activeSkillsUpdated != null:
 return activeSkillsUpdated(_that.activeSkills);case BridgeAcpSessionEvent_Gap() when gap != null:
-return gap(_that.gap);case _:
+return gap(_that.gap);case BridgeAcpSessionEvent_HostPromptStarted() when hostPromptStarted != null:
+return hostPromptStarted(_that.run);case _:
   return null;
 
 }
@@ -4487,6 +4938,150 @@ update: null == update ? _self.update : update // ignore: cast_nullable_to_non_n
 as BridgeAcpSessionNotification,textPerformance: freezed == textPerformance ? _self.textPerformance : textPerformance // ignore: cast_nullable_to_non_nullable
 as BridgeAcpTextPerformance?,textPerformanceRun: freezed == textPerformanceRun ? _self.textPerformanceRun : textPerformanceRun // ignore: cast_nullable_to_non_nullable
 as BridgeAcpRunId?,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionEvent_EntryPage extends BridgeAcpSessionEvent {
+  const BridgeAcpSessionEvent_EntryPage({required  List<BridgeAcpEntryChange> changes}): _changes = changes,super._();
+
+
+ final  List<BridgeAcpEntryChange> _changes;
+ List<BridgeAcpEntryChange> get changes {
+  if (_changes is EqualUnmodifiableListView) return _changes;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_changes);
+}
+
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionEvent_EntryPageCopyWith<BridgeAcpSessionEvent_EntryPage> get copyWith => _$BridgeAcpSessionEvent_EntryPageCopyWithImpl<BridgeAcpSessionEvent_EntryPage>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionEvent_EntryPage&&const DeepCollectionEquality().equals(other.changes, _changes));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,const DeepCollectionEquality().hash(_changes));
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionEvent.entryPage(changes: $changes)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionEvent_EntryPageCopyWith<$Res> implements $BridgeAcpSessionEventCopyWith<$Res> {
+  factory $BridgeAcpSessionEvent_EntryPageCopyWith(BridgeAcpSessionEvent_EntryPage value, $Res Function(BridgeAcpSessionEvent_EntryPage) _then) = _$BridgeAcpSessionEvent_EntryPageCopyWithImpl;
+@useResult
+$Res call({
+ List<BridgeAcpEntryChange> changes
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionEvent_EntryPageCopyWithImpl<$Res>
+    implements $BridgeAcpSessionEvent_EntryPageCopyWith<$Res> {
+  _$BridgeAcpSessionEvent_EntryPageCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionEvent_EntryPage _self;
+  final $Res Function(BridgeAcpSessionEvent_EntryPage) _then;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? changes = null,}) {
+  return _then(BridgeAcpSessionEvent_EntryPage(
+changes: null == changes ? _self._changes : changes // ignore: cast_nullable_to_non_nullable
+as List<BridgeAcpEntryChange>,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionEvent_TextPerformance extends BridgeAcpSessionEvent {
+  const BridgeAcpSessionEvent_TextPerformance({required this.performance, required this.run}): super._();
+
+
+ final  BridgeAcpTextPerformance performance;
+ final  BridgeAcpRunId run;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionEvent_TextPerformanceCopyWith<BridgeAcpSessionEvent_TextPerformance> get copyWith => _$BridgeAcpSessionEvent_TextPerformanceCopyWithImpl<BridgeAcpSessionEvent_TextPerformance>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionEvent_TextPerformance&&(identical(other.performance, performance) || other.performance == performance)&&(identical(other.run, run) || other.run == run));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,performance,run);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionEvent.textPerformance(performance: $performance, run: $run)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionEvent_TextPerformanceCopyWith<$Res> implements $BridgeAcpSessionEventCopyWith<$Res> {
+  factory $BridgeAcpSessionEvent_TextPerformanceCopyWith(BridgeAcpSessionEvent_TextPerformance value, $Res Function(BridgeAcpSessionEvent_TextPerformance) _then) = _$BridgeAcpSessionEvent_TextPerformanceCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpTextPerformance performance, BridgeAcpRunId run
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionEvent_TextPerformanceCopyWithImpl<$Res>
+    implements $BridgeAcpSessionEvent_TextPerformanceCopyWith<$Res> {
+  _$BridgeAcpSessionEvent_TextPerformanceCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionEvent_TextPerformance _self;
+  final $Res Function(BridgeAcpSessionEvent_TextPerformance) _then;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? performance = null,Object? run = null,}) {
+  return _then(BridgeAcpSessionEvent_TextPerformance(
+performance: null == performance ? _self.performance : performance // ignore: cast_nullable_to_non_nullable
+as BridgeAcpTextPerformance,run: null == run ? _self.run : run // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId,
   ));
 }
 
@@ -5191,6 +5786,74 @@ class _$BridgeAcpSessionEvent_GapCopyWithImpl<$Res>
   return _then(BridgeAcpSessionEvent_Gap(
 gap: null == gap ? _self.gap : gap // ignore: cast_nullable_to_non_nullable
 as BridgeAcpObservationGap,
+  ));
+}
+
+
+}
+
+/// @nodoc
+
+
+class BridgeAcpSessionEvent_HostPromptStarted extends BridgeAcpSessionEvent {
+  const BridgeAcpSessionEvent_HostPromptStarted({required this.run}): super._();
+
+
+ final  BridgeAcpRunId run;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@JsonKey(includeFromJson: false, includeToJson: false)
+@pragma('vm:prefer-inline')
+$BridgeAcpSessionEvent_HostPromptStartedCopyWith<BridgeAcpSessionEvent_HostPromptStarted> get copyWith => _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl<BridgeAcpSessionEvent_HostPromptStarted>(this, _$identity);
+
+
+
+@override
+bool operator ==(Object other) {
+    return identical(this, other) || (other.runtimeType == runtimeType&&other is BridgeAcpSessionEvent_HostPromptStarted&&(identical(other.run, run) || other.run == run));
+}
+
+
+@override
+int get hashCode {
+    return Object.hash(runtimeType,run);
+}
+
+@override
+String toString() {
+    return 'BridgeAcpSessionEvent.hostPromptStarted(run: $run)';
+}
+
+
+}
+
+/// @nodoc
+abstract mixin class $BridgeAcpSessionEvent_HostPromptStartedCopyWith<$Res> implements $BridgeAcpSessionEventCopyWith<$Res> {
+  factory $BridgeAcpSessionEvent_HostPromptStartedCopyWith(BridgeAcpSessionEvent_HostPromptStarted value, $Res Function(BridgeAcpSessionEvent_HostPromptStarted) _then) = _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl;
+@useResult
+$Res call({
+ BridgeAcpRunId run
+});
+
+
+
+
+}
+/// @nodoc
+class _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl<$Res>
+    implements $BridgeAcpSessionEvent_HostPromptStartedCopyWith<$Res> {
+  _$BridgeAcpSessionEvent_HostPromptStartedCopyWithImpl(this._self, this._then);
+
+  final BridgeAcpSessionEvent_HostPromptStarted _self;
+  final $Res Function(BridgeAcpSessionEvent_HostPromptStarted) _then;
+
+/// Create a copy of BridgeAcpSessionEvent
+/// with the given fields replaced by the non-null parameter values.
+@pragma('vm:prefer-inline') $Res call({Object? run = null,}) {
+  return _then(BridgeAcpSessionEvent_HostPromptStarted(
+run: null == run ? _self.run : run // ignore: cast_nullable_to_non_nullable
+as BridgeAcpRunId,
   ));
 }
 

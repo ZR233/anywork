@@ -37,7 +37,7 @@ abstract final class LiveStatusMachine {
     // 1. 根线程交互栏负责直接响应人工审批/输入，状态栏退避为隐藏态，不重复渲染交互详情。
     if (!isChildThread &&
         (interaction != null || snapshot.suppressedByInteraction)) {
-      return const LiveStatusHidden(suppressed: true);
+      return const LiveStatusHidden();
     }
 
     // 2. 子线程在右栏只读展示当前待处理交互详情。
@@ -114,7 +114,7 @@ abstract final class LiveStatusMachine {
     }
 
     // 9. 默认隐藏态。
-    return const LiveStatusHidden(suppressed: false);
+    return const LiveStatusHidden();
   }
 
   static LiveStatusAlertState? _resolveAlert(

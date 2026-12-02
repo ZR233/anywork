@@ -431,16 +431,27 @@ impl Owner {
     }
 
     pub(super) fn output_capacity_admitted(&mut self) {
-        self.output_backpressure = false;
-        self.refresh_storage_pressure();
-        if let Some(turn_id) = self
-            .state
-            .execution
-            .as_ref()
-            .and_then(|execution| execution.turn_id.clone())
+        if self.clear_output_capacity_pause()
+            && let Some(turn_id) = self
+                .state
+                .execution
+                .as_ref()
+                .and_then(|execution| execution.turn_id.clone())
         {
             self.enter_running_execution(&turn_id);
         }
+    }
+
+    pub(super) fn clear_output_capacity_pause(&mut self) -> bool {
+        self.output_backpressure = false;
+        self.refresh_storage_pressure();
+        let healthy = !self.state.persistence.pressure_paused
+            && self.cold_error.is_none()
+            && !self.state.persistence.resume_required;
+        if healthy {
+            self.state.persistence.execution_phase = StorageExecutionPhase::Running;
+        }
+        healthy
     }
 
     pub(super) fn storage_admission_ready(&mut self) -> bool {
@@ -657,27 +668,32 @@ impl Owner {
     /// through the wait, so an interrupt or close control still arrives — and resumes by itself once
     /// the budget frees up. Nothing was lost yet, so this is backpressure, not a hard fault.
     ///
-    /// # Errors
-    /// Returns cancellation when the wait is interrupted or the owner is closing.
     pub(super) fn try_reserve_operation_output(
         &mut self,
         operation_id: &str,
     ) -> Result<Arc<crate::model::OutputBudget>, ThreadError> {
         let budget = Arc::new(
-            crate::model::OutputBudget::reserve(
-                self.cold.clone(),
-                &self.id,
-                operation_id,
-                MAX_OPERATION_OUTPUT_BYTES,
-                Some(crate::model::OutputRefusalNotice::new(
-                    self.output_refusals.clone(),
-                )),
-            )
-            .map_err(|_| ThreadError::StoragePressure)?,
+            self.reserve_operation_budget(operation_id)
+                .map_err(|_| ThreadError::StoragePressure)?,
         );
         self.operation_budgets
             .insert(operation_id.to_owned(), budget.clone());
         Ok(budget)
+    }
+
+    pub(super) fn reserve_operation_budget(
+        &self,
+        operation_id: &str,
+    ) -> Result<crate::model::OutputBudget, ColdStoreError> {
+        crate::model::OutputBudget::reserve(
+            self.cold.clone(),
+            &self.id,
+            operation_id,
+            MAX_OPERATION_OUTPUT_BYTES,
+            Some(crate::model::OutputRefusalNotice::new(
+                self.output_refusals.clone(),
+            )),
+        )
     }
 
     /// Ends one operation's live quota after its call returned and its fact left this owner.

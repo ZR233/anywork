@@ -1526,6 +1526,8 @@ pub enum ThreadError {
     RejectedTools(#[source] Box<crate::tool::opaque::RejectedTools>),
     #[error("input requires an idle Thread with no pending input")]
     InputRequiresIdle,
+    #[error("Turn admission is held by the host")]
+    TurnAdmissionHeld,
     #[error("input is being prepared for model admission")]
     InputInUse,
     #[error("a control input carries no user content, so it cannot be built with context")]

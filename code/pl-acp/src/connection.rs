@@ -377,6 +377,23 @@ mod tests {
                 session::Event::Update(update, _) => {
                     assert_eq!(update.session_id.to_string(), expected)
                 }
+                session::Event::EntryPage { changes } => {
+                    for change in changes {
+                        if let session::EntryChange::Message {
+                            kind: session::EntryKind::Text,
+                            chunks,
+                            ..
+                        } = change
+                        {
+                            assert_eq!(
+                                chunks,
+                                [ContentChunk::new(ContentBlock::Text(TextContent::new(
+                                    format!("only {expected}")
+                                )))]
+                            );
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -577,8 +594,7 @@ mod tests {
             assert!(b.snapshot().await.unwrap().active_run.is_some());
             assert!(!connection.is_closed());
             let peer_context = peer_context.await.unwrap();
-            // The old auth transport had an 8 MiB lifetime cap. Business bytes now belong
-            // only to the reusable session window and must not poison later auth/usage.
+            // Business content over 8 MiB must not poison later auth/usage on this connection.
             for _ in 0..3 {
                 peer_context
                     .send_notification(SessionNotification::new(
@@ -588,10 +604,19 @@ mod tests {
                         ))),
                     ))
                     .unwrap();
-                assert!(matches!(
-                    updates_b.recv().await,
-                    Some(session::Event::Update(..))
-                ));
+                loop {
+                    match updates_b.recv().await {
+                        Some(session::Event::TextPerformance(sample)) => assert_eq!(sample.run, run_b),
+                        Some(session::Event::EntryPage { changes }) => {
+                            let [session::EntryChange::Message { index: 1, part: 0, kind: session::EntryKind::Text, client_input_id: None, chunks }] = changes.as_slice() else {
+                                panic!("expected the existing assistant entry")
+                            };
+                            assert!(matches!(&chunks[0].content, ContentBlock::Text(text) if text.text.len() == 3 * 1024 * 1024));
+                            break;
+                        }
+                        other => panic!("expected a business update: {other:?}"),
+                    }
+                }
             }
             // Duplicate restore cannot attach a second active state to the same remote identity.
             let (duplicate, _, duplicate_driver) = session::channel(session::OpenRequest {

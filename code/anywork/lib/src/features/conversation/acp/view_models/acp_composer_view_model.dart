@@ -155,8 +155,8 @@ class AcpComposerViewModel extends _$AcpComposerViewModel {
           !session.observationEnded,
       canAttach: canAttach && !draft.isSubmissionPending,
       submitting: draft.isSubmissionPending,
-      availableCommands: extractLatestAcpAvailableCommands(
-        state?.content ?? const [],
+      availableCommands: mapAcpSlashCommands(
+        state?.availableCommands ?? const [],
       ),
       blocker: blocker,
       draftError: draft.error,

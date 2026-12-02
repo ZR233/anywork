@@ -11,6 +11,8 @@ import 'package:anywork/src/features/conversation/acp/view_models/acp_plan_card_
 import 'package:anywork/src/platform/clipboard_attachments.dart';
 import 'package:anywork/src/shared/composer_configuration_bar.dart';
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:anywork_client/models.dart'
+    show AttachmentRef, AttachmentModalityView, AttachmentSource;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/services.dart';
@@ -147,98 +149,109 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('ACP 回显丢失标注时仍展示真实提交的 hi，协议原文完整保留', (tester) async {
+  testWidgets('ACP 普通发送等待会话条目并原样显示对端块', (tester) async {
     final harness = await AcpComponentHarness.create();
     harness.port.run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.one);
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
       harness.scope(const AcpTimelineConnector(threadId: 'thread')),
     );
-    await harness.owner.send([const AcpTextContentView(text: 'hi')]);
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(text: 'Host instructions\n'),
-        ),
-      ),
-    );
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: 'hi')),
-      ),
-    );
     await tester.pumpAndSettle();
-    expect(find.text('hi'), findsOneWidget);
-    expect(find.textContaining('Host instructions'), findsNothing);
-    final user = harness.owner.state.content
-        .whereType<AcpConversationMessageItem>()
-        .single;
-    expect(
-      user.chunks.map((chunk) => (chunk.content as AcpTextContentView).text),
-      ['Host instructions\n', 'hi'],
-    );
-  });
-
-  testWidgets('ACP 消息遵循受众标注，隐藏宿主上下文且保留原始协议块', (tester) async {
-    final hidden = AcpContentChunkView(
+    await harness.owner.send([const AcpTextContentView(text: 'hi')]);
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsNothing);
+    harness.entry(acpTextEntry(0, 'hi', kind: AcpEntryKindView.user));
+    final host = AcpContentChunkView(
       content: AcpTextContentView(
-        text: 'Host instructions',
+        text: '[Studio Host State] 对端回放',
         annotations: AcpAnnotationsView(
           audience: [AcpContentRoleView.assistant],
         ),
       ),
     );
-    final harness = await AcpComponentHarness.create(
-      updates: [AcpUserMessageChunkView(hidden)],
-    );
-    addTearDown(() => harness.close(tester));
-    await tester.pumpWidget(
-      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.textContaining('Host instructions'), findsNothing);
-    expect(
-      find.byType(AcpTimelineEntryView),
-      findsNothing,
-      reason: '仅助手可见的内容不能留下空白气泡',
-    );
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: 'hi')),
-      ),
-    );
-    harness.update(
-      AcpAgentMessageChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(
-            text: '你好！',
-            annotations: AcpAnnotationsView(
-              audience: [AcpContentRoleView.user, AcpContentRoleView.assistant],
-            ),
-          ),
-        ),
+    harness.entry(
+      AcpMessageEntryChangeView(
+        index: 1,
+        part: 0,
+        kind: AcpEntryKindView.user,
+        chunks: [host],
       ),
     );
     await tester.pumpAndSettle();
     expect(find.text('hi'), findsOneWidget);
-    expect(find.text('你好！'), findsOneWidget);
-    final user = harness.owner.state.content
-        .whereType<AcpConversationMessageItem>()
-        .first;
-    expect(user.chunks, [same(hidden), isA<AcpContentChunkView>()]);
-    harness.update(
-      const AcpUserMessageChunkView(
-        AcpContentChunkView(
-          content: AcpTextContentView(text: 'Host instructions'),
-        ),
+    expect(find.text('[Studio Host State] 对端回放'), findsOneWidget);
+    final last = harness.owner.state.content.last as AcpConversationMessageItem;
+    expect(last.parts.single.chunks.single, same(host));
+  });
+
+  testWidgets('ACP 本地发送用原正文和附件回执接管同一用户气泡', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    final gate = harness.port.composerResult = Completer<AcpComposerReceipt>();
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+
+    final sending = harness.owner.submitComposer('operation', 'hi', const [
+      AttachmentRef(
+        id: 'source',
+        filename: '原始文件.pdf',
+        mediaType: 'application/pdf',
+        modality: AttachmentModalityView.file,
+        source: AttachmentSource.localFile('/original.pdf'),
+      ),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('原始文件.pdf'), findsOneWidget);
+    expect(find.text('待确认'), findsOneWidget);
+
+    const raw = AcpContentChunkView(
+      content: AcpTextContentView(text: '[Studio Host State] 对端回显'),
+    );
+    harness.entry(
+      AcpMessageEntryChangeView(
+        index: 0,
+        part: 0,
+        kind: AcpEntryKindView.user,
+        operationId: 'operation',
+        chunks: [raw],
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('[Studio Host State] 对端回显'), findsNothing);
     expect(
-      find.text('Host instructions'),
-      findsOneWidget,
-      reason: '用户输入相同文字仍原样显示，不按内容猜测是否为宿主指令',
+      (harness.owner.state.content.single as AcpConversationMessageItem)
+          .chunks
+          .single,
+      same(raw),
     );
+
+    gate.complete(
+      AcpComposerReceipt(
+        operationId: 'operation',
+        targetInstance: harness.owner.state.target!.instance,
+        run: AcpRunIdView(instance: BigInt.one, sequence: BigInt.one),
+        submittedPresentation: const [
+          AcpSubmittedAttachment(
+            slot: 0,
+            filename: '回执文件.pdf',
+            mediaType: 'application/pdf',
+            delivery: AcpAttachmentDelivery.locationText,
+            fallbackReason: AcpAttachmentFallbackReason.budget,
+          ),
+        ],
+      ),
+    );
+    await pumpClientFuture(tester, sending, 'Composer receipt');
+    await tester.pumpAndSettle();
+    expect(find.text('hi'), findsOneWidget);
+    expect(find.text('原始文件.pdf'), findsNothing);
+    expect(find.text('回执文件.pdf'), findsOneWidget);
+    expect(find.text('位置引用'), findsOneWidget);
+    expect(find.text('待确认'), findsNothing);
   });
 
   testWidgets('ACP 发送中提示仅保留无障碍图标，停止原位切换且错误不丢失', (tester) async {
@@ -556,10 +569,8 @@ void main() {
             ),
           ],
         ),
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: '第一段')),
-        ),
       ],
+      entries: [acpTextEntry(0, '第一段')],
     );
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -586,11 +597,7 @@ void main() {
     );
     addTearDown(planWatch.close);
     addTearDown(configWatch.close);
-    harness.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: '后续')),
-      ),
-    );
+    harness.entry(acpTextEntry(0, '后续'));
     await tester.pumpAndSettle();
     expect(find.text('第一段后续'), findsOneWidget);
     expect(planChanges, 0);
@@ -712,11 +719,7 @@ void main() {
       harness.port.calls.any((call) => call.$1 == 'submitComposer'),
       isFalse,
     );
-    harness.update(
-      const AcpAgentMessageChunkView(
-        AcpContentChunkView(content: AcpTextContentView(text: '异步内容')),
-      ),
-    );
+    harness.entry(acpTextEntry(0, '异步内容'));
     await tester.pump();
     expect(field.controller!.text, '保留我的草稿');
     expect(field.controller!.selection.baseOffset, 2);
@@ -747,7 +750,7 @@ void main() {
     );
   });
 
-  testWidgets('Resume 与观察缺口不宣称历史完整', (tester) async {
+  testWidgets('Resume 历史来源与观察缺口各自呈现', (tester) async {
     final harness = await AcpComponentHarness.create(resume: true);
     addTearDown(() => harness.close(tester));
     await tester.pumpWidget(
@@ -760,6 +763,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('观察出现缺口'), findsOneWidget);
     expect(find.textContaining('当前内容可能缺失'), findsOneWidget);
+    expect(find.textContaining('不能据此认为历史完整'), findsOneWidget);
+    expect(find.textContaining('ACP 连接已断开'), findsNothing);
+    expect(find.text('ACP 会话观察已结束。'), findsNothing);
+    expect(find.textContaining('历史记录未完整加载'), findsNothing);
   });
 
   testWidgets('发送走真实草稿 owner，冻结正文且受理后清空草稿', (tester) async {
@@ -905,6 +912,52 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('已打开的 ACP composer 可中断尚无输出的宿主提醒', (tester) async {
+    final harness = await AcpComponentHarness.create();
+    addTearDown(() => harness.close(tester));
+    final draft = harness.client.drafts.composer('thread');
+    draft.updateDraft('下一条草稿');
+    await tester.pumpWidget(
+      harness.scope(const AcpComposerConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+    expect(find.byTooltip('中断'), findsNothing);
+
+    final run = AcpRunIdView(instance: BigInt.one, sequence: BigInt.two);
+    harness.emit(AcpHostPromptStartedEventView(run));
+    await tester.pumpAndSettle();
+    final stop = find.byTooltip('中断');
+    expect(stop, findsOneWidget);
+    await tester.tap(stop);
+    await tester.pump();
+    final request =
+        harness.port.calls.singleWhere((call) => call.$1 == 'interrupt').$2
+            as AcpInterruptRequestView;
+    expect(request.run, run);
+    expect(request.target, harness.owner.state.target);
+    expect(harness.port.calls.where((call) => call.$1 == 'prompt'), isEmpty);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNull);
+
+    harness.emit(
+      AcpCompletedEventView(
+        AcpCompletedRunView(
+          run: run,
+          completionSequence: BigInt.two,
+          result: const AcpSuccessView(
+            AcpPromptResponseView(stopReason: AcpStopReasonView.cancelled),
+          ),
+          summary: '',
+          truncated: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(stop, findsNothing);
+    expect(_sendButtonWidget(tester, 'thread').onPressed, isNotNull);
+    expect(draft.state.draft, '下一条草稿');
+  });
 
   testWidgets('配置失败明确显示并保留草稿，不能按旧配置发送', (tester) async {
     final harness = await AcpComponentHarness.create(

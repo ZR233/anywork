@@ -1,18 +1,252 @@
 use std::sync::Arc;
 
 use any_agent::{
-    Agent, ModelStepLimit, ThreadError, TurnOutcome, TurnState, TurnStreamError, TurnStreamItem,
+    Agent, AgentHost, CommittedEvents, ModelStepLimit, ThreadError, TurnOutcome, TurnState,
+    TurnStreamError, TurnStreamItem, WakePolicy,
+    context::{ContextContent, OpaquePayload},
     model::{
         CancellationToken, DynModelSession, Model, ModelError, ModelFactory, ModelFailureKind,
     },
     thread::{
-        RuntimeBinding, RuntimeBundle, RuntimeModel, RuntimeTools,
-        input::{InputDriverOptions, InputState},
+        ExecutionPhase, RuntimeBinding, RuntimeBundle, RuntimeModel, RuntimeTools, ThreadSnapshot,
+        TurnInput, TurnRecord,
+        inbox::ThreadMessage,
+        input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
 
 use super::{DEADLINE, MODEL, target};
+
+async fn snapshot_when(
+    host: &AgentHost,
+    condition: impl Fn(&ThreadSnapshot) -> bool,
+) -> ThreadSnapshot {
+    let mut snapshots = host.subscribe();
+    tokio::time::timeout(DEADLINE, async {
+        while let Some(snapshot) = snapshots.next().await {
+            if condition(&snapshot) {
+                return snapshot;
+            }
+        }
+        panic!("the owner closed before the expected snapshot");
+    })
+    .await
+    .expect("timed out waiting for the expected snapshot")
+}
+
+async fn next_finished_turn(commits: &mut CommittedEvents) -> TurnRecord {
+    tokio::time::timeout(DEADLINE, async {
+        while let Some(event) = commits.next().await.unwrap() {
+            if let Some(turn) = &event.effect.turn
+                && turn.state != TurnState::Running
+            {
+                return turn.clone();
+            }
+        }
+        panic!("the owner closed before the Turn settled");
+    })
+    .await
+    .expect("timed out waiting for a terminal Turn")
+}
+
+#[tokio::test]
+async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
+    const ACTIVE: &str = "old execution across two steps";
+    const WITHOUT_DRIVER: &str = "held message without driver";
+    const WITH_DRIVER: &str = "held message with driver";
+    const INBOX: &str = "held inbox delivery";
+    let first = ReplyStage::new();
+    let mut commentary = responses_text("still working", "old-partial", MODEL);
+    commentary[1]["item"]["phase"] = "commentary".into();
+    commentary[3]["item"]["phase"] = "commentary".into();
+    commentary[4]["response"]["output"][0]["phase"] = "commentary".into();
+    let finish_commentary = commentary.split_off(3);
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            ACTIVE,
+            0,
+            first.gated(commentary, finish_commentary),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            ACTIVE,
+            1,
+            Reply::Sse(responses_text("old finished", "old-final", MODEL)),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            WITH_DRIVER,
+            2,
+            Reply::Sse(responses_text("new finished", "new-final", MODEL)),
+        ),
+    ])
+    .await
+    .unwrap();
+    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let host = agent.host();
+    let (_, mut commits) = host.observe();
+    let _active = agent.prompt(ACTIVE).stream().await.unwrap();
+    tokio::time::timeout(DEADLINE, first.wait_reached())
+        .await
+        .unwrap();
+    let first_hold = host.hold_turn_admission().await.unwrap();
+    let second_hold = host.hold_turn_admission().await.unwrap();
+    let without_driver = host
+        .submit_input(
+            ThreadInput {
+                id: "without-driver".into(),
+                purpose: InputPurpose::Message,
+                payload: OpaquePayload::text(WITHOUT_DRIVER),
+                context: vec![ContextContent::Text {
+                    text: WITHOUT_DRIVER.into(),
+                }],
+            },
+            None,
+        )
+        .await
+        .unwrap();
+    let with_driver = agent.submit(WITH_DRIVER).await.unwrap();
+    assert_eq!(without_driver.state, InputState::Pending);
+    assert_eq!(with_driver.state, InputState::Pending);
+    let inbox = agent
+        .deliver_message(
+            ThreadMessage {
+                id: "inbox".into(),
+                source_id: "another agent".into(),
+                kind: Default::default(),
+                payload: OpaquePayload::text(INBOX),
+                context: vec![ContextContent::Text { text: INBOX.into() }],
+            },
+            WakePolicy::WakeIfIdle,
+        )
+        .await
+        .unwrap();
+
+    drop(first_hold);
+    first.release();
+    let old_turn = next_finished_turn(&mut commits).await;
+    assert_eq!(old_turn.state, TurnState::Finished(TurnOutcome::Completed));
+    assert_eq!(old_turn.model_steps, 2);
+    let settled = snapshot_when(host, |snapshot| snapshot.execution.is_none()).await;
+    assert_eq!(
+        settled.inputs.as_ref(),
+        [without_driver.clone(), with_driver.clone()]
+    );
+    assert!(settled.consumed_messages < inbox.accepted_sequence);
+
+    drop(second_hold);
+    let next_turn = next_finished_turn(&mut commits).await;
+    assert_ne!(next_turn.turn_id, old_turn.turn_id);
+    assert_eq!(
+        next_turn.input_id.as_deref(),
+        Some(without_driver.input.id.as_str())
+    );
+    assert_eq!(
+        next_turn.state,
+        TurnState::Finished(TurnOutcome::Completed),
+        "{:?}",
+        fixture.recorded()
+    );
+    agent.close().await.unwrap();
+    let requests = fixture.finish().await.unwrap();
+    assert_eq!(requests.len(), 3);
+    let request = requests[2].body.to_string();
+    assert!(
+        request.contains(WITHOUT_DRIVER)
+            && request.contains(WITH_DRIVER)
+            && request.contains(INBOX)
+    );
+}
+
+#[tokio::test]
+async fn cancel_execution_stops_only_the_named_running_execution() {
+    let stage = ReplyStage::new();
+    let mut events = responses_text("model reply", "running", MODEL);
+    let finish = events.split_off(3);
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "running",
+            0,
+            stage.gated(events, finish),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            "queued",
+            1,
+            Reply::Sse(responses_text("queue ran", "queued", MODEL)),
+        ),
+    ])
+    .await
+    .unwrap();
+    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let host = agent.host();
+    let (_, mut commits) = host.observe();
+    let _running = agent.prompt("running").stream().await.unwrap();
+    tokio::time::timeout(DEADLINE, stage.wait_reached())
+        .await
+        .unwrap();
+    let execution = host.snapshot().execution.unwrap();
+    assert_eq!(execution.phase, ExecutionPhase::Running);
+    let queued = agent.queue("queued").await.unwrap();
+
+    assert!(matches!(
+        host.cancel_execution("another execution".into()).await,
+        Err(ThreadError::InvalidIdentity)
+    ));
+    assert_eq!(host.snapshot().execution.as_ref(), Some(&execution));
+    assert!(host.cancel_execution(execution.id.clone()).await.unwrap());
+    stage.release();
+    let cancelled = next_finished_turn(&mut commits).await;
+    assert_eq!(cancelled.state, TurnState::Interrupted);
+    assert_eq!(Some(cancelled.turn_id), execution.turn_id);
+    let next_turn = next_finished_turn(&mut commits).await;
+    assert_eq!(
+        next_turn.input_id.as_deref(),
+        Some(queued.input.id.as_str())
+    );
+    assert_eq!(next_turn.state, TurnState::Finished(TurnOutcome::Completed));
+    assert!(host.snapshot().continuation.is_none());
+    agent.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn releasing_admission_keeps_a_user_pause() {
+    let fixture = FixtureServer::start(Vec::new()).await.unwrap();
+    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let host = agent.host();
+    let hold = host.hold_turn_admission().await.unwrap();
+    let result = host
+        .run_turn(TurnInput {
+            turn_id: "held turn".into(),
+            attempt_prefix: "held turn".into(),
+            content: Vec::new(),
+            max_model_steps: ModelStepLimit::Limited(1.try_into().unwrap()),
+            cancellation: CancellationToken::new(),
+        })
+        .await;
+    assert!(matches!(result, Err(ThreadError::TurnAdmissionHeld)));
+    let queued = agent
+        .queue("remains queued after user pause")
+        .await
+        .unwrap();
+    host.pause_execution().await.unwrap();
+    drop(hold);
+
+    let snapshot = host.snapshot();
+    assert!(matches!(snapshot.input_execution, InputExecution::Paused));
+    assert!(snapshot.execution.is_none());
+    assert_eq!(snapshot.inputs.as_ref(), std::slice::from_ref(&queued));
+    assert_eq!(
+        host.discard_input(queued.input.id).await.unwrap().state,
+        InputState::Discarded
+    );
+    agent.close().await.unwrap();
+    assert!(fixture.finish().await.unwrap().is_empty());
+}
 
 #[derive(Default)]
 struct FailingCandidate {

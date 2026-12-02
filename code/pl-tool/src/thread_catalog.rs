@@ -52,12 +52,7 @@ impl ThreadBuiltin {
             Self::Task(TaskControlKind::Wait) => crate::task_control::wait_definition(),
             Self::Task(TaskControlKind::Query) => crate::task_control::query_definition(),
             Self::Task(TaskControlKind::Cancel) => crate::task_control::cancel_definition(),
-            Self::Note(kind) => {
-                ToolDefinition::json(kind.name(), kind.description(), kind.input_schema())
-                    .expect("valid tool definition")
-                    .with_output_schema(kind.output_schema())
-                    .expect("static session note output schema")
-            }
+            Self::Note(kind) => kind.declaration(),
         }
     }
 }

@@ -37,32 +37,25 @@ void _push(ControlledAcpObservation source, AcpSessionFrameView frame) {
   }
 }
 
-AcpEventFrameView _update(AcpSessionUpdateView update) => AcpEventFrameView(
-  AcpUpdateEventView(
-    AcpSessionNotificationView(sessionId: acpRemoteFixture, update: update),
-  ),
-);
+AcpEventFrameView _page(Iterable<AcpEntryChangeView> changes) =>
+    AcpEventFrameView(AcpEntryPageEventView(changes));
 
-Iterable<AcpSessionUpdateView> _turns(int from, int to) sync* {
+Iterable<AcpEntryChangeView> _turns(int from, int to) sync* {
   for (var turn = from; turn < to; turn++) {
-    yield AcpUserMessageChunkView(
-      AcpContentChunkView(content: AcpTextContentView(text: '问题 $turn')),
-    );
-    yield AcpAgentMessageChunkView(
-      AcpContentChunkView(content: AcpTextContentView(text: '回答 $turn')),
-    );
+    yield acpTextEntry(turn * 2, '问题 $turn', kind: AcpEntryKindView.user);
+    yield acpTextEntry(turn * 2 + 1, '回答 $turn');
   }
 }
 
-AcpToolCallSessionUpdateView _tool(String title) =>
-    AcpToolCallSessionUpdateView(
-      AcpToolCallView(
-        toolCallId: AcpToolCallId(title),
-        title: title,
-        kind: AcpToolKindView.execute,
-        status: AcpToolCallStatusView.completed,
-      ),
-    );
+AcpToolEntryChangeView _tool(String title) => AcpToolEntryChangeView(
+  index: 0,
+  call: AcpToolCallView(
+    toolCallId: AcpToolCallId(title),
+    title: title,
+    kind: AcpToolKindView.execute,
+    status: AcpToolCallStatusView.completed,
+  ),
+);
 
 List<String> _rowIds(WidgetTester tester) => tester
     .widget<AcpConversationContentView>(find.byType(AcpConversationContentView))
@@ -97,7 +90,7 @@ void main() {
   for (final input in ['拖动', '滚轮']) {
     testWidgets('ACP $input 向上翻页时加载旧消息并保留阅读位置', (tester) async {
       final harness = await AcpComponentHarness.create(
-        updates: _turns(0, 22).toList(),
+        entries: _turns(0, 22).toList(),
       );
       addTearDown(() => harness.close(tester));
       await tester.pumpWidget(
@@ -199,9 +192,7 @@ void main() {
     expect(owner.state.ready, isFalse);
 
     Future<void> replay(int from, int to) async {
-      for (final update in _turns(from, to)) {
-        _push(source, _update(update));
-      }
+      _push(source, _page(_turns(from, to)));
       await pumpClientUntil(
         tester,
         () => owner.state.content.length == to * 2,
@@ -240,10 +231,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(_rowIds(tester).first, readingBoundary);
     expect(_rowIds(tester).last, 'thread:89');
+    _push(source, _page(_turns(45, 46)));
+    await pumpClientUntil(
+      tester,
+      () => owner.state.content.length == 92,
+      'ACP live updates after replay',
+    );
+    await tester.pumpAndSettle();
+    expect(_rowIds(tester).first, readingBoundary);
+    expect(_rowIds(tester).last, 'thread:91');
+  });
+
+  testWidgets('同一助手条目按 Rust 的正文和思考分段显示', (tester) async {
+    final harness = await AcpComponentHarness.create(
+      entries: [
+        acpTextEntry(0, '正文前段'),
+        acpTextEntry(0, '思考片段', part: 1, kind: AcpEntryKindView.thought),
+        acpTextEntry(0, '正文后段', part: 2),
+      ],
+    );
+    addTearDown(() => harness.close(tester));
+    await tester.pumpWidget(
+      harness.scope(const AcpTimelineConnector(threadId: 'thread')),
+    );
+    await tester.pumpAndSettle();
+    final rows = _rowIds(tester);
+    expect(rows, hasLength(3));
+    expect(rows.first, 'thread:0');
+    expect(rows.last, 'thread:0:2');
+    expect(find.text('正文前段'), findsOneWidget);
+    expect(find.text('正文后段'), findsOneWidget);
+    await tester.tap(find.byType(TimelineActivityRow).first);
+    await tester.pumpAndSettle();
+    expect(find.text('思考片段'), findsWidgets);
+    harness.entry(acpTextEntry(0, '继续', part: 2));
+    harness.entry(acpTextEntry(0, '继续', part: 2));
+    await tester.pumpAndSettle();
+    expect(_rowIds(tester), rows);
+    expect(find.text('正文后段继续继续'), findsOneWidget);
+    expect(harness.owner.state.content, hasLength(1));
   });
 
   testWidgets('ACP 过程组在同实例重新观察时保留展开，冷替换从折叠开始', (tester) async {
-    final harness = await AcpComponentHarness.create(updates: [_tool('原工具')]);
+    final harness = await AcpComponentHarness.create(entries: [_tool('原工具')]);
     final visible = ValueNotifier(true);
     addTearDown(visible.dispose);
     addTearDown(() => harness.close(tester));
@@ -281,8 +311,7 @@ void main() {
     final target = harness.owner.state.target!;
     final reattached = ControlledAcpObservation([
       AcpAcceptedFrameView(target: target, hasObservation: true),
-      _ready,
-      _settled,
+      _page([_tool('原工具')]),
     ]);
     final owner = await _open(
       tester,
@@ -291,6 +320,21 @@ void main() {
       target,
       const AcpRecoverIntentView(acpRemoteFixture),
     );
+    await tester.pumpAndSettle();
+    expect(owner.state.content, same(harness.owner.state.content));
+    expect(_rowIds(tester), [originalId]);
+    expect(tool, findsOneWidget);
+    _push(reattached, _ready);
+    await pumpClientUntil(tester, () => owner.state.ready, 'reattached Ready');
+    expect(owner.state.content, same(harness.owner.state.content));
+    _push(reattached, _settled);
+    await pumpClientUntil(
+      tester,
+      () => !owner.state.openPending,
+      'reattached Settled',
+    );
+    expect(owner.state.content, isNot(same(harness.owner.state.content)));
+    expect(owner.state.content, hasLength(1));
     await tester.pumpAndSettle();
     visible.value = false;
     await tester.pumpAndSettle();
@@ -310,7 +354,7 @@ void main() {
       AcpAcceptedFrameView(target: replacementTarget, hasObservation: true),
       _initialized,
       _settled,
-      _update(_tool('新工具')),
+      _page([_tool('新工具')]),
     ]);
     final replacementOwner = await _open(
       tester,

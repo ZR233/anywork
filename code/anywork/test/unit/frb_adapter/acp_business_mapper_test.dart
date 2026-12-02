@@ -80,6 +80,14 @@ void expectMeta(AcpJsonObject? value) =>
     expect((value!.values['key'] as AcpJsonString).value, 'value');
 
 void main() {
+  test('host prompt admission preserves both parts of the SDK run ID', () {
+    final started = event(
+      b.BridgeAcpSessionEvent.hostPromptStarted(run: run),
+    ) as AcpHostPromptStartedEventView;
+    expect(started.run.instance, maxU64 - BigInt.one);
+    expect(started.run.sequence, maxU64 - BigInt.two);
+  });
+
   test(
     'structured JSON preserves signed/unsigned boundaries and nested values',
     () {
@@ -624,17 +632,117 @@ void main() {
       expectMeta(ready.response.modes!.availableModes.single.meta);
       expectMeta(ready.response.meta);
       final update = event(
-        const b.BridgeAcpSessionEvent.update(
-          update: n.BridgeAcpSessionNotification(
+        b.BridgeAcpSessionEvent.update(
+          update: const n.BridgeAcpSessionNotification(
             sessionId: b.BridgeAcpRemoteSessionId(value: 'remote'),
-            update: n.BridgeAcpSessionUpdate.agentMessageChunk(chunk: chunk),
+            update: n.BridgeAcpSessionUpdate.sessionInfo(
+              title: n.BridgeAcpStringField.value(value: 'Control'),
+              updatedAt: n.BridgeAcpStringField.undefined(),
+            ),
             meta: meta,
           ),
+          textPerformance: b.BridgeAcpTextPerformance(
+            estimatedOutputTokens: BigInt.from(7),
+            responseMillis: BigInt.from(123),
+          ),
+          textPerformanceRun: run,
         ),
       ) as AcpUpdateEventView;
       expect(update.update.sessionId.value, 'remote');
-      expect(update.update.update, isA<AcpAgentMessageChunkView>());
+      expect(update.update.update, isA<AcpSessionInfoUpdateView>());
       expectMeta(update.update.meta);
+      expect(update.textPerformance!.estimatedOutputTokens, 7);
+      expect(update.textPerformance!.responseMillis, 123);
+      expect(update.textPerformanceRun!.instance, run.instance);
+      final performance = event(
+        b.BridgeAcpSessionEvent.textPerformance(
+          performance: b.BridgeAcpTextPerformance(
+            estimatedOutputTokens: BigInt.from(11),
+            responseMillis: BigInt.from(456),
+          ),
+          run: run,
+        ),
+      ) as AcpTextPerformanceEventView;
+      expect(performance.performance.estimatedOutputTokens, 11);
+      expect(performance.performance.responseMillis, 456);
+      expect(performance.run.sequence, run.sequence);
+      final page = event(
+        b.BridgeAcpSessionEvent.entryPage(
+          changes: [
+            b.BridgeAcpEntryChange.message(
+              index: BigInt.from(9),
+              part_: BigInt.from(2),
+              kind: b.BridgeAcpEntryKind.user,
+              operationId: 'composer-operation',
+              chunks: const [chunk],
+            ),
+            b.BridgeAcpEntryChange.message(
+              index: BigInt.from(10),
+              part_: BigInt.zero,
+              kind: b.BridgeAcpEntryKind.text,
+              chunks: const [chunk],
+            ),
+            b.BridgeAcpEntryChange.message(
+              index: BigInt.from(10),
+              part_: BigInt.one,
+              kind: b.BridgeAcpEntryKind.thought,
+              chunks: const [chunk],
+            ),
+            b.BridgeAcpEntryChange.tool(
+              index: BigInt.from(11),
+              call: const n.BridgeAcpToolCall(
+                toolCallId: 'entry-tool',
+                title: 'Read',
+                name: 'read_file',
+                kind: n.BridgeAcpToolKind.read,
+                status: n.BridgeAcpToolStatus.completed,
+                content: [],
+                locations: [],
+                meta: meta,
+              ),
+            ),
+            b.BridgeAcpEntryChange.other(
+              index: BigInt.from(12),
+              update: const n.BridgeAcpSessionUpdate.notice(
+                severity: n.BridgeAcpNoticeSeverity.warning(),
+                title: 'Updated',
+                description: 'details',
+                meta: meta,
+              ),
+            ),
+          ],
+        ),
+      ) as AcpEntryPageEventView;
+      expect(page.changes.map((value) => value.index), [9, 10, 10, 11, 12]);
+      final messages = page.changes
+          .whereType<AcpMessageEntryChangeView>()
+          .toList();
+      expect(messages.map((value) => value.part), [2, 0, 1]);
+      expect(messages.map((value) => value.kind), [
+        AcpEntryKindView.user,
+        AcpEntryKindView.text,
+        AcpEntryKindView.thought,
+      ]);
+      expect(messages.map((value) => value.operationId), [
+        'composer-operation',
+        null,
+        null,
+      ]);
+      expect(messages.first.chunks.single.messageId!.value, 'message');
+      expectMeta(messages.first.chunks.single.meta);
+      final entryTool = page.changes[3] as AcpToolEntryChangeView;
+      expect(entryTool.call.toolCallId.value, 'entry-tool');
+      expect(entryTool.call.name, 'read_file');
+      expectMeta(entryTool.call.meta);
+      expect(
+        (page.changes.last as AcpOtherEntryChangeView).update,
+        isA<AcpNoticeView>(),
+      );
+      final other =
+          (page.changes.last as AcpOtherEntryChangeView).update
+              as AcpNoticeView;
+      expect(other.title, 'Updated');
+      expectMeta(other.meta);
       expect(
         (event(
           const b.BridgeAcpSessionEvent.failed(failure: failure),
@@ -756,6 +864,67 @@ void main() {
             .error
             .rpcCode,
         -32001,
+      );
+    },
+  );
+
+  test(
+    'entry positions reject negative, u64 overflow and lossy int conversion',
+    () {
+      AcpEntryPageEventView message(BigInt index, BigInt part) => event(
+        b.BridgeAcpSessionEvent.entryPage(
+          changes: [
+            b.BridgeAcpEntryChange.message(
+              index: index,
+              part_: part,
+              kind: b.BridgeAcpEntryKind.text,
+              chunks: const [chunk],
+            ),
+          ],
+        ),
+      ) as AcpEntryPageEventView;
+
+      final exact = message(BigInt.from(9007199254740991), BigInt.zero);
+      expect(exact.changes.single.index, 9007199254740991);
+      for (final invalid in [-BigInt.one, BigInt.one << 63, maxU64]) {
+        expect(() => message(invalid, BigInt.zero), throwsRangeError);
+        expect(() => message(BigInt.zero, invalid), throwsRangeError);
+      }
+      expect(
+        () => event(
+          b.BridgeAcpSessionEvent.entryPage(
+            changes: [
+              b.BridgeAcpEntryChange.tool(
+                index: maxU64,
+                call: const n.BridgeAcpToolCall(
+                  toolCallId: 'tool',
+                  title: 'Read',
+                  kind: n.BridgeAcpToolKind.read,
+                  status: n.BridgeAcpToolStatus.completed,
+                  content: [],
+                  locations: [],
+                ),
+              ),
+            ],
+          ),
+        ),
+        throwsRangeError,
+      );
+      expect(
+        () => event(
+          b.BridgeAcpSessionEvent.entryPage(
+            changes: [
+              b.BridgeAcpEntryChange.other(
+                index: maxU64,
+                update: const n.BridgeAcpSessionUpdate.notice(
+                  severity: n.BridgeAcpNoticeSeverity.warning(),
+                  title: 'Notice',
+                ),
+              ),
+            ],
+          ),
+        ),
+        throwsRangeError,
       );
     },
   );

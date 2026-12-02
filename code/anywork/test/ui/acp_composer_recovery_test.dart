@@ -138,7 +138,7 @@ void main() {
     );
   });
 
-  testWidgets('断连保留草稿，原发送动作恢复一次，组件继续观察替代 owner', (tester) async {
+  testWidgets('观察失效保留草稿，原发送动作恢复一次，组件继续观察替代 owner', (tester) async {
     final h = await AcpComponentHarness.create();
     addTearDown(() => h.close(tester));
     h.graph.accountDomains.adoptOwnerEpoch('composer-recovery');
@@ -183,7 +183,7 @@ void main() {
     h.emit(const AcpGapEventView(AcpObservationGapView.disconnected));
     await pumpClientFuture(
       tester,
-      h.owner.source.waitFor((state) => state.disconnected),
+      h.owner.source.waitFor((state) => state.observationEnded),
       'original ACP observation gap',
     );
     await tester.pumpWidget(

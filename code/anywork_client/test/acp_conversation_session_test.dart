@@ -53,11 +53,24 @@ AcpSessionFrameView _update(AcpSessionUpdateView update) => _event(
     AcpSessionNotificationView(sessionId: _remote, update: update),
   ),
 );
-AcpSessionFrameView _text(String text) => _update(
-  AcpAgentMessageChunkView(
-    AcpContentChunkView(content: AcpTextContentView(text: text)),
-  ),
+AcpSessionFrameView _page(Iterable<AcpEntryChangeView> changes) =>
+    _event(AcpEntryPageEventView(changes));
+
+AcpMessageEntryChangeView _message(
+  int index,
+  String text, {
+  AcpEntryKindView kind = AcpEntryKindView.text,
+  int part = 0,
+  String? operationId,
+}) => AcpMessageEntryChangeView(
+  index: index,
+  part: part,
+  kind: kind,
+  operationId: operationId,
+  chunks: [AcpContentChunkView(content: AcpTextContentView(text: text))],
 );
+
+AcpSessionFrameView _text(String text) => _page([_message(0, text)]);
 AcpSessionFrameView _timedText(
   String text,
   AcpTextPerformanceView performance, {
@@ -208,13 +221,7 @@ void main() {
     final failed = expectLater(sending, throwsA(isA<AcpBusinessFailureView>()));
     _push(
       source,
-      _update(
-        const AcpUserMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: 'original peer fact'),
-          ),
-        ),
-      ),
+      _page([_message(0, 'original peer fact', kind: AcpEntryKindView.user)]),
     );
     await owner.source.waitFor(
       (state) => state.content.whereType<AcpConversationMessageItem>().any(
@@ -257,11 +264,14 @@ void main() {
     );
     _push(
       source,
-      _update(
-        const AcpUserMessageChunkView(
-          AcpContentChunkView(content: AcpTextContentView(text: 'peer echo')),
+      _page([
+        _message(
+          0,
+          'peer echo',
+          kind: AcpEntryKindView.user,
+          operationId: 'in-flight',
         ),
-      ),
+      ]),
     );
     await owner.source.waitFor(
       (state) => state.content.whereType<AcpConversationMessageItem>().any(
@@ -375,7 +385,7 @@ void main() {
 
   for (final receiptFirst in [true, false]) {
     test(
-      'Composer reconciles ${receiptFirst ? 'receipt before echo' : 'echo before receipt'} without duplicating cards',
+      'Composer reconciles ${receiptFirst ? 'receipt before entry' : 'entry before receipt'} without duplicating cards',
       () async {
         final source = ControlledAcpObservation([
           _accepted,
@@ -430,31 +440,53 @@ void main() {
         if (receiptFirst) {
           receipt();
           await sending;
+          // Preparation cleanup arriving after the receipt must keep the row.
+          owner.settleCancelledComposer('operation-7');
+          final admitted =
+              owner.state.content.single as AcpConversationMessageItem;
+          expect(admitted.run, _run);
+          expect(
+            admitted.submittedAttachments.single.filename,
+            'sanitized.png',
+          );
         }
+        // An unrelated entry can be delivered after local submission. Equal
+        // text and arrival order are insufficient to bind it to the draft.
         _push(
           source,
-          _update(
-            const AcpUserMessageChunkView(
-              AcpContentChunkView(
-                content: AcpTextContentView(text: 'peer host instructions'),
-              ),
+          _page([_message(0, 'original', kind: AcpEntryKindView.user)]),
+        );
+        await owner.source.waitFor((state) => state.content.length == 2);
+        final annotated = AcpContentChunkView(
+          content: AcpTextContentView(
+            text: 'peer host instructions',
+            annotations: AcpAnnotationsView(
+              audience: [AcpContentRoleView.assistant],
             ),
           ),
+        );
+        _push(
+          source,
+          _page([
+            AcpMessageEntryChangeView(
+              index: 1,
+              part: 0,
+              kind: AcpEntryKindView.user,
+              operationId: 'operation-7',
+              chunks: [annotated],
+            ),
+          ]),
         );
         await owner.source.waitFor(
-          (state) => state.content.whereType<AcpConversationMessageItem>().any(
-            (item) => item.chunks.isNotEmpty,
-          ),
+          (state) => (state.content.last as AcpConversationMessageItem)
+              .chunks
+              .isNotEmpty,
         );
         _push(
           source,
-          _update(
-            const AcpUserMessageChunkView(
-              AcpContentChunkView(
-                content: AcpTextContentView(text: 'peer attachment context'),
-              ),
-            ),
-          ),
+          _page([
+            _message(1, 'peer attachment context', kind: AcpEntryKindView.user),
+          ]),
         );
         await owner.source.waitFor(
           (state) => state.content.whereType<AcpConversationMessageItem>().any(
@@ -465,10 +497,15 @@ void main() {
           receipt();
           await sending;
         }
-        final item = owner.state.content
-            .whereType<AcpConversationMessageItem>()
-            .single;
+        final rows = owner.state.content
+            .whereType<AcpConversationMessageItem>();
+        expect(rows, hasLength(2));
+        expect(rows.first.operationId, isNull);
+        expect(rows.first.submittedContent, isNull);
+        final item = rows.last;
+        expect(item.operationId, 'operation-7');
         expect(item.chunks, hasLength(2));
+        expect(item.chunks.first, same(annotated));
         expect(
           (item.submittedContent!.single as AcpTextContentView).text,
           'original',
@@ -487,6 +524,69 @@ void main() {
       },
     );
   }
+
+  test(
+    'late local receipt cannot change a cold instance displaying peer history',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final receipt = Completer<AcpComposerReceipt>();
+      final port = _port(source)..composerResult = receipt;
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final old = await _open(client);
+      final sending = old.submitComposer('pending', 'local body', const []);
+      _push(
+        source,
+        _event(const AcpGapEventView(AcpObservationGapView.disconnected)),
+      );
+      await old.source.waitFor((state) => state.observationEnded);
+
+      final target = AcpSessionTargetView(
+        sessionId: _target.sessionId,
+        agentId: _target.agentId,
+        threadId: _target.threadId,
+        instance: _target.instance + BigInt.one,
+      );
+      port.sources.add(
+        ControlledAcpObservation([
+          AcpAcceptedFrameView(target: target, hasObservation: true),
+          _page([_message(0, 'peer replay', kind: AcpEntryKindView.user)]),
+          _ready(),
+          _settled,
+        ]),
+      );
+      final current = await client.openConversation(
+        OpenAcpSessionRequestView(
+          accountId: _request.accountId,
+          expectedConnectionRevision: _request.expectedConnectionRevision,
+          workspaceId: _request.workspaceId,
+          threadId: _request.threadId,
+          intent: const AcpRecoverIntentView(_remote),
+        ),
+      );
+      await current.source.waitFor(
+        (state) => state.ready && !state.openPending,
+      );
+      final beforeReceipt = current.state.content;
+      final result = AcpComposerReceipt(
+        operationId: 'pending',
+        targetInstance: _target.instance,
+        run: _run,
+        submittedPresentation: const [],
+      );
+      receipt.complete(result);
+      expect(await sending, same(result));
+      expect(current.state.target, target);
+      expect(current.state.content, same(beforeReceipt));
+      expect(current.state.activeRun, isNull);
+      final peer = beforeReceipt.single as AcpConversationMessageItem;
+      expect(peer.submittedContent, isNull);
+      expect(
+        (peer.chunks.single.content as AcpTextContentView).text,
+        'peer replay',
+      );
+    },
+  );
 
   test('host skills follow the resident baseline and live updates', () async {
     final source = ControlledAcpObservation([
@@ -638,7 +738,8 @@ void main() {
       source,
       _event(AcpGapEventView(AcpObservationGapView.windowExceeded)),
     );
-    final gap = await owner.source.waitFor((state) => state.disconnected);
+    final gap = await owner.source.waitFor((state) => state.observationEnded);
+    expect(gap.disconnected, isFalse);
     expect(gap.textPerformance, finalSample);
     expect(gap.measuredTokensPerSecond, 150);
     expect(gap.metricsLive, isFalse);
@@ -778,6 +879,7 @@ void main() {
       final source = ControlledAcpObservation([
         _accepted,
         _update(report),
+        _page([AcpOtherEntryChangeView(index: 0, update: report)]),
         _ready(),
         _settled,
       ]);
@@ -833,7 +935,7 @@ void main() {
     final page = owner.source.watch((_) {});
     page.cancel();
     _push(source, _text('unrelated content'));
-    await owner.source.waitFor((state) => state.content.length == 2);
+    await owner.source.waitFor((state) => state.content.length == 1);
     expect(owner.state.latestUsage?.used, BigInt.zero);
     expect(client.conversationForThread('thread'), same(owner));
     expect(source.closeSignals, 0);
@@ -874,6 +976,7 @@ void main() {
           _accepted,
           _ready(),
           _update(report),
+          _page([AcpOtherEntryChangeView(index: 0, update: report)]),
           _settled,
         ]);
         final client = AcpSessionClient(port: _port(source));
@@ -891,7 +994,8 @@ void main() {
         } else {
           source.read!.completeError(StateError('disconnected'));
         }
-        await owner.source.waitFor((state) => state.disconnected);
+        await owner.source.waitFor((state) => state.observationEnded);
+        expect(owner.state.disconnected, end == 'eof');
         expect(owner.state.metricsLive, isFalse);
         expect(owner.state.latestUsage?.used, BigInt.from(30));
         expect(owner.state.latestCost, (amount: 1.25, currency: 'USD'));
@@ -899,20 +1003,6 @@ void main() {
           (owner.state.content.single as AcpConversationUpdateItem).update,
           same(report),
         );
-        if (end == 'gap') {
-          final later = AcpUsageUpdateView(
-            used: BigInt.from(88),
-            size: BigInt.from(100),
-          );
-          _push(source, _update(later));
-          await owner.source.waitFor((state) => state.content.length == 2);
-          expect(
-            owner.state.latestUsage?.used,
-            BigInt.from(30),
-            reason:
-                'A later frame cannot mutate metrics after lost observation',
-          );
-        }
       },
     );
   }
@@ -953,125 +1043,157 @@ void main() {
     expect(first.state.latestUsage, isNotNull);
   });
 
-  test('formal user echo replaces only the current provisional input and keeps replay and repeated turns', () async {
-    final replay = const AcpContentChunkView(
-      content: AcpTextContentView(text: 'question'),
-      messageId: AcpMessageId('replayed'),
+  test('pure text performance keeps the entry snapshot unchanged', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final client = AcpSessionClient(port: _port(source));
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    await owner.send(_input);
+    _push(source, _page([_message(0, 'body')]));
+    final before = await owner.source.waitFor(
+      (state) => state.content.isNotEmpty,
     );
-    final source = ControlledAcpObservation([
-      _accepted,
-      _update(AcpUserMessageChunkView(replay)),
-      _ready(),
-      _settled,
-    ]);
-    final port = _port(source)..promptResult = Completer<AcpRunIdView>();
+    const performance = (estimatedOutputTokens: 12, responseMillis: 100);
+    _push(
+      source,
+      _event(AcpTextPerformanceEventView(performance: performance, run: _run)),
+    );
+    final after = await owner.source.waitFor(
+      (state) => state.textPerformance == performance,
+    );
+    expect(after.content, same(before.content));
+    expect(after.activeRun, _run);
+    expect(after.lastCompleted, isNull);
+  });
+
+  test('send and raw updates leave entries to the session', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final port = _port(source);
     final client = AcpSessionClient(port: port);
     addTearDown(client.dispose);
     final owner = await _open(client);
-    final sending = owner.send(_input);
-    expect(
-      owner.state.content.whereType<AcpConversationMessageItem>(),
-      hasLength(2),
-    );
-    _push(source, _update(AcpAvailableCommandsUpdateView(commands: const [])));
-    await owner.source.waitFor(
-      (state) => state.content.last is AcpConversationUpdateItem,
-    );
-    final first = AcpContentChunkView(
-      content: const AcpTextContentView(text: 'ques'),
-      messageId: const AcpMessageId('official'),
-      meta: AcpJsonObject({'original': const AcpJsonString('metadata')}),
-    );
-    const second = AcpContentChunkView(
-      content: AcpTextContentView(text: 'tion'),
-      messageId: AcpMessageId('official'),
-    );
-    _push(source, _update(AcpUserMessageChunkView(first)));
-    _push(source, _update(const AcpUserMessageChunkView(second)));
-    await owner.source.waitFor((state) {
-      final last = state.content.last;
-      return last is AcpConversationMessageItem && last.chunks.length == 2;
-    });
-    final users = owner.state.content
-        .whereType<AcpConversationMessageItem>()
-        .toList();
-    expect(users, hasLength(2));
-    expect(users.first.chunks.single, same(replay));
-    expect(users.first.submittedContent, isNull);
-    expect(users.last.chunks, [same(first), same(second)]);
-    expect(users.last.submittedContent, [same(_input.single)]);
-    port.promptResult!.complete(_run);
-    expect(await sending, _run);
-    _push(source, _text('answer'));
-    _push(source, _event(AcpCompletedEventView(_completion(_run))));
-    await owner.source.waitFor((state) => state.lastCompleted != null);
-    port
-      ..promptResult = null
-      ..run = _nextRun;
     await owner.send(_input);
-    _push(source, _text('answer again without echo'));
-    await owner.source.waitFor(
-      (state) =>
-          state.content.last is AcpConversationMessageItem &&
-          (state.content.last as AcpConversationMessageItem).kind ==
-              AcpConversationMessageKind.assistant,
+    expect(owner.state.content, isEmpty);
+    _push(
+      source,
+      _update(
+        const AcpUserMessageChunkView(
+          AcpContentChunkView(
+            content: AcpTextContentView(text: 'raw control payload'),
+          ),
+        ),
+      ),
     );
-    final repeated = owner.state.content
-        .whereType<AcpConversationMessageItem>()
-        .where((item) => item.kind == AcpConversationMessageKind.user)
-        .toList();
-    expect(repeated, hasLength(3));
-    expect(repeated.last.chunks.single.content, same(_input.single));
+    _push(source, _event(AcpActiveSkillsUpdatedEventView(['barrier'])));
+    await owner.source.waitFor((state) => state.activeSkills.isNotEmpty);
+    expect(owner.state.content, isEmpty);
+    _push(
+      source,
+      _page([_message(0, 'question', kind: AcpEntryKindView.user)]),
+    );
+    await owner.source.waitFor((state) => state.content.isNotEmpty);
+    expect(
+      (owner.state.content.single as AcpConversationMessageItem)
+          .chunks
+          .single
+          .content,
+      isA<AcpTextContentView>().having((text) => text.text, 'text', 'question'),
+    );
   });
 
-  for (final boundary in ['response', 'completion', 'failure']) {
-    test(
-      'later user updates cannot retire a local input after $boundary',
-      () async {
-        final source = ControlledAcpObservation([
-          _accepted,
-          _ready(),
-          _settled,
-        ]);
-        final port = _port(source);
-        final client = AcpSessionClient(port: port);
-        addTearDown(client.dispose);
-        final owner = await _open(client);
-        if (boundary == 'failure') {
-          port.commandError = StateError('rejected prompt');
-          await expectLater(owner.send(_input), throwsStateError);
-        } else {
-          await owner.send(_input);
-          if (boundary == 'response') {
-            _push(source, _text('response'));
-            await owner.source.waitFor((state) => state.content.length == 2);
-          } else {
-            _push(source, _event(AcpCompletedEventView(_completion(_run))));
-            await owner.source.waitFor((state) => state.lastCompleted != null);
-          }
-        }
-        const later = AcpContentChunkView(
-          content: AcpTextContentView(text: 'another user message'),
-          messageId: AcpMessageId('later'),
-        );
-        _push(source, _update(const AcpUserMessageChunkView(later)));
-        await owner.source.waitFor((state) {
-          final last = state.content.last;
-          return last is AcpConversationMessageItem &&
-              identical(last.chunks.last, later);
-        });
-        final users = owner.state.content
-            .whereType<AcpConversationMessageItem>()
-            .where((item) => item.kind == AcpConversationMessageKind.user)
-            .toList();
-        expect(users, hasLength(2));
-        expect(users.first.chunks.single.content, same(_input.single));
-        expect(users.first.submittedContent, [same(_input.single)]);
-        expect(users.last.chunks.single, same(later));
-        expect(users.last.submittedContent, isNull);
-      },
+  test('reattachment carries the real completed run without changing the active run or splitting its text', () async {
+    final first = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final port = _port(first);
+    final client = AcpSessionClient(port: port);
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    _push(first, _event(const AcpGapEventView(AcpObservationGapView.encoding)));
+    await owner.source.waitFor((state) => state.observationEnded);
+
+    final prefix = _message(0, 'prefix ');
+    final completed = _completion(_run);
+    final replacement = ControlledAcpObservation([
+      AcpAcceptedFrameView(
+        target: _target,
+        hasObservation: true,
+        activeRun: _nextRun,
+        infoSnapshot: AcpSessionInfoSnapshotView(
+          completedTurns: 1,
+          updatedAt: 1,
+        ),
+      ),
+      _page([prefix]),
+      _event(AcpCompletedEventView(completed)),
+      _ready(),
+      _settled,
+    ]);
+    port.sources.add(replacement);
+    final attached = await client.openConversation(
+      OpenAcpSessionRequestView(
+        accountId: _request.accountId,
+        expectedConnectionRevision: _request.expectedConnectionRevision,
+        workspaceId: _request.workspaceId,
+        threadId: _request.threadId,
+        intent: const AcpRecoverIntentView(_remote),
+      ),
     );
-  }
+    await attached.source.waitFor((state) => state.ready && !state.openPending);
+    final baseline = attached.state;
+    expect(baseline.lastCompleted, same(completed));
+    expect(baseline.activeRun, _nextRun);
+    expect(baseline.completedTurns, 1);
+
+    _push(
+      replacement,
+      _timedText('suffix', (
+        estimatedOutputTokens: 12,
+        responseMillis: 200,
+      ), run: _nextRun),
+    );
+    _push(replacement, _page([_message(0, 'suffix')]));
+    _push(replacement, _event(AcpCompletedEventView(completed)));
+    _push(replacement, _event(AcpActiveSkillsUpdatedEventView(['marker'])));
+    final live = await attached.source.waitFor(
+      (state) => state.activeSkills.isNotEmpty,
+    );
+    expect(live.activeRun, _nextRun);
+    expect(live.lastCompleted, same(completed));
+    expect(live.completedTurns, 1);
+    expect(
+      (live.content.single as AcpConversationMessageItem).chunks.map(
+        (chunk) => (chunk.content as AcpTextContentView).text,
+      ),
+      ['prefix ', 'suffix'],
+    );
+    expect(
+      (baseline.content.single as AcpConversationMessageItem).chunks,
+      hasLength(1),
+    );
+    _push(
+      replacement,
+      _page([for (var i = 1; i <= 130; i++) _message(0, '!')]),
+    );
+    final extended = await attached.source.waitFor(
+      (state) =>
+          (state.content.single as AcpConversationMessageItem)
+              .parts
+              .single
+              .chunks
+              .length ==
+          132,
+    );
+    final output = extended.content.single as AcpConversationMessageItem;
+    final outputChunks = output.parts.single.chunks;
+    expect(output.chunks, hasLength(132));
+    expect((outputChunks[64].content as AcpTextContentView).text, '!');
+    expect(() => outputChunks[64] = outputChunks.first, throwsUnsupportedError);
+    expect(() => extended.content.clear(), throwsUnsupportedError);
+    expect(
+      (live.content.single as AcpConversationMessageItem).chunks,
+      hasLength(2),
+    );
+    expect(port.calls.map((call) => call.$1), ['open', 'open']);
+  });
 
   test(
     'one owner and shared admission return before replay and Settled',
@@ -1089,19 +1211,64 @@ void main() {
       expect(owner.state.target, same(_target));
       expect(client.conversationForThread('thread'), same(owner));
       expect(await client.openConversation(_request), same(owner));
-      _push(source, _text('load before settled'));
-      await owner.source.waitFor((s) => s.content.isNotEmpty);
+      final published = <List<AcpConversationContentItem>>[];
+      final watch = owner.source.watch((s) => published.add(s.content));
+      addTearDown(watch.cancel);
+      _push(
+        source,
+        _page([for (var i = 0; i < 70; i++) _message(i, 'part $i')]),
+      );
+      final firstPage = await owner.source.waitFor(
+        (s) => s.content.length == 70,
+      );
       expect(owner.state.openPending, isTrue);
       expect(owner.state.history, AcpConversationHistory.loadReplay);
+      expect(published, [same(firstPage.content)]);
+      _push(
+        source,
+        _page([_message(69, ' continued'), _message(70, 'part 70')]),
+      );
+      final secondPage = await owner.source.waitFor(
+        (s) => s.content.length == 71,
+      );
+      final messages = secondPage.content.cast<AcpConversationMessageItem>();
+      expect(
+        messages.map(
+          (item) => (item.chunks.first.content as AcpTextContentView).text,
+        ),
+        List.generate(71, (i) => 'part $i'),
+      );
+      expect(
+        messages[69].chunks.map(
+          (chunk) => (chunk.content as AcpTextContentView).text,
+        ),
+        ['part 69', ' continued'],
+      );
+      expect(
+        (firstPage.content.last as AcpConversationMessageItem).chunks,
+        hasLength(1),
+      );
+      expect(published, [same(firstPage.content), same(secondPage.content)]);
       _push(source, _ready());
       await owner.source.waitFor((s) => s.ready);
       _push(source, _settled);
       await owner.source.waitFor((s) => !s.openPending);
       expect(port.calls.map((c) => c.$1), ['open']);
-      final watch = owner.source.watch((_) {});
       watch.cancel();
-      _push(source, _text('continues without page'));
-      await owner.source.waitFor((s) => s.content.length == 2);
+      _push(source, _page([_message(71, 'new turn after Ready')]));
+      await owner.source.waitFor((s) => s.content.length == 72);
+      _push(source, _page([_message(71, ' continues live')]));
+      final live = await owner.source.waitFor((s) {
+        final last = s.content.last as AcpConversationMessageItem;
+        return last.chunks.length == 2;
+      });
+      expect(live.content, hasLength(72));
+      expect(
+        (live.content.last as AcpConversationMessageItem).chunks.map(
+          (chunk) => (chunk.content as AcpTextContentView).text,
+        ),
+        ['new turn after Ready', ' continues live'],
+      );
       expect(source.closeSignals, 0);
     },
   );
@@ -1174,83 +1341,85 @@ void main() {
     },
   );
 
-  test(
-    'chunks group only adjacent roles and tool patches replace by original ID',
-    () async {
-      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
-      final client = AcpSessionClient(port: _port(source));
-      addTearDown(client.dispose);
-      final owner = await _open(client);
-      final frames = [
-        _text('a'),
-        _event(AcpActiveSkillsUpdatedEventView(['test-quality'])),
-        _text('b'),
-        _update(
-          const AcpAgentThoughtChunkView(
-            AcpContentChunkView(content: AcpTextContentView(text: 'think')),
-          ),
+  test('entry pages apply explicit parts, duplicate blocks and complete tool replacements by position', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final client = AcpSessionClient(port: _port(source));
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    const duplicate = AcpContentChunkView(
+      content: AcpTextContentView(text: 'duplicate'),
+    );
+    final firstTool = AcpToolCallView(
+      toolCallId: const AcpToolCallId('same-id'),
+      title: 'first',
+      kind: AcpToolKindView.read,
+      status: AcpToolCallStatusView.inProgress,
+      rawOutput: const AcpJsonString('old'),
+    );
+    final finalTool = AcpToolCallView(
+      toolCallId: const AcpToolCallId('same-id'),
+      title: 'complete',
+      kind: AcpToolKindView.read,
+      status: AcpToolCallStatusView.completed,
+    );
+    _push(
+      source,
+      _page([
+        _message(0, 'thought', kind: AcpEntryKindView.thought),
+        _message(0, 'text', part: 1),
+        AcpToolEntryChangeView(index: 1, call: firstTool),
+        AcpToolEntryChangeView(index: 2, call: firstTool),
+      ]),
+    );
+    final initial = await owner.source.waitFor(
+      (state) => state.content.length == 3,
+    );
+    _push(
+      source,
+      _page([
+        AcpMessageEntryChangeView(
+          index: 0,
+          part: 1,
+          kind: AcpEntryKindView.text,
+          chunks: [duplicate, duplicate],
         ),
-        _text('c'),
-        _update(
-          AcpToolCallSessionUpdateView(
-            AcpToolCallView(
-              toolCallId: const AcpToolCallId('tool'),
-              title: 'Read file',
-              kind: AcpToolKindView.read,
-              status: AcpToolCallStatusView.pending,
-              rawInput: const AcpJsonString('input'),
+        _message(0, 'another thought', part: 2, kind: AcpEntryKindView.thought),
+        AcpToolEntryChangeView(index: 2, call: finalTool),
+        AcpOtherEntryChangeView(
+          index: 3,
+          update: const AcpNoticeView(
+            title: 'information',
+            severity: AcpNoticeSeverityView.known(
+              AcpNoticeSeverityKindView.info,
             ),
           ),
         ),
-        _text('after tool'),
-        _update(
-          AcpToolCallChangedView(
-            AcpToolCallUpdateView(
-              toolCallId: const AcpToolCallId('tool'),
-              fields: AcpToolCallUpdateFieldsView(
-                status: AcpToolCallStatusView.completed,
-                rawOutput: const AcpJsonString('result'),
-              ),
-            ),
-          ),
-        ),
-      ];
-      source.frames.addAll(frames.skip(1));
-      _push(source, frames.first);
-      await owner.source.waitFor(
-        (s) =>
-            s.content
-                .whereType<AcpConversationToolItem>()
-                .firstOrNull
-                ?.fields
-                .status ==
-            AcpToolCallStatusView.completed,
-      );
-      expect(owner.state.content.length, 5);
-      final messages = owner.state.content
-          .whereType<AcpConversationMessageItem>()
-          .toList();
-      expect(messages.map((m) => m.kind), [
-        AcpConversationMessageKind.assistant,
-        AcpConversationMessageKind.thought,
-        AcpConversationMessageKind.assistant,
-        AcpConversationMessageKind.assistant,
-      ]);
-      expect(
-        messages.first.chunks.map(
-          (c) => (c.content as AcpTextContentView).text,
-        ),
-        ['a', 'b'],
-      );
-      final tool = owner.state.content
-          .whereType<AcpConversationToolItem>()
-          .single;
-      expect(tool.toolCallId, const AcpToolCallId('tool'));
-      expect(tool.fields.title, 'Read file');
-      expect((tool.fields.rawInput as AcpJsonString).value, 'input');
-      expect((tool.fields.rawOutput as AcpJsonString).value, 'result');
-    },
-  );
+      ]),
+    );
+    final finalState = await owner.source.waitFor(
+      (state) => state.content.length == 4,
+    );
+    final message = finalState.content.first as AcpConversationMessageItem;
+    expect(message.parts.map((part) => part.kind), [
+      AcpEntryKindView.thought,
+      AcpEntryKindView.text,
+      AcpEntryKindView.thought,
+    ]);
+    expect(message.parts[1].chunks.skip(1), [same(duplicate), same(duplicate)]);
+    expect(
+      (initial.content.first as AcpConversationMessageItem).parts[1].chunks,
+      hasLength(1),
+    );
+    expect(finalState.content[1], same(initial.content[1]));
+    expect(
+      (finalState.content[2] as AcpConversationToolItem).fields.rawOutput,
+      isNull,
+    );
+    expect(
+      (finalState.content[2] as AcpConversationToolItem).fields.status,
+      AcpToolCallStatusView.completed,
+    );
+  });
 
   test('config failure retains intervening notification and blocks first send until acknowledged', () async {
     final source = ControlledAcpObservation([
@@ -1420,7 +1589,7 @@ void main() {
     );
     expect((port.calls.last.$2 as AcpInterruptRequestView).run, _run);
     _push(source, _text('tail while configuring'));
-    await owner.source.waitFor((s) => s.content.length == 2);
+    await owner.source.waitFor((s) => s.content.length == 1);
     _push(
       source,
       _event(
@@ -1455,10 +1624,99 @@ void main() {
       expect(owner.state.activeRun, _nextRun);
       expect(owner.state.lastCompleted, same(completed));
       _push(source, _text('not completion'));
-      await owner.source.waitFor((s) => s.content.length == 3);
+      await owner.source.waitFor((s) => s.content.length == 1);
       expect(owner.state.activeRun, _nextRun);
       _push(source, _event(AcpCompletedEventView(_completion(_nextRun))));
       await owner.source.waitFor((s) => s.activeRun == null);
+    },
+  );
+
+  for (final hostCompletesFirst in [false, true]) {
+    test('a delayed send receipt cannot restore a previous run '
+        '(host completion first: $hostCompletesFirst)', () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final receipt = Completer<AcpRunIdView>();
+      final port = _port(source)..promptResult = receipt;
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+
+      final sending = owner.send(_input);
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      _push(source, _event(AcpHostPromptStartedEventView(_nextRun)));
+      if (hostCompletesFirst) {
+        _push(source, _event(AcpCompletedEventView(_completion(_nextRun))));
+        await owner.source.waitFor((s) => s.lastCompleted?.run == _nextRun);
+      } else {
+        await owner.source.waitFor((s) => s.activeRun == _nextRun);
+      }
+
+      receipt.complete(_run);
+      expect(await sending, _run);
+      expect(owner.state.activeRun, hostCompletesFirst ? null : _nextRun);
+    });
+  }
+
+  test('a host prompt completion leaves a competing send pending', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final receipt = Completer<AcpRunIdView>();
+    final client = AcpSessionClient(
+      port: _port(source)..promptResult = receipt,
+    );
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+
+    final sending = owner.send(_input);
+    _push(source, _event(AcpHostPromptStartedEventView(_run)));
+    _push(source, _text('host prompt output'));
+    _push(source, _event(AcpCompletedEventView(_completion(_run))));
+    await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
+    expect(owner.state.sendPending, isTrue);
+
+    receipt.complete(_nextRun);
+    expect(await sending, _nextRun);
+    expect(owner.state.activeRun, _nextRun);
+    expect(owner.state.sendPending, isFalse);
+    _push(
+      source,
+      _page([_message(1, _input.single.text, kind: AcpEntryKindView.user)]),
+    );
+    final state = await owner.source.waitFor((s) => s.content.length == 2);
+    final echoed = state.content.last as AcpConversationMessageItem;
+    expect(echoed.kind, AcpConversationMessageKind.user);
+    expect(
+      echoed.chunks.single.content,
+      isA<AcpTextContentView>().having(
+        (chunk) => chunk.text,
+        'text',
+        _input.single.text,
+      ),
+    );
+  });
+
+  test(
+    'an old interrupt receipt keeps the next host prompt permission',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final receipt = Completer<void>();
+      final port = _port(source)..interruptResult = receipt;
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+
+      _push(source, _event(AcpHostPromptStartedEventView(_run)));
+      await owner.source.waitFor((s) => s.activeRun == _run);
+      final stopping = owner.interrupt();
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      _push(source, _event(AcpHostPromptStartedEventView(_nextRun)));
+      final permission = _permission();
+      _push(source, _event(permission));
+      await owner.source.waitFor((s) => s.pendingPermissions.isNotEmpty);
+
+      receipt.complete();
+      await stopping;
+      expect(owner.state.activeRun, _nextRun);
+      expect(owner.state.pendingPermissions, [permission]);
     },
   );
 
@@ -1511,8 +1769,9 @@ void main() {
         } else {
           source.read!.completeError(StateError('disconnected'));
         }
-        await owner.source.waitFor((s) => s.disconnected);
-        expect(owner.state.history, AcpConversationHistory.incomplete);
+        await owner.source.waitFor((s) => s.observationEnded);
+        expect(owner.state.disconnected, end == 'eof');
+        expect(owner.state.history, AcpConversationHistory.loadReplay);
         expect(owner.state.activeRun, _run);
         expect(owner.state.lastCompleted, isNull);
         await expectLater(
@@ -1688,87 +1947,102 @@ void main() {
     expect(port.calls.map((c) => c.$1), ['open']);
   });
 
-  test(
-    'Accepted infoSnapshot hydrates initial state for resident re-attach',
-    () async {
-      final snapshot = AcpSessionInfoSnapshotView(
-        usage: AcpUsageSnapshotView(
-          used: BigInt.from(48000),
-          size: BigInt.from(200000),
-          updatedAt: 1700000010,
-        ),
-        cost: const AcpCostSnapshotView(
-          amount: 0.42,
-          currency: 'USD',
-          updatedAt: 1700000011,
-        ),
-        textPerformance: const AcpTextPerformanceSnapshotView(
-          estimatedOutputTokens: 120,
-          responseMillis: 2500,
-          updatedAt: 1700000012,
-        ),
-        measuredThroughput: _measurement(_run),
-        lastStopReason: 'endTurn',
-        serverInfo: const AcpServerInfoView(
-          name: 'claude-code',
-          version: '1.4.5',
-          title: 'Claude Code',
-        ),
-        activeConfig: const [
-          AcpConfigItemSnapshotView(
-            id: 'model',
-            name: 'Model',
-            category: 'model',
-            valueId: 'sonnet',
-            valueLabel: 'Claude Sonnet',
-          ),
-        ],
-        completedTurns: 3,
-        updatedAt: 1700000012,
-      );
-      final source = ControlledAcpObservation([
-        AcpAcceptedFrameView(
-          target: _target,
-          hasObservation: false,
-          infoSnapshot: snapshot,
-        ),
-        _settled,
-      ])..eof = true;
-      final client = AcpSessionClient(port: _port(source));
-      addTearDown(client.dispose);
-      final owner = await client.openConversation(_request);
-      await owner.source.waitFor((s) => s.observationEnded);
-      expect(owner.state.metricsLive, isFalse);
-      expect(owner.state.latestUsage?.used, BigInt.from(48000));
-      expect(owner.state.latestUsage?.size, BigInt.from(200000));
-      expect(owner.state.latestCost, (amount: 0.42, currency: 'USD'));
-      expect(owner.state.textPerformance, (
+  test('resident replay does not regress the accepted usage and session info snapshot', () async {
+    final snapshot = AcpSessionInfoSnapshotView(
+      usage: AcpUsageSnapshotView(
+        used: BigInt.from(48000),
+        size: BigInt.from(200000),
+        updatedAt: 1700000010,
+      ),
+      cost: const AcpCostSnapshotView(
+        amount: 0.42,
+        currency: 'USD',
+        updatedAt: 1700000011,
+      ),
+      textPerformance: const AcpTextPerformanceSnapshotView(
         estimatedOutputTokens: 120,
         responseMillis: 2500,
-      ));
-      expect(owner.state.measuredTokensPerSecond, 150);
-      expect(owner.state.serverInfo?.version, '1.4.5');
-      expect(owner.state.snapshotConfig.single.valueLabel, 'Claude Sonnet');
-      expect(owner.state.lastStopReasonRaw, 'endTurn');
-      expect(owner.state.completedTurns, 3);
-      expect(
-        owner.state.snapshotUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
-      );
-      expect(
-        owner.state.usageUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000010 * 1000, isUtc: true),
-      );
-      expect(
-        owner.state.costUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000011 * 1000, isUtc: true),
-      );
-      expect(
-        owner.state.textPerformanceUpdatedAt,
-        DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
-      );
-    },
-  );
+        updatedAt: 1700000012,
+      ),
+      measuredThroughput: _measurement(_run),
+      lastStopReason: 'endTurn',
+      serverInfo: const AcpServerInfoView(
+        name: 'claude-code',
+        version: '1.4.5',
+        title: 'Claude Code',
+      ),
+      activeConfig: const [
+        AcpConfigItemSnapshotView(
+          id: 'model',
+          name: 'Model',
+          category: 'model',
+          valueId: 'sonnet',
+          valueLabel: 'Claude Sonnet',
+        ),
+      ],
+      completedTurns: 3,
+      updatedAt: 1700000012,
+    );
+    final source = ControlledAcpObservation([
+      AcpAcceptedFrameView(
+        target: _target,
+        hasObservation: true,
+        infoSnapshot: snapshot,
+      ),
+      _page([
+        AcpOtherEntryChangeView(
+          index: 0,
+          update: AcpUsageUpdateView(
+            used: BigInt.from(1000),
+            size: BigInt.from(10000),
+            cost: const AcpCostView(amount: 0.10, currency: 'USD'),
+          ),
+        ),
+      ]),
+      _ready(),
+      _settled,
+    ]);
+    final client = AcpSessionClient(port: _port(source));
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+    expect(
+      (owner.state.content.single as AcpConversationUpdateItem).update,
+      isA<AcpUsageUpdateView>().having(
+        (usage) => usage.used,
+        'historical usage',
+        BigInt.from(1000),
+      ),
+    );
+    expect(owner.state.metricsLive, isFalse);
+    expect(owner.state.latestUsage?.used, BigInt.from(48000));
+    expect(owner.state.latestUsage?.size, BigInt.from(200000));
+    expect(owner.state.latestCost, (amount: 0.42, currency: 'USD'));
+    expect(owner.state.textPerformance, (
+      estimatedOutputTokens: 120,
+      responseMillis: 2500,
+    ));
+    expect(owner.state.measuredTokensPerSecond, 150);
+    expect(owner.state.serverInfo?.version, '1.4.5');
+    expect(owner.state.snapshotConfig.single.valueLabel, 'Claude Sonnet');
+    expect(owner.state.lastStopReasonRaw, 'endTurn');
+    expect(owner.state.completedTurns, 3);
+    expect(
+      owner.state.snapshotUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
+    );
+    expect(
+      owner.state.usageUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000010 * 1000, isUtc: true),
+    );
+    expect(
+      owner.state.costUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000011 * 1000, isUtc: true),
+    );
+    expect(
+      owner.state.textPerformanceUpdatedAt,
+      DateTime.fromMillisecondsSinceEpoch(1700000012 * 1000, isUtc: true),
+    );
+  });
 
   test(
     'resident measurement survives retained text through its completion',
@@ -1807,7 +2081,13 @@ void main() {
       _push(source, _timedText('earlier run', backlog));
       _push(source, _event(AcpCompletedEventView(_completion(_run))));
       _push(source, _timedText('measured run', backlog));
-      await owner.source.waitFor((state) => state.content.length == 3);
+      _push(
+        source,
+        _event(AcpActiveSkillsUpdatedEventView(['backlog consumed'])),
+      );
+      await owner.source.waitFor(
+        (state) => state.activeSkills.contains('backlog consumed'),
+      );
       expect(owner.state.measuredTokensPerSecond, 150);
       expect(owner.state.textPerformance, baseline);
       expect(owner.state.sendPending, isTrue);
@@ -1821,7 +2101,9 @@ void main() {
         ),
       );
       _push(source, _event(AcpActiveSkillsUpdatedEventView(['skill'])));
-      await owner.source.waitFor((state) => state.activeSkills.isNotEmpty);
+      await owner.source.waitFor(
+        (state) => state.activeSkills.contains('skill'),
+      );
       expect(owner.state.measuredTokensPerSecond, 150);
       expect(owner.state.completedTurns, 2);
       expect(owner.state.sendPending, isTrue);
@@ -1829,7 +2111,7 @@ void main() {
       // The new run can stream before its command returns. No watch update
       // will replay the measurement that was already delivered in Accepted.
       _push(source, _timedText('new run', live));
-      await owner.source.waitFor((state) => state.content.length == 4);
+      await owner.source.waitFor((state) => state.textPerformance == live);
       expect(owner.state.measuredTokensPerSecond, isNull);
       expect(owner.state.textPerformance, live);
       expect(owner.state.sendPending, isTrue);
@@ -1883,7 +2165,13 @@ void main() {
         source,
         _timedText('earlier in current run', earlier, run: _nextRun),
       );
-      await owner.source.waitFor((state) => state.content.length == 2);
+      _push(
+        source,
+        _event(AcpActiveSkillsUpdatedEventView(['baseline consumed'])),
+      );
+      await owner.source.waitFor(
+        (state) => state.activeSkills.contains('baseline consumed'),
+      );
       expect(owner.state.lastCompleted, isNull);
       expect(owner.state.completedTurns, 1);
       expect(owner.state.textPerformance, baseline);
@@ -1891,7 +2179,9 @@ void main() {
 
       _push(source, _timedText('current output', live, run: _nextRun));
       _push(source, _event(AcpActiveSkillsUpdatedEventView(['skill'])));
-      await owner.source.waitFor((state) => state.activeSkills.isNotEmpty);
+      await owner.source.waitFor(
+        (state) => state.activeSkills.contains('skill'),
+      );
       expect(owner.state.textPerformance, live);
     },
   );

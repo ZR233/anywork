@@ -1,3 +1,5 @@
+//! 基于 Any Agent 持久化扩展的会话笔记工具。
+
 mod dynamic;
 mod patch;
 pub use dynamic::{NoteTool, registration};
@@ -9,8 +11,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use pl_output::text::{line_end_byte_offset, line_start_byte_offset, logical_line_count};
-
-use crate::tool_error;
 
 pub use schema::*;
 
@@ -135,4 +135,11 @@ fn validate_expected_revision(tool: &str, expected: Option<u64>, current: u64) -
         ));
     }
     Ok(())
+}
+
+fn tool_error(tool: &str, error: impl std::fmt::Display) -> pl_protocol::PureError {
+    pl_protocol::PureError::ToolExecutionFailed {
+        tool: tool.to_owned(),
+        error: error.to_string(),
+    }
 }

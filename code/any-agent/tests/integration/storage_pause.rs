@@ -3,7 +3,7 @@ use crate::tool_support;
 use crate::tool_support::prepare_text;
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io,
     sync::{
         Arc, Mutex,
@@ -20,8 +20,8 @@ use any_agent::{
         ThreadSnapshot, TurnOutcome, TurnState,
         cold::{
             ColdStoreError, OutputRepair, OutputRetryFuture, OutputRetryObligation,
-            OutputRetryOutcome, OutputStorageFault, StorageExecutionPhase, StorageFaultKind,
-            StorageIdleStatus, StoragePressure,
+            OutputRetryOutcome, OutputStorageFault, StorageAdmissionBackpressure,
+            StorageExecutionPhase, StorageFaultKind, StorageIdleStatus, StoragePressure,
         },
         history_sink::{HistorySink, HistorySinkHandle},
         input::{InputPurpose, ThreadInput},
@@ -44,6 +44,19 @@ enum Failure {
 }
 
 #[derive(Debug)]
+struct FiniteBudget {
+    limit: u64,
+    live: BTreeMap<String, u64>,
+    capped_operation: Option<(String, u64)>,
+}
+
+impl FiniteBudget {
+    fn used(&self) -> u64 {
+        self.live.values().sum()
+    }
+}
+
+#[derive(Debug)]
 struct StoreState {
     armed: bool,
     active: bool,
@@ -59,6 +72,7 @@ struct StoreState {
     /// `None` grants the caller's request unchanged, so every other test still exercises the plain
     /// "no reliable budget" backend.
     operation_limit: Option<u64>,
+    finite_budget: Option<FiniteBudget>,
     /// Typed fault kind this fake reports while it is failing.
     ///
     /// `None` keeps the plain "error text only, no named generation" backend every other test uses,
@@ -108,6 +122,7 @@ impl GatedStore {
                 accepted: BTreeSet::new(),
                 durable: 0,
                 operation_limit: None,
+                finite_budget: None,
                 typed_fault: None,
                 reported_generation: 0,
                 verified_generation: None,
@@ -379,6 +394,212 @@ async fn sliced_tool_batch_services_control_and_reports_unstarted_capacity_failu
 }
 
 #[tokio::test(start_paused = true)]
+async fn tool_batch_resumes_original_calls_when_running_tools_release_capacity() {
+    let (store, thread, requests, mut starts, ids) =
+        finite_tool_batch(80 * 1024 * 1024, None).await;
+    let run = {
+        let thread = thread.clone();
+        tokio::spawn(async move { thread.run_turn(turn("finite")).await })
+    };
+    paused(&thread).await;
+    let mut executed = Vec::new();
+    for _ in 0..5 {
+        executed.push(within(starts.recv()).await.unwrap());
+    }
+    assert!(starts.try_recv().is_err());
+    assert!(store.state.lock().unwrap().known_deliveries.is_empty());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    within(thread.set_capacity(Default::default()))
+        .await
+        .unwrap();
+
+    within(run).await.unwrap().unwrap();
+    while let Ok(id) = starts.try_recv() {
+        executed.push(id);
+    }
+    executed.sort_unstable();
+    pretty_assertions::assert_eq!(executed, ids);
+    let deliveries = store.state.lock().unwrap().known_deliveries.clone();
+    assert!(
+        deliveries
+            .iter()
+            .all(|delivery| matches!(delivery.outcome, any_agent::thread::ToolOutcome::Succeeded))
+    );
+    pretty_assertions::assert_eq!(result_call_ids(&requests.lock().unwrap()), ids);
+    assert!(
+        store
+            .state
+            .lock()
+            .unwrap()
+            .finite_budget
+            .as_ref()
+            .unwrap()
+            .live
+            .is_empty()
+    );
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn exact_metadata_short_grant_parks_until_pressure_notifies() {
+    let operation = "task-metadata:finite-tool-0";
+    let (store, thread, requests, mut starts, ids) =
+        finite_tool_batch(48 * 1024 * 1024, Some((operation.into(), 64))).await;
+    let run = {
+        let thread = thread.clone();
+        tokio::spawn(async move { thread.run_turn(turn("finite")).await })
+    };
+    paused(&thread).await;
+    within(thread.set_capacity(Default::default()))
+        .await
+        .unwrap();
+    let attempts = || {
+        store
+            .state
+            .lock()
+            .unwrap()
+            .reservations
+            .iter()
+            .filter(|(id, _)| id == operation)
+            .count()
+    };
+    let parked = attempts();
+    tokio::time::advance(Duration::ZERO).await;
+    within(thread.set_capacity(Default::default()))
+        .await
+        .unwrap();
+    assert_eq!(
+        attempts(),
+        parked,
+        "releasing a short grant must not wake its own retry"
+    );
+    assert!(starts.try_recv().is_err());
+    assert!(store.state.lock().unwrap().known_deliveries.is_empty());
+
+    store
+        .state
+        .lock()
+        .unwrap()
+        .finite_budget
+        .as_mut()
+        .unwrap()
+        .capped_operation = None;
+    store.notify();
+    within(run).await.unwrap().unwrap();
+    let mut executed = Vec::new();
+    while let Ok(id) = starts.try_recv() {
+        executed.push(id);
+    }
+    executed.sort_unstable();
+    pretty_assertions::assert_eq!(executed, ids);
+    pretty_assertions::assert_eq!(result_call_ids(&requests.lock().unwrap()), ids);
+    thread.close().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_a_tool_batch_waiting_for_output_releases_its_admission_budget() {
+    let (store, thread, requests, mut starts, ids) =
+        finite_tool_batch(48 * 1024 * 1024, Some(("task:finite-tool-0".into(), 0))).await;
+    let input = turn("finite");
+    let cancellation = input.cancellation.clone();
+    let run = {
+        let thread = thread.clone();
+        tokio::spawn(async move { thread.run_turn(input).await })
+    };
+    paused(&thread).await;
+    cancellation.cancel();
+    assert!(matches!(
+        within(run).await.unwrap(),
+        Err(ThreadError::Cancelled)
+    ));
+    assert_eq!(
+        thread.snapshot().persistence.execution_phase,
+        StorageExecutionPhase::Running
+    );
+    assert!(starts.try_recv().is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    {
+        let state = store.state.lock().unwrap();
+        pretty_assertions::assert_eq!(
+            state
+                .known_deliveries
+                .iter()
+                .map(|delivery| (
+                    delivery.call_id.clone(),
+                    matches!(delivery.outcome, any_agent::thread::ToolOutcome::Cancelled)
+                ))
+                .collect::<Vec<_>>(),
+            ids.into_iter().map(|id| (id, true)).collect::<Vec<_>>()
+        );
+        assert!(state.finite_budget.as_ref().unwrap().live.is_empty());
+    }
+    thread.close().await.unwrap();
+}
+
+async fn finite_tool_batch(
+    limit: u64,
+    capped_operation: Option<(String, u64)>,
+) -> (
+    GatedStore,
+    AgentHost,
+    Arc<Mutex<Vec<any_agent::context::ContextSnapshot>>>,
+    mpsc::UnboundedReceiver<String>,
+    Vec<String>,
+) {
+    let store = GatedStore::new(Failure::Admission);
+    {
+        let mut state = store.state.lock().unwrap();
+        state.armed = false;
+        state.auto_commit_durable = true;
+        state.finite_budget = Some(FiniteBudget {
+            limit,
+            live: Default::default(),
+            capped_operation,
+        });
+    }
+    let names: Vec<_> = (0..8).map(|index| format!("tool-{index}")).collect();
+    let ids = names.iter().map(|name| format!("finite-{name}")).collect();
+    let (model, requests) =
+        ScriptedModel::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let thread =
+        AgentHost::start("finite-budget-batch".into(), DynModelSession::new(model)).unwrap();
+    thread
+        .attach_history(HistorySinkHandle::new(store.clone()))
+        .await
+        .unwrap();
+    let (started, starts) = mpsc::unbounded_channel();
+    thread
+        .register_tools(
+            names
+                .iter()
+                .map(|id| {
+                    prepare_text(id, id.as_str()).unwrap().attach(
+                        any_agent::tool::opaque::RuntimeTool::new(BudgetTool(
+                            started.clone(),
+                            Duration::from_secs(1),
+                        )),
+                    )
+                })
+                .collect(),
+        )
+        .await
+        .unwrap();
+    (store, thread, requests, starts, ids)
+}
+
+fn result_call_ids(requests: &[any_agent::context::ContextSnapshot]) -> Vec<String> {
+    assert_eq!(requests.len(), 2, "应只有初次调用和正常的工具结果续步");
+    requests[1]
+        .records
+        .iter()
+        .filter_map(|record| match &record.source {
+            ContextSource::ToolResult { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
 async fn model_output_admission_waits_on_capacity_without_preparing_or_consuming_again() {
     let store = GatedStore::new(Failure::Admission);
     {
@@ -539,6 +760,21 @@ impl HistorySink for GatedStore {
             {
                 return Err(storage_error());
             }
+            if let Some(budget) = &mut state.finite_budget {
+                let cap = budget
+                    .capped_operation
+                    .as_ref()
+                    .filter(|(id, _)| id == operation_id)
+                    .map_or(max_bytes, |(_, cap)| *cap);
+                let grant = max_bytes.min(cap).min(budget.limit - budget.used());
+                if grant == 0 {
+                    return Err(ColdStoreError {
+                        source: Box::new(StorageAdmissionBackpressure("测试额度已满".into())),
+                    });
+                }
+                assert!(budget.live.insert(operation_id.into(), grant).is_none());
+                return Ok(grant);
+            }
         }
         if operation_id.starts_with("task-metadata:") || operation_id.starts_with("batch-receipts:")
         {
@@ -558,16 +794,16 @@ impl HistorySink for GatedStore {
         operation_id: &str,
         accepted_bytes: u64,
     ) -> Result<(), ColdStoreError> {
-        self.state
-            .lock()
-            .unwrap()
-            .charges
-            .push((operation_id.into(), accepted_bytes));
+        let mut state = self.state.lock().unwrap();
+        state.charges.push((operation_id.into(), accepted_bytes));
+        if let Some(budget) = &state.finite_budget {
+            assert!(accepted_bytes <= budget.live[operation_id]);
+        }
         if operation_id.starts_with("task-metadata:") || operation_id.starts_with("batch-receipts:")
         {
             return Ok(());
         }
-        let limit = self.state.lock().unwrap().operation_limit;
+        let limit = state.operation_limit;
         if limit.is_some_and(|limit| accepted_bytes > limit) {
             return Err(storage_error());
         }
@@ -575,28 +811,34 @@ impl HistorySink for GatedStore {
     }
 
     fn release_operation_output(&self, _thread_id: &str, operation_id: &str) {
-        self.state
-            .lock()
-            .unwrap()
-            .releases
-            .insert(operation_id.into());
+        let mut state = self.state.lock().unwrap();
+        state.releases.insert(operation_id.into());
+        let released = state
+            .finite_budget
+            .as_mut()
+            .and_then(|budget| budget.live.remove(operation_id));
+        drop(state);
+        if released.is_some() {
+            self.notify();
+        }
     }
 
     fn pressure(&self, _thread_id: &str) -> StoragePressure {
         let state = self.state.lock().unwrap();
         let active = state.active;
+        let bytes = state.finite_budget.as_ref().map_or(0, FiniteBudget::used);
         StoragePressure {
             thread_bytes: if active && self.failure == Failure::QueueFull {
                 64 * 1024 * 1024
             } else {
-                0
+                bytes
             },
             // This fake models one Thread at a time, so its process budget is exactly the Thread
             // bytes it reports above — the same body is never counted twice here.
             store_bytes: if active && self.failure == Failure::QueueFull {
                 64 * 1024 * 1024
             } else {
-                0
+                bytes
             },
             durable_sequence: state.durable,
             // The typed category rides the same report as the text: a failing generation names

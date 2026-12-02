@@ -121,6 +121,13 @@ impl AcpSessionObservation {
                         .map(|sample| projection::text_performance(sample.performance)),
                     text_performance_run: performance.map(|sample| projection::run(sample.run)),
                 },
+                Some(Event::EntryPage { changes }) => AcpSessionEvent::EntryPage {
+                    changes: changes.into_iter().map(projection::entry_change).collect(),
+                },
+                Some(Event::TextPerformance(sample)) => AcpSessionEvent::TextPerformance {
+                    performance: projection::text_performance(sample.performance),
+                    run: projection::run(sample.run),
+                },
                 Some(Event::Permission { id, request }) => AcpSessionEvent::Permission {
                     id: AcpPermissionId {
                         instance: id.instance,
@@ -130,6 +137,9 @@ impl AcpSessionObservation {
                 },
                 Some(Event::Configured(response)) => AcpSessionEvent::Configured { response },
                 Some(Event::ModeSet(mode_id)) => AcpSessionEvent::ModeSet { mode_id },
+                Some(Event::HostPromptStarted(run)) => AcpSessionEvent::HostPromptStarted {
+                    run: projection::run(run),
+                },
                 Some(Event::Completed(value)) => AcpSessionEvent::Completed {
                     completed: projection::completed(value),
                 },

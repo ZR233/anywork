@@ -11,7 +11,6 @@ Widget _host(
   LiveStatusState state, {
   bool reducedMotion = false,
   bool expanded = true,
-  List<feed.ThreadActivityToolEntry> activeTools = const [],
 }) => MaterialApp(
   theme: pureStudioTheme(),
   locale: const Locale('zh'),
@@ -30,7 +29,6 @@ Widget _host(
         width: 760,
         child: LiveStatusSurfaceView(
           state: state,
-          activeTools: activeTools,
           liveWorkInitiallyExpanded: expanded,
         ),
       ),
@@ -55,44 +53,6 @@ LiveStatusState _project(
 ).state;
 
 void main() {
-  testWidgets(
-    'quiet acknowledged command stays visible beside the reply and after turn end',
-    (tester) async {
-      final reply = _project(
-        const feed.LiveStatusStreamingText(
-          attemptId: 'a',
-          itemId: 'answer',
-          text: 'reply',
-        ),
-      );
-      final ended = _project(const feed.LiveStatusIdle());
-      feed.ThreadActivityToolEntry task(feed.ToolExecutionMetadata? target) =>
-          feed.ThreadActivityToolEntry(
-            callId: 'command',
-            name: 'exec_command',
-            summary: 'pwd',
-            arguments: feed.ThreadActivityArgumentsKind.commandLine,
-            state: feed.ThreadActivityToolState.running,
-            backgroundExecution: target,
-          );
-      const target = feed.ToolExecutionMetadata(
-        domain: 'host',
-        cwd: '/host/probe',
-      );
-      await tester.pumpWidget(_host(reply, activeTools: [task(null)]));
-      expect(find.byType(ConversationCurrentWindowView), findsOneWidget);
-      expect(find.textContaining('/host/probe'), findsNothing);
-      await tester.pumpWidget(_host(reply, activeTools: [task(target)]));
-      expect(find.byType(ConversationCurrentWindowView), findsOneWidget);
-      expect(find.textContaining('/host/probe'), findsOneWidget);
-      await tester.pumpWidget(_host(ended, activeTools: [task(target)]));
-      expect(find.byType(ConversationCurrentWindowView), findsNothing);
-      expect(find.textContaining('/host/probe'), findsOneWidget);
-      await tester.pumpWidget(_host(ended));
-      expect(find.textContaining('/host/probe'), findsNothing);
-    },
-  );
-
   testWidgets('streaming owns one header, clock, and growing response body', (
     tester,
   ) async {

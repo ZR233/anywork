@@ -257,6 +257,8 @@ impl AgentHost {
             effect_window: effect_window.clone(),
             permission_leases: Default::default(),
             stopping_turn: None,
+            turn_admission: Default::default(),
+            turn_admission_inbox_through: 0,
             driver: if resumed {
                 input::ExecutionDriver::Stopped
             } else {
@@ -392,6 +394,28 @@ impl AgentHost {
         let (reply, response) = oneshot::channel();
         self.user_commands
             .send(UserCommand::InterruptExecution {
+                expected: expected_execution_id,
+                reply,
+            })
+            .await
+            .map_err(|_| ThreadError::Closed)?;
+        response.await.map_err(|_| ThreadError::Closed)?
+    }
+
+    /// 按身份取消正在准备或运行的执行，保留队列及其驱动状态。
+    ///
+    /// `true` 表示 owner 已请求取消。通过执行快照观察退出；已在停止的执行返回 `false`。
+    ///
+    /// # Errors
+    /// 身份已过期或不匹配时返回 [`ThreadError::InvalidIdentity`]，也可能返回任务清理错误
+    /// 或 [`ThreadError::Closed`]。
+    pub async fn cancel_execution(
+        &self,
+        expected_execution_id: String,
+    ) -> Result<bool, ThreadError> {
+        let (reply, response) = oneshot::channel();
+        self.user_commands
+            .send(UserCommand::CancelExecution {
                 expected: expected_execution_id,
                 reply,
             })

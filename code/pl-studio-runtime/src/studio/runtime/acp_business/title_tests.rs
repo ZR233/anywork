@@ -11,9 +11,9 @@ use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
 use crate::studio::catalog::CatalogStore;
 use crate::studio::records::AcpPeerTitle;
 use crate::{
-    AcpBusinessFailureKind, AcpOpenIntent, AcpSessionEvent, AcpSessionOpen, ListSessionsRequest,
-    OpenAcpSessionRequest, StudioProductEventKind, StudioProductFrame, StudioProductTopic,
-    StudioProductTopicSubscription, ThreadWorkspaceMode,
+    AcpBusinessFailureKind, AcpEntryChange, AcpEntryKind, AcpOpenIntent, AcpSessionEvent,
+    AcpSessionOpen, ListSessionsRequest, OpenAcpSessionRequest, StudioProductEventKind,
+    StudioProductFrame, StudioProductTopic, StudioProductTopicSubscription, ThreadWorkspaceMode,
 };
 
 const DEADLINE: Duration = Duration::from_secs(15);
@@ -93,6 +93,15 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
     let fixture = Fixture::new("composer-submit").await?;
     let runtime = &fixture.runtime;
     let outcome = async {
+        let peer_echo = json!({
+            "content": {"type":"text","text":"peer-formatted continuation"},
+            "_meta": {"operationId":"peer-claim"}
+        });
+        tokio::fs::write(
+            fixture.home.path().join("composer-entry-echo.json"),
+            serde_json::to_vec(&peer_echo)?,
+        )
+        .await?;
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
         open.completion.wait().await?;
@@ -122,6 +131,7 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
                 security_bookmark: None,
             },
         ];
+        let expected_user_blocks = attachments.len() + 1;
         let receipt = runtime
             .acp_submit_composer(
                 target.clone(),
@@ -131,22 +141,32 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
             )
             .await?;
         let observer = open.observation.as_mut().context("original observation")?;
-        timeout(DEADLINE, async {
-            let mut echoed = 0;
+        let user_chunks = timeout(DEADLINE, async {
+            let mut user_chunks = Vec::new();
             loop {
                 match observer.recv().await.context("observation ended")? {
-                    AcpSessionEvent::Update { update, .. }
-                        if matches!(
-                            update.update,
-                            crate::acp_schema::SessionUpdate::UserMessageChunk(_)
-                        ) =>
-                    {
-                        echoed += 1;
+                    AcpSessionEvent::EntryPage { changes } => {
+                        for change in changes {
+                            if let AcpEntryChange::Message {
+                                index,
+                                part,
+                                kind: AcpEntryKind::User,
+                                operation_id,
+                                chunks,
+                            } = change
+                            {
+                                assert_eq!((index, part), (0, 0));
+                                assert_eq!(
+                                    operation_id.as_deref(),
+                                    Some(receipt.operation_id.as_str())
+                                );
+                                user_chunks.extend(chunks);
+                            }
+                        }
                     }
                     AcpSessionEvent::Completed { completed } => {
                         ensure!(completed.run == receipt.run && completed.result.is_ok());
-                        ensure!(echoed >= 4, "ACP prompt blocks were not echoed");
-                        return Ok::<_, anyhow::Error>(());
+                        return Ok::<_, anyhow::Error>(user_chunks);
                     }
                     _ => {}
                 }
@@ -202,6 +222,42 @@ async fn composer_uses_one_position_block_and_preserves_the_user_title() -> Resu
         let saved = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts")).await?;
         assert_eq!(saved.lines().count(), 1);
         let blocks: Vec<Value> = serde_json::from_str(saved.trim())?;
+        assert_eq!(user_chunks.len(), expected_user_blocks + 1);
+        let (appended, submitted) = user_chunks
+            .split_last()
+            .context("peer continuation missing")?;
+        let appended = serde_json::to_value(appended)?;
+        assert_eq!(appended["messageId"], "composer-entry");
+        assert_eq!(appended["content"], peer_echo["content"]);
+        assert_eq!(appended["_meta"], peer_echo["_meta"]);
+        let host_blocks = blocks
+            .len()
+            .checked_sub(expected_user_blocks)
+            .context("outbound prompt lost user blocks")?;
+        assert_eq!(
+            serde_json::to_value(
+                submitted
+                    .iter()
+                    .map(|chunk| &chunk.content)
+                    .collect::<Vec<_>>()
+            )?,
+            Value::Array(blocks[host_blocks..].to_vec())
+        );
+        assert!(!saved.contains(&receipt.operation_id));
+        assert_eq!(
+            blocks[..host_blocks]
+                .iter()
+                .filter(|block| block["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("[Studio Host State]")))
+                .count(),
+            1
+        );
+        assert!(
+            blocks[..host_blocks]
+                .iter()
+                .all(|block| block["annotations"]["audience"] == json!(["assistant"]))
+        );
         assert!(blocks.iter().any(
             |block| block["type"] == "resource" && block["resource"]["text"] == "embedded text"
         ));

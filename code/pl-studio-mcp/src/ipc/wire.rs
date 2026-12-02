@@ -38,6 +38,8 @@ impl Envelope {
                 HostError::Unauthorized => 3,
                 HostError::InvalidRequest => 4,
                 HostError::TooLarge => 5,
+                HostError::ResultUnavailable => 6,
+                HostError::CallUnavailable => 7,
             },
         }
     }
@@ -50,6 +52,8 @@ impl Envelope {
             3 => Err(HostError::Unauthorized),
             4 => Err(HostError::InvalidRequest),
             5 => Err(HostError::TooLarge),
+            6 => Err(HostError::ResultUnavailable),
+            7 => Err(HostError::CallUnavailable),
             _ => Err(HostError::InvalidRequest),
         }
     }
@@ -114,8 +118,36 @@ impl Drop for ResetOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HostInvocation;
+    use crate::{HostCall, HostCallState, HostInvocation, HostResult};
     use serde_json::json;
+
+    #[test]
+    fn error_status_codes_preserve_existing_assignments() {
+        for (status, error) in [
+            (1, HostError::Closed),
+            (2, HostError::Transport),
+            (3, HostError::Unauthorized),
+            (4, HostError::InvalidRequest),
+            (5, HostError::TooLarge),
+            (6, HostError::ResultUnavailable),
+            (7, HostError::CallUnavailable),
+        ] {
+            let encoded = Envelope::failure(error.clone());
+            assert_eq!(encoded.error, status);
+            assert!(encoded.payload.is_empty());
+            let decoded = Envelope {
+                payload: Vec::new(),
+                error: status,
+            }
+            .value::<()>()
+            .unwrap_err();
+            assert_eq!(
+                std::mem::discriminant(&decoded),
+                std::mem::discriminant(&error),
+                "IPC status {status}"
+            );
+        }
+    }
 
     #[test]
     fn protobuf_overhead_counts_toward_the_message_limit() {
@@ -135,6 +167,7 @@ mod tests {
         for request in [
             json!({"tool_id":"anywork_wait_agent","arguments":{},"caller":"forged"}),
             json!({"tool_id":"anywork_wait_agent","arguments":{},"call_id":"forged"}),
+            json!({"tool_id":"anywork_wait_agent","arguments":{},"input_responses":{"decision":"approve"}}),
             json!({"operation":"wait_agent","arguments":{}}),
         ] {
             assert!(matches!(
@@ -142,13 +175,56 @@ mod tests {
                 Err(HostError::InvalidRequest),
             ));
         }
-        let request = Envelope::json(&json!({
+        let payload = json!({
             "tool_id":"anywork_fixture_echo","arguments":{"nested":{"value":42}}
-        }))
-        .unwrap()
-        .value::<HostInvocation>()
-        .unwrap();
+        });
+        let request = Envelope::json(&payload)
+            .unwrap()
+            .value::<HostInvocation>()
+            .unwrap();
         assert_eq!(request.tool_id, "anywork_fixture_echo");
         assert_eq!(request.arguments["nested"]["value"], 42);
+        assert!(request.request_state.is_none());
+        assert_eq!(serde_json::to_value(request).unwrap(), payload);
+    }
+
+    #[test]
+    fn original_domain_receipt_without_interaction_id_keeps_its_wire_shape() {
+        let payload = json!({
+            "is_error":false,
+            "result":{"data":{"value":{"answer":42}},"content":[{"text":"{\"answer\":42}"}]}
+        });
+        let result = Envelope::json(&payload)
+            .unwrap()
+            .value::<HostResult>()
+            .unwrap();
+        assert!(result.interaction_id.is_none());
+        assert_eq!(result.result.data(), Some(&json!({"answer":42})));
+        assert_eq!(serde_json::to_value(result).unwrap(), payload);
+    }
+
+    #[test]
+    fn diagnostics_hide_arguments_call_identity_and_original_result() {
+        let request: HostInvocation = serde_json::from_value(json!({
+            "tool_id":"anywork_fixture_echo",
+            "arguments":{"input":"private argument"},
+            "request_state":"private request state"
+        }))
+        .unwrap();
+        let mut result = HostResult::json(json!({"value":"private result"}), true);
+        result.interaction_id = Some("private interaction identity".into());
+        result.result = result.result.with_details(json!("private details"));
+        let call = HostCall {
+            call_id: "private call identity".into(),
+            created_at: "2026-11-30T10:00:00Z".into(),
+            updated_at: "2026-11-30T10:00:00Z".into(),
+            ttl_ms: None,
+            poll_interval_ms: None,
+            state: HostCallState::AwaitingInteraction(result),
+        };
+        let diagnostic = format!("{request:?} {call:?}");
+        assert!(diagnostic.contains("anywork_fixture_echo"));
+        assert!(diagnostic.contains("AwaitingInteraction"));
+        assert!(!diagnostic.contains("private "));
     }
 }

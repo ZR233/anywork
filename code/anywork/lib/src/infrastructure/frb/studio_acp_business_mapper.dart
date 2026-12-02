@@ -676,15 +676,18 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
         :final textPerformanceRun,
       ) =>
         AcpUpdateEventView(
-          AcpSessionNotificationView(
-            sessionId: AcpRemoteSessionId(update.sessionId.value),
-            update: acpUpdateFromFrb(update.update),
-            meta: acpMetaFromFrb(update.meta),
-          ),
+          _notification(update),
           textPerformance: _textPerformance(textPerformance),
           textPerformanceRun: textPerformanceRun == null
               ? null
               : acpRunFromFrb(textPerformanceRun),
+        ),
+      b.BridgeAcpSessionEvent_EntryPage(:final changes) =>
+        AcpEntryPageEventView(changes.map(_entryChange)),
+      b.BridgeAcpSessionEvent_TextPerformance(:final performance, :final run) =>
+        AcpTextPerformanceEventView(
+          performance: _textPerformance(performance)!,
+          run: acpRunFromFrb(run),
         ),
       b.BridgeAcpSessionEvent_Ready(:final response) => AcpReadyEventView(
         _ready(response),
@@ -737,9 +740,19 @@ AcpSessionFrameView acpFrameFromFrb(b.BridgeAcpSessionFrame v) => switch (v) {
       b.BridgeAcpSessionEvent_ActiveSkillsUpdated(:final activeSkills) =>
         AcpActiveSkillsUpdatedEventView(activeSkills),
       b.BridgeAcpSessionEvent_Gap(:final gap) => AcpGapEventView(_gap(gap)),
+      b.BridgeAcpSessionEvent_HostPromptStarted(:final run) =>
+        AcpHostPromptStartedEventView(acpRunFromFrb(run)),
     },
   ),
 };
+
+AcpSessionNotificationView _notification(
+  n.BridgeAcpSessionNotification value,
+) => AcpSessionNotificationView(
+  sessionId: AcpRemoteSessionId(value.sessionId.value),
+  update: acpUpdateFromFrb(value.update),
+  meta: acpMetaFromFrb(value.meta),
+);
 
 AcpToolKindView _toolKind(n.BridgeAcpToolKind v) => switch (v) {
   n.BridgeAcpToolKind.read => AcpToolKindView.read,
@@ -789,6 +802,49 @@ AcpToolCallLocationView _location(n.BridgeAcpToolLocation v) =>
       line: v.line,
       meta: acpMetaFromFrb(v.meta),
     );
+
+int _entryPosition(BigInt value) {
+  if (value.isNegative) {
+    throw RangeError('ACP entry position must be nonnegative');
+  }
+  final result = _signed64(value);
+  if (BigInt.from(result) != value) {
+    throw RangeError('ACP entry position cannot be represented exactly as int');
+  }
+  return result;
+}
+
+AcpEntryChangeView _entryChange(b.BridgeAcpEntryChange value) =>
+    switch (value) {
+      b.BridgeAcpEntryChange_Message(
+        :final index,
+        part_: final part,
+        :final kind,
+        :final operationId,
+        :final chunks,
+      ) =>
+        AcpMessageEntryChangeView(
+          index: _entryPosition(index),
+          part: _entryPosition(part),
+          kind: switch (kind) {
+            b.BridgeAcpEntryKind.user => AcpEntryKindView.user,
+            b.BridgeAcpEntryKind.text => AcpEntryKindView.text,
+            b.BridgeAcpEntryKind.thought => AcpEntryKindView.thought,
+          },
+          operationId: operationId,
+          chunks: chunks.map(_chunk),
+        ),
+      b.BridgeAcpEntryChange_Tool(:final index, :final call) =>
+        AcpToolEntryChangeView(
+          index: _entryPosition(index),
+          call: _toolCall(call),
+        ),
+      b.BridgeAcpEntryChange_Other(:final index, :final update) =>
+        AcpOtherEntryChangeView(
+          index: _entryPosition(index),
+          update: acpUpdateFromFrb(update),
+        ),
+    };
 AcpToolCallView _toolCall(n.BridgeAcpToolCall v) => AcpToolCallView(
   toolCallId: AcpToolCallId(v.toolCallId),
   title: v.title,

@@ -216,13 +216,7 @@ final class _Phases {
       await sample(requireAgy: remote != null);
       await snapshot('before-first-prompt');
       final stages = remote == null
-          ? [
-              _Phase(
-                'text',
-                marker,
-                scene.graph.client.drafts.composer(threadId).state.draft,
-              ),
-            ]
+          ? [_Phase('text', marker, 'hi')]
           : [
               _Phase('A', '${marker}A', remote!.promptA('${marker}A')),
               _Phase(
@@ -384,12 +378,14 @@ final class _Phases {
   }
 
   Future<Map<String, Object?>> runPhase(_Phase spec) async {
+    checkWatch();
+    submission = null;
     phase = spec.id;
     admittedRun = null;
     observedRuns.clear();
+    final promptCountBeforePhase = evidence['promptCount'] as int;
     final before = owner.state.lastCompleted;
     final beforeSequence = before?.completionSequence ?? BigInt.zero;
-    final startIndex = owner.state.content.length;
     final previousCalls = owner.state.content
         .whereType<AcpConversationToolItem>()
         .map((call) => call.toolCallId)
@@ -406,23 +402,39 @@ final class _Phases {
       expect(owner.state.activeRun, isNull);
       expect(owner.state.sendPending, isFalse);
       checkWatch();
-      submission = AgySubmissionEvidence(
-        expectedPrompt: spec.prompt,
-        before: owner.state,
+      final input = find.byKey(
+        ValueKey(AcpViewKeyValues.composerInput(threadId)),
       );
-      expect(submission!.startIndex, startIndex);
-      if (draft.state.draft != spec.prompt) {
-        await scene.tester.enterText(
-          find.byKey(ValueKey(AcpViewKeyValues.composerInput(threadId))),
-          spec.prompt,
-        );
+      if (remote != null && draft.state.draft != spec.prompt) {
+        await scene.tester.enterText(input, spec.prompt);
         await scene.tester.pumpAndSettle();
       }
-      expect(draft.state.draft, spec.prompt);
       await sample();
       await snapshot('phase-${spec.id}-before-send');
-      evidence['promptCount'] = (evidence['promptCount'] as int) + 1;
       await record('phase-${spec.id}-dispatch-once');
+      checkWatch();
+      final beforeClick = owner.state;
+      final earlierUserRows = <String>{
+        if (remote == null)
+          for (final row in mapAcpTimelineRows(
+            threadId: threadId,
+            content: beforeClick.content,
+            running: false,
+          ))
+            if (row case AcpTimelineMessageRow(item: AcpTimelineUserMessage()))
+              row.id,
+      };
+      final observed = AgySubmissionEvidence(
+        expectedPrompt: spec.prompt,
+        composerTextBeforeClick: scene.tester
+            .widget<TextField>(input)
+            .controller!
+            .text,
+        draftTextBeforeClick: draft.state.draft,
+        before: beforeClick,
+      );
+      submission = observed;
+      observed.verifyInput();
       await scene.tester.tap(
         find.byKey(ValueKey(AcpViewKeyValues.composerPrimaryAction(threadId))),
       );
@@ -459,8 +471,7 @@ final class _Phases {
       );
       final completed = owner.state.lastCompleted!;
       checkWatch();
-      submission!.verify();
-      result['userInputEvidence'] = submission!.diagnostics();
+      observed.verify();
       expect(completed.run, admittedRun);
       expect(completed.completionSequence, greaterThan(beforeSequence));
       expect(completed.result, isA<AcpSuccessView<AcpPromptResponseView>>());
@@ -470,7 +481,7 @@ final class _Phases {
       expect(stop, AcpStopReasonView.endTurn);
       expect(owner.state.sendPending, isFalse);
       expect(draft.state.draft, isEmpty);
-      final newContent = owner.state.content.skip(startIndex).toList();
+      final newContent = owner.state.content.skip(observed.contentStartIndex);
       final assistants = newContent
           .whereType<AcpConversationMessageItem>()
           .where(
@@ -479,7 +490,6 @@ final class _Phases {
           .toList();
       expect(assistants, isNotEmpty);
       if (remote == null) {
-        expect(spec.prompt, 'hi');
         expect(_text(assistants.last).trim(), isNotEmpty);
       } else {
         expect(
@@ -588,15 +598,21 @@ final class _Phases {
       );
       await scene.capture('agy-live-phase-${spec.id.toLowerCase()}-response');
       if (remote == null) {
-        final userIndexes = [
-          for (final (index, row) in rows.indexed)
-            if (row is AcpTimelineMessageRow &&
-                row.item is AcpTimelineUserMessage)
-              index,
-        ];
-        expect(userIndexes, hasLength(2));
-        // The startup message was verified separately and may request a long reply.
-        final userItem = rowAt(userIndexes.last);
+        final userIndex = rows.lastIndexWhere(
+          (row) =>
+              !earlierUserRows.contains(row.id) &&
+              switch (row) {
+                AcpTimelineMessageRow(
+                  item: AcpTimelineUserMessage(:final blocks),
+                ) =>
+                  blocks.whereType<AcpTextBlockPresentation>().any(
+                    (block) => block.text.contains(spec.prompt),
+                  ),
+                _ => false,
+              },
+        );
+        expect(userIndex, greaterThanOrEqualTo(0));
+        final userItem = rowAt(userIndex);
         await scene.tester.scrollUntilVisible(
           userItem,
           250,
@@ -605,9 +621,9 @@ final class _Phases {
         expect(
           find.descendant(
             of: userItem,
-            matching: find.text(spec.prompt, findRichText: true),
+            matching: find.textContaining(spec.prompt, findRichText: true),
           ),
-          findsOneWidget,
+          findsWidgets,
         );
       }
       result['verdict'] = 'passed';
@@ -621,6 +637,9 @@ final class _Phases {
       );
       rethrow;
     } finally {
+      evidence['promptCount'] =
+          promptCountBeforePhase + (submission?.sendPendingRises ?? 0);
+      result['userInputEvidence'] = submission?.diagnostics();
       evidence['lastPhaseResult'] = result;
       await samples;
       await guard('phase-${spec.id}-final-sample', () => sample());

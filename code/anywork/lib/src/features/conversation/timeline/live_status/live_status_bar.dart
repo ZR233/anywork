@@ -1,7 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../presentation/providers/thread_session_store.dart';
 import '../connectors/timeline_media_connector.dart';
 import '../state/chat_item_presentation.dart';
 import '../view_models/timeline_view_model.dart';
@@ -22,14 +21,6 @@ class LiveStatusBar extends ConsumerWidget {
     return LiveStatusSurfaceView(
       viewportKey: ValueKey(threadId),
       state: view.state,
-      activeTools:
-          ref
-              .watch(
-                threadSessionStoreProvider(threadId)
-                    .select((session) => session.activity?.tools),
-              )
-              ?.active ??
-          const [],
       bodyBuilder: bodyBuilder,
       attachmentBuilder: (item) =>
           _LiveStatusAttachments(threadId: threadId, item: item),

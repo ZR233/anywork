@@ -171,7 +171,8 @@ mod real_transport {
 
     use super::*;
     use crate::api::studio::types::{
-        BridgeAcpObservationGap, BridgeAcpRunId, BridgeAcpSessionEvent, BridgeAcpSettlement,
+        BridgeAcpContentBlock, BridgeAcpEntryChange, BridgeAcpEntryKind, BridgeAcpRunId,
+        BridgeAcpSessionEvent, BridgeAcpSettlement,
     };
 
     use acp_transport_fixture::AcpTransportFixture as Fixture;
@@ -261,13 +262,45 @@ mod real_transport {
             let bridged_run: BridgeAcpRunId = run.into();
             ensure!(active.active_run == Some(bridged_run));
             ensure!(active.target == bridged);
-            let BridgeAcpSessionFrame::Event { event } = frame(&handle).await? else {
-                anyhow::bail!("expected workflow state update frame before closing observation");
-            };
-            ensure!(matches!(
-                *event,
-                BridgeAcpSessionEvent::WorkflowStateUpdated { .. }
-            ));
+            // A submitted prompt publishes workflow state and its optimistic user
+            // entry before waiting for the held peer. Drain and verify both facts.
+            let (mut workflow_seen, mut user_seen) = (false, false);
+            while !workflow_seen || !user_seen {
+                let BridgeAcpSessionFrame::Event { event } = frame(&handle).await? else {
+                    anyhow::bail!("expected pre-response workflow or user entry frame");
+                };
+                match *event {
+                    BridgeAcpSessionEvent::WorkflowStateUpdated { state } => {
+                        ensure!(state.mode_id.as_deref() == Some("mode.auto"));
+                        ensure!(state.run.is_some());
+                        workflow_seen = true;
+                    }
+                    BridgeAcpSessionEvent::EntryPage { changes } => {
+                        ensure!(!user_seen, "user prompt was delivered twice");
+                        let [
+                            BridgeAcpEntryChange::Message {
+                                index: 0,
+                                part: 0,
+                                kind: BridgeAcpEntryKind::User,
+                                operation_id: None,
+                                chunks,
+                            },
+                        ] = changes.as_slice()
+                        else {
+                            anyhow::bail!("unexpected pre-response entry changes: {changes:?}");
+                        };
+                        let [chunk] = chunks.as_slice() else {
+                            anyhow::bail!("expected only the original user block: {chunks:?}");
+                        };
+                        ensure!(
+                            matches!(&chunk.content, BridgeAcpContentBlock::Text { text, .. }
+                            if text == "actual FRB run")
+                        );
+                        user_seen = true;
+                    }
+                    other => anyhow::bail!("unexpected pre-response control: {other:?}"),
+                }
+            }
 
             // Close the actual opaque handle with a real pending recv, not a fake Source.
             let next = handle.next();
@@ -332,36 +365,90 @@ mod real_transport {
     }
 
     #[tokio::test]
-    async fn real_peer_frb_sdk_gap_keeps_original_product_completion() -> Result<()> {
-        let fixture = Fixture::new("gap").await?;
+    async fn real_peer_frb_slow_reader_keeps_complete_replay_and_original_completion() -> Result<()>
+    {
+        let fixture = Fixture::new("large-replay").await?;
         let outcome = AssertUnwindSafe(timeout(Duration::from_secs(30), async {
-        let opened = fixture.open_intent(AcpOpenIntent::Load { session_id: "remote-one".into() }).await?;
-        let target = opened.target.clone();
-        // Deliberately leave the ORIGINAL observation unread while the real SDK fills
-        // its window. Runtime publication still completes independently of this reader.
-        loop {
-            match fixture.runtime.acp_session_snapshot(target.clone()).await {
-                Ok(snapshot) if snapshot.ready => break,
-                Ok(_) => {}
-                Err(error) if error.kind == AcpBusinessFailureKind::NotReady => {}
-                Err(error) => return Err(error.into()),
+            let opened = fixture
+                .open_intent(AcpOpenIntent::Load {
+                    session_id: "remote-one".into(),
+                })
+                .await?;
+            let target = opened.target.clone();
+            // Leave the original observation unread until publication finishes.
+            loop {
+                match fixture.runtime.acp_session_snapshot(target.clone()).await {
+                    Ok(snapshot) if snapshot.ready => break,
+                    Ok(_) => {}
+                    Err(error) if error.kind == AcpBusinessFailureKind::NotReady => {}
+                    Err(error) => return Err(error.into()),
+                }
+                sleep(Duration::from_millis(10)).await;
             }
-            sleep(Duration::from_millis(10)).await;
-        }
-        let handle = BridgeAcpSessionObservation::new(opened, CancellationToken::new());
-        ensure!(matches!(frame(&handle).await?, BridgeAcpSessionFrame::Accepted { has_observation: true, .. }));
-        ensure!(matches!(frame(&handle).await?, BridgeAcpSessionFrame::Event { event }
-            if matches!(*event, BridgeAcpSessionEvent::Gap { gap: BridgeAcpObservationGap::WindowExceeded })));
-        ensure!(frame(&handle).await? == BridgeAcpSessionFrame::Settled { result: BridgeAcpSettlement::Succeeded });
-        ensure!(handle.next().await?.is_none());
-        handle.close().await?;
-        let snapshot = convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
-        ensure!(snapshot.ready && snapshot.acp_session_id.as_ref().map(|id| id.value.as_str()) == Some("remote-one"));
-        ensure!(snapshot.observation_gap == Some(BridgeAcpObservationGap::WindowExceeded));
-        let close = fixture.runtime.close_acp_session(target).await?;
-        ensure!(close.local_complete && !close.sdk_finished && close.owner_failures.is_empty(), "{close:?}");
-        Ok::<_, anyhow::Error>(())
-    })).catch_unwind().await;
+            let handle = BridgeAcpSessionObservation::new(opened, CancellationToken::new());
+            ensure!(matches!(
+                frame(&handle).await?,
+                BridgeAcpSessionFrame::Accepted {
+                    has_observation: true,
+                    ..
+                }
+            ));
+            let (mut texts, mut settled, mut ready) = (Vec::new(), 0, false);
+            while !ready || settled == 0 {
+                match frame(&handle).await? {
+                    BridgeAcpSessionFrame::Event { event } => match *event {
+                        BridgeAcpSessionEvent::Initialized { .. } => {}
+                        BridgeAcpSessionEvent::EntryPage { changes } => {
+                            for change in changes {
+                                let BridgeAcpEntryChange::Message {
+                                    index: 0,
+                                    part: 0,
+                                    kind: BridgeAcpEntryKind::Text,
+                                    operation_id: None,
+                                    chunks,
+                                } = change
+                                else {
+                                    anyhow::bail!("expected the assistant text entry");
+                                };
+                                for chunk in chunks {
+                                    let BridgeAcpContentBlock::Text { text, .. } = chunk.content
+                                    else {
+                                        anyhow::bail!("expected replay text");
+                                    };
+                                    texts.push(text);
+                                }
+                            }
+                        }
+                        BridgeAcpSessionEvent::Ready { .. } => ready = true,
+                        other => anyhow::bail!("unexpected replay event: {other:?}"),
+                    },
+                    BridgeAcpSessionFrame::Settled { result } => {
+                        ensure!(result == BridgeAcpSettlement::Succeeded);
+                        settled += 1;
+                    }
+                    other => anyhow::bail!("unexpected replay frame: {other:?}"),
+                }
+            }
+            ensure!(texts == (0..65).map(|i| format!("history {i}")).collect::<Vec<_>>());
+            ensure!(settled == 1);
+            let snapshot =
+                convert::snapshot(fixture.runtime.acp_session_snapshot(target.clone()).await?)?;
+            ensure!(
+                snapshot.ready
+                    && snapshot.acp_session_id.as_ref().map(|id| id.value.as_str())
+                        == Some("remote-one")
+            );
+            ensure!(snapshot.observation_gap.is_none());
+            handle.close().await?;
+            let close = fixture.runtime.close_acp_session(target).await?;
+            ensure!(
+                close.local_complete && !close.sdk_finished && close.owner_failures.is_empty(),
+                "{close:?}"
+            );
+            Ok::<_, anyhow::Error>(())
+        }))
+        .catch_unwind()
+        .await;
         finish(&fixture).await?;
         match outcome {
             Ok(result) => result?,

@@ -346,7 +346,9 @@ impl StudioRuntime {
         resources
             .commit_draft(&self.agent_facility.product_events, first_prompt_text)
             .await
-            .map_err(|error| projection::preparation(&error.to_string()))
+            .map_err(|error| projection::preparation(&error.to_string()))?;
+        resources.start_interaction_wakeups().await;
+        Ok(())
     }
 
     pub async fn prompt_acp_session(
@@ -363,36 +365,35 @@ impl StudioRuntime {
         }
         let first = self.acp_first_prompt_reference(&target);
         let Some(reference) = first else {
-            return submit_acp_prompt(&resources, content)
+            return submit_acp_prompt(&resources, AcpPrompt::User(content))
                 .await
                 .map(projection::run);
         };
         let events = self.agent_facility.product_events.clone();
-        let title_prompt = content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text(text) => Some(text.text.as_str()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        // The publication worker owns the first-input title even if the caller stops waiting.
-        let publication = self.composer_staging.spawn_publication(async move {
-            Ok(publish_acp_prompt(
-                &resources,
-                &events,
-                &target,
-                Some(reference),
-                content,
-                &title_prompt,
-            )
-            .await)
-        });
-        async {
-            publication?
-                .await
-                .context("ACP prompt publication worker failed")?
-        }
+        // The lifecycle worker owns first-input admission and its fallback label
+        // even if the caller stops waiting.
+        self.run_thread_lifecycle_operation(async move {
+            let title_prompt = content
+                .iter()
+                .filter_map(|block| match block {
+                    ContentBlock::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let result = submit_acp_prompt(&resources, AcpPrompt::User(content)).await;
+            if result.is_ok() {
+                record_acp_prompt_title(
+                    &resources,
+                    &events,
+                    &target,
+                    Some(reference),
+                    &title_prompt,
+                )
+                .await;
+            }
+            Ok(result.map(projection::run))
+        })
         .await
         .map_err(|error| {
             if self.shutdown_committed() {
@@ -424,22 +425,23 @@ impl StudioRuntime {
         &self,
         target: AcpSessionTarget,
         run: AcpRunId,
-        mut content: Vec<ContentBlock>,
+        content: Vec<ContentBlock>,
     ) -> Result<AcpRunId, AcpBusinessFailure> {
         let resources = self.business_resources(&target)?;
         resources
             .ensure_input_ready()
             .map_err(projection::failure)?;
-        inject_workflow_prompt(&resources, &mut content).await?;
+        let host_context = workflow_host_context(&resources).await?;
         resources
             .session()
             .map_err(|_| projection::failure(sdk::Error::NotReady))?
-            .replace(
+            .replace_with_host_context(
                 sdk::RunId {
                     instance: run.instance,
                     sequence: run.sequence,
                 },
                 content,
+                host_context,
             )
             .await
             .map(projection::run)
@@ -701,7 +703,6 @@ async fn observe_resident(
     reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
     let throughput_updates = acp.subscribe_throughput();
-    let history_incomplete = reattached.is_some();
     let active_run = reattached
         .as_ref()
         .and_then(|snapshot| snapshot.active_run)
@@ -713,6 +714,9 @@ async fn observe_resident(
             Err(_) => None,
         },
     };
+    let history_incomplete = snapshot
+        .as_ref()
+        .is_some_and(|snapshot| snapshot.resumed_without_history);
     let info_snapshot = snapshot.as_ref().and_then(|snapshot| {
         projection::info_snapshot(snapshot, acp.throughput_snapshot(snapshot))
     });
@@ -782,39 +786,23 @@ async fn recover_resident(
     )))
 }
 
-async fn inject_workflow_prompt(
+async fn workflow_host_context(
     resources: &AcpResources,
-    content: &mut Vec<ContentBlock>,
-) -> Result<(), AcpBusinessFailure> {
+) -> Result<Vec<ContentBlock>, AcpBusinessFailure> {
+    let mut host_context = Vec::new();
     if let Some(wp) = resources.workflow_plan.get()
         && let Some(host_state) = wp
             .reconcile_run_for_turn()
             .await
             .map_err(|error| projection::preparation(&error.to_string()))?
     {
-        content.insert(
-            0,
-            ContentBlock::Text(sdk::schema::TextContent::new(host_state).annotations(
+        host_context.push(ContentBlock::Text(
+            sdk::schema::TextContent::new(host_state).annotations(
                 sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]),
-            )),
-        );
+            ),
+        ));
     }
-    Ok(())
-}
-
-async fn publish_acp_prompt(
-    resources: &AcpResources,
-    events: &crate::studio::ProductEventBus,
-    target: &AcpSessionTarget,
-    first: Option<AcpSessionReference>,
-    content: Vec<ContentBlock>,
-    title_prompt: &str,
-) -> Result<AcpRunId, AcpBusinessFailure> {
-    let result = submit_acp_prompt(resources, content).await;
-    if result.is_ok() {
-        record_acp_prompt_title(resources, events, target, first, title_prompt).await;
-    }
-    result.map(projection::run)
+    Ok(host_context)
 }
 
 async fn record_acp_prompt_title(
@@ -837,22 +825,39 @@ async fn record_acp_prompt_title(
     }
 }
 
-async fn submit_acp_prompt(
-    resources: &AcpResources,
-    mut content: Vec<ContentBlock>,
-) -> Result<sdk::RunId, AcpBusinessFailure> {
-    inject_workflow_prompt(resources, &mut content).await?;
-    submit_prepared_acp_prompt(resources, content).await
+pub(super) enum AcpPrompt {
+    User(Vec<ContentBlock>),
+    PreparedUser {
+        content: Vec<ContentBlock>,
+        host_context: Vec<ContentBlock>,
+        operation_id: String,
+    },
+    InteractionWakeup(Box<ContentBlock>),
 }
 
-async fn submit_prepared_acp_prompt(
+pub(super) async fn submit_acp_prompt(
     resources: &AcpResources,
-    content: Vec<ContentBlock>,
+    prompt: AcpPrompt,
 ) -> Result<sdk::RunId, AcpBusinessFailure> {
-    resources
+    let session = resources
         .session()
-        .map_err(|_| projection::failure(sdk::Error::NotReady))?
-        .submit(content)
+        .map_err(|_| projection::failure(sdk::Error::NotReady))?;
+    let (content, host_context, client_input_id) = match prompt {
+        AcpPrompt::User(content) => (content, workflow_host_context(resources).await?, None),
+        AcpPrompt::PreparedUser {
+            content,
+            host_context,
+            operation_id,
+        } => (content, host_context, Some(operation_id)),
+        AcpPrompt::InteractionWakeup(content) => {
+            return session
+                .submit_host_prompt(vec![*content], &resources.cancellation)
+                .await
+                .map_err(projection::failure);
+        }
+    };
+    session
+        .submit_with_client_input_id(content, host_context, client_input_id)
         .await
         .map_err(projection::failure)
 }
