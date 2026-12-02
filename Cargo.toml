@@ -25,6 +25,7 @@ members = [
     "code/any-agent",
     "code/pl-dev-support",
     "code/pl-tool",
+    "code/pl-tool-session-note",
     "code/tools/filesystem",
     "code/tools/command",
     "code/tools/lua",
@@ -180,6 +181,7 @@ pl-lifecycle = { path = "code/pl-lifecycle" }
 any-agent = { path = "code/any-agent" }
 pl-dev-support = { path = "code/pl-dev-support" }
 pl-tool = { path = "code/pl-tool" }
+pl-tool-session-note = { path = "code/pl-tool-session-note" }
 pl-tool-filesystem = { path = "code/tools/filesystem" }
 pl-tool-command = { path = "code/tools/command" }
 pl-tool-git = { path = "code/tools/git" }

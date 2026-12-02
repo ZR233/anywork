@@ -4606,9 +4606,6 @@ dependencies = [
  "encoding_rs",
  "futures",
  "getrandom 0.4.3",
- "grep-matcher",
- "grep-regex",
- "grep-searcher",
  "hex",
  "http",
  "ignore",
@@ -4635,6 +4632,7 @@ dependencies = [
  "pl-tool-media",
  "pl-tool-media-support",
  "pl-tool-search",
+ "pl-tool-session-note",
  "pl-tool-skill",
  "process-wrap 10.0.1 (registry+https://github.com/rust-lang/crates.io-index)",
  "reqwest",
@@ -4797,6 +4795,27 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio-util",
  "url",
+]
+
+[[package]]
+name = "pl-tool-session-note"
+version = "0.1.0"
+dependencies = [
+ "any-agent",
+ "base64 0.23.1",
+ "grep-matcher",
+ "grep-regex",
+ "grep-searcher",
+ "pl-agent-tool",
+ "pl-output",
+ "pl-patch",
+ "pl-protocol",
+ "pl-provider-fixture",
+ "pretty_assertions",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
