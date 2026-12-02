@@ -1,12 +1,25 @@
 use super::*;
 
 /// 受理一次调用写入的轻量工作单元。
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "ACP statistics inputs are wired by the next stage"
+    )
+)]
 pub(super) enum CallMutation {
     /// 从 effect 提取的实际 attempt/delivery 记录，不携带全 effect 水位。
     #[cfg(test)]
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
     AcpPerformance(Box<performance::PerformanceSample>),
+    /// 一个 ACP prompt 的终态（含可选正文估算样本）。
+    AcpTerminal(Box<acp::AcpTerminalFact>),
+    /// 同一 ACP 终态的 AGY 实测补全。
+    AcpMeasurement(Box<acp::AcpMeasurementFact>),
+    /// 对端累计费用的最新快照。
+    AcpCost(Box<acp::AcpCostFact>),
 }
 
 impl CallMutation {
@@ -22,6 +35,9 @@ impl CallMutation {
             }
             Self::Billing(record) => record.retained_bytes(),
             Self::AcpPerformance(sample) => sample.retained_bytes(),
+            Self::AcpTerminal(fact) => fact.retained_bytes(),
+            Self::AcpMeasurement(fact) => fact.retained_bytes(),
+            Self::AcpCost(fact) => fact.retained_bytes(),
         }
     }
 }
@@ -35,6 +51,8 @@ pub(super) struct PreparedRecord {
     pub(super) hash: String,
     pub(super) billing: Option<any_agent::context::OpaquePayload>,
     pub(super) run_id: Option<Arc<str>>,
+    /// 绑定到执行实例的 Agent 身份；未接线身份的生产者为 `None`，旧行保持 `NULL`。
+    pub(super) identity: Option<CallIdentity>,
     pub(super) truncated: bool,
     /// Bound to `record` after final truncation selection; never decoded from JSONL.
     pub(super) throughput_valid: bool,
@@ -56,6 +74,7 @@ impl PreparedRecord {
         mut record: CallLogRecord,
         receipt: any_agent::context::OpaquePayload,
         run_id: Option<Arc<str>>,
+        identity: Option<CallIdentity>,
     ) -> Self {
         let analysis = record
             .usage
@@ -71,6 +90,7 @@ impl PreparedRecord {
             hash: String::new(),
             billing: Some(receipt),
             run_id,
+            identity,
             truncated: false,
             throughput_valid,
         }
@@ -116,6 +136,7 @@ impl PreparedRecord {
             hash,
             billing: None,
             run_id: None,
+            identity: None,
             truncated,
             throughput_valid,
         })

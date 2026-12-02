@@ -122,7 +122,7 @@ async fn permanent_delete_calls_removes_all_body_revisions_and_preserves_neighbo
     Ok(())
 }
 
-async fn apply_batch(
+pub(super) async fn apply_batch(
     shared: &CallsWriter,
     pending: &VecDeque<QueuedCallMutation>,
 ) -> Result<(usize, Vec<String>, Option<BatchFailure>)> {
@@ -701,7 +701,7 @@ async fn permanent_delete_calls_cancellation_keeps_replacement_and_index_seriali
     Ok(())
 }
 
-fn billing(thread: &str) -> Result<CallMutation> {
+pub(super) fn billing(thread: &str) -> Result<CallMutation> {
     Ok(CallMutation::Billing(Box::new(PreparedRecord::new(
         CallLogRecord {
             version: event::CALL_LOG_RECORD_VERSION,
@@ -729,7 +729,7 @@ fn billing(thread: &str) -> Result<CallMutation> {
     )?)))
 }
 
-fn batch(mutations: Vec<CallMutation>) -> VecDeque<QueuedCallMutation> {
+pub(super) fn batch(mutations: Vec<CallMutation>) -> VecDeque<QueuedCallMutation> {
     mutations
         .into_iter()
         .enumerate()
@@ -1138,7 +1138,7 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     Ok(())
 }
 
-async fn wait_material_ticket(
+pub(super) async fn wait_material_ticket(
     progress: &mut watch::Receiver<CallsMaterialProgress>,
     ticket: u64,
 ) -> Result<()> {

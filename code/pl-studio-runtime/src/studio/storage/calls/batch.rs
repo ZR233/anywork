@@ -9,9 +9,9 @@ pub(super) struct BatchFailure {
 
 #[derive(Default)]
 pub(super) struct MaterialChanges {
-    performance: bool,
-    costs: bool,
-    new_billing: bool,
+    pub(super) performance: bool,
+    pub(super) costs: bool,
+    pub(super) new_billing: bool,
 }
 
 pub(super) struct AppliedBatch {
@@ -47,8 +47,24 @@ pub(super) async fn apply_material_batch(
             }
             CallMutation::Billing(record) => Some(record.thread_id.as_str()),
             CallMutation::AcpPerformance(sample) => Some(sample.thread_id.as_str()),
+            CallMutation::AcpTerminal(fact) => Some(fact.thread_id.as_str()),
+            CallMutation::AcpMeasurement(fact) => Some(fact.thread_id.as_str()),
+            CallMutation::AcpCost(_) => None,
         };
-        if thread_id.is_some_and(|id| deleted(shared, id)) {
+        let agent = match &entry.mutation {
+            CallMutation::Billing(record) => {
+                record.identity.as_ref().map(|identity| &identity.agent)
+            }
+            CallMutation::AcpTerminal(fact) => Some(&fact.agent),
+            CallMutation::AcpMeasurement(fact) => Some(&fact.agent),
+            CallMutation::AcpCost(fact) => Some(&fact.agent),
+            #[cfg(test)]
+            CallMutation::Records(_) => None,
+            CallMutation::AcpPerformance(_) => None,
+        };
+        if thread_id.is_some_and(|id| deleted(shared, id))
+            || agent.is_some_and(|agent| deleted_agent(shared, agent))
+        {
             batch.completed += 1;
             continue;
         }
@@ -116,6 +132,15 @@ pub(super) fn deleted(shared: &CallsWriter, thread_id: &str) -> bool {
         .contains(thread_id)
 }
 
+/// 已永久删除的 Agent 不再接受任何迟到统计，旧 sink 不能复活它。
+pub(super) fn deleted_agent(shared: &CallsWriter, agent: &CallAgentKey) -> bool {
+    shared
+        .deleted_agents
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .contains(&(agent.session_id.clone(), agent.agent_id.clone()))
+}
+
 async fn apply_mutation(
     db: &DatabaseTransaction,
     mutation: &CallMutation,
@@ -147,6 +172,9 @@ async fn apply_mutation(
                     ..Default::default()
                 })
         }
+        CallMutation::AcpTerminal(fact) => acp::apply_terminal(&tx, fact).await,
+        CallMutation::AcpMeasurement(fact) => acp::apply_measurement(&tx, fact).await,
+        CallMutation::AcpCost(fact) => acp::apply_cost(&tx, fact).await,
     };
     match result {
         Ok(changes) => {
@@ -201,7 +229,10 @@ pub(super) async fn apply_attempt(
     append_record(db, log, record, now).await
 }
 
-/// 幂等写入一次计费/性能事实；同一身份不同正文明确失败。
+/// 幂等写入一次计费/性能事实；同一身份不同正文或不同归属明确失败。
+///
+/// 账本行固定为 `kind='native'`；带身份的新写入先把归属写入账本、累计摘要、线程用量与样本，
+/// 重放只比对不覆盖，旧库未归属的行只能由目录回填补齐身份。
 pub(super) async fn apply_billing(
     db: &DatabaseTransaction,
     record: &PreparedRecord,
@@ -221,11 +252,15 @@ pub(super) async fn apply_billing(
     let billing = native_billing.as_deref().unwrap_or(&record.line);
     let run_id = record.run_id.as_deref();
     let hash = any_agent::context::content_hash(billing.as_bytes());
+    if let Some(identity) = &record.identity {
+        ensure_thread_owner(db, &record.thread_id, &identity.agent).await?;
+    }
     let inserted = db
         .execute_raw(statement(
             "INSERT INTO api_call_ledger(
-                inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json)
-             VALUES(?,?,?,?,?,?,?) ON CONFLICT(inference_id) DO NOTHING",
+                kind,inference_id,root_thread_id,thread_id,run_id,recorded_at,content_hash,billing_json,
+                session_id,agent_id,instance_id)
+             VALUES('native',?,?,?,?,?,?,?,?,?,?) ON CONFLICT(kind,inference_id) DO NOTHING",
             vec![
                 record.call_id.clone().into(),
                 root.into(),
@@ -234,13 +269,29 @@ pub(super) async fn apply_billing(
                 record.recorded_at.into(),
                 hash.clone().into(),
                 billing.into(),
+                record
+                    .identity
+                    .as_ref()
+                    .map(|identity| identity.agent.session_id.clone())
+                    .into(),
+                record
+                    .identity
+                    .as_ref()
+                    .map(|identity| identity.agent.agent_id.clone())
+                    .into(),
+                record
+                    .identity
+                    .as_ref()
+                    .map(|identity| identity.instance_id.clone())
+                    .into(),
             ],
         ))
         .await?;
     if inserted.rows_affected() == 0 {
         let existing = db
             .query_one_raw(statement(
-                "SELECT content_hash,root_thread_id,thread_id,run_id FROM api_call_ledger WHERE inference_id=?",
+                "SELECT content_hash,root_thread_id,thread_id,run_id,session_id,agent_id
+                 FROM api_call_ledger WHERE kind='native' AND inference_id=?",
                 vec![record.call_id.clone().into()],
             ))
             .await?
@@ -249,15 +300,26 @@ pub(super) async fn apply_billing(
             existing.try_get::<String>("", "content_hash")? == hash
                 && existing.try_get::<String>("", "root_thread_id")? == root
                 && existing.try_get::<String>("", "thread_id")? == record.thread_id
-                && existing.try_get::<Option<String>>("", "run_id")?.as_deref() == run_id,
+                && existing.try_get::<Option<String>>("", "run_id")?.as_deref() == run_id
+                && existing.try_get::<Option<String>>("", "session_id")?
+                    == record
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.agent.session_id.clone())
+                && existing.try_get::<Option<String>>("", "agent_id")?
+                    == record
+                        .identity
+                        .as_ref()
+                        .map(|identity| identity.agent.agent_id.clone()),
             "model call {} conflicts with the durable call record",
             record.call_id
         );
         return Ok(MaterialChanges::default());
     }
-    summary::add_billing(db, root, record).await?;
+    let identity = record.identity.as_ref();
+    summary::add_billing(db, root, record, identity).await?;
     if let Some(billing) = &record.billing {
-        native::add_thread_usage(db, &record.thread_id, billing).await?;
+        native::add_thread_usage(db, &record.thread_id, billing, identity).await?;
     }
     let mut changes = MaterialChanges {
         new_billing: true,
