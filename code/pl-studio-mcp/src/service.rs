@@ -113,14 +113,11 @@ fn pending_receipt(call_id: &str, receipt: Option<HostResult>) -> CallToolResult
 }
 
 fn cancelled_receipt(call_id: &str, partial_result: Option<HostResult>) -> CallToolResult {
-    let mut result = match partial_result {
+    match partial_result {
         Some(result) => result.into_call_tool_result(Some(call_id)),
-        None => CallToolResult::error(Vec::new()).with_meta(Some(call_metadata(Some(call_id)))),
-    };
-    result
-        .content
-        .push(ContentBlock::text("Host call was cancelled."));
-    result
+        None => CallToolResult::error(vec![ContentBlock::text("Host call was cancelled.")])
+            .with_meta(Some(call_metadata(Some(call_id)))),
+    }
 }
 
 fn json_object(value: &impl serde::Serialize) -> Result<JsonObject, ErrorData> {
@@ -263,11 +260,11 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
                 error: json_object(&call_protocol_error(error, &call.call_id))?,
             },
             HostCallState::Cancelled { partial_result } => {
-                if partial_result.is_some() {
-                    let partial = cancelled_receipt(&call.call_id, partial_result);
+                if let Some(partial) = partial_result {
+                    let original = partial.into_call_tool_result(Some(&call.call_id));
                     meta = Some(MetaObject(JsonObject::from_iter([(
                         "io.anywork/partialResult".into(),
-                        Value::Object(json_object(&partial)?),
+                        Value::Object(json_object(&original)?),
                     )])));
                 }
                 TaskPayload::Cancelled

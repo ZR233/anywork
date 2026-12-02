@@ -440,11 +440,25 @@ async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
         service.cancel_task(cancel).await.unwrap();
         let cancelled = service.get_task(get).await.unwrap();
         assert!(matches!(cancelled.task.payload, TaskPayload::Cancelled));
-        let meta = cancelled.meta.unwrap();
-        let partial = &meta.0["io.anywork/partialResult"];
-        assert_eq!(partial["isError"], true);
-        assert_eq!(partial["structuredContent"], json!({"result":{"output":"partial"}}));
-        assert_eq!(partial["_meta"]["io.anywork/taskId"], task.task_id);
+        let cancelled = serde_json::to_value(cancelled).unwrap();
+        assert_eq!(cancelled["resultType"], "complete");
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(cancelled.get("result").is_none());
+        assert!(cancelled.get("error").is_none());
+        assert_eq!(
+            cancelled["_meta"]["io.anywork/partialResult"],
+            json!({
+                "resultType":"complete",
+                "content":[{"type":"text","text":"{\"output\":\"partial\"}"}],
+                "structuredContent":{"result":{"output":"partial"}},
+                "isError":true,
+                "_meta":{
+                    "io.anywork/callId":task.task_id,
+                    "io.anywork/taskId":task.task_id,
+                    "io.anywork/details":{"source":"original cancellation"}
+                }
+            })
+        );
 
         backend.settle(&ordinary_ids[0], HostCallState::Failed(HostError::ResultUnavailable));
         let mut get_failed = GetTaskParams::new(ordinary_ids[0].clone());
@@ -453,7 +467,12 @@ async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
         let TaskPayload::Failed { error } = failed.task.payload else {
             panic!("lost original result must report the owner's error");
         };
+        assert_eq!(error["code"], -32603);
         assert_eq!(error["message"], "the original host result is no longer available");
+        assert_eq!(
+            error["data"],
+            json!({"callId":ordinary_ids[0],"taskId":ordinary_ids[0]})
+        );
     })
     .await
     .unwrap();

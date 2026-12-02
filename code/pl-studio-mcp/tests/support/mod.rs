@@ -176,8 +176,12 @@ impl HostTools for Backend {
         let call = records.get_mut(&call_id).ok_or(HostError::InvalidRequest)?;
         if matches!(call.state, HostCallState::Pending) {
             call.updated_at = CALL_UPDATED_AT.into();
+            let mut partial = HostResult::json(json!({"output":"partial"}), true);
+            partial.result = partial
+                .result
+                .with_details(json!({"source":"original cancellation"}));
             call.state = HostCallState::Cancelled {
-                partial_result: Some(HostResult::json(json!({"output":"partial"}), true)),
+                partial_result: Some(partial),
             };
         }
         Ok(())
