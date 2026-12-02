@@ -2413,7 +2413,7 @@ async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() 
 async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Result<()> {
     use super::AcpPlanToolContext;
     use crate::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
-    use pl_tool_plan::{PlanHost, PlanState, PlanTransitionArgs};
+    use pl_tool_plan::{PlanState, PlanTransitionArgs};
 
     let fixture = Fixture::new("normal").await?;
     let studio_home = fixture.home.path().join("studio");
@@ -2500,7 +2500,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     assert_eq!(escalated["snapshot"]["currentStateId"], "planning");
 
     let plan_outcome = wp1
-        .transition(
+        .transition_plan_fixture(
             PlanTransitionArgs {
                 target_state: PlanState::Approved,
                 content: Some("# ACP Restart Plan\n\n- step 1".into()),

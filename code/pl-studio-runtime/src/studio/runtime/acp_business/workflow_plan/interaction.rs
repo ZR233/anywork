@@ -427,7 +427,11 @@ impl AcpWorkflowPlanOwner {
         caller: &CancellationToken,
         origin: &AcpInteractionRun,
     ) -> Result<InteractionReply> {
-        let origin = self.qualify_interaction_run(origin)?;
+        ensure!(
+            self.is_root,
+            "Only the ACP root session can request user input"
+        );
+        let origin = self.qualify_tool_run(origin)?;
         ensure!(
             !questions
                 .iter()
@@ -471,18 +475,17 @@ impl AcpWorkflowPlanOwner {
         tool_id: String,
         argument_hash: String,
     ) -> Result<PlanToolReply> {
-        let origin = if allow_confirmation {
-            Some(self.capture_interaction_run().await?)
+        let origin = self.capture_interaction_run().await?;
+        let confirmation = if allow_confirmation {
+            AcpPlanConfirmation::Enabled(&origin)
         } else {
-            None
+            AcpPlanConfirmation::Disabled(&origin)
         };
         self.transition_from_tool_for_run(
             args,
             context,
             caller,
-            origin
-                .as_ref()
-                .map_or(AcpPlanConfirmation::Disabled, AcpPlanConfirmation::Enabled),
+            confirmation,
             tool_id,
             argument_hash,
         )
@@ -498,7 +501,6 @@ impl AcpWorkflowPlanOwner {
         tool_id: String,
         argument_hash: String,
     ) -> Result<PlanToolReply> {
-        use pl_tool_plan::PlanHost;
         ensure!(
             !matches!(
                 args.target_state,
@@ -507,14 +509,24 @@ impl AcpWorkflowPlanOwner {
             "Plan approval and revision require a user decision"
         );
         ensure!(!args.force, "ACP Plan transitions do not support force");
-        let (PlanState::AwaitingConfirmation, AcpPlanConfirmation::Enabled(origin)) =
-            (args.target_state, confirmation)
-        else {
-            return Ok(PlanToolReply::Transition(Box::new(
-                self.transition(args, context).await?,
-            )));
+        let (origin, confirm) = match confirmation {
+            AcpPlanConfirmation::Disabled(origin) => (origin, false),
+            AcpPlanConfirmation::Enabled(origin) => {
+                (origin, args.target_state == PlanState::AwaitingConfirmation)
+            }
         };
-        let origin = self.qualify_interaction_run(origin)?;
+        let origin = self.qualify_tool_run(origin)?;
+        let caller = caller.clone();
+        if !confirm {
+            let outcome = self
+                .transition_agent_plan_for_run(args, context, origin, caller)
+                .await?;
+            return Ok(PlanToolReply::Transition(Box::new(outcome)));
+        }
+        ensure!(
+            self.is_root,
+            "Only the ACP root session can request Plan confirmation"
+        );
         let mut record = InteractionRecord::new(
             AcpPendingInteraction::PlanConfirmation {
                 id: context.call_id.clone(),
@@ -525,7 +537,6 @@ impl AcpWorkflowPlanOwner {
         );
         record.origin_run = origin.run_id();
         let modes = self.thread_modes.snapshot();
-        let caller = caller.clone();
         self.commit_record(move |guard| {
             if let Some(reply) = origin.check(guard, &record, &caller)? {
                 return Ok(PreparedRecord::Ready(PlanToolReply::Interaction(reply)));
@@ -588,11 +599,7 @@ impl AcpWorkflowPlanOwner {
         })
     }
 
-    fn qualify_interaction_run(&self, origin: &AcpInteractionRun) -> Result<AcpInteractionRun> {
-        ensure!(
-            self.is_root,
-            "Only the ACP root session can request user input"
-        );
+    fn qualify_tool_run(&self, origin: &AcpInteractionRun) -> Result<AcpInteractionRun> {
         ensure!(
             origin.owner.ptr_eq(&Arc::downgrade(&self.inner)),
             "ACP interaction admission belongs to a different session owner"
@@ -958,13 +965,23 @@ pub(in crate::studio::runtime) struct AcpInteractionRun {
 }
 
 pub(in crate::studio::runtime) enum AcpPlanConfirmation<'a> {
-    Disabled,
+    Disabled(&'a AcpInteractionRun),
     Enabled(&'a AcpInteractionRun),
 }
 
 impl AcpInteractionRun {
     pub(in crate::studio::runtime) fn run_id(&self) -> Option<RunId> {
         self.run
+    }
+
+    /// The SDK cancels the captured lifetime when the original prompt ends or loses admission.
+    pub(super) fn ensure_live(&self) -> Result<()> {
+        let lifetime = self.lifetime.as_ref().map_err(Clone::clone)?;
+        ensure!(
+            self.run.is_some() && !lifetime.is_cancelled(),
+            "The original ACP prompt can no longer change the Plan or request user input"
+        );
+        Ok(())
     }
 
     fn check(
@@ -997,11 +1014,7 @@ impl AcpInteractionRun {
         {
             return Ok(Some(original.reply(false)));
         }
-        let lifetime = self.lifetime.as_ref().map_err(Clone::clone)?;
-        ensure!(
-            self.run.is_some() && !lifetime.is_cancelled(),
-            "The original ACP prompt can no longer request user input"
-        );
+        self.ensure_live()?;
         if let Some(pending) = guard.active_interaction() {
             ensure!(
                 matches(pending),

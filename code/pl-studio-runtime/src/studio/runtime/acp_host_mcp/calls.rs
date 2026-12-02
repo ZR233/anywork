@@ -45,7 +45,7 @@ const HANDOFF: Duration = Duration::from_millis(250);
 pub(super) enum Disposition {
     Owned,
     Workspace,
-    InteractionSubmission,
+    PromptBound { may_interact: bool },
     InteractionStatus,
     Management(Management),
 }
@@ -93,7 +93,7 @@ pub(super) struct CallRegistry {
     #[cfg(test)]
     pub(super) interaction_wait_ready: tokio::sync::Notify,
     #[cfg(all(test, target_os = "linux"))]
-    pub(super) interaction_dispatch_gate: std::sync::OnceLock<CancellationToken>,
+    pub(super) interaction_dispatch_gate: std::sync::OnceLock<(RunId, CancellationToken)>,
 }
 
 impl Default for CallRegistry {

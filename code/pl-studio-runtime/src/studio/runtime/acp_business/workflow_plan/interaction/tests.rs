@@ -198,12 +198,20 @@ async fn legacy_approved_plan_preserves_its_history_when_submitting_a_new_versio
         now_ms: 3,
     };
     assert_eq!(owner.current(context("read")).await?, approved.snapshot);
+    let unqualified = owner
+        .transition(change(PlanState::Drafting, None, 2), context("no-peer"))
+        .await;
+    assert!(unqualified.is_err());
+    assert_eq!(
+        owner.current(context("after-rejection")).await?,
+        approved.snapshot
+    );
     let draft = owner
-        .transition(change(PlanState::Drafting, None, 2), context("draft"))
+        .transition_plan_fixture(change(PlanState::Drafting, None, 2), context("draft"))
         .await?;
     assert!(draft.accepted);
     let next = owner
-        .transition(
+        .transition_plan_fixture(
             change(
                 PlanState::AwaitingConfirmation,
                 Some("# New plan".into()),
@@ -288,12 +296,8 @@ fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn stale_origin_can_replay_its_receipt_but_cannot_borrow_the_next_run() -> Result<()> {
-    const ASK: &str = "anywork_request_user_input";
-    const PLAN: &str = "anywork_plan_transition";
-    let dir = tempfile::tempdir()?;
-    let owner = load_root(dir.path(), "interaction-origin").await?;
+async fn owner_in_planning(dir: &Path) -> Result<Arc<AcpWorkflowPlanOwner>> {
+    let owner = load_root(dir, "interaction-origin").await?;
     owner.reconcile_run_for_turn().await?;
     let workflow = owner.workflow_current_json().await?;
     let planning = owner
@@ -321,24 +325,34 @@ async fn stale_origin_can_replay_its_receipt_but_cannot_borrow_the_next_run() ->
         )
         .await?;
     assert_eq!(planning["accepted"], true);
-    let caller = CancellationToken::new();
-    let original_lifetime = CancellationToken::new();
-    let original = AcpInteractionRun {
+    Ok(owner)
+}
+
+fn test_run(
+    owner: &AcpWorkflowPlanOwner,
+    sequence: u64,
+    lifetime: CancellationToken,
+) -> AcpInteractionRun {
+    AcpInteractionRun {
         owner: Arc::downgrade(&owner.inner),
         run: Some(RunId {
             instance: 1,
-            sequence: 1,
+            sequence,
         }),
-        lifetime: Ok(original_lifetime.clone()),
-    };
-    let next = AcpInteractionRun {
-        run: Some(RunId {
-            instance: 1,
-            sequence: 2,
-        }),
-        lifetime: Ok(CancellationToken::new()),
-        ..original.clone()
-    };
+        lifetime: Ok(lifetime),
+    }
+}
+
+#[tokio::test]
+async fn stale_origin_can_replay_its_receipt_but_cannot_borrow_the_next_run() -> Result<()> {
+    const ASK: &str = "anywork_request_user_input";
+    const PLAN: &str = "anywork_plan_transition";
+    let dir = tempfile::tempdir()?;
+    let owner = owner_in_planning(dir.path()).await?;
+    let caller = CancellationToken::new();
+    let original_lifetime = CancellationToken::new();
+    let original = test_run(&owner, 1, original_lifetime.clone());
+    let next = test_run(&owner, 2, CancellationToken::new());
     let question = crate::UserQuestion {
         id: "choice".into(),
         header: "Choice".into(),
@@ -445,6 +459,140 @@ async fn stale_origin_can_replay_its_receipt_but_cannot_borrow_the_next_run() ->
     assert!(
         matches!(owner.snapshot().pending_interaction, Some(AcpPendingInteraction::PlanConfirmation { id }) if id == "next-plan")
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_plan_withdrawal_cannot_cancel_the_next_runs_pending_confirmation() -> Result<()> {
+    const TOOL: &str = "anywork_plan_transition";
+    let dir = tempfile::tempdir()?;
+    let owner = owner_in_planning(dir.path()).await?;
+    let caller = CancellationToken::new();
+    let original_lifetime = CancellationToken::new();
+    let original = test_run(&owner, 1, original_lifetime.clone());
+    let next_lifetime = CancellationToken::new();
+    let next = test_run(&owner, 2, next_lifetime.clone());
+    let context = |id: &str| AcpPlanToolContext {
+        call_id: id.into(),
+        turn_id: id.into(),
+        now_ms: 1,
+    };
+    let withdraw: PlanTransitionArgs =
+        serde_json::from_value(serde_json::json!({"targetState": "drafting"}))?;
+    assert!(withdraw.expected_revision.is_none());
+    original_lifetime.cancel();
+
+    let submitted = owner
+        .transition_from_tool_for_run(
+            serde_json::from_value(serde_json::json!({
+                "targetState": "awaitingConfirmation",
+                "content": "# Confirm the new run",
+            }))?,
+            context("next-plan"),
+            &caller,
+            AcpPlanConfirmation::Enabled(&next),
+            TOOL.into(),
+            "submission".into(),
+        )
+        .await?
+        .into_parts()?;
+    assert_eq!(submitted.1.as_deref(), Some("next-plan"));
+    assert_eq!(submitted.0["submittedPlanRevision"], 1);
+    let path = dir.path().join(super::super::PLAN_FILE_NAME);
+    let bytes = tokio::fs::read(&path).await?;
+    let mut changes = owner.subscribe_interaction_wake();
+    changes.borrow_and_update();
+
+    for confirmation in [
+        AcpPlanConfirmation::Enabled(&original),
+        AcpPlanConfirmation::Disabled(&original),
+    ] {
+        let stale = owner
+            .transition_from_tool_for_run(
+                withdraw.clone(),
+                context("late-withdrawal"),
+                &caller,
+                confirmation,
+                TOOL.into(),
+                "withdraw".into(),
+            )
+            .await;
+        let error = stale.err().context("stale withdrawal must fail")?;
+        assert!(error.to_string().contains("original ACP prompt"));
+    }
+    assert_eq!(tokio::fs::read(&path).await?, bytes);
+    assert_eq!(owner.snapshot().plan.context("pending Plan")?.revision, 1);
+    assert_eq!(
+        owner
+            .interaction_status(Some("next-plan".into()), None, &caller)?
+            .status(),
+        InteractionStatus::Pending
+    );
+    assert!(!changes.has_changed()?);
+    assert!(owner.claim_interaction_wake().is_none());
+
+    // A valid later prompt can update the same Plan. The Plan bears no historical
+    // run restriction and still applies its usual revision comparison.
+    next_lifetime.cancel();
+    let latest_lifetime = CancellationToken::new();
+    let latest = test_run(&owner, 3, latest_lifetime.clone());
+    let conflict = owner
+        .transition_from_tool_for_run(
+            PlanTransitionArgs {
+                expected_revision: Some(0),
+                ..withdraw.clone()
+            },
+            context("revision-conflict"),
+            &caller,
+            AcpPlanConfirmation::Enabled(&latest),
+            TOOL.into(),
+            "withdraw-with-old-revision".into(),
+        )
+        .await?
+        .into_parts()?
+        .0;
+    assert_eq!(conflict["error"]["code"], "staleRevision");
+    assert!(!changes.has_changed()?);
+
+    let withdrawn = owner
+        .transition_from_tool_for_run(
+            withdraw.clone(),
+            context("valid-withdrawal"),
+            &caller,
+            AcpPlanConfirmation::Enabled(&latest),
+            TOOL.into(),
+            "withdraw".into(),
+        )
+        .await?
+        .into_parts()?
+        .0;
+    assert_eq!(withdrawn["accepted"], true);
+    assert_eq!(withdrawn["snapshot"]["revision"], 2);
+    assert_eq!(withdrawn["snapshot"]["state"], "drafting");
+    assert!(changes.has_changed()?);
+    assert_eq!(
+        owner
+            .interaction_status(Some("next-plan".into()), None, &caller)?
+            .status(),
+        InteractionStatus::Cancelled
+    );
+    assert!(owner.claim_interaction_wake().is_none());
+
+    latest_lifetime.cancel();
+    let replay = owner
+        .transition_from_tool_for_run(
+            withdraw,
+            context("valid-withdrawal"),
+            &caller,
+            AcpPlanConfirmation::Enabled(&latest),
+            TOOL.into(),
+            "withdraw".into(),
+        )
+        .await?
+        .into_parts()?
+        .0;
+    assert_eq!(replay["replayed"], true);
+    assert_eq!(replay["snapshot"]["revision"], 2);
     Ok(())
 }
 
@@ -636,7 +784,7 @@ async fn agent_withdrawal_notifies_interaction_waiters_without_requesting_a_remi
     );
 
     let withdrawn = owner
-        .transition(
+        .transition_agent_plan_for_run(
             PlanTransitionArgs {
                 target_state: PlanState::Drafting,
                 content: None,
@@ -651,6 +799,8 @@ async fn agent_withdrawal_notifies_interaction_waiters_without_requesting_a_remi
                 turn_id: "turn".into(),
                 now_ms: 2,
             },
+            test_run(&owner, 1, CancellationToken::new()),
+            token.clone(),
         )
         .await?;
     assert!(withdrawn.accepted);

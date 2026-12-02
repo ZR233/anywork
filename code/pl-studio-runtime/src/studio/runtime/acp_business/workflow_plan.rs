@@ -725,16 +725,45 @@ impl PlanHost for AcpWorkflowPlanOwner {
         args: PlanTransitionArgs,
         context: Self::Context,
     ) -> Result<PlanTransitionOutcome, Self::Error> {
-        self.transition_as(args, context, PlanActor::Agent).await
+        let origin = self
+            .capture_interaction_run()
+            .await
+            .map_err(|err| AcpWorkflowPlanError(err.to_string()))?;
+        self.transition_agent_plan_for_run(args, context, origin, CancellationToken::new())
+            .await
     }
 }
 
 impl AcpWorkflowPlanOwner {
-    async fn transition_as(
+    async fn transition_agent_plan_for_run(
         &self,
         args: PlanTransitionArgs,
         context: AcpPlanToolContext,
-        actor: PlanActor,
+        origin: AcpInteractionRun,
+        caller: CancellationToken,
+    ) -> Result<PlanTransitionOutcome, AcpWorkflowPlanError> {
+        self.transition_agent_plan(args, context, move || {
+            ensure!(!caller.is_cancelled(), "ACP Plan call cancelled");
+            origin.ensure_live()
+        })
+        .await
+    }
+
+    /// Prepare Plan state in a fixture that deliberately has no active SDK prompt.
+    #[cfg(test)]
+    pub(super) async fn transition_plan_fixture(
+        &self,
+        args: PlanTransitionArgs,
+        context: AcpPlanToolContext,
+    ) -> Result<PlanTransitionOutcome, AcpWorkflowPlanError> {
+        self.transition_agent_plan(args, context, || Ok(())).await
+    }
+
+    async fn transition_agent_plan(
+        &self,
+        args: PlanTransitionArgs,
+        context: AcpPlanToolContext,
+        authorize_write: impl FnOnce() -> Result<()> + Send + 'static,
     ) -> Result<PlanTransitionOutcome, AcpWorkflowPlanError> {
         let identity = format!("{}/{}/{}", self.thread_id, context.turn_id, context.call_id);
         let modes = self.thread_modes.snapshot();
@@ -747,11 +776,17 @@ impl AcpWorkflowPlanOwner {
                 active.is_none() || withdrawing,
                 "Wait for the active ACP interaction before changing the Plan"
             );
-            let (plan, outcome) =
-                apply_plan_transition(&guard.plan, args, identity, actor, context.now_ms)?;
+            let (plan, outcome) = apply_plan_transition(
+                &guard.plan,
+                args,
+                identity,
+                PlanActor::Agent,
+                context.now_ms,
+            )?;
             if !outcome.accepted || outcome.replayed {
                 return Ok(PreparedRecord::Ready(outcome));
             }
+            authorize_write()?;
             let mut interactions = guard.interactions.clone();
             if withdrawing && let Some(pending) = interactions.last_mut() {
                 pending.withdraw(outcome.snapshot.revision);
@@ -982,7 +1017,7 @@ mod tests {
     use std::time::Duration;
 
     use anyhow::Context;
-    use pl_tool_plan::{PlanHost, PlanState, PlanTransitionArgs};
+    use pl_tool_plan::{PlanState, PlanTransitionArgs};
     use tokio::time::timeout;
 
     use super::{
@@ -1108,7 +1143,7 @@ mod tests {
         assert_eq!(std::fs::read(dir.path().join(WORKFLOW_FILE_NAME))?, before);
 
         let rejected_plan = owner
-            .transition(plan_args(false), plan_context("reject-plan"))
+            .transition_plan_fixture(plan_args(false), plan_context("reject-plan"))
             .await?;
         assert!(!rejected_plan.accepted);
         assert_eq!(owner.snapshot().plan.expect("plan").revision, 0);
@@ -1145,7 +1180,7 @@ mod tests {
             "{workflow_error}"
         );
         let plan_error = owner
-            .transition(plan_args(true), plan_context("blocked-plan"))
+            .transition_plan_fixture(plan_args(true), plan_context("blocked-plan"))
             .await
             .expect_err("plan persist must fail");
         assert!(
