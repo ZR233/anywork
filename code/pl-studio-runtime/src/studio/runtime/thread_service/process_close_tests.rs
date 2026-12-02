@@ -3,19 +3,22 @@
 use super::{StudioRuntime, test_support};
 use crate::studio::{
     paths::{SqliteFileMode, sqlite_file_options},
+    runtime::StudioSubmitPromptRequest,
     storage::tool_task,
 };
 use any_agent::{
-    context::{ContextContent, OpaquePayload},
-    model::{
-        DynModelSession, Model, ModelError, ModelFactory, ModelRequest, ModelSession,
-        ModelStepOutput, ModelToolCall, PreparedModelCall,
-    },
+    context::ContextContent,
     thread::{
-        AgentHost, CoreEvent, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, task::TaskKind,
+        AgentHost, CoreEvent, ModelStepLimit, ThreadError, ToolOutcome, TurnInput, TurnOutcome,
+        TurnState,
+        task::{TaskKind, TaskRecord},
     },
 };
 use anyhow::{Context, Result, ensure};
+use pl_model::model::{ModelDefinition, ModelTransportProfile};
+use pl_provider_fixture::{
+    FixtureServer, Protocol, RealtimeToolCall, Reply, Step, responses_text, responses_tool_calls,
+};
 use pl_tool::command::ProcessManagerLifecycle;
 use sea_orm::{ConnectionTrait, Database, Statement};
 use serde_json::{Value, json};
@@ -23,61 +26,142 @@ use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
 const DROP_GATE: &str = "DROP TRIGGER IF EXISTS hold_original_exec_terminal";
+const MODEL: &str = "standalone-model";
+const START_COMMAND: &str = r#"
+    local pid = tools.exec({command="printf stdout; printf stderr >&2"})
+    assert(proc.wait(pid).code == 0)
+    return 'original command observed'
+"#;
 
-#[derive(Clone)]
-struct Program(Option<ModelToolCall>);
-
-impl Model for Program {
-    async fn open_session(&self) -> Result<DynModelSession, ModelError> {
-        Ok(DynModelSession::new(self.clone()))
-    }
+async fn configure_provider(home: &std::path::Path) -> Result<FixtureServer> {
+    let provider = FixtureServer::start(Vec::new()).await?;
+    let mut model = ModelDefinition::compatible(MODEL);
+    model
+        .extra
+        .binding
+        .set_transport(ModelTransportProfile::responses_http());
+    let config = test_support::standalone_config(provider.base_url(), model)?;
+    crate::config::ConfigStore::new(crate::config::ConfigPaths::from_config_dir(home))
+        .save(&config)?;
+    Ok(provider)
 }
 
-impl ModelSession for Program {
-    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
-        let (tool_calls, content) = match self.0.take() {
-            Some(call) => (vec![call], Vec::new()),
-            None => (
-                Vec::new(),
-                vec![ContextContent::Text {
-                    text: "fixture complete".into(),
-                }],
-            ),
-        };
-        Ok(PreparedModelCall::new(async move {
-            Ok(ModelStepOutput {
-                attempt_id: request.attempt_id,
-                base_context_revision: request.context.revision,
-                tool_calls,
-                content,
-                turn_action: Default::default(),
-                private_context: None,
-                usage: Default::default(),
-            })
-        }))
-    }
-
-    async fn close(&mut self) -> Result<(), ModelError> {
-        Ok(())
-    }
+fn queue_program(
+    provider: &mut FixtureServer,
+    prompt: &str,
+    call: &str,
+    code: &str,
+    args: Value,
+    marker: &str,
+    optional_finish: bool,
+) {
+    let index = provider.live_status().expected_steps;
+    let protocol = Protocol::ResponsesHttp;
+    let start = Step::prompt(
+        protocol,
+        prompt,
+        index,
+        Reply::Sse(responses_tool_calls(
+            &format!("{call}-response"),
+            MODEL,
+            &[RealtimeToolCall {
+                item_id: &format!("fc_{call}"),
+                call_id: call,
+                name: "run_code",
+                arguments: json!({"code": code, "args": args, "wakeIntervalMs": -1}).to_string(),
+            }],
+        )),
+    );
+    let finish = Step::tool_output(
+        protocol,
+        call,
+        marker,
+        index + 1,
+        Reply::Sse(responses_text(
+            "fixture complete",
+            &format!("{call}-done"),
+            MODEL,
+        )),
+    );
+    provider.extend_script(vec![
+        start,
+        if optional_finish {
+            finish.optional()
+        } else {
+            finish
+        },
+    ]);
 }
 
-async fn install_program(owner: &AgentHost, call_id: &str, code: &str, args: Value) -> Result<()> {
-    let call = ModelToolCall {
-        call_id: call_id.into(),
-        tool_id: "run_code".into(),
-        arguments: OpaquePayload::new(
-            "application/json",
-            1,
-            json!({"code": code, "args": args, "wakeIntervalMs": -1}).to_string(),
-        )?,
-        presentation_contract: None,
-        rejection: None,
-    };
-    owner
-        .replace_model(ModelFactory::new(Program(Some(call))))
-        .await?;
-    Ok(())
+async fn submit_read_program(
+    runtime: &StudioRuntime,
+    thread_id: &str,
+    owner: &AgentHost,
+    input_id: &str,
+) -> Result<TaskRecord> {
+    let mut events = owner.subscribe_events().receiver;
+    let mut programs = Vec::new();
+    runtime
+        .submit_prompt(StudioSubmitPromptRequest {
+            thread_id: thread_id.into(),
+            input: crate::StudioPromptInput {
+                input_id: input_id.into(),
+                text: input_id.into(),
+                attachments: vec![],
+            },
+            options: Default::default(),
+        })
+        .await
+        .context("submit explicit user input for the PID query")?;
+    loop {
+        let batch = events.recv().await?;
+        for event in batch.events.iter() {
+            let CoreEvent::Durable(commit) = event else {
+                continue;
+            };
+            let effect = &commit.export.effect;
+            programs.extend(
+                effect
+                    .tasks
+                    .iter()
+                    .filter(|task| {
+                        task.kind == TaskKind::Program
+                            && task.tool_id == "run_code"
+                            && task.status.is_terminal()
+                            && effect
+                                .deliveries
+                                .iter()
+                                .any(|delivery| delivery.call_id == task.call_id)
+                    })
+                    .cloned(),
+            );
+            let Some(turn) = effect.turn.as_ref().filter(|turn| {
+                turn.input_id.as_deref() == Some(input_id) && turn.state != TurnState::Running
+            }) else {
+                continue;
+            };
+            ensure!(
+                turn.state == TurnState::Finished(TurnOutcome::Completed),
+                "explicit PID query {input_id} did not finish: {:?}",
+                turn.state
+            );
+            let mut matching = programs
+                .into_iter()
+                .filter(|task| task.turn_id == turn.turn_id);
+            let program = matching
+                .next()
+                .context("no terminal Program for the explicit PID query")?;
+            ensure!(
+                matching.next().is_none(),
+                "more than one Program for the explicit PID query"
+            );
+            runtime
+                .require_session(thread_id)?
+                .synchronize_observation(thread_id)
+                .await?;
+            return Ok(program);
+        }
+    }
 }
 
 fn turn(id: &str) -> TurnInput {
@@ -94,7 +178,7 @@ fn turn(id: &str) -> TurnInput {
 async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
-    let endpoint = test_support::configure(&home).await?;
+    let mut endpoint = configure_provider(&home).await?;
     let project = temp.path().join("project");
     tokio::fs::create_dir(&project).await?;
     let runtime = StudioRuntime::initialize(test_support::options(&home)).await?;
@@ -139,17 +223,15 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
     .await?;
 
     let exercise = async {
-        install_program(
-            &owner,
+        queue_program(
+            &mut endpoint,
+            "original-turn",
             "held-process-program",
-            r#"
-            local pid = tools.exec({command="printf stdout; printf stderr >&2"})
-            assert(proc.wait(pid).code == 0)
-            return pid
-        "#,
+            START_COMMAND,
             json!({}),
-        )
-        .await?;
+            "original command observed",
+            true,
+        );
         let mut history_status = channel.subscribe();
         let mut commits = owner.subscribe_events().receiver;
         let fault = async {
@@ -169,7 +251,7 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             result = &mut run => {
                 match result {
                     Ok(_) | Err(ThreadError::Storage(_) | ThreadError::StoragePressure) => {}
-                    Err(error) => return Err(error.into()),
+                    Err(error) => return Err(error).context("run the original command before preserve-close"),
                 }
                 fault.await?
             }
@@ -231,12 +313,16 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
         db.execute_unprepared(DROP_GATE).await?;
         runtime
             .retry_thread_history(id, blocked.fault_generation)
-            .await?;
+            .await
+            .context("retry original terminal History on the closing owner")?;
         assert!(
             processes.process_metadata(&task.id).await.is_none(),
             "History ACK did not reclaim the original entry"
         );
-        session.close(id).await?;
+        session
+            .close(id)
+            .await
+            .context("finish the same preserve-close after History ACK")?;
         assert_eq!(processes.lifecycle(), ProcessManagerLifecycle::Closed);
         assert!(session.observed_thread(id).is_none());
         let saved = tool_task::read(&reader, &task.id)
@@ -258,10 +344,18 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             .try_get::<i64>("", "n")?;
         assert_eq!(count, 1);
 
-        let cold = runtime.ensure_thread_owner(id).await?;
+        let cold = runtime
+            .ensure_thread_owner(id)
+            .await
+            .context("cold materialization after preserve-close")?;
         assert!(!cold.same_instance(&owner));
-        install_program(
-            &cold,
+        assert!(matches!(
+            cold.run_turn(turn("unapproved-cold-turn")).await,
+            Err(ThreadError::CurrentPaused)
+        ));
+        queue_program(
+            &mut endpoint,
+            "cold-turn",
             "cold-process-program",
             r#"
             local pid = args.pid
@@ -275,17 +369,16 @@ async fn preserve_close_keeps_original_process_until_sqlite_retries_its_terminal
             return 'original dual streams'
         "#,
             json!({"pid": task.id}),
-        )
-        .await?;
-        cold.run_turn(turn("cold-turn")).await?;
-        runtime
-            .require_session(id)?
-            .synchronize_observation(id)
-            .await?;
-        let cold_receipt = tool_task::read_by_call(&reader, "cold-process-program")
+            "original dual streams",
+            false,
+        );
+        let program = submit_read_program(&runtime, id, &cold, "cold-turn")
+            .await
+            .context("read the original PID after explicit cold input")?;
+        let cold_receipt = tool_task::read(&reader, &program.id)
             .await?
             .and_then(|fact| fact.delivery)
-            .context("durable cold Lua result")?;
+            .with_context(|| format!("durable cold Lua result for {}", program.id))?;
         assert!(
             matches!(cold_receipt.outcome, ToolOutcome::Succeeded),
             "{cold_receipt:?}"
@@ -320,7 +413,7 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
     const DROP_REPAIR_GATE: &str = "DROP TRIGGER IF EXISTS hold_descriptor_repair";
     let temp = tempfile::tempdir()?;
     let home = temp.path().join("home");
-    let endpoint = test_support::configure(&home).await?;
+    let mut endpoint = configure_provider(&home).await?;
     let project = temp.path().join("project");
     tokio::fs::create_dir(&project).await?;
     let runtime = StudioRuntime::initialize(test_support::options(&home)).await?;
@@ -366,17 +459,15 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
     symlink("missing-fixture-target", &stdout_path)?;
 
     let exercise = async {
-        install_program(
-            &owner,
+        queue_program(
+            &mut endpoint,
+            "archive-fault-turn",
             "archive-fault-program",
-            r#"
-            local pid = tools.exec({command="printf stdout; printf stderr >&2"})
-            proc.wait(pid)
-            return pid
-        "#,
+            START_COMMAND,
             json!({}),
-        )
-        .await?;
+            "original command observed",
+            true,
+        );
         let mut commits = owner.subscribe_events().receiver;
         let terminal = async {
             loop {
@@ -461,7 +552,10 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
         );
 
         db.execute_unprepared(DROP_REPAIR_GATE).await?;
-        runtime.retry_thread_history(id, generation).await?;
+        runtime
+            .retry_thread_history(id, generation)
+            .await
+            .context("retry the frozen SQLite supplement")?;
         let saved =
             tool_task::read_capture_repair(&reader, &task.call_id, ProcessCaptureStream::Stdout)
                 .await?
@@ -492,14 +586,19 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             "committed repair did not reclaim PID"
         );
 
-        runtime.resume_thread_history(id, generation).await?;
+        runtime
+            .resume_thread_history(id, generation)
+            .await
+            .context("explicitly continue after the saved repair")?;
         let result = match observed_turn {
             Some(result) => result,
             None => invocation.await,
         };
         match result {
             Ok(_) | Err(ThreadError::Storage(_) | ThreadError::StoragePressure) => {}
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                return Err(error).context("settle the original Program after storage recovery");
+            }
         }
         let read_program = r#"
             local pid = args.pid
@@ -515,22 +614,34 @@ async fn single_capture_repair_waits_for_sqlite_and_reads_by_the_original_fd() -
             let target = if live {
                 owner.clone()
             } else {
-                session.close(id).await?;
-                let cold = runtime.ensure_thread_owner(id).await?;
+                session
+                    .close(id)
+                    .await
+                    .context("preserve-close after online capture read")?;
+                let cold = runtime
+                    .ensure_thread_owner(id)
+                    .await
+                    .context("cold materialization after capture repair")?;
                 assert!(!cold.same_instance(&owner));
                 cold
             };
             let call = format!("capture-repair-{phase}");
-            install_program(&target, &call, read_program, json!({"pid": task.id})).await?;
-            target.run_turn(turn(&call)).await?;
-            runtime
-                .require_session(id)?
-                .synchronize_observation(id)
-                .await?;
-            let receipt = tool_task::read_by_call(&reader, &call)
+            queue_program(
+                &mut endpoint,
+                &call,
+                &call,
+                read_program,
+                json!({"pid": task.id}),
+                "repaired dual streams",
+                false,
+            );
+            let program = submit_read_program(&runtime, id, &target, &call)
+                .await
+                .with_context(|| format!("read the repaired PID in the {phase} owner"))?;
+            let receipt = tool_task::read(&reader, &program.id)
                 .await?
                 .and_then(|fact| fact.delivery)
-                .context("durable read result")?;
+                .with_context(|| format!("durable {phase} read result for {}", program.id))?;
             assert!(
                 matches!(receipt.outcome, ToolOutcome::Succeeded),
                 "{receipt:?}"
