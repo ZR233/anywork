@@ -816,7 +816,7 @@ AcpEntryChangeView _entryChange(b.BridgeAcpEntryChange value) =>
     switch (value) {
       b.BridgeAcpEntryChange_Message(
         :final index,
-        :final part,
+        part_: final part,
         :final kind,
         :final chunks,
       ) =>

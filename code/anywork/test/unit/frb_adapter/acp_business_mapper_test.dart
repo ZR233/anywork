@@ -663,19 +663,19 @@ void main() {
           changes: [
             b.BridgeAcpEntryChange.message(
               index: BigInt.from(9),
-              part: BigInt.from(2),
+              part_: BigInt.from(2),
               kind: b.BridgeAcpEntryKind.user,
               chunks: const [chunk],
             ),
             b.BridgeAcpEntryChange.message(
               index: BigInt.from(10),
-              part: BigInt.zero,
+              part_: BigInt.zero,
               kind: b.BridgeAcpEntryKind.text,
               chunks: const [chunk],
             ),
             b.BridgeAcpEntryChange.message(
               index: BigInt.from(10),
-              part: BigInt.one,
+              part_: BigInt.one,
               kind: b.BridgeAcpEntryKind.thought,
               chunks: const [chunk],
             ),
@@ -862,7 +862,7 @@ void main() {
           changes: [
             b.BridgeAcpEntryChange.message(
               index: index,
-              part: part,
+              part_: part,
               kind: b.BridgeAcpEntryKind.text,
               chunks: const [chunk],
             ),
