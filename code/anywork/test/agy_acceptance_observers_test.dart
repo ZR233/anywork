@@ -11,155 +11,230 @@ import '../integration_test/support/agy_load_only.dart';
 
 const prompt = 'question\n保持空白 ';
 const secret = 'SYNTHETIC-HOST-INSTRUCTIONS-DO-NOT-EXPORT';
+const echoId = AcpMessageId('fixture-formal-echo');
 void main() {
   _defineLoadOnlyTests();
   _defineToolContentTests();
-  test('real Client publishes immutable submission before prompt; prefixed chunked echo stays independent', () async {
-    final f = await Fixture.open(replay: 'older stage');
+  test('one real send keeps literal input and later display evidence', () async {
+    final f = await Fixture.open(
+      replay: 'older stage',
+      promptEntryIndices: [1],
+    );
     final capture = AgySubmissionEvidence(
       expectedPrompt: prompt,
+      composerTextBeforeClick: prompt,
+      draftTextBeforeClick: prompt,
       before: f.owner.state,
     );
-    var beforePort = false;
-    final watch = f.owner.source.watch((s) {
-      capture.observe(s);
-      if (s.sendPending && s.content.length == 2) {
-        beforePort = f.port.calls.every((c) => c.$1 != 'prompt');
-      }
-    });
+    final watch = f.owner.source.watch(capture.observe);
     addTearDown(watch.cancel);
-    f.port.promptResult = Completer<AcpRunIdView>();
-    final send = f.owner.send(const [AcpTextContentView(text: prompt)]);
-    capture.verify();
-    expect(beforePort, isTrue);
-    final submittedBefore = (capture.diagnostics())['submitted'];
-    expect((submittedBefore as Map)['text'], {
-      'utf16Length': 14,
-      'utf8Bytes': 22,
-      'sha256':
-          '90fd0b5b9cd930f0d7fd236ed15c0e5ec03d624edcbaa8c14c32b143e16ab28b',
-    });
+
+    await f.owner.send(const [AcpTextContentView(text: prompt)]);
     final request =
-        f.port.calls.singleWhere((c) => c.$1 == 'prompt').$2
+        f.port.calls.singleWhere((call) => call.$1 == 'prompt').$2
             as AcpPromptRequestView;
     expect((request.content.single as AcpTextContentView).text, prompt);
-    push(f.source, user('$secret\n'));
-    push(f.source, user('question\n'));
-    push(f.source, user('保持空白 '));
-    await f.owner.source.waitFor(
-      (s) =>
-          s.content
-              .whereType<AcpConversationMessageItem>()
-              .last
-              .chunks
-              .length ==
-          3,
+    final submittedState = await f.owner.source.waitFor(
+      (state) => state.content.length == 2,
     );
+    final submitted = submittedState.content[1] as AcpConversationMessageItem;
+    expect(
+      (submitted.chunks.single.content as AcpTextContentView).text,
+      prompt,
+    );
+    final beforeEcho = capture.diagnostics();
+    final exactInput = {
+      'text': {
+        'utf16Length': 14,
+        'utf8Bytes': 22,
+        'sha256':
+            '90fd0b5b9cd930f0d7fd236ed15c0e5ec03d624edcbaa8c14c32b143e16ab28b',
+      },
+      'equalsExpectedText': true,
+      'firstDifferenceUtf16': null,
+    };
+    expect(beforeEcho['composerTextBeforeClick'], exactInput);
+    expect(beforeEcho['draftTextBeforeClick'], exactInput);
+
+    push(f.source, entryPage([user(2, '$secret\n', echoId)]));
+    push(f.source, entryPage([user(2, 'question\n', echoId)]));
+    push(f.source, entryPage([user(2, '保持空白 ', echoId)]));
+    final echoedState = await f.owner.source.waitFor(
+      (state) =>
+          state.content.length == 3 &&
+          (state.content[2] as AcpConversationMessageItem).chunks.length == 3,
+    );
+    expect(echoedState.content[1], same(submitted));
     capture.verify();
     final after = capture.diagnostics();
-    expect(after['submitted'], submittedBefore);
-    final formal = (after['formalUserMessages'] as List).single as Map;
-    expect(formal['equalsExpectedText'], isFalse);
-    expect(formal['firstDifferenceUtf16'], 0);
-    expect(formal['chunks'], hasLength(3));
-    expect(jsonEncode(after).contains(secret), isFalse);
-    expect(jsonEncode(after).contains(prompt), isFalse);
-    f.port.promptResult!.complete(run);
-    await send;
+    expect(
+      after['composerTextBeforeClick'],
+      beforeEcho['composerTextBeforeClick'],
+    );
+    expect(after['draftTextBeforeClick'], beforeEcho['draftTextBeforeClick']);
+    expect(after['sendPendingRises'], 1);
+    final displayed = (after['displayedUserEntries'] as List).cast<Map>();
+    expect(displayed.map((entry) => entry['index']), [1, 2]);
+    expect(displayed.first['equalsExpectedText'], isTrue);
+    expect(displayed.last['equalsExpectedText'], isFalse);
+    expect(displayed.last['firstDifferenceUtf16'], 0);
+    expect(displayed.last['chunks'], hasLength(3));
+    final encoded = jsonEncode(after);
+    expect(encoded.contains(secret), isFalse);
+    expect(encoded.contains('question'), isFalse);
+    expect(encoded.contains('保持空白'), isFalse);
   });
-  test(
-    'wrong exact prompt fails through retained watch error; no trim',
-    () async {
-      final f = await Fixture.open();
+  test('later matching display cannot repair wrong pre-click text', () async {
+    final trimmed = prompt.trimRight();
+    for (final (composerText, draftText, differentInput) in [
+      (trimmed, prompt, 'Composer'),
+      (prompt, trimmed, 'Draft'),
+    ]) {
+      final f = await Fixture.open(promptEntryIndices: [0]);
       final capture = AgySubmissionEvidence(
         expectedPrompt: prompt,
-        before: f.owner.state,
-      );
-      Object? failure;
-      final watch = f.owner.source.watch((s) {
-        try {
-          capture.observe(s);
-        } catch (e) {
-          failure ??= e;
-        }
-      });
-      addTearDown(watch.cancel);
-      await f.owner.send([AcpTextContentView(text: prompt.trim())]);
-      expect(failure, isA<StateError>());
-      expect(capture.verify, throwsStateError);
-    },
-  );
-  test(
-    'missing provisional cannot be repaired by matching later formal chunks',
-    () async {
-      final f = await Fixture.open(replay: prompt);
-      final capture = AgySubmissionEvidence(
-        expectedPrompt: prompt,
-        before: f.owner.state,
-      );
-      Object? failure;
-      final watch = f.owner.source.watch((s) {
-        try {
-          capture.observe(s);
-        } catch (e) {
-          failure ??= e;
-        }
-      });
-      addTearDown(watch.cancel);
-      f.port.promptResult = Completer<AcpRunIdView>();
-      final send = f.owner.send(const []);
-      expect(failure, isA<StateError>());
-      push(f.source, user(prompt));
-      await f.owner.source.waitFor((s) => s.content.length == 2);
-      expect(capture.verify, throwsStateError);
-      f.port.promptResult!.complete(run);
-      await send;
-    },
-  );
-  test(
-    'old-stage item and formal echo without send never prove submission',
-    () async {
-      final f = await Fixture.open(replay: prompt);
-      final capture = AgySubmissionEvidence(
-        expectedPrompt: prompt,
+        composerTextBeforeClick: composerText,
+        draftTextBeforeClick: draftText,
         before: f.owner.state,
       );
       final watch = f.owner.source.watch(capture.observe);
       addTearDown(watch.cancel);
-      capture.observe(f.owner.state);
-      expect(capture.verify, throwsStateError);
-      push(f.source, user(prompt));
-      await Future<void>.delayed(Duration.zero);
-      expect(capture.verify, throwsStateError);
-      expect((capture.diagnostics())['submissionCount'], 0);
-    },
-  );
-  test('multiple actual submissions in one phase fail and cannot overwrite first evidence', () async {
-    final f = await Fixture.open();
+      final mismatch = throwsA(
+        isA<StateError>().having(
+          (error) => error.message,
+          'message',
+          contains('$differentInput text before click differs'),
+        ),
+      );
+      expect(capture.verifyInput, mismatch);
+      await f.owner.send([AcpTextContentView(text: draftText)]);
+      push(f.source, entryPage([user(1, prompt, echoId)]));
+      await f.owner.source.waitFor((state) => state.content.length == 2);
+      final diagnostics = capture.diagnostics();
+      expect(diagnostics['sendPendingRises'], 1);
+      final displayed = diagnostics['displayedUserEntries'] as List;
+      expect(displayed.last['equalsExpectedText'], isTrue);
+      expect(capture.verify, mismatch);
+    }
+  });
+  test('one send supports a single display entry extended in place', () async {
+    final f = await Fixture.open(promptEntryIndices: [0]);
     final capture = AgySubmissionEvidence(
       expectedPrompt: prompt,
+      composerTextBeforeClick: prompt,
+      draftTextBeforeClick: prompt,
       before: f.owner.state,
     );
-    Object? failure;
-    final watch = f.owner.source.watch((s) {
-      try {
-        capture.observe(s);
-      } catch (e) {
-        failure ??= e;
-      }
-    });
+    final watch = f.owner.source.watch(capture.observe);
     addTearDown(watch.cancel);
-    await f.owner.send(const [AcpTextContentView(text: prompt)]);
-    final first = (capture.diagnostics())['submitted'];
-    await f.complete();
-    await f.owner.send(const [AcpTextContentView(text: prompt)]);
-    expect(failure, isA<StateError>());
-    expect(capture.verify, throwsStateError);
-    final after = capture.diagnostics();
-    expect(after['submitted'], first);
-    expect(after['submissionCount'], 2);
-    expect(after['formalUserMessages'], isEmpty);
+    final admission = Completer<void>();
+    f.port.promptAdmission = admission;
+    final send = f.owner.send(const [AcpTextContentView(text: prompt)]);
+    try {
+      expect(f.owner.state.sendPending, isTrue);
+      expect(capture.diagnostics()['displayedUserEntries'], isEmpty);
+      capture.verify();
+      await f.owner.source.waitFor((state) => state.content.isNotEmpty);
+      push(
+        f.source,
+        entryPage([
+          message(
+            0,
+            part: 0,
+            kind: AcpEntryKindView.user,
+            content: const [AcpTextContentView(text: secret)],
+          ),
+        ]),
+      );
+      await f.owner.source.waitFor(
+        (state) =>
+            (state.content.single as AcpConversationMessageItem)
+                .chunks
+                .length ==
+            2,
+      );
+      capture.verify();
+      final diagnostics = capture.diagnostics();
+      final displayed = (diagnostics['displayedUserEntries'] as List).single;
+      expect(displayed['index'], 0);
+      expect(displayed['equalsExpectedText'], isFalse);
+      expect(displayed['chunks'], hasLength(2));
+      expect(diagnostics['sendPendingRises'], 1);
+      expect(jsonEncode(diagnostics).contains(secret), isFalse);
+    } finally {
+      admission.complete();
+      await send;
+    }
   });
+  test(
+    'matching displayed entries without a send leave the count at zero',
+    () async {
+      final f = await Fixture.open(replay: prompt);
+      final capture = AgySubmissionEvidence(
+        expectedPrompt: prompt,
+        composerTextBeforeClick: prompt,
+        draftTextBeforeClick: prompt,
+        before: f.owner.state,
+      );
+      final watch = f.owner.source.watch(capture.observe);
+      addTearDown(watch.cancel);
+      expect(capture.verify, throwsStateError);
+      push(f.source, entryPage([user(1, prompt, echoId)]));
+      await f.owner.source.waitFor((state) => state.content.length == 2);
+      expect(f.port.calls.map((call) => call.$1), ['open']);
+      expect(capture.verify, throwsStateError);
+      final diagnostics = capture.diagnostics();
+      expect(diagnostics['sendPendingRises'], 0);
+      final displayed = (diagnostics['displayedUserEntries'] as List).single;
+      expect(displayed['index'], 1);
+      expect(displayed['equalsExpectedText'], isTrue);
+    },
+  );
+  test(
+    'a second real send in one phase fails without replacing input evidence',
+    () async {
+      final f = await Fixture.open(promptEntryIndices: [0, 1]);
+      final capture = AgySubmissionEvidence(
+        expectedPrompt: prompt,
+        composerTextBeforeClick: prompt,
+        draftTextBeforeClick: prompt,
+        before: f.owner.state,
+      );
+      final failures = <StateError>[];
+      final watch = f.owner.source.watch((state) {
+        try {
+          capture.observe(state);
+        } on StateError catch (error) {
+          failures.add(error);
+        }
+      });
+      addTearDown(watch.cancel);
+      final firstRun = await f.owner.send(const [
+        AcpTextContentView(text: prompt),
+      ]);
+      capture.verify();
+      expect(failures, isEmpty);
+      final first = capture.diagnostics();
+      await f.complete();
+      final secondRun = await f.owner.send(const [
+        AcpTextContentView(text: prompt),
+      ]);
+      expect(secondRun, isNot(firstRun));
+      await f.owner.source.waitFor((state) => state.content.length == 2);
+      expect(
+        failures.single.message,
+        'More than one Client sendPending rise in one phase',
+      );
+      expect(capture.verify, throwsStateError);
+      final after = capture.diagnostics();
+      expect(
+        after['composerTextBeforeClick'],
+        first['composerTextBeforeClick'],
+      );
+      expect(after['draftTextBeforeClick'], first['draftTextBeforeClick']);
+      expect(after['sendPendingRises'], 2);
+    },
+  );
   test('only exact raw namespace mapping; title and arbitrary service prefixes cannot impersonate', () async {
     final f = await Fixture.open();
     final names = <String?>[
@@ -171,13 +246,15 @@ void main() {
       null,
     ];
     final trace = await f.calls([
-      for (final name in names)
-        {
-          'name': name,
-          'title': 'anywork_exec_command',
-          'input': {},
-          'output': {},
-        },
+      for (final (index, name) in names.indexed)
+        tool(
+          index,
+          id: 'fixture-call-$index',
+          name: name,
+          title: 'anywork_exec_command',
+          rawInput: raw({}),
+          rawOutput: raw({}),
+        ),
     ]);
     expect(trace.named('anywork_exec_command'), hasLength(2));
     final verified = trace.verifyCompletedHostCalls();
@@ -232,11 +309,13 @@ void main() {
       'url': 'https://secret.invalid/token',
     };
     final trace = await f.calls([
-      {
-        'name': 'mcp_anywork_anywork_wait_agent',
-        'input': {'target': 'child-fixture', 'after': 'cursor-before'},
-        'output': {'structuredContent': payload, 'isError': false},
-      },
+      tool(
+        0,
+        id: 'fixture-call-0',
+        name: 'mcp_anywork_anywork_wait_agent',
+        rawInput: raw({'target': 'child-fixture', 'after': 'cursor-before'}),
+        rawOutput: raw({'structuredContent': payload, 'isError': false}),
+      ),
     ]);
     final d = trace.diagnostics(safeCommands: {}, markers: {}).single;
     final output = (d['rawOutput'] as Map)['structuredContent'] as Map;
@@ -255,15 +334,17 @@ void main() {
   test('unknown provider wrapper stays opaque instead of recursively supplying a receipt', () async {
     final f = await Fixture.open();
     final trace = await f.calls([
-      {
-        'name': 'mcp_anywork_anywork_exec_command',
-        'input': {'command': 'fixture-stdin'},
-        'output': {
+      tool(
+        0,
+        id: 'fixture-call-0',
+        name: 'mcp_anywork_anywork_exec_command',
+        rawInput: raw({'command': 'fixture-stdin'}),
+        rawOutput: raw({
           'mystery': {
             'structuredContent': {'taskId': 'task:fixture'},
           },
-        },
-      },
+        }),
+      ),
     ]);
     expect(trace.output(trace.calls.single), {
       'mystery': {
@@ -281,7 +362,6 @@ Map<String, dynamic> call(
   String name = 'anywork_exec_command',
   List<AcpToolCallContentView>? blocks,
   AcpJsonValue? raw,
-  bool partial = false,
 }) => {
   'name': name,
   'input': {'command': 'probe-stdin'},
@@ -291,7 +371,6 @@ Map<String, dynamic> call(
         text(jsonEncode({'structuredContent': output, 'isError': false})),
       ],
   'raw': ?raw,
-  'partial': partial,
 };
 Future<AgyHostTrace> trace(
   List<Map<String, dynamic>> specs, {
@@ -301,65 +380,29 @@ Future<AgyHostTrace> trace(
   if (assistant) {
     push(
       fixture.source,
-      update(
-        const AcpAgentMessageChunkView(
-          AcpContentChunkView(
-            content: AcpTextContentView(text: '{"taskId":"task:assistant"}'),
-          ),
+      entryPage([
+        message(
+          0,
+          part: 0,
+          kind: AcpEntryKindView.text,
+          content: const [AcpTextContentView(text: '{"taskId":"task:assistant"}')],
         ),
-      ),
+      ]),
     );
   }
-  for (var i = 0; i < specs.length; i++) {
-    final s = specs[i];
-    final id = AcpToolCallId('content-call-$i');
-    final blocks = s['blocks'] as List<AcpToolCallContentView>?;
-    final rawOutput = s['raw'] as AcpJsonValue?;
-    if (s['partial'] == true) {
-      push(
-        fixture.source,
-        update(
-          AcpToolCallChangedView(
-            AcpToolCallUpdateView(
-              toolCallId: id,
-              fields: AcpToolCallUpdateFieldsView(
-                name: s['name'],
-                title: s['title'] ?? 'Fixture',
-                kind: AcpToolKindView.execute,
-                status: AcpToolCallStatusView.completed,
-                rawInput: raw(s['input'] ?? {}),
-                rawOutput: rawOutput,
-                content: blocks,
-              ),
-            ),
-          ),
-        ),
-      );
-    } else {
-      push(
-        fixture.source,
-        update(
-          AcpToolCallSessionUpdateView(
-            AcpToolCallView(
-              toolCallId: id,
-              title: s['title'] ?? 'Fixture',
-              name: s['name'],
-              kind: AcpToolKindView.execute,
-              status: AcpToolCallStatusView.completed,
-              rawInput: raw(s['input'] ?? {}),
-              rawOutput: rawOutput,
-              content: blocks ?? const [],
-            ),
-          ),
-        ),
-      );
-    }
-  }
-  await fixture.owner.source.waitFor(
-    (s) =>
-        s.content.whereType<AcpConversationToolItem>().length == specs.length,
-  );
-  return AgyHostTrace(fixture.owner.state.content);
+  final firstToolIndex = assistant ? 1 : 0;
+  return fixture.calls([
+    for (final (index, spec) in specs.indexed)
+      tool(
+        firstToolIndex + index,
+        id: 'content-call-$index',
+        name: spec['name'],
+        title: spec['title'] ?? 'Fixture',
+        rawInput: raw(spec['input'] ?? {}),
+        rawOutput: spec['raw'],
+        content: spec['blocks'] as List<AcpToolCallContentView>? ?? const [],
+      ),
+  ]);
 }
 
 List<Map<String, Object?>> diag(AgyHostTrace t) => t.diagnostics(
@@ -481,14 +524,14 @@ void _defineToolContentTests() {
           'name': 'anywork_exec_command',
           'title': '{"taskId":"task:title"}',
           'input': {},
-          'partial': true,
         },
         call({'taskId': 'task:other'}),
       ], assistant: true);
       expect(() => t.output(t.calls[0]), throwsStateError);
       expect(t.output(t.calls[1]), {'taskId': 'task:other'});
       final d = diag(t);
-      expect(d.first['contentState'], 'missing');
+      expect(d.first['contentState'], 'present');
+      expect(d.first['contentBlocks'], isEmpty);
       expect(d.last['contentState'], 'present');
     },
   );
@@ -775,60 +818,69 @@ void _defineLoadOnlyTests() {
     );
     addTearDown(watch.cancel);
     push(fixture.source, event(const AcpInitializedEventView(caps)));
+    const toolId = 'historic-tool';
+    const toolName = 'mcp_anywork_anywork_exec_command';
     push(
       fixture.source,
-      update(
-        AcpToolCallSessionUpdateView(
-          AcpToolCallView(
-            toolCallId: const AcpToolCallId('historic-tool'),
-            name: 'mcp_anywork_anywork_exec_command',
-            title: 'Historical',
-            kind: AcpToolKindView.execute,
-            status: AcpToolCallStatusView.inProgress,
-          ),
+      entryPage([
+        tool(
+          0,
+          id: toolId,
+          name: toolName,
+          title: 'Historical',
+          status: AcpToolCallStatusView.inProgress,
         ),
-      ),
+      ]),
     );
     await fixture.owner.source.waitFor(
       (s) => s.content.whereType<AcpConversationToolItem>().isNotEmpty,
     );
     push(
       fixture.source,
-      update(
-        AcpToolCallChangedView(
-          AcpToolCallUpdateView(
-            toolCallId: const AcpToolCallId('historic-tool'),
-            fields: AcpToolCallUpdateFieldsView(
-              status: AcpToolCallStatusView.completed,
-              content: const [
-                AcpToolContentView(
-                  content: AcpTextContentView(
-                    text: '{"taskId":"task:historical","summary":"SYNTHETIC-SECRET"}',
-                  ),
-                ),
-              ],
+      entryPage([
+        tool(
+          0,
+          id: toolId,
+          name: toolName,
+          title: 'Historical',
+          content: const [
+            AcpToolContentView(
+              content: AcpTextContentView(
+                text: '{"taskId":"task:historical","summary":"SYNTHETIC-SECRET"}',
+              ),
             ),
-          ),
+          ],
         ),
-      ),
+      ]),
     );
-    await fixture.owner.source.waitFor(
+    final completed = await fixture.owner.source.waitFor(
       (s) =>
-          s.content.whereType<AcpConversationToolItem>().single.fields.status ==
-          AcpToolCallStatusView.completed,
+          s.content.whereType<AcpConversationToolItem>().any(
+            (item) => item.fields.status == AcpToolCallStatusView.completed,
+          ),
+    );
+    expect(completed.content, hasLength(1));
+    expect(
+      (completed.content.single as AcpConversationToolItem).toolCallId.value,
+      toolId,
     );
     observer.verify();
     expect(events.length, greaterThanOrEqualTo(4));
     expect(
       events.any(
-        (e) => (e['toolCalls'] as List).any((c) => c['status'] == 'inProgress'),
+        (e) => (e['toolCalls'] as List).any(
+          (c) => c['toolCallId'] == toolId && c['status'] == 'inProgress',
+        ),
       ),
       isTrue,
     );
     expect(
       events.any(
         (e) => (e['toolCalls'] as List).any(
-          (c) => c['status'] == 'completed' && c['contentBlocks'].isNotEmpty,
+          (c) =>
+              c['toolCallId'] == toolId &&
+              c['status'] == 'completed' &&
+              c['contentBlocks'].isNotEmpty,
         ),
       ),
       isTrue,
@@ -843,7 +895,7 @@ void _defineLoadOnlyTests() {
   test(
     'actual new Client send is detected and latched, not accepted as replay',
     () async {
-      final fixture = await Fixture.open();
+      final fixture = await Fixture.open(promptEntryIndices: [0]);
       final observer = AgyLoadObservation(request(), (_) {});
       final watch = fixture.owner.source.watch(
         observer.observe,

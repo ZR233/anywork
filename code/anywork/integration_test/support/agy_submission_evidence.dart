@@ -3,80 +3,80 @@ import 'dart:convert';
 import 'package:anywork_client/acp_sessions.dart';
 import 'package:crypto/crypto.dart';
 
-// Borrow the real Client's synchronous publication, never infer a submission
-// from a later protocol echo. This observer owns no session or business state.
+// The composer and draft are sampled before clicking. Client publications
+// supply the send transition and the independently observed display entries.
 final class AgySubmissionEvidence {
   AgySubmissionEvidence({
-    required this.expectedPrompt,
+    required this._expectedPrompt,
+    required this._composerTextBeforeClick,
+    required this._draftTextBeforeClick,
     required AcpConversationState before,
-  }) : startIndex = before.content.length {
+  }) : contentStartIndex = before.content.length,
+       _content = before.content {
     if (before.sendPending || before.activeRun != null) {
       throw StateError('Submission observer must be armed before an idle send');
     }
   }
 
-  final String expectedPrompt;
-  final int startIndex;
+  final String _expectedPrompt;
+  final String _composerTextBeforeClick;
+  final String _draftTextBeforeClick;
+  final int contentStartIndex;
+  List<AcpConversationContentItem> _content;
   bool _wasPending = false;
-  int _submissions = 0;
-  AcpConversationMessageItem? _submitted;
-  List<AcpConversationMessageItem> _formalUsers = const [];
+  int _sendPendingRises = 0;
+
+  int get sendPendingRises => _sendPendingRises;
 
   void observe(AcpConversationState state) {
-    final startsSend = state.sendPending && !_wasPending;
+    final risingEdge = state.sendPending && !_wasPending;
     _wasPending = state.sendPending;
-    if (startsSend) {
-      _submissions++;
-      if (_submissions != 1) {
-        throw StateError('Multiple Client submissions in one phase');
-      }
-      if (state.content.length != startIndex + 1 ||
-          state.content.last is! AcpConversationMessageItem ||
-          (state.content.last as AcpConversationMessageItem).kind !=
-              AcpConversationMessageKind.user) {
-        throw StateError('Missing first new provisional Client user item');
-      }
-      _submitted = state.content.last as AcpConversationMessageItem;
-      verify();
+    _content = state.content;
+    if (!risingEdge) return;
+    _sendPendingRises++;
+    if (_sendPendingRises > 1) {
+      throw StateError('More than one Client sendPending rise in one phase');
     }
-    if (_submissions == 1 && _submitted != null) {
-      _formalUsers = List.unmodifiable(
-        state.content
-            .skip(startIndex)
-            .whereType<AcpConversationMessageItem>()
-            .where(
-              (item) =>
-                  item.kind == AcpConversationMessageKind.user &&
-                  !identical(item, _submitted),
-            ),
-      );
+  }
+
+  void verifyInput() {
+    if (_composerTextBeforeClick != _expectedPrompt) {
+      throw StateError('Composer text before click differs; body omitted');
+    }
+    if (_draftTextBeforeClick != _expectedPrompt) {
+      throw StateError('Draft text before click differs; body omitted');
     }
   }
 
   void verify() {
-    final submitted = _submitted;
-    if (_submissions != 1 || submitted == null) {
-      throw StateError('Expected exactly one observed Client submission');
+    if (_sendPendingRises != 1) {
+      throw StateError('Expected exactly one Client sendPending rise');
     }
-    if (submitted.chunks.any((chunk) => chunk.content is! AcpTextContentView) ||
-        _text(submitted) != expectedPrompt) {
-      throw StateError('Client submitted prompt differs; body not logged');
-    }
+    verifyInput();
   }
 
-  Map<String, Object?> diagnostics() {
-    final submitted = _submitted;
-    final formalUsers = _formalUsers;
-    return {
-      'startIndex': startIndex,
-      'submissionCount': _submissions,
-      'observedSubmission': _submitted != null,
-      if (submitted != null) 'submitted': _message(submitted, expectedPrompt),
-      'formalUserMessages': [
-        for (final item in formalUsers) _message(item, expectedPrompt),
-      ],
-    };
-  }
+  Map<String, Object?> diagnostics() => {
+    'contentStartIndex': contentStartIndex,
+    'composerTextBeforeClick': _compareText(
+      _composerTextBeforeClick,
+      _expectedPrompt,
+    ),
+    'draftTextBeforeClick': _compareText(
+      _draftTextBeforeClick,
+      _expectedPrompt,
+    ),
+    'sendPendingRises': _sendPendingRises,
+    'displayedUserEntries': [
+      for (final (offset, item) in _content.skip(contentStartIndex).indexed)
+        if (item case AcpConversationMessageItem(
+          kind: AcpConversationMessageKind.user,
+        ))
+          {
+            'index': contentStartIndex + offset,
+            ..._message(item, _expectedPrompt),
+          },
+    ],
+  };
 }
 
 String _text(AcpConversationMessageItem item) => item.chunks
@@ -88,8 +88,27 @@ String _text(AcpConversationMessageItem item) => item.chunks
 Map<String, Object?> _message(
   AcpConversationMessageItem item,
   String expected,
-) {
-  final text = _text(item);
+) => {
+  ..._compareText(_text(item), expected),
+  'chunks': [
+    for (final chunk in item.chunks)
+      {
+        'type': chunk.content.runtimeType.toString(),
+        'payload': _summary(switch (chunk.content) {
+          AcpTextContentView(:final text) => text,
+          AcpImageContentView(:final data) => data,
+          AcpAudioContentView(:final data) => data,
+          AcpResourceLinkView(:final uri) => uri,
+          AcpEmbeddedResourceView(:final resource) => switch (resource) {
+            AcpTextResourceContentsView(:final text) => text,
+            AcpBlobResourceContentsView(:final blob) => blob,
+          },
+        }),
+      },
+  ],
+};
+
+Map<String, Object?> _compareText(String text, String expected) {
   var difference = 0;
   while (difference < text.length &&
       difference < expected.length &&
@@ -100,22 +119,6 @@ Map<String, Object?> _message(
     'text': _summary(text),
     'equalsExpectedText': text == expected,
     'firstDifferenceUtf16': text == expected ? null : difference,
-    'chunks': [
-      for (final chunk in item.chunks)
-        {
-          'type': chunk.content.runtimeType.toString(),
-          'payload': _summary(switch (chunk.content) {
-            AcpTextContentView(:final text) => text,
-            AcpImageContentView(:final data) => data,
-            AcpAudioContentView(:final data) => data,
-            AcpResourceLinkView(:final uri) => uri,
-            AcpEmbeddedResourceView(:final resource) => switch (resource) {
-              AcpTextResourceContentsView(:final text) => text,
-              AcpBlobResourceContentsView(:final blob) => blob,
-            },
-          }),
-        },
-    ],
   };
 }
 
