@@ -402,16 +402,17 @@ async fn short_program_admission_does_not_retry_or_execute_the_rejected_call() {
             failures[0].tool_data.as_value().unwrap()["error"]["code"],
             "capacity_unavailable"
         );
-        let state = store.state.lock().unwrap();
-        assert_eq!(
-            state
-                .reservations
-                .iter()
-                .filter(|(id, _)| id == operation)
-                .count(),
-            1
-        );
-        drop(state);
+        {
+            let state = store.state.lock().unwrap();
+            assert_eq!(
+                state
+                    .reservations
+                    .iter()
+                    .filter(|(id, _)| id == operation)
+                    .count(),
+                1
+            );
+        }
         thread.close().await.unwrap();
     }
 }

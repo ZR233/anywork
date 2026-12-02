@@ -314,12 +314,13 @@ async fn cold_recovery_keeps_pending_process_notice_and_original_program_receipt
         )
         .await
         .unwrap();
-    let requests = requests.lock().unwrap();
-    let records = &requests.last().expect("resumed model request").records;
-    assert_eq!(records.iter().filter(|record| matches!(&record.source, ContextSource::ToolResult { call_id, tool_id } if call_id == "turn-fixture" && tool_id == "run_code")).count(), 1);
-    assert_eq!(records.iter().filter(|record| matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == id)).count(), 1);
-    assert_eq!(fixture.launches.load(Ordering::SeqCst), 1);
-    drop(requests);
+    {
+        let requests = requests.lock().unwrap();
+        let records = &requests.last().expect("resumed model request").records;
+        assert_eq!(records.iter().filter(|record| matches!(&record.source, ContextSource::ToolResult { call_id, tool_id } if call_id == "turn-fixture" && tool_id == "run_code")).count(), 1);
+        assert_eq!(records.iter().filter(|record| matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == id)).count(), 1);
+        assert_eq!(fixture.launches.load(Ordering::SeqCst), 1);
+    }
     restored.close().await.unwrap();
 }
 
