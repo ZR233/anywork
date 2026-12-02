@@ -1,16 +1,11 @@
 import 'package:material_ui/material_ui.dart';
 
-/// Shares the footer's remaining height between live activity and read-only
-/// details without taking space from the actionable composer below it.
+/// Allows a live status or read-only interaction to scroll within the footer's
+/// available height.
 class ConversationActivityViewport extends StatefulWidget {
-  const ConversationActivityViewport({
-    required this.children,
-    this.fixedActivity,
-    super.key,
-  });
+  const ConversationActivityViewport({required this.child, super.key});
 
-  final List<Widget> children;
-  final Widget? fixedActivity;
+  final Widget child;
 
   @override
   State<ConversationActivityViewport> createState() =>
@@ -28,32 +23,13 @@ class _ConversationActivityViewportState
   }
 
   @override
-  Widget build(BuildContext context) {
-    final fixedActivity = widget.fixedActivity;
-    if (fixedActivity == null) return _buildScrollableContent();
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Flexible(flex: 2, child: fixedActivity),
-        if (widget.children.isNotEmpty)
-          Flexible(child: _buildScrollableContent()),
-      ],
-    );
-  }
-
-  Widget _buildScrollableContent() => Scrollbar(
+  Widget build(BuildContext context) => Scrollbar(
     controller: _scroll,
     thumbVisibility: true,
     child: SingleChildScrollView(
       controller: _scroll,
       primary: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: widget.children,
-      ),
+      child: SizedBox(width: double.infinity, child: widget.child),
     ),
   );
 }

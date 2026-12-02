@@ -1,7 +1,6 @@
 import 'dart:async';
 
-import 'package:anywork_client/models.dart'
-    show ThreadActivityToolEntry, ThreadActivityToolState, WorkGroupToolCall;
+import 'package:anywork_client/models.dart' show WorkGroupToolCall;
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../app/theme/studio_tokens.dart';
@@ -32,7 +31,6 @@ class LiveStatusSurfaceView extends StatelessWidget {
     required this.state,
     this.viewportKey,
     this.liveWorkInitiallyExpanded = false,
-    this.activeTools = const [],
     this.now,
     this.bodyBuilder,
     this.attachmentBuilder,
@@ -40,7 +38,6 @@ class LiveStatusSurfaceView extends StatelessWidget {
   });
 
   final LiveStatusState state;
-  final List<ThreadActivityToolEntry> activeTools;
   final Key? viewportKey;
   final bool liveWorkInitiallyExpanded;
   final DateTime Function()? now;
@@ -48,157 +45,97 @@ class LiveStatusSurfaceView extends StatelessWidget {
   final Widget Function(ChatItemPresentation item)? attachmentBuilder;
 
   @override
-  Widget build(BuildContext context) {
-    final visibleCalls = switch (state) {
-      LiveStatusWorkingState(:final items) => {
-        for (final tool in items.whereType<WorkGroupToolCall>())
-          if (tool.execution != null) tool.callId,
-      },
-      _ => const <String>{},
-    };
-    final background = [
-      for (final task in activeTools)
-        if (task.backgroundExecution case final execution?
-            when !visibleCalls.contains(task.callId))
-          Padding(
-            key: ValueKey(('background-task', task.callId)),
-            padding: const EdgeInsets.symmetric(horizontal: 14),
-            child: Tooltip(
-              message: [execution.domain, ?execution.cwd].join(' · '),
-              child: TimelineActivityRow(
-                icon: Icons.terminal,
-                expandable: false,
-                label: [
-                  execution.domain,
-                  task.state == ThreadActivityToolState.cancelling
-                      ? context.l10n.timelineToolCancelling(
-                          task.singleLineLabel,
-                        )
-                      : context.l10n.timelineToolBackgrounded(
-                          task.singleLineLabel,
-                        ),
-                  ?execution.cwd,
-                ].join(' · '),
-              ),
-            ),
-          ),
-    ];
-    return switch (state) {
-      LiveStatusHidden(:final suppressed) =>
-        suppressed || background.isEmpty
-            ? const SizedBox.shrink()
-            : ConversationActivityViewport(
-                key: viewportKey,
-                children: background,
-              ),
-      LiveStatusChildInteractionState(:final interactionId, :final payload) =>
-        ConversationActivityViewport(
-          key: viewportKey,
-          children: [
-            ReadOnlyInteractionDetails(
-              key: ValueKey(interactionId),
-              id: interactionId,
-              payload: payload,
-            ),
-            ...background,
-          ],
-        ),
-      final LiveStatusWorkingState working => ConversationActivityViewport(
+  Widget build(BuildContext context) => switch (state) {
+    LiveStatusHidden() => const SizedBox.shrink(),
+    LiveStatusChildInteractionState(:final interactionId, :final payload) =>
+      ConversationActivityViewport(
         key: viewportKey,
-        fixedActivity: ConversationActivityBar(
-          children: [
-            _WorkingCard(
-              key: ValueKey(('live-work', working.threadId)),
-              working: working,
-              initiallyExpanded: liveWorkInitiallyExpanded,
-              now: now,
-              bodyBuilder: bodyBuilder,
-              attachmentBuilder: attachmentBuilder,
-            ),
-          ],
+        child: ReadOnlyInteractionDetails(
+          key: ValueKey(interactionId),
+          id: interactionId,
+          payload: payload,
         ),
-        children: background,
       ),
-      final LiveStatusStreamingState streaming => ConversationActivityViewport(
-        key: viewportKey,
+    final LiveStatusWorkingState working => ConversationActivityBar(
+      key: viewportKey,
+      children: [
+        _WorkingCard(
+          key: ValueKey(('live-work', working.threadId)),
+          working: working,
+          initiallyExpanded: liveWorkInitiallyExpanded,
+          now: now,
+          bodyBuilder: bodyBuilder,
+          attachmentBuilder: attachmentBuilder,
+        ),
+      ],
+    ),
+    final LiveStatusStreamingState streaming => ConversationActivityViewport(
+      key: viewportKey,
+      child: ConversationActivityBar(
         children: [
-          ConversationActivityBar(
-            children: [
-              Flexible(
-                key: ValueKey(('live-streaming', streaming.itemId)),
-                fit: FlexFit.loose,
-                child: ConversationResponseView(
-                  startedAt: streaming.startedAtMs == null
-                      ? null
-                      : streaming.startedAtMs! ~/ 1000,
-                  now: now,
-                  child: ConversationCurrentWindowView(
-                    id: streaming.itemId,
-                    text: streaming.text,
-                  ),
-                ),
+          Flexible(
+            key: ValueKey(('live-streaming', streaming.itemId)),
+            fit: FlexFit.loose,
+            child: ConversationResponseView(
+              startedAt: streaming.startedAtMs == null
+                  ? null
+                  : streaming.startedAtMs! ~/ 1000,
+              now: now,
+              child: ConversationCurrentWindowView(
+                id: streaming.itemId,
+                text: streaming.text,
               ),
-            ],
+            ),
           ),
-          ...background,
         ],
       ),
-      final LiveStatusCompactingState compacting => _SingleStatusCard(
-        background: background,
-        viewportKey: viewportKey,
-        contentKey: const ValueKey('live-compacting'),
-        child: _CompactingRow(compacting: compacting, now: now),
-      ),
-      final LiveStatusReconnectingState reconnecting => _SingleStatusCard(
-        background: background,
-        viewportKey: viewportKey,
-        contentKey: const ValueKey('live-reconnecting'),
-        child: _ReconnectingRow(reconnecting: reconnecting, now: now),
-      ),
-      final LiveStatusStoppingState stopping => _SingleStatusCard(
-        background: background,
-        viewportKey: viewportKey,
-        contentKey: const ValueKey('live-stopping'),
-        child: _StoppingRow(stopping: stopping, now: now),
-      ),
-      final LiveStatusAlertState alert => _SingleStatusCard(
-        background: background,
-        viewportKey: viewportKey,
-        contentKey: ValueKey(('live-alert', alert.kind)),
-        child: _AlertRow(alert: alert),
-      ),
-    };
-  }
+    ),
+    final LiveStatusCompactingState compacting => _SingleStatusCard(
+      viewportKey: viewportKey,
+      contentKey: const ValueKey('live-compacting'),
+      child: _CompactingRow(compacting: compacting, now: now),
+    ),
+    final LiveStatusReconnectingState reconnecting => _SingleStatusCard(
+      viewportKey: viewportKey,
+      contentKey: const ValueKey('live-reconnecting'),
+      child: _ReconnectingRow(reconnecting: reconnecting, now: now),
+    ),
+    final LiveStatusStoppingState stopping => _SingleStatusCard(
+      viewportKey: viewportKey,
+      contentKey: const ValueKey('live-stopping'),
+      child: _StoppingRow(stopping: stopping, now: now),
+    ),
+    final LiveStatusAlertState alert => _SingleStatusCard(
+      viewportKey: viewportKey,
+      contentKey: ValueKey(('live-alert', alert.kind)),
+      child: _AlertRow(alert: alert),
+    ),
+  };
 }
 
 class _SingleStatusCard extends StatelessWidget {
   const _SingleStatusCard({
     required this.viewportKey,
     required this.contentKey,
-    required this.background,
     required this.child,
   });
 
   final Key? viewportKey;
   final Key contentKey;
-  final List<Widget> background;
   final Widget child;
 
   @override
   Widget build(BuildContext context) => ConversationActivityViewport(
     key: viewportKey,
-    children: [
-      ConversationActivityBar(
-        children: [
-          Flexible(
-            key: contentKey,
-            fit: FlexFit.loose,
-            child: TimelineActivitySection(header: child),
-          ),
-        ],
-      ),
-      ...background,
-    ],
+    child: ConversationActivityBar(
+      children: [
+        Flexible(
+          key: contentKey,
+          fit: FlexFit.loose,
+          child: TimelineActivitySection(header: child),
+        ),
+      ],
+    ),
   );
 }
 
