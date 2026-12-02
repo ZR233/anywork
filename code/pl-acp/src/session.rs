@@ -142,6 +142,7 @@ pub enum Error {
     /// Safe preparation diagnostic supplied by the host, never raw peer/configuration data.
     Preparation(String),
     Closed,
+    Cancelled,
     Unsupported,
     UnsupportedVersion,
     ServerVersionMismatch,
@@ -400,8 +401,47 @@ enum Command {
 }
 
 enum PromptOrigin {
-    User,
+    User(Option<UserPromptAdmission>),
     Host(CancellationToken),
+}
+
+/// Orders host cancellation against enqueueing a user prompt on the ACP connection.
+#[derive(Clone)]
+pub struct UserPromptAdmission {
+    cancellation: CancellationToken,
+    sent: Arc<Mutex<bool>>,
+}
+
+impl UserPromptAdmission {
+    pub fn new(cancellation: CancellationToken) -> Self {
+        Self {
+            cancellation,
+            sent: Arc::new(Mutex::new(false)),
+        }
+    }
+
+    /// Returns whether cancellation prevented admission. A sent prompt owns its run.
+    pub fn cancel(&self) -> bool {
+        let sent = self.sent.lock().expect("ACP user prompt admission");
+        if *sent {
+            return false;
+        }
+        self.cancellation.cancel();
+        true
+    }
+
+    fn send(&self, send: impl FnOnce() -> Result<(), Error>) -> Result<(), Error> {
+        let mut sent = self.sent.lock().expect("ACP user prompt admission");
+        if self.cancellation.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if *sent {
+            return Err(Error::Stale);
+        }
+        send()?;
+        *sent = true;
+        Ok(())
+    }
 }
 
 /// 有限命令入口；不复制运行状态。队列满时明确 Busy，不建立可靠输入队列。
@@ -523,7 +563,7 @@ impl Session {
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
     ) -> Result<RunId, Error> {
-        self.submit_with_admission(content, host_context, None, |_| {})
+        self.submit_with_admission(content, host_context, None, None, |_| {})
             .await
     }
 
@@ -537,11 +577,12 @@ impl Session {
         content: Vec<ContentBlock>,
         host_context: Vec<ContentBlock>,
         client_input_id: Option<String>,
+        admission: Option<UserPromptAdmission>,
         admitted: impl FnOnce(RunId) + Send + 'static,
     ) -> Result<RunId, Error> {
         self.call(|reply| {
             Command::Submit(
-                PromptOrigin::User,
+                PromptOrigin::User(admission),
                 PromptCommand {
                     content: PromptContent {
                         user: content,
@@ -1706,7 +1747,7 @@ impl Driver {
                 } else if owner.active.is_none()
                     && let Some(replacement) = owner.replacement.take()
                 {
-                    replacement.start(&connection, &state, &mut owner, PromptOrigin::User);
+                    replacement.start(&connection, &state, &mut owner, PromptOrigin::User(None));
                 }
                 if owner.events.gap().is_some() {
                     owner.lose_observation();
@@ -2005,6 +2046,10 @@ fn start_prompt(
     if matches!(&origin, PromptOrigin::Host(admission) if admission.is_cancelled()) {
         return Err(Error::Stale);
     }
+    if matches!(&origin, PromptOrigin::User(Some(admission)) if admission.cancellation.is_cancelled())
+    {
+        return Err(Error::Cancelled);
+    }
     let session_id = owner.ready()?;
     if owner.active.is_some() {
         return Err(Error::Busy);
@@ -2016,7 +2061,7 @@ fn start_prompt(
         client_input_id,
     } = prompt;
     let prompt_instructions = owner.host_instructions.as_mut().filter(|instructions| {
-        matches!(origin, PromptOrigin::User)
+        matches!(origin, PromptOrigin::User(_))
             && instructions.delivery == HostInstructionsDelivery::PromptAssistantContext
     });
     if let Some(instructions) = &prompt_instructions {
@@ -2029,10 +2074,9 @@ fn start_prompt(
         );
     }
     content.extend(user.iter().cloned());
-    owner.next_run += 1;
     let id = RunId {
         instance: owner.instance,
-        sequence: owner.next_run,
+        sequence: owner.next_run + 1,
     };
     let selected = |category| {
         owner.config_options.as_ref()?.iter().find_map(|option| {
@@ -2065,72 +2109,80 @@ fn start_prompt(
     });
     let state = state.clone();
     let request = connection.prepare_request(PromptRequest::new(session_id, content));
-    let result = owner.events.publish_prompt(user, client_input_id, || {
-        request.on_receiving_result(async move |result| {
-            let mut owner = lock(&state);
-            if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
-                let active = owner.active.take().expect("matched run");
-                active.input_lifetime.cancel();
-                owner.cancel_permissions();
-                let success = result
-                    .as_ref()
-                    .ok()
-                    .is_some_and(|response| response.stop_reason == StopReason::EndTurn)
-                    && !active.cancelling;
-                let successful_prompt_window =
-                    active
-                        .prompt_text
-                        .filter(|_| success)
-                        .map(|text| SuccessfulPromptWindow {
-                            started_at: active.started_at,
-                            finished_at: SystemTime::now(),
-                            text,
-                        });
-                let text_performance = success.then(|| active.text_performance()).flatten();
-                if let (Some(report), Some(performance)) =
-                    (&owner.on_text_performance, text_performance)
-                {
-                    report(id, performance, active.model, active.effort);
-                }
-                let now = unix_seconds();
-                if let Some(performance) = text_performance {
-                    owner.latest_text_performance = Some(TimedTextPerformance {
-                        run: id,
-                        performance,
-                        updated_at: now,
-                    });
-                }
-                if result.is_ok() {
-                    owner.completed_turns = owner.completed_turns.saturating_add(1);
-                }
-                owner.updated_at = Some(now);
-                let completed = Completed {
-                    run: id,
-                    completion_sequence: owner
-                        .last_completed
-                        .as_ref()
-                        .map_or(1, |last| last.completion_sequence + 1),
-                    result,
-                    summary: active.summary,
-                    truncated: active.truncated,
-                    text_performance,
-                    successful_prompt_window,
-                };
-                owner.emit(Event::Completed(completed.clone()));
-                let sequence = completed.completion_sequence;
-                owner.last_completed = Some(completed);
-                if let Some(changes) = &owner.completion_changes {
-                    changes.send_replace(sequence);
-                }
-                owner.wake.notify_one();
-            }
-            Ok(())
-        })
-    });
+    let send =
+        || {
+            request
+                .on_receiving_result(async move |result| {
+                    let mut owner = lock(&state);
+                    if !owner.finished && owner.active.as_ref().map(|run| run.id) == Some(id) {
+                        let active = owner.active.take().expect("matched run");
+                        active.input_lifetime.cancel();
+                        owner.cancel_permissions();
+                        let success =
+                            result.as_ref().ok().is_some_and(|response| {
+                                response.stop_reason == StopReason::EndTurn
+                            }) && !active.cancelling;
+                        let successful_prompt_window =
+                            active.prompt_text.filter(|_| success).map(|text| {
+                                SuccessfulPromptWindow {
+                                    started_at: active.started_at,
+                                    finished_at: SystemTime::now(),
+                                    text,
+                                }
+                            });
+                        let text_performance = success.then(|| active.text_performance()).flatten();
+                        if let (Some(report), Some(performance)) =
+                            (&owner.on_text_performance, text_performance)
+                        {
+                            report(id, performance, active.model, active.effort);
+                        }
+                        let now = unix_seconds();
+                        if let Some(performance) = text_performance {
+                            owner.latest_text_performance = Some(TimedTextPerformance {
+                                run: id,
+                                performance,
+                                updated_at: now,
+                            });
+                        }
+                        if result.is_ok() {
+                            owner.completed_turns = owner.completed_turns.saturating_add(1);
+                        }
+                        owner.updated_at = Some(now);
+                        let completed = Completed {
+                            run: id,
+                            completion_sequence: owner
+                                .last_completed
+                                .as_ref()
+                                .map_or(1, |last| last.completion_sequence + 1),
+                            result,
+                            summary: active.summary,
+                            truncated: active.truncated,
+                            text_performance,
+                            successful_prompt_window,
+                        };
+                        owner.emit(Event::Completed(completed.clone()));
+                        let sequence = completed.completion_sequence;
+                        owner.last_completed = Some(completed);
+                        if let Some(changes) = &owner.completion_changes {
+                            changes.send_replace(sequence);
+                        }
+                        owner.wake.notify_one();
+                    }
+                    Ok(())
+                })
+                .map_err(Error::from)
+        };
+    let result = owner
+        .events
+        .publish_prompt(user, client_input_id, || match &origin {
+            PromptOrigin::User(Some(admission)) => admission.send(send),
+            _ => send(),
+        });
     if let Err(error) = result {
         owner.active = None;
-        return Err(error.into());
+        return Err(error);
     }
+    owner.next_run = id.sequence;
     if let Some(instructions) = prompt_instructions {
         instructions.sent = true;
     }
@@ -4870,7 +4922,7 @@ mod tests {
         assert!(matches!(
             harness
                 .session
-                .submit_with_admission(input("busy"), Vec::new(), None, |_| {
+                .submit_with_admission(input("busy"), Vec::new(), None, None, |_| {
                     panic!("rejected prompt received an admission")
                 })
                 .await,
@@ -6255,6 +6307,67 @@ mod tests {
             })),
             ..Scenario::default()
         }
+    }
+
+    #[tokio::test]
+    async fn cancellation_wins_against_a_queued_user_prompt_and_loses_after_send() {
+        use std::{future::Future, task::Poll};
+
+        let mut harness = Harness::new(Open::New, Scenario::default());
+        harness.ready().await;
+        let admission = UserPromptAdmission::new(CancellationToken::new());
+        let session = harness.session.clone();
+        let mut queued = std::pin::pin!(session.submit_with_admission(
+            input("cancelled"),
+            Vec::new(),
+            Some("cancelled-id".into()),
+            Some(admission.clone()),
+            |_| panic!("a cancelled prompt cannot commit host state"),
+        ));
+        std::future::poll_fn(|cx| {
+            let capacity = session.commands.capacity();
+            assert!(queued.as_mut().poll(cx).is_pending());
+            assert_eq!(session.commands.capacity(), capacity - 1);
+            assert!(admission.cancel());
+            Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(queued.await, Err(Error::Cancelled)));
+
+        let admission = UserPromptAdmission::new(CancellationToken::new());
+        let (admitted, callback) = oneshot::channel();
+        let run = session
+            .submit_with_admission(
+                input("sent"),
+                Vec::new(),
+                Some("sent-id".into()),
+                Some(admission.clone()),
+                move |run| {
+                    let _ = admitted.send(run);
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(callback.await.unwrap(), run);
+        assert!(!admission.cancel());
+        assert_eq!(run.sequence, 1);
+        harness.wait(|peer| !peer.prompt_requests.is_empty()).await;
+        assert_eq!(
+            peer_lock(&harness.state).prompt_requests[0].prompt,
+            input("sent")
+        );
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [EntryChange::Message {
+                index: 0,
+                part: 0,
+                kind: EntryKind::User,
+                client_input_id: Some(Arc::from("sent-id")),
+                chunks: vec![chunk("sent")],
+            }]
+        );
+        harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
     }
 
     #[tokio::test]

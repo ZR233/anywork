@@ -55,6 +55,194 @@ async fn draft(fixture: &Fixture) -> Result<AcpSessionOpen> {
     Ok(open)
 }
 
+fn composer_resources(
+    runtime: &crate::StudioRuntime,
+    target: &crate::AcpSessionTarget,
+) -> Result<std::sync::Arc<super::AcpResources>> {
+    runtime
+        .sessions
+        .get(&crate::SessionId::new(target.session_id.clone())?)
+        .context("ACP session owner")?
+        .resident_acp(&target.thread_id)?
+        .context("ACP composer resources")
+}
+
+#[tokio::test]
+async fn acp_composer_can_cancel_before_fingerprinting() -> Result<()> {
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target;
+        let resources = composer_resources(runtime, &target)?;
+        let (entered, release) = resources.composer_prepare_pause.arm(&target.thread_id);
+        let cancel = async {
+            timeout(DEADLINE, entered).await??;
+            ensure!(runtime.cancel_composer_operation("cancel-before-fingerprint"));
+            drop(release);
+            Ok::<_, anyhow::Error>(())
+        };
+        let (result, cancel) = tokio::join!(
+            runtime.acp_submit_composer(
+                target.clone(),
+                "cancel-before-fingerprint".into(),
+                "Discarded text".into(),
+                vec![],
+            ),
+            cancel
+        );
+        cancel?;
+        assert_eq!(result.unwrap_err().kind, AcpBusinessFailureKind::Cancelled);
+        assert!(!fixture.home.path().join("composer-prompts").try_exists()?);
+        let (directory, _) = runtime
+            .agent_facility
+            .product_events
+            .directory_facts(&target.thread_id)
+            .context("ACP directory")?;
+        assert!(matches!(
+            directory.acp_title.context("ACP title")?.label,
+            crate::studio::records::AcpTitleLabel::AwaitingInput
+        ));
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn acp_composer_rolls_back_only_its_records_and_reports_failed_restoration() -> Result<()> {
+    use crate::ComposerAttachmentSource;
+
+    const CLIP: &[u8] = b"\x00\x00\x00\x20ftypmp42";
+    let fixture = Fixture::new("composer-submit").await?;
+    let runtime = &fixture.runtime;
+    let outcome = async {
+        let mut open = fixture.open().await?;
+        Fixture::ready(&mut open).await?;
+        open.completion.wait().await?;
+        let target = open.target;
+        let resources = composer_resources(runtime, &target)?;
+        let mut completion = resources.session()?.completion_changes();
+        let mut staged = runtime
+            .begin_composer_attachment_upload("accepted".into(), 0)
+            .await?;
+        staged.write(CLIP).await?;
+        let attachment = ComposerAttachmentSource::SourceRef {
+            source_ref: staged.finish("accepted.mp4".into()).await?.source_ref,
+        };
+        let submit = |id: &str, attachment| {
+            runtime.acp_submit_composer(target.clone(), id.into(), id.into(), vec![attachment])
+        };
+        let receipt = submit("accepted", attachment.clone()).await?;
+        assert_eq!(submit("accepted", attachment).await?, receipt);
+        timeout(DEADLINE, async {
+            while *completion.borrow_and_update() == 0 {
+                completion.changed().await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        let catalog = runtime
+            .store
+            .registered_session_paths(&target.thread_id)?
+            .attachments_catalog();
+        let prior_catalog = tokio::fs::read(&catalog).await?;
+        let backup = catalog.with_extension("fixture-backup");
+
+        for (id, expected) in [
+            ("rollback-ok", AcpBusinessFailureKind::Cancelled),
+            ("catalog-error", AcpBusinessFailureKind::Preparation),
+            ("rollback-error", AcpBusinessFailureKind::Publication),
+        ] {
+            let pause = if expected == AcpBusinessFailureKind::Preparation {
+                runtime.store.attachment_write_pause()
+            } else {
+                &resources.composer_submit_pause
+            };
+            let (entered, release) = pause.arm(&target.thread_id);
+            let block_catalog = expected != AcpBusinessFailureKind::Cancelled;
+            let cancel = async {
+                timeout(DEADLINE, entered).await??;
+                if block_catalog {
+                    tokio::fs::rename(&catalog, &backup).await?;
+                    tokio::fs::create_dir(&catalog).await?;
+                }
+                ensure!(runtime.cancel_composer_operation(id));
+                release.send(()).expect("ACP submission remains paused");
+                Ok::<_, anyhow::Error>(())
+            };
+            let (result, cancel) = tokio::join!(
+                submit(
+                    id,
+                    ComposerAttachmentSource::Bytes {
+                        filename: format!("{id}.mp4"),
+                        bytes: CLIP.into(),
+                    }
+                ),
+                cancel,
+            );
+            cancel?;
+            let failure = result.expect_err("ACP prompt must not be admitted");
+            if block_catalog {
+                tokio::fs::remove_dir(&catalog).await?;
+                tokio::fs::rename(&backup, &catalog).await?;
+                assert!(
+                    failure.message.contains("Is a directory"),
+                    "{}",
+                    failure.message
+                );
+            }
+            assert_eq!(failure.kind, expected, "{}", failure.message);
+            if expected == AcpBusinessFailureKind::Publication {
+                assert!(
+                    failure.message.contains("ACP Cancelled"),
+                    "{}",
+                    failure.message
+                );
+                assert!(
+                    failure
+                        .message
+                        .contains("Attachment catalog rollback failed"),
+                    "{}",
+                    failure.message
+                );
+                let records = runtime
+                    .store
+                    .list_thread_attachments(&target.thread_id)
+                    .await?;
+                assert_eq!(records.len(), 2);
+                for record in records {
+                    let location = runtime
+                        .store
+                        .thread_attachment_location(&target.thread_id, &record.id)
+                        .await?
+                        .context("retained location authority")?;
+                    assert_eq!(
+                        tokio::fs::read(location.local_path.context("retained file")?).await?,
+                        CLIP
+                    );
+                }
+            } else {
+                assert_eq!(tokio::fs::read(&catalog).await?, prior_catalog);
+            }
+        }
+        let sent = tokio::fs::read_to_string(fixture.home.path().join("composer-prompts")).await?;
+        assert_eq!(sent.lines().count(), 1, "{sent}");
+        assert_eq!(*completion.borrow(), 1);
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    let shutdown = runtime.shutdown_runtime().await;
+    outcome?;
+    shutdown?;
+    Ok(())
+}
+
 async fn peer_turn(
     fixture: &Fixture,
     open: &mut AcpSessionOpen,

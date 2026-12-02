@@ -32,6 +32,7 @@ pub(super) fn failure(error: sdk::Error) -> AcpBusinessFailure {
         sdk::Error::NotReady => AcpBusinessFailureKind::NotReady,
         sdk::Error::Preparation(_) => AcpBusinessFailureKind::Preparation,
         sdk::Error::Closed => AcpBusinessFailureKind::Closed,
+        sdk::Error::Cancelled => AcpBusinessFailureKind::Cancelled,
         sdk::Error::Unsupported => AcpBusinessFailureKind::Unsupported,
         sdk::Error::UnsupportedVersion => AcpBusinessFailureKind::UnsupportedVersion,
         sdk::Error::ServerVersionMismatch => AcpBusinessFailureKind::ServerVersionMismatch,

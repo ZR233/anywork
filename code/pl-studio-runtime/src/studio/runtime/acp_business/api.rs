@@ -833,6 +833,7 @@ pub(super) enum AcpPrompt {
         host_context: Vec<ContentBlock>,
         host_state: Option<AcpLatestTurnHostState>,
         operation_id: String,
+        admission: sdk::UserPromptAdmission,
     },
     InteractionWakeup(Box<ContentBlock>),
 }
@@ -844,14 +845,20 @@ pub(super) async fn submit_acp_prompt(
     let session = resources
         .session()
         .map_err(|_| projection::failure(sdk::Error::NotReady))?;
-    let (content, (host_context, host_state), client_input_id) = match prompt {
-        AcpPrompt::User(content) => (content, workflow_host_context(resources).await?, None),
+    let (content, (host_context, host_state), client_input_id, admission) = match prompt {
+        AcpPrompt::User(content) => (content, workflow_host_context(resources).await?, None, None),
         AcpPrompt::PreparedUser {
             content,
             host_context,
             host_state,
             operation_id,
-        } => (content, (host_context, host_state), Some(operation_id)),
+            admission,
+        } => (
+            content,
+            (host_context, host_state),
+            Some(operation_id),
+            Some(admission),
+        ),
         AcpPrompt::InteractionWakeup(content) => {
             return session
                 .submit_host_prompt(vec![*content], &resources.cancellation)
@@ -864,6 +871,7 @@ pub(super) async fn submit_acp_prompt(
             content,
             host_context,
             client_input_id,
+            admission,
             resources.retain_host_state_on_admission(host_state),
         )
         .await

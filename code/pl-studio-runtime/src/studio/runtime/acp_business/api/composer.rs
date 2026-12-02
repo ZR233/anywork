@@ -2,14 +2,16 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use pl_model::attachment_delivery::{
     BoundMethods, Cause, FileFacts, FileMethod, Method, MethodFailure, Quote,
 };
-use tokio_util::sync::CancellationToken;
 
 use crate::{
     AttachmentRecord, AttachmentStorage, HostAttachmentAuthorization,
     composer::{ComposerChannel, submit},
     resource_store::FileResourceStore,
     studio::{
-        runtime::composer::source::{PreparedSource, input_fingerprint, sources},
+        runtime::composer::{
+            source::{PreparedSource, input_fingerprint, sources},
+            staging::Operation,
+        },
         store::attachment::authority::ComposerDestination,
     },
 };
@@ -40,11 +42,7 @@ impl StudioRuntime {
         };
         self.submit_acp_composer_request(request)
             .await
-            .map_err(|error| match error.downcast::<AcpBusinessFailure>() {
-                Ok(failure) => failure,
-                Err(_) if self.shutdown_committed() => projection::failure(sdk::Error::Closed),
-                Err(error) => projection::preparation(&error.to_string()),
-            })
+            .map_err(composer_failure)
     }
 
     fn submit_acp_composer_request(
@@ -66,24 +64,48 @@ impl StudioRuntime {
                 text.len() <= WIRE_BUDGET as usize / 6,
                 "ACP composer text exceeds the submission budget"
             );
-            let frozen_text = text.clone();
-            let frozen_sources = attachments.clone();
-            let fingerprint = tokio::task::spawn_blocking(move || {
-                input_fingerprint(&frozen_text, &frozen_sources)
-            })
-            .await?;
-            ensure!(!self.shutdown_committed(), "Studio is shutting down");
+            ensure!(
+                !self.shutdown_committed(),
+                projection::failure(sdk::Error::Closed)
+            );
             let resources = self.business_resources(&target)?;
-            if let Some(receipt) = composer_receipt(&resources, &operation_id, &fingerprint)? {
-                return Ok(receipt);
+            let accepted = composer_receipt(&resources, &operation_id);
+            let operation = accepted
+                .is_none()
+                .then(|| self.composer_staging.begin_acp(&operation_id, &attachments));
+            let cancelled = async {
+                match &operation {
+                    Some(Ok((operation, _))) => operation.cancellation.cancelled().await,
+                    _ => std::future::pending().await,
+                }
+            };
+            let fingerprint = tokio::select! {
+                biased;
+                () = cancelled => return Err(projection::failure(sdk::Error::Cancelled).into()),
+                () = self.shutdown_latch.committed() => return Err(projection::failure(sdk::Error::Closed).into()),
+                () = resources.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
+                fingerprint = async {
+                    #[cfg(test)]
+                    resources.composer_prepare_pause.reach(&target.thread_id).await;
+                    let frozen_text = text.clone();
+                    let frozen_sources = attachments.clone();
+                    tokio::task::spawn_blocking(move || input_fingerprint(&frozen_text, &frozen_sources)).await
+                } => fingerprint?,
+            };
+            if let Some(receipt) = accepted.or_else(|| composer_receipt(&resources, &operation_id))
+            {
+                return matching_receipt(receipt, &fingerprint);
             }
-            let operation = self.composer_staging.begin(&operation_id, &attachments)?;
+            // A successful replay can refer to staging already consumed by the original request.
+            let (operation, admission) = operation.expect("new ACP composer operation")?;
+            let operation = Arc::new(operation);
+            let _cancel_on_drop = SubmissionWaiter(admission.clone());
             let destination = self.store.composer_destination(&target.thread_id)?;
             let closing = resources.cancellation.clone();
             let preparation = async {
                 let capabilities = tokio::select! {
                     biased;
-                    () = operation.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
+                    () = operation.cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     capabilities = composer_capabilities(&resources) => capabilities?,
                 };
                 let prepared_sources = sources(&operation, &attachments).await?;
@@ -99,19 +121,34 @@ impl StudioRuntime {
                     capabilities,
                     destination,
                     sources: prepared_sources,
-                    cancellation: operation.cancellation.clone(),
+                    operation: operation.clone(),
+                    admission: admission.clone(),
                 };
                 submit(&AcpChannel { studio: self }, &io, &facts).await
             };
             tokio::pin!(preparation);
             tokio::select! {
                 biased;
-                _ = self.shutdown_latch.committed() => { operation.cancellation.cancel(); preparation.await }
-                _ = closing.cancelled() => { operation.cancellation.cancel(); preparation.await }
+                _ = self.shutdown_latch.committed() => { admission.cancel(); preparation.await }
+                _ = closing.cancelled() => { admission.cancel(); preparation.await }
                 result = &mut preparation => result,
             }
         })
     }
+}
+
+struct SubmissionWaiter(sdk::UserPromptAdmission);
+
+impl Drop for SubmissionWaiter {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+fn composer_failure(error: anyhow::Error) -> AcpBusinessFailure {
+    error
+        .downcast::<AcpBusinessFailure>()
+        .unwrap_or_else(|error| projection::preparation(&format!("{error:#}")))
 }
 
 async fn composer_capabilities(
@@ -141,20 +178,25 @@ async fn composer_capabilities(
 fn composer_receipt(
     resources: &AcpResources,
     operation: &str,
-    fingerprint: &str,
-) -> Result<Option<AcpComposerReceipt>> {
-    let receipts = resources.composer_receipts.lock().unwrap();
-    if let Some((previous, receipt)) = receipts
+) -> Option<(String, AcpComposerReceipt)> {
+    resources
+        .composer_receipts
+        .lock()
+        .unwrap()
         .iter()
         .find(|(_, receipt)| receipt.operation_id == operation)
-    {
-        ensure!(
-            previous == fingerprint,
-            "ACP composer operation identity conflicts with accepted input"
-        );
-        return Ok(Some(receipt.clone()));
-    }
-    Ok(None)
+        .cloned()
+}
+
+fn matching_receipt(
+    (previous, receipt): (String, AcpComposerReceipt),
+    fingerprint: &str,
+) -> Result<AcpComposerReceipt> {
+    ensure!(
+        previous == fingerprint,
+        "ACP composer operation identity conflicts with accepted input"
+    );
+    Ok(receipt)
 }
 
 struct AcpChannel<'a> {
@@ -169,7 +211,8 @@ struct AcpIo {
     capabilities: sdk::schema::PromptCapabilities,
     destination: ComposerDestination,
     sources: Vec<PreparedSource>,
-    cancellation: CancellationToken,
+    operation: Arc<Operation>,
+    admission: sdk::UserPromptAdmission,
 }
 
 struct AcpPart {
@@ -203,11 +246,13 @@ impl ComposerChannel for AcpChannel<'_> {
         let operation_id = io.operation_id.clone();
         let fingerprint = io.fingerprint.clone();
         let text = io.text.clone();
-        let cancellation = io.cancellation.clone();
+        let operation = io.operation.clone();
+        let admission = io.admission.clone();
         let capabilities = io.capabilities.clone();
         self.studio
             .composer_staging
             .spawn_publication(async move {
+                let cancellation = &operation.cancellation;
                 let session_id = crate::SessionId::new(target.session_id.clone())?;
                 let owner = studio
                     .sessions
@@ -215,21 +260,19 @@ impl ComposerChannel for AcpChannel<'_> {
                     .context("ACP session closed")?;
                 let _operation = tokio::select! {
                     biased;
-                    () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
+                    () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     permit = owner.agent_operation(&target.thread_id) => permit,
                 };
                 let resources = studio.business_resources(&target)?;
-                if let Some(receipt) = composer_receipt(&resources, &operation_id, &fingerprint)? {
-                    return Ok(receipt);
+                if let Some(receipt) = composer_receipt(&resources, &operation_id) {
+                    return matching_receipt(receipt, &fingerprint);
                 }
                 ensure!(
                     composer_capabilities(&resources).await? == capabilities,
                     "ACP prompt capabilities changed before publication"
                 );
-                ensure!(
-                    !cancellation.is_cancelled() && !studio.shutdown_committed(),
-                    "ACP Composer cancelled"
-                );
+                ensure!(!cancellation.is_cancelled(), projection::failure(sdk::Error::Cancelled));
+                ensure!(!studio.shutdown_committed(), projection::failure(sdk::Error::Closed));
 
                 let mut content = Vec::with_capacity(parts.len() + 1);
                 if !text.is_empty() {
@@ -250,7 +293,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 }
                 let (host_context, host_state) = tokio::select! {
                     biased;
-                    () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
+                    () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                     prepared = workflow_host_context(&resources) => prepared?,
                 };
                 let publication = studio
@@ -261,7 +304,7 @@ impl ComposerChannel for AcpChannel<'_> {
                 let run = async {
                     let current_capabilities = tokio::select! {
                         biased;
-                        () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Closed).into()),
+                        () = cancellation.cancelled() => return Err(projection::failure(sdk::Error::Cancelled).into()),
                         capabilities = composer_capabilities(&resources) => capabilities?,
                     };
                     ensure!(
@@ -269,9 +312,11 @@ impl ComposerChannel for AcpChannel<'_> {
                         "ACP prompt capabilities changed before publication"
                     );
                     studio.business_resources(&target)?;
-                    if cancellation.is_cancelled() || studio.shutdown_committed() {
-                        return Err(projection::failure(sdk::Error::Closed).into());
+                    if studio.shutdown_committed() {
+                        admission.cancel();
                     }
+                    #[cfg(test)]
+                    resources.composer_submit_pause.reach(&target.thread_id).await;
                     let run = submit_acp_prompt(
                         &resources,
                         AcpPrompt::PreparedUser {
@@ -279,6 +324,7 @@ impl ComposerChannel for AcpChannel<'_> {
                             host_context,
                             host_state,
                             operation_id: operation_id.clone(),
+                            admission,
                         },
                     )
                     .await?;
@@ -291,9 +337,23 @@ impl ComposerChannel for AcpChannel<'_> {
                         if let Some(publication) = publication
                             && let Err(rollback) = publication.rollback().await
                         {
-                            return Err(error.context(format!(
-                                "attachment catalog rollback failed: {rollback:#}"
-                            )));
+                            // The catalog may still reference these files if restoration failed.
+                            for upload in uploads {
+                                let _kept = upload.keep();
+                            }
+                            let mut failure = composer_failure(error);
+                            tracing::error!(
+                                thread_id = %target.thread_id,
+                                original_kind = ?failure.kind,
+                                %rollback,
+                                "ACP Composer attachment catalog rollback failed"
+                            );
+                            failure.message = format!(
+                                "{:?}: {}\nAttachment catalog rollback failed: {rollback:#}",
+                                failure.kind, failure.message,
+                            );
+                            failure.kind = AcpBusinessFailureKind::Publication;
+                            return Err(failure.into());
                         }
                         return Err(error);
                     }
@@ -371,7 +431,7 @@ impl FileMethod<AcpIo, AcpPart> for AcpInline {
         }))
     }
     async fn prepare(&self, io: &AcpIo, file: &FileFacts) -> Result<AcpPart, MethodFailure> {
-        if io.cancellation.is_cancelled() {
+        if io.operation.cancellation.is_cancelled() {
             return Err(MethodFailure::Cancelled);
         }
         prepare_inline(io, file)
@@ -400,7 +460,7 @@ impl FileMethod<AcpIo, AcpPart> for AcpLocation {
         )
     }
     async fn prepare(&self, io: &AcpIo, file: &FileFacts) -> Result<AcpPart, MethodFailure> {
-        if io.cancellation.is_cancelled() {
+        if io.operation.cancellation.is_cancelled() {
             return Err(MethodFailure::Cancelled);
         }
         prepare_location(io, file)
@@ -475,7 +535,11 @@ async fn prepare_location(io: &AcpIo, file: &FileFacts) -> Result<AcpPart> {
     let source = &io.sources[file.slot];
     let media = source.original_media_type;
     let location = source
-        .location(&io.destination, &io.target.thread_id, &io.cancellation)
+        .location(
+            &io.destination,
+            &io.target.thread_id,
+            &io.operation.cancellation,
+        )
         .await?;
     let annotations = sdk::schema::Annotations::new().audience(vec![sdk::schema::Role::Assistant]);
     // ACP runs on the host. Only a path within its verified local workspace can be linked

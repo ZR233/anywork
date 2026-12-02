@@ -543,8 +543,8 @@ impl Sender {
         &mut self,
         content: Vec<ContentBlock>,
         client_input_id: Option<Arc<str>>,
-        send: impl FnOnce() -> Result<(), agent_client_protocol::Error>,
-    ) -> Result<(), agent_client_protocol::Error> {
+        send: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
         let mut feed = lock(&self.feed);
         if feed.probe.is_some() {
             drop(feed);

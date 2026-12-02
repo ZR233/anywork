@@ -28,8 +28,19 @@ pub(in crate::studio::runtime) struct AttachmentStaging {
 struct Stage {
     active: bool,
     cancellation: CancellationToken,
+    acp_admission: Option<pl_acp::session::UserPromptAdmission>,
     slots: HashMap<usize, Slot>,
     bytes: u64,
+}
+
+impl Stage {
+    fn cancel(&self) -> bool {
+        if let Some(admission) = &self.acp_admission {
+            return admission.cancel();
+        }
+        self.cancellation.cancel();
+        true
+    }
 }
 
 enum Slot {
@@ -85,6 +96,28 @@ impl AttachmentStaging {
         id: &str,
         inputs: &[ComposerAttachmentSource],
     ) -> Result<Operation> {
+        self.begin_operation(id, inputs, |_| ())
+            .map(|(operation, ())| operation)
+    }
+
+    pub(in crate::studio::runtime) fn begin_acp(
+        &self,
+        id: &str,
+        inputs: &[ComposerAttachmentSource],
+    ) -> Result<(Operation, pl_acp::session::UserPromptAdmission)> {
+        self.begin_operation(id, inputs, |stage| {
+            let admission = pl_acp::session::UserPromptAdmission::new(stage.cancellation.clone());
+            stage.acp_admission = Some(admission.clone());
+            admission
+        })
+    }
+
+    fn begin_operation<T>(
+        &self,
+        id: &str,
+        inputs: &[ComposerAttachmentSource],
+        attach: impl FnOnce(&mut Stage) -> T,
+    ) -> Result<(Operation, T)> {
         validate_operation_id(id)?;
         ensure!(
             inputs.len() <= MAX_COMPOSER_ATTACHMENTS,
@@ -116,11 +149,15 @@ impl AttachmentStaging {
             StudioError::invalid_argument("该附件操作正在上传或提交。")
         );
         stage.active = true;
-        Ok(Operation {
-            staging: self.clone(),
-            id: id.to_owned(),
-            cancellation: stage.cancellation.clone(),
-        })
+        let admission = attach(stage);
+        Ok((
+            Operation {
+                staging: self.clone(),
+                id: id.to_owned(),
+                cancellation: stage.cancellation.clone(),
+            },
+            admission,
+        ))
     }
 
     fn reserve(&self, id: String, slot: usize) -> Result<UploadReservation> {
@@ -192,7 +229,9 @@ impl AttachmentStaging {
         }) {
             return false;
         }
-        stage.cancellation.cancel();
+        if !stage.cancel() {
+            return false;
+        }
         // Keep the active identity reserved until its owner finishes cleanup.
         let removed = if !stage.active {
             stages.remove(id)
@@ -208,7 +247,7 @@ impl AttachmentStaging {
         let mut stages = self.operations.lock().unwrap();
         self.publications.close();
         for stage in stages.values() {
-            stage.cancellation.cancel();
+            stage.cancel();
         }
         // Active owners retain their upload leases until they finish preparation or an
         // already-started commit. Incomplete uploads observe cancellation in the body reader.

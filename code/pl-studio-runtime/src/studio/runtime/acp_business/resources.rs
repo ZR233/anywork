@@ -164,6 +164,10 @@ pub(crate) struct AcpResources {
     retained_observation: Mutex<Option<Observer>>,
     pub(super) composer_receipts:
         std::sync::Mutex<std::collections::VecDeque<(String, crate::AcpComposerReceipt)>>,
+    #[cfg(test)]
+    pub(super) composer_prepare_pause: crate::studio::io_pause::IoPause,
+    #[cfg(test)]
+    pub(super) composer_submit_pause: crate::studio::io_pause::IoPause,
 }
 
 impl std::fmt::Debug for AcpResources {
@@ -228,6 +232,10 @@ impl AcpResources {
             delivery_error: Arc::new(std::sync::Mutex::new(None)),
             retained_observation: Mutex::new(None),
             composer_receipts: Default::default(),
+            #[cfg(test)]
+            composer_prepare_pause: Default::default(),
+            #[cfg(test)]
+            composer_submit_pause: Default::default(),
         })
     }
 
