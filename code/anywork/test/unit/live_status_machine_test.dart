@@ -38,7 +38,7 @@ void main() {
       suppressedByInteraction: false,
     );
 
-    // 1. Root interaction suppresses status bar -> LiveStatusHidden(suppressed: true)
+    // 1. Root interaction hides the status bar.
     final rootHidden = LiveStatusMachine.project(
       'thread-main',
       workingSnapshot,
@@ -46,7 +46,7 @@ void main() {
       interaction: approval,
       isChildThread: false,
     );
-    expect(rootHidden.state, const LiveStatusHidden(suppressed: true));
+    expect(rootHidden.state, const LiveStatusHidden());
 
     // 2. Child interaction projects into LiveStatusChildInteractionState
     final childView = LiveStatusMachine.project(
@@ -152,7 +152,7 @@ void main() {
       ),
     );
 
-    // 7. Plain idle without alerts or interaction -> LiveStatusHidden(suppressed: false)
+    // 7. Plain idle without alerts or interaction also hides the status bar.
     final idleView = LiveStatusMachine.project(
       'thread-main',
       feed.LiveStatusSnapshot(
@@ -163,7 +163,7 @@ void main() {
       ),
       receivedAt: now,
     );
-    expect(idleView.state, const LiveStatusHidden(suppressed: false));
+    expect(idleView.state, const LiveStatusHidden());
   });
 
   test('storage severity comes from typed flags', () {
