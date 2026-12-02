@@ -413,7 +413,7 @@ impl Owner {
             if self.tools.poll_cleanup() {
                 self.publish_snapshot();
             }
-            match self.start_ready_work() {
+            match self.start_ready_work(pressure_updates.as_ref()) {
                 Ok(true) => {
                     tokio::task::yield_now().await;
                     continue;
@@ -446,7 +446,15 @@ impl Owner {
                 self.api_stats.close();
                 return;
             }
-            let cancelled = self.interrupt.active_token().filter(|t| !t.is_cancelled());
+            let cancelled = self.interrupt.active_token().filter(|token| {
+                // 若取消在本轮状态检查后到达，仍需唤醒可以自行收尾的执行。
+                !token.is_cancelled()
+                    || (self.primary.is_none()
+                        && self.suspending_wait.is_none()
+                        && self.active.as_ref().is_some_and(|run| {
+                            !matches!(run.phase, super::execution::RunPhase::Settling(_))
+                        }))
+            });
             tokio::select! {
                 biased;
                 // Tier 0: immediate cancellation
@@ -1458,7 +1466,7 @@ impl Owner {
     /// Names the reservation that funds the facts the next [`Owner::publish`] commits.
     ///
     /// An in-flight model/tool call holds a reliable output ceiling (see
-    /// [`Owner::reserve_operation_output`]) that funds *everything* that call commits on this
+    /// [`Owner::reserve_operation_budget`]) that funds *everything* that call commits on this
     /// owner's stack — its task/attempt lifecycle rows as well as the eventual result. Naming the
     /// operation here is what lets the reliable channel take those bytes over from that one ceiling:
     /// without it a routine intermediate row (a task turning `Running`) would have to fit unrelated

@@ -43,19 +43,6 @@ impl Owner {
         if !self.storage_admission_ready() {
             return Err(ThreadError::StoragePressure);
         }
-        let operation = super::tool_execution::tool_output_operation(&id);
-        self.try_reserve_operation_output(&operation)?;
-        if !authority.remains_authorized(&self.tools)
-            || cancellation.is_cancelled()
-            || !self
-                .state
-                .tasks
-                .get(&caller)
-                .is_some_and(|task| task.status == task::TaskStatus::Running)
-        {
-            self.finish_operation_output(&operation);
-            return Err(ThreadError::ToolPermissionRevoked);
-        }
         self.pending.insert(
             id.clone(),
             PendingCall {
@@ -77,7 +64,23 @@ impl Owner {
                 discovery_plan: None,
             },
         );
-        match self.begin_tool_execution(id.clone(), cancellation, false) {
+        let execution = (|| {
+            self.reserve_tool_output(&id)
+                .map_err(super::tool_admission::ToolStartError::into_thread_error)?;
+            if !authority.remains_authorized(&self.tools)
+                || cancellation.is_cancelled()
+                || !self
+                    .state
+                    .tasks
+                    .get(&caller)
+                    .is_some_and(|task| task.status == task::TaskStatus::Running)
+            {
+                self.release_tool_admission(&id);
+                return Err(ThreadError::ToolPermissionRevoked);
+            }
+            self.start_admitted_tool(id.clone(), cancellation, false)
+        })();
+        match execution {
             Ok(execution) => {
                 invocations
                     .lock()
@@ -88,7 +91,6 @@ impl Owner {
             }
             Err(error) => {
                 self.pending.remove(&id);
-                self.finish_operation_output(&operation);
                 Err(error)
             }
         }

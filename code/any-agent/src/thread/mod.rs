@@ -70,6 +70,7 @@ mod model_members;
 mod model_step;
 mod reconfiguration;
 mod replacement;
+mod tool_admission;
 mod tool_execution;
 mod types;
 pub use model_calls::{ApiCallEventSink, ModelCallPort};
