@@ -3407,6 +3407,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BridgeThreadActivityKind dco_decode_bridge_thread_activity_kind(dynamic raw);
 
   @protected
+  BridgeThreadActivityTaskKind dco_decode_bridge_thread_activity_task_kind(
+    dynamic raw,
+  );
+
+  @protected
   BridgeThreadActivityToolEntry dco_decode_bridge_thread_activity_tool_entry(
     dynamic raw,
   );
@@ -9260,6 +9265,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BridgeThreadActivityKind sse_decode_bridge_thread_activity_kind(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  BridgeThreadActivityTaskKind sse_decode_bridge_thread_activity_task_kind(
     SseDeserializer deserializer,
   );
 
@@ -16239,6 +16249,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_bridge_thread_activity_kind(
     BridgeThreadActivityKind self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_bridge_thread_activity_task_kind(
+    BridgeThreadActivityTaskKind self,
     SseSerializer serializer,
   );
 

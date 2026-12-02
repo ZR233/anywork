@@ -11,7 +11,7 @@ use crate::tool_support::prepare_text;
 use any_agent::context::OpaquePayload;
 use any_agent::model::DynModelSession;
 use any_agent::thread::{
-    AgentHost, StepInput, ThreadError, ToolDispatch,
+    AgentHost, StepInput, ThreadError,
     input::{InputPurpose, ThreadInput},
     interactions::{
         InteractionCancellation, InteractionRequest, InteractionResolution, InteractionResponse,
@@ -33,7 +33,9 @@ fn question(id: &str, turn_id: &str) -> InteractionRequest {
 #[tokio::test(start_paused = true)]
 async fn closing_the_thread_keeps_a_pending_interaction_recoverable() {
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("plan-pending".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("plan-pending".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread.run_turn(turn("turn-1")).await.unwrap();
     let asked = question("plan-1", "turn-1");
     thread.request_interaction(asked.clone()).await.unwrap();
@@ -68,7 +70,9 @@ async fn closing_the_thread_keeps_a_pending_interaction_recoverable() {
     .unwrap();
     let restored: any_agent::thread::current::ThreadCurrent =
         serde_json::from_slice(&saved).unwrap();
-    let resumed = AgentHost::restore_current(restored, None).unwrap();
+    let resumed = crate::support::restore_current(restored, None)
+        .await
+        .unwrap();
     let record = resumed
         .snapshot()
         .interactions
@@ -98,7 +102,9 @@ async fn closing_the_thread_keeps_a_pending_interaction_recoverable() {
 #[tokio::test(start_paused = true)]
 async fn a_recovered_interaction_resolves_once_and_repeated_answers_stay_idempotent() {
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("plan-answer".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("plan-answer".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .request_interaction(question("plan-1", "turn-1"))
         .await
@@ -114,7 +120,9 @@ async fn a_recovered_interaction_resolves_once_and_repeated_answers_stay_idempot
     let restored: any_agent::thread::current::ThreadCurrent =
         serde_json::from_slice(&saved).unwrap();
     let (model, seen) = ScriptedModel::new(&[]);
-    let resumed = AgentHost::restore_current(restored, Some(DynModelSession::new(model))).unwrap();
+    let resumed = crate::support::restore_current(restored, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
 
     let resolution = InteractionResolution {
         continuation: Some(ThreadInput {
@@ -201,7 +209,9 @@ async fn a_recovered_interaction_resolves_once_and_repeated_answers_stay_idempot
 #[tokio::test(start_paused = true)]
 async fn an_explicitly_cancelled_interaction_is_not_resurrected_by_recovery() {
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("plan-cancelled".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("plan-cancelled".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .request_interaction(question("plan-1", "turn-1"))
         .await
@@ -228,7 +238,9 @@ async fn an_explicitly_cancelled_interaction_is_not_resurrected_by_recovery() {
     .unwrap();
     let restored: any_agent::thread::current::ThreadCurrent =
         serde_json::from_slice(&saved).unwrap();
-    let resumed = AgentHost::restore_current(restored, None).unwrap();
+    let resumed = crate::support::restore_current(restored, None)
+        .await
+        .unwrap();
     // Recovery must not rebuild the cancelled interaction from history or accept new answers.
     assert!(!resumed.snapshot().interactions.contains_key("plan-1"));
     assert!(matches!(
@@ -311,16 +323,15 @@ impl pl_agent_tool::Tool for AwaitingPermission {
 #[tokio::test(start_paused = true)]
 async fn close_stops_runtime_resources_while_preserving_the_pending_interaction() {
     let (model, _) = ScriptedModel::new(&["await"]);
-    let thread = AgentHost::start("plan-resources".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("plan-resources".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![
-            prepare_text("await", "await approval")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(
-                    AwaitingPermission,
-                ))
-                .with_background_request(|_| true),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            prepare_text("await", "await approval").unwrap().attach(
+                any_agent::tool::opaque::RuntimeTool::new(AwaitingPermission),
+            ),
+        ]))
         .await
         .unwrap();
     thread
@@ -332,13 +343,6 @@ async fn close_stops_runtime_resources_while_preserving_the_pending_interaction(
         })
         .await
         .unwrap();
-    let ToolDispatch::Running(task) = thread
-        .execute_tool("approval-turn-await".into(), CancellationToken::new())
-        .await
-        .unwrap()
-    else {
-        panic!("the awaiting tool must run as a task")
-    };
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let mut updates = thread.subscribe();
         while !updates
@@ -390,13 +394,12 @@ async fn close_stops_runtime_resources_while_preserving_the_pending_interaction(
     assert!(
         thread.effects().await.unwrap().iter().any(|effect| {
             effect.permissions.iter().any(|record| {
-                record.call_id == "approval-turn-await"
+                record.turn_id == "approval-turn"
                     && record.state == any_agent::thread::permissions::PermissionState::Cancelled
             })
         }),
         "close settles the pending permission as cancelled"
     );
-    drop(task);
 
     // Restoring a settled Current keeps pending interactions intact with no live permissions or running tasks.
     let settled_saved = serde_json::to_vec(
@@ -410,7 +413,9 @@ async fn close_stops_runtime_resources_while_preserving_the_pending_interaction(
     let restored: any_agent::thread::current::ThreadCurrent =
         serde_json::from_slice(&settled_saved).unwrap();
     let (model, seen) = ScriptedModel::new(&[]);
-    let resumed = AgentHost::restore_current(restored, Some(DynModelSession::new(model))).unwrap();
+    let resumed = crate::support::restore_current(restored, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
     let recovered = resumed.snapshot();
     assert!(!recovered.permissions.values().any(|record| {
         record.state == any_agent::thread::permissions::PermissionState::Pending

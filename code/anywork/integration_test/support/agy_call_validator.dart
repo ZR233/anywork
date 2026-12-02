@@ -1,6 +1,12 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import 'agy_host_arguments.dart';
+
+// Matches the marker constructed by acp_agy_conversation_test.dart and Phase B.
+final _phaseBChildMarker = RegExp(r'^ACP284LIVEOK[0-9]{13}B-child$');
 
 // One set of business assertions; adapters retain their own real origins.
 abstract class AgyCallValidator<C> {
@@ -8,46 +14,167 @@ abstract class AgyCallValidator<C> {
   Map<String, dynamic> input(C call);
   dynamic output(C call);
 
-  Map<String, dynamic> _taskResult(String id, String status) {
+  bool get collaborationIsProjected => false;
+
+  bool commandMatches(Map<String, dynamic> args, String expected) =>
+      args['command'] == expected;
+
+  bool stdinMatches(Map<String, dynamic> args, String expected) =>
+      args['data'] == expected;
+
+  bool hasNonAcpSpawnOptions(Map<String, dynamic> args) =>
+      agySpawnNonAcpOptions.any((key) => args[key] != null);
+
+  bool archiveHasError(Map<String, dynamic> response) =>
+      response['archiveError'] != null;
+
+  int? pageContentBytes(Map<String, dynamic> page) {
+    final content = page['content'];
+    return content is String ? utf8.encode(content).length : null;
+  }
+
+  Map<String, dynamic> terminalFacts(
+    Map<String, dynamic> response,
+    Map<String, dynamic> page,
+  ) {
+    final original = _readOriginalResult(page);
+    final process = original.value;
+    return {
+      'isError': original.isError,
+      'pid': process['pid'],
+      'status': process['status'],
+      'code': process['code'],
+      'signal': process['signal'],
+      'cancelRequested': process['cancelRequested'],
+      'errorCode': (process['error'] as Map?)?['code'],
+    };
+  }
+
+  Map<String, dynamic> collaborationFacts(
+    Map<String, dynamic> response,
+    Map<String, dynamic> page,
+  ) {
+    final original = _readOriginalResult(page);
+    expect(original.isError, isFalse);
+    return original.value;
+  }
+
+  ({Object? isError, Map<String, dynamic> value}) _readOriginalResult(
+    Map<String, dynamic> page,
+  ) {
+    // This adapter consumes the original ACP result, when that peer exposes it.
+    dynamic decoded;
+    try {
+      decoded = jsonDecode(page['content'] as String);
+    } on FormatException {
+      throw StateError('Malformed original HostResult JSON; body private');
+    }
+    final envelope = _object(decoded, 'original HostResult');
+    final original = _object(envelope['result'], 'original tool result');
+    final data = _object(original['data'], 'original tool data');
+    return (
+      isError: envelope['is_error'],
+      value: _object(data['value'], 'original tool value'),
+    );
+  }
+
+  Iterable<C> _waitsFor(String id) => named(
+    'anywork_wait',
+  ).where((call) => (input(call)['taskIds'] as List?)?.contains(id) ?? false);
+
+  ({Map<String, dynamic> response, Map<String, dynamic> page}) _taskPage(
+    String id,
+    String status, {
+    String? collaborationTool,
+  }) {
+    expect(
+      _waitsFor(id).any((call) {
+        final result = _object(output(call), 'task wait result');
+        if (collaborationTool != null && result['status'] == 'running') {
+          // The observer has its own pending receipt. The read below must
+          // still prove completion of the observed operation's original ID.
+          final waitId = result['taskId'];
+          return waitId is String && waitId.isNotEmpty && waitId != id;
+        }
+        return result['timedOut'] == false &&
+            (result['tasks'] as List).any(
+              (row) =>
+                  row is Map &&
+                  row['taskId'] == id &&
+                  row['status'] == status &&
+                  (collaborationTool == null ||
+                      row['toolId'] == collaborationTool),
+            );
+      }),
+      isTrue,
+      reason: 'Missing wait evidence for the original operation',
+    );
     final reads = named('anywork_get_tool_task').where((call) {
       final arguments = input(call);
       return arguments['taskId'] == id && arguments['resultCursor'] == 0;
     });
     for (final read in reads) {
       final response = _object(output(read), 'get_tool_task response');
-      expect(response['archiveError'], isNull);
+      expect(archiveHasError(response), isFalse);
       final task = _object(response['task'], 'task status');
-      if (task['status'] != status) continue;
       expect(task['taskId'], id);
+      if (collaborationTool != null) expect(task['toolId'], collaborationTool);
+      if (task['status'] != status) continue;
       final result = _object(response['result'], 'immutable task payload page');
       expect(result['format'], 'pl.host.tool-result');
       expect(result['version'], 1);
+      expect(result.containsKey('nextCursor'), isTrue);
       expect(
         result['nextCursor'],
         isNull,
-        reason: 'Synthetic receipt must fit one complete page',
+        reason: 'Synthetic terminal result must fit one complete page',
       );
-      // WorkspaceTools stores HostResult, not the command record alone.
-      dynamic decoded;
-      try {
-        decoded = jsonDecode(result['content'] as String);
-      } on FormatException {
-        throw StateError('Malformed original HostResult JSON; body private');
-      }
-      final envelope = _object(decoded, 'original HostResult');
-      expect(envelope['is_error'], status != 'succeeded');
-      final value = _object(envelope['value'], 'original HostResult value');
-      return status == 'succeeded'
-          ? value
-          : _object(value['output'], 'original failed command output');
+      final totalBytes = result['totalBytes'];
+      expect(
+        totalBytes,
+        isA<int>().having((size) => size > 0, 'positive', true),
+      );
+      expect(pageContentBytes(result), totalBytes);
+      return (response: response, page: result);
     }
     throw StateError('No original terminal $status payload read for $id');
   }
 
-  String _commandTask(String expectedCommand) {
-    final exec = named('anywork_exec_command')
-        .singleWhere((call) => input(call)['command'] == expectedCommand);
+  Map<String, dynamic> _taskResult(String id, String status) {
+    final read = _taskPage(id, status);
+    final process = terminalFacts(read.response, read.page);
+    expect(process['isError'], status != 'succeeded');
+    expect(process['pid'], id);
+    return process;
+  }
+
+  ({Map<String, dynamic> value, String? taskId}) _collaborationResult(
+    C call,
+    String tool,
+  ) {
+    final value = _object(output(call), 'collaboration result');
+    if (value['status'] != 'running') {
+      return (value: value, taskId: null);
+    }
+    final id = value['taskId'];
+    expect(id, isA<String>());
+    expect(id, isNotEmpty);
+    final read = _taskPage(id as String, 'succeeded', collaborationTool: tool);
+    return (value: collaborationFacts(read.response, read.page), taskId: id);
+  }
+
+  String _commandTask(String expectedCommand, {bool interactive = false}) {
+    final exec = named('anywork_exec').singleWhere((call) {
+      final args = input(call);
+      return !args.containsKey('action') &&
+          commandMatches(args, expectedCommand);
+    });
+    final args = input(exec);
+    expect(args['cwd'], '.');
+    expect(args['timeoutMs'], 300000);
+    expect(args['interactive'] ?? false, interactive);
     final receipt = _object(output(exec), 'exec acceptance receipt');
+    expect(receipt['status'], 'running');
     final id = receipt['taskId'];
     expect(id, isA<String>());
     expect(id, isNotEmpty);
@@ -62,12 +189,6 @@ abstract class AgyCallValidator<C> {
       isTrue,
       reason: 'Original task must be present in list_tool_tasks',
     );
-    expect(
-      named('anywork_wait')
-          .any((call) => (input(call)['taskIds'] as List).contains(id)),
-      isTrue,
-      reason: 'Observe exact receipt identity through wait',
-    );
     return id as String;
   }
 
@@ -75,27 +196,28 @@ abstract class AgyCallValidator<C> {
     String marker,
     String Function(String) processCommand,
   ) {
-    final stdin = _commandTask(processCommand('stdin'));
-    final writes = named('anywork_write_stdin')
-        .where((call) => input(call)['taskId'] == stdin)
+    final stdin = _commandTask(processCommand('stdin'), interactive: true);
+    final pipeCalls = named('anywork_exec')
+        .where((call) => input(call)['pid'] == stdin)
         .toList();
-    expect(writes, hasLength(1), reason: 'Do not replay accepted stdin');
-    final request = input(writes.single);
+    expect(pipeCalls.map((call) => input(call)['action']), [
+      'write',
+      'close',
+    ], reason: 'Write exactly once before sending EOF to the original PID');
+    final request = input(pipeCalls.first);
     expect(
-      request['chars'] == '$marker-stdin\n',
+      stdinMatches(request, '$marker-stdin\n'),
       isTrue,
       reason: 'STDIN text differs; body private',
     );
-    expect(request['closeStdin'], isTrue);
-    final write = _object(output(writes.single), 'stdin receipt');
-    expect(write['targetTaskId'], stdin);
-    final delivery = _object(write['inputReceipt'], 'inputReceipt');
-    expect(delivery['acceptedBytes'], utf8.encode('$marker-stdin\n').length);
-    expect(delivery['outcome'], 'complete');
-    expect(delivery['closeState'], 'closed');
+    final write = _object(output(pipeCalls.first), 'stdin write receipt');
+    expect(write['writtenBytes'], utf8.encode('$marker-stdin\n').length);
+    final close = _object(output(pipeCalls.last), 'stdin close receipt');
+    expect(close['closed'], isTrue);
     final exited = _taskResult(stdin, 'succeeded');
-    expect(exited['processStarted'], isTrue);
-    expect(exited['exitCode'], 0);
+    expect(exited['status'], 'exited');
+    expect(exited['code'], 0);
+    expect(exited['signal'], isNull);
 
     final cancelled = _commandTask(processCommand('cancel'));
     final cancel = named('anywork_cancel_tool_task')
@@ -104,17 +226,15 @@ abstract class AgyCallValidator<C> {
     expect(acknowledgement['taskId'], cancelled);
     expect(acknowledgement['cancellation'], 'requested');
     final terminal = _taskResult(cancelled, 'cancelled');
-    expect(terminal['processStarted'], isTrue);
-    expect(
-      _object(terminal['diagnostic'], 'cancel diagnostic')['code'],
-      'exec.cancelled',
-    );
+    expect(terminal['cancelRequested'], isTrue);
+    expect(terminal['status'], anyOf('signaled', 'failed'));
+    expect(terminal['errorCode'], 'cancelled');
 
     return {
       'stdinTaskId': stdin,
-      'stdinAcceptedBytes': delivery['acceptedBytes'],
-      'stdinCloseState': delivery['closeState'],
-      'stdinExitCode': exited['exitCode'],
+      'stdinWrittenBytes': write['writtenBytes'],
+      'stdinClosed': close['closed'],
+      'stdinExitCode': exited['code'],
       'cancelTaskId': cancelled,
       'cancelTerminalStatus': 'cancelled',
     };
@@ -122,8 +242,7 @@ abstract class AgyCallValidator<C> {
 
   Map<String, Object?> verifyShutdown(String expectedCommand) {
     final id = _commandTask(expectedCommand);
-    final wait = named('anywork_wait')
-        .singleWhere((call) => (input(call)['taskIds'] as List).contains(id));
+    final wait = _waitsFor(id).single;
     expect(input(wait)['timeoutMs'], 1);
     final observed = _object(output(wait), 'shutdown task observation');
     expect(observed['timedOut'], isTrue);
@@ -146,36 +265,39 @@ abstract class AgyCallValidator<C> {
     final spawn = named('anywork_spawn_agent').single;
     final args = input(spawn);
     expect(args['profileId'], profile);
-    for (final forbidden in [
-      'modelSelection',
-      'writablePaths',
-      'reviewTargetAgentId',
-      'reviewFeedback',
-    ]) {
-      expect(args[forbidden], isNull);
-    }
-    final created = _object(output(spawn), 'spawn result');
-    expect(created['messageError'], isNull);
-    final receipt = _object(created['receipt'], 'spawn receipt');
-    final id = receipt['agentId'] as String;
+    expect(hasNonAcpSpawnOptions(args), isFalse);
+    final spawned = _collaborationResult(spawn, 'anywork_spawn_agent');
+    final receipt = spawned.value;
+    final agentId = receipt['agentId'];
+    expect(agentId, isA<String>());
+    expect(agentId, isNotEmpty);
+    final id = agentId as String;
     expect(receipt['profileId'], profile);
     expect(receipt['messageAccepted'], isTrue);
-    final waited = named('anywork_wait_agent')
-        .where((call) => input(call)['target'] == id);
+    final waited = named('anywork_wait_agent');
+    expect(waited.map((call) => input(call)['target']), everyElement(id));
     Map<String, dynamic>? original;
     Map<String, dynamic>? current;
     String? cursor;
-    for (final call in waited) {
-      final value = _object(output(call), 'wait_agent result');
+    String? waitAgentTaskId;
+    for (final (index, call) in waited.indexed) {
+      final waitedAgent = _collaborationResult(call, 'anywork_wait_agent');
+      final value = waitedAgent.value;
       expect(value['target'], id);
       expect(value['gap'], isFalse);
       final reports = value['reports'] as List;
       if (reports.isEmpty) continue;
       expect(value['timedOut'], isFalse);
       expect(reports, hasLength(1));
+      expect(
+        index,
+        waited.length - 1,
+        reason: 'Do not replay the completed agent wait',
+      );
       original = _object(reports.single, 'original ACP terminal report');
       current = _object(value['current'], 'current ACP member');
       cursor = value['cursor'] as String;
+      waitAgentTaskId = waitedAgent.taskId;
       break;
     }
     expect(original, isNotNull, reason: 'Spawn acceptance is not completion');
@@ -187,45 +309,64 @@ abstract class AgyCallValidator<C> {
     expect(childMcp['injected'], isTrue);
     expect(childMcp['observedToolCalls'], greaterThanOrEqualTo(2));
     final source = _object(current['lastCompleted'], 'ACP source completion');
-    final success = _object(source['result'], 'ACP source result')['ok'];
-    expect(success, isNotNull);
     expect(original!['generation'], isA<String>());
     expect(original['generation'], isNotEmpty);
     expect(original['run'], source['run']);
     expect(original['completionSequence'], source['completionSequence']);
-    expect(
-      original['summary'] == source['summary'],
-      isTrue,
-      reason: 'Original summary differs from current source; text redacted',
-    );
-    // acp_read serializes the original Rust Result; the current row uses its
-    // public lowercase ok/error view. Compare the actual payload, not prose.
-    expect(
-      equals(
-        success,
-      ).matches(_object(original['result'], 'original ACP result')['Ok'], {}),
-      isTrue,
-      reason: 'Original result differs from current source',
-    );
     expect(original['truncated'], isFalse);
-    expect(
-      (original['summary'] as String).contains('$marker-child'),
-      isTrue,
-      reason: 'Child completion marker missing; summary text redacted',
-    );
+    if (collaborationIsProjected) {
+      expect(source['succeeded'], isTrue);
+      expect(original['summaryMatchesCurrent'], isTrue);
+      expect(original['resultMatchesCurrent'], isTrue);
+      final childMarker = '$marker-child';
+      if (_phaseBChildMarker.firstMatch(childMarker)?.end !=
+          childMarker.length) {
+        throw StateError('Invalid Phase B fixture marker format');
+      }
+      final expected = sha256.convert(utf8.encode(childMarker)).toString();
+      expect(original['summaryChildMarkerSha256'], expected);
+    } else {
+      final success = _object(source['result'], 'ACP source result')['ok'];
+      expect(success, isNotNull);
+      final summary = original['summary'];
+      final sourceSummary = source['summary'];
+      expect(
+        summary is String &&
+            sourceSummary is String &&
+            summary == sourceSummary,
+        isTrue,
+        reason: 'Original summary differs from current source; text redacted',
+      );
+      // acp_read serializes the original Rust Result; the current row uses
+      // the public lowercase ok/error view.
+      expect(
+        equals(
+          success,
+        ).matches(_object(original['result'], 'original ACP result')['Ok'], {}),
+        isTrue,
+        reason: 'Original result differs from current source',
+      );
+      expect(
+        (summary as String).contains('$marker-child'),
+        isTrue,
+        reason: 'Child completion marker missing; summary text redacted',
+      );
+    }
     final run = _object(original['run'], 'original ACP run');
     expect(run['instance'], isPositive);
     expect(run['sequence'], isPositive);
     expect(original['completionSequence'], isPositive);
     expect(cursor, isNotEmpty);
-    final close = named('anywork_close_agent')
-        .singleWhere((call) => input(call)['target'] == id);
-    final closed = _object(output(close), 'close_agent result');
+    final close = named('anywork_close_agent').single;
+    expect(input(close)['target'], id);
+    final closeResult = _collaborationResult(close, 'anywork_close_agent');
+    final closed = closeResult.value;
     // AgentCloseOutcome is serialized by pl-tool/collaboration/control.rs;
     // per-member facts are in agents, never flattened into the outcome.
-    expect(closed.keys, containsAll(['target', 'agents', 'error']));
+    final errorKey = collaborationIsProjected ? 'errorPresent' : 'error';
+    expect(closed.keys, containsAll(['target', 'agents', errorKey]));
     expect(closed['target'], id);
-    expect(closed['error'], isNull);
+    expect(closed[errorKey], collaborationIsProjected ? false : isNull);
     expect(closed['agents'], isA<List>());
     final closeFacts = closed['agents'] as List;
     expect(closeFacts, hasLength(1), reason: 'Ordinary ACP child close scope');
@@ -234,6 +375,9 @@ abstract class AgyCallValidator<C> {
     expect(childClosed['executionClosed'], isTrue);
     return {
       'agentId': id,
+      'spawnTaskId': ?spawned.taskId,
+      'waitAgentTaskId': ?waitAgentTaskId,
+      'closeTaskId': ?closeResult.taskId,
       'profileId': profile,
       'messageSequence': receipt['messageSequence'],
       'generation': original['generation'],

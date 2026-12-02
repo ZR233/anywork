@@ -3,8 +3,9 @@ use any_agent::model::{ActiveModelProgress, AggregateChannel, ObservedPartIdenti
 use any_agent::thread::{
     ActiveExecution,
     interactions::{InteractionRecord, InteractionRequest},
+    task::{LifetimeOwner, TaskStatus},
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 fn running_state(text: &str) -> ThreadSnapshot {
     let attempt: RequestAttempt = serde_json::from_value(serde_json::json!({
@@ -187,6 +188,7 @@ fn turn_admission_preserves_the_execution_identity() {
     state.turns = running_state("").turns;
     state.execution.as_mut().unwrap().phase = ExecutionPhase::Running;
     state.execution.as_mut().unwrap().turn_id = Some("turn".into());
+    state.model_execution = Some(ModelExecutionPhase::PreparingContext);
     let admitted = projection.observe("thread", &state).unwrap();
     assert_eq!(admitted.turn_id.as_deref(), Some("turn"));
     assert_eq!(admitted.execution_id.as_deref(), Some("execution"));
@@ -203,6 +205,13 @@ fn conflicting_sources() -> ThreadSnapshot {
     state.tasks.insert(
         "background".into(),
         TaskRecord {
+            kind: TaskKind::Process,
+            lifetime_owner: LifetimeOwner::Thread,
+            origin_program_id: Some("completed-program".into()),
+            process_domain: Some("host".into()),
+            wake_interval: None,
+            started_at_ms: Some(1_234),
+            finished_at_ms: None,
             parent_call_id: None,
             invocation: None,
             id: "background".into(),
@@ -258,6 +267,7 @@ fn running_turn_keeps_ownership_with_unrelated_tool_and_question() {
         if !has_attempt {
             state.attempts = Arc::from([]);
             state.model_progress = None;
+            state.model_execution = Some(ModelExecutionPhase::PreparingContext);
         }
         let activity = project_activity("thread", &state, None).unwrap();
         assert_eq!(activity.kind, kind);
@@ -274,18 +284,15 @@ fn running_turn_keeps_ownership_with_unrelated_tool_and_question() {
 }
 
 #[test]
-fn acknowledged_silent_task_keeps_its_target_after_foreground_ends() {
+fn silent_detached_process_keeps_its_domain_after_foreground_ends() {
     let mut state = conflicting_sources();
     state.interactions.clear();
     let task = state.tasks.get_mut("background").unwrap();
     task.turn_id = "turn".into();
-    task.tool_id = "exec_command".into();
     task.cancel_requested = false;
-    task.acknowledgement = Some(any_agent::thread::task::TaskAcknowledgement {
-        record_id: "scheduled".into(),
-        context_revision: 1,
-    });
     let scheduled = project_activity("thread", &state, None).unwrap();
+    assert_eq!(scheduled.tools.active[0].domain.as_deref(), Some("host"));
+    assert_eq!(scheduled.tools.active[0].started_at_ms, Some(1_234));
     assert!(scheduled.tools.active[0].background_execution.is_none());
 
     let target = crate::ToolExecutionMetadata {
@@ -317,6 +324,8 @@ fn acknowledged_silent_task_keeps_its_target_after_foreground_ends() {
     state.model_progress = None;
     state.attempts = Arc::from([]);
     let background = project_activity("thread", &state, Some(&streaming)).unwrap();
+    assert_eq!(background.kind, ThreadActivityKind::Idle);
+    assert_eq!(background.tools.active[0].kind, TaskKind::Process);
     assert_eq!(
         background.tools.active[0].background_execution.as_ref(),
         Some(&target)
@@ -326,23 +335,31 @@ fn acknowledged_silent_task_keeps_its_target_after_foreground_ends() {
 }
 
 #[test]
-fn background_tool_and_question_keep_their_own_activity_without_a_running_turn() {
+fn detached_process_cancellation_does_not_mark_the_thread_stopping() {
     let mut state = conflicting_sources();
     state.execution = None;
     state.turns = Arc::from([]);
     let mut projection = ActivityProjection::default();
-    for (cancel_requested, kind) in [
-        (false, ThreadActivityKind::RunningTool),
-        (true, ThreadActivityKind::Stopping),
+    for (cancel_requested, status, tool_state) in [
+        (false, TaskStatus::Queued, ThreadActivityToolState::Running),
+        (false, TaskStatus::Running, ThreadActivityToolState::Running),
+        (
+            true,
+            TaskStatus::Cancelling,
+            ThreadActivityToolState::Cancelling,
+        ),
     ] {
-        state.tasks.get_mut("background").unwrap().cancel_requested = cancel_requested;
+        let process = state.tasks.get_mut("background").unwrap();
+        process.cancel_requested = cancel_requested;
+        process.status = status;
         let activity = projection.observe("thread", &state).unwrap();
         assert_eq!(activity.turn_id.as_deref(), Some("background-turn"));
         assert_eq!(activity.execution_id, None);
-        assert_eq!(activity.kind, kind);
+        assert_eq!(activity.kind, ThreadActivityKind::Idle);
         assert_eq!(activity.tools.count, 1);
-        assert_eq!(activity.tools.background, 0);
+        assert_eq!(activity.tools.background, 1);
         assert_eq!(activity.tools.active[0].call_id, "background-call");
+        assert_eq!(activity.tools.active[0].state, tool_state);
     }
     state.tasks.clear();
     let question = projection.observe("thread", &state).unwrap();
@@ -350,5 +367,85 @@ fn background_tool_and_question_keep_their_own_activity_without_a_running_turn()
     assert_eq!(question.execution_id, None);
     assert_eq!(question.kind, ThreadActivityKind::AwaitingInput);
     state.interactions.clear();
+    assert!(projection.observe("thread", &state).is_none());
+}
+
+#[test]
+fn waiting_program_finishes_but_its_detached_process_keeps_output_and_identity() {
+    use any_agent::model::{ToolProgress, ToolProgressPart};
+
+    let mut state = conflicting_sources();
+    state.interactions.clear();
+    state.execution.as_mut().unwrap().phase = ExecutionPhase::Waiting;
+    Arc::make_mut(&mut state.attempts)[0].status = AttemptStatus::Committed;
+    let process = state.tasks.get_mut("background").unwrap();
+    process.cancel_requested = false;
+    process.origin_program_id = Some("program".into());
+    let mut program = process.clone();
+    program.id = "program".into();
+    program.call_id = "program-call".into();
+    program.tool_id = "run_code".into();
+    program.turn_id = "turn".into();
+    program.kind = TaskKind::Program;
+    program.process_domain = None;
+    program.origin_program_id = None;
+    program.wake_interval = Some(Duration::from_millis(300_000));
+    program.started_sequence = Some(4);
+    state.tasks.insert(program.id.clone(), program);
+    state.tool_progress.insert(
+        "background".into(),
+        ToolProgress::new(
+            1,
+            vec![ToolProgressPart::from_current(
+                "stdout".into(),
+                1,
+                "captured before Program finished\n".into(),
+            )],
+        ),
+    );
+
+    let mut projection = ActivityProjection::default();
+    let waiting = projection.observe("thread", &state).unwrap();
+    assert_eq!(waiting.kind, ThreadActivityKind::Waiting);
+    assert!(
+        waiting.summary.is_empty(),
+        "committed model text is historical"
+    );
+    assert_eq!(waiting.tools.count, 2);
+    assert_eq!(waiting.tools.active[0].task_id.as_deref(), Some("program"));
+    assert_eq!(waiting.tools.active[0].wake_interval_ms, Some(300_000));
+    assert_eq!(
+        waiting.tools.active[1].origin_program_id.as_deref(),
+        Some("program")
+    );
+    assert_eq!(
+        waiting.tools.active[1].origin_turn_id.as_deref(),
+        Some("background-turn")
+    );
+    assert_eq!(waiting.tools.active[1].wake_interval_ms, None);
+
+    state.tasks.get_mut("program").unwrap().wake_interval = None;
+    let disabled = projection.observe("thread", &state).unwrap();
+    assert_eq!(disabled.tools.active[0].wake_interval_ms, Some(-1));
+    assert!(disabled.revision > waiting.revision);
+
+    state.tasks.get_mut("program").unwrap().status = TaskStatus::Succeeded;
+    state.execution = None;
+    state.turns = Arc::from([]);
+    state.attempts = Arc::from([]);
+    state.model_progress = None;
+    let idle = projection.observe("thread", &state).unwrap();
+    assert_eq!(idle.kind, ThreadActivityKind::Idle);
+    assert_eq!(idle.tools.count, 1);
+    let process = &idle.tools.active[0];
+    assert_eq!(process.task_id.as_deref(), Some("background"));
+    assert_eq!(process.kind, TaskKind::Process);
+    assert_eq!(process.domain.as_deref(), Some("host"));
+    assert_eq!(
+        process.output_preview.as_deref(),
+        Some("captured before Program finished")
+    );
+
+    state.tasks.get_mut("background").unwrap().status = TaskStatus::Interrupted;
     assert!(projection.observe("thread", &state).is_none());
 }

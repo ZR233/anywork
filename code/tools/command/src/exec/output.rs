@@ -10,6 +10,8 @@ use serde::Serialize;
 pub enum ExecOutcome {
     Succeeded,
     Cancelled,
+    TimedOut,
+    Interrupted,
     CaptureFailed,
     OutputLimit(CommandOutputLimit),
     Failed,
@@ -19,7 +21,8 @@ impl ExecResult {
     pub fn outcome(&self) -> ExecOutcome {
         match self.snapshot.state.final_result() {
             Some(CommandProcessFinalResult::Cancelled) => ExecOutcome::Cancelled,
-            Some(CommandProcessFinalResult::TimedOut) => ExecOutcome::Failed,
+            Some(CommandProcessFinalResult::TimedOut) => ExecOutcome::TimedOut,
+            Some(CommandProcessFinalResult::Interrupted { .. }) => ExecOutcome::Interrupted,
             _ if matches!(
                 self.snapshot.output_failure,
                 Some(

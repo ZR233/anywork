@@ -273,7 +273,7 @@ mod result_reference_tests {
         ToolDelivery, ToolOutcome,
         current::RuntimeEpoch,
         inbox::{InboxRecord, ThreadMessage},
-        task::{TaskRecord, TaskStatus},
+        task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
     };
 
     #[test]
@@ -288,6 +288,13 @@ mod result_reference_tests {
         };
         let task = TaskRecord {
             id: "task:legacy-call".into(),
+            kind: TaskKind::Tool,
+            lifetime_owner: LifetimeOwner::Thread,
+            origin_program_id: None,
+            process_domain: None,
+            wake_interval: None,
+            started_at_ms: None,
+            finished_at_ms: None,
             parent_call_id: None,
             invocation: Some(call.clone()),
             call_id: call.call_id.clone(),

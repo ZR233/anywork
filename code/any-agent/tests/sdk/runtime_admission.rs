@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use any_agent::{
-    Agent, AgentHost, CommittedEvents, ModelStepLimit, ThreadError, TurnOutcome, TurnState,
+    AgentHost, CommittedEvents, ModelStepLimit, ThreadError, TurnOutcome, TurnState,
     TurnStreamError, TurnStreamItem, WakePolicy,
     context::{ContextContent, OpaquePayload},
     model::{
@@ -16,7 +16,7 @@ use any_agent::{
 };
 use pl_provider_fixture::{FixtureServer, Protocol, Reply, ReplyStage, Step, responses_text};
 
-use super::{DEADLINE, MODEL, target};
+use super::{DEADLINE, MODEL, native_program, target};
 
 async fn snapshot_when(
     host: &AgentHost,
@@ -71,20 +71,17 @@ async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
         ),
         Step::prompt(
             Protocol::ResponsesHttp,
-            ACTIVE,
-            1,
-            Reply::Sse(responses_text("old finished", "old-final", MODEL)),
-        ),
-        Step::prompt(
-            Protocol::ResponsesHttp,
             WITH_DRIVER,
-            2,
+            1,
             Reply::Sse(responses_text("new finished", "new-final", MODEL)),
         ),
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let (_, mut commits) = host.observe();
     let _active = agent.prompt(ACTIVE).stream().await.unwrap();
@@ -128,7 +125,7 @@ async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
     first.release();
     let old_turn = next_finished_turn(&mut commits).await;
     assert_eq!(old_turn.state, TurnState::Finished(TurnOutcome::Completed));
-    assert_eq!(old_turn.model_steps, 2);
+    assert_eq!(old_turn.model_steps, 1);
     let settled = snapshot_when(host, |snapshot| snapshot.execution.is_none()).await;
     assert_eq!(
         settled.inputs.as_ref(),
@@ -151,8 +148,8 @@ async fn admission_holds_keep_messages_out_of_the_old_turn_and_compose() {
     );
     agent.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
-    assert_eq!(requests.len(), 3);
-    let request = requests[2].body.to_string();
+    assert_eq!(requests.len(), 2);
+    let request = requests[1].body.to_string();
     assert!(
         request.contains(WITHOUT_DRIVER)
             && request.contains(WITH_DRIVER)
@@ -181,7 +178,10 @@ async fn cancel_execution_stops_only_the_named_running_execution() {
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let (_, mut commits) = host.observe();
     let _running = agent.prompt("running").stream().await.unwrap();
@@ -216,7 +216,10 @@ async fn cancel_execution_stops_only_the_named_running_execution() {
 #[tokio::test]
 async fn releasing_admission_keeps_a_user_pause() {
     let fixture = FixtureServer::start(Vec::new()).await.unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let hold = host.hold_turn_admission().await.unwrap();
     let result = host
@@ -268,6 +271,81 @@ impl Model for FailingCandidate {
     }
 }
 
+#[tokio::test]
+async fn reused_model_candidate_keeps_immediate_input_in_the_running_turn() {
+    const FIRST: &str = "hold the first request";
+    const SECOND: &str = "consume this input in the same Turn";
+    let stage = ReplyStage::new();
+    let mut events = responses_text("first response", "reuse-model-first", MODEL);
+    let suffix = events.split_off(1);
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            FIRST,
+            0,
+            stage.gated(events, suffix),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            SECOND,
+            1,
+            Reply::Sse(responses_text(
+                "second response",
+                "reuse-model-second",
+                MODEL,
+            )),
+        ),
+    ])
+    .await
+    .unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
+    let host = agent.host();
+    let (_, mut commits) = host.observe();
+    let first = agent.submit(FIRST).await.unwrap();
+    tokio::time::timeout(DEADLINE, stage.wait_reached())
+        .await
+        .unwrap();
+
+    let live = host.snapshot();
+    let identity = live.runtime_bundle.model_identity.as_deref().unwrap();
+    let unused_factory = FailingCandidate::default();
+    let opened = unused_factory.entered.clone();
+    unused_factory.finish.cancel();
+    let mut candidate = RuntimeBundle::model_only(
+        host,
+        &live,
+        RuntimeModel::new(identity.to_owned(), ModelFactory::new(unused_factory), None),
+    );
+    // A host can have prepared the candidate from an earlier availability observation.
+    candidate.wait_for_model_before_input = true;
+    let installation = host.apply_runtime_update(candidate).await.unwrap();
+    let second = agent.submit(SECOND).await.unwrap();
+    assert_eq!(second.state, InputState::Pending);
+    stage.release();
+
+    let turn = next_finished_turn(&mut commits).await;
+    assert_eq!(turn.input_id.as_deref(), Some(first.input.id.as_str()));
+    assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
+    assert_eq!(
+        turn.model_steps, 2,
+        "the running Turn must take both inputs"
+    );
+    assert!(host.snapshot().terminal_inputs.iter().any(|record| {
+        record.id == second.input.id
+            && matches!(&record.state, InputState::Consumed { turn_id, .. } if turn_id == &turn.turn_id)
+    }));
+    tokio::time::timeout(DEADLINE, installation.installed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!opened.is_cancelled());
+    agent.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 2);
+}
+
 #[derive(Clone, Copy)]
 enum CandidateLoss {
     OpenFailed,
@@ -298,7 +376,10 @@ async fn two_waiting_inputs_keep_their_own_candidate_failures() {
     )])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let mut active = agent.prompt(active).stream().await.unwrap();
     tokio::time::timeout(DEADLINE, stage.wait_reached())
@@ -383,7 +464,10 @@ async fn check_queued_candidate_loss(loss: CandidateLoss) {
     ])
     .await
     .unwrap();
-    let agent = Agent::builder(target(&fixture)).build().await.unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
     let host = agent.host();
     let mut active = agent.prompt(ACTIVE).stream().await.unwrap();
     tokio::time::timeout(DEADLINE, stage.wait_reached())
@@ -426,7 +510,7 @@ async fn check_queued_candidate_loss(loss: CandidateLoss) {
                 wait_for_model_before_input: false,
                 model_context_revision: None,
                 tools: Some(RuntimeTools {
-                    registrations: Vec::new(),
+                    registrations: native_program::controls(Vec::new()),
                     binding: RuntimeBinding::new(()),
                     facts: Vec::new(),
                 }),

@@ -6,44 +6,14 @@ use serde::de::DeserializeOwned;
 use serde_json::json;
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
-enum ProcessState {
-    Final(FinalState),
-}
-
-#[derive(Deserialize)]
-struct FinalState {
-    result: ProcessResult,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", content = "data", rename_all = "camelCase")]
-enum ProcessResult {
-    Succeeded { exit_code: i32 },
-}
-
-impl ProcessState {
-    fn successful(&self) -> Result<()> {
-        let Self::Final(FinalState {
-            result: ProcessResult::Succeeded { exit_code },
-        }) = self;
-        require(*exit_code == 0, "exec did not exit successfully")
-    }
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Stream {
-    content: String,
-    was_truncated: bool,
-    original_length: usize,
-}
-
-#[derive(Deserialize)]
-struct Record {
-    state: ProcessState,
-    stdout: Stream,
-    stderr: Stream,
+struct ProcessResult {
+    status: String,
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
 }
 
 /// Resource references follow the first complete JSON value in tool previews.
@@ -54,14 +24,6 @@ pub(super) fn first<T: DeserializeOwned>(text: &str) -> Result<T> {
         .next()
         .context("tool output contains no JSON value")?
         .context("decode first tool JSON value")
-}
-
-fn clean_stream(stream: Stream) -> Result<String> {
-    require(
-        !stream.was_truncated && stream.original_length == stream.content.len(),
-        "exec stream was truncated or has inconsistent byte count",
-    )?;
-    Ok(stream.content)
 }
 
 fn stdout(stdout: String, stderr: String) -> Result<String> {
@@ -86,16 +48,17 @@ pub(super) fn exec<T: DeserializeOwned>(
 }
 
 pub(super) fn read_stdout(flow: &Flow<'_>, label: &str, command: String) -> Progress<String> {
-    let arguments = json!({"command":command,"cwd":".","timeoutSeconds":60,"maxOutputChars":12000});
-    let text = flow.raw(label, "exec_command", arguments)?;
+    let arguments = json!({"command":command,"cwd":".","timeoutMs":60000,"maxOutputBytes":12000});
+    let text = flow.raw(label, "exec", arguments)?;
+    let result: ProcessResult =
+        serde_json::from_str(&text).context("decode terminal Process result")?;
     require(
-        !text.contains("Lua execution failed:"),
-        "production command failed",
+        result.status == "exited" && result.code == Some(0),
+        "synthetic process did not exit successfully",
     )?;
-    let record: Record = serde_json::from_str(&text).context("decode selected command receipt")?;
-    record.state.successful()?;
-    Ok(stdout(
-        clean_stream(record.stdout)?,
-        clean_stream(record.stderr)?,
-    )?)
+    require(
+        !result.stdout_truncated && !result.stderr_truncated,
+        "synthetic process output was truncated",
+    )?;
+    Ok(stdout(result.stdout, result.stderr)?)
 }

@@ -287,6 +287,10 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 后台工具结果进入 recipient inbox 时，消息准入身份沿用原稳定 ID 与顺序。Current 保存的 inbox/consumed identity 是该投递是否可证明的依据；History 只保存原子报告事件与正文，不能替代 recipient Current 的待投递 marker 或已受理证明。
 
+Lua `proc.wait` 准备返回进程终态时，原 Current writer 保存待发通知与原终态。同一 PID 的并行等待共享此次保存。实际终态装入原调用帧并取得原结果的可靠提交确认后，Owner 在接收裁决内复查原 PID 授权与当前执行域授权。writer 封存时核对该调用帧仍能接收结果，再原子保存原终态和消费证明 `receivedBy`，标明接收 Program 与对应 wait。替换结果不确定时，writer 保留候选与原写入责任，直至确认。
+
+接收裁决拒绝已失去授权的等待者。封存前手动关闭协程或退出 Program 时，仍具备资格的同 PID 等待者可以接手。无人接收时，Owner 重新裁决原通知。封存后，原调用帧在写入确认期间保持有效，该 Program 暂缓执行 Lua 代码。确认后仍运行的等待者可继续使用原结果。冷恢复按已确认的 Current 投影。保有待发通知的原 PID 仍可投递一次，已有消费证明的 PID 保留原终态与可靠结果供查询。仅在内存中运行的 SDK 实例由运行中的 Owner 裁决观察。
+
 设置页的“模型性能历史”读取已提交的成功调用样本。缺少有效分段计时的调用仍会列出，相关时延或速度显示为“未采集”。样本资格与吞吐率口径见 [06](./06-model.md) §6.12。每线程最新的完整速度样本与累计用量一同保存在 `call_usage_totals`，可在冷打开时直接读取。原生调用按冻结的推理 ID 去重，账本同时核对实际执行会话及原始回执。根会话 ID 用于费用归集和归档清理。
 
 会话总览按根会话、用途与币种求和，每个实际执行会话的已提交费用只累计一次。已关闭成员的摘要继续参与所属会话总额。归档、恢复和永久删除沿用目录可见性与清理契约。冷会话和热会话均从调用库读取已提交摘要，热会话观察版本更新。
@@ -307,7 +311,7 @@ ChatGPT 安装身份保存在 `<Studio home>/data/chatgpt-host.toml`，具有独
 
 `ConversationStore` 只负责当前产品绑定、允许真正发布的事实进入对应端口，并保留执行与读取责任；它不把持久化历史复制成第二份完成集合。`PreparedEffect` 携带当前 State、typed Turn/Source 变化、History 事件与 `retained_resources`。`retained_resources` 只记录本 effect 中真实 delivery 或 delivery repair 的资源引用及可缺省的 `turn_id`，不复制 `latestTask` 或另建 `history_tool_tasks` 事实。
 
-工具的完整作者结果与真实完成状态一起保存，后续状态发布不得以缺失正文覆盖已有完成事实。`get_tool_task` 按原任务编号或内部调用编号读取同一原件；后台完成虽在时间线中归入收件箱消息，仍保留原任务身份。Core 的完成缓存有界，读取依次使用仍在内存中的完成事实、可靠 effect 窗口及已附着的 `HistorySink`；原 History owner 负责排队交接和冷历史读取。缓存淘汰和关闭重开不触发业务重执行，回读失败不伪装成空结果。
+工具的完整作者结果与真实完成状态一起保存，后续状态发布不得以缺失正文覆盖已有完成事实。`task.read` 按 Program 身份读取原件，`proc` 按 PID 读取进程证据；后台完成虽在时间线中归入收件箱消息，仍保留原任务身份。Core 的完成缓存有界，读取依次使用仍在内存中的完成事实、可靠 effect 窗口及已附着的 `HistorySink`；原 History owner 负责排队交接和冷历史读取。缓存淘汰和关闭重开不触发业务重执行，回读失败不伪装成空结果。
 
 作者的 `data`、`content`、`details` 与实际 `delivered_context` 分别保留其含义。实际交付等于作者内容时可以共享材料或省略等价字段，显式空交付仍是空。后台通知使用带原调用身份的结果引用，不再复制完整作者结果。命令完整双流资源从作者的 `details.command` 接入既有资源保留责任，不要求将内部捕获引用放进模型内容。
 

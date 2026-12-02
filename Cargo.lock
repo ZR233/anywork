@@ -4814,12 +4814,9 @@ dependencies = [
  "pl-output",
  "pl-patch",
  "pl-protocol",
- "pl-provider-fixture",
- "pretty_assertions",
  "schemars 1.2.3",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]

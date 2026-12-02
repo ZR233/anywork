@@ -4542,6 +4542,14 @@
       "count": { "type": "int" }
     }
   },
+  "conversationTaskProcess": "Process",
+  "conversationTaskWakeInterval": "Wake every {interval}",
+  "@conversationTaskWakeInterval": {
+    "placeholders": {
+      "interval": { "type": "String" }
+    }
+  },
+  "conversationTaskWakeDisabled": "Periodic wakeups disabled",
   "agentInfoObservedCalls": "{count} calls observed",
   "@agentInfoObservedCalls": {
     "placeholders": {

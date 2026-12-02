@@ -72,12 +72,17 @@ const PERMANENTLY_CLOSED_SEND_PREFIX: &str = "Agent service failed: Permanently 
 
 /// Identifies the persisted permanent-close rejection without interpreting its opaque correlation ID.
 pub fn is_permanently_closed_send_error(error: &str) -> bool {
-    error
-        .strip_prefix(PERMANENTLY_CLOSED_SEND_PREFIX)
-        .and_then(|error| error.strip_suffix(')'))
-        .is_some_and(|correlation_id| {
-            !correlation_id.trim().is_empty() && !correlation_id.chars().any(char::is_control)
-        })
+    error.lines().any(|line| {
+        let diagnostic = line
+            .strip_prefix("Lua execution failed: runtime error: ")
+            .unwrap_or(line);
+        diagnostic
+            .strip_prefix(PERMANENTLY_CLOSED_SEND_PREFIX)
+            .and_then(|value| value.strip_suffix(')'))
+            .is_some_and(|correlation_id| {
+                !correlation_id.trim().is_empty() && !correlation_id.chars().any(char::is_control)
+            })
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -356,6 +361,7 @@ pub(super) async fn responses(
         let decision = if request.is_title() {
             journeys::Decision::answer("title", "Delegation acceptance")
         } else {
+            ensure!(crate::lua::has_native_surface(&body), "Native delegation model surface must contain exactly three controls");
             journeys::decide(&request, &state.delegation)?
         };
         state.delegation.review_gates.before_record(&decision.note, &state.stopping).await?;
@@ -405,6 +411,8 @@ pub(super) async fn responses(
                 }
                 events
             }
+        } else if decision.text.is_empty() {
+            crate::empty_model_events(&id, &request.model)
         } else {
             responses_text(&decision.text, &id, &request.model)
         };
@@ -425,7 +433,7 @@ fn record(
     accepted: bool,
 ) -> Result<Recorded> {
     let expected = request.expected_completion()?;
-    let continuation = if decision.call.is_none() {
+    let continuation = if decision.call.is_none() && !decision.text.is_empty() {
         expected
             .as_ref()
             .and_then(|expected| expected.continuation.as_ref())

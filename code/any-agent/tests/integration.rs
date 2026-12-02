@@ -30,6 +30,9 @@ mod model_progress;
 mod model_protocol;
 #[path = "integration/model_recovery_observation.rs"]
 mod model_recovery_observation;
+#[allow(dead_code)]
+#[path = "support/native_program.rs"]
+mod native_program;
 #[path = "integration/owner_loop_latency.rs"]
 mod owner_loop_latency;
 #[allow(dead_code)]

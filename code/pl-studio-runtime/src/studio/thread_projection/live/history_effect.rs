@@ -58,6 +58,12 @@ impl LiveProjection {
             .collect::<Vec<_>>();
         ids.extend(provisional.unresolved_inputs.iter().cloned());
         ids.extend(provisional.unresolved_calls.iter().cloned());
+        ids.extend(
+            effect
+                .delivery_repairs
+                .iter()
+                .map(|repair| super::super::order::tool_id(&repair.call_id)),
+        );
         // Only a channel this projection already started may be finalized by this effect. A channel
         // the response never produced must not be reserved here: reserving a name is not starting a
         // row, and an effect mentioning a channel would otherwise fabricate an empty aggregate item
@@ -285,12 +291,24 @@ impl LiveProjection {
             self.placement.raise_revision(&item.id, item.revision);
             self.record(item.clone())?;
         }
+        // All successful producer receipts participate, including Nested
+        // submit_report calls. Their own call/Turn identity remains canonical;
+        // a Program's later completion must not replace the saved report.
         for delivery in effect.deliveries.iter() {
             if let Some(finish) = super::super::completions::committed_finish(delivery)
                 && let Some(turn) = items
                     .iter()
                     .find(|item| item.id == super::super::order::tool_id(&delivery.call_id))
                     .map(|item| item.turn_id.clone())
+                    .or_else(|| {
+                        effect
+                            .tasks
+                            .iter()
+                            .chain(state.tasks.values())
+                            .chain(state.terminal_tasks.iter())
+                            .find(|task| task.call_id == delivery.call_id)
+                            .map(|task| task.turn_id.clone())
+                    })
             {
                 self.results.entry(turn).or_default().finish = Some(finish);
             }

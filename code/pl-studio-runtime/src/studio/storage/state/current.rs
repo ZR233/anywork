@@ -2,11 +2,7 @@
 
 use std::sync::Arc;
 
-use any_agent::thread::{
-    ThreadError, ThreadLifecycle,
-    cold::ColdStoreError,
-    current::{CurrentSaveGate, RuntimeEpoch, ThreadCurrent},
-};
+use any_agent::thread::current::{RuntimeEpoch, ThreadCurrent};
 use anyhow::{Context, Result};
 
 use super::super::coordinator::ThreadPersistenceCoordinator;
@@ -68,34 +64,7 @@ impl StateStore {
         self.coordinator = Some(coordinator);
         // Store the registration before await. Cancellation or failed admission leaves a handle
         // with which the caller can resume or explicitly close/join the registered writer.
-        let handle = source.observations.clone();
         writer.activate(previous_epoch, epoch, source).await?;
-        if let Some(handle) = handle {
-            let writer = Arc::downgrade(&writer);
-            let gate = handle
-                .attach_current_save_gate(CurrentSaveGate::new(move |epoch, revision| {
-                    let writer = writer.clone();
-                    Box::pin(async move {
-                        let save = async {
-                            let writer = writer.upgrade().context("current writer was released")?;
-                            writer.flush_at_revision(epoch, Some(revision)).await?;
-                            Ok::<(), anyhow::Error>(())
-                        };
-                        save.await.map_err(|source| ColdStoreError {
-                            source: source.into_boxed_dyn_error(),
-                        })
-                    })
-                }))
-                .await;
-            match gate {
-                Ok(()) => {}
-                // The projection may reattach solely to save the already closed owner's
-                // final handoff. No future tool plan can request its admission gate.
-                Err(ThreadError::Closed)
-                    if handle.snapshot().lifecycle == ThreadLifecycle::Closed => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
         Ok(())
     }
 
@@ -115,6 +84,10 @@ impl StateStore {
             .context("current source is not registered")?
             .writer
             .snapshot())
+    }
+
+    pub(crate) fn registered_current_writer(&self) -> Option<Arc<CurrentWriter>> {
+        self.current.as_ref().map(|current| current.writer.clone())
     }
 
     pub(crate) async fn close_current(

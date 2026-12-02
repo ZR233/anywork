@@ -1,93 +1,161 @@
-//! On-demand model guidance from the Thread's authorized author declarations.
-use crate::binding::{PreparedNativeTool, prepare_native_tool, program_schema};
-use crate::tool::{
-    ToolOutput,
-    opaque::{CallContext, ToolCatalogEntry, ToolError, ToolExposure},
+//! Read-only guidance from the Native Program catalog.
+use crate::{
+    binding::{
+        BindingError, PreparedNativeTool, ToolCallPolicy, prepare_native_tool,
+        prepare_registration, program_schema,
+    },
+    tool::{
+        ToolOutput,
+        opaque::{
+            CallContext, ExecutionMode, Registration, ToolCatalogEntry, ToolError, ToolExposure,
+        },
+    },
 };
 use pl_agent_tool::{DefinitionError, InputFormat, ToolDefinition};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
 
 const NAME: &str = "discover_tools";
-const LIMIT: usize = 20;
-const SUMMARY_CHARS: usize = 120;
 
-/// Search by name or select tools by their stable catalog IDs.
 #[derive(Debug)]
 pub struct DiscoverTools;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
-#[schemars(transform = discovery_object_schema)]
+#[schemars(transform = object_union)]
 pub enum DiscoveryInput {
-    Search {
-        /// Case-insensitive literal substring of the ID or tool name. Use a family fragment such
-        /// as `mcp__server__`. Trimmed empty text lists the first 20. Search reveals no tools.
-        query: String,
-    },
-    Select {
-        /// Exact, case-sensitive IDs in selection order. Duplicates are ignored after their
-        /// first occurrence. Missing or unauthorized IDs are reported as unavailable.
+    Details {
+        /// Exact, case-sensitive IDs.
         #[schemars(length(min = 1, max = 20))]
         ids: Vec<String>,
     },
+    List {
+        /// Case-insensitive substring of the ID or name.
+        query: Option<String>,
+        cursor: Option<String>,
+        #[schemars(range(min = 1, max = 50))]
+        limit: Option<usize>,
+    },
 }
 
-// Function callers need the two parameters at the root. Each derived variant
-// declares one required property and rejects all others.
-fn discovery_object_schema(schema: &mut schemars::Schema) {
-    let object = schema.as_object_mut().expect("discovery schema object");
-    let Some(Value::Array(variants)) = object.remove("anyOf") else {
-        panic!("discovery schema must be a union of single-property objects");
-    };
-    let properties = variants
-        .iter()
-        .flat_map(|variant| {
-            variant["properties"]
-                .as_object()
-                .expect("discovery variant properties")
+// Providers require a root object. Project every allowed field without narrowing the union,
+// and leave cross-field constraints on the original closed branches.
+pub(super) fn object_union(schema: &mut schemars::Schema) {
+    let object = schema.as_object_mut().expect("input schema object");
+    let variants = object
+        .get("anyOf")
+        .or_else(|| object.get("oneOf"))
+        .and_then(Value::as_array)
+        .expect("input schema union");
+    let mut field_schemas = BTreeMap::<_, Vec<&Value>>::new();
+    for variant in variants {
+        for (name, schema) in variant["properties"]
+            .as_object()
+            .expect("variant properties")
+        {
+            let schemas = field_schemas.entry(name.clone()).or_default();
+            if !schemas.contains(&schema) {
+                schemas.push(schema);
+            }
+        }
+    }
+    let properties = field_schemas
+        .into_iter()
+        .map(|(name, schemas)| {
+            let schema = match schemas.as_slice() {
+                [only] => (*only).clone(),
+                _ if schemas.iter().all(|schema| schema["const"].is_string()) => {
+                    let values = schemas
+                        .iter()
+                        .map(|schema| &schema["const"])
+                        .collect::<Vec<_>>();
+                    json!({"type": "string", "enum": values})
+                }
+                _ => json!({"anyOf": schemas}),
+            };
+            (name, schema)
         })
-        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect();
+    let required: Vec<_> = variants[0]["required"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|field| {
+            variants[1..].iter().all(|variant| {
+                variant["required"]
+                    .as_array()
+                    .is_some_and(|required| required.contains(field))
+            })
+        })
+        .cloned()
         .collect();
     object.insert("type".into(), "object".into());
     object.insert("properties".into(), Value::Object(properties));
     object.insert("additionalProperties".into(), false.into());
-    object.insert("minProperties".into(), 1.into());
-    object.insert("maxProperties".into(), 1.into());
+    if !required.is_empty() {
+        object.insert("required".into(), Value::Array(required));
+    }
 }
 
+/// Result shapes published by the discovery author.
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
-pub enum DiscoveryResult<'a, T = SelectedTool<'a>> {
-    Candidates {
-        candidates: Vec<Candidate<'a>>,
-        truncated: bool,
+pub enum DiscoveryResult<'a> {
+    List {
+        tools: Vec<ListedTool<'a>>,
+        #[serde(rename = "nextCursor")]
+        next_cursor: Option<String>,
     },
-    Selected {
-        tools: Vec<T>,
+    Details {
+        tools: Vec<SelectedTool<'a>>,
         #[serde(rename = "unavailableIds")]
         unavailable_ids: Vec<String>,
     },
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct Candidate<'a> {
-    id: &'a str,
-    summary: String,
+pub struct ListedTool<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub summary: &'a str,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct SelectedTool<'a> {
     id: &'a str,
-    #[serde(flatten)]
-    description: Value,
+    name: &'a str,
+    description: &'a str,
+    call: String,
+    parallel: bool,
+    execution: ProgramExecution,
+    input: LuaInput<'a>,
+    output_schema: Option<&'a Map<String, Value>>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum ProgramExecution {
+    Awaited,
+    Spawned,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum LuaInput<'a> {
+    Json {
+        schema: &'a Map<String, Value>,
+    },
+    Text,
+    Grammar {
+        syntax: &'a str,
+        definition: &'a str,
+    },
 }
 
 impl DiscoverTools {
-    /// Prepares the same declaration for registration and author inspection.
     pub fn prepare() -> Result<PreparedNativeTool<Self>, DefinitionError> {
         prepare_native_tool::<Self>()?.with_output_schema(program_schema::<DiscoveryResult<'_>>())
     }
@@ -95,7 +163,7 @@ impl DiscoverTools {
 
 impl pl_agent_tool::typed::TypedTool for DiscoverTools {
     const NAME: &'static str = NAME;
-    const DESCRIPTION: &'static str = "Find tools with {query} or select 1–20 exact IDs with {ids}. Supply exactly one field. Search matches a literal name or family fragment and returns up to 20 summaries. Narrow the query if truncated. Select the IDs you need, including tools already shown, to get their declarations and entry-point eligibility. Top-level selections receive native declarations in the next model step. Call discover_tools alone.";
+    const DESCRIPTION: &'static str = "List Program tools with optional query, cursor and limit, or get callable Lua signatures and schemas with 1–20 exact ids.";
     type Args = DiscoveryInput;
     type Context = CallContext;
     type Output = ToolOutput;
@@ -106,130 +174,141 @@ impl pl_agent_tool::typed::TypedTool for DiscoverTools {
         request: Self::Args,
         context: CallContext,
     ) -> Result<ToolOutput, ToolError> {
-        discover(request, &context.catalog, describe_tool)
+        discover(request, &context.catalog)
     }
 }
 
-/// Selects only from the owner's authorized frozen catalog. The host may supply
-/// its own invocation presentation; matching, deduplication and reveal authority
-/// remain here. The stable ID always comes from the catalog.
-pub fn discover(
+fn discover(
     request: DiscoveryInput,
     catalog: &[ToolCatalogEntry],
-    describe: fn(&ToolCatalogEntry) -> Value,
 ) -> Result<ToolOutput, ToolError> {
-    let catalog = catalog
+    let mut catalog = catalog
         .iter()
-        .filter(|entry| entry.declaration.tool_id != NAME);
-    let (result, revealed) = match request {
-        DiscoveryInput::Search { query } => (search(catalog, &query), Vec::new()),
-        DiscoveryInput::Select { ids } => {
-            if ids.is_empty() || ids.len() > LIMIT || ids.iter().any(String::is_empty) {
-                return Err(ToolError::new(std::io::Error::other(
-                    "ids must contain 1–20 nonempty exact IDs",
-                )));
-            }
-            select(catalog, &ids, describe)
-        }
-    };
-    Ok(
-        ToolOutput::json(serde_json::to_value(result).map_err(ToolError::new)?)
-            .with_revealed_tools(revealed),
-    )
-}
-
-fn search<'a>(
-    catalog: impl Iterator<Item = &'a ToolCatalogEntry>,
-    query: &str,
-) -> DiscoveryResult<'a> {
-    let query = query.trim().to_lowercase();
-    let mut matches = catalog.filter(|entry| {
-        let declaration = &entry.declaration;
-        declaration.tool_id.to_lowercase().contains(&query)
-            || declaration
-                .definition
-                .name()
-                .to_lowercase()
-                .contains(&query)
-    });
-    let candidates = matches
-        .by_ref()
-        .take(LIMIT)
-        .map(|entry| {
-            let description = entry.declaration.definition.description().trim();
-            let first_line = description.lines().next().unwrap_or_default();
-            let summary = match first_line.char_indices().nth(SUMMARY_CHARS) {
-                Some((end, _)) => format!("{}…", &first_line[..end]),
-                None => first_line.to_owned(),
-            };
-            Candidate {
-                id: &entry.declaration.tool_id,
-                summary,
-            }
-        })
-        .collect();
-    DiscoveryResult::Candidates {
-        candidates,
-        truncated: matches.next().is_some(),
-    }
-}
-
-fn select<'a>(
-    catalog: impl Iterator<Item = &'a ToolCatalogEntry>,
-    ids: &[String],
-    describe: fn(&ToolCatalogEntry) -> Value,
-) -> (DiscoveryResult<'a>, Vec<String>) {
-    let catalog = catalog
-        .map(|entry| (entry.declaration.tool_id.as_str(), entry))
-        .collect::<HashMap<_, _>>();
-    let mut seen = HashSet::with_capacity(ids.len());
-    let mut tools = Vec::new();
-    let mut revealed = Vec::new();
-    let mut unavailable_ids = Vec::new();
-    for id in ids.iter().filter(|id| seen.insert(id.as_str())) {
-        if let Some(entry) = catalog.get(id.as_str()) {
-            tools.push(SelectedTool {
-                id: &entry.declaration.tool_id,
-                description: describe(entry),
+        .filter(|entry| matches!(entry.exposure, ToolExposure::Program { .. }))
+        .collect::<Vec<_>>();
+    catalog.sort_unstable_by_key(|entry| entry.declaration.tool_id.as_str());
+    let result = match request {
+        DiscoveryInput::List {
+            query,
+            cursor,
+            limit,
+        } => {
+            let limit = super::page_limit(limit, 20, 50)?;
+            let query = query.as_deref().unwrap_or_default().trim().to_lowercase();
+            let encoded = serde_json::to_vec(&(
+                &query,
+                catalog
+                    .iter()
+                    .map(|entry| {
+                        (
+                            entry.instance_id.as_bytes(),
+                            &entry.declaration,
+                            matches!(entry.exposure, ToolExposure::Program { parallel: true }),
+                            entry.execution,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+            .map_err(ToolError::new)?;
+            let generation = hex::encode(Sha256::digest(&encoded));
+            catalog.retain(|entry| {
+                entry.declaration.tool_id.to_lowercase().contains(&query)
+                    || entry
+                        .declaration
+                        .definition
+                        .name()
+                        .to_lowercase()
+                        .contains(&query)
             });
-            revealed.push(id.clone());
-        } else {
-            unavailable_ids.push(id.clone());
+            let start = super::page_start(cursor.as_deref(), &generation, catalog.len())?;
+            let end = (start + limit).min(catalog.len());
+            let tools = catalog[start..end].iter().map(|entry| {
+                let definition = &entry.declaration.definition;
+                let line = definition.description().trim().lines().next().unwrap_or_default();
+                let summary = match line.char_indices().nth(120) {
+                    Some((end, _)) => format!("{}…", &line[..end]),
+                    None => line.to_owned(),
+                };
+                json!({"id": entry.declaration.tool_id, "name": definition.name(), "summary": summary})
+            }).collect::<Vec<_>>();
+            json!({"tools": tools, "nextCursor": (end < catalog.len()).then(|| format!("{generation}:{end}"))})
         }
-    }
-    (
-        DiscoveryResult::Selected {
-            tools,
-            unavailable_ids,
-        },
-        revealed,
-    )
+        DiscoveryInput::Details { ids } => {
+            if ids.is_empty() || ids.len() > 20 || ids.iter().any(String::is_empty) {
+                return Err(ToolError::new(super::ControlInputError::InvalidArgument));
+            }
+            let mut seen = HashSet::new();
+            let mut tools = Vec::new();
+            let mut unavailable = Vec::new();
+            for id in ids.iter().filter(|id| seen.insert(id.as_str())) {
+                match catalog
+                    .binary_search_by_key(&id.as_str(), |entry| entry.declaration.tool_id.as_str())
+                {
+                    Ok(index) => tools.push(SelectedTool::from(catalog[index])),
+                    Err(_) => unavailable.push(id),
+                }
+            }
+            json!({"tools": tools, "unavailableIds": unavailable})
+        }
+    };
+    Ok(ToolOutput::json(result))
 }
 
-/// SDK guidance includes the original declaration and entry-point eligibility.
-/// Language-specific invocation syntax belongs to the host.
-pub fn describe_tool(entry: &ToolCatalogEntry) -> Value {
-    let definition = &entry.declaration.definition;
-    let (top_level, nested_parallel) = match entry.exposure {
-        ToolExposure::TopLevelOnly => (true, None),
-        ToolExposure::NestedOnly { parallel } => (false, Some(parallel)),
-        ToolExposure::Dual { parallel } => (true, Some(parallel)),
-    };
-    let input = match definition.input() {
-        InputFormat::JsonSchema(schema) => serde_json::json!({"kind":"json", "schema":schema}),
-        InputFormat::Text => serde_json::json!({"kind":"text"}),
-        InputFormat::Grammar { syntax, definition } => {
-            serde_json::json!({"kind":"grammar", "syntax":syntax, "definition":definition})
+impl<'a> From<&'a ToolCatalogEntry> for SelectedTool<'a> {
+    fn from(entry: &'a ToolCatalogEntry) -> Self {
+        let definition = &entry.declaration.definition;
+        let execution = match entry.execution {
+            ExecutionMode::Awaited => ProgramExecution::Awaited,
+            ExecutionMode::Spawned => ProgramExecution::Spawned,
+            ExecutionMode::Inline => unreachable!("discovery details require a Program binding"),
+        };
+        Self {
+            id: &entry.declaration.tool_id,
+            name: definition.name(),
+            description: definition.description(),
+            call: call_form(definition),
+            parallel: matches!(entry.exposure, ToolExposure::Program { parallel: true }),
+            execution,
+            input: match definition.input() {
+                InputFormat::JsonSchema(schema) => LuaInput::Json {
+                    schema: schema_object(schema),
+                },
+                InputFormat::Text => LuaInput::Text,
+                InputFormat::Grammar { syntax, definition } => {
+                    LuaInput::Grammar { syntax, definition }
+                }
+            },
+            output_schema: definition.output_schema().map(schema_object),
         }
-    };
-    serde_json::json!({
-        "name": definition.name(),
-        "description": definition.description(),
-        "topLevel": top_level,
-        "input": input,
-        "outputSchema": definition.output_schema(),
-        "nestedParallel": nested_parallel,
-    })
+    }
+}
+
+fn schema_object(schema: &Value) -> &Map<String, Value> {
+    schema.as_object().expect("tool schema has an object root")
+}
+
+pub const EXTERNAL_MCP_PREFIX: &str = "mcp__";
+
+/// Lua invocation text derived from the same input format as the execution binding.
+pub fn call_form(definition: &ToolDefinition) -> String {
+    let name = definition.name();
+    let mut key = String::with_capacity(name.len() + 2);
+    key.push('"');
+    for ch in name.chars() {
+        if ch.is_control() || matches!(ch, '"' | '\\') {
+            key.extend(ch.escape_default());
+        } else {
+            key.push(ch);
+        }
+    }
+    key.push('"');
+    match definition.input() {
+        InputFormat::JsonSchema(_) if name.starts_with(EXTERNAL_MCP_PREFIX) => {
+            format!("mcp.call({key}, json_text)")
+        }
+        InputFormat::JsonSchema(_) => format!("tools[{key}](args)"),
+        InputFormat::Text | InputFormat::Grammar { .. } => format!("tools[{key}](text)"),
+    }
 }
 
 pub fn discover_tools_definition() -> ToolDefinition {
@@ -239,14 +318,10 @@ pub fn discover_tools_definition() -> ToolDefinition {
         .clone()
 }
 
-pub fn register() -> Result<crate::tool::opaque::Registration, crate::binding::BindingError> {
+pub fn register() -> Result<Registration, BindingError> {
     let tool = DiscoverTools::prepare()?;
-    let registration = crate::binding::prepare_registration(
-        NAME,
-        tool.definition(),
-        crate::binding::ToolCallPolicy::DirectOnly,
-    )?;
-    Ok(registration
+    let prepared = prepare_registration(NAME, tool.definition(), ToolCallPolicy::DirectOnly)?;
+    Ok(prepared
         .attach(pl_agent_tool::ToolHandle::new(tool.attach(DiscoverTools)))
-        .with_tool_discovery())
+        .into_inline_control())
 }

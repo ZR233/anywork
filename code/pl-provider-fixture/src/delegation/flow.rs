@@ -131,19 +131,48 @@ impl<'a> Flow<'a> {
 
     pub fn raw(&self, label: &str, tool: &str, arguments: Value) -> Progress<String> {
         let id = format!("{}-{label}", self.prefix);
-        if let Some((_, output)) = self.request.tool_call_output(&id, tool, &arguments)? {
-            return Ok(match output {
-                ToolCallOutput::Immediate(text) => text,
-                ToolCallOutput::Pending {
-                    acknowledgement, ..
-                } => acknowledgement,
-            });
+        if let Some((index, output)) = self.request.tool_call_output(&id, tool, &arguments)? {
+            return self
+                .resolve_output(index, output, label)
+                .map(|projection| match projection {
+                    ToolProjection::Immediate(text)
+                    | ToolProjection::BackgroundSucceeded(text)
+                    | ToolProjection::BackgroundFailed(text)
+                    | ToolProjection::BackgroundCancelled(text)
+                    | ToolProjection::BackgroundInterrupted(text) => text,
+                });
         }
         self.select(&format!("{label}-select"), &[tool])?;
         let (tool, arguments) = self.request.invocation(tool, arguments);
         Err(Stop::Call(Box::new(Decision::call(
             label, &id, tool, arguments,
         ))))
+    }
+
+    pub fn submit_report(
+        &self,
+        label: &str,
+        note: &str,
+        arguments: Value,
+        commentary: &str,
+    ) -> Progress<Decision> {
+        let id = format!("{}-{label}", self.prefix);
+        match self.result_projection(label, "submit_report", arguments) {
+            Err(Stop::Call(mut decision))
+                if decision.call.as_ref().is_some_and(|call| call.id == id) =>
+            {
+                decision.note = note.to_owned();
+                decision.text = commentary.to_owned();
+                Err(Stop::Call(decision))
+            }
+            Ok(ToolProjection::BackgroundSucceeded(_)) => {
+                Ok(Decision::answer("review-report-committed", ""))
+            }
+            Ok(_) => {
+                Err(anyhow::anyhow!("review report Program did not complete successfully").into())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn result_projection(
@@ -172,47 +201,31 @@ impl<'a> Flow<'a> {
             ToolCallOutput::Immediate(text) => return Ok(ToolProjection::Immediate(text)),
             ToolCallOutput::Pending { task_id, .. } => task_id,
         };
-        let tool = self.request.input[call_index]
-            .name
-            .as_deref()
-            .context("background call has no tool identity")?;
-
-        for retry in 0..8 {
-            if let Some(completion) = self
-                .request
-                .task_completion_after(call_index, &task_id, tool)?
-            {
-                return match completion.status {
-                    TaskCompletionStatus::Succeeded => {
-                        Ok(ToolProjection::BackgroundSucceeded(completion.projection))
-                    }
-                    TaskCompletionStatus::Failed => {
-                        Ok(ToolProjection::BackgroundFailed(completion.projection))
-                    }
-                    TaskCompletionStatus::Cancelled => {
-                        Ok(ToolProjection::BackgroundCancelled(completion.projection))
-                    }
-                    TaskCompletionStatus::Interrupted => {
-                        Ok(ToolProjection::BackgroundInterrupted(completion.projection))
-                    }
-                };
+        let Some(completion) = self
+            .request
+            .task_completion_after(call_index, &task_id, "run_code")?
+        else {
+            return self.pending(wait_label);
+        };
+        Ok(match completion.status {
+            TaskCompletionStatus::Succeeded => {
+                ToolProjection::BackgroundSucceeded(completion.projection)
             }
-            let wait = self.raw(
-                &format!("{wait_label}-wait-{retry}"),
-                "wait",
-                json!({"taskIds":[task_id],"timeoutMs":300000}),
-            )?;
-            require(
-                !wait.contains("Framework recorded tool failure:"),
-                "waiting for background tool result failed",
-            )?;
-            // A wait completion or ACK is only a wake signal. The next request
-            // must still contain the original task's exact terminal report.
-        }
-        Err(anyhow::anyhow!(
-            "background tool task {task_id} did not report a terminal result after eight waits"
-        )
-        .into())
+            TaskCompletionStatus::Failed => ToolProjection::BackgroundFailed(completion.projection),
+            TaskCompletionStatus::Cancelled => {
+                ToolProjection::BackgroundCancelled(completion.projection)
+            }
+            TaskCompletionStatus::Interrupted => {
+                ToolProjection::BackgroundInterrupted(completion.projection)
+            }
+        })
+    }
+
+    pub(super) fn pending<T>(&self, label: &str) -> Progress<T> {
+        Err(Stop::Call(Box::new(Decision::answer(
+            &format!("await-event-{label}"),
+            "",
+        ))))
     }
 
     pub fn read_call<T: DeserializeOwned>(
@@ -292,9 +305,11 @@ impl<'a> Flow<'a> {
         arguments: Value,
     ) -> Progress<FailedToolOutput> {
         let text = match self.result_projection(label, tool, arguments)? {
-            ToolProjection::Immediate(text) => {
-                self.require_failed_task_status(label, tool)?;
-                text
+            ToolProjection::Immediate(_) => {
+                return Err(anyhow::anyhow!(
+                    "negative {tool} call did not submit an observable Program"
+                )
+                .into());
             }
             ToolProjection::BackgroundFailed(error) => error,
             ToolProjection::BackgroundSucceeded(_) => {
@@ -317,24 +332,6 @@ impl<'a> Flow<'a> {
             text,
             task_status: "failed",
         })
-    }
-
-    fn require_failed_task_status(&self, label: &str, tool: &str) -> Progress<()> {
-        let call_id = format!("{}-{label}", self.prefix);
-        let task_id = format!("task:{call_id}");
-        let query: ToolTaskQuery = self.read(
-            &format!("{label}-rejection-task-status"),
-            "get_tool_task",
-            json!({"taskId":task_id}),
-        )?;
-        require(
-            query.task.task_id == task_id
-                && query.task.tool_id == self.request.invocation(tool, serde_json::Value::Null).0
-                && query.task.status == ToolTaskStatus::Failed
-                && !query.task.cancel_requested,
-            "immediate rejection lacks the exact failed task terminal status",
-        )?;
-        Ok(())
     }
 
     fn require_rejection(&self, text: &str, tool: &str, reason: &str) -> Progress<()> {
@@ -370,7 +367,7 @@ impl<'a> Flow<'a> {
         require(
             self.request.declared("list_delegation_models")
                 && self.request.declared("get_delegation_models"),
-            "automatic model queries were not revealed by discovery",
+            "automatic model query guidance was missing",
         )?;
         Ok(())
     }
@@ -382,20 +379,17 @@ impl<'a> Flow<'a> {
         }
         #[derive(Deserialize)]
         struct Candidates {
-            candidates: Vec<Candidate>,
-            truncated: bool,
+            tools: Vec<Candidate>,
+            #[serde(rename = "nextCursor")]
+            next_cursor: Option<String>,
         }
         let candidates: Candidates = self.read(label, "discover_tools", json!({"query":query}))?;
         require(
-            !candidates.truncated,
+            candidates.next_cursor.is_none(),
             "discovery candidates were truncated; narrow the query",
         )?;
         let result = DiscoveredTools {
-            tool_ids: candidates
-                .candidates
-                .into_iter()
-                .map(|item| item.id)
-                .collect(),
+            tool_ids: candidates.tools.into_iter().map(|item| item.id).collect(),
         };
         let id = format!("{}-{label}", self.prefix);
         let declaration = self
@@ -455,7 +449,7 @@ impl<'a> Flow<'a> {
             missing.iter().all(|id| {
                 selected.tools.iter().any(|tool| tool.id == *id) && self.request.declared(id)
             }),
-            "exact selection did not install the requested declarations/bindings",
+            "exact discovery did not return the requested Program schemas",
         )?;
         Ok(())
     }
@@ -554,57 +548,46 @@ impl<'a> Flow<'a> {
         // A report can arrive with the spawn/send receipt. Do not wait for a
         // *second* delivery after already consuming its immutable terminal fact.
         // ACKs and list directory rows never satisfy this check.
-        for retry in 0..8 {
-            let reports = self.request.reports()?;
-            let matches: Vec<_> = reports
-                .into_iter()
-                .filter(|report| {
-                    report.child_id == child.agent_id
-                        && report.commit_sequence > after
-                        && if child.profile_id == "reviewer" {
-                            report
-                                .review
-                                .as_ref()
-                                .is_some_and(|review| review.summary == message)
-                        } else {
-                            report.message == message
-                        }
-                })
-                .collect();
-            if let Some(report) = matches
-                .into_iter()
-                .max_by_key(|report| report.commit_sequence)
-            {
-                report.completed()?;
-                if child.profile_id == "reviewer" {
-                    let review = report
-                        .review
-                        .as_ref()
-                        .context("review report lacks typed conclusion")?;
-                    require(
-                        report.last_tool.is_none(),
-                        "review compact report leaked last tool",
-                    )?;
-                    review.require_valid(&report)?;
-                } else {
-                    require(
-                        report.review.is_none(),
-                        "ordinary executor acquired review authority",
-                    )?;
-                }
-                return Ok(report);
+        let reports = self.request.reports()?;
+        let matches: Vec<_> = reports
+            .into_iter()
+            .filter(|report| {
+                report.child_id == child.agent_id
+                    && report.commit_sequence > after
+                    && if child.profile_id == "reviewer" {
+                        report
+                            .review
+                            .as_ref()
+                            .is_some_and(|review| review.summary == message)
+                    } else {
+                        report.message == message
+                    }
+            })
+            .collect();
+        if let Some(report) = matches
+            .into_iter()
+            .max_by_key(|report| report.commit_sequence)
+        {
+            report.completed()?;
+            if child.profile_id == "reviewer" {
+                let review = report
+                    .review
+                    .as_ref()
+                    .context("review report lacks typed conclusion")?;
+                require(
+                    report.last_tool.is_none(),
+                    "review compact report leaked last tool",
+                )?;
+                review.require_valid(&report)?;
+            } else {
+                require(
+                    report.review.is_none(),
+                    "ordinary executor acquired review authority",
+                )?;
             }
-            let _ = self.raw(
-                &format!("wait-{label}-{retry}"),
-                "wait",
-                json!({"kind":"event","source":"inbox","timeoutMs":300000}),
-            )?;
+            return Ok(report);
         }
-        Err(anyhow::anyhow!(
-            "no matching completed report for child {} after bounded waits",
-            child.agent_id
-        )
-        .into())
+        self.pending(label)
     }
 
     pub fn legacy_report(
@@ -816,7 +799,12 @@ impl<'a> Flow<'a> {
         let arguments = json!({"target":check.child.agent_id,"message":message});
         let call_id = format!("{}-{}", self.prefix, check.label);
         match self.raw(check.label, "send_message", arguments.clone()) {
-            Err(Stop::Call(mut decision)) => {
+            Err(Stop::Call(mut decision))
+                if decision
+                    .call
+                    .as_ref()
+                    .is_some_and(|call| call.id == call_id) =>
+            {
                 // Capture the external counter before the original send dispatch,
                 // never when a later wait/status query is pending.
                 decision.receipt = Some(json!(ClosedSendAttempt {
@@ -830,7 +818,7 @@ impl<'a> Flow<'a> {
                 }));
                 return Err(Stop::Call(decision));
             }
-            Err(Stop::Failed(error)) => return Err(Stop::Failed(error)),
+            Err(other) => return Err(other),
             Ok(_) => {}
         }
         let failed_output =
@@ -850,7 +838,8 @@ impl<'a> Flow<'a> {
         )
         .context("decode closed-send arguments")?;
         require(
-            declaration.name.as_deref() == Some("send_message") && declared_arguments == arguments,
+            declaration.name.as_deref() == Some("run_code")
+                && declared_arguments == crate::lua::arguments("send_message", &arguments),
             "closed-send callId/name/target/message association changed",
         )?;
         require(

@@ -9081,6 +9081,17 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get conversationTaskProcess => 'Process';
+
+  @override
+  String conversationTaskWakeInterval(String interval) {
+    return 'Wake every $interval';
+  }
+
+  @override
+  String get conversationTaskWakeDisabled => 'Periodic wakeups disabled';
+
+  @override
   String agentInfoObservedCalls(int count) {
     return '$count calls observed';
   }

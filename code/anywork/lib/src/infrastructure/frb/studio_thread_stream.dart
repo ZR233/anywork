@@ -15,6 +15,8 @@ ThreadActivityKind _threadActivityKindFromFrb(
   frb_activity.BridgeThreadActivityKind.planning => ThreadActivityKind.planning,
   frb_activity.BridgeThreadActivityKind.runningTool =>
     ThreadActivityKind.runningTool,
+  frb_activity.BridgeThreadActivityKind.waiting => ThreadActivityKind.waiting,
+  frb_activity.BridgeThreadActivityKind.idle => ThreadActivityKind.idle,
   frb_activity.BridgeThreadActivityKind.awaitingApproval =>
     ThreadActivityKind.awaitingApproval,
   frb_activity.BridgeThreadActivityKind.awaitingInput =>
@@ -60,6 +62,22 @@ ThreadActivityToolEntry _activityToolFromFrb(
   return ThreadActivityToolEntry(
     callId: value.callId,
     taskId: value.taskId,
+    kind: switch (value.kind) {
+      frb_activity.BridgeThreadActivityTaskKind.program =>
+        ThreadActivityTaskKind.program,
+      frb_activity.BridgeThreadActivityTaskKind.process =>
+        ThreadActivityTaskKind.process,
+      frb_activity.BridgeThreadActivityTaskKind.tool =>
+        ThreadActivityTaskKind.tool,
+    },
+    originProgramId: value.originProgramId,
+    originTurnId: value.originTurnId,
+    domain: value.domain,
+    wakeIntervalMs: value.wakeIntervalMs == null
+        ? null
+        : _exactSignedTimelineInt(value.wakeIntervalMs!),
+    startedAtMs: _exactNullableTimelineInt(value.startedAtMs, 'task start'),
+    outputPreview: value.outputPreview,
     name: value.name,
     summary: value.summary,
     arguments: switch (value.arguments) {

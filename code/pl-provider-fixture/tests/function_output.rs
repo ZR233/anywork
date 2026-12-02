@@ -231,123 +231,169 @@ async fn websocket_continuation_validates_string_and_array_outputs_from_previous
     }
 }
 
-#[tokio::test]
-async fn lua_program_receipts_wait_for_their_own_terminal_output() {
-    for (status, content_array) in [
-        ("Succeeded", false),
-        ("Failed", false),
-        ("Succeeded", true),
-        ("Failed", true),
-    ] {
-        let fixture = FixtureServer::start(vec![Step::tool_output(
-            Protocol::ResponsesHttp,
-            "parent",
-            "terminal marker",
-            0,
-            Reply::Sse(responses_text("terminal accepted", "done", "fixture-model")),
-        )])
-        .await
-        .unwrap();
-        let client = reqwest::Client::new();
-        let url = format!("{}/responses", fixture.base_url());
-        let mut body = json!({"stream":true,"input":[
-            {"type":"function_call","name":"run_code","call_id":"parent","arguments":"{}"},
-            {"type":"function_call_output","call_id":"parent","output":
-                json!({"taskId":"task:parent","toolName":"run_code","status":"running"}).to_string()}
-        ]});
-        if content_array {
-            let receipt = body["input"][1]["output"].take();
-            body["input"][1]["output"] = json!([{"type":"input_text","text":receipt}]);
-        }
-        let waiting = client.post(&url).json(&body).send().await.unwrap();
-        assert!(waiting.status().is_success());
-        let waiting = waiting.text().await.unwrap();
-        assert!(waiting.contains("task:parent") && !waiting.contains("terminal accepted"));
-        body["input"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"role":"user","content":
-            "Task task:other for tool run_code finished: Succeeded.\nterminal marker"}));
-        let unrelated = client.post(&url).json(&body).send().await.unwrap();
-        assert!(unrelated.status().is_success());
-        assert!(
-            !unrelated
-                .text()
-                .await
-                .unwrap()
-                .contains("terminal accepted")
-        );
-        body["input"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"role":"user","content":
-            format!("Task task:parent for tool run_code finished: {status}.\nwrong output")}));
-        let wrong = client.post(&url).json(&body).send().await.unwrap();
-        assert_eq!(wrong.status(), reqwest::StatusCode::BAD_REQUEST);
-        body["input"].as_array_mut().unwrap().last_mut().unwrap()["content"] = json!(format!(
-            "Task task:parent for tool run_code finished: {status}.\nterminal marker"
-        ));
-        assert_eq!(
-            pl_provider_fixture::observed_tool_output(&body, "parent").as_deref(),
-            Some("terminal marker")
-        );
-        let complete = client.post(&url).json(&body).send().await.unwrap();
-        assert!(complete.status().is_success());
-        assert!(complete.text().await.unwrap().contains("terminal accepted"));
-        let report = fixture.shutdown().await.unwrap();
-        assert_eq!(report.consumed_steps, 1);
-        assert_eq!(
-            report
-                .requests
-                .iter()
-                .filter(|request| request.accepted)
-                .count(),
-            3
-        );
-    }
+fn program_call(call: &str, task: &str) -> [serde_json::Value; 2] {
+    [
+        json!({"type":"function_call","name":"run_code","call_id":call,"arguments":"{}"}),
+        json!({"type":"function_call_output","call_id":call,"output":json!({"id":task,"status":"running"}).to_string()}),
+    ]
+}
+
+fn completion(
+    task: &str,
+    kind: &str,
+    status: &str,
+    preview: &str,
+    output: &str,
+) -> serde_json::Value {
+    json!({"role":"user","content":[
+        {"type":"input_text","text":json!({"event":"task_completed","id":task,"kind":kind,"status":status,"resultRef":task,"preview":preview}).to_string()},
+        {"type":"input_text","text":output}
+    ]})
 }
 
 #[tokio::test]
-async fn chat_lua_running_receipt_returns_a_chat_wait_call() {
+async fn native_tool_output_requires_the_exact_successful_program_payload() {
     let fixture = FixtureServer::start(vec![Step::tool_output(
-        Protocol::Chat,
+        Protocol::ResponsesHttp,
         "parent",
         "terminal marker",
         0,
-        Reply::Sse(Vec::new()),
+        Reply::Sse(responses_text("terminal accepted", "done", "fixture-model")),
     )])
     .await
     .unwrap();
+    let client = reqwest::Client::new();
+    let url = format!("{}/responses", fixture.base_url());
+    let [call, receipt] = program_call("parent", "opaque-attempt-9");
+    let done = completion(
+        "opaque-attempt-9",
+        "program",
+        "succeeded",
+        "summary",
+        "terminal marker",
+    );
+    let unrelated = completion(
+        "other",
+        "program",
+        "succeeded",
+        "summary",
+        "terminal marker",
+    );
+    let mut wrong_ref = done.clone();
+    wrong_ref["content"][0]["text"] = done["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .replace(
+            "\"resultRef\":\"opaque-attempt-9\"",
+            "\"resultRef\":\"other\"",
+        )
+        .into();
+    for (case, input) in [
+        ("only receipt", json!([call, receipt])),
+        ("missing receipt", json!([call, done])),
+        ("before receipt", json!([call, done, receipt])),
+        ("unrelated task", json!([call, receipt, unrelated])),
+        (
+            "header in second part",
+            json!([call, receipt, {"role":"user","content":[{"type":"input_text","text":"user prompt"},done["content"][0],done["content"][1]]}]),
+        ),
+        (
+            "ordinary user text",
+            json!([call, receipt, {"role":"user","content":"terminal marker"}]),
+        ),
+        (
+            "failed result",
+            json!([
+                call,
+                receipt,
+                completion(
+                    "opaque-attempt-9",
+                    "program",
+                    "failed",
+                    "summary",
+                    "terminal marker"
+                )
+            ]),
+        ),
+        (
+            "wrong kind",
+            json!([
+                call,
+                receipt,
+                completion(
+                    "opaque-attempt-9",
+                    "process",
+                    "succeeded",
+                    "summary",
+                    "terminal marker"
+                )
+            ]),
+        ),
+        ("wrong result reference", json!([call, receipt, wrong_ref])),
+        ("receipt repeated", json!([call, receipt, receipt, done])),
+        (
+            "later unrelated prompt",
+            json!([call, receipt, done, {"role":"user","content":"new request"}]),
+        ),
+        ("duplicate completion", json!([call, receipt, done, done])),
+        (
+            "preview only",
+            json!([
+                call,
+                receipt,
+                completion(
+                    "opaque-attempt-9",
+                    "program",
+                    "succeeded",
+                    "terminal marker",
+                    "wrong output"
+                )
+            ]),
+        ),
+    ] {
+        let body = json!({"stream":true, "input":input});
+        let response = client.post(&url).json(&body).send().await.unwrap();
+        assert_eq!(
+            response.status(),
+            reqwest::StatusCode::BAD_REQUEST,
+            "{case}"
+        );
+    }
+    let mut receipt = receipt;
+    receipt["output"] = json!([{"type":"input_text","text":receipt["output"]}]);
+    let body = json!({"stream":true,"input":[call, receipt, done]});
+    assert_eq!(
+        pl_provider_fixture::observed_tool_output(&body, "parent").as_deref(),
+        Some("terminal marker")
+    );
+    let response = client.post(&url).json(&body).send().await.unwrap();
+    assert!(response.status().is_success());
+    assert!(response.text().await.unwrap().contains("terminal accepted"));
+    assert_eq!(fixture.shutdown().await.unwrap().consumed_steps, 1);
+}
+
+#[test]
+fn chat_native_program_reads_the_payload_after_the_header_line() {
+    let event = completion(
+        "real-attempt",
+        "program",
+        "succeeded",
+        "summary",
+        "first line\nsecond line",
+    );
     let body = json!({"stream":true,"messages":[
         {"role":"assistant","tool_calls":[{"id":"parent","type":"function","function":{"name":"run_code","arguments":"{}"}}]},
-        {"role":"tool","tool_call_id":"parent","content":
-            json!({"taskId":"task:parent","toolName":"run_code","status":"running"}).to_string()}
+        {"role":"tool","tool_call_id":"parent","content":json!({"id":"real-attempt","status":"running"}).to_string()},
+        {"role":"user","content":format!("{}\n{}",event["content"][0]["text"].as_str().unwrap(),event["content"][1]["text"].as_str().unwrap())}
     ]});
-    let reply = reqwest::Client::new()
-        .post(format!("{}/chat/completions", fixture.base_url()))
-        .json(&body)
-        .send()
-        .await
-        .unwrap();
-    assert!(reply.status().is_success());
-    let wire = reply.text().await.unwrap();
-    let first = wire
-        .lines()
-        .find_map(|line| line.strip_prefix("data: "))
-        .unwrap();
-    let event: serde_json::Value = serde_json::from_str(first).unwrap();
-    let call = &event["choices"][0]["delta"]["tool_calls"][0];
-    assert_eq!(call["function"]["name"], "wait");
-    let arguments: serde_json::Value =
-        serde_json::from_str(call["function"]["arguments"].as_str().unwrap()).unwrap();
-    assert_eq!(arguments["taskIds"], json!(["task:parent"]));
-    let report = fixture.shutdown().await.unwrap();
-    assert_eq!(report.consumed_steps, 0);
-    assert!(report.requests[0].accepted);
+    assert_eq!(
+        pl_provider_fixture::observed_tool_output(&body, "parent").as_deref(),
+        Some("first line\nsecond line")
+    );
 }
 
 #[tokio::test]
-async fn tool_scroll_requires_terminal_results_for_both_exact_calls() {
+async fn tool_scroll_answers_after_both_exact_process_results() {
     let fixture = FixtureServer::start(gui_tool_scroll_script(false, false))
         .await
         .unwrap();
@@ -356,108 +402,145 @@ async fn tool_scroll_requires_terminal_results_for_both_exact_calls() {
     let post = |input| {
         client
             .post(&url)
-            .json(&json!({"stream": true, "input": input}))
+            .json(&json!({"stream":true,"input":input}))
+            .send()
     };
     let prompt = json!({"role":"user","content":"Tool scroll short"});
-    let calls = post(json!([prompt])).send().await.unwrap();
-    assert_eq!(calls.status(), reqwest::StatusCode::OK);
-    let calls = calls.text().await.unwrap();
-    assert!(calls.contains("\"call_id\":\"scroll-call-short\""));
-    assert!(calls.contains("\"call_id\":\"scroll-call-read-second\""));
-    let initial_steps = fixture.live_status().consumed_steps;
-
-    let short = json!({"type":"function_call_output","call_id":"scroll-call-short","output":[
-        {"type":"input_text","text":"Command task:attempt:short exited with code 0."},
-        {"type":"input_text","text":"stdout:\nfirst read\n"}
-    ]});
-    let second = json!({"type":"function_call_output","call_id":"scroll-call-read-second","output":[
-        {"type":"input_text","text":"Command task:attempt:second exited with code -1."},
-        {"type":"input_text","text":"stdout:\nsecond read\n"}
-    ]});
-    let mut wrong_id = second.clone();
-    wrong_id["call_id"] = json!("scroll-call-read-second-other");
-    let mut missing_id = second.clone();
-    missing_id.as_object_mut().unwrap().remove("call_id");
-    for (case, item) in [
-        ("missing call ID", missing_id),
-        ("wrong call ID", wrong_id),
-        (
-            "missing task ID in status line",
-            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
-                "output":"Command exited with code 0.\nstdout:\nsecond read\n"}),
-        ),
-        (
-            "empty task ID in status line",
-            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
-                "output":"Command task: exited with code 0."}),
-        ),
-        (
-            "status line inside stdout",
-            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
-                "output":"stdout:\nCommand task:attempt:second exited with code 0."}),
-        ),
-        (
-            "non-numeric exit code",
-            json!({"type":"function_call_output","call_id":"scroll-call-read-second",
-                "output":"Command task:attempt:second exited with code zero."}),
-        ),
-    ] {
-        let reply = post(json!([prompt, short, item])).send().await.unwrap();
-        assert_eq!(reply.status(), reqwest::StatusCode::BAD_REQUEST, "{case}");
-    }
-    assert_eq!(fixture.live_status().consumed_steps, initial_steps);
-
-    // A legacy foreground result can accompany a running sibling. Only that
-    // sibling's receipt supplies the task ID for wait, even after another wakes it.
-    let running = json!({"type":"function_call_output","call_id":"scroll-call-read-second",
-        "output":"{\"taskId\":\"task:attempt:second\",\"toolName\":\"exec_command\",\"status\":\"running\"}"});
-    let running_call = json!({"type":"function_call","call_id":"scroll-call-read-second",
-        "name":"exec_command","arguments":"{}"});
-    let other_delivery = json!({"role":"user","content":
-        "Task task:attempt:other for tool exec_command finished: Succeeded."});
-    for legacy in [
-        "{\"exitCode\":0}",
-        "result:\n{\"state\":{\"kind\":\"final\",\"data\":{\"result\":{\"kind\":\"failed\"}}}}",
-    ] {
-        let finished =
-            json!({"type":"function_call_output","call_id":"scroll-call-short","output":legacy});
-        let reply = post(json!([
-            prompt,
-            finished,
-            running_call,
-            running,
-            other_delivery
-        ]))
-        .send()
+    let wire = post(json!([prompt]))
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
         .await
         .unwrap();
-        assert_eq!(reply.status(), reqwest::StatusCode::OK);
-        let wire = reply.text().await.unwrap();
-        let wait = wire
-            .lines()
-            .filter_map(|line| line.strip_prefix("data: "))
-            .filter_map(|data| serde_json::from_str::<serde_json::Value>(data).ok())
-            .find(|event| {
-                event["type"] == "response.output_item.done" && event["item"]["name"] == "wait"
-            })
-            .unwrap();
-        let arguments: serde_json::Value =
-            serde_json::from_str(wait["item"]["arguments"].as_str().unwrap()).unwrap();
-        assert_eq!(arguments["taskIds"], json!(["task:attempt:second"]));
-        assert_eq!(fixture.live_status().consumed_steps, initial_steps);
+    assert!(wire.contains("scroll-call-short") && wire.contains("scroll-call-read-second"));
+    let initial = fixture.live_status().consumed_steps;
+    let [first_call, first_receipt] = program_call("scroll-call-short", "exact-first");
+    let [second_call, second_receipt] = program_call("scroll-call-read-second", "exact-second");
+    let result = r#"{"status":"exited","code":0}"#;
+    let first = completion("exact-first", "program", "succeeded", "", result);
+    let second = completion("exact-second", "program", "succeeded", "", result);
+    let receipts = json!([
+        prompt,
+        first_call,
+        first_receipt,
+        second_call,
+        second_receipt
+    ]);
+    let mut unrelated = receipts.clone();
+    unrelated
+        .as_array_mut()
+        .unwrap()
+        .push(completion("other", "program", "succeeded", "", result));
+    for input in [receipts.clone(), unrelated] {
+        assert_eq!(
+            post(input).await.unwrap().status(),
+            reqwest::StatusCode::BAD_REQUEST
+        );
     }
-
-    let reply = post(json!([prompt, short, second])).send().await.unwrap();
-    let status = reply.status();
-    let wire = reply.text().await.unwrap();
-    assert_eq!(
-        status,
-        reqwest::StatusCode::OK,
-        "two foreground results: {wire}"
-    );
+    let mut partial = receipts.clone();
+    partial.as_array_mut().unwrap().push(second);
+    let wire = post(partial.clone())
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(wire.contains("response.completed"));
+    assert!(!wire.contains("function_call") && !wire.contains("following paragraph"));
+    assert_eq!(fixture.live_status().consumed_steps, initial);
+    partial.as_array_mut().unwrap().push(first);
+    let wire = post(partial)
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
     assert!(wire.contains("Tool scroll short following paragraph 0."));
     assert_eq!(
         fixture.shutdown().await.unwrap().consumed_steps,
-        initial_steps + 1
+        initial + 1
     );
+}
+
+#[tokio::test]
+async fn websocket_program_continuation_binds_its_receipt_to_the_correlated_response() {
+    use pl_provider_fixture::{RealtimeToolCall, ReplayExpectation, responses_tool_calls};
+
+    let [call, receipt] = program_call("opaque-call", "opaque-task");
+    let previous_response_id = "started";
+    let protocol = Protocol::ResponsesWebSocket;
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            protocol,
+            "Run once",
+            0,
+            Reply::WebSocket(responses_tool_calls(
+                previous_response_id,
+                "fixture-model",
+                &[RealtimeToolCall {
+                    item_id: "item",
+                    call_id: "opaque-call",
+                    name: "run_code",
+                    arguments: "{}".into(),
+                }],
+            )),
+        ),
+        Step::tool_output(
+            protocol,
+            "opaque-call",
+            "terminal marker",
+            1,
+            Reply::WebSocket(responses_text("accepted", "done", "fixture-model")),
+        )
+        .with_replay(ReplayExpectation {
+            history: vec![call],
+            previous_response_id: Some(previous_response_id.into()),
+        }),
+    ])
+    .await
+    .unwrap();
+    let url = fixture.base_url().replace("http://", "ws://");
+    let (mut socket, _) = tokio_tungstenite::connect_async(format!("{url}/responses"))
+        .await
+        .unwrap();
+    socket
+        .send(tokio_tungstenite::tungstenite::Message::Text(
+            json!({"stream":true,"input":[{"role":"user","content":"Run once"}]})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .unwrap();
+    while let Some(frame) = socket.next().await {
+        if frame
+            .unwrap()
+            .to_text()
+            .unwrap()
+            .contains("response.completed")
+        {
+            break;
+        }
+    }
+    socket.send(tokio_tungstenite::tungstenite::Message::Text(
+        json!({"stream":true,"previous_response_id":previous_response_id,"input":[
+            receipt, completion("opaque-task", "program", "succeeded", "summary", "terminal marker")
+        ]}).to_string().into()
+    )).await.unwrap();
+    let mut frames = String::new();
+    while let Some(frame) = socket.next().await {
+        let frame = frame.unwrap();
+        frames.push_str(frame.to_text().unwrap());
+        if frames.contains("response.completed") || frames.contains("response.failed") {
+            break;
+        }
+    }
+    assert!(frames.contains("accepted"), "{frames}");
+    socket.close(None).await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 2);
 }

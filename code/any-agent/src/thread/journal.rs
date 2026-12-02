@@ -133,6 +133,9 @@ pub struct ThreadEffectBatch {
     /// which the journal rejects. Empty for every commit that repairs nothing.
     #[serde(default)]
     pub delivery_repairs: Arc<[cold::OutputRepair]>,
+    /// Descriptor evidence for the corresponding resource supplements in this effect.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    pub process_capture_repairs: Arc<[cold::ProcessCaptureRepair]>,
     pub extensions: Arc<[extensions::ExtensionChange]>,
     pub inbox: Arc<[inbox::InboxRecord]>,
     pub consumed_messages: Option<u64>,
@@ -251,10 +254,8 @@ impl ThreadEffectBatch {
             .to_vec()
             .into();
         // Delivered results leave resident state independently of each other, so identify the
-        // changed entries instead of relying on a retained prefix. A result is exported once under
-        // its call identity; a repair supplements the already-committed *context* record the model
-        // reads instead of re-exporting the delivery, so a call identity never appears twice in the
-        // journal and the result keeps its single identity.
+        // changed entries instead of relying on a retained prefix. Each terminal delivery is
+        // exported once under its call identity. Resource repairs have their own effect field.
         let exported_deliveries = previous
             .deliveries
             .iter()
@@ -275,6 +276,10 @@ impl ThreadEffectBatch {
         // publishes them consumes them, so the exported suffix is exactly this commit's facts.
         let delivery_repairs: Arc<[cold::OutputRepair]> = current.delivery_repairs
             [previous.delivery_repairs.len()..]
+            .to_vec()
+            .into();
+        let process_capture_repairs: Arc<[cold::ProcessCaptureRepair]> = current
+            .process_capture_repairs[previous.process_capture_repairs.len()..]
             .to_vec()
             .into();
         let runtime_facts = (previous.runtime_facts != current.runtime_facts)
@@ -347,6 +352,7 @@ impl ThreadEffectBatch {
             && inputs.is_empty()
             && deliveries.is_empty()
             && delivery_repairs.is_empty()
+            && process_capture_repairs.is_empty()
             && replacements.is_empty()
             && runtime_facts.is_none()
             && lifecycle.is_none()
@@ -381,6 +387,7 @@ impl ThreadEffectBatch {
             discovered_tools,
             deliveries,
             delivery_repairs,
+            process_capture_repairs,
             extensions,
             inbox,
             consumed_messages,

@@ -201,7 +201,9 @@ async fn stopped_attempt_never_publishes_a_live_pair(stop: Stop) {
         .open_session()
         .await
         .expect("model session opens");
-    let thread = AgentHost::start("live-thread".into(), session).expect("thread starts");
+    let thread = crate::support::start("live-thread".into(), session)
+        .await
+        .expect("thread starts");
     let mut subscription = thread.subscribe();
     let running = thread.run_turn(turn(stop.cancellation()));
     tokio::pin!(running);

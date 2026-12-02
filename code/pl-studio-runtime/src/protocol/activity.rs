@@ -3,6 +3,7 @@
 //! 正文与集合通过 Main Chat 的 CurrentProjection 及原读取资格按需交付；
 //! 这里不再定义独立的 Begin/Text/Commit 正文传输或 SDK staging。
 
+pub use any_agent::thread::task::TaskKind as ThreadActivityTaskKind;
 use serde::{Deserialize, Serialize};
 
 /// 活动摘要保留的最大字符数（按字符边界截断，保留行首）。
@@ -42,6 +43,10 @@ pub enum ThreadActivityKind {
     Planning,
     /// 存在运行中的工具任务。
     RunningTool,
+    /// 当前 Turn 等待下一个有效事件。
+    Waiting,
+    /// 当前没有活动 Turn。已交接的进程仍可能运行。
+    Idle,
     /// 运行中的工具任务在等待显式权限决定。
     AwaitingApproval,
     /// 存在等待用户回答的交互请求。
@@ -61,6 +66,8 @@ impl ThreadActivityKind {
             Self::Responding => "responding",
             Self::Planning => "planning",
             Self::RunningTool => "runningTool",
+            Self::Waiting => "waiting",
+            Self::Idle => "idle",
             Self::AwaitingApproval => "awaitingApproval",
             Self::AwaitingInput => "awaitingInput",
             Self::Stopping => "stopping",
@@ -108,6 +115,22 @@ pub struct ThreadActivityToolEntry {
     /// 运行中任务的稳定身份；该调用尚未进入任务表时为 `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
+    #[serde(default)]
+    pub kind: ThreadActivityTaskKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_program_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Program 的唤醒周期。-1 表示关闭中途唤醒。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_interval_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// Bounded output tail from the live owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
     /// 工具 ID，例如 `exec`。
     pub name: String,
     /// 命令行摘要，或工具名称；取决于 [`Self::arguments`]。

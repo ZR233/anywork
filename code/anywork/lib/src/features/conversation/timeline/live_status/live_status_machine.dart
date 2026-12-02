@@ -2,7 +2,8 @@ import 'package:anywork_client/models.dart' as feed;
 
 import 'live_status_state.dart';
 
-/// 前端实时状态栏单一状态机：将后端快照、待处理交互与线程存储状态仲裁为唯一的 [LiveStatusState]。
+/// 只读展示投影：每次从后端快照、活动、交互和存储事实计算 [LiveStatusState]，
+/// 不保存任务生命周期，也不自行推进 Step。
 abstract final class LiveStatusMachine {
   static LiveStatusView project(
     String threadId,
@@ -11,18 +12,26 @@ abstract final class LiveStatusMachine {
     feed.PendingInteraction? interaction,
     bool isChildThread = false,
     feed.ThreadStorageStateView? storageState,
+    feed.ThreadActivityView? activity,
   }) {
+    final canonicalActivity = feed.projectConversationActivity(
+      activity: activity,
+      storage: storageState,
+      interaction: interaction,
+    );
     final state = _resolveState(
       threadId,
       snapshot,
       interaction: interaction,
       isChildThread: isChildThread,
       storageState: storageState,
+      activity: canonicalActivity,
     );
     return LiveStatusView(
       threadId: threadId,
       state: state,
-      primaryActivity: _deriveDiagnosticActivity(threadId, state),
+      primaryActivity:
+          canonicalActivity ?? _deriveDiagnosticActivity(threadId, state),
       revision: snapshot.revision,
     );
   }
@@ -33,6 +42,7 @@ abstract final class LiveStatusMachine {
     required feed.PendingInteraction? interaction,
     required bool isChildThread,
     required feed.ThreadStorageStateView? storageState,
+    required feed.ConversationActivityView? activity,
   }) {
     // 1. 根线程交互栏负责直接响应人工审批/输入，状态栏退避为隐藏态，不重复渲染交互详情。
     if (!isChildThread &&
@@ -49,7 +59,8 @@ abstract final class LiveStatusMachine {
     }
 
     // 3. 停止中锁存最高优先级（来自快照相位或显式停止关注项）。
-    if (snapshot.phase is feed.LiveStatusStopping ||
+    if (activity?.kind == feed.ConversationActivityKind.stopping ||
+        snapshot.phase is feed.LiveStatusStopping ||
         snapshot.attentions.any((item) => item.kind == 'stopping')) {
       final startedAtMs = switch (snapshot.phase) {
         feed.LiveStatusStopping(:final startedAtMs) => startedAtMs,

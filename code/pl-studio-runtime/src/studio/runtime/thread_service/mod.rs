@@ -96,5 +96,7 @@ impl StudioRuntime {
 mod archive_tests;
 #[cfg(test)]
 mod delete_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod process_close_tests;
 #[cfg(test)]
 pub(super) mod test_support;

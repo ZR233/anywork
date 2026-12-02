@@ -7,7 +7,104 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::workspace::SessionFiles;
 
-pub use pl_remote_helper::start_control::{CommandStartControl, CommandStartError};
+pub use pl_remote_helper::start_control::CommandStartError;
+
+/// Optional command deadline with the same cancellation and Start-knowledge contract.
+/// Timed starts use the helper's original control; unbounded starts retain its
+/// cancellation/attempt semantics without manufacturing a distant deadline.
+#[derive(Debug, Clone)]
+pub enum CommandStartControl {
+    Timed(pl_remote_helper::start_control::CommandStartControl),
+    Unbounded {
+        cancellation: tokio_util::sync::CancellationToken,
+        shutdown: tokio_util::sync::CancellationToken,
+        attempted: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    },
+}
+
+impl CommandStartControl {
+    pub fn new(
+        deadline: Option<tokio::time::Instant>,
+        cancellation: tokio_util::sync::CancellationToken,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> Self {
+        match deadline {
+            Some(deadline) => {
+                Self::Timed(pl_remote_helper::start_control::CommandStartControl::new(
+                    deadline,
+                    cancellation,
+                    shutdown,
+                ))
+            }
+            None => Self::Unbounded {
+                cancellation,
+                shutdown,
+                attempted: Default::default(),
+            },
+        }
+    }
+
+    pub fn deadline(&self) -> Option<tokio::time::Instant> {
+        match self {
+            Self::Timed(control) => Some(control.deadline()),
+            Self::Unbounded { .. } => None,
+        }
+    }
+
+    pub fn check(&self) -> Result<(), CommandStartError> {
+        match self {
+            Self::Timed(control) => control.check(),
+            Self::Unbounded {
+                cancellation,
+                shutdown,
+                ..
+            } if cancellation.is_cancelled() || shutdown.is_cancelled() => {
+                Err(CommandStartError::Cancelled)
+            }
+            Self::Unbounded { .. } => Ok(()),
+        }
+    }
+
+    pub async fn stopped(&self) {
+        match self {
+            Self::Timed(control) => control.stopped().await,
+            Self::Unbounded {
+                cancellation,
+                shutdown,
+                ..
+            } => {
+                tokio::select! { _ = cancellation.cancelled() => {}, _ = shutdown.cancelled() => {} }
+            }
+        }
+    }
+
+    pub fn start_attempted(&self) -> bool {
+        match self {
+            Self::Timed(control) => control.start_attempted(),
+            Self::Unbounded { attempted, .. } => {
+                attempted.load(std::sync::atomic::Ordering::Acquire)
+            }
+        }
+    }
+
+    pub fn mark_start_attempted(&self) {
+        match self {
+            Self::Timed(control) => control.mark_start_attempted(),
+            Self::Unbounded { attempted, .. } => {
+                attempted.store(true, std::sync::atomic::Ordering::Release)
+            }
+        }
+    }
+
+    pub fn confirm_not_started(&self) {
+        match self {
+            Self::Timed(control) => control.confirm_not_started(),
+            Self::Unbounded { attempted, .. } => {
+                attempted.store(false, std::sync::atomic::Ordering::Release)
+            }
+        }
+    }
+}
 
 /// 命令执行后端收到的启动请求。
 #[derive(Clone)]
@@ -39,7 +136,29 @@ pub type CommandWriter = Pin<Box<dyn AsyncWrite + Send>>;
 pub use pl_tool_command::process::StdinCloseState;
 
 type CommandWaitFuture =
-    Pin<Box<dyn Future<Output = std::result::Result<CommandExit, String>> + Send>>;
+    Pin<Box<dyn Future<Output = std::result::Result<CommandExit, CommandWaitError>> + Send>>;
+
+#[derive(Debug, thiserror::Error)]
+pub enum CommandWaitError {
+    #[error("execution environment lost: {0}")]
+    Interrupted(#[source] pl_remote_helper::ExecutionError),
+    #[error("process wait failed: {0}")]
+    Execution(#[source] pl_remote_helper::ExecutionError),
+    #[error("{0}")]
+    Backend(String),
+}
+
+impl From<pl_remote_helper::ExecutionError> for CommandWaitError {
+    fn from(error: pl_remote_helper::ExecutionError) -> Self {
+        match error {
+            pl_remote_helper::ExecutionError::Disconnected(_)
+            | pl_remote_helper::ExecutionError::Http(_)
+            | pl_remote_helper::ExecutionError::Protocol(_)
+            | pl_remote_helper::ExecutionError::ProtocolMismatch { .. } => Self::Interrupted(error),
+            _ => Self::Execution(error),
+        }
+    }
+}
 
 /// Request-only cancellation capability, independent of diagnostic process identifiers.
 #[derive(Debug, Clone)]
@@ -92,8 +211,12 @@ pub use pl_tool_command::process::{
 
 type CommandCaptureFuture = Pin<
     Box<
-        dyn Future<Output = std::result::Result<Option<pl_remote_helper::CaptureResult>, String>>
-            + Send,
+        dyn Future<
+                Output = std::result::Result<
+                    Option<pl_remote_helper::CaptureResult>,
+                    CommandWaitError,
+                >,
+            > + Send,
     >,
 >;
 
@@ -128,7 +251,7 @@ impl ManagedCommand {
         wait: impl FnOnce(CommandCancellation) -> F,
     ) -> Self
     where
-        F: Future<Output = std::result::Result<CommandExit, String>> + Send + 'static,
+        F: Future<Output = std::result::Result<CommandExit, CommandWaitError>> + Send + 'static,
     {
         let cancellation = CommandCancellation(tokio_util::sync::CancellationToken::new());
         let wait = wait(cancellation.clone());
@@ -146,7 +269,7 @@ impl ManagedCommand {
     pub(crate) fn with_capture_completion(
         mut self,
         completion: impl Future<
-            Output = std::result::Result<Option<pl_remote_helper::CaptureResult>, String>,
+            Output = std::result::Result<Option<pl_remote_helper::CaptureResult>, CommandWaitError>,
         > + Send
         + 'static,
     ) -> Self {
@@ -158,7 +281,7 @@ impl ManagedCommand {
     }
     pub(super) async fn finish_capture(
         &mut self,
-    ) -> std::result::Result<Option<pl_remote_helper::CaptureResult>, String> {
+    ) -> std::result::Result<Option<pl_remote_helper::CaptureResult>, CommandWaitError> {
         let result = match self.capture_completion.as_mut() {
             Some(completion) => completion.await,
             None => return Ok(None),
@@ -188,11 +311,10 @@ impl ManagedCommand {
         self.stderr.take()
     }
 
-    pub async fn wait(&mut self) -> std::result::Result<CommandExit, String> {
-        let wait = self
-            .wait
-            .as_mut()
-            .ok_or_else(|| "managed command was already awaited".to_string())?;
+    pub async fn wait(&mut self) -> std::result::Result<CommandExit, CommandWaitError> {
+        let wait = self.wait.as_mut().ok_or_else(|| {
+            CommandWaitError::Backend("managed command was already awaited".into())
+        })?;
         let result = wait.await;
         self.wait = None;
         result
@@ -267,7 +389,13 @@ pub struct CommandOutputSizes {
     pub stderr_bytes: u64,
 }
 
-/// 为统一的 `exec_command` / `write_stdin` 工具提供环境相关能力。
+#[derive(Debug)]
+pub struct CommandCapturePage {
+    pub bytes: Vec<u8>,
+    pub available_bytes: u64,
+}
+
+/// 为统一的 受管 `exec` / `proc` 能力提供环境相关能力。
 ///
 /// PL 负责进程表、超时、stdin、输出截断和生命周期；实现只负责将命令映射到
 /// 本地、容器或远程 workspace，并在结束时发布完整输出与 artifact 元数据。
@@ -311,6 +439,23 @@ pub trait CommandBackend: std::fmt::Debug + Send + Sync + 'static {
         target: &CommandOutputTarget,
         sizes: CommandOutputSizes,
     ) -> impl std::future::Future<Output = std::result::Result<Vec<Value>, Self::Error>> + Send;
+
+    /// Reads the original raw capture on this backend's frozen executor. Never a text preview.
+    fn read_capture(
+        &self,
+        _target: &CommandOutputTarget,
+        _stream: CommandCaptureStream,
+        _cursor: u64,
+        _limit: usize,
+    ) -> impl Future<Output = Result<CommandCapturePage, pl_tool_command::process::ProcessError>> + Send
+    {
+        async {
+            Err(pl_tool_command::process::ProcessError::new(
+                pl_tool_command::process::ProcessErrorCode::NotAvailable,
+                "this command backend does not provide raw capture reads",
+            ))
+        }
+    }
 
     /// 单条命令落盘捕获的硬上限（字节）；`None` 表示沿用 PL 默认
     /// [`MAX_CAPTURE_BYTES`](crate::command::MAX_CAPTURE_BYTES)。

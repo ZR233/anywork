@@ -21,8 +21,6 @@ use super::{StudioAgentHost, agent_wait::WaitAgentRequest};
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct AgentToolOptions {
-    pub foreground: bool,
-    pub deferred: bool,
     pub presentation: Option<&'static str>,
 }
 
@@ -76,12 +74,6 @@ impl AgentToolSink for NativeAgentTools {
             registration = registration
                 .with_presentation_contract(ToolPresentationContract::new(presentation));
         }
-        if options.foreground {
-            registration = registration.foreground();
-        }
-        if options.deferred {
-            registration = registration.deferred();
-        }
         self.0.push(registration);
     }
 }
@@ -119,8 +111,6 @@ pub(crate) fn register<S: AgentToolSink>(
             continue;
         };
         let options = AgentToolOptions {
-            foreground: !matches!(kind, AgentControlKind::List),
-            deferred: !matches!(kind, AgentControlKind::Spawn),
             presentation: match kind {
                 AgentControlKind::Spawn => Some("builtin.spawn_agent@1"),
                 AgentControlKind::Send => Some("builtin.send_message@1"),
@@ -167,12 +157,10 @@ pub(crate) fn register<S: AgentToolSink>(
         let prepared = sink.prepare(
             &definition,
             AgentToolOptions {
-                deferred: matches!(kind, QueryKind::Models | QueryKind::Model),
                 presentation: match kind {
                     QueryKind::Report => Some("builtin.wait_agent@1"),
                     _ => None,
                 },
-                ..Default::default()
             },
         )?;
         sink.attach(

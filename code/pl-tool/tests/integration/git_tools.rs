@@ -13,7 +13,7 @@ use std::{
 use any_agent::{
     context::OpaquePayload,
     model::DynModelSession,
-    thread::{AgentHost, ThreadEffectBatch, ToolOutcome},
+    thread::{AgentHost, ThreadEffectBatch, ToolDeliveryTarget, ToolOutcome},
     tool::{
         ToolOutput,
         opaque::{CallContext, ToolAuthorization, ToolError},
@@ -23,6 +23,7 @@ use pl_agent_tool::Tool;
 use pl_tool::{
     execution::{ExecutionBackend, ExecutionOutput, ExecutionRequest, ExecutorExecutionBackend},
     git::{GitHostError, GitTool, GitToolKind, GitWorkspaceConfig, NoGitCredentialProvider},
+    lua::LuaTool,
 };
 use serde_json::{Value, json};
 use support::{Repository, git};
@@ -392,6 +393,14 @@ impl ExecutionBackend for RecordingLocalBackend {
 async fn sync_failure_history(failure: SyncFailure) {
     let repo = Repository::new();
     git(&repo.worktree, &["commit", "-m", "initial"]);
+    let initial_head = git(&repo.worktree, &["rev-parse", "HEAD"]);
+    let sync_refs = [
+        "for-each-ref",
+        "--format=%(objectname) %(refname)",
+        "refs/heads",
+        "refs/remotes",
+    ];
+    let initial_refs = git(&repo.worktree, &sync_refs);
     std::fs::write(repo.worktree.join("local-note"), "keep\n").unwrap();
     let mut config = GitWorkspaceConfig::local(&repo.worktree);
     // A nonexistent local remote causes real Git to echo the token-bearing
@@ -411,15 +420,20 @@ async fn sync_failure_history(failure: SyncFailure) {
     let thread = AgentHost::start(
         "git-sync-history".into(),
         DynModelSession::new(host::Calls {
-            calls: [(kind.name().into(), r#"{"preserveChanges":true}"#.into())].into(),
-            requests: Arc::new(Mutex::new(Vec::new())),
+            calls: [("run_code".into(), json!({
+                "code": "local ok, err = pcall(tools.git_sync_default_branch, args); assert(not ok and err.output); return #err.output.observations",
+                "args": {"preserveChanges": true},
+                "wakeIntervalMs": -1
+            }).to_string())].into(),
+            requests: Default::default(),
         }),
     )
     .unwrap();
     thread
-        .register_tools(vec![
-            tool.registration(prepared, ToolAuthorization::unique()),
-        ])
+        .register_tools(host::native_tools(
+            LuaTool::new(),
+            [tool.registration(prepared, ToolAuthorization::unique())],
+        ))
         .await
         .unwrap();
     thread.run_turn(host::turn("sync")).await.unwrap();
@@ -428,12 +442,32 @@ async fn sync_failure_history(failure: SyncFailure) {
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
         .collect::<Vec<_>>();
-    assert_eq!(deliveries.len(), 1);
-    let ToolOutcome::Failed(error) = &deliveries[0].outcome else {
-        panic!("sync must fail after the completed side effects")
+    let [sync, program] = deliveries.as_slice() else {
+        panic!("expected the original Git result and its finished Lua program");
+    };
+    assert_eq!(sync.tool_id, kind.name());
+    assert_eq!(program.tool_id, "run_code");
+    assert_eq!(
+        sync.target,
+        ToolDeliveryTarget::Nested {
+            parent_call_id: program.call_id.clone()
+        }
+    );
+    let ToolOutcome::Failed(error) = &sync.outcome else {
+        panic!("sync must fail before checking out or resetting the branch")
     };
     assert_public_diagnostic(error, PRIVATE_SYNC_TOKEN);
     assert!(error.source.is::<GitHostError>());
+    assert!(matches!(program.outcome, ToolOutcome::Succeeded));
+    let expected_count = match failure {
+        SyncFailure::Fetch => 4,
+        SyncFailure::Provider => 3,
+    };
+    assert_eq!(
+        program.output.data().unwrap()["output"],
+        expected_count.to_string()
+    );
+    let call_id = sync.call_id.clone();
     let envelopes = effects
         .iter()
         .map(|effect| effect.encode().unwrap())
@@ -458,9 +492,11 @@ async fn sync_failure_history(failure: SyncFailure) {
     let deliveries = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
+        .filter(|delivery| delivery.tool_id == kind.name())
         .collect::<Vec<_>>();
     assert_eq!(deliveries.len(), 1);
     let delivery = deliveries[0];
+    assert_eq!(delivery.call_id, call_id);
     let ToolOutcome::Failed(error) = &delivery.outcome else {
         panic!("cold history must retain the failed disposition")
     };
@@ -472,10 +508,6 @@ async fn sync_failure_history(failure: SyncFailure) {
         "all completed and failed Git command observations must survive real Thread history",
     );
     let commands = backend.0.lock().unwrap();
-    let expected_count = match failure {
-        SyncFailure::Fetch => 4,
-        SyncFailure::Provider => 3,
-    };
     assert_eq!(
         commands.len(),
         expected_count,
@@ -512,7 +544,13 @@ async fn sync_failure_history(failure: SyncFailure) {
         remote_url.to_str().unwrap()
     );
     assert_eq!(git(&repo.worktree, &["stash", "list"]).lines().count(), 1);
+    assert_eq!(
+        git(&repo.worktree, &["show", "stash@{0}^3:local-note"]),
+        "keep\n"
+    );
     assert!(!repo.worktree.join("local-note").exists());
+    assert_eq!(git(&repo.worktree, &["rev-parse", "HEAD"]), initial_head);
+    assert_eq!(git(&repo.worktree, &sync_refs), initial_refs);
 }
 
 #[tokio::test]

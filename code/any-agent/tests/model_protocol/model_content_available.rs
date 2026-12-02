@@ -53,7 +53,9 @@ async fn thread(fixture: &FixtureServer) -> AgentHost {
         .open_session()
         .await
         .unwrap();
-    AgentHost::start("first-content".into(), session).unwrap()
+    crate::support::start("first-content".into(), session)
+        .await
+        .unwrap()
 }
 
 fn created() -> Value {

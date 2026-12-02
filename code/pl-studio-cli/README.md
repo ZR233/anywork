@@ -23,6 +23,8 @@ anywk exec \
 
 `task` 可以是普通非 Git 目录。所有相对路径以进程启动目录解析；不会改变全局工作目录、HOME 或 USERPROFILE。`--prompt-file -` 从标准输入读到结束，任务须为非空白 UTF-8。`--reasoning-effort` 由该模型原生能力校验；`--mode` 默认 `mode.auto`。`--max-model-steps` 只能收紧根输入的模型步数，不是整棵任务树的总预算。
 
+Native 模型请求只提供 `run_code`、`discover_tools` 和 `task`。模型在 Lua 中调用业务工具，受理回执、程序终态和独立进程结果遵循同一 Thread 执行契约。运行时收到有效事件后继续推理。
+
 配置必须事先存在且有效。严格启动保留坏配置和恢复现场，不创建默认配置或自动重置。凭据仅来自原生账号的环境变量引用，不能使用 ChatGPT/OAuth、交互登录或系统凭据库。OpenAI-compatible 可以无凭据；其他协议仍遵守原生凭据要求。CLI 当前沿用产品的实际 FullAccess 权限。
 
 技能优先级为项目、默认用户、系统、配置 `external_dirs`，最后是重复 `--skill-dir` 的出现顺序。追加参数直接指向只读技能集合根，不再附加 `.agents/skills`，不增加写权限；归一化重复路径保留第一次。`--no-default-user-skills` 只关闭隐式用户来源，仍可显式重新加入同一路径。显式目录缺失、不可读或路径不安全会失败，运行中失效也不会回退。

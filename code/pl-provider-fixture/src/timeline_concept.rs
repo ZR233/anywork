@@ -164,7 +164,7 @@ impl Control {
                         name: "view_image",
                         arguments: json!({"path":"concept-image-a.png"}).to_string(),
                     }
-                    .native("view_image")],
+                    .program("view_image")],
                 )),
                 optional: false,
             },
@@ -290,7 +290,7 @@ impl Control {
                         None,
                     ),
                 }
-                .native("exec_command")],
+                .program("exec")],
             );
             Step::prompt(
                 Protocol::ResponsesHttp,
@@ -329,7 +329,7 @@ impl Control {
                                 None,
                             ),
                         }
-                        .native("exec_command"),
+                        .program("exec"),
                         RealtimeToolCall {
                             item_id: "concept-command-b-item",
                             call_id: "concept-command-b",
@@ -343,7 +343,7 @@ impl Control {
                                 None,
                             ),
                         }
-                        .native("exec_command"),
+                        .program("exec"),
                     ],
                 )),
             )
@@ -388,12 +388,16 @@ impl Control {
             optional: false,
         });
         script.add(|step| {
-            let calls = (0..4).map(|index| RealtimeToolCall {
-                item_id: ["concept-image-a-item", "concept-image-b-item", "concept-image-c-item", "concept-image-failed-item"][index],
-                call_id: ["concept-image-a", "concept-image-b", "concept-image-c", "concept-image-failed"][index],
-                name: "view_image",
-                arguments: json!({"path": (["concept-image-a.png", "concept-image-b.png", "concept-image-c.png", "."][index])}).to_string(),
-            }.native("view_image")).collect::<Vec<_>>();
+            let calls = (0..4).map(|index| {
+                let path = ["concept-image-a.png", "concept-image-b.png", "concept-image-c.png", "."][index];
+                let input = json!({"path":path});
+                RealtimeToolCall {
+                    item_id: ["concept-image-a-item", "concept-image-b-item", "concept-image-c-item", "concept-image-failed-item"][index],
+                    call_id: ["concept-image-a", "concept-image-b", "concept-image-c", "concept-image-failed"][index],
+                    name: "run_code",
+                    arguments: if index == 3 { lua::expected_failure_arguments("view_image", &input) } else { lua::arguments("view_image", &input) }.to_string(),
+                }
+            }).collect::<Vec<_>>();
             let mut events = vec![json!({"type":"response.created","response":{"id":"concept-images","model":"fixture-model"}})];
             // A bounded ordinary-atom history for real paging/fill observations.
             // It specifies no backend page size, presentation range, page-count
@@ -681,19 +685,16 @@ mod tests {
                         GUI_REALTIME_DELAYED_PROMPT.to_owned(),
                         GUI_REALTIME_REASONING_PROMPT.to_owned(),
                         GUI_REALTIME_LONG_COMMAND_PROMPT.to_owned(),
-                        GUI_REALTIME_LONG_COMMAND_PROMPT.to_owned(),
                         realtime_completion_call("realtime-long-call"),
                     ]);
                 }
                 expected.extend([
-                    GUI_REALTIME_PARALLEL_PROMPT.to_owned(),
                     GUI_REALTIME_PARALLEL_PROMPT.to_owned(),
                     realtime_completion_call("realtime-parallel-call-a"),
                     realtime_completion_call("realtime-parallel-call-b"),
                 ]);
                 if scope == RealtimeScope::Full {
                     expected.extend([
-                        GUI_REALTIME_HOST_CWD_PROMPT.to_owned(),
                         GUI_REALTIME_HOST_CWD_PROMPT.to_owned(),
                         realtime_completion_call("realtime-host-cwd-call"),
                         GUI_REALTIME_ERROR_PROMPT.to_owned(),
@@ -711,7 +712,7 @@ mod tests {
                 assert_eq!(
                     expected.len(),
                     match scope {
-                        RealtimeScope::Full => 15,
+                        RealtimeScope::Full => 12,
                         RealtimeScope::StopBackground => REALTIME_STOP_BACKGROUND_REQUIRED_STEPS,
                     }
                 );
@@ -735,7 +736,11 @@ mod tests {
                     let mut input =
                         vec![json!({"role":"user","content":[{"type":"input_text","text":text}]})];
                     if text.starts_with("realtime-") && text.contains("-call") {
-                        input.push(json!({"type":"function_call_output","call_id":text,"output":"{\"exitCode\":0}"}));
+                        input.extend([
+                            json!({"type":"function_call","call_id":text,"name":"run_code","arguments":"{}"}),
+                            json!({"type":"function_call_output","call_id":text,"output":tool_running_receipt(&text)}),
+                            test_completion(&format!("task:{text}"), "succeeded", "{\"code\":0}"),
+                        ]);
                     }
                     client
                         .post(&url)
@@ -1045,7 +1050,11 @@ mod tests {
         assert_eq!(calls[1]["call_id"], "concept-image-b");
         assert_eq!(calls[2]["call_id"], "concept-image-c");
         assert_eq!(calls[3]["call_id"], "concept-image-failed");
-        assert_eq!(calls[3]["arguments"], json!({"path":"."}).to_string());
+        assert_eq!(calls[3]["name"], "run_code");
+        assert_eq!(
+            calls[3]["arguments"],
+            lua::expected_failure_arguments("view_image", &json!({"path":"."})).to_string()
+        );
         let report = fixture.shutdown().await.unwrap();
         assert_eq!(report.consumed_steps, 1);
         assert_eq!(report.requests.len(), rejection_count + 1);
@@ -1178,299 +1187,90 @@ mod tests {
         json!({"model":"fixture-model","stream":true,"input":items})
     }
 
-    #[test]
-    fn lua_images_wait_for_selected_receipts_and_their_own_background_media() {
-        let step = tool_images_step();
-        let RequestMatch::ToolImages {
-            images, outputs, ..
-        } = step.request
-        else {
-            unreachable!()
-        };
-        let source = tool_images_request();
-        let mut body = json!({"input":[{"role":"user","content":"image request"}]});
-        for id in images
-            .iter()
-            .map(|image| image.call_id.as_str())
-            .chain(["concept-image-failed"])
-        {
-            body["input"].as_array_mut().unwrap().push(json!({
-                "type":"function_call", "call_id":id, "name":"run_code", "arguments":"{}"
-            }));
-            body["input"].as_array_mut().unwrap().push(json!({
-                "type":"function_call_output", "call_id":id, "output":tool_running_receipt(&format!("accepted-{id}"))
-            }));
+    #[tokio::test]
+    async fn native_images_follow_their_program_receipts_in_completion_order() {
+        let fixture = FixtureServer::start(vec![tool_images_step()])
+            .await
+            .unwrap();
+        let immediate = tool_images_request();
+        let pixels = &immediate["input"][4]["content"][1];
+        let digest = "0a23b4c2e99e7de221fedb9e4e96d910c786d32385a17dc44dbc1138c13a2b4b";
+        let mut items = vec![json!({"role":"user","content":IMAGE_PROMPT})];
+        for suffix in ["a", "b", "c", "failed"] {
+            let id = format!("concept-image-{suffix}");
+            items.extend([
+                json!({"type":"function_call","name":"run_code","call_id":id,"arguments":"{}"}),
+                json!({"type":"function_call_output","call_id":id,"output":tool_running_receipt(&format!("different-{suffix}"))}),
+            ]);
         }
-        assert_eq!(
-            crate::tool_images_pending(&body, &images, &outputs)
+        let media = |suffix: &str| {
+            let mut event = test_completion(&format!("task:different-{suffix}"), "succeeded", &json!({"resource":{"contentDigest":format!("sha256:{digest}")},"modelWidth":640,"modelHeight":360}).to_string());
+            event["content"]
+                .as_array_mut()
                 .unwrap()
-                .len(),
-            4
+                .push(pixels.clone());
+            event
+        };
+        let client = reqwest::Client::new();
+        let url = format!("{}/responses", fixture.base_url());
+        let post = |items: &[Value]| {
+            client
+                .post(&url)
+                .json(&json!({"stream":true,"input":items}))
+                .send()
+        };
+        assert_eq!(
+            post(&items).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
         );
-        let call_ids = images
-            .iter()
-            .map(|image| image.call_id.as_str())
-            .collect::<Vec<_>>();
-        let mut wait_reply = Reply::Sse(responses_tool_calls(
-            "wait",
-            "fixture-model",
-            &[RealtimeToolCall {
-                item_id: "wait-item",
-                call_id: "wait-call",
-                name: TOOL_WAIT_NAME,
-                arguments: realtime_wait_arguments(&call_ids),
-            }],
+        items.push(media("c"));
+        let wire = post(&items)
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            wire.contains("response.completed")
+                && !wire.contains("function_call")
+                && !wire.contains(IMAGE_DONE)
+        );
+        assert_eq!(fixture.live_status().consumed_steps, 0);
+        items.extend([media("a"), media("b")]);
+        let expected_error = "image source is not a regular file";
+        let mut wrong = items.clone();
+        wrong.push(test_completion(
+            "task:different-failed",
+            "failed",
+            expected_error,
         ));
-        bind_reply_task_receipts(&mut wait_reply, &body);
-        let Reply::Sse(frames) = wait_reply else {
-            unreachable!()
-        };
-        let expected = json!({"taskIds": call_ids.iter().map(|id| format!("task:accepted-{id}"))
-            .collect::<Vec<_>>(), "timeoutMs": GUI_REALTIME_WAIT_TIMEOUT_MILLIS});
-        for arguments in frames.iter().filter_map(|frame| {
-            frame
-                .get("delta")
-                .and_then(Value::as_str)
-                .or_else(|| frame.get("item")?.get("arguments")?.as_str())
-        }) {
-            assert_eq!(
-                serde_json::from_str::<Value>(arguments).unwrap(),
-                expected,
-                "the simulated model must echo the accepted task identity in both delta and final frames"
-            );
-        }
-        for (completed, index) in [2, 0, 1].into_iter().enumerate() {
-            let image = &images[index];
-            body["input"].as_array_mut().unwrap().push(json!({"role":"user","content":[
-                {"type":"input_text","text":format!("Task task:accepted-{} for tool run_code finished: Succeeded.", image.call_id)},
-                {"type":"input_text","text":json!({"original":{"contentDigest":format!("sha256:{}",image.png_sha256)}}).to_string()},
-                source["input"][4]["content"][index * 2 + 1]
-            ]}));
-            assert_eq!(
-                crate::tool_images_pending(&body, &images, &outputs)
-                    .unwrap()
-                    .len(),
-                3 - completed
-            );
-        }
-        body["input"].as_array_mut().unwrap().push(json!({"role":"user","content":[
-            {"type":"input_text","text":"Task task:accepted-concept-image-failed for tool run_code finished: Failed."},
-            {"type":"input_text","text":"Lua execution failed: image source is not a regular file"}
-        ]}));
         assert_eq!(
-            crate::tool_images_pending(&body, &images, &outputs),
-            Some(Vec::new())
+            post(&wrong).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
         );
-        let mut wrong_notice = body.clone();
-        wrong_notice["input"][9]["content"][0]["text"] =
-            "Task task:unrelated for tool run_code finished: Succeeded.".into();
-        let mut wrong_receipt = body.clone();
-        wrong_receipt["input"][9]["content"][1]["text"] = "{}".into();
-        let mut wrong_png = body.clone();
-        wrong_png["input"][9]["content"][2]["image_url"] = "data:image/png;base64,broken!".into();
-        let mut duplicate = body.clone();
-        duplicate["input"]
-            .as_array_mut()
+        items.push(test_completion(
+            "task:different-failed",
+            "succeeded",
+            expected_error,
+        ));
+        let mut wrong = items.clone();
+        wrong[9]["content"][2]["image_url"] = "data:image/png;base64,broken!".into();
+        assert_eq!(
+            post(&wrong).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        let wire = post(&items)
+            .await
             .unwrap()
-            .push(body["input"][9].clone());
-        let mut unrelated = body.clone();
-        unrelated["input"]
-            .as_array_mut()
+            .error_for_status()
             .unwrap()
-            .push(json!({"role":"user","content":"later unrelated input"}));
-        for malformed in [wrong_notice, wrong_receipt, wrong_png, duplicate, unrelated] {
-            assert_eq!(
-                crate::tool_images_pending(&malformed, &images, &outputs),
-                None
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn tool_images_wait_for_their_own_background_png_without_advancing() {
-        let fixture = FixtureServer::start(vec![tool_images_step()])
+            .text()
             .await
             .unwrap();
-        let mut pending = tool_images_request();
-        let image = pending["input"][4]["content"][1].clone();
-        pending["input"][0]["output"] = tool_running_receipt("concept-image-a").into();
-        pending["input"][4]["content"]
-            .as_array_mut()
-            .unwrap()
-            .drain(..2);
-        let client = reqwest::Client::new();
-        let url = format!("{}/responses", fixture.base_url());
-        let response = client.post(&url).json(&pending).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let wire = response.bytes().await.unwrap();
-        let observed = events(&wire);
-        let wait = observed
-            .iter()
-            .find(|event| {
-                event["type"] == "response.output_item.done"
-                    && event["item"]["type"] == "function_call"
-            })
-            .unwrap();
-        assert_eq!(wait["item"]["name"], "wait");
-        let arguments: Value =
-            serde_json::from_str(wait["item"]["arguments"].as_str().unwrap()).unwrap();
-        assert_eq!(arguments["taskIds"], json!(["task:concept-image-a"]));
-        assert!(!String::from_utf8_lossy(&wire).contains(IMAGE_DONE));
-
-        let delivery = json!({"role":"user","content":[
-            {"type":"input_text","text":"Task task:concept-image-a for tool view_image finished: Succeeded."},
-            image
-        ]});
-        let mut complete = pending.clone();
-        complete["input"]
-            .as_array_mut()
-            .unwrap()
-            .push(delivery.clone());
-        let mut wrong_task = complete.clone();
-        wrong_task["input"][5]["content"][0]["text"] =
-            "Task task:unrelated for tool view_image finished: Succeeded.".into();
-        let mut missing_png = complete.clone();
-        missing_png["input"][5]["content"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        let mut wrong_png = complete.clone();
-        wrong_png["input"][5]["content"][1]["image_url"] = "data:image/png;base64,broken!".into();
-        let mut failed = complete.clone();
-        failed["input"][5]["content"][0]["text"] =
-            "Task task:concept-image-a for tool view_image finished: Failed.".into();
-        let mut wrong_notice_type = complete.clone();
-        wrong_notice_type["input"][5]["content"][0]["type"] = "input_image".into();
-        let mut split_payload = complete.clone();
-        split_payload["input"][5]["content"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        split_payload["input"].as_array_mut().unwrap().push(json!({
-        "role":"user","content":[
-            {"type":"input_text","text":"Task task:unrelated for tool view_image finished: Succeeded."},
-            image
-        ]
-    }));
-        let mut duplicate = complete.clone();
-        duplicate["input"].as_array_mut().unwrap().push(delivery);
-        let mut historical = complete.clone();
-        historical["input"].as_array_mut().unwrap().push(json!({
-            "role":"user","content":[{"type":"input_text","text":"later unrelated input"}]
-        }));
-        let mut forged_media_tail = complete.clone();
-        forged_media_tail["input"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-            "role":"user","content":[
-                {"type":"input_text","text":"Image from view_image call concept-image-b: unrelated"}
-            ]
-        }));
-        let mut forged_task_tail = complete.clone();
-        forged_task_tail["input"].as_array_mut().unwrap().push(json!({
-        "role":"user","content":[
-            {"type":"input_text","text":"Task task:concept-image-b for tool view_image finished: Succeeded."}
-        ]
-    }));
-        let mut exhausted = pending.clone();
-        for index in 0..32 {
-            exhausted["input"].as_array_mut().unwrap().push(json!({
-                "type":"function_call","call_id":format!("scroll-wait-0-{index}"),
-                "name":"wait","arguments":wait["item"]["arguments"]
-            }));
-        }
-        let rejected = [
-            wrong_task,
-            missing_png,
-            wrong_png,
-            failed,
-            wrong_notice_type,
-            split_payload,
-            duplicate,
-            historical,
-            forged_media_tail,
-            forged_task_tail,
-            exhausted,
-        ];
-        let rejection_count = rejected.len();
-        for request in rejected {
-            let response = client.post(&url).json(&request).send().await.unwrap();
-            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        }
-        let response = client.post(&url).json(&complete).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(
-            String::from_utf8(response.bytes().await.unwrap().to_vec())
-                .unwrap()
-                .contains(IMAGE_DONE)
-        );
-        let report = fixture.shutdown().await.unwrap();
-        assert_eq!(report.consumed_steps, 1);
-        assert_eq!(report.requests.len(), rejection_count + 2);
-        assert!(report.requests[0].accepted);
-        assert!(
-            report.requests[1..=rejection_count]
-                .iter()
-                .all(|request| !request.accepted)
-        );
-        assert!(report.requests.last().unwrap().accepted);
-    }
-
-    #[tokio::test]
-    async fn tool_image_background_completions_keep_call_identity_not_completion_order() {
-        let fixture = FixtureServer::start(vec![tool_images_step()])
-            .await
-            .unwrap();
-        let mut body = tool_images_request();
-        let media = body["input"].as_array_mut().unwrap().pop().unwrap();
-        for index in 0..3 {
-            let call = body["input"][index]["call_id"].as_str().unwrap();
-            body["input"][index]["output"] = tool_running_receipt(call).into();
-        }
-        body["input"].as_array_mut().unwrap().insert(
-            0,
-            json!({
-                "role":"user","content":[{"type":"input_text","text":IMAGE_PROMPT}]
-            }),
-        );
-        let client = reqwest::Client::new();
-        let url = format!("{}/responses", fixture.base_url());
-        let response = client.post(&url).json(&body).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        let wire = response.bytes().await.unwrap();
-        let observed = events(&wire);
-        let wait = observed
-            .iter()
-            .find(|event| {
-                event["type"] == "response.output_item.done" && event["item"]["name"] == "wait"
-            })
-            .unwrap();
-        let arguments: Value =
-            serde_json::from_str(wait["item"]["arguments"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            arguments["taskIds"],
-            json!([
-                "task:concept-image-a",
-                "task:concept-image-b",
-                "task:concept-image-c"
-            ])
-        );
-        assert!(!String::from_utf8_lossy(&wire).contains(IMAGE_DONE));
-        for index in [2, 0, 1] {
-            let call = ["concept-image-a", "concept-image-b", "concept-image-c"][index];
-            body["input"].as_array_mut().unwrap().push(json!({"role":"user","content":[
-            {"type":"input_text","text":format!("Task task:{call} for tool view_image finished: Succeeded.")},
-            media["content"][index * 2 + 1]
-        ]}));
-        }
-        let response = client.post(&url).json(&body).send().await.unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-        assert!(String::from_utf8_lossy(&response.bytes().await.unwrap()).contains(IMAGE_DONE));
-        let report = fixture.shutdown().await.unwrap();
-        assert_eq!(report.consumed_steps, 1);
-        assert_eq!(report.requests.len(), 2);
-        assert!(report.requests.iter().all(|request| request.accepted));
+        assert!(wire.contains(IMAGE_DONE));
+        assert_eq!(fixture.shutdown().await.unwrap().consumed_steps, 1);
     }
 
     fn control(names: &[&'static str]) -> Control {
@@ -1684,18 +1484,21 @@ mod tests {
                 (&calls[1], "b", GUI_REALTIME_PARALLEL_B_OUTPUT_LINES),
             ] {
                 assert_eq!(call["call_id"], format!("realtime-parallel-call-{tag}"));
-                assert_eq!(call["name"], TOOL_EXEC_NAME);
+                assert_eq!(call["name"], "run_code");
                 assert_eq!(
                     call["arguments"],
-                    json!({"command":realtime_parallel_command(tag, lines),"background":true})
-                        .to_string()
+                    lua::arguments(
+                        "exec",
+                        &json!({"command":realtime_parallel_command(tag, lines)})
+                    )
+                    .to_string()
                 );
             }
         }
     }
 
     #[tokio::test]
-    async fn realtime_background_gate_keeps_reasoning_open_before_original_wait_b() {
+    async fn realtime_background_gate_keeps_reasoning_open_during_b() {
         for scope in [RealtimeScope::Full, RealtimeScope::StopBackground] {
             let control = Control::realtime();
             let delivery = control
@@ -1718,25 +1521,17 @@ mod tests {
                 delivery.reply,
             );
             let observed = observe(observer, step, GUI_REALTIME_PARALLEL_PROMPT, &[3]).await;
-            assert_eq!(observed.len(), 8);
+            assert_eq!(observed.len(), 5);
             assert_eq!(observed[1]["item"]["type"], "reasoning");
             assert_eq!(observed[2]["type"], "response.reasoning_summary_text.delta");
-            assert!(observed[..3].iter().all(|event| {
-                event["type"] != "response.output_item.done"
-                    && event["type"] != "response.completed"
-            }));
-            assert_eq!(observed[3]["item"]["type"], "reasoning");
             assert_eq!(observed[3]["type"], "response.output_item.done");
-            assert_eq!(
-                observed[6]["item"]["call_id"],
-                "realtime-parallel-wait-b-call"
+            assert_eq!(observed[3]["item"]["type"], "reasoning");
+            assert_eq!(observed[4]["type"], "response.completed");
+            assert!(
+                observed
+                    .iter()
+                    .all(|event| event["item"]["type"] != "function_call")
             );
-            assert_eq!(observed[6]["item"]["name"], TOOL_WAIT_NAME);
-            assert_eq!(
-                observed[6]["item"]["arguments"],
-                realtime_wait_arguments(&["realtime-parallel-call-b"])
-            );
-            assert_eq!(observed[7]["type"], "response.completed");
         }
     }
 
@@ -1782,11 +1577,14 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["id"], "realtime-host-cwd-item");
         assert_eq!(calls[0]["call_id"], "realtime-host-cwd-call");
-        assert_eq!(calls[0]["name"], TOOL_EXEC_NAME);
+        assert_eq!(calls[0]["name"], "run_code");
         assert_eq!(
             calls[0]["arguments"],
-            json!({"command":realtime_host_cwd_command(),"cwd":host_cwd,"background":true})
-                .to_string()
+            lua::arguments(
+                "exec",
+                &json!({"command":realtime_host_cwd_command(),"domain":"host","cwd":host_cwd})
+            )
+            .to_string()
         );
         assert_eq!(observed[7]["type"], "response.completed");
     }

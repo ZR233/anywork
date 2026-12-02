@@ -249,11 +249,17 @@ pub(crate) fn project_effect_items(
     for delivery in effect.deliveries.iter() {
         call_ids.insert(delivery.call_id.as_str());
     }
-    // A repaired archive names an already-committed call, so it re-projects that one identity to add
-    // the durable reference it stored. The supplement carries no second delivery and no second fact:
-    // it only touches the resource metadata of the result the call already owns.
+    // A repair can refresh resource metadata on a resident terminal item. Placement alone and a
+    // cached TaskRecord cannot supply that item's original result. In that case only the prepared
+    // resource fact is written, under the original call identity.
     for repair in effect.delivery_repairs.iter() {
-        call_ids.insert(repair.call_id.as_str());
+        if existing
+            .get(&order::tool_id(&repair.call_id))
+            .and_then(ExecutionItem::tool)
+            .is_some_and(|tool| tool.terminal_output().is_some())
+        {
+            call_ids.insert(repair.call_id.as_str());
+        }
     }
 
     for call_id in call_ids {
@@ -586,6 +592,153 @@ fn canonicalize(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_report_keeps_its_original_turn_and_full_saved_body() -> anyhow::Result<()> {
+        use any_agent::{
+            context::{ContextContent, OpaquePayload},
+            model::ModelToolCall,
+            thread::{
+                ToolDelivery, ToolDeliveryTarget, ToolOutcome,
+                task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
+            },
+            tool::{ToolControl, ToolOutput},
+        };
+        use pl_agent_tool::{ToolData, ToolResult};
+        use serde_json::json;
+
+        let message = "完整报告\n\n原始空白和证据\n\n";
+        for (tool_id, outcome, status, expected_report) in [
+            (
+                pl_tool::finish_turn::TOOL_SUBMIT_REPORT,
+                ToolOutcome::Succeeded,
+                TaskStatus::Succeeded,
+                true,
+            ),
+            // Saved historical identity is read-only; it is not an execution alias.
+            (
+                "finish_turn",
+                ToolOutcome::Succeeded,
+                TaskStatus::Succeeded,
+                true,
+            ),
+            (
+                pl_tool::finish_turn::TOOL_SUBMIT_REPORT,
+                ToolOutcome::Cancelled,
+                TaskStatus::Cancelled,
+                false,
+            ),
+            (
+                "ordinary_tool",
+                ToolOutcome::Succeeded,
+                TaskStatus::Succeeded,
+                false,
+            ),
+        ] {
+            let saved = pl_tool::finish_turn::SavedFinishTurn {
+                message: message.into(),
+                review: Some(pl_tool::finish_turn::ReviewResult {
+                    disposition: pl_tool::finish_turn::ReviewDisposition::Approved,
+                    summary: "检查通过".into(),
+                    reviewed_version: "42c5ebef3".into(),
+                }),
+                feedback_message: Some("host-bound reviewer feedback".into()),
+            };
+            let delivery = ToolDelivery {
+                target: ToolDeliveryTarget::Nested {
+                    parent_call_id: "program-call".into(),
+                },
+                call_id: "report-call".into(),
+                tool_id: tool_id.into(),
+                output: ToolOutput::new(ToolResult::new(
+                    ToolData::Value(json!("accepted")),
+                    vec![ContextContent::Text {
+                        text: "short receipt".into(),
+                    }],
+                ))
+                .with_details(json!({"finishTurn": saved})),
+                delivered_context: vec![],
+                outcome,
+                cancellation_cause: None,
+            };
+            assert_eq!(delivery.output.control(), ToolControl::Continue);
+            let task = TaskRecord {
+                id: "task:report-call".into(),
+                kind: TaskKind::Tool,
+                lifetime_owner: LifetimeOwner::Program("task:program-call".into()),
+                origin_program_id: Some("task:program-call".into()),
+                process_domain: None,
+                wake_interval: None,
+                started_at_ms: Some(16_000),
+                finished_at_ms: Some(17_000),
+                parent_call_id: Some("program-call".into()),
+                invocation: Some(ModelToolCall {
+                    call_id: "report-call".into(),
+                    tool_id: tool_id.into(),
+                    arguments: OpaquePayload::new(
+                        "application/json",
+                        1,
+                        json!({"message": message}).to_string(),
+                    )?,
+                    presentation_contract: None,
+                    rejection: None,
+                }),
+                call_id: "report-call".into(),
+                tool_id: tool_id.into(),
+                turn_id: "original-turn".into(),
+                revision: 2,
+                status,
+                cancel_requested: false,
+                acknowledgement: None,
+                started_sequence: Some(3),
+            };
+            let state = ThreadSnapshot {
+                tasks: [(task.id.clone(), task.clone())].into(),
+                deliveries: vec![delivery.clone()].into(),
+                ..Default::default()
+            };
+            let effect = ThreadEffectBatch {
+                sequence: 7,
+                committed_at: 17,
+                tasks: vec![task].into(),
+                deliveries: vec![delivery.clone()].into(),
+                ..Default::default()
+            };
+            // Neither the creator Program nor its model context remains resident.
+            let thread = crate::Thread::placeholder("report-thread");
+            let projected = project_effect_items(
+                (&thread).into(),
+                &state,
+                &effect,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+            )?;
+            projected.ensure_complete()?;
+            let finals: Vec<_> = projected
+                .items
+                .iter()
+                .filter(|item| {
+                    item.text()
+                        .is_some_and(|text| text.channel() == crate::ThreadTextChannel::Final)
+                })
+                .collect();
+            assert_eq!(finals.len(), usize::from(expected_report), "{tool_id}");
+            if expected_report {
+                assert_eq!(finals[0].turn_id, "original-turn");
+                assert_eq!(finals[0].text().unwrap().text(), message);
+                let report = super::super::completions::committed_finish(&delivery).unwrap();
+                assert_eq!(
+                    report.feedback_message.as_deref(),
+                    Some("host-bound reviewer feedback")
+                );
+                assert_eq!(report.review.unwrap().reviewed_version, "42c5ebef3");
+            } else {
+                assert!(super::super::completions::committed_finish(&delivery).is_none());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn terminal_effect_remains_history_when_current_no_longer_retains_the_turn()

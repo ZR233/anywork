@@ -71,10 +71,7 @@ pub(super) struct Item {
 #[derive(Debug)]
 pub(crate) enum ToolCallOutput {
     Immediate(String),
-    Pending {
-        task_id: String,
-        acknowledgement: String,
-    },
+    Pending { task_id: String },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -91,28 +88,12 @@ pub(super) struct TaskCompletion {
     pub projection: String,
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub(super) enum ToolTaskStatus {
-    Running,
-    Succeeded,
-    Failed,
-    Cancelled,
-    Interrupted,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct ToolTaskStatusView {
-    pub task_id: String,
-    pub tool_id: String,
-    pub status: ToolTaskStatus,
-    pub cancel_requested: bool,
-}
-
-#[derive(Debug, Deserialize)]
-pub(super) struct ToolTaskQuery {
-    pub task: ToolTaskStatusView,
+pub(super) struct ProgramTaskQuery {
+    pub id: String,
+    pub status: String,
+    pub result_available: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,14 +236,10 @@ impl Request {
             .as_ref()
             .context("tool output missing text")?
             .joined_complete()?;
-        if let Some(task_id) = parse_task_ack(&text)? {
-            return Ok(Some((
-                call_index,
-                ToolCallOutput::Pending {
-                    task_id,
-                    acknowledgement: text,
-                },
-            )));
+        if tool == "run_code"
+            && let Some(task_id) = parse_task_ack(&text)?
+        {
+            return Ok(Some((call_index, ToolCallOutput::Pending { task_id })));
         }
         Ok(Some((call_index, ToolCallOutput::Immediate(text))))
     }
@@ -271,59 +248,34 @@ impl Request {
         &self,
         call_index: usize,
         task_id: &str,
-        tool: &str,
+        _tool: &str,
     ) -> Result<Option<TaskCompletion>> {
-        let identity_prefix = format!("Task {task_id} for tool ");
         let mut completion = None;
-        for (index, item) in self.input.iter().enumerate() {
-            if item.role.as_deref() != Some("user") {
+        let items = crate::request_items(&self.directory).context("missing raw response input")?;
+        let receipt_index = items
+            .iter()
+            .enumerate()
+            .skip(call_index + 1)
+            .find_map(|(index, item)| {
+                let id = items[call_index]["call_id"].as_str()?;
+                crate::is_output_for(item, id).then_some(index)
+            })
+            .context("Program completion observation lost its receipt")?;
+        for item in &items[receipt_index + 1..] {
+            let Some(event) = crate::completion_event(item) else {
+                continue;
+            };
+            if event.kind != "program" || event.id != task_id {
                 continue;
             }
-            let Some(content) = &item.content else {
-                continue;
+            let status = match event.status.as_str() {
+                "succeeded" => TaskCompletionStatus::Succeeded,
+                "failed" => TaskCompletionStatus::Failed,
+                "cancelled" => TaskCompletionStatus::Cancelled,
+                "timedOut" | "interrupted" => TaskCompletionStatus::Interrupted,
+                _ => unreachable!("validated terminal status"),
             };
-            let parts = match content {
-                Text::Parts(parts) => parts,
-                Text::Plain(text) if text.starts_with(&identity_prefix) => {
-                    anyhow::bail!("task completion did not preserve production text parts")
-                }
-                Text::Plain(_) => continue,
-            };
-            let Some(first) = parts.first().and_then(|part| part.text.as_deref()) else {
-                continue;
-            };
-            if !first.starts_with(&identity_prefix) {
-                continue;
-            }
-            ensure!(
-                index > call_index,
-                "task completion predates its originating call"
-            );
-            let after_prefix = &first[identity_prefix.len()..];
-            let (reported_tool, reported_status) = after_prefix
-                .split_once(" finished: ")
-                .context("malformed task completion identity/status prefix")?;
-            ensure!(
-                reported_tool == tool,
-                "task completion belongs to another tool"
-            );
-            let status = if reported_status == "Succeeded." {
-                TaskCompletionStatus::Succeeded
-            } else if reported_status == "Failed." {
-                TaskCompletionStatus::Failed
-            } else if reported_status == "Cancelled." {
-                TaskCompletionStatus::Cancelled
-            } else if reported_status == "Interrupted." {
-                TaskCompletionStatus::Interrupted
-            } else {
-                anyhow::bail!("unknown or malformed task completion status")
-            };
-            // The producer inserts the status as one ContextContent::Text, then
-            // the original tool projection as its following text parts. The
-            // codec and Responses adapter preserve those part boundaries; this
-            // join matches the fixture's ordinary immediate-output projection.
-            let projection =
-                joined_text_parts(&parts[1..]).context("task result text part has no text")?;
+            let (_, projection) = crate::runtime_message(item).context("missing Program output")?;
             ensure!(
                 !projection.is_empty(),
                 "task completion has no result projection parts"
@@ -332,7 +284,10 @@ impl Request {
                 completion.is_none(),
                 "duplicate task completion report for {task_id}"
             );
-            completion = Some(TaskCompletion { status, projection });
+            completion = Some(TaskCompletion {
+                status,
+                projection: projection.into_owned(),
+            });
         }
         Ok(completion)
     }

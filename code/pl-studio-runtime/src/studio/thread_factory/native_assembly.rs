@@ -271,27 +271,20 @@ impl StudioThreadFactory {
 
     /// Binds an account route the role has already accepted.
     ///
-    /// `LeaveUnbound` drops the hosted tools without calling the model binder. That is
-    /// the saved-route failure path: the role has already chosen a placeholder and must
-    /// not replace it here.
+    /// `LeaveUnbound` preserves the placeholder already chosen for an unavailable saved route.
     pub(super) fn bind_native_model(
         &self,
         thread_id: &str,
         route: &ResolvedModelRoute,
         config: &crate::config::StudioConfig,
-        hosted: Vec<pl_model::runtime::HostedTool>,
         availability: NativeModelAvailability,
     ) -> Result<Option<any_agent::thread::RuntimeModel>, ThreadAssemblyError> {
         match availability {
-            NativeModelAvailability::LeaveUnbound => {
-                drop(hosted);
-                Ok(None)
-            }
+            NativeModelAvailability::LeaveUnbound => Ok(None),
             NativeModelAvailability::Bind => crate::agent_host::configured_model(
                 route,
                 config,
                 Some(self.services.thread_modes.clone()),
-                hosted,
                 Some(self.services.store.location_resolver(thread_id)),
             )
             .map(Some)

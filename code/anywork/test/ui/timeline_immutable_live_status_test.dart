@@ -13,7 +13,6 @@ import 'package:anywork/src/features/conversation/timeline/views/timeline_view.d
 import 'package:anywork/src/features/conversation/timeline/widgets/chat_item_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/completion_run_view.dart';
 import 'package:anywork/src/features/conversation/timeline/widgets/conversation_current_views.dart';
-import 'package:anywork/src/features/conversation/timeline/widgets/timeline_activity_row.dart';
 import 'package:anywork/src/features/conversation/timeline/work_group/work_group_member_view.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
 import 'package:anywork/src/shared/studio_driver_keys.dart';
@@ -50,7 +49,7 @@ class _ImageAttachmentTransport extends RecordingDemoTransport {
 
 void main() {
   testWidgets(
-    'live footer follows the projected status while a background command runs',
+    'live footer preserves an independent process across foreground activity',
     (tester) async {
       final transport = RecordingDemoTransport();
       final graph = testAppGraph(
@@ -102,37 +101,63 @@ void main() {
       final session = graph.client.conversations.session(_threadId);
       const background = ThreadActivityToolEntry(
         callId: 'background-command',
+        taskId: 'background-pid',
         name: 'exec',
         summary: 'sleep 60',
         arguments: ThreadActivityArgumentsKind.commandLine,
         state: ThreadActivityToolState.running,
+        kind: ThreadActivityTaskKind.process,
+        originTurnId: 'previous-turn',
+        originProgramId: 'previous-program',
+        domain: 'host',
+        outputPreview: 'Background output',
         backgroundExecution: ToolExecutionMetadata(
           domain: 'host',
           cwd: '/host/background',
         ),
       );
-      final activity = ThreadActivityView(
-        threadId: _threadId,
-        identity: 'background-command',
-        revision: 0,
-        turnId: null,
-        kind: ThreadActivityKind.runningTool,
-        summary: background.summary,
-        tools: ThreadActivityTools(
-          count: 1,
-          background: 1,
-          active: const [background],
-          latestStarted: background,
-        ),
+      const current = ThreadActivityToolEntry(
+        callId: 'current-command',
+        taskId: 'current-pid',
+        name: 'exec',
+        summary: 'pwd',
+        arguments: ThreadActivityArgumentsKind.commandLine,
+        state: ThreadActivityToolState.running,
+        kind: ThreadActivityTaskKind.process,
+        originTurnId: 'current-turn',
+        originProgramId: 'current-program',
+        domain: 'workspace',
       );
-      await pumpClientFuture(
-        tester,
-        transport.publishWorkspace(
-          session.state.workspace!.copyWith(activity: activity),
-        ),
-        'publish background command in session metadata',
-      );
-      expect(session.state.activity?.tools.active, [background]);
+      var activityRevision = 0;
+      Future<void> publishActivity(
+        ThreadActivityKind? kind,
+        List<ThreadActivityToolEntry> active,
+        String? turnId,
+      ) async {
+        await pumpClientFuture(
+          tester,
+          transport.publishWorkspace(
+            session.state.workspace!.copyWith(
+              activity: kind == null
+                  ? null
+                  : ThreadActivityView(
+                      threadId: _threadId,
+                      identity: 'process-activity',
+                      revision: ++activityRevision,
+                      turnId: turnId,
+                      kind: kind,
+                      summary: '',
+                      tools: ThreadActivityTools(
+                        count: active.length,
+                        active: active,
+                      ),
+                    ),
+            ),
+          ),
+          'publish active processes in session metadata',
+        );
+        expect(session.state.activity?.tools.active ?? [], active);
+      }
 
       var revision = feed.liveStatusSnapshot.revision;
       Future<void> show(LiveStatusPhase phase) async {
@@ -155,50 +180,92 @@ void main() {
 
       Finder inFooter(Finder child) =>
           find.descendant(of: find.byType(LiveStatusBar), matching: child);
-      final rows = inFooter(find.byType(TimelineActivityRow));
       final members = inFooter(find.byType(WorkGroupMemberView));
       final backgroundPath = inFooter(find.textContaining('/host/background'));
       final currentPath = inFooter(find.textContaining('/workspace/current'));
-      final header = find.byKey(const ValueKey('live-work-header:thread-main'));
+      final header = inFooter(
+        find.byKey(const ValueKey('live-work-header:thread-main')),
+      );
+      final backgroundRow = inFooter(
+        find.byKey(const ValueKey('task-activity:background-pid')),
+      );
+      final currentRow = inFooter(
+        find.byKey(const ValueKey('task-activity:current-pid')),
+      );
+      final backgroundOutput = find.descendant(
+        of: backgroundRow,
+        matching: find.textContaining('Background output'),
+      );
 
+      await publishActivity(ThreadActivityKind.thinking, const [
+        background,
+        current,
+      ], 'current-turn');
       await show(
         LiveStatusWorking(
           reasoningPreview: 'Checking current directory',
           items: [
+            const WorkGroupReasoning(
+              id: 'reasoning:current',
+              seq: 1,
+              text: 'Use the current worktree',
+              summary: 'Checking current directory',
+              outcome: 'running',
+            ),
             WorkGroupToolCall(
               id: 'tool:current-command',
-              seq: 1,
+              seq: 2,
               callId: 'current-command',
               toolName: 'exec',
-              presentationContract: 'builtin.exec@2',
+              presentationContract: 'builtin.exec@3',
               status: 'running',
               summary: 'pwd',
-              arguments: '{"command":"pwd"}',
+              arguments: '{"command":"pwd","cwd":"/workspace/current"}',
               payloadJson: '{}',
               bodies: const [],
-              execution: const ToolExecutionMetadata(
-                domain: 'workspace',
-                cwd: '/workspace/current',
-              ),
             ),
           ],
         ),
       );
       expect(header, findsOneWidget);
+      expect(backgroundRow, findsOneWidget);
+      expect(currentRow, findsOneWidget);
+      expect(
+        find.descendant(of: backgroundRow, matching: find.text('host')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: currentRow, matching: find.text('workspace')),
+        findsOneWidget,
+      );
       expect(members, findsNothing);
+      expect(currentPath, findsNothing);
       expect(backgroundPath, findsNothing);
-      expect(rows, findsOneWidget);
 
       await tester.tap(header);
       await tester.pump();
       expect(members, findsOneWidget);
-      expect(currentPath, findsOneWidget);
-      expect(backgroundPath, findsNothing);
+      expect(
+        tester.widget<WorkGroupMemberView>(members).member.id,
+        'reasoning:current',
+      );
+      expect(currentPath, findsNothing);
       await tester.tap(header);
       await tester.pump();
-      expect(currentPath, findsNothing);
-      expect(rows, findsOneWidget);
+      await tester.tap(currentRow);
+      await tester.pump();
+      expect(currentPath, findsOneWidget);
+      expect(backgroundPath, findsNothing);
+      await tester.tap(currentRow);
+      await tester.pump();
+      await tester.tap(backgroundRow);
+      await tester.pump();
+      expect(backgroundOutput, findsOneWidget);
+      expect(backgroundPath, findsNothing);
 
+      await publishActivity(ThreadActivityKind.responding, const [
+        background,
+      ], 'current-turn');
       await show(
         const LiveStatusStreamingText(
           attemptId: 'attempt-1',
@@ -206,21 +273,28 @@ void main() {
           text: 'Current reply',
         ),
       );
+      final response = inFooter(find.byType(ConversationCurrentWindowView));
       expect(
-        inFooter(find.byType(ConversationCurrentWindowView)),
-        findsOneWidget,
+        tester.widget<ConversationCurrentWindowView>(response).text,
+        'Current reply',
       );
-      expect(rows, findsOneWidget);
+      expect(currentRow, findsNothing);
+      expect(backgroundRow, findsOneWidget);
+      expect(backgroundOutput, findsOneWidget);
       expect(backgroundPath, findsNothing);
 
+      await publishActivity(ThreadActivityKind.idle, const [
+        background,
+      ], 'previous-turn');
       await show(const LiveStatusIdle());
-      expect(session.state.activity?.tools.active, [background]);
-      expect(
-        inFooter(find.byType(ConversationCurrentWindowView)),
-        findsNothing,
-      );
+      expect(response, findsNothing);
+      expect(inFooter(find.text('Idle')), findsOneWidget);
+      expect(backgroundRow, findsOneWidget);
+      expect(backgroundOutput, findsOneWidget);
       expect(backgroundPath, findsNothing);
-      expect(rows, findsNothing);
+
+      await publishActivity(null, const [], null);
+      expect(backgroundRow, findsNothing);
     },
   );
 

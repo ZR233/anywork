@@ -44,7 +44,6 @@ pub(super) struct PreparedThreadTools {
     pub binding_guard: Option<crate::thread_assembler::ThreadPreparationGuard>,
     pub catalog: Option<Arc<pl_tool::skill::FrozenSkillCatalog>>,
     pub tools: StudioThreadTools,
-    pub hosted: Vec<pl_model::runtime::HostedTool>,
     pub remote: Option<pl_tool::remote::SshWorkspaceBinding>,
     pub workspace: ToolWorkspace,
     pub lsp_lease: Option<pl_lsp::runtime::LspWorkspaceLease>,
@@ -413,7 +412,7 @@ impl StudioThreadFactory {
                 store: store.clone(),
                 capabilities,
             },
-            Some(lifetime.commands.clone()),
+            lifetime.commands.clone(),
         )
         .await?;
         if config.runtime.tool_capabilities.workspace_files
@@ -598,17 +597,13 @@ impl StudioThreadFactory {
             } if *policy_key == approval_policy_key(config, route) => policies.clone(),
             CatalogPreparation::Initial | CatalogPreparation::Refresh { .. } => Default::default(),
         };
-        let tools = crate::agent_host::tools::image_generation(
-            tools.with_tools(search.tools),
-            config,
-            &store,
-        )
-        .map_err(|error| resource_error("bind image generation", error))?;
+        let tools =
+            crate::agent_host::tools::image_generation(tools.with_tools(search), config, &store)
+                .map_err(|error| resource_error("bind image generation", error))?;
         Ok(PreparedThreadTools {
             binding_guard: None,
             catalog: skill_catalog,
             tools: tools.with_approval(approval, &policies),
-            hosted: search.hosted,
             remote,
             workspace,
             lsp_lease,

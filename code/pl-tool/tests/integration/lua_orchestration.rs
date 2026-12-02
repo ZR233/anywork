@@ -1,6 +1,6 @@
 use crate::binding_host as host;
 use any_agent::{
-    context::{ContextContent, ContextSource, OpaquePayload},
+    context::{ContextContent, OpaquePayload},
     model::{DynModelSession, ModelFactory, ModelSession},
     thread::{
         AgentHost, HistoryExport, ThreadEffectBatch, ToolDeliveryTarget, UsageSummary,
@@ -242,14 +242,8 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             .with_execution_policy(
                 any_agent::tool::execution_policy::ExecutionPolicyHandle::new(Policy { denied }),
             )
-            .with_exposure(ToolExposure::NestedOnly { parallel: true });
-        let tool = pl_tool::lua::LuaTool::new();
-        let exec = prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
-            .unwrap()
-            .attach(ToolHandle::new(tool))
-            .with_nested_calls()
-            .foreground();
-        thread.register_tools(vec![child, exec]).await.unwrap();
+            .with_exposure(ToolExposure::Program { parallel: true });
+        thread.register_tools(lua_tools([child])).await.unwrap();
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
             thread.run_turn(host::turn("turn")),
@@ -338,10 +332,7 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
             "cold reads must not replay tools"
         );
         let resumed = AgentHost::restore_current(current, None).unwrap();
-        resumed
-            .register_tools(vec![lua_registration()])
-            .await
-            .unwrap();
+        resumed.register_tools(lua_tools([])).await.unwrap();
         resumed.flush().await.unwrap();
         resumed.close().await.unwrap();
         assert_eq!(
@@ -352,13 +343,118 @@ async fn real_thread_retains_nested_originals_without_putting_them_into_model_hi
     }
 }
 
-fn lua_registration() -> any_agent::tool::opaque::Registration {
-    let tool = pl_tool::lua::LuaTool::new();
-    prepare_registration("run_code", tool.definition(), ToolCallPolicy::DirectOnly)
+fn lua_tools(
+    business_tools: impl IntoIterator<Item = any_agent::tool::opaque::Registration>,
+) -> Vec<any_agent::tool::opaque::Registration> {
+    host::native_tools(pl_tool::lua::LuaTool::new(), business_tools)
+}
+
+#[tokio::test]
+async fn run_code_validates_submission_before_admission_and_reports_compile_failure_afterward() {
+    let mut calls = [
+        json!({"code":" \n\t"}),
+        json!({"code":"return 1","args":[]}),
+        json!({"code":"return 1","wakeIntervalMs":0}),
+        json!({"code":"return 1","wakeIntervalMs":-2}),
+        json!({"code":"return 1","wakeIntervalMs":null}),
+        json!({"code":"return 1","timeoutMs":0}),
+        json!({"code":"return 1","timeoutMs":9_007_199_254_740_992_u64}),
+        json!({"code":"return 1","maxOutputBytes":0}),
+        json!({"code":"return 1","background":true}),
+    ]
+    .map(|args| ("run_code".into(), args.to_string()))
+    .into_iter()
+    .collect::<std::collections::VecDeque<_>>();
+    let invalid_count = calls.len();
+    calls.push_back((
+        "run_code".into(),
+        json!({"code":"local =", "wakeIntervalMs":-1, "timeoutMs":5000, "maxOutputBytes":2048})
+            .to_string(),
+    ));
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let thread = AgentHost::start(
+        "lua-validation".into(),
+        DynModelSession::new(host::Calls {
+            calls,
+            requests: requests.clone(),
+        }),
+    )
+    .unwrap();
+    thread.register_tools(lua_tools([])).await.unwrap();
+    let mut turn = host::turn("validation");
+    turn.max_model_steps =
+        any_agent::thread::ModelStepLimit::Limited((invalid_count as u32 + 2).try_into().unwrap());
+    tokio::time::timeout(Duration::from_secs(10), thread.run_turn(turn))
+        .await
         .unwrap()
-        .attach(ToolHandle::new(tool))
-        .with_nested_calls()
-        .foreground()
+        .unwrap();
+    let snapshot = thread.snapshot();
+    let effects = thread.effects().await.unwrap();
+    thread.close().await.unwrap();
+
+    let context = &snapshot.context;
+    let receipts = crate::program_evidence::program_receipts(context);
+    assert_eq!(receipts.len(), invalid_count + 1);
+    for (call_id, rejection) in &receipts[..invalid_count] {
+        assert_eq!(rejection["notStarted"], true, "{call_id}: {rejection}");
+        assert!(rejection["error"]["message"].as_str().is_some());
+    }
+    let (call_id, receipt) = &receipts[invalid_count];
+    let id = receipt["id"].as_str().unwrap();
+    assert_eq!(*receipt, json!({"id":id,"status":"running"}));
+    let program_ids: std::collections::BTreeSet<_> = effects
+        .iter()
+        .flat_map(|effect| effect.tasks.iter())
+        .filter(|task| task.kind == any_agent::thread::task::TaskKind::Program)
+        .map(|task| task.id.as_str())
+        .collect();
+    assert_eq!(program_ids, [id].into());
+    let [report]: [_; 1] = crate::program_evidence::program_reports(context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.source_id, id);
+    assert_eq!(report.event["resultRef"], id);
+    assert_eq!(report.event["status"], "failed");
+    let delivery = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .find(|delivery| delivery.call_id == *call_id)
+        .unwrap();
+    assert!(matches!(
+        delivery.outcome,
+        any_agent::thread::ToolOutcome::Failed(_)
+    ));
+    assert!(
+        delivery.output.data().unwrap()["error"]
+            .as_str()
+            .unwrap()
+            .contains("syntax")
+    );
+
+    let requests = requests.lock().unwrap();
+    let definition = &requests[0]
+        .tools
+        .iter()
+        .find(|tool| tool.tool_id == "run_code")
+        .unwrap()
+        .definition;
+    let pl_agent_tool::InputFormat::JsonSchema(input) = definition.input() else {
+        panic!("run_code needs a JSON object declaration");
+    };
+    assert_eq!(input["required"], json!(["code"]));
+    assert_eq!(input["additionalProperties"], false);
+    let properties = &input["properties"];
+    assert_eq!(properties.as_object().unwrap().len(), 5);
+    assert_eq!(properties["args"]["type"], "object");
+    assert_eq!(properties["wakeIntervalMs"]["default"], 300_000);
+    assert_eq!(properties["wakeIntervalMs"]["not"], json!({"const":0}));
+    assert_eq!(properties["timeoutMs"]["minimum"], 1);
+    assert!(properties["timeoutMs"].get("default").is_none());
+    assert_eq!(properties["maxOutputBytes"]["default"], 32_768);
+    assert_eq!(
+        definition.output_schema().unwrap()["required"],
+        json!(["id", "status"])
+    );
 }
 
 struct CatalogQuery {
@@ -456,12 +552,11 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
                 result,
                 search_barrier,
             }))
-            .with_exposure(ToolExposure::NestedOnly { parallel })
+            .with_exposure(ToolExposure::Program { parallel })
     };
     let selected_ids = json!(["shared-item", "west-item", "east-item"]);
     thread
-        .register_tools(vec![
-            lua_registration(),
+        .register_tools(lua_tools([
             query(
                 "search_east",
                 json!({"category":"books"}),
@@ -487,7 +582,7 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
                 json!({"revision":"catalog-v2","raw":"DETAIL_INTERMEDIATE"}),
                 None,
             ),
-        ])
+        ]))
         .await
         .unwrap();
     let turn = tokio::time::timeout(
@@ -500,30 +595,27 @@ async fn one_exec_overlaps_catalog_searches_and_queries_the_selected_ids() {
 
     let requests = requests.lock().unwrap();
     let [_, continuation] = requests.as_slice() else {
-        panic!("expected one exec followed by a model continuation");
+        panic!("expected one program followed by its completion wake");
     };
-    let results: Vec<_> = continuation
-        .context
-        .records
-        .iter()
-        .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
-        .collect();
-    let [result] = results.as_slice() else {
-        panic!("only the exec result should reach the model: {results:?}");
-    };
-    assert!(
-        matches!(&result.source, ContextSource::ToolResult { tool_id, .. } if tool_id == "run_code")
-    );
-    let [ContextContent::Text { text }] = result.content.as_slice() else {
-        panic!("expected selected JSON text: {:?}", result.content);
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&continuation.context)
+        .try_into()
+        .unwrap();
+    let id = receipt["id"].as_str().unwrap();
+    assert_eq!(receipt, json!({"id":id,"status":"running"}));
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&continuation.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.source_id, id);
+    assert_eq!(report.event["id"], id);
+    assert_eq!(report.event["resultRef"], id);
+    assert_eq!(report.event["kind"], "program");
+    assert_eq!(report.event["status"], "succeeded");
+    let [ContextContent::Text { text }] = report.content else {
+        panic!("expected selected JSON text: {:?}", report.content);
     };
     assert_eq!(
         serde_json::from_str::<Value>(text).unwrap_or_else(|error| panic!("{error}: {text}")),
         json!({"ids":selected_ids,"revision":"catalog-v2"})
-    );
-    assert_eq!(
-        result.tool_data.as_value(),
-        Some(&json!({"output":text.as_ref(),"error":null}))
     );
     assert!(
         !serde_json::to_string(&continuation.context)
@@ -538,7 +630,11 @@ async fn real_thread_admits_more_than_256_children_under_ordinary_owner_governan
     let model = host::Calls {
         calls: std::collections::VecDeque::from([(
             "run_code".into(),
-            json!({"code":"for i=1,257 do tools.child({n=7}) end; return 'done'"}).to_string(),
+            json!({
+                "code":"for i=1,257 do tools.child({n=7}) end; return 'done'",
+                "wakeIntervalMs":-1,
+            })
+            .to_string(),
         )]),
         requests: Default::default(),
     };
@@ -556,14 +652,15 @@ async fn real_thread_admits_more_than_256_children_under_ordinary_owner_governan
             fail: false,
         }))
         .with_extension_updates()
-        .with_exposure(ToolExposure::NestedOnly { parallel: false });
+        .with_exposure(ToolExposure::Program { parallel: false });
     assert!(child.permits_nesting());
-    thread
-        .register_tools(vec![lua_registration(), child])
-        .await
-        .unwrap();
-    thread.run_turn(host::turn("many-children")).await.unwrap();
+    thread.register_tools(lua_tools([child])).await.unwrap();
+    let turn = thread.run_turn(host::turn("many-children")).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 257);
+    assert_eq!(
+        turn.model_steps, 2,
+        "one submission and one terminal report"
+    );
     thread.close().await.unwrap();
 }
 
@@ -590,20 +687,6 @@ impl Tool for DiscoveryProbe {
     }
 }
 
-fn discovery_registration() -> any_agent::tool::opaque::Registration {
-    let discover = pl_tool::discover_tools::DiscoverTools::prepare().unwrap();
-    prepare_registration(
-        "discover_tools",
-        discover.definition(),
-        ToolCallPolicy::DirectOnly,
-    )
-    .unwrap()
-    .attach(ToolHandle::new(
-        discover.attach(pl_tool::discover_tools::DiscoverTools),
-    ))
-    .with_tool_discovery()
-}
-
 fn discovery_probe(
     id: &str,
     definition: ToolDefinition,
@@ -617,7 +700,6 @@ fn discovery_probe(
             calls: calls.clone(),
         }))
         .with_exposure(exposure)
-        .deferred()
 }
 
 const RESPONSES: Protocol = Protocol::ResponsesHttp;
@@ -634,6 +716,45 @@ fn response_call(id: &str, name: &str, input: Value) -> Reply {
             arguments: input.to_string(),
         }],
     ))
+}
+
+fn assert_program_wire_delivery(body: &Value, provider_call_id: &str, expected: &str) {
+    let items = body["input"].as_array().unwrap();
+    let outputs: Vec<_> = items
+        .iter()
+        .filter(|item| {
+            item["type"] == "function_call_output" && item["call_id"] == provider_call_id
+        })
+        .collect();
+    let [output] = outputs.as_slice() else {
+        panic!("expected one submission receipt for {provider_call_id}: {outputs:?}");
+    };
+    let receipt: Value = serde_json::from_str(
+        &pl_provider_fixture::responses_output_text(&output["output"]).unwrap(),
+    )
+    .unwrap();
+    let id = receipt["id"].as_str().unwrap();
+    assert!(!id.is_empty());
+    assert_eq!(receipt, json!({"id":id,"status":"running"}));
+    let completions = items
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .filter_map(|item| item["content"].as_array())
+        .filter(|parts| {
+            let Some(text) = parts.first().and_then(|part| part["text"].as_str()) else {
+                return false;
+            };
+            serde_json::from_str::<Value>(text)
+                .is_ok_and(|event| event["event"] == "task_completed" && event["id"] == id)
+        })
+        .collect::<Vec<_>>();
+    let [parts] = completions.as_slice() else {
+        panic!("expected one terminal user message for {id}: {completions:?}");
+    };
+    let event: Value = serde_json::from_str(parts[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(event["resultRef"], id);
+    assert_eq!(event["status"], "succeeded");
+    assert_eq!(parts[1]["text"], expected);
 }
 
 async fn discovery_thread(fixture: &FixtureServer) -> AgentHost {
@@ -668,14 +789,6 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
     let output = json!({"title":"GeneratedOutput", "description":"Original JSON text",
         "anyOf":[{"type":"string","minLength":1,"examples":["example"]},{"enum":[literal]}],
     });
-    let projected_input = json!({
-        "type":"object", "required":["n"], "additionalProperties":false,
-        "properties":{"n":{"$ref":"#/$defs/Number"},"hint":{"const":literal}},
-        "$defs":{"Number":{"type":"integer","minimum":1}},
-    });
-    let projected_output = json!({"description":"Original JSON text",
-        "anyOf":[{"type":"string","minLength":1},{"enum":[literal]}],
-    });
     let description = format!("{}\nDetailed author guidance", "读".repeat(135));
     let mut first_requests = Vec::new();
     for family_size in [1, 100] {
@@ -695,28 +808,27 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             Step::tool_output(
                 RESPONSES,
                 "search",
-                "candidates",
+                "nextCursor",
                 1,
                 response_call(
                     "probe",
                     "run_code",
                     json!({"code":r#"
-                    local ok, err = pcall(mcp.call, "mcp__fixture__read", args_json)
-                    assert(not ok and tostring(err):find("frozen bindings", 1, true))
-                    return "hidden before selection"
-                "#}),
+                    assert(json.decode(mcp.call("mcp__fixture__read", args_json)) == '{"n":6}')
+                    assert(not pcall(function() tools.discover_tools({}) end))
+                    return "available before discovery"
+                "#, "args": {"n":6}}),
                 ),
             ),
-            Step::tool_output(
+            Step::delivery(
                 RESPONSES,
-                "probe",
-                "hidden before selection",
+                "task_completed",
                 2,
                 response_call(
                     "select",
                     "discover_tools",
                     json!({"ids":[
-                        "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "fixture.status"
+                        "fixture.write", "fixture.read", "fixture.write", "Fixture.read", "discover_tools"
                     ]}),
                 ),
             ),
@@ -731,12 +843,12 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                     json!({"code":r#"
                     assert(json.decode(mcp.call("mcp__fixture__write", raw_args.first)) == '{"n":7}')
                     assert(json.decode(mcp.call("mcp__fixture__read", raw_args.second)) == '{"n":8}')
-                    assert(not pcall(mcp.call, "mcp__fixture__spare_02", raw_args.first))
-                    return "both selected tools ran"
+                    assert(json.decode(mcp.call("mcp__fixture__spare_02", raw_args.first)) == '{"n":7}')
+                    return "selected and unselected tools ran"
                 "#, "args":{"first":{"n":7},"second":{"n":8}}}),
                 ),
             ),
-            Step::tool_output(RESPONSES, "run", "both selected tools ran", 4, done()),
+            Step::delivery(RESPONSES, "task_completed", 4, done()),
         ];
         if !exercise_discovery {
             steps.truncate(1);
@@ -745,16 +857,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let fixture = FixtureServer::start(steps).await.unwrap();
         let thread = discovery_thread(&fixture).await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let mut registrations = vec![
-            lua_registration(),
-            discovery_registration(),
-            discovery_probe(
-                "fixture.status",
-                ToolDefinition::json("fixture_status", "Read the status", input.clone()).unwrap(),
-                ToolExposure::TopLevelOnly,
-                &calls,
-            ),
-        ];
+        let mut registrations = lua_tools([]);
         for index in 0..family_size {
             let name = match index {
                 0 => "read".into(),
@@ -769,7 +872,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             registrations.push(discovery_probe(
                 &format!("fixture.{name}"),
                 definition,
-                ToolExposure::NestedOnly {
+                ToolExposure::Program {
                     parallel: index == 0,
                 },
                 &calls,
@@ -778,16 +881,16 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         thread.register_tools(registrations).await.unwrap();
         let mut turn = host::turn("discover");
         turn.max_model_steps = any_agent::thread::ModelStepLimit::Limited(5.try_into().unwrap());
-        thread.run_turn(turn).await.unwrap();
-        let snapshot = thread.snapshot();
+        let result = thread.run_turn(turn).await;
         let effects = thread.effects().await.unwrap();
         thread.close().await.unwrap();
         let requests = fixture.finish().await.unwrap();
+        result.unwrap();
         assert_eq!(requests.len(), step_count);
         let tools = &requests[0].body["tools"];
         let count = tools.as_array().unwrap().len();
         let bytes = serde_json::to_vec(tools).unwrap();
-        assert_eq!(count, 2);
+        assert_eq!(count, 3);
         eprintln!(
             "MCP family size {family_size}: first request tools = {count}, compact JSON = {} B",
             bytes.len()
@@ -797,7 +900,13 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             assert_eq!(calls.load(Ordering::SeqCst), 0);
             continue;
         }
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_program_wire_delivery(&requests[2].body, "probe", "available before discovery");
+        assert_program_wire_delivery(
+            &requests[4].body,
+            "run",
+            "selected and unselected tools ran",
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 4);
         let receipts: Vec<_> = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
@@ -807,45 +916,32 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
         let [search, selection] = receipts.as_slice() else {
             panic!("unexpected discovery receipts")
         };
-        assert_eq!(search["truncated"], true);
-        let candidates = search["candidates"].as_array().unwrap();
+        assert!(search["nextCursor"].as_str().is_some());
+        let candidates = search["tools"].as_array().unwrap();
         assert_eq!(candidates.len(), 20);
         assert_eq!(
             candidates[0],
-            json!({"id":"fixture.read","summary":format!("{}…", "读".repeat(120))})
+            json!({"id":"fixture.read","name":"mcp__fixture__read","summary":format!("{}…", "读".repeat(120))})
         );
-        assert_eq!(selection["unavailableIds"], json!(["Fixture.read"]));
+        assert_eq!(
+            selection["unavailableIds"],
+            json!(["Fixture.read", "discover_tools"])
+        );
         let tools = selection["tools"].as_array().unwrap();
         assert_eq!(
             tools
                 .iter()
                 .map(|tool| tool["id"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["fixture.write", "fixture.read", "fixture.status"]
+            ["fixture.write", "fixture.read"]
         );
         assert_eq!(
-            tools[0]["lua"],
-            json!({"call":"mcp.call(\"mcp__fixture__write\", json_text)",
-            "parallel":false,"input":{"kind":"json","schema":projected_input},
-            "outputSchema":projected_output})
+            tools[0],
+            json!({"id":"fixture.write", "name":"mcp__fixture__write", "description":description,
+            "call":"mcp.call(\"mcp__fixture__write\", json_text)", "execution":"awaited",
+            "parallel":false,"input":{"kind":"json","schema":input},"outputSchema":output})
         );
-        assert_eq!(tools[1]["lua"]["parallel"], true);
-        assert_eq!(
-            tools[2],
-            json!({"id":"fixture.status","name":"fixture_status",
-            "description":"Read the status","topLevel":true})
-        );
-        let authored = &snapshot
-            .discovered_tools
-            .iter()
-            .find(|tool| tool.tool_id == "fixture.write")
-            .unwrap()
-            .definition;
-        assert_eq!(
-            authored.input(),
-            &pl_agent_tool::InputFormat::JsonSchema(input.clone())
-        );
-        assert_eq!(authored.output_schema(), Some(&output));
+        assert_eq!(tools[1]["parallel"], true);
         let delivered = requests[3].body["input"]
             .as_array()
             .unwrap()
@@ -858,7 +954,7 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
             *selection
         );
         let mut exec_declaration = None;
-        for (step, request) in requests.iter().enumerate() {
+        for request in &requests {
             let tools = request.body["tools"].as_array().unwrap();
             assert!(
                 tools
@@ -874,21 +970,17 @@ async fn discovery_delivers_only_selected_guides_and_keeps_the_wire_declaration_
                 exec_declaration.get_or_insert_with(|| bytes.clone()),
                 &bytes
             );
-            let status = tools.iter().find(|tool| tool["name"] == "fixture_status");
-            assert_eq!(status.is_some(), step >= 3);
-            if let Some(status) = status {
-                assert_eq!(
-                    status["parameters"]["properties"]["n"],
-                    input["properties"]["n"]
-                );
-            }
+            assert!(tools.iter().all(|tool| matches!(
+                tool["name"].as_str(),
+                Some("run_code" | "discover_tools" | "task")
+            )));
         }
     }
     assert_eq!(first_requests[0], first_requests[1]);
 }
 
 #[tokio::test]
-async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry_points() {
+async fn discovery_can_repeat_after_compaction_and_revoked_guidance_cannot_be_used() {
     use any_agent::thread::{ContextReplacementReason, ReplaceContext};
     use any_agent::tool::opaque::ToolAuthorization;
 
@@ -905,7 +997,7 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
                 assert(not ok and tostring(err):find("frozen bindings", 1, true))
                 return "stale guidance denied""#,
         }))),
-        Step::tool_output(RESPONSES, "stale", "stale guidance denied", 6, done("denied")),
+        Step::delivery(RESPONSES, "task_completed", 6, done("denied")),
     ]).await.unwrap();
     let thread = discovery_thread(&fixture).await;
     let authorization = ToolAuthorization::unique();
@@ -914,14 +1006,11 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
         "edit",
         ToolDefinition::grammar("edit_text", "Edit authored text", "lark", "start: \"edit\"")
             .unwrap(),
-        ToolExposure::Dual { parallel: false },
+        ToolExposure::Program { parallel: false },
         &calls,
     )
     .with_authorization(authorization.clone());
-    thread
-        .register_tools(vec![lua_registration(), discovery_registration(), editor])
-        .await
-        .unwrap();
+    thread.register_tools(lua_tools([editor])).await.unwrap();
 
     thread.run_turn(host::turn("first")).await.unwrap();
     thread
@@ -952,15 +1041,17 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
     assert_eq!(
         first["tools"][0],
         json!({
-            "id":"edit", "name":"edit_text", "description":"Edit authored text", "topLevel":true,
-            "lua":{"call":"tools[\"edit_text\"](text)","parallel":false,
-                "input":{"kind":"grammar","syntax":"lark","definition":"start: \"edit\""}},
+            "id":"edit", "name":"edit_text", "description":"Edit authored text",
+            "call":"tools[\"edit_text\"](text)","parallel":false,"execution":"awaited",
+            "input":{"kind":"grammar","syntax":"lark","definition":"start: \"edit\""},
+            "outputSchema":null,
         })
     );
     assert_eq!(revoked, &json!({"tools":[],"unavailableIds":["edit"]}));
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     thread.close().await.unwrap();
     let requests = fixture.finish().await.unwrap();
+    assert_program_wire_delivery(&requests[6].body, "stale", "stale guidance denied");
     let has_editor = |step: usize| {
         requests[step].body["tools"]
             .as_array()
@@ -968,10 +1059,7 @@ async fn discovery_can_repeat_after_compaction_and_revocation_removes_both_entry
             .iter()
             .any(|tool| tool["name"] == "edit_text")
     };
-    assert!(has_editor(1));
-    assert!(has_editor(2));
-    assert!(!has_editor(4));
-    assert!(!has_editor(5));
+    assert!((0..requests.len()).all(|step| !has_editor(step)));
     assert!(
         !requests[2].body["input"]
             .to_string()
@@ -1000,7 +1088,7 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
                 replacement: None,
                 facts: request.current_facts.to_vec(),
                 mutations: vec![],
-                excluded_tool_ids: vec!["scope_direct".into(), "scope_deferred".into()],
+                excluded_tool_ids: vec!["scope_private".into(), "scope_excluded".into()],
             }
         }
     }
@@ -1040,17 +1128,17 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
                 calls: [
                     (
                         "discover_tools".into(),
-                        json!({"query":"scope_"}).to_string(),
+                        json!({"ids":["scope_added_later","scope_revoked","scope_visible"]}).to_string(),
                     ),
                     (
                         "discover_tools".into(),
-                        json!({"ids":["scope_direct","scope_deferred","scope_revoked","scope_visible"]})
+                        json!({"ids":["scope_private","scope_excluded","scope_revoked","scope_visible"]})
                             .to_string(),
                     ),
                     (
                         "run_code".into(),
                         json!({"code": r#"
-                    for _, name in ipairs({"scope_direct", "scope_deferred"}) do
+                    for _, name in ipairs({"scope_private", "scope_excluded"}) do
                         assert(not pcall(function() return tools[name]({}) end))
                     end
                     assert(tools.scope_visible({}) == '{}')
@@ -1073,30 +1161,20 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
         discovery_probe(
             id,
             ToolDefinition::json(id, description, json!({"type":"object"})).unwrap(),
-            ToolExposure::Dual { parallel: false },
+            ToolExposure::Program { parallel: false },
             calls,
         )
     };
     let registrations = || {
-        vec![
-            discovery_registration(),
-            lua_registration(),
-            make_tool("scope_direct", "Excluded direct guidance", &excluded_calls),
-            make_tool(
-                "scope_deferred",
-                "Excluded deferred guidance",
-                &excluded_calls,
-            ),
+        lua_tools([
+            make_tool("scope_private", "Private guidance", &excluded_calls),
+            make_tool("scope_excluded", "Excluded guidance", &excluded_calls),
             make_tool("scope_revoked", "Revoked guidance", &excluded_calls)
                 .with_authorization(authorization.clone()),
             make_tool("scope_visible", "Visible guidance", &visible_calls),
-        ]
+        ])
     };
     thread.register_tools(registrations()).await.unwrap();
-    thread
-        .reveal_tools(vec!["scope_direct".into()])
-        .await
-        .unwrap();
     thread
         .set_context_preparation(Some(ContextPreparer::new(Restricted)))
         .await
@@ -1131,11 +1209,11 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     };
     assert_eq!(
         **search,
-        json!({"candidates":[{"id":"scope_visible","summary":"Visible guidance"}],"truncated":false})
+        json!({"tools":[selection["tools"][0].clone()],"unavailableIds":["scope_added_later","scope_revoked"]})
     );
     assert_eq!(
         selection["unavailableIds"],
-        json!(["scope_direct", "scope_deferred", "scope_revoked"])
+        json!(["scope_private", "scope_excluded", "scope_revoked"])
     );
     assert_eq!(selection["tools"].as_array().unwrap().len(), 1);
     assert_eq!(selection["tools"][0]["id"], "scope_visible");
@@ -1151,18 +1229,12 @@ async fn discovery_uses_the_originating_requests_exclusions_and_catalog() {
     );
     assert_eq!(visible_calls.load(Ordering::SeqCst), 1);
     assert_eq!(excluded_calls.load(Ordering::SeqCst), 0);
-    assert!(
-        thread
-            .snapshot()
-            .discovered_tools
-            .iter()
-            .all(|tool| tool.tool_id != "scope_deferred")
-    );
     assert!(requests.lock().unwrap().iter().all(|request| {
-        request
-            .tools
-            .iter()
-            .all(|tool| !matches!(tool.tool_id.as_str(), "scope_direct" | "scope_deferred"))
+        request.tools.iter().map(|tool| tool.tool_id.as_str()).eq([
+            "discover_tools",
+            "run_code",
+            "task",
+        ])
     }));
     thread.close().await.unwrap();
 }
@@ -1204,6 +1276,163 @@ impl Tool for Gate {
 }
 
 #[tokio::test]
+async fn running_lua_tick_contains_bounded_print_tail_and_one_terminal() {
+    use any_agent::{
+        context::{AgentMessageKind, ContextSource},
+        thread::task::TaskStatus,
+    };
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let definition =
+        ToolDefinition::json("gate", "Hold the program", json!({"type":"object"})).unwrap();
+    let gate = prepare_registration("gate", &definition, ToolCallPolicy::DirectOnly)
+        .unwrap()
+        .attach(ToolHandle::new(Gate {
+            definition,
+            entered: entered.clone(),
+            release: release.clone(),
+            exited: Default::default(),
+        }))
+        .with_exposure(ToolExposure::Program { parallel: false });
+    let script = r#"
+        print("discarded head")
+        for i = 1, 100 do print(string.rep("界", 30)) end
+        print('ready' .. string.char(0) .. '"')
+        tools.gate({})
+        return "finished"
+    "#;
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let thread = AgentHost::start(
+        "lua-tick-preview".into(),
+        DynModelSession::new(host::Calls {
+            calls: [(
+                "run_code".into(),
+                json!({"code":script,"maxOutputBytes":32}).to_string(),
+            )]
+            .into(),
+            requests: requests.clone(),
+        }),
+    )
+    .unwrap();
+    thread.register_tools(lua_tools([gate])).await.unwrap();
+    let mut snapshots = thread.subscribe();
+    let runner = tokio::spawn({
+        let thread = thread.clone();
+        async move { thread.run_turn(host::turn("lua tick preview")).await }
+    });
+    let observed = tokio::time::timeout(Duration::from_secs(5), async {
+        entered.notified().await;
+        loop {
+            let snapshot = snapshots.next().await.expect("live Thread");
+            if let Some((_, receipt)) =
+                crate::program_evidence::program_receipts(&snapshot.context).first()
+            {
+                let id = receipt["id"].as_str().unwrap();
+                if let Some(progress) = snapshot.tool_progress.get(id) {
+                    assert_eq!(progress.version(), 1, "coalesce the print burst");
+                    assert_eq!(snapshot.tasks[id].status, TaskStatus::Running);
+                    break id.to_owned();
+                }
+            }
+        }
+    })
+    .await;
+    if observed.is_err() {
+        release.notify_one();
+        thread.close().await.unwrap();
+    }
+    let id = observed.expect("live Lua prints must reach the Program's Owner progress");
+    assert_eq!(
+        requests.lock().unwrap().len(),
+        1,
+        "progress cannot wake a Step"
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(120)).await;
+    assert_eq!(requests.lock().unwrap().len(), 1, "no Step before the tick");
+    tokio::time::advance(Duration::from_secs(180)).await;
+    tokio::time::resume();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = snapshots.next().await.expect("live Thread");
+            if snapshot.consumed_messages != 0 && requests.lock().unwrap().len() == 2 {
+                break;
+            }
+        }
+    })
+    .await
+    .expect("default deadline must wake one Step");
+    assert_eq!(thread.snapshot().tasks[&id].status, TaskStatus::Running);
+    {
+        let requests = requests.lock().unwrap();
+        let tick_context = &requests[1].context;
+        let ticks = tick_context
+            .records
+            .iter()
+            .filter_map(|record| match (&record.source, record.content.as_slice()) {
+                (
+                    ContextSource::AgentMessage {
+                        source_id,
+                        purpose: AgentMessageKind::Report,
+                    },
+                    [ContextContent::Text { text }],
+                ) if source_id == &id => Some(text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [text] = ticks.as_slice() else {
+            panic!("expected a single running tick for {id}: {ticks:?}");
+        };
+        assert!(text.len() <= 4096);
+        let tick: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(tick["event"], "task_tick");
+        assert_eq!(tick["id"], id);
+        assert_eq!(tick["status"], "running");
+        assert_eq!(tick["output"], "界".repeat(7) + "\nready\0\"\n");
+        assert_eq!(tick["activeTools"][0]["name"], "gate");
+        assert!(crate::program_evidence::program_reports(tick_context).is_empty());
+    }
+
+    release.notify_one();
+    let completion = tokio::time::timeout(Duration::from_secs(5), runner)
+        .await
+        .expect("Lua must finish after the gate releases")
+        .unwrap()
+        .unwrap();
+    assert_eq!(completion.model_steps, 3);
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(600)).await;
+    {
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "completion retires the tick clock");
+        let reports = crate::program_evidence::program_reports(&requests[2].context);
+        let [terminal] = reports.as_slice() else {
+            panic!("expected exactly one Program terminal report: {reports:?}");
+        };
+        assert_eq!(terminal.event["id"], id);
+        assert_eq!(terminal.event["status"], "succeeded");
+    }
+    let effects = thread.effects().await.unwrap();
+    let deliveries = effects
+        .iter()
+        .flat_map(|effect| effect.deliveries.iter())
+        .filter(|delivery| delivery.tool_id == "run_code")
+        .collect::<Vec<_>>();
+    let [delivery] = deliveries.as_slice() else {
+        panic!("expected exactly one committed Program result");
+    };
+    let full_output = format!(
+        "discarded head\n{}ready\0\"\nfinished",
+        ("界".repeat(30) + "\n").repeat(100)
+    );
+    assert_eq!(delivery.output.data().unwrap()["output"], full_output);
+    assert!(!thread.snapshot().tool_progress.contains_key(&id));
+    thread.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     use any_agent::thread::{ToolOutcome, task::TaskStatus};
     use std::time::Duration;
@@ -1219,7 +1448,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
             release: Default::default(),
             exited: Default::default(),
         }))
-        .with_exposure(ToolExposure::NestedOnly { parallel: false });
+        .with_exposure(ToolExposure::Program { parallel: false });
     let code = "local ok, err=pcall(tools.gate, {}); assert(not ok and err.message:find('cancelled',1,true)); assert(err.output.observed); return 'parent continued'";
     let thread = AgentHost::start(
         "lua-cancelled-media".into(),
@@ -1229,10 +1458,7 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
         }),
     )
     .unwrap();
-    thread
-        .register_tools(vec![lua_registration(), gate])
-        .await
-        .unwrap();
+    thread.register_tools(lua_tools([gate])).await.unwrap();
     let mut snapshots = thread.subscribe();
     let runner = tokio::spawn({
         let thread = thread.clone();
@@ -1256,6 +1482,17 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
         thread.close().await.unwrap();
     }
     let task_id = observed.unwrap().unwrap();
+    let waiting = thread.snapshot();
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&waiting.context)
+        .try_into()
+        .unwrap();
+    let program_id = receipt["id"].as_str().unwrap();
+    assert_eq!(receipt["status"], "running");
+    assert!(crate::program_evidence::program_reports(&waiting.context).is_empty());
+    assert_eq!(
+        waiting.tasks[&task_id].origin_program_id.as_deref(),
+        Some(program_id)
+    );
     assert_eq!(
         thread.cancel_task(task_id).await.unwrap(),
         any_agent::tool::task::TaskCancellationReceipt::Requested
@@ -1283,6 +1520,12 @@ async fn lua_catches_nested_cancellation_without_delivering_the_child_media() {
     assert!(child.delivered_context.is_empty());
     assert!(matches!(parent.outcome, ToolOutcome::Succeeded));
     assert_eq!(parent.output.data().unwrap()["output"], "parent continued");
+    let finished_context = thread.snapshot().context;
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&finished_context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.source_id, program_id);
+    assert_eq!(report.event["status"], "succeeded");
     assert!(
         parent
             .output
@@ -1323,7 +1566,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
                 release: release.clone(),
                 exited: exited.clone(),
             }))
-            .with_exposure(ToolExposure::NestedOnly { parallel: false });
+            .with_exposure(ToolExposure::Program { parallel: false });
         let definition =
             ToolDefinition::json("child", "Revocable child", json!({"type":"object"})).unwrap();
         let authority = any_agent::tool::opaque::ToolAuthorization::unique();
@@ -1335,9 +1578,9 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
                 fail: false,
             }))
             .with_authorization(authority.clone())
-            .with_exposure(ToolExposure::NestedOnly { parallel: true });
+            .with_exposure(ToolExposure::Program { parallel: true });
         thread
-            .register_tools(vec![lua_registration(), gate, child])
+            .register_tools(lua_tools([gate, child]))
             .await
             .unwrap();
         let runner = tokio::spawn({
@@ -1357,10 +1600,7 @@ async fn revocation_during_a_program_prevents_the_next_frozen_child_and_close_jo
             if mode == 0 {
                 authority.revoke();
             } else {
-                thread
-                    .register_tools(vec![lua_registration()])
-                    .await
-                    .unwrap();
+                thread.register_tools(lua_tools([])).await.unwrap();
             }
             release.notify_one();
             tokio::time::timeout(std::time::Duration::from_secs(5), runner)

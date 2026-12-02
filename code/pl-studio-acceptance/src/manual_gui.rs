@@ -3820,17 +3820,6 @@ fn statistics_db_counts(home: &Path) -> Result<StatisticsDbCounts> {
     })
 }
 
-/// Non-optional steps in the realtime fixture script.
-///
-/// The fixture only verifies after every one of them is consumed, so a
-/// successful run accepts at least this many requests; the count also fails the
-/// journey if the script silently stops exercising the realtime states. A tool
-/// command is more than one request: the assistant `exec` call, the scripted
-/// model's supported `wait` on the task receipt, and the step that observes the
-/// delivered result (the two parallel commands add one extra `wait` for the
-/// still-running task). The host-cwd command uses the product's fixed full-access policy.
-const REALTIME_REQUIRED_STEPS: usize = 15;
-
 /// Fixed plain-fmt fragment of the §24.3 producer credit-wait diagnostic line.
 ///
 /// The GUI's tracing subscriber prints with `with_target(true)`, so every real
@@ -4313,12 +4302,23 @@ fn run_realtime_scenario(context: &RealtimeScenario<'_>, mut fixture: OwnedProce
             "humanVerdict": "pending",
         }))?,
     )?;
+    // The fixture's successful exit verifies consumption of every required step.
+    // Its host cwd affects the expected payload, while the scope fixes the step sequence.
+    let required = pl_provider_fixture::gui_realtime_script(
+        "fixture-host-cwd",
+        None,
+        pl_provider_fixture::RealtimeScope::Full,
+    )
+    .iter()
+    .filter(|step| !step.optional)
+    .count();
     ensure!(
         fixture_result.is_ok_and(|status| status.success())
-            && accepted >= REALTIME_REQUIRED_STEPS
+            && accepted >= required
             && rejected == 0
             && errors == 0,
-        "realtime fixture or GUI health incomplete; human verdict pending"
+        "realtime fixture or GUI health incomplete: {accepted} accepted (at least {required} required), \
+         {rejected} rejected, {errors} GUI errors; human verdict pending"
     );
     Ok(())
 }
@@ -4868,7 +4868,22 @@ fn run_history_fault_scenario(
             release?;
             fs::write(&released_marker, "released")?;
             wait_operator_done(
-                "history-fault resume: retry-save until canResume is true, continue, confirm the deferred tool and follow-up answer each complete once, then type done.",
+                "history-fault retry-save: observe the paused state after releasing the lock, retry save until Continue is enabled, then type done before clicking Continue.",
+                &mut gui,
+                Some(&mut fixture),
+                interrupt,
+                Duration::from_secs(3_600),
+            )?;
+            let retry_status = plan_recovery_read_status(status_file)?;
+            let retry_executions = history_fault_execution_count(&project)?;
+            lock_report.as_mut().expect("lock report initialized")["afterRetryBeforeResume"] =
+                serde_json::json!({"fixture":retry_status,"physicalExecutions":retry_executions});
+            ensure!(
+                history_fault_required_consumed(retry_status)? == 2 && retry_executions == 0,
+                "retrying the save admitted execution before explicit Continue"
+            );
+            wait_operator_done(
+                "history-fault resume: click Continue, confirm the Process and the final answer each complete once, then type done.",
                 &mut gui,
                 Some(&mut fixture),
                 interrupt,
@@ -4970,7 +4985,12 @@ fn run_history_fault_scenario(
         "history writer did not commit exactly the faulted turn: {before_watermark:?} -> {:?}",
         after_state.watermark
     );
-    after_state.originals.validate()?;
+    let wire = history_fault_wire_evidence(&fs::read(requests_file)?)?;
+    after_state.originals.validate(&wire)?;
+    fs::write(
+        output.join("history-fault-task-identity.json"),
+        serde_json::to_vec_pretty(&wire)?,
+    )?;
     ensure!(
         after_state.physical_executions == 1,
         "expected exactly one physical fault-tool execution, found {}",
@@ -4998,7 +5018,9 @@ fn run_history_fault_scenario(
             )?)
         })?;
     ensure!(
-        while_originals.answers.is_empty() && while_originals.tools.is_empty(),
+        while_originals.answers.is_empty()
+            && while_originals.programs.is_empty()
+            && while_originals.processes.is_empty(),
         "fault-turn originals were durable while the exclusive lock was held"
     );
     ensure!(
@@ -5011,20 +5033,8 @@ fn run_history_fault_scenario(
     Ok(())
 }
 
-/// Plan shutdown/restart recovery acceptance journey driven by the operator runbook.
-///
-/// Three real GUI lifecycles share one isolated home and one strict fixture
-/// script. The first lifecycle submits a real `plan_submit` through the GUI and
-/// shuts the GUI down normally while the confirmation is pending; the restart
-/// proves the reopened session restores the exact Plan body, interaction and
-/// turn identity with no account request before the answer (the coordinator
-/// holds the operator on a quiet marker until the fixture counters prove it),
-/// approves, and stages the Revise branch before a second normal shutdown; the
-/// recheck restores that second pending Plan, answers Revise (which must produce
-/// a rewritten Plan confirmation with a fresh interaction identity), approves
-/// it, and proves neither answered Plan re-pops. The strict fixture script
-/// rejects any extra or duplicated model request, so the run fails closed; the
-/// human verdict stays pending either way.
+/// Reopen a checkpoint captured while its Plan Program was suspended, then exercise
+/// approval and revision in live owners. Native exit is checked in each lifecycle.
 fn run_plan_recovery_scenario(
     context: &RecoveryScenario<'_>,
     mut fixture: OwnedProcess,
@@ -5057,6 +5067,12 @@ fn run_plan_recovery_scenario(
     ];
     let project = working.join("plan-recovery-project");
     let journey = (|| -> Result<()> {
+        let script = pl_provider_fixture::gui_plan_recovery_script();
+        let phase_steps = [1, 4, 7];
+        ensure!(
+            script.iter().filter(|step| !step.optional).count() == phase_steps[2],
+            "plan-recovery needs the fixture that exercises cold activation and live decisions"
+        );
         fs::create_dir(&project)?;
         ensure!(
             Command::new("git")
@@ -5067,148 +5083,130 @@ fn run_plan_recovery_scenario(
             "failed to initialize isolated plan-recovery project"
         );
 
-        // 1. First lifecycle: submit the Approve-branch Plan, then shut the GUI
-        // down normally while the confirmation is pending.
-        let at_first_card = {
-            let mut gui = start_recovery_gui(workspace, home, &gui_logs[0].0, inspect)?;
-            let vm_url = wait_for_vm(&gui_logs[0].0, &mut gui, &mut fixture, interrupt)?;
-            wait_operator_done(
-                &format!(
-                    "plan-recovery first: open {}, submit the Approve-branch Plan, leave the confirmation pending, then type done.",
+        let cold_prompt = pl_provider_fixture::GUI_PLAN_RECOVERY_APPROVE_PROMPT;
+        let mut previous = None;
+        let mut checkpoint = None;
+        let mut history_before_cold = None;
+        for (index, phase) in ["first", "restart", "recheck"].into_iter().enumerate() {
+            let phase_output = output.join(format!("plan-recovery-{phase}"));
+            fs::create_dir(&phase_output)?;
+            let native_exit = phase_output.join("native-exit.json");
+            let mut gui = start_recovery_gui_with_exit(
+                workspace,
+                home,
+                &gui_logs[index].0,
+                inspect,
+                Some(&native_exit),
+            )?;
+            let vm_url = wait_for_vm(&gui_logs[index].0, &mut gui, &mut fixture, interrupt)?;
+            let mut evidence = serde_json::Map::new();
+            if let Some(baseline) = previous {
+                wait_operator_done(
+                    if index == 1 {
+                        "plan-recovery restart: reopen the original session and inspect the saved Plan and history without sending or approving anything, then type done."
+                    } else {
+                        "plan-recovery recheck: reopen the recovered and approved sessions, confirm neither presents an actionable old confirmation, then type done."
+                    },
+                    &mut gui,
+                    Some(&mut fixture),
+                    interrupt,
+                    Duration::from_secs(3_600),
+                )?;
+                plan_recovery_quiet_window(status_file, baseline, &mut evidence)?;
+                if index == 1 {
+                    wait_operator_done(
+                        "plan-recovery stale decision: if the saved card still offers Approve, try it once and check that the old decision is refused. Wait for the composer to become available, then type done before sending a fresh input.",
+                        &mut gui,
+                        Some(&mut fixture),
+                        interrupt,
+                        Duration::from_secs(3_600),
+                    )?;
+                    let after_stale_decision = plan_recovery_read_status(status_file)?;
+                    ensure!(
+                        after_stale_decision == baseline,
+                        "the stale Plan decision issued account requests: {baseline:?} -> {after_stale_decision:?}"
+                    );
+                    evidence.insert(
+                        "beforeFreshInput".into(),
+                        serde_json::to_value(after_stale_decision)?,
+                    );
+                }
+            }
+            let instructions = match index {
+                0 => format!(
+                    "plan-recovery first: open {}, send '{cold_prompt}', leave its confirmation pending, then type done.",
                     project.display()
                 ),
+                1 => format!(
+                    "plan-recovery restart: in the original session, send '{cold_prompt} activate' and wait for the fresh answer. In a separate session send '{cold_prompt} live', approve its live confirmation, wait for its answer, then type done."
+                ),
+                _ => format!(
+                    "plan-recovery recheck: in a new session send '{}', request a revision with feedback, approve the rewritten live Plan, wait for its answer, then type done.",
+                    pl_provider_fixture::GUI_PLAN_RECOVERY_REVISE_PROMPT
+                ),
+            };
+            wait_operator_done(
+                &instructions,
                 &mut gui,
                 Some(&mut fixture),
                 interrupt,
                 Duration::from_secs(3_600),
             )?;
-            let at_card = plan_recovery_settled_baseline(status_file)?;
-            capture(app_dir, Path::new(""), &vm_url, output, interrupt, true)?;
-            let status = wait_for_gui_exit(&mut gui, Duration::from_secs(180), "first")?;
+            let at_marker = plan_recovery_settled_baseline(status_file)?;
+            ensure!(
+                fixture_required_consumed(&script, at_marker)? == phase_steps[index],
+                "unexpected Plan recovery fixture stage at {phase}: {at_marker:?}"
+            );
+            evidence.insert("beforeShutdown".into(), serde_json::to_value(at_marker)?);
+            if index == 0 {
+                checkpoint = Some(SuspendedPlanCheckpoint::capture(home)?);
+            }
+            capture(
+                app_dir,
+                Path::new(""),
+                &vm_url,
+                &phase_output,
+                interrupt,
+                true,
+            )?;
+            let status = wait_for_gui_exit(&mut gui, Duration::from_secs(180), phase)?;
             ensure!(
                 status.success(),
-                "plan-recovery first GUI launcher exited with {status}"
+                "plan-recovery {phase} GUI launcher exited with {status}"
             );
-            at_card
-        };
-        let after_first = plan_recovery_read_status(status_file)?;
-        ensure!(
-            after_first.rejected == 0,
-            "fixture rejected a request during the first plan-recovery lifecycle: \
-             {after_first:?}"
-        );
-        ensure!(
-            after_first.total == at_first_card.total
-                && after_first.consumed_steps == at_first_card.consumed_steps,
-            "the first normal GUI shutdown issued account requests: \
-             {at_first_card:?} -> {after_first:?}"
-        );
-        fs::write(
-            output.join("plan-recovery-requests-first.json"),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "note": "baseline settled at the pending card; the normal shutdown itself added no account request",
-                "atCard": at_first_card,
-                "afterShutdown": after_first,
-            }))?,
-        )?;
-
-        // 2. Restart lifecycle: restore the pending Plan, prove the reopened
-        // window stays quiet, approve, stage the Revise branch, shut down again.
-        let at_revise_card = {
-            let mut gui = start_recovery_gui(workspace, home, &gui_logs[1].0, inspect)?;
-            let vm_url = wait_for_vm(&gui_logs[1].0, &mut gui, &mut fixture, interrupt)?;
-            wait_operator_done(
-                "plan-recovery restart: reopen the pending Plan, confirm the window stays quiet, then type done.",
-                &mut gui,
-                Some(&mut fixture),
-                interrupt,
-                Duration::from_secs(3_600),
-            )?;
-            let mut quiet_evidence = serde_json::Map::new();
-            plan_recovery_quiet_window(status_file, after_first, &mut quiet_evidence)?;
-            wait_operator_done(
-                "plan-recovery restart answer: approve, stage the Revise branch, leave the second confirmation pending, then type done.",
-                &mut gui,
-                Some(&mut fixture),
-                interrupt,
-                Duration::from_secs(3_600),
-            )?;
-            let at_card = plan_recovery_settled_baseline(status_file)?;
-            capture(app_dir, Path::new(""), &vm_url, output, interrupt, true)?;
-            let status = wait_for_gui_exit(&mut gui, Duration::from_secs(180), "restart")?;
+            require_native_exit(&native_exit, None)?;
+            let after_shutdown = plan_recovery_read_status(status_file)?;
             ensure!(
-                status.success(),
-                "plan-recovery restart GUI launcher exited with {status}"
+                after_shutdown == at_marker,
+                "plan-recovery {phase} shutdown issued account requests: {at_marker:?} -> {after_shutdown:?}"
             );
-            fs::write(
-                output.join("plan-recovery-requests-restart.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "quietBeforeAnswer": quiet_evidence,
-                    "note": "baseline settled at the second pending card; the second normal shutdown added no account request",
-                    "atReviseCard": at_card,
-                }))?,
-            )?;
-            at_card
-        };
-        let after_restart = plan_recovery_read_status(status_file)?;
-        ensure!(
-            after_restart.rejected == 0,
-            "fixture rejected a request during the restart plan-recovery lifecycle: \
-             {after_restart:?}"
-        );
-        ensure!(
-            after_restart.total == at_revise_card.total
-                && after_restart.consumed_steps == at_revise_card.consumed_steps,
-            "the second normal GUI shutdown issued account requests: \
-             {at_revise_card:?} -> {after_restart:?}"
-        );
-        if let Some(value) = serde_json::from_slice::<serde_json::Value>(&fs::read(
-            output.join("plan-recovery-requests-restart.json"),
-        )?)?
-        .as_object_mut()
-        {
-            value.insert("afterShutdown".into(), serde_json::to_value(after_restart)?);
-            fs::write(
-                output.join("plan-recovery-requests-restart.json"),
-                serde_json::to_vec_pretty(value)?,
-            )?;
-        }
-
-        // 3. Recheck lifecycle: restore the second pending Plan, answer Revise
-        // then Approve, and prove neither answered Plan re-pops.
-        {
-            let mut gui = start_recovery_gui(workspace, home, &gui_logs[2].0, inspect)?;
-            let vm_url = wait_for_vm(&gui_logs[2].0, &mut gui, &mut fixture, interrupt)?;
-            wait_operator_done(
-                "plan-recovery recheck: restore the second pending Plan, confirm the window stays quiet, then type done.",
-                &mut gui,
-                Some(&mut fixture),
-                interrupt,
-                Duration::from_secs(3_600),
-            )?;
-            let mut quiet_evidence = serde_json::Map::new();
-            plan_recovery_quiet_window(status_file, after_restart, &mut quiet_evidence)?;
-            wait_operator_done(
-                "plan-recovery recheck answer: answer Revise then Approve, confirm neither answered Plan re-pops, then type done.",
-                &mut gui,
-                Some(&mut fixture),
-                interrupt,
-                Duration::from_secs(3_600),
-            )?;
-            capture(app_dir, Path::new(""), &vm_url, output, interrupt, true)?;
-            let status = wait_for_gui_exit(&mut gui, Duration::from_secs(180), "recheck")?;
-            ensure!(
-                status.success(),
-                "plan-recovery recheck GUI launcher exited with {status}"
+            evidence.insert(
+                "afterShutdown".into(),
+                serde_json::to_value(after_shutdown)?,
             );
-            let final_status = plan_recovery_read_status(status_file)?;
+            let checkpoint = checkpoint.as_ref().context("suspended Plan checkpoint")?;
+            if index == 0 {
+                // Restore the original live checkpoint only in this isolated home, after
+                // clean native exit. This exercises cold interruption of a real suspended Program.
+                let watermark =
+                    history_lock_watermark(&checkpoint.path.with_file_name("history.sqlite"))?;
+                let head = u64::try_from(watermark.history_seq)?;
+                history_before_cold = Some(head);
+                evidence.insert("historyBeforeCold".into(), head.into());
+                fs::write(&checkpoint.path, &checkpoint.bytes)?;
+            } else {
+                evidence.insert(
+                    "interruptedPlan".into(),
+                    checkpoint.verify_interrupted(
+                        history_before_cold.context("History watermark before cold activation")?,
+                    )?,
+                );
+            }
             fs::write(
-                output.join("plan-recovery-requests-recheck.json"),
-                serde_json::to_vec_pretty(&serde_json::json!({
-                    "quietBeforeAnswer": quiet_evidence,
-                    "final": final_status,
-                }))?,
+                output.join(format!("plan-recovery-requests-{phase}.json")),
+                serde_json::to_vec_pretty(&evidence)?,
             )?;
+            previous = Some(after_shutdown);
         }
         Ok(())
     })();
@@ -5269,6 +5267,405 @@ fn run_plan_recovery_scenario(
         "plan-recovery fixture or GUI health incomplete; human verdict pending"
     );
     Ok(())
+}
+
+struct SuspendedPlanCheckpoint {
+    path: PathBuf,
+    bytes: Vec<u8>,
+    thread_id: String,
+    turn_id: String,
+    interaction_id: String,
+    program_id: String,
+    owner_epoch: any_agent::thread::current::RuntimeEpoch,
+    interaction_hash: String,
+    document_version: u64,
+    document_hash: String,
+}
+
+impl SuspendedPlanCheckpoint {
+    fn capture(home: &Path) -> Result<Self> {
+        use any_agent::thread::{interactions::InteractionState, task::TaskKind};
+        let thread_id = history_owner_thread(home)?;
+        let path = history_lock_database(home)?.with_file_name("current.json");
+        let bytes = fs::read(&path)?;
+        let current = any_agent::thread::current::ThreadCurrent::from_json(&bytes, &thread_id)?;
+        let plan = current
+            .state
+            .extensions
+            .get(pl_studio_runtime::plan_tool::PLAN_EXTENSION)
+            .context("saved Plan extension")?;
+        let plan = pl_studio_runtime::plan_tool::decode_plan_state(&plan.payload)?;
+        ensure!(
+            plan.phase()
+                == pl_studio_runtime::plan_tool::AgentSessionPlanPhase::AwaitingConfirmation,
+            "first lifecycle did not reach Plan confirmation"
+        );
+        let document = plan
+            .plan
+            .document
+            .as_ref()
+            .filter(|document| {
+                document.content == pl_provider_fixture::GUI_PLAN_RECOVERY_APPROVE_PLAN
+            })
+            .context("first lifecycle did not save the expected Plan document")?;
+        let interaction_id = plan
+            .pending_interaction_id
+            .context("pending Plan interaction ID")?;
+        let interaction = current
+            .state
+            .interactions
+            .get(&interaction_id)
+            .filter(|record| record.state == InteractionState::Pending)
+            .context("saved pending Plan interaction")?;
+        let turn_id = &interaction.request.turn_id;
+        let mut programs = current.state.tasks.values().filter(|task| {
+            task.kind == TaskKind::Program
+                && &task.turn_id == turn_id
+                && !task.status.is_terminal()
+                && task.acknowledgement.is_some()
+        });
+        let program = programs.next().context("saved suspended Plan Program")?;
+        ensure!(
+            programs.next().is_none(),
+            "ambiguous suspended Plan Program"
+        );
+        Ok(Self {
+            path,
+            bytes,
+            thread_id,
+            turn_id: turn_id.clone(),
+            interaction_id,
+            program_id: program.id.clone(),
+            owner_epoch: current.saved_runtime_epoch,
+            interaction_hash: any_agent::context::content_hash(
+                interaction.request.payload.content().as_bytes(),
+            ),
+            document_version: document.revision,
+            document_hash: document.hash.clone(),
+        })
+    }
+
+    fn verify_interrupted(&self, history_before_cold: u64) -> Result<serde_json::Value> {
+        use any_agent::context::{ContextContent, ContextSource};
+        use pl_studio_runtime::history::{HistoryLimits, HistoryStore};
+
+        let current = any_agent::thread::current::ThreadCurrent::from_json(
+            &fs::read(&self.path)?,
+            &self.thread_id,
+        )?;
+        ensure!(
+            current.saved_runtime_epoch != self.owner_epoch,
+            "the original Plan checkpoint was never activated by a new owner"
+        );
+        ensure!(
+            !current
+                .state
+                .interactions
+                .contains_key(&self.interaction_id),
+            "original Plan interaction is still active after cold recovery"
+        );
+        let mut terminals = current.state.context.records.iter().filter_map(|record| {
+            if !matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == &self.program_id) {
+                return None;
+            }
+            let ContextContent::Text { text } = record.content.first()? else { return None };
+            let event: serde_json::Value = serde_json::from_str(text).ok()?;
+            (event["event"] == "task_completed").then_some(event)
+        });
+        let terminal = terminals
+            .next()
+            .context("fresh execution did not confirm the interrupted Plan Program")?;
+        ensure!(
+            terminals.next().is_none()
+                && terminal["id"] == self.program_id
+                && terminal["resultRef"] == self.program_id
+                && terminal["kind"] == "program"
+                && terminal["status"] == "interrupted",
+            "unexpected recovered Plan Program terminal: {terminal}"
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let history = runtime.block_on(async {
+            let reader = HistoryStore::open_reader(
+                self.path.with_file_name("history.sqlite"),
+                &self.thread_id,
+                HistoryLimits::default(),
+            )
+            .await?;
+            let result = self
+                .verify_cancelled_history(&reader, history_before_cold)
+                .await;
+            reader.close().await;
+            result
+        })?;
+        Ok(serde_json::json!({
+            "threadId": self.thread_id,
+            "turnId": self.turn_id,
+            "interactionId": self.interaction_id,
+            "interactionHash": self.interaction_hash,
+            "documentVersion": self.document_version,
+            "documentHash": self.document_hash,
+            "ownerEpochBefore": self.owner_epoch,
+            "ownerEpochAfter": current.saved_runtime_epoch,
+            "programId": self.program_id,
+            "interactionStatus": "cancelled",
+            "programStatus": terminal["status"],
+            "history": history,
+        }))
+    }
+
+    async fn verify_cancelled_history(
+        &self,
+        reader: &pl_studio_runtime::history::HistoryReader,
+        before_cold: u64,
+    ) -> Result<serde_json::Value> {
+        use pl_studio_runtime::history::{
+            HistoryDemand, HistoryEntityKind, HistoryEntityState, HistoryEventKind,
+            HistoryEventsQuery, decode_event_envelope,
+        };
+        use pl_studio_runtime::{ChatAtomKind, ChatTerminalOutcome};
+
+        let (cut, through) = reader.capture_position().await?;
+        ensure!(
+            through > before_cold,
+            "History did not advance after cold activation"
+        );
+        // History uses the Studio wire ID, whose length prefix identifies the Thread owner.
+        let wire_id = format!(
+            "studio-interaction:{}:{}{}",
+            self.thread_id.len(),
+            self.thread_id,
+            self.interaction_id
+        );
+        let query = HistoryEventsQuery::Turn {
+            turn_id: self.turn_id.clone(),
+        };
+        let mut cursor = None;
+        let mut cancellation = None;
+        loop {
+            let page = reader
+                .events_page(
+                    query.clone(),
+                    Some(cut.clone()),
+                    cursor,
+                    HistoryDemand::default(),
+                )
+                .await?;
+            for event in page.entries {
+                // The first normal shutdown may already have committed this cancellation.
+                if event.kind != HistoryEventKind::PlanResolved {
+                    continue;
+                }
+                let envelope = decode_event_envelope(&event)?;
+                if envelope.data["interactionId"].as_str() != Some(wire_id.as_str()) {
+                    continue;
+                }
+                ensure!(
+                    event
+                        .original
+                        .as_ref()
+                        .is_some_and(|original| original.original_kind == ChatAtomKind::Plan)
+                        && envelope.item_type == "plan"
+                        && envelope.turn_id.as_deref() == Some(self.turn_id.as_str())
+                        && envelope.meta.entity_kind == HistoryEntityKind::Plan
+                        && matches!(
+                            envelope.meta.state,
+                            HistoryEntityState::KnownTerminal {
+                                outcome: ChatTerminalOutcome::Cancelled
+                            }
+                        )
+                        && envelope.data["decision"] == "cancelled"
+                        && envelope.data["documentVersion"].as_u64() == Some(self.document_version)
+                        && envelope.data["contentHash"].as_str()
+                            == Some(self.document_hash.as_str()),
+                    "History Plan decision for {wire_id} does not cancel the original document"
+                );
+                ensure!(
+                    cancellation.replace(event).is_none(),
+                    "History contains more than one terminal Plan decision for {wire_id}"
+                );
+            }
+            let Some(next) = page.next else { break };
+            cursor = Some(next);
+        }
+        let event =
+            cancellation.context("original Plan cancellation missing from committed History")?;
+        Ok(serde_json::json!({
+            "interactionId": wire_id,
+            "beforeCold": before_cold,
+            "through": through,
+            "seq": event.seq,
+            "eventId": event.event_id,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod plan_recovery_history_tests {
+    use super::*;
+    use pl_studio_runtime::history::{
+        HistoryEvent, HistoryEventKind, HistoryLimits, HistoryOriginalInfo, HistoryStore,
+        HistoryTimelineRole,
+    };
+    use pl_studio_runtime::{ChatAtomKind, ChatDeliveryKind, ChatTerminalOutcome};
+
+    fn cancellation(id: &str, turn: &str, interaction: &str, hash: &str) -> HistoryEvent {
+        let mut event = HistoryEvent::new(
+            id,
+            HistoryEventKind::PlanResolved,
+            HistoryTimelineRole::Boundary,
+            0,
+        );
+        event.turn_id = Some(turn.into());
+        event.original = Some(HistoryOriginalInfo {
+            query_class: "plan".into(),
+            parent_id: None,
+            original_kind: ChatAtomKind::Plan,
+            tool_name: None,
+        });
+        event.payload_schema = "anywork.event/1".into();
+        event.payload_json = serde_json::json!({
+            "contract": "anywork.event/1",
+            "type": "plan",
+            "turnId": turn,
+            "meta": {
+                "entityId": id,
+                "entityKind": ChatAtomKind::Plan,
+                "delivery": ChatDeliveryKind::Foreground,
+                "state": {
+                    "kind": "knownTerminal",
+                    "outcome": ChatTerminalOutcome::Cancelled,
+                },
+            },
+            "data": {
+                "interactionId": interaction,
+                "decision": "cancelled",
+                "documentVersion": 1,
+                "contentHash": hash,
+            },
+        })
+        .to_string();
+        event
+    }
+
+    #[tokio::test]
+    async fn plan_recovery_requires_one_original_cancellation_in_the_committed_cut() -> Result<()> {
+        const WIRE: &str = "studio-interaction:6:threadplan-interaction";
+        const HASH: &str =
+            "sha256:321eb1e61826f41046bf9595b53b8561780ec114d913a65c162bf6fa0afaff18";
+        const OTHER_HASH: &str =
+            "sha256:d6733e122fe334d1eb739a2b06aef04e00c8b91dc2858e3f838db158c32f0f45";
+        let directory = tempfile::tempdir()?;
+        let checkpoint = SuspendedPlanCheckpoint {
+            path: directory.path().join("current.json"),
+            bytes: Vec::new(),
+            thread_id: "thread".into(),
+            turn_id: "original-turn".into(),
+            interaction_id: "plan-interaction".into(),
+            program_id: "original-program".into(),
+            owner_epoch: any_agent::thread::current::RuntimeEpoch::new(),
+            interaction_hash: "original-interaction-hash".into(),
+            document_version: 1,
+            document_hash: HASH.into(),
+        };
+        let path = checkpoint.path.with_file_name("history.sqlite");
+        let store =
+            HistoryStore::open(&path, &checkpoint.thread_id, HistoryLimits::default()).await?;
+        let result = async {
+            store
+                .accept_batch(&[cancellation("other-turn", "another-turn", WIRE, HASH)])
+                .await?;
+            let before_missing = store.durable_head();
+            store
+                .accept_batch(&[cancellation(
+                    "other-interaction",
+                    "original-turn",
+                    "another-interaction",
+                    HASH,
+                )])
+                .await?;
+            ensure!(
+                HistoryStore::open_reader(&path, "another-thread", HistoryLimits::default())
+                    .await
+                    .is_err()
+            );
+            let reader =
+                HistoryStore::open_reader(&path, &checkpoint.thread_id, HistoryLimits::default())
+                    .await?;
+            let checked = async {
+                let failure = checkpoint
+                    .verify_cancelled_history(&reader, before_missing)
+                    .await
+                    .expect_err("unrelated events cannot prove the original cancellation");
+                ensure!(
+                    failure
+                        .to_string()
+                        .contains("missing from committed History")
+                );
+
+                let seqs = store
+                    .accept_batch(&[
+                        cancellation("original", "original-turn", WIRE, HASH),
+                        cancellation("before-close", "another-turn", WIRE, HASH),
+                    ])
+                    .await?;
+                let before_cold = store.durable_head();
+                store
+                    .accept_batch(&[cancellation("after-close", "another-turn", WIRE, HASH)])
+                    .await?;
+                let proof = checkpoint
+                    .verify_cancelled_history(&reader, before_cold)
+                    .await?;
+                ensure!(
+                    seqs[0] < before_cold
+                        && proof["seq"].as_u64() == Some(seqs[0])
+                        && proof["eventId"] == "original"
+                        && proof["beforeCold"].as_u64() == Some(before_cold)
+                        && proof["through"].as_u64() == Some(store.durable_head())
+                );
+
+                store
+                    .accept_batch(&[cancellation("duplicate", "original-turn", WIRE, HASH)])
+                    .await?;
+                let failure = checkpoint
+                    .verify_cancelled_history(&reader, before_cold)
+                    .await
+                    .expect_err("the same interaction cannot be cancelled twice");
+                ensure!(failure.to_string().contains("more than one terminal"));
+
+                let through = store.durable_head();
+                store
+                    .accept_batch(&[cancellation(
+                        "wrong-document",
+                        "original-turn",
+                        WIRE,
+                        OTHER_HASH,
+                    )])
+                    .await?;
+                let failure = checkpoint
+                    .verify_cancelled_history(&reader, through)
+                    .await
+                    .expect_err(
+                        "the right interaction cannot prove cancellation of another document",
+                    );
+                ensure!(
+                    failure
+                        .to_string()
+                        .contains("does not cancel the original document")
+                );
+                Ok(())
+            }
+            .await;
+            reader.close().await;
+            checked
+        }
+        .await;
+        let closed = store.close().await;
+        result?;
+        closed?;
+        Ok(())
+    }
 }
 
 /// Reads the fixture's live strict-script counters.
@@ -5399,6 +5796,16 @@ fn start_recovery_gui(
     log_path: &Path,
     inspect: bool,
 ) -> Result<OwnedProcess> {
+    start_recovery_gui_with_exit(workspace, home, log_path, inspect, None)
+}
+
+fn start_recovery_gui_with_exit(
+    workspace: &Path,
+    home: &Path,
+    log_path: &Path,
+    inspect: bool,
+    native_exit: Option<&Path>,
+) -> Result<OwnedProcess> {
     let log = File::create(log_path)?;
     let mut command = Command::new("cargo");
     configure_isolated_gui_home(&mut command, home)?;
@@ -5407,6 +5814,11 @@ fn start_recovery_gui(
         .args(["xtask", "run-gui", "--capture"])
         .stdout(Stdio::from(log.try_clone()?))
         .stderr(Stdio::from(log));
+    if let Some(path) = native_exit {
+        command
+            .args(["--native-launch", "--native-exit-report"])
+            .arg(path);
+    }
     if inspect {
         command.arg("--inspect");
     }
@@ -5423,12 +5835,18 @@ struct HistoryFaultAfter {
 fn history_fault_required_consumed(
     status: pl_provider_fixture::FixtureLiveStatus,
 ) -> Result<usize> {
-    let script = pl_provider_fixture::gui_history_fault_script();
+    fixture_required_consumed(&pl_provider_fixture::gui_history_fault_script(), status)
+}
+
+fn fixture_required_consumed(
+    script: &[pl_provider_fixture::Step],
+    status: pl_provider_fixture::FixtureLiveStatus,
+) -> Result<usize> {
     ensure!(
         status.rejected == 0
             && status.expected_steps == script.len()
             && status.consumed_steps <= script.len(),
-        "invalid history-fault fixture stage evidence: {status:?}"
+        "invalid fixture stage evidence: {status:?}"
     );
     Ok(script[..status.consumed_steps]
         .iter()
@@ -5459,36 +5877,117 @@ struct HistoryFaultItemIdentity {
     thread_id: String,
     turn_id: String,
     tool_call_id: Option<String>,
+    task_id: Option<String>,
+    exit_code: Option<i32>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryFaultWireEvidence {
+    program_id: String,
+    process_id: String,
+    exit_code: i32,
+}
+
+fn history_fault_wire_evidence(bytes: &[u8]) -> Result<HistoryFaultWireEvidence> {
+    let requests: Vec<pl_provider_fixture::RecordedRequest> = serde_json::from_slice(bytes)?;
+    let call = pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_CALL_ID;
+    let mut delivered = requests
+        .iter()
+        .filter(|request| request.accepted)
+        .filter_map(|request| {
+            pl_provider_fixture::observed_tool_output(&request.body, call)
+                .map(|output| (&request.body, output))
+        });
+    let (body, output) = delivered
+        .next()
+        .context("missing successful fault Program delivery")?;
+    ensure!(
+        delivered.next().is_none(),
+        "fault Program result was delivered to the model twice"
+    );
+    let input = body["input"]
+        .as_array()
+        .context("history-fault Responses input")?;
+    let receipt = input
+        .iter()
+        .find(|item| item["type"] == "function_call_output" && item["call_id"] == call)
+        .context("missing acknowledgement for the measured wire call")?;
+    let receipt_text = pl_provider_fixture::responses_output_text(&receipt["output"])
+        .context("fault Program acknowledgement text")?;
+    let receipt: serde_json::Value = serde_json::from_str(&receipt_text)?;
+    let program_id = receipt["id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .context("fault Program task ID")?;
+    ensure!(
+        receipt["status"] == "running",
+        "invalid fault Program acknowledgement: {receipt}"
+    );
+    // The model receives the compact Lua return value before any output resource descriptors.
+    let result_text = output
+        .split_once("\nResource reference: ")
+        .map_or(output.as_str(), |(result, _)| result);
+    let result: pl_tool::command::ProcessResult =
+        serde_json::from_str(result_text).context("fault Program must return the ProcessResult")?;
+    let exit_code = result.info.code.context("fault Process exit code")?;
+    ensure!(
+        !result.info.pid.is_empty()
+            && program_id != result.info.pid
+            && result.info.domain == "workspace"
+            && result.info.status == pl_tool::command::ProcessStatus::Exited
+            && exit_code == 0
+            && result.info.signal.is_none()
+            && !result.stdout_truncated
+            && result
+                .stdout
+                .lines()
+                .eq([pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER]),
+        "unexpected fault Process result: {result:?}"
+    );
+    Ok(HistoryFaultWireEvidence {
+        program_id: program_id.into(),
+        process_id: result.info.pid,
+        exit_code,
+    })
 }
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct HistoryFaultOriginals {
     answers: Vec<HistoryFaultItemIdentity>,
-    tools: Vec<HistoryFaultItemIdentity>,
+    programs: Vec<HistoryFaultItemIdentity>,
+    processes: Vec<HistoryFaultItemIdentity>,
 }
 
 impl HistoryFaultOriginals {
-    fn validate(&self) -> Result<()> {
+    fn validate(&self, wire: &HistoryFaultWireEvidence) -> Result<()> {
+        let ([answer], [program], [process]) =
+            (&self.answers[..], &self.programs[..], &self.processes[..])
+        else {
+            bail!("expected exactly one durable answer, Program and Process: {self:?}");
+        };
         ensure!(
-            self.answers.len() == 1,
-            "expected exactly one durable fault answer: {self:?}"
-        );
-        ensure!(
-            self.tools.len() == 1,
-            "expected exactly one durable fault tool result: {self:?}"
-        );
-        ensure!(
-            !self.answers[0].turn_id.is_empty()
-                && !self.answers[0].item_id.is_empty()
-                && !self.tools[0].item_id.is_empty()
-                && self.answers[0].turn_id == self.tools[0].turn_id
-                && !self.answers[0].thread_id.is_empty()
-                && self.answers[0].thread_id == self.tools[0].thread_id
-                && self.tools[0]
+            !answer.turn_id.is_empty()
+                && !answer.thread_id.is_empty()
+                && [answer, program, process].into_iter().all(|item| {
+                    !item.item_id.is_empty()
+                        && item.thread_id == answer.thread_id
+                        && item.turn_id == answer.turn_id
+                })
+                && program.task_id.as_deref() == Some(wire.program_id.as_str())
+                && process.task_id.as_deref() == Some(wire.process_id.as_str())
+                && process.exit_code == Some(wire.exit_code)
+                && program
                     .tool_call_id
                     .as_ref()
-                    .is_some_and(|id| id == pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_CALL_ID),
-            "fault answer and tool result must belong to the same real Turn: {self:?}"
+                    .is_some_and(|id| !id.is_empty())
+                && process
+                    .tool_call_id
+                    .as_ref()
+                    .is_some_and(|id| !id.is_empty())
+                && program.tool_call_id != process.tool_call_id,
+            "durable originals disagree with the measured Program and Process: {wire:?}; {self:?}"
         );
         Ok(())
     }
@@ -5504,12 +6003,12 @@ fn history_fault_interface_needs() -> serde_json::Value {
         "coveredNow": [
             "exclusive external BEGIN IMMEDIATE on the real per-session history.sqlite, held past the writer's retryable-conflict window (thread_writer.rs RETRYABLE_BUSY_WINDOW, 30s)",
             "complete durable watermarks and canonical typed originals are read from the actual locked database; missing reads fail instead of passing",
-            "after explicit retry/resume the canonical Final Completed answer and Succeeded tool result belong to the same Thread/Turn, with the exact fixture call id and one physical execution receipt",
+            "after explicit retry/resume the canonical answer, Program and Process belong to the same Thread/Turn; the original wire call receipt binds the Program, and its ProcessResult binds the Process and its output",
             "successful native process exit and its native-exit report are both required",
         ],
         "operatorObservationsRequired": [
             "live content grows before the safe boundary while durable writes are blocked",
-            "the real failure banner remains after retry while locked; continue is unavailable",
+            "the real failure banner remains after retry while locked and continue is unavailable",
             "release alone does not resume execution; retry-save enables explicit continue, then the tool and answer complete",
         ],
         "inspectionBoundary": {
@@ -5525,10 +6024,6 @@ fn history_fault_interface_needs() -> serde_json::Value {
             "productionState": "controls consume existing Client/AppGraph recovery state; canResume is backend-derived, never inferred from lastError text",
             "generation": "stale-generation fencing is covered by runtime tests, not by a claimed Driver JSON snapshot",
         },
-        "notChanged": [
-            "no production test hook, no data deletion, no faked state, no shortened safe tool",
-            "existing realtime, stress-body, statistics and history-lock scenarios are unchanged",
-        ],
     })
 }
 
@@ -5724,22 +6219,16 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
                 ) {
                     continue;
                 }
-                let (needle, role, is_answer) = if head.entity_kind == HistoryEntityKind::Text
+                let (needle, role, originals) = if head.entity_kind == HistoryEntityKind::Text
                     && head.text_channel == Some(ThreadTextChannel::Final)
                 {
-                    (pl_provider_fixture::GUI_HISTORY_FAULT_ANSWER, "body", true)
-                } else if head
-                    .tool
-                    .as_ref()
-                    .is_some_and(|tool| tool.call_id == pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_CALL_ID)
-                {
-                    (
-                        pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
-                        "tool_output",
-                        false,
-                    )
+                    (pl_provider_fixture::GUI_HISTORY_FAULT_ANSWER, "body", &mut originals.answers)
                 } else {
-                    continue;
+                    match head.tool.as_ref().map(|tool| tool.name.as_str()) {
+                        Some("run_code") => (pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER, "tool_output", &mut originals.programs),
+                        Some("exec") => (pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER, "tool_output", &mut originals.processes),
+                        _ => continue,
+                    }
                 };
                 let mut present = false;
                 for entry in &envelope.bodies {
@@ -5749,27 +6238,21 @@ fn history_fault_originals(database: &Path) -> Result<HistoryFaultOriginals> {
                     if let Some(inline) = &entry.inline_text {
                         present |= inline.contains(needle);
                     } else if entry.reference.is_some() {
-                        present |= history_content_contains(
-                            &mut connection,
-                            &event_id,
-                            &entry.key,
-                            needle,
-                        )
-                        .await?;
+                        present |= history_content_contains(&mut connection, &event_id, &entry.key, needle).await?;
                     }
                 }
                 if present {
-                    let identity = HistoryFaultItemIdentity {
+                    let task_id = envelope.data.pointer("/invocation/taskId").and_then(serde_json::Value::as_str).map(str::to_owned);
+                    let exit_code = envelope.data.pointer("/state/output/exitCode")
+                        .and_then(serde_json::Value::as_i64).map(i32::try_from).transpose()?;
+                    originals.push(HistoryFaultItemIdentity {
                         item_id: event_id,
                         thread_id: thread_id.clone(),
                         turn_id: turn_id.context("canonical original has no real Turn")?,
                         tool_call_id: head.tool.map(|tool| tool.call_id),
-                    };
-                    if is_answer {
-                        originals.answers.push(identity);
-                    } else {
-                        originals.tools.push(identity);
-                    }
+                        task_id,
+                        exit_code,
+                    });
                 }
             }
         }
@@ -6234,19 +6717,27 @@ mod history_fault_tests {
             pl_provider_fixture::GUI_HISTORY_FAULT_ANSWER,
         )
     }
-    fn tool(id: &str, turn: &str, result: &str) -> (String, ChatAtom, String, String) {
+    fn tool(id: &str, turn: &str, name: &str, result: &str) -> (String, ChatAtom, String, String) {
         fixture(
             id,
             turn,
             ChatAtomKind::ToolCall,
             None,
             Some(ChatToolIdentity {
-                call_id: pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_CALL_ID.into(),
-                name: "exec".into(),
+                call_id: format!("scoped:{id}"),
+                name: name.into(),
             }),
             "tool.result",
             result,
         )
+    }
+
+    fn wire() -> HistoryFaultWireEvidence {
+        HistoryFaultWireEvidence {
+            program_id: "result-program".into(),
+            process_id: "result-process".into(),
+            exit_code: 0,
+        }
     }
     fn fixture(
         id: &str,
@@ -6380,7 +6871,14 @@ mod history_fault_tests {
                         wait: None,
                         tool: atom.tool.clone(),
                     },
-                    data: serde_json::json!({}),
+                    data: if is_tool {
+                        serde_json::json!({
+                            "invocation":{"taskId":id},
+                            "state":{"output":{"exitCode":atom.tool.as_ref().filter(|tool| tool.name == "exec").map(|_| 0)}},
+                        })
+                    } else {
+                        serde_json::json!({})
+                    },
                     bodies: manifest,
                     source_order: None,
                     turn_id: atom.turn_id.clone(),
@@ -6410,6 +6908,7 @@ mod history_fault_tests {
             let (_, mut atom, _, body) = tool(
                 "boundary-result",
                 "fault-turn",
+                "exec",
                 pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
             );
             atom.completion_item_id = None;
@@ -6483,22 +6982,29 @@ mod history_fault_tests {
                 answer("input", ThreadTextChannel::User),
                 answer("commentary", ThreadTextChannel::Commentary),
                 answer("answer", ThreadTextChannel::Final),
-                tool("argument-only", "fault-turn", "ordinary output"),
+                tool("argument-only", "fault-turn", "run_code", "ordinary output"),
                 tool(
-                    "result",
+                    "result-program",
                     "fault-turn",
+                    "run_code",
+                    pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
+                ),
+                tool(
+                    "result-process",
+                    "fault-turn",
+                    "exec",
                     pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
                 ),
             ],
         )?;
         let originals = history_fault_originals(&database)?;
-        originals.validate()?;
+        originals.validate(&wire())?;
         assert_eq!(originals.answers[0].item_id, "answer");
-        assert_eq!(originals.tools[0].item_id, "result");
-        assert_eq!(
-            originals.tools[0].tool_call_id.as_deref(),
-            Some(pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_CALL_ID)
-        );
+        assert_eq!(originals.programs[0].item_id, "result-program");
+        assert_eq!(originals.processes[0].item_id, "result-process");
+        let mut wrong_wire = wire();
+        wrong_wire.process_id = "other-process".into();
+        assert!(originals.validate(&wrong_wire).is_err());
         Ok(())
     }
 
@@ -6509,7 +7015,8 @@ mod history_fault_tests {
         write_boundary_observation(&database)?;
         let originals = history_fault_originals(&database)?;
         assert!(originals.answers.is_empty());
-        assert!(originals.tools.is_empty());
+        assert!(originals.programs.is_empty());
+        assert!(originals.processes.is_empty());
 
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -6549,33 +7056,36 @@ mod history_fault_tests {
     #[test]
     fn history_fault_rejects_duplicate_originals_and_cross_turn_results() -> Result<()> {
         let temp = tempfile::tempdir()?;
+        let marker = pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER;
         let database = temp.path().join("history.sqlite");
         write_items(
             &database,
             &[
                 answer("answer", ThreadTextChannel::Final),
                 answer("duplicate", ThreadTextChannel::Final),
-                tool(
-                    "result",
-                    "fault-turn",
-                    pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
-                ),
+                tool("result-program", "fault-turn", "run_code", marker),
+                tool("result-process", "fault-turn", "exec", marker),
             ],
         )?;
-        assert!(history_fault_originals(&database)?.validate().is_err());
+        assert!(
+            history_fault_originals(&database)?
+                .validate(&wire())
+                .is_err()
+        );
         let database = temp.path().join("cross-turn.sqlite");
         write_items(
             &database,
             &[
                 answer("answer", ThreadTextChannel::Final),
-                tool(
-                    "result",
-                    "different-turn",
-                    pl_provider_fixture::GUI_HISTORY_FAULT_TOOL_MARKER,
-                ),
+                tool("result-program", "fault-turn", "run_code", marker),
+                tool("result-process", "different-turn", "exec", marker),
             ],
         )?;
-        assert!(history_fault_originals(&database)?.validate().is_err());
+        assert!(
+            history_fault_originals(&database)?
+                .validate(&wire())
+                .is_err()
+        );
         Ok(())
     }
 

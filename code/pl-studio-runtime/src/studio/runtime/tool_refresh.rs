@@ -478,8 +478,7 @@ impl StudioRuntime {
                 },
             }
         };
-        // Release the producer permit after handing off the candidate. The old package
-        // remains available for input, including write_stdin, while Core defers its swap.
+        // The installed leases remain available while Core defers the swap.
         let transfer = match result {
             Ok(candidate) => {
                 resources_scope
@@ -617,10 +616,7 @@ fn catalog_fingerprint(
         .iter()
         .rev()
         .find(|task| {
-            matches!(
-                task.tool_id.as_str(),
-                "exec_command" | "write_stdin" | "apply_patch"
-            )
+            task.kind == any_agent::thread::task::TaskKind::Process || task.tool_id == "apply_patch"
         })
         .map(|task| &task.call_id);
     crate::hash::canonical_json_hash(&serde_json::json!({

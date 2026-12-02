@@ -24,20 +24,21 @@ use crate::context::{
 use crate::model::{ModelError, ModelToolDeclaration, ToolCallMode};
 
 mod capture;
+mod process_observation;
 mod serde_views;
 pub(crate) use capture::{CapturedStream, CurrentRead};
+pub(super) use process_observation::ProcessReceiver;
+pub use process_observation::{ProcessObservationPersistence, ProcessObservationSave};
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
-type SaveCurrent = futures::future::BoxFuture<'static, Result<(), super::cold::ColdStoreError>>;
-
-/// Host's durable current writer, scoped to the runtime epoch on which it was installed.
-#[derive(Clone)]
-pub struct CurrentSaveGate(Arc<dyn Fn(RuntimeEpoch, u64) -> SaveCurrent + Send + Sync>);
-
-pub(super) enum PlanTailSave {
-    Pending(SaveCurrent),
-    Finished(Result<(), super::cold::ColdStoreError>),
+/// Historic wait checkpoint. Only local recovery reads this record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LegacyPlanWait {
+    call_id: String,
+    until_ms: i64,
+    interrupted_output: Option<crate::tool::ToolOutput>,
 }
 
 /// Releasing these calls was durably authorized after the named wait. A recovered process
@@ -47,24 +48,6 @@ pub(super) enum PlanTailSave {
 pub struct PlanTailDispatch {
     pub(super) wait_call_id: String,
     pub(super) call_ids: Vec<String>,
-}
-
-impl fmt::Debug for CurrentSaveGate {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CurrentSaveGate")
-            .finish_non_exhaustive()
-    }
-}
-
-impl CurrentSaveGate {
-    pub fn new(save: impl Fn(RuntimeEpoch, u64) -> SaveCurrent + Send + Sync + 'static) -> Self {
-        Self(Arc::new(save))
-    }
-
-    pub(super) fn confirm(&self, epoch: RuntimeEpoch, revision: u64) -> SaveCurrent {
-        (self.0)(epoch, revision)
-    }
 }
 
 pub(super) fn wall_clock_ms() -> Result<i64, CurrentError> {
@@ -197,7 +180,13 @@ pub struct ThreadCurrentState {
     pub tasks: BTreeMap<String, task::TaskRecord>,
     pub task_start_ordinal: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub plan_wait: Option<super::barrier::PreparedBarrier>,
+    plan_wait: Option<LegacyPlanWait>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_process_notices: Vec<super::process_delivery::ProcessNotice>,
+    #[serde(skip)]
+    process_observation_saves: BTreeMap<String, ProcessObservationSave>,
+    #[serde(skip)]
+    last_process_observation_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan_tail: Option<PlanTailDispatch>,
     pub tool_previews: BTreeMap<String, SavedToolProgress>,
@@ -480,6 +469,9 @@ impl ThreadCurrentState {
             tasks,
             task_start_ordinal,
             plan_wait: None,
+            pending_process_notices: Vec::new(),
+            process_observation_saves: BTreeMap::new(),
+            last_process_observation_revision: None,
             plan_tail: None,
             tool_previews,
             deliveries: state.deliveries.clone(),
@@ -513,33 +505,6 @@ impl ThreadCurrentState {
         self.tasks.insert(record.id.clone(), record);
         self.task_start_ordinal = order;
         Ok(())
-    }
-
-    fn append_record(&mut self, record: ContextRecord) -> Result<bool, CurrentError> {
-        if let Some(existing) = self
-            .context
-            .records
-            .iter()
-            .find(|existing| existing.id == record.id)
-        {
-            return if existing == &record {
-                Ok(false)
-            } else {
-                Err(CurrentError::RecordConflict(record.id))
-            };
-        }
-        let revision = self
-            .context
-            .revision
-            .checked_add(1)
-            .ok_or(CurrentError::RevisionExhausted)?;
-        let mut records = self.context.records.to_vec();
-        records.push(record);
-        self.context = ContextSnapshot {
-            revision,
-            records: records.into(),
-        };
-        Ok(true)
     }
 }
 
@@ -596,13 +561,13 @@ impl ThreadCurrent {
         }
         let pending_calls = self.state.context.pending_calls()?;
         if let Some(wait) = &self.state.plan_wait
-            && (!wait.has_deadline()
+            && (wait.until_ms <= 0
                 || !pending_calls
                     .iter()
                     .any(|call| call.call_id == wait.call_id)
                 || !self.state.tasks.values().any(|task| {
                     task.call_id == wait.call_id
-                        && task.status == task::TaskStatus::Running
+                        && !task.status.is_terminal()
                         && task.parent_call_id.is_none()
                 }))
         {
@@ -625,6 +590,25 @@ impl ThreadCurrent {
                 return Err(CurrentError::InvalidIdentity);
             }
         }
+        let mut notice_ids = BTreeSet::new();
+        for notice in &self.state.pending_process_notices {
+            let task = &notice.task;
+            if task.kind != task::TaskKind::Process
+                || !task.status.is_terminal()
+                || task.id != format!("task:{}", task.call_id)
+                || !notice_ids.insert(&task.id)
+                || notice.received_by.as_ref().is_some_and(|receiver| {
+                    receiver.wait == 0
+                        || receiver.program == task.id
+                        || receiver
+                            .program
+                            .strip_prefix("task:")
+                            .is_none_or(str::is_empty)
+                })
+            {
+                return Err(CurrentError::InvalidIdentity);
+            }
+        }
         for preview in self.state.tool_previews.values() {
             preview.validate()?;
         }
@@ -642,6 +626,9 @@ impl ThreadCurrent {
     /// This does not construct a session, task, executor, permission lease or model request.
     pub fn activate_paused(mut self, thread_id: &str) -> Result<Self, CurrentError> {
         self.validate(thread_id)?;
+        self.reconcile_saved_local_state()?;
+        self.state.process_observation_saves.clear();
+        self.state.last_process_observation_revision = None;
         self.saved_runtime_epoch = RuntimeEpoch::new();
         self.snapshot_revision = 0;
         self.state.inputs = self
@@ -719,6 +706,12 @@ impl ThreadCurrent {
                 .iter()
                 .chain(&delivery.delivered_context)
         }));
+        content.extend(
+            self.state
+                .pending_process_notices
+                .iter()
+                .flat_map(|notice| &notice.context),
+        );
         if let Some(output) = self
             .state
             .plan_wait
@@ -868,18 +861,9 @@ impl ThreadCurrent {
                         pending_reports.push(delivery.clone());
                     }
                 }
-                ToolDeliveryTarget::Nested { parent_call_id } => {
-                    // The old parent's future is gone. Report the child's terminal identity and
-                    // leave the original child result available through its separate reference.
-                    let id = recovered_nested_report_id(&delivery.call_id);
-                    if deliver_message(
-                        &mut next,
-                        &id,
-                        delivery,
-                        format!("nested:{parent_call_id}"),
-                    )? {
-                        pending_reports.push(delivery.clone());
-                    }
+                ToolDeliveryTarget::Nested { .. } => {
+                    // Nested results are retained as child facts. A Program or an independent
+                    // Process carries its own Inbox result; the child's call is never replayed.
                 }
             }
             if let Some(task) = next
@@ -895,7 +879,7 @@ impl ThreadCurrent {
         Ok(())
     }
 
-    /// Protocol pairing only: does not create a tool/attempt/turn terminal fact or execute anything.
+    /// Pairs pending protocol calls and settles unrestorable task records without executing them.
     pub fn normalize_unpaired_old_calls_as_unknown(&mut self) -> Result<(), CurrentError> {
         let pending = self.state.context.pending_calls()?;
         let mut next = self.state.clone();
@@ -930,26 +914,82 @@ impl ThreadCurrent {
                 },
             )?;
         }
-        for task in self.state.tasks.values().filter(|task| {
-            task.acknowledgement.is_some() && task.status == task::TaskStatus::Running
-        }) {
-            // An acknowledgement already closed its protocol call; final background uncertainty
-            // is a runtime note, not another result for the same call.
-            if !self
-                .state
-                .inbox
-                .iter()
-                .any(|message| message.message.source_id == task.id)
-                && !self.state.context.records.iter().any(|record| {
-                    matches!(&record.source,
-                    ContextSource::AgentMessage { source_id, .. } if source_id == &task.id)
-                })
+        let unsettled = next
+            .tasks
+            .values()
+            .filter(|task| !task.status.is_terminal())
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut deliveries = next.deliveries.to_vec();
+        for mut task in unsettled {
+            task.status = task::TaskStatus::Interrupted;
+            task.revision = task
+                .revision
+                .checked_add(1)
+                .ok_or(CurrentError::RevisionExhausted)?;
+            task.finished_at_ms = Some(task::now_ms());
+            if let Some(permission) = next
+                .permissions
+                .get_mut(&format!("permission:{}", task.call_id))
+                && permission.state == permissions::PermissionState::Pending
             {
-                next.append_record(ContextRecord { id: format!("current:background-unknown:{}", task.call_id),
-                    turn_id: Some(task.turn_id.clone()), source: ContextSource::Runtime { source_id: task.id.clone() },
-                    content: vec![ContextContent::Text { text: Arc::from("上次运行的后台操作结果未知；恢复未重新执行该操作；继续前须核验实际状态。") }], tool_data: Default::default(), tool_calls: Vec::new() })?;
+                permission.revision = permission
+                    .revision
+                    .checked_add(1)
+                    .ok_or(CurrentError::RevisionExhausted)?;
+                permission.state = permissions::PermissionState::Cancelled;
             }
+            if let Some(interaction) = next
+                .interactions
+                .get_mut(&crate::tool::opaque::tool_interaction_id(&task.call_id))
+                && interaction.state == interactions::InteractionState::Pending
+            {
+                interaction.revision = interaction
+                    .revision
+                    .checked_add(1)
+                    .ok_or(CurrentError::RevisionExhausted)?;
+                interaction.state = interactions::InteractionState::Cancelled;
+            }
+            if (task.acknowledgement.is_some() || task.kind == task::TaskKind::Process)
+                && !next.inbox.iter().any(|message| message.message.source_id == task.id)
+                && !next.context.records.iter().any(|record| matches!(&record.source, ContextSource::AgentMessage { source_id, .. } if source_id == &task.id)) {
+                let output = crate::tool::ToolOutput::json(serde_json::json!({"output": "", "error": "execution interrupted"}));
+                let id = format!("task-result:{}", task.id);
+                let context = super::background::result_context(&task, task.status, output.content().to_vec());
+                let delivery = ToolDelivery {
+                    target: ToolDeliveryTarget::Inbox { message_id: id.clone() },
+                    call_id: task.call_id.clone(), tool_id: task.tool_id.clone(), output,
+                    delivered_context: context, outcome: super::ToolOutcome::Interrupted, cancellation_cause: None,
+                };
+                deliver_message(&mut next, &id, &delivery, task.id.clone())?;
+                deliveries.push(delivery);
+            }
+            next.tasks.insert(task.id.clone(), task);
         }
+        for notice in std::mem::take(&mut next.pending_process_notices) {
+            if notice.received_by.is_some() {
+                continue;
+            }
+            let id = format!("task-result:{}", notice.task.id);
+            let message = inbox::ThreadMessage {
+                id,
+                source_id: notice.task.id.clone(),
+                kind: crate::context::AgentMessageKind::Report,
+                payload: super::background::result_message_reference(&notice.task.call_id)
+                    .map_err(|_| CurrentError::InvalidIdentity)?,
+                context: notice.context,
+            };
+            let mut snapshot = next.to_paused_snapshot();
+            let seq = inbox::admit_message(&mut snapshot, message)
+                .map_err(|_| CurrentError::RevisionExhausted)?;
+            next.inbox = snapshot.inbox;
+            next.inbox_sequence = seq;
+            next.wake_messages_through = seq;
+            next.tasks
+                .entry(notice.task.id.clone())
+                .or_insert(notice.task);
+        }
+        next.deliveries = deliveries.into();
         next.context.validate_complete()?;
         next.plan_wait = None;
         next.plan_tail = None;
@@ -962,82 +1002,6 @@ impl ThreadCurrent {
     pub fn reconcile_saved_local_state(&mut self) -> Result<(), CurrentError> {
         self.apply_saved_local_deliveries_once()?;
         self.normalize_unpaired_old_calls_as_unknown()
-    }
-
-    pub(super) fn guarded_wait_source(&self) -> Option<(usize, usize)> {
-        let wait = self.state.plan_wait.as_ref()?;
-        if !wait.guarded_tail
-            || self
-                .state
-                .plan_tail
-                .as_ref()
-                .is_some_and(|tail| tail.wait_call_id == wait.call_id)
-        {
-            return None;
-        }
-        self.state
-            .context
-            .records
-            .iter()
-            .enumerate()
-            .find_map(|(source, record)| {
-                record
-                    .tool_calls
-                    .iter()
-                    .position(|call| call.call_id == wait.call_id)
-                    .map(|first| (source, first))
-            })
-    }
-
-    pub(super) fn redirect_saved_plan(&mut self) -> Result<(), CurrentError> {
-        if let Some((source, first)) = self.guarded_wait_source() {
-            let source = &self.state.context.records[source];
-            let turn_id = source.turn_id.clone();
-            let calls = source.tool_calls[first..].to_vec();
-            let wait_id = calls[0].call_id.clone();
-            let interrupted_output = self
-                .state
-                .plan_wait
-                .as_ref()
-                .and_then(|wait| wait.interrupted_output.as_ref());
-            let pending = self.state.context.pending_calls()?;
-            if pending.iter().any(|call| call.call_id == wait_id) {
-                for (index, call) in calls.into_iter().enumerate() {
-                    if !pending
-                        .iter()
-                        .any(|pending| pending.call_id == call.call_id)
-                    {
-                        continue;
-                    }
-                    let result = interrupted_output
-                        .filter(|_| index == 0)
-                        .cloned()
-                        .unwrap_or_else(|| {
-                            super::turn::skipped_output(
-                                crate::tool::PlanSkipReason::InterruptedByInput,
-                            )
-                        });
-                    pair_known_call_result(
-                        &mut self.state.context,
-                        ContextRecord {
-                            id: format!("current:redirect:{}", call.call_id),
-                            turn_id: turn_id.clone(),
-                            source: ContextSource::ToolResult {
-                                call_id: call.call_id,
-                                tool_id: call.tool_id,
-                            },
-                            content: result.content().to_vec(),
-                            tool_data: result.result().tool_data().clone(),
-                            tool_calls: Vec::new(),
-                        },
-                    )?;
-                }
-                if let Some(task) = self.state.tasks.get_mut(&format!("task:{}", wait_id)) {
-                    task.status = task::TaskStatus::Interrupted;
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(crate) fn check_model_waits(&self) -> Result<(), CurrentError> {
@@ -1072,15 +1036,7 @@ fn deliver_message(
     delivery: &ToolDelivery,
     source_id: String,
 ) -> Result<bool, CurrentError> {
-    let context = match delivery.target {
-        ToolDeliveryTarget::Nested { .. } => super::background::result_context(
-            &super::tool_execution::tool_output_operation(&delivery.call_id),
-            &delivery.tool_id,
-            task::TaskStatus::from_outcome(&delivery.outcome),
-            Vec::new(),
-        ),
-        _ => delivery.delivered_context.clone(),
-    };
+    let context = delivery.delivered_context.clone();
     let message = inbox::ThreadMessage {
         id: id.into(),
         source_id,

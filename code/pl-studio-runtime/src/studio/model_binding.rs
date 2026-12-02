@@ -104,18 +104,7 @@ pub(crate) fn deferred_update(
     modes: crate::mode::ThreadModeManager,
     locations: Option<Arc<dyn pl_model::files::LocationResolver>>,
 ) -> Result<RuntimeModel> {
-    let search = pl_tool::search::plan_web_searches(
-        &config.models,
-        route,
-        &config.web_search,
-        &pl_tool::search::WebSearchDeepSeekOptions {
-            enabled: config.deepseek_web_search.enabled,
-            fetch_enabled: config.deepseek_web_search.fetch_enabled,
-        },
-    )?;
-    let mut hosted = search.hosted_tools(&config.web_search)?;
-    hosted.extend(crate::programmatic::hosted_tool(route));
-    crate::agent_host::configured_model(route, config, Some(modes), hosted, locations)
+    crate::agent_host::configured_model(route, config, Some(modes), locations)
 }
 
 /// Prepares matching provider and tools from one settings/catalog cut.

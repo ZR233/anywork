@@ -16,12 +16,13 @@ class LiveStatusViewModel extends _$LiveStatusViewModel {
   @override
   LiveStatusView? build(String threadId) {
     final owner = ref.read(timelineSessionOwnerProvider);
-    final (interaction, isChildThread, storageState) = ref.watch(
+    final (interaction, isChildThread, storageState, activity) = ref.watch(
       threadSessionStoreProvider(threadId).select(
         (session) => (
           activePendingInteraction(session.interactions),
           session.meta?.parentThreadId != null,
           session.storage,
+          session.activity,
         ),
       ),
     );
@@ -42,6 +43,7 @@ class LiveStatusViewModel extends _$LiveStatusViewModel {
         interaction: interaction,
         isChildThread: isChildThread,
         storageState: storageState,
+        activity: activity,
       );
       // Driver diagnostics borrow the same presentation the footer renders.
       owner.lease(threadId)?.liveStatus = view;

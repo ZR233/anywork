@@ -172,6 +172,235 @@ fn make_tool_event(
     Ok(event)
 }
 
+fn question_privacy_events(database_id: &str) -> Result<[HistoryEvent; 4]> {
+    use serde_json::json;
+
+    let mut question = make_tool_event(
+        "tool:3:ask",
+        "ask",
+        "request_user_input",
+        HistoryEventKind::ToolCompleted,
+        "{}",
+        Some("User response received."),
+        "turn",
+        database_id,
+    )?;
+    question.timeline_role = HistoryTimelineRole::Boundary;
+    let mut payload = crate::history::decode_event_envelope(&question.to_record())?;
+    payload.meta.entity_kind = HistoryEntityKind::Interaction;
+    payload.data["userInput"] = json!({
+        "state": {"kind": "resolved", "answers": [{"questionId": "secret", "redacted": true}]},
+    });
+    question.payload_json = serde_json::to_string(&payload)?;
+
+    let healthy = make_tool_event(
+        "tool:7:healthy",
+        "healthy",
+        "shell",
+        HistoryEventKind::ToolCompleted,
+        "{}",
+        Some("public nested result"),
+        "turn",
+        database_id,
+    )?;
+    let mut parent = make_tool_event(
+        "tool:6:parent",
+        "parent",
+        pl_tool::lua::TOOL_RUN_CODE,
+        HistoryEventKind::ToolCompleted,
+        "{}",
+        Some(&"answer returned".repeat(2_000)),
+        "turn",
+        database_id,
+    )?;
+    let mut payload = crate::history::decode_event_envelope(&parent.to_record())?;
+    payload.meta.presentation_contract = Some(pl_tool::lua::PRESENTATION_CONTRACT.into());
+    payload.data["state"]["output"] = json!({"forwardedCallIds": ["healthy", "ask"]});
+    payload.bodies.extend(pack_bodies(
+        &mut parent,
+        vec![
+            PendingBody::new(
+                "native.tool-task.v2",
+                HistoryBodyRole::Other {
+                    name: "native_tool_task".into(),
+                },
+                None,
+                vec![b'r'; 17 * 1024],
+            ),
+            PendingBody::new(
+                "tool.output-artifacts",
+                HistoryBodyRole::Attachment,
+                None,
+                b"private toolData".to_vec(),
+            ),
+        ],
+        database_id,
+    )?);
+    parent.payload_json = serde_json::to_string(&payload)?;
+
+    let mut unrelated = make_tool_event(
+        "tool:5:other",
+        "other",
+        pl_tool::lua::TOOL_RUN_CODE,
+        HistoryEventKind::ToolCompleted,
+        "{}",
+        Some("answer returned"),
+        "turn",
+        database_id,
+    )?;
+    let mut payload = crate::history::decode_event_envelope(&unrelated.to_record())?;
+    payload.meta.presentation_contract = Some(pl_tool::lua::PRESENTATION_CONTRACT.into());
+    unrelated.payload_json = serde_json::to_string(&payload)?;
+
+    Ok([question, healthy, parent, unrelated])
+}
+
+#[test]
+fn live_work_displays_only_public_tool_bodies_after_a_sensitive_question() -> Result<()> {
+    let [question, healthy, parent, unrelated] = question_privacy_events("database")?;
+    let layer = LiveStatusDataLayer::new();
+    let started = HistoryEvent::new(
+        "start",
+        HistoryEventKind::TurnStarted,
+        HistoryTimelineRole::Hidden,
+        1_000_000,
+    );
+    layer.on_history_record(&started.to_record()).unwrap();
+    layer.on_history_record(&question.to_record());
+    layer.replace_from_baseline(&[]);
+    layer.on_history_record(&started.to_record()).unwrap();
+    layer.on_history_record(&healthy.to_record()).unwrap();
+    layer.on_history_record(&parent.to_record()).unwrap();
+    let snapshot = layer.on_history_record(&unrelated.to_record()).unwrap();
+    let LiveStatusPhase::Working { items, .. } = snapshot.phase else {
+        anyhow::bail!("expected the completed Programs in live work");
+    };
+    assert!(matches!(
+        &items[..],
+        [
+            WorkGroupMember::ToolCall { call_id: nested, result_preview: Some(public), .. },
+            WorkGroupMember::ToolCall { call_id: owner, result_preview: None, bodies, payload_json, .. },
+            WorkGroupMember::ToolCall { call_id: other, result_preview: Some(text), .. },
+        ] if nested == "healthy" && public == "public nested result"
+            && owner == "parent" && bodies.is_empty()
+            && !payload_json.contains("native.tool-task.v2")
+            && other == "other" && text == "answer returned"
+    ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_private_body_refs_are_denied_while_the_original_receipt_remains_readable() -> Result<()>
+{
+    use crate::history::{HistoryDemand, HistoryError, decode_event_envelope};
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("history.sqlite");
+    let store = HistoryStore::open(&path, "question-privacy", HistoryLimits::default()).await?;
+    let events = question_privacy_events(store.database_id())?;
+    let original = events[2].to_record();
+    let old_refs: Vec<_> = decode_event_envelope(&original)?
+        .bodies
+        .into_iter()
+        .filter_map(|entry| entry.reference)
+        .collect();
+    assert_eq!(old_refs.len(), 3);
+    store.accept_batch(&events).await?;
+    store.close().await?;
+
+    let reader =
+        HistoryStore::open_reader(&path, "question-privacy", HistoryLimits::default()).await?;
+    let demand = HistoryDemand::default();
+    let visible = reader.read_event(original.event_id.clone(), demand).await?;
+    assert_eq!(
+        decode_event_envelope(&visible)?
+            .bodies
+            .into_iter()
+            .map(|body| body.key)
+            .collect::<Vec<_>>(),
+        ["tool.arguments"]
+    );
+    assert!(
+        reader
+            .list_bodies(original.event_id.clone(), None, demand)
+            .await?
+            .entries
+            .is_empty()
+    );
+    for reference in old_refs {
+        assert!(matches!(
+            reader.read_body(reference.clone(), 0, 16).await,
+            Err(HistoryError::NotFound(_))
+        ));
+        assert!(matches!(
+            reader.verify_body(reference).await,
+            Err(HistoryError::NotFound(_))
+        ));
+    }
+    assert_eq!(
+        reader
+            .read_committed_tool_receipt("parent".into(), original.event_id, "native.tool-task.v2")
+            .await?,
+        Some(vec![b'r'; 17 * 1024])
+    );
+    reader.close().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn forwarding_keeps_parent_output_without_a_matching_prior_sensitive_child() -> Result<()> {
+    use crate::history::{HistoryDemand, decode_event_envelope};
+    use anyhow::Context;
+
+    for scenario in [
+        "ordinary answer",
+        "other turn",
+        "other run",
+        "other event",
+        "later child",
+    ] {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("history.sqlite");
+        let store = HistoryStore::open(&path, "forwarding", HistoryLimits::default()).await?;
+        let [mut question, healthy, parent, _] = question_privacy_events(store.database_id())?;
+        match scenario {
+            "ordinary answer" => {
+                let mut payload = decode_event_envelope(&question.to_record())?;
+                payload.data["userInput"]["state"]["answers"][0]["redacted"] = false.into();
+                question.payload_json = serde_json::to_string(&payload)?;
+            }
+            "other turn" => question.turn_id = Some("another-turn".into()),
+            "other run" => question.run_id = Some("another-run".into()),
+            "other event" => question.event_id = "unrelated-original".into(),
+            "later child" => {}
+            _ => unreachable!(),
+        }
+        let parent_id = parent.event_id.clone();
+        if scenario == "later child" {
+            store.accept_batch(&[healthy, parent, question]).await?;
+        } else {
+            store.accept_batch(&[question, healthy, parent]).await?;
+        }
+        let reader = store.reader();
+        let event = reader
+            .read_event(parent_id, HistoryDemand::default())
+            .await?;
+        let payload = decode_event_envelope(&event)?;
+        let reference = payload
+            .bodies
+            .iter()
+            .find(|body| body.key == "tool.result")
+            .and_then(|body| body.reference.clone())
+            .with_context(|| format!("{scenario}: public parent result was hidden"))?;
+        let body = reader.read_body(reference.clone(), 0, 15).await?;
+        assert_eq!(&body.bytes, b"answer returned", "{scenario}");
+        reader.verify_body(reference).await?;
+        reader.close().await;
+        store.close().await?;
+    }
+    Ok(())
+}
+
 #[test]
 fn wait_and_sleep_fold_to_one_tool_with_original_turn_and_both_deferred_bodies() -> Result<()> {
     let long_arguments = serde_json::json!({ "detail": "a".repeat(17 * 1024) }).to_string();

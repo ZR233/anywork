@@ -1,4 +1,4 @@
-use crate::{exec::ExecInput, process::input::input_rejection_schema};
+use crate::exec::ExecInput;
 use serde_json::json;
 
 pub fn exec_definition() -> pl_agent_tool::ToolDefinition {
@@ -13,7 +13,7 @@ pub fn exec_definition_for_domains<'a>(
     let values: Vec<_> = domains.into_iter().map(serde_json::Value::from).collect();
     if let Some(domain) = schema["properties"]["domain"].as_object_mut() {
         // Emit an optional string enum without `null` or `anyOf` + `default: null`
-        // so strict OpenAPI/Gemini/ACP MCP adapters accept `exec_command`.
+        // so strict OpenAPI/Gemini/ACP MCP adapters accept `exec`.
         domain.remove("anyOf");
         domain.remove("default");
         domain.insert("type".into(), json!("string"));
@@ -26,47 +26,33 @@ pub fn exec_definition_for_domains<'a>(
     build_definition(schema)
 }
 
-fn build_definition(input_schema: serde_json::Value) -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json("exec_command",
-        "Run a shell command with the selected domain’s OS permissions, including paths outside the workspace. Set domain to an ID from Platform (default workspace, or host when available). Top-level background returns the original taskId; immediately use that same ID for stdin, EOF, wait, cancellation and result retrieval. Startup may still be pending. Independent commands may run concurrently; Lua children wait for completion and reject background=true. Process results return taskId, exitCode, stdout and stderr. Shell pipelines and later commands determine the final exit status. Check stdoutWasTruncated/stderrWasTruncated and read the corresponding stdoutFile/stderrFile with the same execution.domain from outputRoot (its default cwd, selected with cwd omitted or '.'). Failures before capture preserve processStarted and diagnostic. Other execution failures preserve observed output, signal, diagnostic and captureStatus where available; completed effects are not replayed.",
+fn build_definition(mut input_schema: serde_json::Value) -> pl_agent_tool::ToolDefinition {
+    for name in ["domain", "cwd", "timeoutMs", "maxOutputBytes"] {
+        if let Some(property) = input_schema["properties"][name].as_object_mut() {
+            if let Some(serde_json::Value::Array(choices)) = property.remove("anyOf")
+                && let Some(choice) = choices.into_iter().find(|choice| choice["type"] != "null")
+                && let Some(choice) = choice.as_object()
+            {
+                property.extend(choice.clone());
+            }
+            if let Some(serde_json::Value::Array(types)) = property.get("type")
+                && let Some(kind) = types.iter().find(|kind| **kind != json!("null")).cloned()
+            {
+                property.insert("type".into(), kind);
+            }
+            property.remove("default");
+        }
+    }
+    input_schema["properties"]["timeoutMs"]["minimum"] = json!(1);
+    input_schema["properties"]["timeoutMs"]["maximum"] = json!(9_007_199_254_740_991_u64);
+    input_schema["properties"]["maxOutputBytes"]["minimum"] = json!(1);
+    input_schema["properties"]["maxOutputBytes"]["maximum"] = json!(65_536);
+    pl_agent_tool::ToolDefinition::json("exec",
+        "Start a managed shell process and immediately return its opaque string pid. Use proc.ps/read/write/close/kill/wait to observe or control it. Set domain to an authorized Platform domain (default workspace). The pid stays bound to its original domain and connection. Omitted timeoutMs imposes no wall-clock deadline. interactive=true retains pipe stdin, not a PTY. Shell pipelines determine the actual final exit code. Nonzero exits and startup failures are returned by proc.wait as process results. Completed effects are never replayed.",
         input_schema)
         .expect("static tool definition")
-        .with_output_schema(json!({"oneOf":[{"type":"object","properties":{
-            "taskId":{"type":["string","null"]},
-            "exitCode":{"type":["integer","null"]},
-            "signal":{"type":"integer"},
-            "stdout":{"type":"string"},"stderr":{"type":"string"},
-            "stdoutWasTruncated":{"type":"boolean"},"stderrWasTruncated":{"type":"boolean"},
-            "stdoutOmittedBytes":{"type":["integer","null"]},"stderrOmittedBytes":{"type":["integer","null"]},
-            "stdoutTextLossy":{"type":"boolean"},"stderrTextLossy":{"type":"boolean"},
-            "stdoutFile":{"type":"string"},"stderrFile":{"type":"string"},"outputRoot":{"type":"string"},
-            "execution":execution_schema(),
-            "captureStatus":{"type":"string"},"archiveStatus":{"type":"string"},
-            "diagnostic":{"type":"object","properties":{
-                "code":{"type":"string"},"detail":{"type":"string"},"nextAction":{"type":"string"}
-            },"required":["code","detail","nextAction"],"additionalProperties":false}
-        },"required":["taskId","exitCode","stdout","stderr"],"additionalProperties":false},
-        {"type":"object","properties":{
-            "execution":execution_schema(),"taskId":{"type":["string","null"]},"processStarted":{"type":["boolean","null"]},
-            "diagnostic":{"type":"object","properties":{
-                "code":{"type":"string"},"detail":{"type":"string"},"nextAction":{"type":"string"}
-            },"required":["code","detail","nextAction"],"additionalProperties":false}
-        },"required":["taskId","processStarted","diagnostic"],"additionalProperties":false},
-        {"type":"object","properties":{
-            "processStarted":{"const":false},"diagnostic":{"type":"object","properties":{
-                "code":{"const":"exec.permission_denied"},"stage":{"const":"authorize"},"detail":{"type":"string"}
-            },"required":["code","stage","detail"],"additionalProperties":false}
-        },"required":["processStarted","diagnostic"],"additionalProperties":false},
-        input_rejection_schema()]}))
+        .with_output_schema(json!({"type":"string"}))
         .expect("static output schema")
-}
-
-fn execution_schema() -> serde_json::Value {
-    json!({"type":"object","properties":{
-        "domain":{"type":"string"},"requestedDomain":{"type":"string"},
-        "targetLabel":{"type":"string"},"transport":{"type":"string"},
-        "cwd":{"type":"string"}
-    },"required":["domain","cwd"],"additionalProperties":false})
 }
 
 #[cfg(test)]
@@ -77,6 +63,8 @@ mod tests {
     #[test]
     fn exec_definition_for_domains_emits_optional_string_enum() {
         let def = exec_definition_for_domains(["workspace", "host"]);
+        assert_eq!(def.name(), "exec");
+        assert_eq!(def.output_schema(), Some(&json!({"type":"string"})));
         let InputFormat::JsonSchema(schema) = def.input() else {
             panic!("expected JSON schema");
         };
@@ -86,6 +74,8 @@ mod tests {
         assert!(domain.get("anyOf").is_none());
         assert!(domain.get("default").is_none());
         assert!(domain.get("description").is_some());
+        assert!(schema["properties"].get("timeoutSeconds").is_none());
+        assert!(schema["properties"].get("background").is_none());
         assert!(
             !schema["required"]
                 .as_array()

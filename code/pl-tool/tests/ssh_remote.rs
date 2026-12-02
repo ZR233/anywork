@@ -11,7 +11,8 @@ mod remote_manager;
 #[path = "support/remote_stream.rs"]
 mod remote_stream;
 use pl_tool::command::{
-    CommandProcessLifecycle, CommandProcessManager, CommandStartRequest, CommandWriteRequest,
+    CommandProcessFinalResult, CommandProcessManager, CommandStartRequest, ProcessControl,
+    ProcessReadOptions, ProcessStatus, ProcessWaitResult,
 };
 use pl_tool::execution::{ExecutionBackend, ExecutionRequest};
 use std::path::PathBuf;
@@ -188,89 +189,102 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         )
         .await?;
     let processes = CommandProcessManager::new(Arc::new(host.commands().clone()));
-    let first = processes
-        .start(CommandStartRequest {
-            interactive: true,
-            command: "printf 'stdout-one\\n'; printf 'stderr-one\\n' >&2; read line; printf 'stdin:%s\\n' \"$line\"".to_string(),
-            cwd: None,
-
-            timeout: Duration::from_secs(20),
-            yield_time: Duration::from_millis(500),
-            max_output_chars: 64 * 1024,
-            session_id: "validation".to_string(),
-            tool_id: "observable-exec".to_string(),
-            call_id: "call-1".to_string(),
-            cancellation_token: None,
-            output_observer: None,
-        })
-        .await?;
-    assert!(matches!(first.state, CommandProcessLifecycle::Running(_)));
-    assert_eq!(first.stdout.content, "stdout-one\n");
-    assert_eq!(first.stderr.content, "stderr-one\n");
-    let process_id = first.process_id.expect("running process id");
-    let final_output = processes
-        .write_stdin(CommandWriteRequest {
-            cancellation: CancellationToken::new(),
-            close_stdin: false,
-            process_id,
-            chars: "hello\n".to_string(),
-            yield_time: Duration::from_secs(5),
-            max_output_chars: 64 * 1024,
-        })
-        .await?;
-    assert!(final_output.state.final_result().is_some());
+    let first_id = "pid:ssh-round-trip";
+    let request = ssh_command(
+        "printf 'stdout-one\n'; printf 'stderr-one\n' >&2; read line; printf 'stdin:%s\n' \"$line\"",
+        "validation",
+        "call-1",
+        Duration::from_secs(20),
+        true,
+    );
+    let check_live = async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            processes.wait_for_registration(first_id),
+        )
+        .await??;
+        let running = processes.ps(Some(first_id), None).await?.remove(0);
+        anyhow::ensure!(running.pid == first_id && running.status == ProcessStatus::Running);
+        let waited = processes
+            .wait(
+                first_id,
+                None,
+                Some(Duration::from_millis(10)),
+                CancellationToken::new(),
+            )
+            .await?;
+        anyhow::ensure!(
+            matches!(waited, ProcessWaitResult::Timeout(wait) if wait.pid == first_id && wait.timed_out)
+        );
+        let receipt = processes
+            .write(first_id, 0, b"hello\n", None, CancellationToken::new())
+            .await?;
+        anyhow::ensure!(receipt.written_bytes == 6);
+        Ok::<_, anyhow::Error>(())
+    };
+    let (final_output, ()) = tokio::try_join!(
+        async { Ok(processes.run_task(first_id, request).await?) },
+        check_live
+    )?;
+    assert_eq!(final_output.exit_code, Some(0));
     assert_eq!(final_output.stdout.content, "stdout-one\nstdin:hello\n");
     assert_eq!(final_output.stderr.content, "stderr-one\n");
-    let capture = files
-        .read_text(WorkspaceFileReadRequest {
-            path: final_output.capture_file.to_string_lossy().into_owned(),
-            cwd: None,
-        })
-        .await?;
-    assert_eq!(capture, "stdout-one\nstdin:hello\n");
-    let stderr_capture = files
-        .read_text(WorkspaceFileReadRequest {
-            path: final_output
-                .stderr_capture_file
-                .to_string_lossy()
-                .into_owned(),
-            cwd: None,
-        })
-        .await?;
-    assert_eq!(stderr_capture, "stderr-one\n");
-
+    for (fd, expected, path) in [
+        (1, "stdout-one\nstdin:hello\n", &final_output.capture_file),
+        (2, "stderr-one\n", &final_output.stderr_capture_file),
+    ] {
+        let page = processes
+            .read(first_id, fd, ProcessReadOptions::default())
+            .await?;
+        assert_eq!(page.data, expected);
+        assert_eq!(page.next_cursor, expected.len() as u64);
+        assert!(page.eof);
+        let capture = files
+            .read_text(WorkspaceFileReadRequest {
+                path: path.to_string_lossy().into_owned(),
+                cwd: None,
+            })
+            .await?;
+        assert_eq!(capture, expected);
+    }
     validate_session_capture_layout(files.as_ref(), &final_output.capture_file).await?;
 
-    let eof = processes
-        .start(CommandStartRequest {
-            interactive: true,
-            command: "cat > ssh-stdin-eof.txt".into(),
-            cwd: None,
-
-            timeout: Duration::from_secs(20),
-            yield_time: Duration::ZERO,
-            max_output_chars: 1024,
-            session_id: "validation".into(),
-            tool_id: "eof".into(),
-            call_id: "eof".into(),
-            cancellation_token: None,
-            output_observer: None,
-        })
+    let eof_id = "pid:ssh-eof";
+    let input = "中文🌙\nfinite input\n";
+    let eof = ssh_command(
+        "cat > ssh-stdin-eof.txt",
+        "validation",
+        "eof",
+        Duration::from_secs(20),
+        true,
+    );
+    let send_eof = async {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            processes.wait_for_registration(eof_id),
+        )
+        .await??;
+        let receipt = processes
+            .write(eof_id, 0, input.as_bytes(), None, CancellationToken::new())
+            .await?;
+        anyhow::ensure!(receipt.written_bytes == 24);
+        anyhow::ensure!(
+            ProcessControl::close(&processes, eof_id, 0, None, CancellationToken::new())
+                .await?
+                .closed
+        );
+        Ok::<_, anyhow::Error>(())
+    };
+    let (eof, ()) = tokio::try_join!(
+        async { Ok(processes.run_task(eof_id, eof).await?) },
+        send_eof
+    )?;
+    anyhow::ensure!(eof.exit_code == Some(0));
+    anyhow::ensure!(eof.capture_file != final_output.capture_file);
+    let first_page = processes
+        .read(first_id, 1, ProcessReadOptions::default())
         .await?;
-    let eof_id = eof.process_id.expect("EOF target");
-    let eof = processes
-        .write_stdin(CommandWriteRequest {
-            process_id: eof_id,
-            chars: "中文🌙\nfinite input\n".into(),
-            close_stdin: true,
-            cancellation: CancellationToken::new(),
-            yield_time: Duration::from_secs(5),
-            max_output_chars: 1024,
-        })
-        .await?;
-    anyhow::ensure!(eof.state.final_result().is_some());
-    let receipt = eof.input_receipt.as_ref().expect("EOF input receipt");
-    anyhow::ensure!(receipt.accepted_bytes == 24);
+    anyhow::ensure!(first_page.data == "stdout-one\nstdin:hello\n" && first_page.eof);
     anyhow::ensure!(
         files
             .read_text(WorkspaceFileReadRequest {
@@ -278,68 +292,52 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
                 cwd: None
             })
             .await?
-            == "中文🌙\nfinite input\n"
+            == input
     );
-    println!("SSH raw dual-stream and finite input observation: {receipt:?}");
+    println!("SSH raw dual-stream capture and finite input: PASS");
 
     if exec_only {
-        for cancelled in [false, true] {
-            let stop = CancellationToken::new();
-            let id = if cancelled {
-                "task-ssh-cancel"
+        for (id, marker, kill) in [
+            ("pid:ssh-timeout", "timeout-marker", false),
+            ("pid:ssh-kill", "cancel-marker", true),
+        ] {
+            let timeout = if kill {
+                Duration::from_secs(20)
             } else {
-                "task-ssh-timeout"
+                Duration::from_millis(100)
             };
-            let marker = if cancelled {
-                "cancel-marker"
-            } else {
-                "timeout-marker"
+            let command = format!("sleep 5; touch {marker}");
+            let request = ssh_command(&command, "validation", marker, timeout, false);
+            let terminate = async {
+                if kill {
+                    tokio::time::timeout(
+                        Duration::from_secs(5),
+                        processes.wait_for_registration(id),
+                    )
+                    .await??;
+                    let receipt = processes.kill(id, None).await?;
+                    anyhow::ensure!(receipt.id == id && receipt.cancel_requested);
+                }
+                Ok::<_, anyhow::Error>(())
             };
-            let request = CommandStartRequest {
-                interactive: false,
-                command: format!("sleep 5; touch {marker}"),
-                cwd: None,
-
-                timeout: if cancelled {
-                    Duration::from_secs(20)
-                } else {
-                    Duration::from_millis(100)
-                },
-                yield_time: Duration::ZERO,
-                max_output_chars: 1024,
-                session_id: "validation".into(),
-                tool_id: id.into(),
-                call_id: id.into(),
-                cancellation_token: Some(stop.clone()),
-                output_observer: None,
-            };
-            let owner = {
-                let processes = processes.clone();
-                tokio::spawn(async move { processes.run_task(id, request).await })
-            };
-            if cancelled {
-                tokio::time::timeout(Duration::from_secs(10), async {
-                    loop {
-                        if processes.snapshot(id, 1024).await.is_some() {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                })
-                .await?;
-                stop.cancel();
-            }
-            let result = tokio::time::timeout(Duration::from_secs(10), owner).await???;
-            anyhow::ensure!(if cancelled {
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::try_join!(
+                    async { Ok(processes.run_task(id, request).await?) },
+                    terminate
+                )
+            })
+            .await??;
+            anyhow::ensure!(if kill {
                 matches!(
                     result.state.final_result(),
-                    Some(pl_tool::command::CommandProcessFinalResult::Cancelled)
+                    Some(CommandProcessFinalResult::Cancelled)
                 )
             } else {
                 result.state.is_timed_out()
             });
             anyhow::ensure!(files.inspect_path(marker.into(), None).await?.is_none());
         }
+        processes.close().await;
         manager.disconnect_server("validation").await?;
         println!(
             "SSH_EXEC_CONTRACT_ACCEPTANCE=PASS: raw dual streams, stdin EOF, timeout and cancellation"
@@ -355,20 +353,16 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
     .await?;
     anyhow::ensure!(environment.status == 0, "read remote execution PATH");
     let command_environment = processes
-        .start(CommandStartRequest {
-            interactive: false,
-            command: "printf '%s' \"$PATH\"".to_string(),
-            cwd: None,
-
-            timeout: Duration::from_secs(10),
-            yield_time: Duration::from_secs(5),
-            max_output_chars: 64 * 1024,
-            session_id: "validation".into(),
-            tool_id: "environment".into(),
-            call_id: "environment".into(),
-            cancellation_token: None,
-            output_observer: None,
-        })
+        .run_task(
+            "pid:ssh-environment",
+            ssh_command(
+                "printf '%s' \"$PATH\"",
+                "validation",
+                "environment",
+                Duration::from_secs(10),
+                false,
+            ),
+        )
         .await?;
     assert_eq!(command_environment.stdout.content, environment.stdout);
     files
@@ -395,18 +389,14 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         .run_task(
             "task-remote-budget",
             CommandStartRequest {
-                interactive: false,
-                command: "head -c 20000000 /dev/zero".into(),
-                cwd: None,
-
-                timeout: Duration::from_secs(30),
-                yield_time: Duration::ZERO,
-                max_output_chars: 256,
-                session_id: "budget".into(),
-                tool_id: "exec_command".into(),
-                call_id: "remote-budget".into(),
-                cancellation_token: None,
-                output_observer: None,
+                max_output_bytes: 256,
+                ..ssh_command(
+                    "head -c 20000000 /dev/zero",
+                    "budget",
+                    "remote-budget",
+                    Duration::from_secs(30),
+                    false,
+                )
             },
         )
         .await?;
@@ -424,6 +414,8 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
         .await?;
     anyhow::ensure!(disk.len == capture.stdout.confirmed_bytes);
     println!("remote capacity termination={limit:?}, disk={:?}", disk.len);
+
+    processes.close().await;
 
     // Git/worktree 没有归档读者，直传结果不应继承 exec 的磁盘额度。
     let large = run_remote(
@@ -447,7 +439,11 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
     let mut tree = host.commands().spawn(CommandSpawnRequest {
         interactive: true,
-        start_control: pl_tool::command::CommandStartControl::new(tokio::time::Instant::now() + Duration::from_secs(60), CancellationToken::new(), CancellationToken::new()),
+        start_control: pl_tool::command::CommandStartControl::new(
+            Some(tokio::time::Instant::now() + Duration::from_secs(60)),
+            CancellationToken::new(),
+            CancellationToken::new(),
+        ),
         process_id: "closed-connection-process".into(),
         command: "printf '%s' \"$$\" > tree.pid; printf 'ready\\n'; read line; printf 'continued:%s\\n' \"$line\"".into(),
         cwd:host.files().canonical_path().into(), output_target: CommandOutputTarget::new(format!("{}/disconnect.log",host.files().canonical_path()), "disconnect.log",format!("{}/disconnect.stderr.log",host.files().canonical_path()),"disconnect.stderr.log"),
@@ -688,6 +684,27 @@ async fn ssh_remote_validation() -> anyhow::Result<()> {
     );
     println!("remote SSH validation passed");
     Ok(())
+}
+
+fn ssh_command(
+    command: &str,
+    session: &str,
+    call: &str,
+    timeout: Duration,
+    interactive: bool,
+) -> CommandStartRequest {
+    CommandStartRequest {
+        command: command.into(),
+        interactive,
+        cwd: None,
+        timeout: Some(timeout),
+        max_output_bytes: 64 * 1024,
+        session_id: session.into(),
+        tool_id: call.into(),
+        call_id: call.into(),
+        cancellation_token: None,
+        output_observer: None,
+    }
 }
 
 async fn validate_session_capture_layout(

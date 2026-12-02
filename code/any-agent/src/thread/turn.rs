@@ -38,39 +38,39 @@ impl Owner {
         turn_id: Option<&str>,
     ) -> Result<(), ThreadError> {
         let selected = self
-            .pending
-            .iter()
-            .filter(|(_, call)| turn_id.is_none_or(|turn| call.turn_id == turn))
-            .map(|(id, _)| id.clone())
+            .state
+            .context
+            .pending_calls()?
+            .into_iter()
+            .filter_map(|call| {
+                if self
+                    .executions
+                    .token(&super::tool_execution::tool_output_operation(&call.call_id))
+                    .is_some()
+                {
+                    return None;
+                }
+                let origin = self.state.live_calls.get(&call.call_id).or_else(|| {
+                    self.pending
+                        .get(&call.call_id)
+                        .map(|pending| &pending.turn_id)
+                })?;
+                turn_id
+                    .is_none_or(|turn| origin == turn)
+                    .then(|| (call, origin.clone()))
+            })
             .collect::<Vec<_>>();
-        self.settle_undispatched_calls(&selected, None)
-    }
-
-    pub(super) fn settle_undispatched_calls(
-        &mut self,
-        selected: &[String],
-        skip: Option<crate::tool::PlanSkipReason>,
-    ) -> Result<(), ThreadError> {
         if selected.is_empty() {
             return Ok(());
         }
         let mut context = self.state.context.clone();
         let mut deliveries = self.state.deliveries.to_vec();
-        for call_id in selected {
-            let Some(call) = self.pending.get(call_id) else {
-                return Err(ThreadError::MissingCall);
-            };
-            let output = match skip {
-                Some(reason) => skipped_output(reason),
-                None => crate::tool::ToolOutput::new(pl_agent_tool::ToolResult::new(
-                    pl_agent_tool::ToolData::Absent,
-                    vec![ContextContent::Text {
-                        text: Arc::from(
-                            "Tool call was cancelled before execution. No tool side effects were started.",
-                        ),
-                    }],
-                )),
-            };
+        for (call, turn_id) in &selected {
+            let call_id = &call.call_id;
+            let output = super::tool_execution::control_error(
+                &crate::tool::opaque::ToolError::new(ThreadError::Cancelled),
+                true,
+            );
             let content = output.content().to_vec();
             let id = super::background::unique_id(
                 &format!("cancelled:{}:{call_id}", context.revision),
@@ -80,10 +80,10 @@ impl Owner {
                 &mut context,
                 ContextRecord {
                     id,
-                    turn_id: Some(call.turn_id.clone()),
+                    turn_id: Some(turn_id.clone()),
                     source: ContextSource::ToolResult {
                         call_id: call_id.clone(),
-                        tool_id: call.call.tool_id.clone(),
+                        tool_id: call.tool_id.clone(),
                     },
                     content: content.clone(),
                     tool_data: output.result().tool_data().clone(),
@@ -94,24 +94,20 @@ impl Owner {
             deliveries.push(ToolDelivery {
                 target: ToolDeliveryTarget::CallResult,
                 call_id: call_id.clone(),
-                tool_id: call.call.tool_id.clone(),
+                tool_id: call.tool_id.clone(),
                 output,
                 delivered_context: content,
                 outcome: ToolOutcome::Cancelled,
                 cancellation_cause: None,
             });
         }
-        for call_id in selected {
-            self.pending.remove(call_id);
+        for (call, _) in selected {
+            self.pending.remove(&call.call_id);
         }
         self.state.context = context;
         self.state.deliveries = deliveries.into();
         Ok(())
     }
-}
-
-pub(super) fn skipped_output(reason: crate::tool::PlanSkipReason) -> crate::tool::ToolOutput {
-    crate::tool::ToolOutput::json(serde_json::json!({"status": "skipped", "reason": reason}))
 }
 
 pub(super) fn failed_turn(error: &ThreadError) -> TurnState {

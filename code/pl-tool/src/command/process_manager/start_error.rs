@@ -2,24 +2,47 @@
 use pl_protocol::PureError;
 
 #[derive(Debug, thiserror::Error)]
-pub(super) enum CommandAdmissionError {
+pub(crate) enum CommandAdmissionError {
     #[error(transparent)]
     Target(#[from] crate::execution_domain::ExecutionDomainError),
     #[error(transparent)]
     Process(#[from] PureError),
+    #[error("command process capacity is exhausted")]
+    Capacity,
+}
+
+impl CommandAdmissionError {
+    pub(crate) fn failure(&self) -> CommandRunFailure {
+        match self {
+            Self::Capacity => CommandRunFailure::CapacityUnavailable,
+            Self::Target(
+                crate::execution_domain::ExecutionDomainError::PermissionDenied(_)
+                | crate::execution_domain::ExecutionDomainError::NoCommands(_),
+            ) => CommandRunFailure::PermissionDenied,
+            Self::Target(_) => CommandRunFailure::TargetUnavailable,
+            Self::Process(_) => CommandRunFailure::StartFailed,
+        }
+    }
 }
 
 impl From<CommandAdmissionError> for PureError {
     fn from(error: CommandAdmissionError) -> Self {
         match error {
-            CommandAdmissionError::Target(error) => crate::tool_error("exec_command", error),
+            CommandAdmissionError::Target(error) => crate::tool_error("exec", error),
             CommandAdmissionError::Process(error) => error,
+            CommandAdmissionError::Capacity => {
+                crate::tool_error("exec", "command process capacity is exhausted")
+            }
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, serde::Serialize)]
 pub enum CommandRunFailure {
+    #[serde(rename = "capacity_unavailable")]
+    CapacityUnavailable,
+    #[serde(rename = "permission_denied")]
+    PermissionDenied,
     #[serde(rename = "exec.argument_out_of_range")]
     ArgumentOutOfRange,
     #[serde(rename = "exec.target_unavailable")]

@@ -143,23 +143,24 @@ async fn freeze_batch(
     let mut events = Vec::new();
     let mut runs = BTreeSet::new();
     let mut anchors = BTreeSet::new();
-    for effect in effects {
+    for (index, effect) in effects.iter().enumerate() {
+        validate_capture_repairs(history, effect, &effects[..=index]).await?;
         let run = effect.prepared.run_id.to_string();
         let recorded_at = millis(effect.prepared.committed_at)?;
         if runs.insert(run.clone()) {
             events.push(run_event(&run, recorded_at)?);
         }
-        events.extend(
-            events::prepare_effect_events(
-                history,
-                &effect.prepared,
-                &effect.write.effect,
-                recorded_at,
-                &run,
-                &mut anchors,
-            )
-            .await?,
-        );
+        let effect_events = events::prepare_effect_events(
+            history,
+            &effect.prepared,
+            &effect.write.effect,
+            recorded_at,
+            &run,
+            &mut anchors,
+            &events,
+        )
+        .await?;
+        events.extend(effect_events);
     }
     let events: Arc<[HistoryEvent]> = events.into();
     lock_progress(inner)
@@ -168,6 +169,75 @@ async fn freeze_batch(
         .context("history prefix was not selected")?
         .events = Some(events.clone());
     Ok(events)
+}
+
+/// Check the true frozen original, including originals earlier in this SQLite prefix.
+async fn validate_capture_repairs(
+    history: &HistoryStore,
+    effect: &Effect,
+    prefix: &[Effect],
+) -> Result<()> {
+    let repairs = &effect.write.effect.process_capture_repairs;
+    if repairs.is_empty() {
+        return Ok(());
+    }
+    let reader = history.reader();
+    let validated = async {
+        for repair in repairs.iter() {
+            ensure!(
+                effect
+                    .write
+                    .effect
+                    .delivery_repairs
+                    .iter()
+                    .any(|supplement| {
+                        supplement.call_id == repair.call_id
+                            && supplement.reference == repair.reference
+                    })
+                    && effect.prepared.retained_resources.iter().any(|fact| {
+                        fact.call_id == repair.call_id && fact.reference == repair.reference
+                    }),
+                "process capture supplement has no matching retained resource fact"
+            );
+            ensure!(
+                prefix
+                    .iter()
+                    .flat_map(|item| item.write.effect.process_capture_repairs.iter())
+                    .all(|other| other.call_id != repair.call_id
+                        || other.stream != repair.stream
+                        || other == repair),
+                "conflicting process capture repairs in one History transaction"
+            );
+            let original_id = crate::studio::thread_projection::order::tool_id(&repair.call_id);
+            let frozen_original = prefix
+                .iter()
+                .flat_map(|item| item.prepared.history_events.iter())
+                .find(|event| event.event_id == original_id);
+            let original = match frozen_original {
+                Some(event) => {
+                    super::super::tool_task::read_frozen_original(event, &repair.call_id)?
+                }
+                None => super::super::tool_task::read_by_call(&reader, &repair.call_id)
+                    .await?
+                    .context("process capture repair lacks its committed original")?,
+            };
+            repair.validate_saved(&original)?;
+            let previous = crate::studio::history_resources::read_capture_repair(
+                &reader,
+                &repair.call_id,
+                repair.stream,
+            )
+            .await?;
+            ensure!(
+                previous.as_ref().is_none_or(|previous| previous == repair),
+                "process capture repair conflicts with its committed predecessor"
+            );
+        }
+        Ok(())
+    }
+    .await;
+    reader.close().await;
+    validated
 }
 
 pub(super) async fn persist(inner: &Inner, effects: &[Effect]) -> Result<HistoryStore> {

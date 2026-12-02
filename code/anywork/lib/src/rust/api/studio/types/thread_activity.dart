@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 import 'presentation.dart';
 import 'thread_stream/item.dart';
 
-// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
+// These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `assert_fields_are_eq`, `assert_fields_are_eq`, `assert_fields_are_eq`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `clone`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `eq`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`, `fmt`
 
 enum BridgeHistoryFault {
   queueFull,
@@ -108,14 +108,25 @@ enum BridgeThreadActivityKind {
   responding,
   planning,
   runningTool,
+  waiting,
+  idle,
   awaitingApproval,
   awaitingInput,
   stopping,
 }
 
+enum BridgeThreadActivityTaskKind { program, process, tool }
+
 class BridgeThreadActivityToolEntry {
   final String callId;
   final String? taskId;
+  final BridgeThreadActivityTaskKind kind;
+  final String? originProgramId;
+  final String? originTurnId;
+  final String? domain;
+  final PlatformInt64? wakeIntervalMs;
+  final BigInt? startedAtMs;
+  final String? outputPreview;
   final String name;
   final String summary;
   final BridgeThreadActivityArguments arguments;
@@ -128,6 +139,13 @@ class BridgeThreadActivityToolEntry {
   const BridgeThreadActivityToolEntry({
     required this.callId,
     this.taskId,
+    required this.kind,
+    this.originProgramId,
+    this.originTurnId,
+    this.domain,
+    this.wakeIntervalMs,
+    this.startedAtMs,
+    this.outputPreview,
     required this.name,
     required this.summary,
     required this.arguments,
@@ -142,6 +160,13 @@ class BridgeThreadActivityToolEntry {
   int get hashCode =>
       callId.hashCode ^
       taskId.hashCode ^
+      kind.hashCode ^
+      originProgramId.hashCode ^
+      originTurnId.hashCode ^
+      domain.hashCode ^
+      wakeIntervalMs.hashCode ^
+      startedAtMs.hashCode ^
+      outputPreview.hashCode ^
       name.hashCode ^
       summary.hashCode ^
       arguments.hashCode ^
@@ -158,6 +183,13 @@ class BridgeThreadActivityToolEntry {
           runtimeType == other.runtimeType &&
           callId == other.callId &&
           taskId == other.taskId &&
+          kind == other.kind &&
+          originProgramId == other.originProgramId &&
+          originTurnId == other.originTurnId &&
+          domain == other.domain &&
+          wakeIntervalMs == other.wakeIntervalMs &&
+          startedAtMs == other.startedAtMs &&
+          outputPreview == other.outputPreview &&
           name == other.name &&
           summary == other.summary &&
           arguments == other.arguments &&

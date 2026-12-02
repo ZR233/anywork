@@ -104,6 +104,8 @@ pub(crate) struct CurrentFile {
     directory: PathBuf,
     thread_id: String,
     write: CurrentWrite,
+    #[cfg(test)]
+    before_confirmation_sync: Option<Arc<dyn Fn() -> io::Result<()> + Send + Sync>>,
 }
 
 impl std::fmt::Debug for CurrentFile {
@@ -121,6 +123,8 @@ impl CurrentFile {
             directory,
             thread_id,
             write: Arc::new(|path, bytes| Box::pin(write_current_file(path, bytes))),
+            #[cfg(test)]
+            before_confirmation_sync: None,
         }
     }
 
@@ -136,6 +140,15 @@ impl CurrentFile {
                     .with_context(|| format!("write Thread current {}", path.display()))
             })
         });
+        self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_confirmation_sync_fault(
+        mut self,
+        check: impl Fn() -> io::Result<()> + Send + Sync + 'static,
+    ) -> Self {
+        self.before_confirmation_sync = Some(Arc::new(check));
         self
     }
 
@@ -306,6 +319,44 @@ impl CurrentFile {
             "current encoded"
         );
         (self.write)(self.directory.join(CURRENT_FILE_NAME), bytes).await
+    }
+
+    /// Atomic replacement can finish before a later directory sync reports an error.
+    /// Confirm this exact candidate while its writer still owns the path.
+    pub(super) async fn confirm_replacement(&self, current: Arc<ThreadCurrent>) -> Result<bool> {
+        let directory = self.directory.clone();
+        #[cfg(test)]
+        let before_sync = self.before_confirmation_sync.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut file = match std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(directory.join(CURRENT_FILE_NAME))
+            {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+                Err(error) => return Err(error.into()),
+            };
+            use std::io::Read as _;
+            let expected = serde_json::to_vec(&current)?;
+            let mut installed = Vec::with_capacity(expected.len());
+            (&mut file)
+                .take(expected.len().saturating_add(1) as u64)
+                .read_to_end(&mut installed)?;
+            if installed != expected {
+                return Ok(false);
+            }
+            #[cfg(test)]
+            if let Some(check) = before_sync {
+                check()?;
+            }
+            file.sync_all()?;
+            #[cfg(not(windows))]
+            std::fs::File::open(directory)?.sync_all()?;
+            Ok(true)
+        })
+        .await
+        .context("join Current replacement verification")?
     }
 }
 

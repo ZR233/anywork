@@ -37,11 +37,6 @@ impl ThreadWaitPresentation {
         }
     }
 
-    pub(crate) fn with_task_rule(mut self, rule: ThreadWaitTaskRule) -> Self {
-        self.task_rule = Some(rule);
-        self
-    }
-
     pub fn task_rule(&self) -> Option<ThreadWaitTaskRule> {
         self.task_rule
     }

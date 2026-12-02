@@ -3,8 +3,6 @@ import 'dart:convert';
 import 'package:anywork_client/models.dart';
 
 import 'chat_item_presentation.dart';
-import '../tools/items/wait/sleep_tool_item.dart';
-import '../tools/items/wait/wait_tool_item.dart';
 import '../tools/support/tool_status_labels.dart';
 import '../tools/tool_item_registry.dart';
 import 'tool_data_artifact.dart';
@@ -224,9 +222,9 @@ ToolCardReading readToolCard(
             List<String>.unmodifiable(ids.cast<String>()),
           _ => const [],
         },
-        wait:
-            (adapter is WaitToolItem || adapter is SleepToolItem) &&
-                item.data['wait'] != null
+        // Saved wait facts are decoded independently of the current registry.
+        // Retiring an executable tool must not change the original history.
+        wait: item.data['wait'] != null
             ? readThreadWaitPresentation(item.data['wait'])
             : null,
       ),

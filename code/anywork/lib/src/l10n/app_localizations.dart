@@ -16143,6 +16143,24 @@ abstract class AppLocalizations {
   /// **'{count} tools'**
   String agentInfoToolCount(int count);
 
+  /// No description provided for @conversationTaskProcess.
+  ///
+  /// In en, this message translates to:
+  /// **'Process'**
+  String get conversationTaskProcess;
+
+  /// No description provided for @conversationTaskWakeInterval.
+  ///
+  /// In en, this message translates to:
+  /// **'Wake every {interval}'**
+  String conversationTaskWakeInterval(String interval);
+
+  /// No description provided for @conversationTaskWakeDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Periodic wakeups disabled'**
+  String get conversationTaskWakeDisabled;
+
   /// No description provided for @agentInfoObservedCalls.
   ///
   /// In en, this message translates to:

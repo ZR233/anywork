@@ -29,7 +29,7 @@ fixture 仅模拟 loopback 外部供应商及响应 gate。`verdict.json` 始终
   准入时的实际 HEAD。默认新工作树必须实际为 detached，创建前后全部 refs 不变；
   路径、common-dir、独立管理目录及注册/backlink 共同证明现场，不能用非空分支名代替。
   reviewer 的命令必须观察同一实际目录，不产生新工作树或分支。
-- 工作树 reviewer 通过真实 `finish_turn` 提交完整实际 Git JSON 为 message；结构化
+- 工作树 reviewer 用 `tools.submit_report` 提交实际 Git JSON 作为 `message`。结构化
   `approved` 仅表示物理观察完成、材料有效，不表示业务代码已被审。summary 明确该边界，
   reviewedVersion 取实际 HEAD、物理 assignment 路径身份及 status 的简短 hash。父先核 v3
   compact 的真实 reviewer/turn，再通过公开 `read_agent_session detail=full` 取原 Git JSON，
@@ -126,28 +126,20 @@ home 导致工作区绝对路径失效。重开仍需原 fixture 端口；结束
 
 ## 工具发现的消费约定
 
-`discover_tools` 把 query trim/lowercase 后作为**一个子串**匹配 toolId，不分词、不把空格
-连接的多个名字当 OR，也没有可传入的分页/limit。搜索只返回有界的
-`candidates: [{id, summary}]` 和 `truncated`，不会激活候选工具；已知 ID 使用
-`{ids: [...]}` 精确选择，消费真实 `tools` 说明与 `unavailableIds`。
+`discover_tools` 用规范化的 `query` 匹配工具 ID 或名称的子串。列表返回本轮授权目录中的
+`tools` 和 `nextCursor`，默认每页 20 项，可用 `limit` 调整至 1–50 项。按 `{ids: [...]}`
+查询精确的 Lua 调用说明，并核对 `tools` 和 `unavailableIds`。
 
-- automatic root 使用合法共同子串 `delegation_model`，typed 读取候选 ID，要求结果实际含
-  list_delegation_models 与 get_delegation_models，再一次精确选择两项。下一次请求须有原生
-  声明或精确选择回执提供的 Lua 绑定；候选摘要与 `exec` 描述都不能作为可调用凭据。
-- child 保留初始及发现后的 root-only 声明检查，依次用四个单名字 query：spawn_agent、
-  list_delegation_models、get_delegation_models、evaluate_agent。每次候选都必须是 typed 空数组，
-  每步后四个 root-only 声明均仍缺席；非空结果（包括20条截断结果）不能证明隔离。
-- 候选回执的 missing/null/非数组、空或重复 ID、超过20条或截断均失败；原 callId/name/query
-  参数必须对应，不复用旧多词查询结果。没有空 query、通配或一次截断列表的漏检捷径。
-- 普通 executor/explorer 的 authored Turn 保留四次真实隔离搜索及 final。
-  typed reviewer 按真实目录取得 `exec_command` 与 `get_tool_task`，通过顶层命令读取
-  `work/review-surface.txt` 的完整正文并校验 SHA-256，最后真实 `finish_turn(review)`。
-  精确选择与后台受理会增加必要的真实请求，不以固定调用次数代替完整终态。审查结论不再
-  从自然 final 文案猜测。四个隔离 callId 使用同 Turn 前缀及各自索引，父新 authored 返修
-  输入有新的前缀，不重复调用身份、不提高生产 step limit。review-feedback 的自动回送没有
-  新的 authored marker，执行者复用其已有工具历史，新增请求只处理实际 wrapper。
-  observation 仍保留各次 discover 与真实交付，原 required checkpoint、关闭后零新增 child
-  请求及 F1/F2 oracle 均不变。
+- automatic root 用 `delegation_model` 查询并核对 `list_delegation_models` 与
+  `get_delegation_models`。精确选择两项后使用回执提供的 Lua 绑定。每次模型请求保留
+  `run_code`、`discover_tools` 和 `task`。
+- child 分别查询 `spawn_agent`、`list_delegation_models`、`get_delegation_models` 和
+  `evaluate_agent`。每个回执的 `tools` 是空数组且 `nextCursor` 为空，所有请求发送相同三个控制声明。
+- 发现回执必须与原 call ID、工具名称和查询参数对应。列表分页遵循 `nextCursor`。
+- 普通 executor 和 explorer 分别执行四次隔离搜索再结算。reviewer 通过 `tools.exec`
+  与 `proc` 读取 `work/review-surface.txt`、检查进程退出和完整正文并验证 SHA-256，
+  最后用 `tools.submit_report` 交结构化审查结论。各查询及报告与真实 Turn 身份关联，
+  重开返修输入使用新的调用前缀。自动回送按实际输入和已有工具历史验证。
 
 既有 routing/lifecycle/window/recovery reviewer 均消费结构化 disposition、summary、实际读取的
 文件 hash、绑定目标和 `(agentId,turnId)`。旧短期望仅作为 summary；完整 findings 带独特正文
@@ -193,19 +185,15 @@ child 的真实 committed completed/no-pending 报告；最终评价仍核对它
 completion=normal 及 completedAt>0；InteractionRequested 等不默认成 normal。
 不使用 untagged 载荷失败 fallback、不手写历史 JSON 映射、不新增另一份历史解码器。
 
-## 普通工具的后台完成
+## Program 和进程终态
 
-任意普通工具都可能先返回受理回执，`list_agents`、派发或评价也不例外。夹具必须将原
-call ID、tool 名、参数和 task 身份精确关联；受理回执及被其他消息唤醒的 `wait` 均不表示
-目标已完成，也不得触发原副作用调用重放。对原工具的正式终态报告，只有成功终态才能继续
-消费与快速完成相同的结果投影；失败、取消、中断或身份不符必须保留为失败，不能借字符串
-片段中的 JSON 或预期错误文案制造成功或预期拒绝。等待须有界，不能依靠扩大生产快路径
-窗口或步骤上限规避异步路径。
+每次 `run_code` 返回一次受理回执，夹具关联它的原 call ID、参数与 Program ID，再用同 ID 的
+`task_completed` Inbox 消息验证正式终态和原结果。`list_agents`、派发和评价等普通业务调用
+在原 Program 内完成。夹具保留失败、取消和中断，按原结果核对结构和真实诊断。
 
-终态报告中的投影与完整 opaque payload 是不同的证据。普通 typed 消费者继续核对完整
-结果投影；需要完整命令记录的 `exec_command` 仍通过 `get_tool_task` 获取并验证原 payload 的格式、
-版本、连续 UTF-8 字节游标及完整长度。任务控制查询自身的异步完成也遵守同一原工具身份
-与终态约束，不递归创建新的任务查询链。
+进程命令经 `tools.exec` 取得原 PID，`proc.wait` 返回真实退出事实，`proc.read` 分页读取
+原 stdout 或 stderr。工具终态的交付预览之外，通过 `task.read` 读取原 Program 归档时应校验
+格式、版本、连续 UTF-8 字节游标和完整长度。
 
 ## 1. delegation-routing：固定与三个短偏好
 
@@ -596,7 +584,7 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
    截断标志与字节数；不把 ACK 或 capture 阅读日志当原始文件正文。
    把 `work/review-surface.txt sha256:…` 填入 reviewedVersion；供应商只模拟结论，不冒充
    真正业务代码审查，也不以 marker 代替实际版本证据。
-2. 正常 reviewer 通过真实 `finish_turn` 提交 needsChanges。完整 message 包含
+2. 正常 reviewer 用 `tools.submit_report` 提交 `needsChanges`。完整 `message` 包含
    `RF_FULLBODY_ONLY_c4286037`，独立 native commentary 包含
    `RF_COMMENTARY_ONLY_a93f8712`，summary 不含两者。只有正常 findings 跨过既有 32 KiB
    UI 预览界限，以便真实打开全文详情；其他分支较短。这是有界审查材料，不造上下文压缩
@@ -626,8 +614,8 @@ Simple 只避免无关 Plan 交互；这不能证明 Task 的提示词、模型�
    实际发出 review spawn 时保存 target provider 计数，收到审查报告后再取真实目录/公开
    最新完成历史与计数，核原目标没有新工作，不把 schema 中没有参数当运行期拒绝证明。
 7. illegal root 真正向非 Review `spawn_agent` 传 reviewFeedback，要求工具拒绝、前后真实
-   child 身份/父子集合不变且无新 provider 请求；其普通 executor 另真正调用带 review 的
-   finish_turn，必须拒绝，随后普通完整报告不具有有效 review。没有伪造目标 ID。
+   child 身份和父子集合不变，且无新 provider 请求。普通 executor 提交带 `review` 的
+   `tools.submit_report` 时必须收到拒绝，随后可提交普通报告。
 
 ### 三种确定性交错与后态
 

@@ -38,7 +38,6 @@ impl<H: ToolMediaHost> ThreadMcpTool<H> {
         let authorization = self.authorization.clone();
         prepared
             .attach(pl_agent_tool::ToolHandle::new(self))
-            .deferred()
             .with_authorization(authorization)
     }
 }

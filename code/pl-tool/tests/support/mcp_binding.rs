@@ -2,7 +2,7 @@ use super::{binding_host, stdio};
 use any_agent::{
     model::DynModelSession,
     thread::{AgentHost, ToolOutcome},
-    tool::opaque::{ToolError, ToolExposure},
+    tool::opaque::ToolError,
 };
 use pl_agent_tool::{Tool, ToolHandle};
 use pl_tool::{
@@ -171,23 +171,11 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
                 requests: Arc::new(Mutex::new(Vec::new())),
             }),
         )?;
-        // This host deliberately exposes the endpoint immediately; no source-specific executor.
-        let lua = pl_tool::lua::LuaTool::new();
-        let lua = prepare_registration(
-            pl_tool::lua::TOOL_RUN_CODE,
-            lua.definition(),
-            ToolCallPolicy::DirectOnly,
-        )?
-        .attach(ToolHandle::new(lua))
-        .with_nested_calls()
-        .foreground();
         thread
-            .register_tools(vec![
-                lua,
-                prepared
-                    .attach(tool)
-                    .with_exposure(ToolExposure::NestedOnly { parallel: false }),
-            ])
+            .register_tools(binding_host::native_tools(
+                pl_tool::lua::LuaTool::new(),
+                [prepared.attach(tool)],
+            ))
             .await?;
         thread.run_turn(binding_host::turn(mode)).await?;
         let effects = thread.effects().await?;
@@ -202,6 +190,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
             parent.output.data()
         );
         assert_eq!(parent.output.data().unwrap()["output"], "checked");
+        assert_model_completion(&thread, "checked");
         let deliveries = effects
             .iter()
             .flat_map(|effect| effect.deliveries.iter())
@@ -276,15 +265,6 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         "local bad_ok = pcall(mcp.call, {0:?}, '{{malformed'); assert(not bad_ok); local res = mcp.call({0:?}, args_json); assert(res == nil); return 'text-only-nil'",
         descriptor.exposed_name
     );
-    let lua = pl_tool::lua::LuaTool::new();
-    let lua = prepare_registration(
-        pl_tool::lua::TOOL_RUN_CODE,
-        lua.definition(),
-        ToolCallPolicy::DirectOnly,
-    )?
-    .attach(ToolHandle::new(lua))
-    .with_nested_calls()
-    .foreground();
     let thread = AgentHost::start(
         "peer-untyped".into(),
         DynModelSession::new(binding_host::Calls {
@@ -298,12 +278,10 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         }),
     )?;
     thread
-        .register_tools(vec![
-            lua,
-            declaration
-                .attach(ToolHandle::new(tool))
-                .with_exposure(ToolExposure::NestedOnly { parallel: false }),
-        ])
+        .register_tools(binding_host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [declaration.attach(ToolHandle::new(tool))],
+        ))
         .await?;
     thread
         .run_turn(binding_host::turn("untyped text-only success"))
@@ -315,6 +293,7 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
         .find(|delivery| delivery.tool_id == pl_tool::lua::TOOL_RUN_CODE)
         .unwrap();
     assert_eq!(parent.output.data().unwrap()["output"], "text-only-nil");
+    assert_model_completion(&thread, "text-only-nil");
     let delivery = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
@@ -345,6 +324,24 @@ async fn frozen_peer_descriptor_and_results_survive_the_new_handle() -> anyhow::
     assert!(calls[..5].iter().all(|entry| entry["tag"] == "old"));
     assert_eq!(calls[5]["tag"], "untyped");
     Ok(())
+}
+
+fn assert_model_completion(thread: &AgentHost, expected: &str) {
+    use any_agent::context::ContextContent;
+    let context = thread.snapshot().context;
+    let [(_, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&context)
+        .try_into()
+        .unwrap();
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&context)
+        .try_into()
+        .unwrap();
+    assert_eq!(receipt["id"], report.source_id);
+    assert_eq!(receipt["status"], "running");
+    assert_eq!(report.event["status"], "succeeded");
+    assert!(matches!(
+        report.content,
+        [ContextContent::Text { text }] if text.as_ref() == expected
+    ));
 }
 
 #[tokio::test]

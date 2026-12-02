@@ -11,8 +11,7 @@ pub use api_stats::{
     ApiAttemptOutcome, ApiFirstOutput, ApiStatsBatch, ApiStatsObservation, ApiStatsSubscription,
     ApiTelemetrySink,
 };
-mod background;
-pub mod barrier;
+pub(crate) mod background;
 mod cancellation;
 pub mod cold;
 pub mod context_preparation;
@@ -37,6 +36,7 @@ mod observation;
 pub use observation::{AgentCommittedEvent, AgentSnapshot, CommittedEvents, EventReadError};
 mod owner;
 pub mod permissions;
+mod process_delivery;
 mod runtime_bundle;
 pub use runtime_bundle::{
     RuntimeApplication, RuntimeBinding, RuntimeBindingReader, RuntimeBundle, RuntimeBundleBase,
@@ -45,7 +45,7 @@ pub use runtime_bundle::{
 mod subscription;
 pub mod task;
 mod task_access;
-pub use task_access::{NestedToolDeclaration, TaskAccess, TaskWaitSnapshot};
+pub use task_access::{NestedToolDeclaration, ProcessObservation, ProcessWait, TaskAccess};
 mod nested;
 mod turn;
 pub(crate) mod usage;
@@ -75,3 +75,6 @@ mod tool_execution;
 mod types;
 pub use model_calls::{ApiCallEventSink, ModelCallPort};
 pub use types::*;
+
+#[cfg(test)]
+mod native_tests;

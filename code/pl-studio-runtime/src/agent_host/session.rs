@@ -171,14 +171,9 @@ impl ComposedAgentSession {
         mut facts: Vec<any_agent::thread::RuntimeFact>,
     ) -> Result<()> {
         facts.extend(tools.execution_facts.iter().cloned());
-        let registrations = tools
-            .into_registrations()
-            .into_iter()
-            .filter(|registration| registration.tool_id() != pl_tool::finish_turn::TOOL_FINISH_TURN)
-            .collect();
         let mut bundle = RuntimeBundle::model_only(&self.thread, &self.thread.snapshot(), model);
         bundle.tools = Some(RuntimeTools {
-            registrations,
+            registrations: tools.into_registrations(),
             binding: RuntimeBinding::new(()),
             facts,
         });
@@ -309,7 +304,9 @@ impl ComposedAgentSession {
     }
 
     pub(crate) async fn flush_turn(&self) -> Result<()> {
-        self.thread.flush().await?;
+        self.current
+            .wait_with_confirmed_current(self.thread.runtime_epoch(), self.thread.flush())
+            .await??;
         let history = self.channel.subscribe().borrow().admitted_sequence;
         self.channel
             .await_admitted_durable(self.id(), history)
@@ -325,16 +322,21 @@ impl ComposedAgentSession {
         self.channel.drain_isolated_for_close(self.id()).await?;
         // Let the Core retry its own close before stopping Current. Otherwise a failed Core
         // handoff would leave Current with no final snapshot to retry.
-        match self.thread.close().await {
-            Ok(()) => {}
-            Err(ThreadError::Closed)
-                if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
-            {
-                self.thread.flush().await?;
-            }
-            Err(error) => return Err(error).context("close isolated Core owner"),
-        }
-        self.commands.close().await;
+        self.current
+            .wait_with_confirmed_current(self.thread.runtime_epoch(), async {
+                match self.thread.close().await {
+                    Ok(()) => Ok(()),
+                    Err(ThreadError::Closed)
+                        if self.thread.snapshot().lifecycle == ThreadLifecycle::Closed =>
+                    {
+                        self.thread.flush().await
+                    }
+                    Err(error) => Err(error),
+                }
+            })
+            .await?
+            .context("close isolated Core owner")?;
+        self.commands.stop_and_join().await;
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
@@ -342,6 +344,7 @@ impl ComposedAgentSession {
         // Detect a checkpoint fault while the store is still open and can retry it.
         self.history.flush().await?;
         self.channel.stop_and_join().await?;
+        self.commands.close().await;
         // HistoryStore marks itself closed before the final physical close. Cache its actual
         // outcome, since a subsequent Ok would not settle a failed checkpoint or lease release.
         let outcome = self.history.close().await.map_err(Arc::new);
@@ -470,7 +473,14 @@ mod tests {
         session
             .configure(
                 RuntimeModel::new("held-model".into(), ModelFactory::new(model.clone()), None),
-                StudioThreadTools::selected(resources, vec![]),
+                StudioThreadTools::selected(
+                    resources,
+                    vec![
+                        pl_tool::lua::LuaTool::new().registration()?,
+                        crate::agent_host::tools::discovery()?,
+                        any_agent::control::task_control::register()?,
+                    ],
+                ),
                 vec![],
             )
             .await?;

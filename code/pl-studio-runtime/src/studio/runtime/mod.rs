@@ -40,6 +40,8 @@ mod command_receipts;
 mod conversation_feed_api;
 mod delegation_models;
 mod directory_observation;
+#[cfg(test)]
+mod discovery_fixture;
 mod file_display;
 pub use file_display::{DisplayDownloadOutcome, DisplayDownloadRequest};
 mod history;

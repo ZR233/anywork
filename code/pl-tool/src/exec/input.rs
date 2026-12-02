@@ -28,6 +28,3 @@ pub fn parse_and_validate_exec_input(
 ) -> Result<super::ValidatedExecInput, ExecInputError> {
     pl_tool_command::exec::parse_and_validate_exec_input(raw).map_err(ExecInputError)
 }
-pub fn parse_and_validate_stdin_input(raw: &str) -> Result<super::WriteStdinInput, ExecInputError> {
-    pl_tool_command::write_stdin::parse_and_validate_stdin_input(raw).map_err(ExecInputError)
-}

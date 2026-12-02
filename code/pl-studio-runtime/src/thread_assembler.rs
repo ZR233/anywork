@@ -10,7 +10,6 @@ pub(crate) mod assembly;
 pub(crate) mod close;
 pub(crate) mod entry_registry;
 pub(crate) use crate::studio::session_runtime::host_agent_tools;
-pub(crate) mod host_task_tools;
 pub(crate) use crate::studio::session_runtime::host_workspace_tools;
 pub(crate) use agents::StudioAgentHost;
 pub(crate) use tools::NativeWorkspaceSink;

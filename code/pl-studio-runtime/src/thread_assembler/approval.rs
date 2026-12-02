@@ -8,7 +8,7 @@ use any_agent::{
     context::OpaquePayload,
     tool::{
         execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
-        opaque::{CallContext, ToolError},
+        opaque::{CallContext, ToolError, ToolExposure},
     },
 };
 use pl_tool::workspace::ToolWorkspace;
@@ -64,10 +64,6 @@ pub(crate) fn execution_routes_authorize(
     match name {
         pl_tool::exec::TOOL_EXEC => {
             pl_tool::exec::parse_and_validate_exec_input(input.content())
-                .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
-        }
-        pl_tool::exec::TOOL_WRITE_STDIN => {
-            pl_tool::exec::parse_and_validate_stdin_input(input.content())
                 .map_err(pl_tool::exec::ExecInputError::into_tool_error)?;
         }
         pl_tool::workspace_file::TOOL_APPLY_PATCH | pl_tool_transfer::TRANSFER_FILE_TOOL => {}
@@ -227,6 +223,9 @@ impl StudioThreadTools {
             .registrations
             .into_iter()
             .map(|tool| {
+                if tool.exposure() == ToolExposure::Control {
+                    return tool;
+                }
                 let policy = StudioExecutionPolicy {
                     tool_id: tool.tool_id().to_owned(),
                     options: options.clone(),

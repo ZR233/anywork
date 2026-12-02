@@ -182,7 +182,7 @@ async fn preparing_the_request_is_not_reported_as_the_running_call() {
     let (prepare_gate, prepare_release) = oneshot::channel();
     let (execute_entered, execute_wait) = oneshot::channel();
     let (execute_gate, execute_release) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "phase-thread".into(),
         DynModelSession::new(GatedModel {
             prepare_entered: Some(prepare_entered),
@@ -192,6 +192,7 @@ async fn preparing_the_request_is_not_reported_as_the_running_call() {
             ..GatedModel::idle()
         }),
     )
+    .await
     .unwrap();
     let runner = tokio::spawn({
         let thread = thread.clone();
@@ -235,13 +236,14 @@ async fn preparing_the_request_is_not_reported_as_the_running_call() {
 
 #[tokio::test]
 async fn a_failed_step_clears_the_execution_phase_and_leaves_the_thread_usable() {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "failed-thread".into(),
         DynModelSession::new(GatedModel {
             execute_failure: Some(ModelFailureKind::InvalidResponse),
             ..GatedModel::idle()
         }),
     )
+    .await
     .unwrap();
 
     let error = thread.run_turn(turn("failed-turn")).await.unwrap_err();
@@ -259,13 +261,14 @@ async fn a_failed_step_clears_the_execution_phase_and_leaves_the_thread_usable()
 /// that is no longer waiting for anything.
 #[tokio::test]
 async fn a_failed_request_preparation_clears_the_execution_phase() {
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "prepare-failed-thread".into(),
         DynModelSession::new(GatedModel {
             prepare_failure: Some(ModelFailureKind::Unavailable),
             ..GatedModel::idle()
         }),
     )
+    .await
     .unwrap();
 
     let error = thread
@@ -288,7 +291,7 @@ async fn a_failed_request_preparation_clears_the_execution_phase() {
 async fn a_cancelled_execution_clears_the_execution_phase() {
     let (execute_entered, execute_wait) = oneshot::channel();
     let (execute_gate, execute_release) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "cancelled-phase-thread".into(),
         DynModelSession::new(GatedModel {
             execute_entered: Some(execute_entered),
@@ -296,6 +299,7 @@ async fn a_cancelled_execution_clears_the_execution_phase() {
             ..GatedModel::idle()
         }),
     )
+    .await
     .unwrap();
     let input = turn("cancel-phase-turn");
     let cancellation = input.cancellation.clone();
@@ -359,10 +363,11 @@ async fn context_preparation_transitions_to_compacting_context_when_compaction_e
     let (start_compact_tx, start_compact_rx) = oneshot::channel();
     let (finish_compact_tx, finish_compact_rx) = oneshot::channel();
 
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "compacting-phase-thread".into(),
         DynModelSession::new(GatedModel::idle()),
     )
+    .await
     .unwrap();
     let store = CompactionStore::default();
     *store.thread.lock().unwrap() = Some(thread.clone());
@@ -695,10 +700,11 @@ async fn actual_compaction_closes_fast_unchanged_changed_failed_and_panicked_ope
         CompactionEnd::Panic,
         CompactionEnd::Queued,
     ] {
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "compaction-results".into(),
             DynModelSession::new(GatedModel::idle()),
         )
+        .await
         .unwrap();
         install_lifecycle_hook(&thread, end, false).await;
         let result = thread.run_turn(turn("compaction-result-turn")).await;
@@ -761,10 +767,11 @@ async fn actual_compaction_closes_fast_unchanged_changed_failed_and_panicked_ope
 #[tokio::test]
 async fn cancelled_compaction_finishes_producer_before_its_terminal_fact() {
     for idle in [false, true] {
-        let thread = AgentHost::start(
+        let thread = crate::support::start(
             "cancel-compaction".into(),
             DynModelSession::new(GatedModel::idle()),
         )
+        .await
         .unwrap();
         if idle {
             thread.run_turn(turn("old-completed-turn")).await.unwrap();
@@ -838,8 +845,9 @@ async fn force_and_host_share_one_operation_and_idle_does_not_borrow_an_old_turn
         } else {
             model.prepare_failure = Some(ModelFailureKind::ContextLimit);
         }
-        let thread =
-            AgentHost::start("forced-compaction".into(), DynModelSession::new(model)).unwrap();
+        let thread = crate::support::start("forced-compaction".into(), DynModelSession::new(model))
+            .await
+            .unwrap();
         thread
             .replace_context(any_agent::thread::ReplaceContext {
                 expected_revision: 0,
@@ -923,10 +931,11 @@ async fn force_and_host_share_one_operation_and_idle_does_not_borrow_an_old_turn
 #[tokio::test]
 async fn compaction_save_failure_keeps_the_finished_obligation_and_does_not_report_success() {
     use std::sync::atomic::Ordering;
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "save-compaction".into(),
         DynModelSession::new(GatedModel::idle()),
     )
+    .await
     .unwrap();
     let store = CompactionStore::default();
     *store.thread.lock().unwrap() = Some(thread.clone());
@@ -956,13 +965,14 @@ async fn compaction_save_failure_keeps_the_finished_obligation_and_does_not_repo
 async fn replacement_save_refusal_survives_finished_retry_without_provider_execution() {
     use std::sync::atomic::Ordering;
     let (execute_entered, mut execute_wait) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "one-shot-save".into(),
         DynModelSession::new(GatedModel {
             execute_entered: Some(execute_entered),
             ..GatedModel::idle()
         }),
     )
+    .await
     .unwrap();
     let store = CompactionStore::default();
     *store.thread.lock().unwrap() = Some(thread.clone());
@@ -1022,7 +1032,7 @@ async fn local_capacity_recovery_without_hook_has_no_compaction_operation() {
     let (prepare_entered, prepare_wait) = oneshot::channel();
     let (prepare_gate, prepare_release) = oneshot::channel();
     let (execute_entered, mut execute_wait) = oneshot::channel();
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "no-compaction-hook".into(),
         DynModelSession::new(GatedModel {
             prepare_entered: Some(prepare_entered),
@@ -1032,6 +1042,7 @@ async fn local_capacity_recovery_without_hook_has_no_compaction_operation() {
             ..GatedModel::idle()
         }),
     )
+    .await
     .unwrap();
     let task = {
         let thread = thread.clone();

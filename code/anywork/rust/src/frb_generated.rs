@@ -20032,10 +20032,28 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
 4 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding,
 5 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning,
 6 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool,
-7 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval,
-8 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput,
-9 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping,
+7 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting,
+8 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle,
+9 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval,
+10 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput,
+11 => crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping,
             _ => unreachable!("Invalid variant for BridgeThreadActivityKind: {}", inner),
+        };
+    }
+}
+
+impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut inner = <i32>::sse_decode(deserializer);
+        return match inner {
+            0 => crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind::Program,
+            1 => crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind::Process,
+            2 => crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind::Tool,
+            _ => unreachable!(
+                "Invalid variant for BridgeThreadActivityTaskKind: {}",
+                inner
+            ),
         };
     }
 }
@@ -20045,6 +20063,16 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         let mut var_callId = <String>::sse_decode(deserializer);
         let mut var_taskId = <Option<String>>::sse_decode(deserializer);
+        let mut var_kind =
+            <crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind>::sse_decode(
+                deserializer,
+            );
+        let mut var_originProgramId = <Option<String>>::sse_decode(deserializer);
+        let mut var_originTurnId = <Option<String>>::sse_decode(deserializer);
+        let mut var_domain = <Option<String>>::sse_decode(deserializer);
+        let mut var_wakeIntervalMs = <Option<i64>>::sse_decode(deserializer);
+        let mut var_startedAtMs = <Option<u64>>::sse_decode(deserializer);
+        let mut var_outputPreview = <Option<String>>::sse_decode(deserializer);
         let mut var_name = <String>::sse_decode(deserializer);
         let mut var_summary = <String>::sse_decode(deserializer);
         let mut var_arguments =
@@ -20066,6 +20094,13 @@ impl SseDecode for crate::api::studio::types::thread_activity::BridgeThreadActiv
         return crate::api::studio::types::thread_activity::BridgeThreadActivityToolEntry {
             call_id: var_callId,
             task_id: var_taskId,
+            kind: var_kind,
+            origin_program_id: var_originProgramId,
+            origin_turn_id: var_originTurnId,
+            domain: var_domain,
+            wake_interval_ms: var_wakeIntervalMs,
+            started_at_ms: var_startedAtMs,
+            output_preview: var_outputPreview,
             name: var_name,
             summary: var_summary,
             arguments: var_arguments,
@@ -42225,9 +42260,11 @@ impl flutter_rust_bridge::IntoDart
             Self::Responding => 4.into_dart(),
             Self::Planning => 5.into_dart(),
             Self::RunningTool => 6.into_dart(),
-            Self::AwaitingApproval => 7.into_dart(),
-            Self::AwaitingInput => 8.into_dart(),
-            Self::Stopping => 9.into_dart(),
+            Self::Waiting => 7.into_dart(),
+            Self::Idle => 8.into_dart(),
+            Self::AwaitingApproval => 9.into_dart(),
+            Self::AwaitingInput => 10.into_dart(),
+            Self::Stopping => 11.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -42249,12 +42286,47 @@ impl
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart
+    for crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind
+{
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        match self {
+            Self::Program => 0.into_dart(),
+            Self::Process => 1.into_dart(),
+            Self::Tool => 2.into_dart(),
+            _ => unreachable!(),
+        }
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind
+{
+}
+impl
+    flutter_rust_bridge::IntoIntoDart<
+        crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind,
+    > for crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind
+{
+    fn into_into_dart(
+        self,
+    ) -> crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart
     for crate::api::studio::types::thread_activity::BridgeThreadActivityToolEntry
 {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
             self.call_id.into_into_dart().into_dart(),
             self.task_id.into_into_dart().into_dart(),
+            self.kind.into_into_dart().into_dart(),
+            self.origin_program_id.into_into_dart().into_dart(),
+            self.origin_turn_id.into_into_dart().into_dart(),
+            self.domain.into_into_dart().into_dart(),
+            self.wake_interval_ms.into_into_dart().into_dart(),
+            self.started_at_ms.into_into_dart().into_dart(),
+            self.output_preview.into_into_dart().into_dart(),
             self.name.into_into_dart().into_dart(),
             self.summary.into_into_dart().into_dart(),
             self.arguments.into_into_dart().into_dart(),
@@ -56352,9 +56424,21 @@ crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Thinking =
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Responding => { 4 }
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Planning => { 5 }
 crate::api::studio::types::thread_activity::BridgeThreadActivityKind::RunningTool => { 6 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval => { 7 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput => { 8 }
-crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping => { 9 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Waiting => { 7 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Idle => { 8 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingApproval => { 9 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::AwaitingInput => { 10 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityKind::Stopping => { 11 }
+ _ => { unimplemented!(""); }}, serializer);
+    }
+}
+
+impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(match self {crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind::Program => { 0 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind::Process => { 1 }
+crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind::Tool => { 2 }
  _ => { unimplemented!(""); }}, serializer);
     }
 }
@@ -56364,6 +56448,15 @@ impl SseEncode for crate::api::studio::types::thread_activity::BridgeThreadActiv
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
         <String>::sse_encode(self.call_id, serializer);
         <Option<String>>::sse_encode(self.task_id, serializer);
+        <crate::api::studio::types::thread_activity::BridgeThreadActivityTaskKind>::sse_encode(
+            self.kind, serializer,
+        );
+        <Option<String>>::sse_encode(self.origin_program_id, serializer);
+        <Option<String>>::sse_encode(self.origin_turn_id, serializer);
+        <Option<String>>::sse_encode(self.domain, serializer);
+        <Option<i64>>::sse_encode(self.wake_interval_ms, serializer);
+        <Option<u64>>::sse_encode(self.started_at_ms, serializer);
+        <Option<String>>::sse_encode(self.output_preview, serializer);
         <String>::sse_encode(self.name, serializer);
         <String>::sse_encode(self.summary, serializer);
         <crate::api::studio::types::thread_activity::BridgeThreadActivityArguments>::sse_encode(

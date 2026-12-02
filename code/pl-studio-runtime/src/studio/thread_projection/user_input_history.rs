@@ -463,6 +463,13 @@ fn later_projection_of_the_same_call_keeps_the_saved_answer() -> Result<()> {
     let mut existing = std::collections::BTreeMap::new();
     existing.insert(answered.id.clone(), answered.clone());
     let task = TaskRecord {
+        kind: any_agent::thread::task::TaskKind::Tool,
+        lifetime_owner: any_agent::thread::task::LifetimeOwner::Program("program:question".into()),
+        origin_program_id: Some("program:question".into()),
+        process_domain: None,
+        wake_interval: None,
+        started_at_ms: Some(600_000),
+        finished_at_ms: None,
         parent_call_id: None,
         invocation: None,
         id: "task:call-qa".into(),

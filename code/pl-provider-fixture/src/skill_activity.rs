@@ -119,28 +119,6 @@ pub fn script() -> Vec<Step> {
             )),
         )
     });
-    // `exec` may return its supported background receipt before the short
-    // process exits. Wait for that exact task; completion still requires its
-    // real stdout marker and successful delivery, never just the receipt.
-    script.add(|step| {
-        Step::tool_output(
-            Protocol::ResponsesHttp,
-            "skill-first-exec-call",
-            tool_running_receipt("skill-first-exec-call"),
-            step,
-            Reply::Sse(responses_tool_calls(
-                "skill-first-wait-tools",
-                "fixture-model",
-                &[RealtimeToolCall {
-                    item_id: "skill-first-wait-item",
-                    call_id: "skill-first-wait-call",
-                    name: TOOL_WAIT_NAME,
-                    arguments: realtime_wait_arguments(&["skill-first-exec-call"]),
-                }],
-            )),
-        )
-        .optional()
-    });
     script.add(|step| Step {
         protocol: Protocol::ResponsesHttp,
         request: RequestMatch::ToolCompletion {
@@ -446,9 +424,6 @@ fn dynamic_turn(script: &mut RealtimeScript) {
     for (call, marker) in calls {
         let call_id = call.call_id.clone();
         let tool_id = call.name;
-        if let Some((call_id, tool_id, _)) = &previous {
-            optional_dynamic_wait(script, call_id, tool_id);
-        }
         script.add(|step| {
             let reply = Reply::Sse(responses_tool_calls(
                 "skill-dynamic-tools",
@@ -477,36 +452,6 @@ fn dynamic_turn(script: &mut RealtimeScript) {
                 "fixture-model",
             )),
         )
-    });
-}
-
-/// Only a real running receipt can select this optional path. A single bounded
-/// solo wait observes that receipt's exact task; the required completion step
-/// still checks the terminal output before any following business call.
-fn optional_dynamic_wait(script: &mut RealtimeScript, call_id: &str, tool_id: &str) {
-    // Skill views mutate Thread extensions and are always foreground.
-    if tool_id == "skill_view" {
-        return;
-    }
-    script.add(|step| {
-        let wait = Call::new(
-            &format!("{call_id}-wait"),
-            "wait",
-            serde_json::from_str(&realtime_wait_arguments(&[call_id]))
-                .expect("the shared wait argument builder emits JSON"),
-        );
-        Step::tool_output(
-            Protocol::ResponsesHttp,
-            call_id,
-            tool_running_receipt(call_id),
-            step,
-            Reply::Sse(responses_tool_calls(
-                "skill-dynamic-wait",
-                "fixture-model",
-                &Call::refs(&[wait]),
-            )),
-        )
-        .optional()
     });
 }
 
@@ -550,7 +495,7 @@ impl Call {
     }
 
     fn exec(slug: &str, command: &str) -> Self {
-        Self::new(slug, "exec_command", json!({ "command": command }))
+        Self::new(slug, "exec", json!({ "command": command }))
     }
 
     fn list(slug: &str) -> Self {
@@ -584,8 +529,22 @@ impl Call {
             .map(|call| RealtimeToolCall {
                 item_id: &call.item_id,
                 call_id: &call.call_id,
-                name: call.name,
-                arguments: call.arguments.clone(),
+                name: "run_code",
+                arguments: {
+                    let input: Value =
+                        serde_json::from_str(&call.arguments).expect("fixture arguments");
+                    if matches!(
+                        call.call_id.as_str(),
+                        "skill-mixed-missing-call"
+                            | "skill-dynamic-view-deleted-call"
+                            | "skill-dynamic-view-invalid-call"
+                    ) {
+                        lua::expected_failure_arguments(call.name, &input)
+                    } else {
+                        lua::arguments(call.name, &input)
+                    }
+                    .to_string()
+                },
             })
             .collect()
     }

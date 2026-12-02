@@ -1,5 +1,5 @@
 //! Creation-time standard catalog; the resulting registrations belong exclusively to core Thread.
-use super::host_workspace_tools::{self, HostScheduling, HostToolMetadata, HostWorkspaceSink};
+use super::host_workspace_tools::{self, HostToolMetadata, HostWorkspaceSink};
 use super::{StudioThreadSpec, ThreadAssemblyError};
 use crate::resource_store::FileResourceStore;
 use any_agent::{
@@ -9,7 +9,6 @@ use any_agent::{
 };
 use pl_agent_tool::ToolHandle;
 use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
-use pl_tool::thread_catalog::ThreadBuiltin;
 use std::sync::Arc;
 
 /// Frozen physical routes and the dedicated workspace file binding.
@@ -51,31 +50,29 @@ pub struct StudioThreadTools {
 }
 
 impl StudioThreadTools {
-    /// Replaces only the standard finish registration, preserving the frozen role on refresh.
+    /// Replaces the ordinary report author with the frozen reviewer role.
     pub(crate) fn configure_review_finish(
         &mut self,
         authority: pl_tool::finish_turn::ReviewAuthority,
     ) -> Result<(), ThreadAssemblyError> {
-        if !self
+        use pl_tool::finish_turn::TOOL_SUBMIT_REPORT;
+        let Some(slot) = self
             .registrations
-            .iter()
-            .any(|tool| tool.tool_id() == pl_tool::finish_turn::TOOL_FINISH_TURN)
-        {
+            .iter_mut()
+            .find(|tool| tool.tool_id() == TOOL_SUBMIT_REPORT)
+        else {
             return Ok(());
-        }
+        };
         let definition = pl_tool::finish_turn::review_declaration();
         let registration = pl_tool::finish_turn::registration_with_review(
-            prepare_registration(
-                pl_tool::finish_turn::TOOL_FINISH_TURN,
-                &definition,
-                ToolCallPolicy::DirectOnly,
-            )?,
+            prepare_registration(TOOL_SUBMIT_REPORT, &definition, ToolCallPolicy::DirectOnly)?,
             Some(authority),
             definition,
         );
-        self.registrations
-            .retain(|tool| tool.tool_id() != pl_tool::finish_turn::TOOL_FINISH_TURN);
-        self.registrations.push(registration);
+        *slot = match self.approval_policies.get(TOOL_SUBMIT_REPORT) {
+            Some(policy) => registration.with_execution_policy(policy.clone()),
+            None => registration,
+        };
         Ok(())
     }
     /// Transfers an explicitly selected catalog, without constructing standard capabilities.
@@ -101,7 +98,7 @@ impl StudioThreadTools {
 
     pub(crate) async fn with_command_processes(
         options: StudioWorkspaceTools,
-        commands: Option<host_workspace_tools::CommandProcesses>,
+        commands: host_workspace_tools::CommandProcesses,
     ) -> Result<Self, ThreadAssemblyError> {
         let StudioWorkspaceTools {
             binding,
@@ -112,6 +109,14 @@ impl StudioThreadTools {
         let mut registrations = Vec::new();
         let workspace = binding.domains.workspace().clone();
         let execution_facts = crate::agent_host::tools::execution_facts(&binding.domains);
+        let mut lua = pl_tool::lua::LuaTool::new();
+        if capabilities.exec {
+            lua = lua.with_processes(
+                commands.clone(),
+                binding.domains.clone(),
+                ResourceAccess::new(store.clone()),
+            );
+        }
         let resources = host_workspace_tools::workspace(
             &mut NativeWorkspaceSink(&mut registrations),
             binding,
@@ -140,19 +145,14 @@ impl StudioThreadTools {
                     .with_interactions(),
             );
         }
-        let definition = ThreadBuiltin::FinishTurn.declaration();
+        let definition = pl_tool::finish_turn::declaration();
         let prepared =
             prepare_registration(definition.name(), &definition, ToolCallPolicy::DirectOnly)?;
-        registrations.push(pl_tool::finish_turn::registration(prepared, definition).deferred());
+        registrations.push(pl_tool::finish_turn::registration(prepared, definition));
         registrations.push(crate::agent_host::tools::todo()?);
+        registrations.push(lua.registration()?);
         registrations.push(crate::agent_host::tools::discovery()?);
-        super::host_task_tools::list(&mut super::host_task_tools::NativeTaskTools(
-            &mut registrations,
-        ))?;
-        registrations.push(sleep_registration()?);
-        super::host_task_tools::controls(&mut super::host_task_tools::NativeTaskTools(
-            &mut registrations,
-        ))?;
+        registrations.push(pl_tool::task_control::register()?);
         crate::agent_host::tools::session_notes(&mut registrations)?;
         Ok(Self {
             execution_facts,
@@ -217,20 +217,15 @@ impl StudioThreadTools {
                     source: Box::new(error),
                 }
             })?;
-        self.registrations.push(
-            declaration
-                .attach(ToolHandle::new(adapter.attach(
-                    pl_tool::image_generation::ThreadImageGenerationTool::new(
-                        client,
-                        backend.model,
-                        backend.account_id.to_string(),
-                        media,
-                    ),
-                )))
-                .with_background_request(|_| true)
-                .with_exposure(ToolExposure::NestedOnly { parallel: false })
-                .deferred(),
-        );
+        self.registrations
+            .push(declaration.attach(ToolHandle::new(adapter.attach(
+                pl_tool::image_generation::ThreadImageGenerationTool::new(
+                    client,
+                    backend.model,
+                    backend.account_id.to_string(),
+                    media,
+                ),
+            ))));
         Ok(self)
     }
 
@@ -291,12 +286,7 @@ impl StudioThreadTools {
                 workspace_id.clone(),
                 definition,
             );
-            let registration = tool.registration(declaration);
-            let registration = match kind {
-                pl_tool::bots::BotToolKind::SendMessage => registration,
-                _ => registration.with_exposure(ToolExposure::NestedOnly { parallel: false }),
-            };
-            self.registrations.push(registration.deferred());
+            self.registrations.push(tool.registration(declaration));
         }
         Ok(self)
     }
@@ -328,55 +318,15 @@ impl StudioThreadTools {
     }
 
     pub(crate) fn into_registrations(self) -> Vec<Registration> {
-        lua_registrations(self.registrations)
+        self.registrations
     }
 
     /// Transfers this catalog and reader into the one assembly specification.
     pub fn install(self, mut spec: StudioThreadSpec) -> StudioThreadSpec {
-        spec.tools.extend(lua_registrations(self.registrations));
+        spec.tools.extend(self.registrations);
         spec.resources = ResourceAccess::new(self.store);
         spec
     }
-}
-
-fn sleep_registration() -> Result<Registration, ThreadAssemblyError> {
-    let sleep = prepare_native_tool::<any_agent::control::sleep::SleepTool>()?
-        .with_output_schema(pl_agent_tool::typed::output_schema_for::<String>())?;
-    Ok(
-        prepare_registration("sleep", sleep.definition(), ToolCallPolicy::DirectOnly)?
-            .attach(ToolHandle::new(
-                sleep.attach(any_agent::control::sleep::SleepTool),
-            ))
-            .with_presentation_contract(ToolPresentationContract::new("builtin.sleep@1"))
-            .with_background_request(any_agent::control::sleep::SleepTool::requests_background)
-            .deferred(),
-    )
-}
-
-/// Adds the Lua entry point when at least one family selected a nested binding.
-fn lua_registrations(mut registrations: Vec<Registration>) -> Vec<Registration> {
-    if !registrations
-        .iter()
-        .any(|registration| registration.exposure() != ToolExposure::TopLevelOnly)
-    {
-        return registrations;
-    }
-    let tool = pl_tool::lua::LuaTool::new();
-    use pl_agent_tool::Tool;
-    let prepared = prepare_registration(
-        pl_tool::lua::TOOL_RUN_CODE,
-        tool.definition(),
-        ToolCallPolicy::DirectOnly,
-    )
-    .expect("static Lua registration");
-    registrations.push(
-        prepared
-            .attach(ToolHandle::new(tool))
-            .with_presentation_contract(ToolPresentationContract::new("builtin.run_code@1"))
-            .with_nested_calls()
-            .with_background_request(pl_tool::lua::LuaTool::requests_background),
-    );
-    registrations
 }
 
 fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
@@ -418,9 +368,7 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
                 pl_tool::image::ThreadViewImageTool::new(backend.clone(), media.clone()),
             )))
             .with_presentation_contract(ToolPresentationContract::new("builtin.view_image@1"))
-            .with_authorization(workspace.authorization())
-            .with_exposure(ToolExposure::Dual { parallel: false })
-            .deferred(),
+            .with_authorization(workspace.authorization()),
     );
     tools.push(
         show_registration
@@ -430,10 +378,7 @@ fn media_tools<B: pl_tool::workspace_file::WorkspaceFileBackend + 'static>(
             .with_presentation_contract(ToolPresentationContract::new(
                 pl_tool::file_display::FILE_DISPLAY_PRESENTATION,
             ))
-            .with_authorization(workspace.authorization())
-            .foreground_coexisting()
-            .with_exposure(ToolExposure::Dual { parallel: false })
-            .deferred(),
+            .with_authorization(workspace.authorization()),
     );
     Ok(tools)
 }
@@ -452,7 +397,8 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         definition: &pl_agent_tool::ToolDefinition,
         metadata: HostToolMetadata,
     ) -> Result<Self::Prepared, Self::Error> {
-        let registration = prepare_registration(definition.name(), definition, metadata.policy)?;
+        let registration =
+            prepare_registration(definition.name(), definition, ToolCallPolicy::DirectOnly)?;
         Ok(PreparedNativeWorkspace {
             registration,
             metadata,
@@ -485,22 +431,16 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
         if let Some(authorization) = metadata.authorization {
             registration = registration.with_authorization(authorization);
         }
-        registration = match metadata.scheduling {
-            HostScheduling::Default => registration,
-            HostScheduling::BackgroundIf(requested) => {
-                registration.with_background_request(requested)
-            }
-            HostScheduling::Foreground => registration.foreground(),
-            HostScheduling::ForegroundCoexisting => registration.foreground_coexisting(),
-            HostScheduling::HandoffAfter(window) => registration.with_handoff_after(window),
-        };
-        if metadata.deferred {
-            registration = registration.deferred();
+        if let Some(admission) = metadata.process_admission {
+            registration = registration.with_process_spawn(admission);
         }
         if metadata.records_skill_view {
             registration = registration.with_extension_updates();
         }
-        self.0.push(registration.with_exposure(metadata.exposure));
+        self.0
+            .push(registration.with_exposure(ToolExposure::Program {
+                parallel: metadata.parallel,
+            }));
     }
 }
 
@@ -508,19 +448,87 @@ impl HostWorkspaceSink for NativeWorkspaceSink<'_> {
 mod tests {
     use super::*;
     use any_agent::{
-        context::OpaquePayload,
+        context::{ContextSource, OpaquePayload},
         model::{
             DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
             ModelToolCall, PreparedModelCall,
         },
-        thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome, task::TaskCancellationReceipt},
+        thread::{AgentHost, StepInput, ToolDelivery, ToolOutcome},
     };
-    #[cfg(target_os = "linux")]
     use anyhow::Context as _;
+    use serde_json::{Value, json};
+    use std::time::Duration;
     use tokio_util::sync::CancellationToken;
 
+    fn model_call(request: ModelRequest, id: &str, tool: &str, args: Value) -> PreparedModelCall {
+        assert_eq!(
+            request
+                .tools
+                .iter()
+                .map(|tool| tool.tool_id.as_str())
+                .collect::<Vec<_>>(),
+            ["discover_tools", "run_code", "task"]
+        );
+        let call = ModelToolCall {
+            call_id: id.into(),
+            tool_id: tool.into(),
+            arguments: OpaquePayload::new("application/json", 1, args.to_string()).unwrap(),
+            presentation_contract: None,
+            rejection: None,
+        };
+        PreparedModelCall::new(async move {
+            Ok(ModelStepOutput {
+                attempt_id: request.attempt_id,
+                base_context_revision: request.context.revision,
+                tool_calls: vec![call],
+                content: vec![],
+                turn_action: Default::default(),
+                private_context: None,
+                usage: Default::default(),
+            })
+        })
+    }
+
+    async fn step(thread: &AgentHost, attempt: &str) -> anyhow::Result<ModelStepOutput> {
+        Ok(thread
+            .step(StepInput {
+                turn_id: "turn".into(),
+                attempt_id: attempt.into(),
+                content: vec![],
+                cancellation: CancellationToken::new(),
+            })
+            .await?)
+    }
+
+    async fn result(thread: &AgentHost, task_id: &str) -> anyhow::Result<ToolDelivery> {
+        Ok(tokio::time::timeout(
+            Duration::from_secs(10),
+            thread.wait_task(task_id, CancellationToken::new()),
+        )
+        .await??)
+    }
+
+    fn control_data(thread: &AgentHost, call: &str, tool: &str) -> anyhow::Result<Value> {
+        thread
+            .snapshot()
+            .context
+            .records
+            .iter()
+            .find_map(|record| match &record.source {
+                ContextSource::ToolResult { call_id, tool_id }
+                    if call_id == call && tool_id == tool =>
+                {
+                    record.tool_data.as_value().cloned()
+                }
+                _ => None,
+            })
+            .with_context(|| format!("committed {tool} result for {call}"))
+    }
+
     #[cfg(target_os = "linux")]
-    struct HostProcessModel;
+    struct HostProcessModel {
+        workspace_pid: Arc<std::sync::Mutex<Option<String>>>,
+    }
 
     #[cfg(target_os = "linux")]
     impl ModelSession for HostProcessModel {
@@ -528,50 +536,55 @@ mod tests {
             &mut self,
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
-            let (call_id, tool_id, arguments) = match request.attempt_id.as_str() {
+            let (call_id, code) = match request.attempt_id.as_str() {
                 "start" => (
                     "host-command",
-                    "exec_command",
-                    serde_json::json!({
-                        "domain": "host", "command": "cat; printf host-done",
-                        "interactive": true, "background": true, "timeoutSeconds": 30
-                    }),
+                    r#"
+                    local host = tools.exec({domain="host", command="cat; printf host-done", interactive=true, timeoutMs=30000})
+                    local workspace = tools.exec({command="printf workspace-private"})
+                    assert(proc.wait(workspace).stdout == "workspace-private")
+                    return {host = host, workspace = workspace}
+                    "#,
                 ),
                 "eof" => (
                     "host-eof",
-                    "write_stdin",
-                    serde_json::json!({
-                        "taskId": "task:host-command", "chars": "host-input\n", "closeStdin": true
-                    }),
+                    r#"
+                    local processes = proc.ps({domain="host"})
+                    assert(#processes == 1)
+                    local pid = processes[1].pid
+                    assert(proc.write(pid, 0, "host-input\n").writtenBytes == 11)
+                    assert(proc.close(pid, 0).closed)
+                    return proc.wait(pid).stdout
+                    "#,
                 ),
                 "denied" => (
                     "revoked-workspace",
-                    "exec_command",
-                    serde_json::json!({
-                        "command": "printf forbidden > denied",
-                        "background": true, "timeoutSeconds": 10
-                    }),
+                    r#"
+                    local admitted, pid = pcall(tools.exec, {command="printf forbidden > denied", timeoutMs=10000})
+                    assert(not admitted or proc.wait(pid).status == "failed")
+                    local function denied(operation, ...)
+                        local ok, err = pcall(operation, ...)
+                        assert(not ok and err.code == "permission_denied")
+                    end
+                    denied(proc.ps, {domain="workspace"})
+                    denied(proc.ps, {pid=args.workspacePid})
+                    denied(proc.read, args.workspacePid, 1)
+                    denied(proc.wait, args.workspacePid)
+                    denied(proc.kill, args.workspacePid)
+                    local visible = proc.ps()
+                    assert(#visible == 1 and visible[1].domain == "host")
+                    return true
+                    "#,
                 ),
                 other => panic!("unexpected attempt {other}"),
             };
-            Ok(PreparedModelCall::new(async move {
-                Ok(ModelStepOutput {
-                    attempt_id: request.attempt_id,
-                    base_context_revision: request.context.revision,
-                    tool_calls: vec![ModelToolCall {
-                        call_id: call_id.into(),
-                        tool_id: tool_id.into(),
-                        arguments: OpaquePayload::new("application/json", 1, arguments.to_string())
-                            .unwrap(),
-                        presentation_contract: None,
-                        rejection: None,
-                    }],
-                    content: vec![],
-                    turn_action: Default::default(),
-                    private_context: None,
-                    usage: Default::default(),
-                })
-            }))
+            let workspace_pid = self.workspace_pid.lock().unwrap().clone();
+            Ok(model_call(
+                request,
+                call_id,
+                "run_code",
+                json!({"code":code,"args":{"workspacePid":workspace_pid}}),
+            ))
         }
 
         async fn close(&mut self) -> Result<(), ModelError> {
@@ -597,11 +610,15 @@ mod tests {
         let store = FileResourceStore::new(root.path().join("resources"));
         let manager = Arc::new(pl_tool::command::CommandProcessManager::unbound());
         let workspace_authorization = any_agent::tool::opaque::ToolAuthorization::unique();
+        let workspace_pid = Arc::new(std::sync::Mutex::new(None));
         let thread = AgentHost::start(
             "host-process-refresh".into(),
-            DynModelSession::new(HostProcessModel),
+            DynModelSession::new(HostProcessModel {
+                workspace_pid: workspace_pid.clone(),
+            }),
         )?;
-        let result: anyhow::Result<()> = async {
+        let exercise: anyhow::Result<()> = async {
+            let mut host_pid = None;
             for (generation, offline, current) in [
                 ("initial", false, true),
                 ("rejected", false, false),
@@ -610,24 +627,13 @@ mod tests {
             ] {
                 if generation == "rejected" {
                     workspace_authorization.revoke();
-                    thread
-                        .step(StepInput {
-                            turn_id: "turn".into(),
-                            attempt_id: "denied".into(),
-                            content: vec![],
-                            cancellation: CancellationToken::new(),
-                        })
-                        .await?;
-                    let _ = thread
-                        .execute_tool("revoked-workspace".into(), CancellationToken::new())
-                        .await;
-                    let denied = tokio::time::timeout(
-                        std::time::Duration::from_secs(10),
-                        thread.wait_task("task:revoked-workspace", CancellationToken::new()),
-                    )
-                    .await??;
+                    step(&thread, "denied").await?;
+                    let denied = result(&thread, "task:revoked-workspace").await?;
                     anyhow::ensure!(
-                        matches!(denied.outcome, ToolOutcome::Failed(_)),
+                        denied
+                            .output
+                            .data()
+                            .is_some_and(|output| output["output"] == "true"),
                         "the already-frozen workspace route accepted a revoked lease"
                     );
                     anyhow::ensure!(
@@ -715,7 +721,7 @@ mod tests {
                             git: false,
                         },
                     },
-                    Some(manager.clone()),
+                    manager.clone(),
                 )
                 .await?;
                 let facts = tools.execution_facts.clone();
@@ -747,41 +753,45 @@ mod tests {
                 }
                 receipt?.installed().await?;
                 if generation == "initial" {
-                    thread
-                        .step(StepInput {
-                            turn_id: "turn".into(),
-                            attempt_id: "start".into(),
-                            content: vec![],
-                            cancellation: CancellationToken::new(),
-                        })
-                        .await?;
-                    anyhow::ensure!(
-                        matches!(
-                            thread
-                                .execute_tool("host-command".into(), CancellationToken::new())
-                                .await?,
-                            ToolDispatch::Running(_)
-                        ),
-                        "host command did not retain a background task"
+                    step(&thread, "start").await?;
+                    let program = result(&thread, "task:host-command").await?;
+                    anyhow::ensure!(matches!(program.outcome, ToolOutcome::Succeeded));
+                    let ids: Value = serde_json::from_str(
+                        program
+                            .output
+                            .data()
+                            .and_then(|data| data["output"].as_str())
+                            .context("program returned the two process IDs")?,
+                    )?;
+                    *workspace_pid.lock().unwrap() = Some(
+                        ids["workspace"]
+                            .as_str()
+                            .context("workspace process PID")?
+                            .to_owned(),
+                    );
+                    host_pid = Some(
+                        thread
+                            .snapshot()
+                            .tasks
+                            .values()
+                            .find(|task| {
+                                task.kind == any_agent::thread::task::TaskKind::Process
+                                    && task.process_domain.as_deref() == Some("host")
+                            })
+                            .context("interactive host process must survive its creating program")?
+                            .id
+                            .clone(),
                     );
                 }
             }
-            thread
-                .step(StepInput {
-                    turn_id: "turn".into(),
-                    attempt_id: "eof".into(),
-                    content: vec![],
-                    cancellation: CancellationToken::new(),
-                })
-                .await?;
-            thread
-                .execute_tool("host-eof".into(), CancellationToken::new())
-                .await?;
-            let delivery = tokio::time::timeout(
-                std::time::Duration::from_secs(10),
-                thread.wait_task("task:host-command", CancellationToken::new()),
-            )
-            .await??;
+            step(&thread, "eof").await?;
+            let program = result(&thread, "task:host-eof").await?;
+            anyhow::ensure!(
+                matches!(program.outcome, ToolOutcome::Succeeded),
+                "{program:?}"
+            );
+            let pid = host_pid.context("original host PID")?;
+            let delivery = result(&thread, &pid).await?;
             anyhow::ensure!(
                 matches!(delivery.outcome, ToolOutcome::Succeeded),
                 "host task failed after workspace replacement: {:?}",
@@ -789,56 +799,32 @@ mod tests {
             );
             let output = delivery.output.data().context("host command result")?;
             anyhow::ensure!(output["stdout"] == "host-input\nhost-done", "{output}");
-            anyhow::ensure!(output["execution"]["domain"] == "host", "{output}");
+            anyhow::ensure!(
+                output["domain"] == "host" && output["pid"] == pid,
+                "{output}"
+            );
             Ok(())
         }
         .await;
         manager.close().await;
         let closed = thread.close().await;
-        result?;
+        exercise?;
         closed?;
         Ok(())
     }
 
-    struct ObserveCatalog {
-        after_discovery: bool,
-    }
+    struct ObserveCatalog;
     impl ModelSession for ObserveCatalog {
         async fn prepare(
             &mut self,
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
-            let names = request
-                .tools
-                .iter()
-                .map(|tool| tool.tool_id.as_str())
-                .collect::<Vec<_>>();
-            let tool_calls = if self.after_discovery {
-                assert_eq!(names, ["get_tool_task", "run_code", "sleep"]);
-                vec![ModelToolCall {
-                    call_id: "timer".into(),
-                    tool_id: "sleep".into(),
-                    arguments: OpaquePayload::new("application/json", 1, r#"{"durationMs":60000}"#)
-                        .unwrap(),
-                    presentation_contract: None,
-                    rejection: None,
-                }]
-            } else {
-                assert_eq!(names, ["get_tool_task", "run_code"]);
-                self.after_discovery = true;
-                Vec::new()
+            let (id, tool, args) = match request.attempt_id.as_str() {
+                "start" => ("timer", "run_code", json!({"code":"sleep(60000)"})),
+                "cancel" => ("cancel", "task", json!({"op":"cancel","id":"task:timer"})),
+                other => panic!("unexpected attempt {other}"),
             };
-            Ok(PreparedModelCall::new(async move {
-                Ok(ModelStepOutput {
-                    attempt_id: request.attempt_id,
-                    base_context_revision: request.context.revision,
-                    tool_calls,
-                    content: vec![],
-                    turn_action: Default::default(),
-                    private_context: None,
-                    usage: Default::default(),
-                })
-            }))
+            Ok(model_call(request, id, tool, args))
         }
         async fn close(&mut self) -> Result<(), ModelError> {
             Ok(())
@@ -846,54 +832,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn studio_catalog_reveals_sleep_as_a_cancellable_top_level_task() -> anyhow::Result<()> {
-        let mut registrations = vec![sleep_registration()?];
-        super::super::host_task_tools::controls(
-            &mut super::super::host_task_tools::NativeTaskTools(&mut registrations),
-        )?;
-        // Keep this probe focused on discovery, direct query, and the timer.
-        registrations.retain(|tool| matches!(tool.tool_id(), "get_tool_task" | "sleep"));
+    async fn program_without_business_bindings_is_cancellable() -> anyhow::Result<()> {
         let thread = AgentHost::start(
             "studio-sleep-exposure".into(),
-            DynModelSession::new(ObserveCatalog {
-                after_discovery: false,
-            }),
+            DynModelSession::new(ObserveCatalog),
         )?;
         thread
-            .register_tools(lua_registrations(registrations))
+            .register_tools(vec![
+                pl_tool::lua::LuaTool::new().registration()?,
+                crate::agent_host::tools::discovery()?,
+                pl_tool::task_control::register()?,
+            ])
             .await?;
-        for attempt in ["first", "discovered"] {
-            if attempt == "discovered" {
-                thread.reveal_tools(vec!["sleep".into()]).await?;
-            }
-            thread
-                .step(StepInput {
-                    turn_id: "turn".into(),
-                    attempt_id: attempt.into(),
-                    content: vec![],
-                    cancellation: CancellationToken::new(),
-                })
-                .await?;
+        let exercise = async {
+            step(&thread, "start").await?;
+            assert!(thread.snapshot().tasks.contains_key("task:timer"));
+            step(&thread, "cancel").await?;
+            let cancelled = control_data(&thread, "cancel", "task")?;
+            assert_eq!(cancelled["cancellation"], "requested");
+            let delivery = result(&thread, "task:timer").await?;
+            assert!(matches!(delivery.outcome, ToolOutcome::Cancelled));
+            anyhow::Ok(())
         }
-        let ToolDispatch::Running(timer) = thread
-            .execute_tool("timer".into(), CancellationToken::new())
-            .await?
-        else {
-            panic!("direct sleep must return a background task receipt");
-        };
-        assert_eq!(timer.id, "task:timer");
-        assert_eq!(
-            thread.cancel_task(timer.id.clone()).await?,
-            TaskCancellationReceipt::Requested
-        );
-        let delivery = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            thread.wait_task(&timer.id, CancellationToken::new()),
-        )
-        .await??;
-        assert!(matches!(delivery.outcome, ToolOutcome::Cancelled));
-        thread.close().await?;
-        Ok(())
+        .await;
+        let closed = thread.close().await;
+        exercise?;
+        Ok(closed?)
     }
 
     struct FileCatalogProbe;
@@ -902,85 +866,30 @@ mod tests {
             &mut self,
             request: ModelRequest,
         ) -> Result<PreparedModelCall, ModelError> {
-            let attempt = request.attempt_id.as_str();
-            let names = request
-                .tools
-                .iter()
-                .map(|tool| tool.tool_id.as_str())
-                .collect::<Vec<_>>();
-            let file_tools = [
-                "apply_patch",
-                "cancel_tool_task",
-                "discover_tools",
-                "get_tool_task",
-                "run_code",
-                "wait",
-            ];
-            match attempt {
-                "first" => assert_eq!(names, file_tools),
-                "discovered" => assert_eq!(
-                    names,
-                    [
-                        "apply_patch",
-                        "cancel_tool_task",
-                        "discover_tools",
-                        "finish_turn",
-                        "get_tool_task",
-                        "run_code",
-                        "show_files",
-                        "view_image",
-                        "wait"
-                    ]
+            let attempt = request.attempt_id.clone();
+            let (tool, args) = match attempt.as_str() {
+                "root" | "child" | "review" => (
+                    "discover_tools",
+                    json!({"ids":["apply_patch","show_files","view_image","request_user_input","submit_report"]}),
                 ),
-                "review" => assert_eq!(
-                    names,
-                    [
-                        "cancel_tool_task",
-                        "discover_tools",
-                        "finish_turn",
-                        "get_tool_task",
-                        "run_code",
-                        "wait"
-                    ]
+                "direct-patch" => (
+                    "apply_patch",
+                    json!({"input":"*** Begin Patch\n*** Add File: bypass.txt\n+wrong\n*** End Patch"}),
+                ),
+                "program-patch" => (
+                    "run_code",
+                    json!({
+                        "code":"return tools.apply_patch(args.patch).added[1]",
+                        "args":{"patch":"*** Begin Patch\n*** Add File: added.txt\n+hi\n*** End Patch"}
+                    }),
+                ),
+                "review-report" => (
+                    "run_code",
+                    json!({"code":r#"return tools.submit_report({message="Reviewed the original diff", review={disposition="approved", summary="Verified", reviewedVersion="a1b2c3"}})"#}),
                 ),
                 _ => panic!("unexpected attempt {attempt}"),
-            }
-            if let Some(finish) = request
-                .tools
-                .iter()
-                .find(|tool| tool.tool_id == "finish_turn")
-            {
-                let pl_agent_tool::InputFormat::JsonSchema(schema) = finish.definition.input()
-                else {
-                    panic!("finish_turn must have a JSON schema");
-                };
-                assert_eq!(
-                    schema["properties"].get("review").is_some(),
-                    attempt == "review"
-                );
-            }
-            let tool_calls = (attempt == "discovered").then(|| ModelToolCall {
-                call_id: "patch_in_lua".into(),
-                tool_id: "run_code".into(),
-                arguments: OpaquePayload::new(
-                    "application/json",
-                    1,
-                    r#"{"code":"return tools.apply_patch(args.patch).added[1] == 'added.txt'","args":{"patch":"*** Begin Patch\n*** Add File: added.txt\n+hi\n*** End Patch"}}"#,
-                ).unwrap(),
-                presentation_contract: None,
-                rejection: None,
-            });
-            Ok(PreparedModelCall::new(async move {
-                Ok(ModelStepOutput {
-                    attempt_id: request.attempt_id,
-                    base_context_revision: request.context.revision,
-                    tool_calls: tool_calls.into_iter().collect(),
-                    content: vec![],
-                    turn_action: Default::default(),
-                    private_context: None,
-                    usage: Default::default(),
-                })
-            }))
+            };
+            Ok(model_call(request, &attempt, tool, args))
         }
 
         async fn close(&mut self) -> Result<(), ModelError> {
@@ -1005,10 +914,13 @@ mod tests {
             "studio-file-catalog".into(),
             DynModelSession::new(FileCatalogProbe),
         )?;
-        let media_ids = ["show_files", "view_image"];
-        for (attempt, workspace_files) in [("first", true), ("discovered", true), ("review", false)]
-        {
-            if attempt != "discovered" {
+        let manager = Arc::new(pl_tool::command::CommandProcessManager::unbound());
+        let exercise = async {
+            for (attempt, workspace_files, ask_user) in [
+                ("root", true, true),
+                ("child", true, false),
+                ("review", false, false),
+            ] {
                 let mut tools = StudioThreadTools::with_command_processes(
                     StudioWorkspaceTools {
                         binding: StudioCommandBinding {
@@ -1037,11 +949,11 @@ mod tests {
                             skills: false,
                             mcp: false,
                             lsp: false,
-                            ask_user: false,
+                            ask_user,
                             git: false,
                         },
                     },
-                    None,
+                    manager.clone(),
                 )
                 .await?;
                 if attempt == "review" {
@@ -1050,47 +962,63 @@ mod tests {
                     })?;
                 }
                 thread.register_tools(tools.into_registrations()).await?;
-            }
-            if attempt == "discovered" {
-                thread
-                    .reveal_tools(
-                        media_ids
-                            .into_iter()
-                            .chain(["finish_turn"])
-                            .map(str::to_owned)
-                            .collect(),
-                    )
-                    .await?;
-            }
-            if attempt == "review" {
-                for id in media_ids.into_iter().chain(["apply_patch"]) {
-                    assert!(matches!(
-                        thread.reveal_tools(vec![id.into()]).await,
-                        Err(any_agent::thread::ThreadError::Registry(
-                            any_agent::tool::opaque::RegistryError::UnknownIdentity(_)
-                        ))
-                    ));
+                step(&thread, attempt).await?;
+                let data = control_data(&thread, attempt, "discover_tools")?;
+                assert_eq!(
+                    data["unavailableIds"],
+                    match attempt {
+                        "root" => json!([]),
+                        "child" => json!(["request_user_input"]),
+                        _ => json!([
+                            "apply_patch",
+                            "show_files",
+                            "view_image",
+                            "request_user_input"
+                        ]),
+                    }
+                );
+                let entries = data["tools"].as_array().context("discovered tools")?;
+                let report = entries
+                    .iter()
+                    .find(|entry| entry["id"] == "submit_report")
+                    .context("ordinary or role-bound report author")?;
+                assert_eq!(report["execution"], "awaited");
+                assert_eq!(
+                    report["input"]["schema"]["properties"]
+                        .get("review")
+                        .is_some(),
+                    attempt == "review"
+                );
+                if attempt == "root" {
+                    step(&thread, "direct-patch").await?;
+                    let refused = control_data(&thread, "direct-patch", "apply_patch")?;
+                    assert_eq!(refused["error"]["code"], "permission_denied");
+                    assert_eq!(refused["notStarted"], true);
+                    assert!(!root.path().join("bypass.txt").exists());
+                    step(&thread, "program-patch").await?;
+                    let program = result(&thread, "task:program-patch").await?;
+                    assert!(matches!(program.outcome, ToolOutcome::Succeeded));
+                    assert_eq!(
+                        std::fs::read_to_string(root.path().join("added.txt"))?,
+                        "hi\n"
+                    );
+                }
+                if attempt == "review" {
+                    step(&thread, "review-report").await?;
+                    let program = result(&thread, "task:review-report").await?;
+                    assert!(matches!(program.outcome, ToolOutcome::Succeeded));
+                    assert_eq!(
+                        program.output.data().context("review result")?["output"],
+                        "Reviewed the original diff"
+                    );
                 }
             }
-            thread
-                .step(StepInput {
-                    turn_id: attempt.into(),
-                    attempt_id: attempt.into(),
-                    content: vec![],
-                    cancellation: CancellationToken::new(),
-                })
-                .await?;
-            if attempt == "discovered" {
-                let ToolDispatch::Completed(output) = thread
-                    .execute_tool("patch_in_lua".into(), CancellationToken::new())
-                    .await?
-                else {
-                    panic!("Lua patch must complete in the foreground");
-                };
-                assert_eq!(output.data().unwrap()["output"], "true");
-            }
+            anyhow::Ok(())
         }
-        thread.close().await?;
-        Ok(())
+        .await;
+        let closed = thread.close().await;
+        manager.close().await;
+        exercise?;
+        Ok(closed?)
     }
 }

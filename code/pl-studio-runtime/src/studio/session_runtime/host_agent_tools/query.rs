@@ -149,12 +149,11 @@ impl SessionRuntime {
             .map(|(name, description, kind, schema)| {
                 let definition = ToolDefinition::json(name, description, schema)?;
                 let prepared = prepare_registration(name, &definition, ToolCallPolicy::DirectOnly)?;
-                let foreground = matches!(&kind, Kind::Evaluate);
                 let contract = match &kind {
                     Kind::Session => "builtin.read_agent_session@1",
                     Kind::Evaluate => "builtin.evaluate_agent@1",
                 };
-                let registration = prepared
+                Ok(prepared
                     .attach(ToolHandle::new(QueryTool {
                         definition,
                         host: host.clone(),
@@ -162,13 +161,7 @@ impl SessionRuntime {
                     }))
                     .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
                         contract,
-                    ))
-                    .deferred();
-                Ok(if foreground {
-                    registration.foreground()
-                } else {
-                    registration
-                })
+                    )))
             })
             .collect()
     }

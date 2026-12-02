@@ -96,13 +96,12 @@ pub(super) fn registration(
         tool.definition(),
         ToolCallPolicy::DirectOnly,
     )?;
-    Ok(prepared
-        .attach(ToolHandle::new(tool.attach(ReconnectMcpTool {
+    Ok(
+        prepared.attach(ToolHandle::new(tool.attach(ReconnectMcpTool {
             factory,
             owner: Arc::downgrade(owner),
-        })))
-        .with_exposure(any_agent::tool::opaque::ToolExposure::NestedOnly { parallel: false })
-        .deferred())
+        }))),
+    )
 }
 
 fn reject_blank_server_id(server_id: &str) -> Result<(), ReconnectMcpError> {

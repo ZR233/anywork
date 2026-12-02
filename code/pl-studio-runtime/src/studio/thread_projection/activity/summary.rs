@@ -51,6 +51,8 @@ pub(super) fn summary(
         ThreadActivityKind::Preparing
         | ThreadActivityKind::Compacting
         | ThreadActivityKind::Planning
+        | ThreadActivityKind::Waiting
+        | ThreadActivityKind::Idle
         | ThreadActivityKind::WaitingApi
         | ThreadActivityKind::AwaitingInput => String::new(),
     };

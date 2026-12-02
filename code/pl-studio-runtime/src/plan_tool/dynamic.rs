@@ -10,7 +10,7 @@ use any_agent::{
     model::ToolPresentationContract,
     tool::{
         ToolOutput,
-        opaque::{CallContext, Registration, ToolError, ToolExposure},
+        opaque::{CallContext, Registration, ToolError},
     },
 };
 use pl_agent_tool::typed::{TypedTool, input_schema_for, output_schema_for};
@@ -387,15 +387,7 @@ pub fn plan_registrations(
         true,
         true,
     )?;
-    Ok([r_current, r_next, r_history]
-        .into_iter()
-        .map(|registration| {
-            registration
-                .with_exposure(ToolExposure::NestedOnly { parallel: false })
-                .deferred()
-        })
-        .chain([r_transition])
-        .collect())
+    Ok(vec![r_current, r_next, r_history, r_transition])
 }
 
 fn register_one<T>(

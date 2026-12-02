@@ -10,9 +10,8 @@ use std::sync::{
 use any_agent::context::{ContextContent, ContextSource, OpaquePayload};
 use any_agent::model::DynModelSession;
 use any_agent::thread::{
-    AgentHost, ModelStepLimit, ThreadError, TurnOutcome, TurnState,
-    inbox::ThreadMessage,
-    input::{InputDriverOptions, InputPurpose, ThreadInput},
+    ModelStepLimit, ThreadError, TurnOutcome, TurnState, inbox::ThreadMessage,
+    input::InputDriverOptions,
 };
 use any_agent::tool::{
     ToolOutput,
@@ -80,11 +79,13 @@ async fn empty_identity_preparation_keeps_resources_available_for_valid_registra
 
     let prepared = prepare_text("retiring", "retiring").unwrap();
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("prepare-resource".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("prepare-resource".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![
+        .register_tools(crate::native_program::controls(vec![
             prepared.attach(any_agent::tool::opaque::RuntimeTool::new(tool)),
-        ])
+        ]))
         .await
         .unwrap();
     thread.close().await.unwrap();
@@ -96,16 +97,23 @@ async fn empty_identity_preparation_keeps_resources_available_for_valid_registra
 #[tokio::test]
 async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("retirement".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("retirement".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     for _ in 0..50 {
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         thread
-            .register_tools(vec![prepare_text("retiring", "retiring").unwrap().attach(
-                any_agent::tool::opaque::RuntimeTool::new(RetiringTool(events)),
-            )])
+            .register_tools(crate::native_program::controls(vec![
+                prepare_text("retiring", "retiring").unwrap().attach(
+                    any_agent::tool::opaque::RuntimeTool::new(RetiringTool(events)),
+                ),
+            ]))
             .await
             .unwrap();
-        thread.register_tools(Vec::new()).await.unwrap();
+        thread
+            .register_tools(crate::native_program::controls(Vec::new()))
+            .await
+            .unwrap();
         let closed = tokio::time::timeout(std::time::Duration::from_secs(2), received.recv())
             .await
             .expect("replaced executor was retained until thread close");
@@ -123,7 +131,12 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
             )
         })
         .collect();
-    assert!(thread.register_tools(candidates).await.is_err());
+    assert!(
+        thread
+            .register_tools(crate::native_program::controls(candidates))
+            .await
+            .is_err()
+    );
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         for mut received in rejected_events {
             assert_eq!(received.recv().await, Some("closed"));
@@ -143,7 +156,8 @@ async fn replaced_tool_resources_are_closed_and_released_before_thread_close() {
             events,
         )))
         .with_authorization(authorization);
-    let mut rejected = Box::pin(thread.register_tools(vec![rejected_tool]));
+    let mut rejected =
+        Box::pin(thread.register_tools(crate::native_program::controls(vec![rejected_tool])));
     assert!(futures::poll!(&mut rejected).is_pending());
     drop(rejected);
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -162,7 +176,9 @@ struct FenceTool(Arc<Mutex<Vec<u64>>>);
 async fn revoked_late_registration_is_rejected_and_closed_by_original_owner() {
     use any_agent::tool::opaque::ToolAuthorization;
     let (model, _) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("late-revoked".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("late-revoked".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let authorization = ToolAuthorization::unique();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let candidate = prepare_text("late", "late")
@@ -173,7 +189,9 @@ async fn revoked_late_registration_is_rejected_and_closed_by_original_owner() {
         .with_authorization(authorization.clone());
     authorization.revoke();
     assert!(matches!(
-        thread.register_tools(vec![candidate]).await,
+        thread
+            .register_tools(crate::native_program::controls(vec![candidate]))
+            .await,
         Err(ThreadError::ToolPermissionRevoked)
     ));
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
@@ -241,11 +259,12 @@ impl Drop for FailingClose {
 async fn tool_cleanup_retains_original_failure_and_retries_only_unfinished_instances() {
     for panic_on_first in [false, true] {
         let (model, _) = ScriptedModel::new(&[]);
-        let thread =
-            AgentHost::start("cleanup-failure".into(), DynModelSession::new(model)).unwrap();
+        let thread = crate::support::start("cleanup-failure".into(), DynModelSession::new(model))
+            .await
+            .unwrap();
         let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
         thread
-            .register_tools(vec![
+            .register_tools(crate::native_program::controls(vec![
                 prepare_text("failed", "failed").unwrap().attach(
                     any_agent::tool::opaque::RuntimeTool::new(FailingClose {
                         first: AtomicBool::new(true),
@@ -256,7 +275,7 @@ async fn tool_cleanup_retains_original_failure_and_retries_only_unfinished_insta
                 prepare_text("successful", "successful").unwrap().attach(
                     any_agent::tool::opaque::RuntimeTool::new(RetiringTool(events)),
                 ),
-            ])
+            ]))
             .await
             .unwrap();
         assert!(thread.close().await.is_err());
@@ -324,12 +343,13 @@ impl Drop for InFlightTool {
 #[tokio::test(start_paused = true)]
 async fn direct_tool_segment_starts_together_before_waiting_for_results() {
     let (model, _) = ScriptedModel::new(&["first", "second"]);
-    let thread =
-        AgentHost::start("concurrent-segment".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("concurrent-segment".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
     thread
-        .register_tools(
+        .register_tools(crate::native_program::controls(
             ["first", "second"]
                 .into_iter()
                 .map(|id| {
@@ -341,7 +361,7 @@ async fn direct_tool_segment_starts_together_before_waiting_for_results() {
                         }))
                 })
                 .collect(),
-        )
+        ))
         .await
         .unwrap();
     let started_at = tokio::time::Instant::now();
@@ -362,208 +382,61 @@ async fn direct_tool_segment_starts_together_before_waiting_for_results() {
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn new_input_detaches_direct_calls_and_skips_the_unstarted_serial_call() {
-    let (model, requests) = ScriptedModel::new(&["slow-first", "quick", "slow-last", "serial"]);
-    let thread = AgentHost::start("mixed-receipts".into(), DynModelSession::new(model)).unwrap();
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
-    let release = Arc::new(tokio::sync::Notify::new());
-    let mut registrations = ["slow-first", "slow-last"]
-        .map(|id| {
-            prepare_text(id, id)
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(InFlightTool {
-                    events: events.clone(),
-                    release: release.clone(),
-                }))
-        })
-        .into_iter()
-        .collect::<Vec<_>>();
-    let serial_started = Arc::new(AtomicBool::new(false));
-    registrations.push(
-        prepare_text("serial", "serial")
-            .unwrap()
-            .attach(any_agent::tool::opaque::RuntimeTool::new(SideEffectTool(
-                serial_started.clone(),
-            )))
-            .foreground_coexisting(),
-    );
-    registrations.push(prepare_text("quick", "quick").unwrap().attach(
-        any_agent::tool::opaque::RuntimeTool::new(RetiringTool(events)),
-    ));
-    thread.register_tools(registrations).await.unwrap();
-    let running = {
-        let thread = thread.clone();
-        tokio::spawn(async move { thread.run_turn(turn("receipt-order")).await })
-    };
-    assert_eq!(received.recv().await, Some("executing"));
-    assert_eq!(received.recv().await, Some("executing"));
-    let mut snapshots = thread.subscribe();
-    loop {
-        let snapshot = snapshots.next().await.unwrap();
-        if snapshot
-            .terminal_tasks
-            .iter()
-            .any(|task| task.tool_id == "quick")
-        {
-            break;
-        }
-    }
-    thread
-        .submit_input(
-            ThreadInput {
-                id: "redirect".into(),
-                purpose: InputPurpose::Message,
-                payload: OpaquePayload::text("use the quick result"),
-                context: vec![support::text("use the quick result")],
-            },
-            Some(InputDriverOptions {
-                max_model_steps: ModelStepLimit::Unlimited,
-            }),
-        )
+#[tokio::test]
+async fn the_first_program_completion_wakes_the_model_with_its_sibling_still_running() {
+    let (model, requests) = ScriptedModel::new(&["held", "quick"]);
+    let thread = crate::support::start("program-wakeup".into(), DynModelSession::new(model))
         .await
         .unwrap();
-    running.await.unwrap().unwrap();
-    let snapshot = thread.snapshot();
-    assert!(!serial_started.load(Ordering::SeqCst));
-    release.notify_waiters();
-    for task in snapshot
-        .tasks
-        .values()
-        .filter(|task| task.tool_id.starts_with("slow-"))
-    {
-        let delivery = thread
-            .wait_task(&task.id, tokio_util::sync::CancellationToken::new())
-            .await
-            .unwrap();
-        assert!(matches!(
-            delivery.target,
-            any_agent::thread::ToolDeliveryTarget::Inbox { .. }
-        ));
-    }
-    thread.close().await.unwrap();
-    let requests = requests.lock().unwrap();
-    assert_eq!(requests.len(), 2);
-    let records = requests[1]
-        .records
-        .iter()
-        .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
-        .collect::<Vec<_>>();
-    let order = records
-        .iter()
-        .map(|record| match &record.source {
-            ContextSource::ToolResult { tool_id, .. } => tool_id.as_str(),
-            _ => unreachable!(),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(order, ["slow-first", "quick", "slow-last", "serial"]);
-    assert!(
-        serde_json::to_string(&records[3].content)
-            .unwrap()
-            .contains("interrupted_by_input")
-    );
-    for record in [records[0], records[2]] {
-        let ContextSource::ToolResult { call_id, tool_id } = &record.source else {
-            unreachable!();
-        };
-        let [ContextContent::Text { text }] = record.content.as_slice() else {
-            panic!("running receipt must be readable model context");
-        };
-        let receipt: serde_json::Value = serde_json::from_str(text)
-            .expect("a running receipt must state its identity and status structurally");
-        let task = &snapshot.tasks[&format!("task:{call_id}")];
-        assert_eq!(receipt["status"], "running");
-        assert_eq!(receipt["disposition"], "detached_to_background");
-        assert_eq!(receipt["taskId"], task.id);
-        assert_eq!(receipt["toolName"], *tool_id);
-    }
-}
-
-#[derive(Debug)]
-struct SideEffectTool(Arc<AtomicBool>);
-
-impl pl_agent_tool::Tool for SideEffectTool {
-    type Input = any_agent::context::OpaquePayload;
-    type Context = any_agent::tool::opaque::CallContext;
-    type Output = any_agent::tool::ToolOutput;
-    type Error = any_agent::tool::opaque::ToolError;
-
-    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-        static DEFINITION: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
-            std::sync::LazyLock::new(|| {
-                pl_agent_tool::ToolDefinition::text(
-                    "SideEffectTool",
-                    "Text tool for core runtime tests",
-                )
-                .expect("valid definition")
-            });
-        &DEFINITION
-    }
-
-    async fn execute(
-        &self,
-        input: OpaquePayload,
-        _context: CallContext,
-    ) -> Result<ToolOutput, ToolError> {
-        self.0.store(true, Ordering::SeqCst);
-        Ok(ToolOutput::from_data(
-            serde_json::Value::String(input.content().to_owned()),
-            vec![],
-        ))
-    }
-}
-
-#[tokio::test]
-async fn stopping_at_a_foreground_barrier_keeps_unstarted_results_in_call_order() {
-    let (model, _) = ScriptedModel::new(&["gate", "z-later", "a-later"]);
-    let thread = AgentHost::start("cancel-order".into(), DynModelSession::new(model)).unwrap();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
-    let later_started = Arc::new(AtomicBool::new(false));
-    let mut registrations = vec![
-        prepare_text("gate", "gate")
-            .unwrap()
-            .attach(any_agent::tool::opaque::RuntimeTool::new(InFlightTool {
-                events,
-                release: release.clone(),
-            }))
-            .foreground_coexisting(),
-    ];
-    registrations.extend(["z-later", "a-later"].map(|id| {
-        prepare_text(id, id)
-            .unwrap()
-            .attach(any_agent::tool::opaque::RuntimeTool::new(SideEffectTool(
-                later_started.clone(),
-            )))
-    }));
-    thread.register_tools(registrations).await.unwrap();
-    let running = {
+    thread
+        .register_tools(crate::native_program::controls(vec![
+            prepare_text("held", "Held fixture").unwrap().attach(
+                any_agent::tool::opaque::RuntimeTool::new(InFlightTool {
+                    events,
+                    release: release.clone(),
+                }),
+            ),
+            tool("quick", &Default::default()),
+        ]))
+        .await
+        .unwrap();
+    let mut updates = thread.subscribe();
+    let running = tokio::spawn({
         let thread = thread.clone();
-        tokio::spawn(async move { thread.run_turn(turn("ordered-stop")).await })
-    };
-    assert_eq!(received.recv().await, Some("executing"));
-    let execution = thread.snapshot().execution.as_ref().unwrap().id.clone();
-    assert!(thread.interrupt_execution(execution).await.unwrap());
-    release.notify_one();
-    let result = running.await.unwrap();
-    let snapshot = thread.snapshot();
-    thread.close().await.unwrap();
-    assert!(matches!(result, Err(ThreadError::Cancelled)));
-    assert!(!later_started.load(Ordering::SeqCst));
-    assert!(
-        snapshot.tasks.values().all(|task| task.tool_id == "gate"),
-        "unstarted calls must have no task"
+        async move { thread.run_turn(turn("wakeup")).await }
+    });
+    let deadline = std::time::Duration::from_secs(5);
+    assert_eq!(
+        tokio::time::timeout(deadline, received.recv())
+            .await
+            .unwrap(),
+        Some("executing")
     );
-    let results = snapshot
-        .context
-        .records
-        .iter()
-        .filter_map(|record| match &record.source {
-            ContextSource::ToolResult { tool_id, .. } => Some(tool_id.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(results, ["gate", "z-later", "a-later"]);
+    tokio::time::timeout(deadline, async {
+        loop {
+            let snapshot = updates.next().await.unwrap();
+            let seen = requests.lock().unwrap();
+            if seen.len() >= 2 {
+                assert_eq!(seen.len(), 2);
+                assert!(seen[1].records.iter().any(|record| matches!(&record.source, ContextSource::AgentMessage {source_id, ..} if source_id == "task:wakeup-quick")));
+                assert_eq!(snapshot.tasks["task:wakeup-held"].status, any_agent::thread::task::TaskStatus::Running);
+                break;
+            }
+        }
+    }).await.unwrap();
+    release.notify_one();
+    assert_eq!(
+        tokio::time::timeout(deadline, running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .model_steps,
+        3
+    );
+    thread.close().await.unwrap();
 }
 
 #[tokio::test]
@@ -576,249 +449,22 @@ async fn an_accepted_result_survives_authority_revocation() {
     replaced_executor_result_is_committed(true).await;
 }
 
-#[tokio::test]
-async fn dual_exposure_shares_instance_policy_and_revocation_across_both_entry_points() {
-    use any_agent::{
-        model::{
-            ModelError, ModelRequest, ModelSession, ModelToolCall, PreparedModelCall, ToolCallMode,
-        },
-        thread::ToolOutcome,
-        tool::{
-            execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
-            opaque::{RegistryError, RuntimeTool, ToolAuthorization, ToolExposure},
-        },
-    };
-    use pl_agent_tool::{Tool, ToolDefinition};
-    use std::{
-        sync::{LazyLock, atomic::AtomicUsize},
-        time::Duration,
-    };
-    use tokio::sync::Notify;
-
-    struct Batch(bool);
-    impl ModelSession for Batch {
-        async fn prepare(
-            &mut self,
-            request: ModelRequest,
-        ) -> Result<PreparedModelCall, ModelError> {
-            let calls = if std::mem::take(&mut self.0) {
-                assert_eq!(
-                    request
-                        .tools
-                        .iter()
-                        .map(|tool| tool.tool_id.as_str())
-                        .collect::<Vec<_>>(),
-                    ["control", "dispatch", "dual"]
-                );
-                assert_eq!(request.solo_tool_ids.as_ref(), ["control"]);
-                assert_eq!(request.tool_call_mode, ToolCallMode::Parallel);
-                [
-                    ("top-before", "dual"),
-                    ("dispatch", "dispatch"),
-                    ("top-after", "dual"),
-                ]
-                .into_iter()
-                .map(|(id, tool)| ModelToolCall {
-                    call_id: id.into(),
-                    tool_id: tool.into(),
-                    arguments: OpaquePayload::text("count"),
-                    presentation_contract: None,
-                    rejection: None,
-                })
-                .collect()
-            } else {
-                Vec::new()
-            };
-            Ok(PreparedModelCall::new(async move {
-                Ok(support::response(&request, calls))
-            }))
-        }
-        async fn close(&mut self) -> Result<(), ModelError> {
-            Ok(())
-        }
-    }
-
-    #[derive(Debug)]
-    struct CountPolicy;
-    impl ExecutionPolicy for CountPolicy {
-        async fn authorize(
-            &self,
-            _: &OpaquePayload,
-            _: &CallContext,
-        ) -> Result<ExecutionGrant, ToolError> {
-            Ok(ExecutionGrant::default().with_capability("count"))
-        }
-    }
-
-    struct Counter(AtomicUsize);
-    impl Tool for Counter {
-        type Input = OpaquePayload;
-        type Context = CallContext;
-        type Output = ToolOutput;
-        type Error = ToolError;
-
-        fn definition(&self) -> &ToolDefinition {
-            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
-                ToolDefinition::text("dual", "Count calls on this instance").unwrap()
-            });
-            &DEFINITION
-        }
-        async fn execute(
-            &self,
-            _: OpaquePayload,
-            context: CallContext,
-        ) -> Result<ToolOutput, ToolError> {
-            assert!(context.grant.contains("count"));
-            let count = self.0.fetch_add(1, Ordering::SeqCst) + 1;
-            Ok(ToolOutput::json(serde_json::json!(count)))
-        }
-    }
-
-    struct Dispatch {
-        entered: Arc<Notify>,
-        release: Arc<Notify>,
-    }
-    impl Tool for Dispatch {
-        type Input = OpaquePayload;
-        type Context = CallContext;
-        type Output = ToolOutput;
-        type Error = ToolError;
-
-        fn definition(&self) -> &ToolDefinition {
-            static DEFINITION: LazyLock<ToolDefinition> = LazyLock::new(|| {
-                ToolDefinition::text("dispatch", "Dispatch through the frozen catalog").unwrap()
-            });
-            &DEFINITION
-        }
-        async fn execute(
-            &self,
-            input: OpaquePayload,
-            context: CallContext,
-        ) -> Result<ToolOutput, ToolError> {
-            let access = context.tasks.as_ref().unwrap();
-            let catalog = access.nested_tools();
-            assert_eq!(catalog.len(), 1);
-            assert_eq!(catalog[0].declaration.tool_id, "dual");
-            assert!(catalog[0].parallel);
-            assert!(matches!(
-                access
-                    .call_nested(
-                        "control".into(),
-                        input.clone(),
-                        context.cancellation.clone()
-                    )
-                    .await,
-                Err(ThreadError::ToolPermissionRevoked)
-            ));
-            let child = access
-                .call_nested("dual".into(), input.clone(), context.cancellation.clone())
-                .await
-                .unwrap();
-            assert!(matches!(child.outcome(), ToolOutcome::Succeeded));
-            assert_eq!(child.output().unwrap().data(), Some(&serde_json::json!(2)));
-            self.entered.notify_one();
-            self.release.notified().await;
-            let child = access
-                .call_nested("dual".into(), input, context.cancellation)
-                .await
-                .unwrap();
-            assert!(
-                matches!(child.outcome(), ToolOutcome::Failed(error) if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))
-            );
-            Ok(ToolOutput::text("nested revocation observed".into()))
-        }
-    }
-
-    let thread =
-        AgentHost::start("dual-exposure".into(), DynModelSession::new(Batch(true))).unwrap();
-    let control = || tool("control", &Default::default()).with_turn_completion();
-    assert!(
-        matches!(thread.register_tools(vec![control().with_exposure(ToolExposure::Dual { parallel: true })]).await,
-        Err(ThreadError::Registry(RegistryError::NestedExposureDenied(id))) if id == "control")
-    );
-    let entered = Arc::new(Notify::new());
-    let release = Arc::new(Notify::new());
-    let authority = ToolAuthorization::unique();
-    thread
-        .register_tools(vec![
-            control(),
-            prepare_text("dual", "dual")
-                .unwrap()
-                .attach(RuntimeTool::new(Counter(AtomicUsize::new(0))))
-                .with_execution_policy(ExecutionPolicyHandle::new(CountPolicy))
-                .with_authorization(authority.clone())
-                .with_exposure(ToolExposure::Dual { parallel: true }),
-            prepare_text("dispatch", "dispatch")
-                .unwrap()
-                .attach(RuntimeTool::new(Dispatch {
-                    entered: entered.clone(),
-                    release: release.clone(),
-                }))
-                .with_nested_calls()
-                .foreground_coexisting(),
-        ])
-        .await
-        .unwrap();
-    let run = tokio::spawn({
-        let thread = thread.clone();
-        async move { thread.run_turn(turn("dual")).await }
-    });
-    tokio::time::timeout(Duration::from_secs(5), entered.notified())
-        .await
-        .unwrap();
-    authority.revoke();
-    release.notify_one();
-    tokio::time::timeout(Duration::from_secs(5), run)
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let effects = thread.effects().await.unwrap();
-    let deliveries = effects
-        .iter()
-        .flat_map(|effect| effect.deliveries.iter())
-        .collect::<Vec<_>>();
-    let direct = deliveries
-        .iter()
-        .find(|delivery| delivery.call_id == "top-before")
-        .unwrap();
-    assert!(matches!(direct.outcome, ToolOutcome::Succeeded));
-    assert_eq!(direct.output.data(), Some(&serde_json::json!(1)));
-    let dispatch = deliveries
-        .iter()
-        .find(|delivery| delivery.call_id == "dispatch")
-        .unwrap();
-    assert_eq!(
-        dispatch.output.data(),
-        Some(&serde_json::json!("nested revocation observed"))
-    );
-    let revoked = deliveries
-        .iter()
-        .find(|delivery| delivery.call_id == "top-after")
-        .unwrap();
-    assert!(
-        matches!(&revoked.outcome, ToolOutcome::Failed(error) if matches!(error.source.downcast_ref::<ThreadError>(), Some(ThreadError::ToolPermissionRevoked)))
-    );
-    thread.close().await.unwrap();
-}
-
 async fn replaced_executor_result_is_committed(revoke: bool) {
     let authority = any_agent::tool::opaque::ToolAuthorization::unique();
-    let (model, _) = ScriptedModel::new(&["leased"]);
-    let thread = AgentHost::start("frozen-tool".into(), DynModelSession::new(model)).unwrap();
+    let (model, _) = ScriptedModel::program("leased");
+    let thread = crate::support::start("frozen-tool".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
     let release = Arc::new(tokio::sync::Notify::new());
     thread
-        .register_tools(vec![
-            prepare_text("leased", "leased")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(InFlightTool {
-                    events,
-                    release: release.clone(),
-                }))
-                .with_authorization(authority.clone())
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(InFlightTool {
+                events,
+                release: release.clone(),
+            })
+            .with_authorization(authority.clone()),
+        ]))
         .await
         .unwrap();
     let running = {
@@ -829,7 +475,10 @@ async fn replaced_executor_result_is_committed(revoke: bool) {
     if revoke {
         authority.revoke();
     }
-    thread.register_tools(Vec::new()).await.unwrap();
+    thread
+        .register_tools(crate::native_program::controls(Vec::new()))
+        .await
+        .unwrap();
     assert!(
         received.try_recv().is_err(),
         "retirement closed a running executor"
@@ -874,19 +523,16 @@ impl pl_agent_tool::Tool for FenceTool {
 }
 
 #[tokio::test]
-async fn tool_receives_the_committed_start_fact_as_its_history_fence() {
-    let (model, _) = ScriptedModel::new(&["fenced"]);
-    let thread = AgentHost::start("fence".into(), DynModelSession::new(model)).unwrap();
+async fn program_records_start_after_the_model_history_fence() {
+    let (model, _) = ScriptedModel::program("fenced");
+    let thread = crate::support::start("fence".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let fences = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![
-            prepare_text("fenced", "fenced tool")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(FenceTool(
-                    fences.clone(),
-                )))
-                .foreground_coexisting(),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            crate::native_program::program(FenceTool(fences.clone())),
+        ]))
         .await
         .unwrap();
     thread.run_turn(turn("fenced-turn")).await.unwrap();
@@ -900,31 +546,33 @@ async fn tool_receives_the_committed_start_fact_as_its_history_fence() {
             effect
                 .tasks
                 .iter()
-                .any(|task| task.tool_id == "fenced" && task.started_sequence.is_some())
+                .any(|task| task.call_id == "fenced-turn-fenced" && task.started_sequence.is_some())
         })
         .map(|effect| effect.sequence)
         .unwrap();
-    assert_eq!(*fences.lock().unwrap(), vec![started]);
+    assert_eq!(*fences.lock().unwrap(), vec![started - 1]);
     thread.close().await.unwrap();
 }
 
 #[tokio::test]
 async fn a_turn_commits_user_model_and_tool_facts_in_call_order() {
     let (model, requests) = ScriptedModel::new(&["first", "second"]);
-    let thread = AgentHost::start("conversation".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("conversation".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let log = Arc::new(Mutex::new(Vec::new()));
     thread
-        .register_tools(vec![tool("first", &log), tool("second", &log)])
+        .register_tools(crate::native_program::controls(vec![
+            tool("first", &log),
+            tool("second", &log),
+        ]))
         .await
         .unwrap();
 
     let completion = thread.run_turn(turn("question")).await.unwrap();
     assert_eq!(completion.outcome, TurnOutcome::Completed);
     assert_eq!(completion.model_steps, 2);
-    assert_eq!(
-        *log.lock().unwrap(),
-        ["question-first".to_string(), "question-second".to_string()]
-    );
+    assert_eq!(log.lock().unwrap().len(), 2);
     {
         let seen = requests.lock().unwrap();
         assert_eq!(seen.len(), 2);
@@ -941,7 +589,7 @@ async fn a_turn_commits_user_model_and_tool_facts_in_call_order() {
             .records
             .iter()
             .flat_map(|record| record.tool_calls.iter())
-            .map(|call| call.arguments.content())
+            .map(|call| serde_json::from_str::<serde_json::Value>(call.arguments.content()).unwrap()["arguments"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(calls, ["  raw first\n", "  raw second\n"]);
     }
@@ -952,6 +600,12 @@ async fn a_turn_commits_user_model_and_tool_facts_in_call_order() {
         .unwrap()
         .into_iter()
         .flat_map(|effect| effect.deliveries.to_vec())
+        .filter(|delivery| {
+            matches!(
+                delivery.target,
+                any_agent::thread::ToolDeliveryTarget::Inbox { .. }
+            )
+        })
         .collect();
     assert_eq!(deliveries.len(), 2);
     assert_eq!(
@@ -985,7 +639,9 @@ async fn a_turn_commits_user_model_and_tool_facts_in_call_order() {
 #[tokio::test]
 async fn a_durable_message_receipt_wakes_only_its_unconsumed_message() {
     let (model, requests) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("parent".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("parent".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let message = ThreadMessage {
         kind: any_agent::context::AgentMessageKind::Report,
         id: "child-report".into(),

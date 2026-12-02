@@ -3813,6 +3813,14 @@
       "count": { "type": "int" }
     }
   },
+  "conversationTaskProcess": "进程",
+  "conversationTaskWakeInterval": "每 {interval} 唤醒",
+  "@conversationTaskWakeInterval": {
+    "placeholders": {
+      "interval": { "type": "String" }
+    }
+  },
+  "conversationTaskWakeDisabled": "已关闭周期唤醒",
   "agentInfoObservedCalls": "已观察 {count} 次调用",
   "@agentInfoObservedCalls": {
     "placeholders": {

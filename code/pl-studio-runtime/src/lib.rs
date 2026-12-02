@@ -112,7 +112,6 @@ pub use worker_assets::RemoteHelperSource;
 pub use any_agent::model::ModelRecoveryPhase;
 pub(crate) use pl_model::completion::{
     AttachmentModality, InferenceModelObservation, InferenceTiming, MessageContent, MessageRole,
-    ToolSpec,
 };
 pub use pl_model::completion::{
     InferenceBillingRecord, Message, MessagePresentation, ModelContextItem, ToolResultRecord,
@@ -149,8 +148,6 @@ pub(crate) use pl_tool::request_user_input::UserQuestionOption;
 pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};
 pub use pl_tool::todo::{TodoItem, TodoListSnapshot, TodoStatus};
 
-mod programmatic;
-
 pub mod plan_tool;
 
 pub mod timeline;
@@ -186,6 +183,10 @@ mod test_fixture_timeline;
 #[cfg(test)]
 #[path = "../../pl-tool/tests/support/binding_host.rs"]
 mod test_fixture_binding_host;
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../pl-tool/tests/support/program_evidence.rs"]
+mod test_fixture_program_evidence;
 
 #[cfg(test)]
 #[expect(dead_code, reason = "shared real stdio protocol fixture")]

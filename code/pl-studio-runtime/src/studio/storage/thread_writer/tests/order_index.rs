@@ -5,7 +5,7 @@ use any_agent::{
     context::{ContextRecord, ContextSource},
     thread::{
         journal::ContextChange,
-        task::{TaskAcknowledgement, TaskRecord, TaskStatus},
+        task::{LifetimeOwner, TaskAcknowledgement, TaskKind, TaskRecord, TaskStatus},
     },
 };
 
@@ -16,10 +16,17 @@ fn fresh_background_ack_reserves_identity_without_claiming_completion() -> Resul
     let call_id = "background-call";
     let task = TaskRecord {
         id: format!("task:{call_id}"),
+        kind: TaskKind::Program,
+        lifetime_owner: LifetimeOwner::Thread,
+        origin_program_id: None,
+        process_domain: None,
+        wake_interval: None,
+        started_at_ms: Some(2),
+        finished_at_ms: None,
         parent_call_id: None,
         invocation: None,
         call_id: call_id.into(),
-        tool_id: "exec".into(),
+        tool_id: "run_code".into(),
         turn_id: "turn".into(),
         revision: 2,
         status: TaskStatus::Running,
@@ -35,7 +42,7 @@ fn fresh_background_ack_reserves_identity_without_claiming_completion() -> Resul
         turn_id: Some("turn".into()),
         source: ContextSource::ToolResult {
             call_id: call_id.into(),
-            tool_id: "exec".into(),
+            tool_id: "run_code".into(),
         },
         content: vec![any_agent::context::ContextContent::Text {
             text: "accepted".into(),

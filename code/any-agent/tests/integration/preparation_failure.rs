@@ -4,7 +4,7 @@ use any_agent::{
     context::OpaquePayload,
     model::{DynModelSession, ModelError, ModelFailureKind},
     thread::{
-        AgentHost, TurnState,
+        TurnState,
         context_preparation::{
             ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
         },
@@ -45,7 +45,9 @@ impl ContextPreparationHook for FailOnce {
 #[tokio::test]
 async fn preadmission_failure_retains_model_facts_and_continues_without_replaying_history() {
     let (model, observed) = ScriptedModel::new(&[]);
-    let thread = AgentHost::start("preparation".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("preparation".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
         .set_context_preparation(Some(ContextPreparer::new(FailOnce(AtomicBool::new(true)))))
         .await
@@ -102,7 +104,9 @@ async fn preadmission_failure_retains_model_facts_and_continues_without_replayin
     let context = thread.snapshot().context;
     thread.close().await.unwrap();
     let (model, observed) = ScriptedModel::new(&[]);
-    let resumed = AgentHost::restore_current(saved, Some(DynModelSession::new(model))).unwrap();
+    let resumed = crate::support::restore_current(saved, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
     assert_eq!(resumed.snapshot().context, context);
     assert!(observed.lock().unwrap().is_empty());
     resumed

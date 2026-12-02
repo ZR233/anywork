@@ -1,31 +1,30 @@
 use crate::binding_host;
 use any_agent::{
-    model::DynModelSession,
+    context::OpaquePayload,
+    model::{
+        DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
+        PreparedModelCall,
+    },
     thread::{
         AgentHost, HistoryExport, ModelStepLimit, ThreadEffectBatch, ThreadError, ToolDelivery,
-        ToolOutcome, UsageSummary,
+        ToolDeliveryTarget, ToolOutcome, UsageSummary,
         cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
         current::{RuntimeEpoch, ThreadCurrent},
         history_sink::{HistorySink, HistorySinkHandle},
-        task::{TaskRecord, TaskStatus},
+        task::{LifetimeOwner, TaskKind, TaskRecord, TaskStatus},
     },
     tool::ToolOutput,
 };
-use pl_tool::{
-    binding::{ToolCallPolicy, prepare_registration},
-    task_control::{TaskControlKind, query_definition},
-};
+use pl_tool::lua::LuaTool;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
+use std::time::Duration;
 
 const THREAD_ID: &str = "task-query-after-relocation";
 const TASK_ID: &str = "task:original-call";
-
-#[path = "task_control/wait_wire.rs"]
-mod wait_wire;
 
 #[derive(Debug)]
 struct SavedOriginal {
@@ -75,8 +74,15 @@ impl HistorySink for SavedOriginal {
 fn saved_original() -> DurableToolTask {
     let task = TaskRecord {
         id: TASK_ID.into(),
+        kind: TaskKind::Program,
+        lifetime_owner: LifetimeOwner::Thread,
+        origin_program_id: None,
+        process_domain: None,
+        wake_interval: None,
+        started_at_ms: None,
+        finished_at_ms: None,
         call_id: "original-call".into(),
-        tool_id: "producer".into(),
+        tool_id: "run_code".into(),
         turn_id: "saved-turn".into(),
         revision: 2,
         status: TaskStatus::Succeeded,
@@ -86,9 +92,11 @@ fn saved_original() -> DurableToolTask {
         acknowledgement: None,
         started_sequence: Some(1),
     };
-    let output = ToolOutput::text("保存的结果".into());
+    let output = ToolOutput::json(json!({"output":"保存的结果","error":null}));
     let delivery = ToolDelivery {
-        target: Default::default(),
+        target: ToolDeliveryTarget::Inbox {
+            message_id: format!("task-result:{TASK_ID}"),
+        },
         call_id: task.call_id.clone(),
         tool_id: task.tool_id.clone(),
         delivered_context: output.content().to_vec(),
@@ -102,26 +110,22 @@ fn saved_original() -> DurableToolTask {
     }
 }
 
-async fn query_relocated_task(
-    status: TaskStatus,
+async fn query_saved_program(
+    relocated: bool,
     fact: Option<DurableToolTask>,
-    cursors: &[Option<usize>],
+    queries: &[Value],
 ) -> (Vec<ToolDelivery>, usize) {
-    let mut resident = saved_original().task;
-    resident.call_id = "relocated-call".into();
-    resident.cancel_requested = true;
-    resident.status = status;
     let mut current = ThreadCurrent::new(THREAD_ID.into(), RuntimeEpoch::new());
-    current.state.start_task(resident).unwrap();
+    if relocated {
+        let mut relocated = saved_original().task;
+        relocated.call_id = "relocated-call".into();
+        relocated.cancel_requested = true;
+        current.state.start_task(relocated).unwrap();
+    }
     let model = binding_host::Calls {
-        calls: cursors
+        calls: queries
             .iter()
-            .map(|cursor| {
-                (
-                    "get_tool_task".into(),
-                    json!({"taskId":TASK_ID, "resultCursor":cursor}).to_string(),
-                )
-            })
+            .map(|args| ("task".into(), args.to_string()))
             .collect(),
         requests: Default::default(),
     };
@@ -134,75 +138,111 @@ async fn query_relocated_task(
         }))
         .await
         .unwrap();
-    let definition = query_definition();
-    let registration =
-        prepare_registration("get_tool_task", &definition, ToolCallPolicy::DirectOnly).unwrap();
     thread
-        .register_tools(vec![
-            TaskControlKind::Query
-                .registration(definition, registration)
-                .foreground(),
-        ])
+        .register_tools(binding_host::native_tools(LuaTool::new(), []))
         .await
         .unwrap();
-    thread
-        .resume_current(
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        thread.resume_current(
             "query".into(),
             ModelStepLimit::Unlimited,
             Default::default(),
-        )
-        .await
-        .unwrap();
-    let deliveries = thread
-        .effects()
-        .await
-        .unwrap()
+        ),
+    )
+    .await;
+    let effects = thread.effects().await.unwrap();
+    thread.close().await.unwrap();
+    result.unwrap().unwrap();
+    let deliveries: Vec<_> = effects
         .iter()
         .flat_map(|effect| effect.deliveries.iter())
-        .filter(|delivery| delivery.tool_id == "get_tool_task")
+        .filter(|delivery| delivery.tool_id == "task")
         .cloned()
-        .collect::<Vec<_>>();
-    thread.close().await.unwrap();
-    assert_eq!(deliveries.len(), cursors.len());
+        .collect();
+    assert_eq!(deliveries.len(), queries.len());
     (deliveries, reads.load(Ordering::Relaxed))
 }
 
+fn task_data(delivery: &ToolDelivery) -> &Value {
+    assert!(
+        matches!(delivery.outcome, ToolOutcome::Succeeded),
+        "{delivery:?}"
+    );
+    delivery.output.data().unwrap()
+}
+
 #[tokio::test]
-async fn task_query_pages_the_history_pair_after_current_relocates_the_call() {
+async fn task_read_pages_the_utf8_original_after_current_relocates_the_call() {
+    let original = saved_original();
+    let expected =
+        serde_json::to_string(original.delivery.as_ref().unwrap().output.result()).unwrap();
+    let first_character = expected.find('保').unwrap();
+    let next_character = expected.find('存').unwrap();
+    let query = |cursor, limit| json!({"op":"read", "id":TASK_ID, "cursor":cursor, "limit":limit});
+    let queries = [
+        json!({"op":"get", "id":TASK_ID}),
+        query(0, first_character + 1),
+        query(first_character, 1),
+        query(next_character, 65536),
+        query(first_character + 1, 1),
+    ];
+    let (deliveries, reads) = query_saved_program(true, Some(original), &queries).await;
+    assert_eq!(
+        reads,
+        queries.len(),
+        "terminal queries use the original from History"
+    );
+    let summary = task_data(&deliveries[0]);
+    assert_eq!(summary["id"], TASK_ID);
+    assert_eq!(summary["status"], "succeeded");
+    assert_eq!(
+        summary["cancelRequested"], false,
+        "use the saved task's identity and state"
+    );
+    assert_eq!(summary["resultAvailable"], true);
+    let mut reconstructed = String::new();
+    for (delivery, cursor, next) in [
+        (&deliveries[1], 0, Some(first_character)),
+        (&deliveries[2], first_character, Some(next_character)),
+        (&deliveries[3], next_character, None),
+    ] {
+        let data = task_data(delivery);
+        assert_eq!(
+            data,
+            &json!({
+                "id":TASK_ID, "cursor":cursor, "nextCursor":next,
+                "content":&expected[cursor..next.unwrap_or(expected.len())], "terminal":true
+            })
+        );
+        reconstructed.push_str(data["content"].as_str().unwrap());
+    }
+    assert_eq!(reconstructed, expected);
+    let ToolOutcome::Failed(error) = &deliveries[4].outcome else {
+        panic!("task.read accepted a cursor inside a UTF-8 character");
+    };
+    assert_eq!(error.control_error_code(), "invalid_argument");
+    assert_read_error(&deliveries[4], "invalid_argument");
+}
+
+#[tokio::test]
+async fn task_read_loads_a_program_absent_from_current() {
     let original = saved_original();
     let expected =
         serde_json::to_string(original.delivery.as_ref().unwrap().output.result()).unwrap();
     let (deliveries, reads) =
-        query_relocated_task(TaskStatus::Succeeded, Some(original), &[None, Some(0)]).await;
+        query_saved_program(false, Some(original), &[json!({"op":"read", "id":TASK_ID})]).await;
+    assert_eq!(reads, 1);
     assert_eq!(
-        reads, 1,
-        "status-only lookup uses Current, paging reads History once"
-    );
-    let [status, page] = deliveries.as_slice() else {
-        unreachable!()
-    };
-    assert!(matches!(status.outcome, ToolOutcome::Succeeded));
-    assert_eq!(
-        status.output.data().unwrap()["task"]["cancelRequested"],
-        true
-    );
-    assert!(status.output.data().unwrap().get("result").is_none());
-    assert!(
-        matches!(page.outcome, ToolOutcome::Succeeded),
-        "{:?}",
-        page.outcome
-    );
-    assert_eq!(
-        page.output.data(),
-        Some(&json!({
-            "task": {"taskId":TASK_ID,"toolId":"producer","status":"succeeded","cancelRequested":false},
-            "result": {"content":expected,"totalBytes":expected.len(),"nextCursor":Value::Null}
-        }))
+        task_data(&deliveries[0]),
+        &json!({
+            "id":TASK_ID, "cursor":0, "nextCursor":null, "content":expected, "terminal":true
+        })
     );
 }
 
 #[tokio::test]
-async fn task_query_rejects_mismatched_history_identity_and_outcome() {
+async fn task_read_rejects_mismatched_history_identity_and_outcome() {
     for corrupt in ["taskId", "callId", "toolId", "outcome"] {
         let mut original = saved_original();
         let delivery = original.delivery.as_mut().unwrap();
@@ -218,7 +258,7 @@ async fn task_query_rejects_mismatched_history_identity_and_outcome() {
             _ => unreachable!(),
         }
         let (deliveries, reads) =
-            query_relocated_task(TaskStatus::Succeeded, Some(original), &[Some(0)]).await;
+            query_saved_program(true, Some(original), &[json!({"op":"read", "id":TASK_ID})]).await;
         assert_eq!(reads, 1);
         let ToolOutcome::Failed(error) = &deliveries[0].outcome else {
             panic!("accepted mismatched {corrupt}");
@@ -230,423 +270,137 @@ async fn task_query_rejects_mismatched_history_identity_and_outcome() {
             ),
             "{corrupt}: {error:?}"
         );
-        assert!(deliveries[0].output.data().is_none());
+        assert_read_error(&deliveries[0], "invalid_argument");
     }
 }
 
 #[tokio::test]
-async fn task_query_distinguishes_running_from_missing_terminal_original() {
-    let (running, reads) = query_relocated_task(TaskStatus::Running, None, &[Some(0)]).await;
-    assert_eq!(reads, 0);
-    assert!(matches!(running[0].outcome, ToolOutcome::Succeeded));
-    let data = running[0].output.data().unwrap();
-    assert_eq!(data["task"]["status"], "running");
-    assert!(data.get("result").is_none());
-
-    let (terminal, reads) = query_relocated_task(TaskStatus::Succeeded, None, &[Some(0)]).await;
-    assert_eq!(reads, 1);
-    let ToolOutcome::Failed(error) = &terminal[0].outcome else {
-        panic!("terminal task without an original must fail paging");
-    };
-    assert!(
-        error
-            .to_string()
-            .contains("Original result for terminal task")
-    );
-}
-
-#[tokio::test]
-async fn interrupted_batch_pairs_calls_then_delivers_completed_background_result_once() {
-    check_wait_plan(WaitPlanScenario::Waiting, None).await;
-}
-
-#[tokio::test]
-async fn completed_wait_releases_dependent_call_once_even_when_input_arrives_after_start() {
-    check_wait_plan(WaitPlanScenario::DependentStarted, None).await;
-}
-
-fn wait_plan_calls() -> [(&'static str, &'static str, Value); 4] {
-    [
-        ("a", "work", json!({"marker":"a"})),
-        ("b", "work", json!({"marker":"b"})),
-        (
-            "w",
-            "wait",
-            json!({"kind":"task","mode":"all","refs":[{"callIndex":0},{"callIndex":1}]}),
-        ),
-        ("c", "work", json!({"marker":"c"})),
-    ]
-}
-
-enum WaitPlanScenario {
-    Waiting,
-    DependentStarted,
-    CancelPreparation,
-}
-
-async fn check_wait_plan(scenario: WaitPlanScenario, provider: Option<DynModelSession>) {
-    use any_agent::{
-        context::{ContextContent, ContextSource, OpaquePayload},
-        model::{
-            ModelError, ModelRequest, ModelSession, ModelStepOutput, ModelToolCall,
-            PreparedModelCall,
-        },
-        thread::{
-            context_preparation::{
-                ContextPreparation, ContextPreparationHook, ContextPreparationRequest,
-                ContextPreparer,
-            },
-            input::{InputDriverOptions, InputPurpose, ThreadInput},
-        },
-        tool::opaque::{CallContext, RuntimeTool, ToolError},
-    };
-    use pl_agent_tool::{Tool, ToolDefinition};
-    use std::sync::atomic::AtomicBool;
-    use std::time::Duration;
-    use tokio::sync::{Notify, mpsc};
-
-    let redirect_while_waiting = !matches!(scenario, WaitPlanScenario::DependentStarted);
-    let preempt_preparation = matches!(scenario, WaitPlanScenario::CancelPreparation);
-
-    struct PlanModel {
-        requests: mpsc::UnboundedSender<ModelRequest>,
-        dispatched: bool,
-        provider: Option<DynModelSession>,
-    }
-    impl ModelSession for PlanModel {
-        async fn prepare(
-            &mut self,
-            request: ModelRequest,
-        ) -> Result<PreparedModelCall, ModelError> {
-            self.requests.send(request.clone()).unwrap();
-            if let Some(provider) = &mut self.provider {
-                return provider.prepare(request).await;
-            }
-            let tool_calls = if std::mem::replace(&mut self.dispatched, true) {
-                vec![]
-            } else {
-                wait_plan_calls()
-                    .into_iter()
-                    .map(|(id, name, args)| ModelToolCall {
-                        call_id: id.into(),
-                        tool_id: name.into(),
-                        arguments: OpaquePayload::new("application/json", 1, args.to_string())
-                            .unwrap(),
-                        presentation_contract: None,
-                        rejection: None,
-                    })
-                    .collect()
-            };
-            Ok(PreparedModelCall::new(async move {
-                Ok(ModelStepOutput {
-                    attempt_id: request.attempt_id,
-                    base_context_revision: request.context.revision,
-                    tool_calls,
-                    content: vec![],
-                    turn_action: Default::default(),
-                    private_context: None,
-                    usage: Default::default(),
-                })
-            }))
-        }
-        async fn close(&mut self) -> Result<(), ModelError> {
-            if let Some(provider) = &mut self.provider {
-                provider.close().await?;
-            }
-            Ok(())
-        }
-    }
-
-    struct Work {
-        definition: ToolDefinition,
-        slow: Arc<Notify>,
-        dependent: Arc<Notify>,
-        started: mpsc::UnboundedSender<String>,
-    }
-
-    #[derive(Debug)]
-    struct HoldRedirectPreparation {
-        entered: Arc<Notify>,
-        used: AtomicBool,
-    }
-
-    impl ContextPreparationHook for HoldRedirectPreparation {
-        async fn before_step(&self, request: ContextPreparationRequest) -> ContextPreparation {
-            if request
-                .model
-                .context
-                .records
-                .iter()
-                .any(|record| record.id == "input:redirect")
-                && !self.used.swap(true, Ordering::Relaxed)
-            {
-                let preview = serde_json::to_string(&request.model.context.records).unwrap();
-                assert_eq!(preview.matches("result-b").count(), 1);
-                self.entered.notify_one();
-                request.model.cancellation.cancelled().await;
-            }
-            ContextPreparation::Unchanged
-        }
-    }
-    impl Tool for Work {
-        type Input = OpaquePayload;
-        type Context = CallContext;
-        type Output = ToolOutput;
-        type Error = ToolError;
-
-        fn definition(&self) -> &ToolDefinition {
-            &self.definition
-        }
-
-        async fn execute(
-            &self,
-            input: OpaquePayload,
-            _: CallContext,
-        ) -> Result<ToolOutput, ToolError> {
-            let args: Value = serde_json::from_str(input.content()).unwrap();
-            let marker = args["marker"].as_str().unwrap().to_owned();
-            self.started.send(marker.clone()).unwrap();
-            match marker.as_str() {
-                "a" => self.slow.notified().await,
-                "c" => self.dependent.notified().await,
-                _ => {}
-            }
-            Ok(ToolOutput::text(format!("result-{marker}")))
-        }
-    }
-
-    tokio::time::timeout(Duration::from_secs(10), async {
-        let (requests, mut observed) = mpsc::unbounded_channel();
-        let (started, mut starts) = mpsc::unbounded_channel();
-        let slow = Arc::new(Notify::new());
-        let dependent = Arc::new(Notify::new());
-        let thread = AgentHost::start(
-            "batch-wait".into(),
-            DynModelSession::new(PlanModel {
-                requests,
-                dispatched: false,
-                provider,
-            }),
-        )
-        .unwrap();
-        let preparation_entered = Arc::new(Notify::new());
-        if preempt_preparation {
-            thread.set_context_preparation(Some(ContextPreparer::new(HoldRedirectPreparation {
-                entered: preparation_entered.clone(),
-                used: AtomicBool::new(false),
-            }))).await.unwrap();
-        }
-        let definition = pl_tool::task_control::wait_definition();
-        let registration =
-            prepare_registration("wait", &definition, ToolCallPolicy::DirectOnly).unwrap();
-        let work = ToolDefinition::json(
-            "work",
-            "Run one batch test task",
-            json!({"type":"object","properties":{"marker":{"type":"string"}},"required":["marker"]}),
-        )
-        .unwrap();
-        thread
-            .register_tools(vec![
-                prepare_registration("work", &work, ToolCallPolicy::DirectOnly)
-                .unwrap()
-                .attach(RuntimeTool::new(Work {
-                    definition: work,
-                    slow: slow.clone(),
-                    dependent: dependent.clone(),
-                    started,
-                }))
-                .with_background_request(|input| {
-                    serde_json::from_str::<Value>(input.content()).unwrap()["marker"] != "c"
-                }),
-                TaskControlKind::Wait.registration(definition, registration),
-            ])
-            .await
-            .unwrap();
-
-        let input = |id: &str, body: &str| ThreadInput {
-            id: id.into(),
-            purpose: InputPurpose::Message,
-            payload: OpaquePayload::text(body),
-            context: vec![ContextContent::Text { text: body.into() }],
+async fn task_read_distinguishes_missing_and_unavailable_cold_originals() {
+    let query = json!({"op":"read", "id":TASK_ID, "cursor":0});
+    let mut no_delivery = saved_original();
+    no_delivery.delivery = None;
+    for (fact, code) in [(None, "not_found"), (Some(no_delivery), "not_available")] {
+        let (terminal, reads) = query_saved_program(true, fact, std::slice::from_ref(&query)).await;
+        assert_eq!(reads, 1);
+        let ToolOutcome::Failed(error) = &terminal[0].outcome else {
+            panic!("terminal task without an original must fail paging");
         };
-        let driver = || {
-            Some(InputDriverOptions {
-                max_model_steps: ModelStepLimit::Unlimited,
-            })
-        };
-        let mut snapshots = thread.subscribe();
-        thread
-            .submit_input(input("initial", "start the batch"), driver())
-            .await
-            .unwrap();
-        observed.recv().await.unwrap();
-        let mut both = [starts.recv().await.unwrap(), starts.recv().await.unwrap()];
-        both.sort();
-        assert_eq!(both, ["a", "b"]);
-        loop {
-            let snapshot = snapshots.next().await.expect("thread still open");
-            if snapshot
-                .tasks
-                .values()
-                .any(|task| task.tool_id == "wait" && task.status == TaskStatus::Running)
-                && snapshot
-                    .tasks
-                    .values()
-                    .chain(snapshot.terminal_tasks.iter())
-                    .any(|task| is_work(task, "b") && task.status == TaskStatus::Succeeded)
-            {
-                break;
-            }
-        }
-        assert!(starts.try_recv().is_err());
-        assert!(observed.try_recv().is_err());
+        assert_eq!(error.control_error_code(), code);
+        assert_read_error(&terminal[0], code);
+    }
+}
 
-        if !redirect_while_waiting {
-            slow.notify_one();
-            assert_eq!(starts.recv().await.unwrap(), "c");
-        }
-        let redirect = thread
-            .submit_input(input("redirect", "use only B"), driver())
-            .await
-            .unwrap();
-        let repeated = thread
-            .submit_input(input("redirect", "use only B"), driver())
-            .await
-            .unwrap();
-        assert_eq!(repeated.ordinal, redirect.ordinal);
-        assert!(matches!(
-            thread.submit_input(input("redirect", "conflicting input"), driver()).await,
-            Err(ThreadError::InvalidIdentity)
-        ));
-        if preempt_preparation {
-            preparation_entered.notified().await;
-        }
-        if preempt_preparation {
-            thread
-                .submit_input(input("follow-up", "include a summary"), driver())
-                .await
-                .unwrap();
-        }
-        let next = observed.recv().await.unwrap();
-        let records = &next.context.records;
-        let assistant = records
-            .iter()
-            .position(|record| record.tool_calls.len() == 4)
-            .unwrap();
-        let suffix = &records[assistant + 1..];
-        let pairs = suffix[..4]
-            .iter()
-            .map(|record| match &record.source {
-                ContextSource::ToolResult { call_id, .. } => call_id.as_str(),
-                other => panic!("expected tool result, got {other:?}"),
-            })
-            .collect::<Vec<_>>();
-        let calls = &records[assistant].tool_calls;
-        assert_eq!(pairs, calls.iter().map(|call| call.call_id.as_str()).collect::<Vec<_>>());
-        for (call, (_, tool, arguments)) in calls.iter().zip(wait_plan_calls()) {
-            assert_eq!(call.tool_id, tool);
-            assert_eq!(serde_json::from_str::<Value>(call.arguments.content()).unwrap(), arguments);
-        }
-        let content = |record: &any_agent::context::ContextRecord| {
-            serde_json::to_string(&record.content).unwrap()
-        };
-        for receipt in &suffix[..2] {
-            assert!(content(receipt).contains("scheduled"));
-        }
-        if redirect_while_waiting {
-            assert!(content(&suffix[2]).contains("interrupted_by_input"));
-            assert!(content(&suffix[3]).contains("skipped"));
-            assert!(content(&suffix[3]).contains("interrupted_by_input"));
+fn assert_read_error(delivery: &ToolDelivery, code: &str) {
+    let data = delivery.output.data().unwrap();
+    assert_eq!(data["error"]["code"], code);
+    assert!(data.get("content").is_none(), "{data}");
+    assert!(data.get("nextCursor").is_none(), "{data}");
+}
+
+struct LiveProgramBatch(bool);
+
+impl ModelSession for LiveProgramBatch {
+    async fn prepare(&mut self, request: ModelRequest) -> Result<PreparedModelCall, ModelError> {
+        let tool_calls = if std::mem::replace(&mut self.0, true) {
+            Vec::new()
         } else {
-            assert!(content(&suffix[2]).contains("all_succeeded"));
-            assert!(content(&suffix[3]).contains("detached_to_background"));
-            assert!(thread.snapshot().tasks.values().any(|task| {
-                is_work(task, "c") && task.status == TaskStatus::Running
-            }));
-            dependent.notify_one();
-            loop {
-                let snapshot = snapshots.next().await.expect("thread still open");
-                if snapshot.tasks.values().chain(snapshot.terminal_tasks.iter())
-                    .any(|task| is_work(task, "c") && task.status == TaskStatus::Succeeded)
-                {
-                    break;
-                }
-            }
-        }
-        assert_eq!(
-            suffix
-                .iter()
-                .filter(|record| content(record).contains("result-b"))
-                .count(),
-            1
-        );
-        let b = suffix
-            .iter()
-            .position(|record| content(record).contains("result-b"))
-            .unwrap();
-        let redirect = suffix
-            .iter()
-            .position(|record| content(record).contains("use only B"))
-            .unwrap();
-        assert!(b >= 4 && b < redirect);
-        assert_eq!(
-            suffix.iter().filter(|record| content(record).contains("use only B")).count(),
-            1
-        );
-        if preempt_preparation {
-            assert!(content(&suffix[redirect + 1]).contains("include a summary"));
-        }
-        if preempt_preparation {
-            let effects = thread.effects().await.unwrap();
-            let preemptions = effects.iter().flat_map(|effect| effect.step_preemptions.iter()).collect::<Vec<_>>();
-            assert_eq!(preemptions.len(), 1);
-            assert_eq!(preemptions[0].phase, any_agent::thread::PreemptedStepPhase::Preparing);
-            assert_eq!(preemptions[0].trigger_input_ids, ["follow-up"]);
-        }
-        assert_eq!(
-            suffix
-                .iter()
-                .filter(|record| content(record).contains("result-a"))
-                .count(),
-            usize::from(!redirect_while_waiting),
-        );
-        // Let the production adapter finish sending the redirect before releasing A.
-        while thread.snapshot().execution.is_some() {
-            snapshots.next().await.expect("thread still open");
-        }
-        let effects = thread.effects().await.unwrap();
-        let turn = effects.iter().filter_map(|effect| effect.turn.as_ref()).next_back().unwrap();
-        assert_eq!(
-            turn.state,
-            any_agent::thread::TurnState::Finished(any_agent::thread::TurnOutcome::Completed)
-        );
-        if redirect_while_waiting {
-            assert!(thread.snapshot().tasks.values().any(|task| {
-                is_work(task, "a") && task.status == TaskStatus::Running
-            }));
-            slow.notify_one();
-            loop {
-                let snapshot = snapshots.next().await.expect("thread still open");
-                if snapshot
-                    .tasks
-                    .values()
-                    .chain(snapshot.terminal_tasks.iter())
-                    .any(|task| is_work(task, "a") && task.status == TaskStatus::Succeeded)
-                {
-                    break;
-                }
-            }
-        }
-        assert!(starts.try_recv().is_err());
-        thread.close().await.unwrap();
-    })
-    .await
-    .expect("the thread should redirect without waiting for A");
+            [
+                (
+                    "original-call",
+                    "run_code",
+                    json!({"code":"while true do sleep(1000) end", "wakeIntervalMs":-1}),
+                ),
+                ("read-live", "task", json!({"op":"read", "id":TASK_ID})),
+                ("cancel-live", "task", json!({"op":"cancel", "id":TASK_ID})),
+            ]
+            .into_iter()
+            .map(|(call_id, tool_id, args)| ModelToolCall {
+                call_id: call_id.into(),
+                tool_id: tool_id.into(),
+                arguments: OpaquePayload::new("application/json", 1, args.to_string()).unwrap(),
+                rejection: None,
+                presentation_contract: None,
+            })
+            .collect()
+        };
+        Ok(PreparedModelCall::new(async move {
+            Ok(ModelStepOutput {
+                attempt_id: request.attempt_id,
+                base_context_revision: request.context.revision,
+                tool_calls,
+                content: Vec::new(),
+                private_context: None,
+                usage: Default::default(),
+                turn_action: Default::default(),
+            })
+        }))
+    }
+
+    async fn close(&mut self) -> Result<(), ModelError> {
+        Ok(())
+    }
 }
 
-fn is_work(task: &TaskRecord, marker: &str) -> bool {
-    task.invocation.as_ref().is_some_and(|call| {
-        task.tool_id == "work"
-            && serde_json::from_str::<Value>(call.arguments.content()).unwrap()["marker"] == marker
-    })
+#[tokio::test]
+async fn task_read_of_live_program_is_empty_then_task_cancel_settles_it() {
+    let reads = Arc::new(AtomicUsize::new(0));
+    let thread = AgentHost::start(
+        THREAD_ID.into(),
+        DynModelSession::new(LiveProgramBatch(false)),
+    )
+    .unwrap();
+    thread
+        .attach_history(HistorySinkHandle::new(SavedOriginal {
+            fact: None,
+            reads: reads.clone(),
+        }))
+        .await
+        .unwrap();
+    thread
+        .register_tools(binding_host::native_tools(LuaTool::new(), []))
+        .await
+        .unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        thread.run_turn(binding_host::turn("live")),
+    )
+    .await;
+    let snapshot = thread.snapshot();
+    let effects = thread.effects().await.unwrap();
+    thread.close().await.unwrap();
+    result.unwrap().unwrap();
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+    let deliveries = || effects.iter().flat_map(|effect| effect.deliveries.iter());
+    let read = deliveries()
+        .find(|delivery| delivery.call_id == "read-live")
+        .unwrap();
+    assert_eq!(
+        task_data(read),
+        &json!({
+            "id":TASK_ID, "cursor":0, "nextCursor":null, "content":"", "terminal":false
+        })
+    );
+    let cancel = deliveries()
+        .find(|delivery| delivery.call_id == "cancel-live")
+        .unwrap();
+    assert_eq!(
+        task_data(cancel),
+        &json!({"id":TASK_ID,"cancellation":"requested"})
+    );
+    let [program]: [_; 1] = deliveries()
+        .filter(|delivery| delivery.tool_id == "run_code")
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    assert!(matches!(program.outcome, ToolOutcome::Cancelled));
+    let [(call, receipt)]: [_; 1] = crate::program_evidence::program_receipts(&snapshot.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(call, "original-call");
+    assert_eq!(receipt, json!({"id": TASK_ID, "status": "running"}));
+    let [report]: [_; 1] = crate::program_evidence::program_reports(&snapshot.context)
+        .try_into()
+        .unwrap();
+    assert_eq!(report.event["id"], TASK_ID);
+    assert_eq!(report.event["status"], "cancelled");
 }

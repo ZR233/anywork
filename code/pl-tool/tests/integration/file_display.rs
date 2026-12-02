@@ -577,30 +577,64 @@ async fn remote_source_never_exposes_a_local_path_and_valid_image_is_exact() {
     );
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-struct Empty {}
+use any_agent::thread::{
+    HistoryExport, ThreadEffectBatch, UsageSummary,
+    cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
+    history_sink::{HistorySink, HistorySinkHandle},
+};
 
-/// Replays a historical producer's exact receipt and short model note, without restoring
-/// its removed production tool. The new tool must resolve the real Thread delivery.
-struct HistoricalCard(ResourceReference);
-impl TypedTool for HistoricalCard {
-    const NAME: &'static str = "historical_fixture";
-    const DESCRIPTION: &'static str = "Historical receipt fixture.";
-    type Args = Empty;
-    type Context = CallContext;
-    type Output = any_agent::tool::ToolOutput;
-    type Error = ToolError;
-    async fn execute(&self, _: Empty, _: CallContext) -> Result<Self::Output, ToolError> {
-        Ok(
-            any_agent::tool::ToolOutput::text("An image card was added to the timeline.".into())
-                .with_details(serde_json::json!({"imageCard":{"image":self.0}})),
-        )
+#[derive(Debug)]
+struct LegacyCardHistory(DurableToolTask);
+
+impl HistorySink for LegacyCardHistory {
+    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
+    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
+        Ok(())
+    }
+    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
+        Ok(max)
+    }
+    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
+        Ok(())
+    }
+    fn release_operation_output(&self, _: &str, _: &str) {}
+    fn pressure(&self, _: &str) -> StoragePressure {
+        StoragePressure::default()
+    }
+    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
+        StorageIdleStatus {
+            pressure: self.pressure(thread_id),
+            reclaimable_thread_bytes: None,
+        }
+    }
+    fn subscribe_pressure(&self, _: &str) -> Option<tokio::sync::watch::Receiver<()>> {
+        None
+    }
+    fn admit(&self, _: &str, _: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
+        Ok(())
+    }
+    async fn read_saved_tool_task(
+        &self,
+        thread_id: &str,
+        id: &str,
+    ) -> Result<Option<DurableToolTask>, ColdStoreError> {
+        assert_eq!(thread_id, "legacy-display");
+        Ok((id == self.0.task.call_id || id == self.0.task.id).then(|| self.0.clone()))
     }
 }
 
 #[tokio::test]
 async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
-    use any_agent::{model::DynModelSession, thread::AgentHost};
+    use any_agent::{
+        context::OpaquePayload,
+        model::{DynModelSession, ModelToolCall},
+        thread::{
+            AgentHost, ToolDelivery, ToolDeliveryTarget, ToolOutcome,
+            current::{RuntimeEpoch, ThreadCurrent},
+            task::{TaskRecord, TaskStatus},
+        },
+        tool::ToolOutput,
+    };
     use pl_agent_tool::ToolHandle;
     use pl_tool::binding::{ToolCallPolicy, prepare_native_tool, prepare_registration};
     let temp = tempfile::tempdir().unwrap();
@@ -611,24 +645,98 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
         "image/png".into(),
     )
     .unwrap();
-    let old = prepare_native_tool::<HistoricalCard>().unwrap();
-    let old_registration = prepare_registration(
-        "historical_fixture",
-        old.definition(),
+    // Restore the old direct call and its text-only model result alongside the original receipt.
+    let old_call = ModelToolCall {
+        call_id: "historical-call".into(),
+        tool_id: "historical_fixture".into(),
+        arguments: OpaquePayload::new("application/json", 1, "{}").unwrap(),
+        rejection: None,
+        presentation_contract: None,
+    };
+    let old_output = ToolOutput::text("An image card was added to the timeline.".into())
+        .with_details(serde_json::json!({"imageCard":{"image":image}}));
+    let old_delivery = ToolDelivery {
+        target: ToolDeliveryTarget::CallResult,
+        call_id: old_call.call_id.clone(),
+        tool_id: old_call.tool_id.clone(),
+        delivered_context: old_output.content().to_vec(),
+        output: old_output,
+        outcome: ToolOutcome::Succeeded,
+        cancellation_cause: None,
+    };
+    let old_task = TaskRecord {
+        id: format!("task:{}", old_call.call_id),
+        kind: Default::default(),
+        lifetime_owner: Default::default(),
+        origin_program_id: None,
+        process_domain: None,
+        wake_interval: None,
+        started_at_ms: None,
+        finished_at_ms: None,
+        parent_call_id: None,
+        invocation: Some(old_call.clone()),
+        call_id: old_call.call_id.clone(),
+        tool_id: old_call.tool_id.clone(),
+        turn_id: "historical-turn".into(),
+        revision: 2,
+        status: TaskStatus::Succeeded,
+        cancel_requested: false,
+        acknowledgement: None,
+        started_sequence: Some(1),
+    };
+    let mut current = ThreadCurrent::new("legacy-display".into(), RuntimeEpoch::new());
+    current.state.context.records = [
+        ContextRecord {
+            id: "legacy-assistant".into(),
+            turn_id: Some(old_task.turn_id.clone()),
+            source: ContextSource::Assistant,
+            content: vec![],
+            tool_data: Default::default(),
+            tool_calls: vec![old_call],
+        },
+        ContextRecord {
+            id: "legacy-result".into(),
+            turn_id: Some(old_task.turn_id.clone()),
+            source: ContextSource::ToolResult {
+                call_id: old_task.call_id.clone(),
+                tool_id: old_task.tool_id.clone(),
+            },
+            content: old_delivery.delivered_context.clone(),
+            tool_data: old_delivery.output.result().tool_data().clone(),
+            tool_calls: vec![],
+        },
+    ]
+    .into();
+    current.state.context.revision = 1;
+    let model = DynModelSession::new(host::Calls {
+        calls: [(
+            "run_code".into(),
+            serde_json::json!({
+                "code":"return tools.show_files(args)",
+                "wakeIntervalMs":-1,
+                "args":{"files":[{"kind":"attachment","attachmentId":"legacy-image"}]}
+            })
+            .to_string(),
+        )]
+        .into(),
+        requests: Default::default(),
+    });
+    let thread = AgentHost::restore_current(current, Some(model)).unwrap();
+    thread
+        .attach_history(HistorySinkHandle::new(LegacyCardHistory(DurableToolTask {
+            task: old_task,
+            delivery: Some(old_delivery),
+        })))
+        .await
+        .unwrap();
+    let prepared =
+        prepare_native_tool::<ThreadShowFilesTool<ExecutorWorkspaceFileBackend, Media>>().unwrap();
+    let registration = prepare_registration(
+        "show_files",
+        prepared.definition(),
         ToolCallPolicy::DirectOnly,
     )
     .unwrap();
-    let new =
-        prepare_native_tool::<ThreadShowFilesTool<ExecutorWorkspaceFileBackend, Media>>().unwrap();
-    let new_registration =
-        prepare_registration("show_files", new.definition(), ToolCallPolicy::DirectOnly).unwrap();
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let thread = AgentHost::start("legacy-display".into(), DynModelSession::new(host::Calls {
-        calls: [
-            ("historical_fixture".into(), "{}".into()),
-            ("show_files".into(), serde_json::json!({"files":[{"kind":"attachment","attachmentId":"legacy-image"}]}).to_string()),
-        ].into(), requests,
-    })).unwrap();
     let media = Arc::new(Media::default());
     let backend = Arc::new(
         ExecutorWorkspaceFileBackend::local(temp.path().into(), false)
@@ -636,19 +744,22 @@ async fn real_thread_selects_a_legacy_card_whose_context_contains_no_media() {
             .unwrap(),
     );
     thread
-        .register_tools(vec![
-            old_registration
-                .attach(ToolHandle::new(old.attach(HistoricalCard(image.clone()))))
-                .foreground_coexisting(),
-            new_registration
-                .attach(ToolHandle::new(
-                    new.attach(ThreadShowFilesTool::new(backend, media.clone())),
-                ))
-                .foreground_coexisting(),
-        ])
+        .register_tools(host::native_tools(
+            pl_tool::lua::LuaTool::new(),
+            [registration.attach(ToolHandle::new(
+                prepared.attach(ThreadShowFilesTool::new(backend, media.clone())),
+            ))],
+        ))
         .await
         .unwrap();
-    thread.run_turn(host::turn("legacy")).await.unwrap();
+    thread
+        .resume_current(
+            "legacy".into(),
+            any_agent::thread::ModelStepLimit::Limited(4.try_into().unwrap()),
+            Default::default(),
+        )
+        .await
+        .unwrap();
     let effects = thread.effects().await.unwrap();
     let delivery = effects
         .iter()

@@ -27,6 +27,8 @@ pub enum BridgeThreadActivityKind {
     Responding,
     Planning,
     RunningTool,
+    Waiting,
+    Idle,
     AwaitingApproval,
     AwaitingInput,
     Stopping,
@@ -54,6 +56,13 @@ pub enum BridgeThreadActivityToolState {
 pub struct BridgeThreadActivityToolEntry {
     pub call_id: String,
     pub task_id: Option<String>,
+    pub kind: BridgeThreadActivityTaskKind,
+    pub origin_program_id: Option<String>,
+    pub origin_turn_id: Option<String>,
+    pub domain: Option<String>,
+    pub wake_interval_ms: Option<i64>,
+    pub started_at_ms: Option<u64>,
+    pub output_preview: Option<String>,
     pub name: String,
     pub summary: String,
     pub arguments: BridgeThreadActivityArguments,
@@ -62,6 +71,13 @@ pub struct BridgeThreadActivityToolEntry {
     pub started_at: Option<i64>,
     pub wait: Option<super::BridgeThreadWaitPresentation>,
     pub background_execution: Option<super::BridgeToolExecutionMetadata>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BridgeThreadActivityTaskKind {
+    Program,
+    Process,
+    Tool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

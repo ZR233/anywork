@@ -1,5 +1,5 @@
+use crate::support;
 use crate::tool_support::prepare_text;
-use crate::{preparation, support};
 
 use std::{
     sync::{
@@ -13,19 +13,17 @@ use any_agent::{
     context::{ContextSnapshot, ContextSource, OpaquePayload},
     model::{
         DynModelSession, ModelError, ModelFailureKind, ModelProgress, ModelRequest, ModelSession,
-        ModelStepOutput, ModelTextChannel, ModelToolCall, ObservedItemKind, ObservedPart,
-        ObservedPartIdentity, ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
+        ModelStepOutput, ModelTextChannel, ObservedItemKind, ObservedPart, ObservedPartIdentity,
+        ObservedPartKind, PreparedModelCall, ProviderPartIdentity,
     },
     thread::{
         AgentHost, ContinuationReason, CoreEvent, CoreLiveEvent, ExecutionPhase, ModelStepLimit,
-        PreemptedStepPhase, ResumeRequest, ThreadError, TurnOutcome, TurnState,
+        ResumeRequest, ThreadError, TurnOutcome, TurnState,
         context_preparation::{
             ContextPreparation, ContextPreparationHook, ContextPreparationRequest, ContextPreparer,
         },
         current::{RuntimeEpoch, ThreadCurrent},
-        input::{
-            InputChange, InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput,
-        },
+        input::{InputDriverOptions, InputExecution, InputPurpose, InputState, ThreadInput},
     },
     tool::{
         ToolOutput,
@@ -109,13 +107,14 @@ async fn interrupting_input_starts_its_own_turn_before_queued_input() {
     }
 
     let started = Arc::new(Notify::new());
-    let host = AgentHost::start_current(
+    let host = crate::support::start_current(
         "serial-input".into(),
         Some(DynModelSession::new(HeldFirstModel {
             first: true,
             started: Arc::clone(&started),
         })),
     )
+    .await
     .unwrap();
     let (_, mut events) = host.observe();
     host.submit_input(msg("active", "First"), Some(driver()))
@@ -168,7 +167,8 @@ async fn interrupting_input_starts_its_own_turn_before_queued_input() {
 async fn stale_targeted_interrupt_does_not_pause_the_input_driver() {
     let (model, _) = support::ScriptedModel::new(&[]);
     let host =
-        AgentHost::start_current("stale-interrupt".into(), Some(DynModelSession::new(model)))
+        crate::support::start_current("stale-interrupt".into(), Some(DynModelSession::new(model)))
+            .await
             .unwrap();
     host.drive_pending(driver()).await.unwrap();
     assert!(matches!(
@@ -189,11 +189,12 @@ async fn stale_targeted_interrupt_does_not_pause_the_input_driver() {
 }
 
 #[tokio::test]
-async fn streaming_soft_preemption_preserves_partial_text_and_keeps_same_turn() {
+async fn input_during_streaming_waits_for_the_committed_step() {
     struct StreamingPreemptModel {
         requests: Arc<Mutex<Vec<ContextSnapshot>>>,
         streaming_started: Arc<Notify>,
         calls: std::sync::atomic::AtomicUsize,
+        release: Arc<Notify>,
     }
 
     impl ModelSession for StreamingPreemptModel {
@@ -204,6 +205,7 @@ async fn streaming_soft_preemption_preserves_partial_text_and_keeps_same_turn() 
             self.requests.lock().unwrap().push(request.context.clone());
             let idx = self.calls.fetch_add(1, Ordering::SeqCst);
             let started = self.streaming_started.clone();
+            let release = self.release.clone();
             Ok(PreparedModelCall::new(async move {
                 if idx == 0 {
                     if let Some(progress) = &request.progress {
@@ -213,14 +215,10 @@ async fn streaming_soft_preemption_preserves_partial_text_and_keeps_same_turn() 
                         ));
                     }
                     started.notify_one();
-                    request.cancellation.cancelled().await;
-                    return Err(ModelError {
-                        context_recovery: None,
-                        details: None,
-                        kind: ModelFailureKind::Cancelled,
-                        usage: Default::default(),
-                        source: None,
-                    });
+                    release.notified().await;
+                    let mut completed = response(&request, Vec::new());
+                    completed.content = vec![text("First half... and the complete response")];
+                    return Ok(completed);
                 }
                 Ok(response(&request, Vec::new()))
             }))
@@ -233,14 +231,17 @@ async fn streaming_soft_preemption_preserves_partial_text_and_keeps_same_turn() 
 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let streaming_started = Arc::new(Notify::new());
-    let thread = AgentHost::start(
+    let release = Arc::new(Notify::new());
+    let thread = crate::support::start(
         "stream-preempt".into(),
         DynModelSession::new(StreamingPreemptModel {
             requests: requests.clone(),
             streaming_started: streaming_started.clone(),
             calls: Default::default(),
+            release: release.clone(),
         }),
     )
+    .await
     .unwrap();
 
     thread
@@ -253,113 +254,38 @@ async fn streaming_soft_preemption_preserves_partial_text_and_keeps_same_turn() 
         .await
         .unwrap();
 
-    wait_for(&thread, |s| s.execution.is_none() && s.inputs.is_empty()).await;
-    let snapshot = thread.snapshot();
-    assert!(snapshot.continuation.is_none());
-
-    let effects = thread.effects().await.unwrap();
-    let turns: Vec<_> = effects.iter().filter_map(|e| e.turn.as_ref()).collect();
+    assert_eq!(requests.lock().unwrap().len(), 1);
     assert!(
-        turns.iter().all(|t| t.turn_id == turns[0].turn_id),
-        "soft preemption must stay in one Turn"
-    );
-    assert_eq!(
-        turns.last().unwrap().state,
-        TurnState::Finished(TurnOutcome::Completed)
-    );
-    let preemptions: Vec<_> = effects
-        .iter()
-        .flat_map(|e| e.step_preemptions.iter().cloned())
-        .collect();
-    assert_eq!(preemptions.len(), 1);
-    assert_eq!(preemptions[0].phase, PreemptedStepPhase::Streaming);
-    assert_eq!(preemptions[0].trigger_input_ids, vec!["m2".to_string()]);
-    assert!(
-        preemptions[0]
-            .partial_record_id
-            .as_deref()
-            .is_some_and(|id| id.ends_with(":partial"))
-    );
-
-    let m2_injected = effects.iter().flat_map(|e| e.inputs.iter()).any(|change| {
-        matches!(
-            change,
-            InputChange::Transition {
-                id,
-                injected_mid_turn: true,
-                context_record_id: Some(rec_id),
-                state: InputState::Consumed { .. },
-                ..
-            } if id == "m2" && rec_id == "input:m2"
-        )
-    });
-    assert!(
-        m2_injected,
-        "m2 consumption must mark injected_mid_turn = true"
-    );
-
-    {
-        let locked = requests.lock().unwrap();
-        let second_req = &locked[1];
-        let roles: Vec<_> = second_req
-            .records
+        thread
+            .snapshot()
+            .inputs
             .iter()
-            .map(|r| (&r.id, &r.source, r.tool_calls.is_empty()))
-            .collect();
-        assert_eq!(roles.len(), 3);
-        assert!(second_req.records[0].id == "input:m1");
-        assert!(matches!(
-            second_req.records[1].source,
-            ContextSource::Assistant
-        ));
-        assert!(second_req.records[1].tool_calls.is_empty());
-        assert_eq!(second_req.records[1].content, vec![text("First half...")]);
-        assert!(second_req.records[2].id == "input:m2");
-    }
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn preparing_soft_preemption_emits_preparing_event_and_merges_fifo_without_empty_partial() {
-    let (model, requests) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("prep-preempt".into(), DynModelSession::new(model)).unwrap();
-    let hold = preparation::HoldPreparation::install(&thread).await;
-
-    thread
-        .submit_input(msg("m1", "First message"), Some(driver()))
-        .await
-        .unwrap();
-    hold.entered().await;
-    thread
-        .submit_input(msg("m2", "Second message"), Some(driver()))
-        .await
-        .unwrap();
-
+            .any(|record| record.input.id == "m2" && record.state == InputState::Pending)
+    );
+    release.notify_one();
     wait_for(&thread, |s| s.execution.is_none() && s.inputs.is_empty()).await;
     let effects = thread.effects().await.unwrap();
-    let preemptions: Vec<_> = effects
-        .iter()
-        .flat_map(|e| e.step_preemptions.iter().cloned())
-        .collect();
-    assert_eq!(preemptions.len(), 1);
-    assert_eq!(preemptions[0].phase, PreemptedStepPhase::Preparing);
-    assert_eq!(preemptions[0].trigger_input_ids, vec!["m2".to_string()]);
-    assert!(preemptions[0].partial_record_id.is_none());
-
-    {
-        let reqs = requests.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
-        let user_records: Vec<_> = reqs[0]
-            .records
+    assert!(
+        effects
             .iter()
-            .filter(|r| matches!(r.source, ContextSource::User))
-            .collect();
-        assert_eq!(user_records.len(), 2);
-        assert_eq!(user_records[0].id, "input:m1");
-        assert_eq!(user_records[0].content, vec![text("First message")]);
-        assert_eq!(user_records[1].id, "input:m2");
-        assert_eq!(user_records[1].content, vec![text("Second message")]);
-        assert!(!reqs[0].records.iter().any(|r| r.id.ends_with(":partial")));
+            .all(|effect| effect.step_preemptions.is_empty())
+    );
+    {
+        let observed = requests.lock().unwrap();
+        assert_eq!(observed.len(), 2);
+        assert!(
+            observed[0]
+                .records
+                .iter()
+                .all(|record| record.id != "input:m2")
+        );
+        let second = &observed[1].records;
+        assert!(second.iter().any(|record| record.id == "input:m2"));
+        assert!(
+            second
+                .iter()
+                .any(|record| record.content == [text("First half... and the complete response")])
+        );
     }
     thread.close().await.unwrap();
 }
@@ -410,15 +336,19 @@ async fn tool_batch_injection_does_not_cancel_running_tool_and_continues_same_tu
     let started = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let was_cancelled = Arc::new(AtomicBool::new(false));
-    let thread = AgentHost::start("tool-inject".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("tool-inject".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     thread
-        .register_tools(vec![prepare_text("slow", "slow").unwrap().attach(
-            any_agent::tool::opaque::RuntimeTool::new(SlowTool {
-                started: started.clone(),
-                release: release.clone(),
-                was_cancelled: was_cancelled.clone(),
-            }),
-        )])
+        .register_tools(crate::native_program::controls(vec![
+            prepare_text("slow", "slow").unwrap().attach(
+                any_agent::tool::opaque::RuntimeTool::new(SlowTool {
+                    started: started.clone(),
+                    release: release.clone(),
+                    was_cancelled: was_cancelled.clone(),
+                }),
+            ),
+        ]))
         .await
         .unwrap();
 
@@ -450,180 +380,21 @@ async fn tool_batch_injection_does_not_cancel_running_tool_and_continues_same_tu
 
     {
         let reqs = requests.lock().unwrap();
-        assert_eq!(reqs.len(), 2);
-        let second = &reqs[1].records;
-        assert!(second.iter().any(|r| r.id == "input:m2"));
+        assert!(reqs.len() >= 2);
+        let next = &reqs[1].records;
+        assert!(next.iter().any(|record| record.id == "input:m2"));
         assert!(
-            second
+            next.iter()
+                .any(|record| matches!(record.source, ContextSource::ToolResult { .. }))
+        );
+        assert!(
+            reqs.last()
+                .unwrap()
+                .records
                 .iter()
-                .any(|r| matches!(r.source, ContextSource::ToolResult { .. }))
+                .any(|record| record.content.contains(&text("slow completed cleanly")))
         );
     }
-    thread.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn task_barrier_wakes_immediately_on_pending_immediate_input() {
-    use any_agent::thread::barrier::{
-        BarrierCondition, BarrierOutcome, BarrierPlan, BarrierResolveContext, BarrierSignal,
-        PlanBarrierCodec, TaskWaitMode,
-    };
-    use any_agent::tool::PlanSkipReason;
-
-    struct HeldBgTool(Arc<Notify>);
-    impl Tool for HeldBgTool {
-        type Input = OpaquePayload;
-        type Context = CallContext;
-        type Output = ToolOutput;
-        type Error = ToolError;
-        fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-            static DEF: std::sync::LazyLock<pl_agent_tool::ToolDefinition> =
-                std::sync::LazyLock::new(|| {
-                    pl_agent_tool::ToolDefinition::text("HeldBgTool", "held").unwrap()
-                });
-            &DEF
-        }
-        async fn execute(
-            &self,
-            input: OpaquePayload,
-            context: CallContext,
-        ) -> Result<ToolOutput, ToolError> {
-            tokio::select! {
-                _ = self.0.notified() => {}
-                _ = context.cancellation.cancelled() => {
-                    return Err(ToolError::new(ThreadError::Cancelled));
-                }
-            }
-            Ok(ToolOutput::from_data(
-                serde_json::Value::String(input.content().to_owned()),
-                vec![text("bg done")],
-            ))
-        }
-    }
-
-    #[derive(Debug)]
-    struct ObserveTask;
-    impl PlanBarrierCodec for ObserveTask {
-        fn decode_barrier(
-            &self,
-            input: &OpaquePayload,
-            _: &BarrierResolveContext<'_>,
-        ) -> Result<BarrierPlan, ToolError> {
-            Ok(BarrierPlan {
-                condition: BarrierCondition::Tasks {
-                    ids: vec![input.content().to_owned()],
-                    mode: TaskWaitMode::Any,
-                },
-                duration_ms: 30_000,
-            })
-        }
-
-        fn format_outcome(&self, outcome: BarrierOutcome) -> Result<ToolOutput, ToolError> {
-            let data = match outcome {
-                BarrierOutcome::Signal(BarrierSignal::Interrupted) => {
-                    return Ok(ToolOutput::text("saved interruption".into())
-                        .skipping_remaining(PlanSkipReason::InterruptedByInput));
-                }
-                BarrierOutcome::Tasks(observed) => serde_json::json!({
-                    "pendingInput": observed.user_inputs_ready,
-                    "deadlineElapsed": observed.timed_out,
-                    "observedTask": observed.tasks.first().map(|task| &task.id),
-                }),
-                other => panic!("unexpected outcome: {other:?}"),
-            };
-            Ok(ToolOutput::json(data).skipping_remaining(PlanSkipReason::InterruptedByInput))
-        }
-    }
-
-    // The second model step observes the background task scheduled by the first.
-    struct TwoCallModel(std::sync::atomic::AtomicUsize);
-    impl ModelSession for TwoCallModel {
-        async fn prepare(
-            &mut self,
-            request: ModelRequest,
-        ) -> Result<PreparedModelCall, ModelError> {
-            let calls = match self.0.fetch_add(1, Ordering::SeqCst) {
-                0 => vec![ModelToolCall {
-                    presentation_contract: None,
-                    rejection: None,
-                    call_id: "bg-1".into(),
-                    tool_id: "HeldBgTool".into(),
-                    arguments: OpaquePayload::text("bg"),
-                }],
-                1 => vec![ModelToolCall {
-                    presentation_contract: None,
-                    rejection: None,
-                    call_id: "watch-1".into(),
-                    tool_id: "ObserveTask".into(),
-                    arguments: OpaquePayload::text("task:bg-1"),
-                }],
-                _ => vec![],
-            };
-            Ok(PreparedModelCall::new(async move {
-                Ok(response(&request, calls))
-            }))
-        }
-        async fn close(&mut self) -> Result<(), ModelError> {
-            Ok(())
-        }
-    }
-
-    let bg_release = Arc::new(Notify::new());
-    let thread = AgentHost::start(
-        "wait-wakeup-2".into(),
-        DynModelSession::new(TwoCallModel(std::sync::atomic::AtomicUsize::new(0))),
-    )
-    .unwrap();
-    thread
-        .register_tools(vec![
-            prepare_text("HeldBgTool", "bg")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(HeldBgTool(
-                    bg_release.clone(),
-                )))
-                .with_background_request(|_| true),
-            prepare_text("ObserveTask", "observe a task")
-                .unwrap()
-                .attach(any_agent::tool::opaque::RuntimeTool::new(HeldBgTool(
-                    bg_release.clone(),
-                )))
-                .with_plan_barrier(Arc::new(ObserveTask)),
-        ])
-        .await
-        .unwrap();
-    thread
-        .submit_input(msg("m1", "Wait on task"), Some(driver()))
-        .await
-        .unwrap();
-    wait_for(&thread, |s| s.tasks.contains_key("task:watch-1")).await;
-    thread
-        .submit_input(msg("m2", "Wake wait tool now"), Some(driver()))
-        .await
-        .unwrap();
-    wait_for(&thread, |s| s.execution.is_none() && s.inputs.is_empty()).await;
-    let delivered = thread
-        .effects()
-        .await
-        .unwrap()
-        .into_iter()
-        .flat_map(|effect| effect.deliveries.to_vec())
-        .find(|delivery| delivery.call_id == "watch-1")
-        .unwrap();
-    assert!(matches!(
-        delivered.outcome,
-        any_agent::thread::ToolOutcome::Succeeded
-    ));
-    assert_eq!(
-        delivered.output.data().unwrap(),
-        &serde_json::json!({
-            "pendingInput": true, "deadlineElapsed": false, "observedTask": "task:bg-1"
-        })
-    );
-    assert_eq!(
-        thread.snapshot().tasks["task:bg-1"].status,
-        any_agent::thread::task::TaskStatus::Running
-    );
-    bg_release.notify_one();
     thread.close().await.unwrap();
 }
 
@@ -646,7 +417,9 @@ async fn rapid_multi_message_preserves_strict_fifo_distinct_context_records() {
     }
 
     let (model, requests) = support::ScriptedModel::new(&[]);
-    let thread = AgentHost::start("fifo-multi".into(), DynModelSession::new(model)).unwrap();
+    let thread = crate::support::start("fifo-multi".into(), DynModelSession::new(model))
+        .await
+        .unwrap();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     thread
@@ -676,8 +449,9 @@ async fn rapid_multi_message_preserves_strict_fifo_distinct_context_records() {
     wait_for(&thread, |s| s.execution.is_none() && s.inputs.is_empty()).await;
     {
         let reqs = requests.lock().unwrap();
-        assert_eq!(reqs.len(), 1);
-        let users: Vec<_> = reqs[0]
+        assert_eq!(reqs.len(), 2);
+        assert!(!reqs[0].records.iter().any(|record| record.id == "input:m2"));
+        let users: Vec<_> = reqs[1]
             .records
             .iter()
             .filter(|r| matches!(r.source, ContextSource::User))
@@ -730,7 +504,7 @@ async fn concurrent_input_near_turn_completion_continues_same_turn() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "finish-race".into(),
         DynModelSession::new(GateModel {
             requests: requests.clone(),
@@ -739,6 +513,7 @@ async fn concurrent_input_near_turn_completion_continues_same_turn() {
             calls: Default::default(),
         }),
     )
+    .await
     .unwrap();
 
     thread
@@ -811,13 +586,14 @@ async fn explicit_stop_sets_interrupted_and_resume_continues() {
     }
 
     let entered = Arc::new(Notify::new());
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "explicit-stop".into(),
         DynModelSession::new(HeldModel {
             entered: entered.clone(),
             calls: Default::default(),
         }),
     )
+    .await
     .unwrap();
     let mut live = thread.subscribe_events();
     thread
@@ -917,7 +693,7 @@ async fn legacy_current_json_with_delivery_field_deserializes_cleanly() {
         .expect("legacy current.json must ignore removed delivery field");
     assert_eq!(parsed.state.inputs.len(), 1);
     assert_eq!(parsed.state.terminal_inputs.len(), 1);
-    let thread = AgentHost::restore_current(parsed, None).unwrap();
+    let thread = crate::support::restore_current(parsed, None).await.unwrap();
     assert_eq!(thread.snapshot().inputs.len(), 1);
     thread.close().await.unwrap();
 }

@@ -6,14 +6,11 @@ use any_agent::{
     context::OpaquePayload,
     tool::{
         ToolOutput,
-        opaque::{ToolAuthorization, ToolError, ToolExposure},
+        opaque::{ProcessAdmission, ToolAuthorization, ToolError},
     },
 };
 use pl_agent_tool::{Tool, ToolDefinition};
-use pl_tool::{
-    binding::{ToolCallPolicy, prepare_native_tool},
-    invocation::WorkspaceInvocation,
-};
+use pl_tool::{binding::prepare_native_tool, invocation::WorkspaceInvocation};
 use std::sync::Arc;
 
 pub(crate) type CommandProcesses =
@@ -27,6 +24,7 @@ pub(crate) struct WorkspaceResources {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum HostToolDomain {
     Workspace,
+    Command,
     Skill,
     Transfer,
 }
@@ -39,25 +37,14 @@ pub(crate) enum HostJsonInput {
     Value,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum HostScheduling {
-    Default,
-    BackgroundIf(fn(&OpaquePayload) -> bool),
-    Foreground,
-    ForegroundCoexisting,
-    HandoffAfter(std::time::Duration),
-}
-
 #[derive(Debug)]
 pub(crate) struct HostToolMetadata {
-    pub policy: ToolCallPolicy,
     pub domain: HostToolDomain,
     pub json_input: HostJsonInput,
     pub presentation: Option<&'static str>,
     pub authorization: Option<ToolAuthorization>,
-    pub scheduling: HostScheduling,
-    pub deferred: bool,
-    pub exposure: ToolExposure,
+    pub parallel: bool,
+    pub process_admission: Option<ProcessAdmission>,
     /// The owner records a successful view using its own skill state.
     pub records_skill_view: bool,
 }
@@ -70,14 +57,12 @@ impl HostToolMetadata {
     }
     fn plain() -> Self {
         Self {
-            policy: ToolCallPolicy::DirectOnly,
             domain: HostToolDomain::Workspace,
             json_input: HostJsonInput::Object,
             presentation: None,
             authorization: None,
-            scheduling: HostScheduling::Default,
-            deferred: false,
-            exposure: ToolExposure::TopLevelOnly,
+            parallel: false,
+            process_admission: None,
             records_skill_view: false,
         }
     }
@@ -96,7 +81,6 @@ pub(in crate::studio) fn transfer<S: HostWorkspaceSink>(
     .clone();
     let metadata = HostToolMetadata {
         domain: HostToolDomain::Transfer,
-        scheduling: HostScheduling::HandoffAfter(std::time::Duration::from_secs(1)),
         ..HostToolMetadata::workspace(authorization)
     };
     let prepared = sink.prepare(&definition, metadata)?;
@@ -157,43 +141,30 @@ pub(crate) trait HostWorkspaceSink {
 }
 
 /// Resolves the physical file and command backends and selects enabled families.
-/// A supplied manager belongs to the activation and survives route replacement.
+/// The supplied manager belongs to the activation and survives route replacement.
 pub(crate) fn workspace<S: HostWorkspaceSink>(
     sink: &mut S,
     binding: StudioCommandBinding,
     capabilities: &pl_tool::workspace::ToolCapabilityConfig,
-    existing: Option<CommandProcesses>,
+    commands: CommandProcesses,
 ) -> Result<WorkspaceResources, S::Error> {
     let StudioCommandBinding { execution, domains } = binding;
     let workspace = domains.workspace().clone();
     let files = Arc::new(execution.files().with_workspace(workspace.clone()));
     if capabilities.exec {
-        let exec_definition = domains.exec_definition();
-        let stdin_definition = pl_tool::thread_catalog::ThreadBuiltin::WriteStdin.declaration();
-        let mut metadata = HostToolMetadata::plain();
-        metadata.presentation = Some("builtin.exec@2");
-        metadata.exposure = ToolExposure::Dual { parallel: true };
-        metadata.scheduling = HostScheduling::BackgroundIf(pl_tool::exec::requests_background);
-        let exec = sink.prepare(&exec_definition, metadata)?;
-        let mut metadata = HostToolMetadata::plain();
-        metadata.presentation = Some("builtin.write_stdin@1");
-        metadata.exposure = ToolExposure::Dual { parallel: false };
-        metadata.scheduling = HostScheduling::BackgroundIf(|_| true);
-        let stdin = sink.prepare(&stdin_definition, metadata)?;
-        let processes = existing
-            .unwrap_or_else(|| Arc::new(pl_tool::command::CommandProcessManager::unbound()));
-        sink.attach(
-            exec,
-            pl_tool::exec::ThreadExecTool::from_process_manager(
-                processes.clone(),
-                domains.clone(),
-                exec_definition,
-            ),
+        let definition = domains.exec_definition();
+        let author = pl_tool::exec::ThreadExecTool::from_process_manager(
+            commands,
+            domains.clone(),
+            definition.clone(),
         );
-        sink.attach(
-            stdin,
-            pl_tool::exec::ThreadWriteStdinTool::new(processes.clone(), stdin_definition),
-        );
+        let mut metadata = HostToolMetadata::plain();
+        metadata.domain = HostToolDomain::Command;
+        metadata.presentation = Some("builtin.exec@3");
+        metadata.parallel = true;
+        metadata.process_admission = Some(author.process_admission());
+        let prepared = sink.prepare(&definition, metadata)?;
+        sink.attach(prepared, author);
     }
     if capabilities.workspace_files {
         let writable = workspace.ensure_workspace_writable().is_ok();
@@ -204,8 +175,6 @@ pub(crate) fn workspace<S: HostWorkspaceSink>(
             let definition = kind.definition();
             let mut metadata = HostToolMetadata::plain();
             metadata.presentation = Some("builtin.apply_patch@1");
-            metadata.exposure = ToolExposure::Dual { parallel: false };
-            metadata.scheduling = HostScheduling::ForegroundCoexisting;
             let prepared = sink.prepare(&definition, metadata)?;
             sink.attach(
                 prepared,
@@ -231,15 +200,8 @@ where
         return Ok(());
     }
     for kind in binding.kinds {
-        let read = kind.effect() == pl_tool::approval::ToolEffect::Read;
         let mut metadata = HostToolMetadata::workspace(binding.authorization.clone());
-        metadata.policy = if read {
-            ToolCallPolicy::DirectAndProgrammatic
-        } else {
-            ToolCallPolicy::DirectOnly
-        };
-        metadata.exposure = ToolExposure::NestedOnly { parallel: read };
-        metadata.deferred = true;
+        metadata.parallel = kind.effect() == pl_tool::approval::ToolEffect::Read;
         let definition = kind.definition();
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
@@ -271,12 +233,7 @@ pub(crate) fn skills<S: HostWorkspaceSink>(
         let definition = kind.declaration();
         let mut metadata = HostToolMetadata::workspace(sources.authorization());
         metadata.domain = HostToolDomain::Skill;
-        match kind {
-            pl_tool::skill::ThreadSkillKind::List => {
-                metadata.exposure = ToolExposure::Dual { parallel: false };
-            }
-            pl_tool::skill::ThreadSkillKind::View => metadata.records_skill_view = true,
-        }
+        metadata.records_skill_view = matches!(kind, pl_tool::skill::ThreadSkillKind::View);
         let prepared = sink.prepare(&definition, metadata)?;
         sink.attach(
             prepared,
@@ -307,8 +264,6 @@ pub(crate) fn local_skill_management<S: HostWorkspaceSink>(
     let mut metadata = HostToolMetadata::workspace(workspace.authorization());
     metadata.domain = HostToolDomain::Skill;
     metadata.json_input = HostJsonInput::Value;
-    metadata.scheduling = HostScheduling::Foreground;
-    metadata.deferred = true;
     let prepared = sink.prepare(adapter.definition(), metadata)?;
     sink.attach(
         prepared,
@@ -352,9 +307,7 @@ pub(crate) async fn lsp<S: HostWorkspaceSink>(
     for kind in kinds {
         let definition = kind.declaration();
         let mut metadata = HostToolMetadata::workspace(paths.workspace().authorization());
-        metadata.policy = ToolCallPolicy::DirectAndProgrammatic;
-        metadata.exposure = ToolExposure::NestedOnly { parallel: true };
-        metadata.deferred = true;
+        metadata.parallel = true;
         metadata.presentation = Some(match kind {
             pl_tool::lsp::LspToolKind::Status => "builtin.lsp_status@1",
             pl_tool::lsp::LspToolKind::Capabilities => "builtin.lsp_capabilities@1",

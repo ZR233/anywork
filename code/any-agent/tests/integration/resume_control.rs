@@ -4,7 +4,7 @@ use crate::support;
 use any_agent::{
     context::ContextSnapshot,
     model::{
-        DynModelSession, ModelError, ModelRequest, ModelSession, ModelTurnAction, PreparedModelCall,
+        DynModelSession, ModelError, ModelRequest, ModelSession, ModelToolCall, PreparedModelCall,
     },
     thread::{
         AgentHost, ContinuationDisposition, ContinuationRead, ModelStepLimit, ResumeRequest,
@@ -25,9 +25,16 @@ impl ModelSession for ContinuingModel {
         self.requests.lock().unwrap().push(request.context.clone());
         self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(PreparedModelCall::new(async move {
-            let mut output = support::response(&request, vec![]);
-            output.turn_action = ModelTurnAction::Continue;
-            Ok(output)
+            Ok(support::response(
+                &request,
+                vec![ModelToolCall {
+                    call_id: format!("{}:discover", request.attempt_id),
+                    tool_id: "discover_tools".into(),
+                    arguments: any_agent::context::OpaquePayload::text("{}"),
+                    rejection: None,
+                    presentation_contract: None,
+                }],
+            ))
         }))
     }
     async fn close(&mut self) -> Result<(), ModelError> {
@@ -48,13 +55,14 @@ async fn paused() -> (
 ) {
     let calls = Arc::new(AtomicUsize::new(0));
     let requests = Arc::new(Mutex::new(vec![]));
-    let thread = AgentHost::start_current(
+    let thread = crate::support::start_current(
         "resume-control".into(),
         Some(DynModelSession::new(ContinuingModel {
             requests: requests.clone(),
             calls: calls.clone(),
         })),
     )
+    .await
     .unwrap();
     let mut input = support::turn("first");
     input.max_model_steps = options().max_model_steps;
@@ -210,7 +218,9 @@ async fn restart_issues_a_fresh_token_and_retains_scheduled_feedback_without_exe
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
     let (model, requests) = support::ScriptedModel::new(&[]);
-    let restored = AgentHost::restore_current(current, Some(DynModelSession::new(model))).unwrap();
+    let restored = crate::support::restore_current(current, Some(DynModelSession::new(model)))
+        .await
+        .unwrap();
     assert!(requests.lock().unwrap().is_empty());
     let ContinuationRead::Known(receipt) = restored.read_resume(original.clone()).await.unwrap()
     else {

@@ -11,7 +11,7 @@ use pl_studio_runtime::{
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use support::{Environment, prompt_step, receipt, text_reply, tool_reply};
+use support::{Environment, program_reply, prompt_step, receipt, text_reply, tool_reply};
 use support::{completed, submit};
 
 const REPAIR_PATH: &str = ".anywork/lsp/fixture.toml";
@@ -62,14 +62,14 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         &mut steps,
         "failed-discovery",
         "lsp_status",
-        tool_reply("lsp_status", "failed-status", json!({})),
+        program_reply("lsp_status", "failed-status", json!({})),
     );
     after(
         &mut steps,
         "failed-status",
         "failed",
-        tool_reply(
-            "exec_command",
+        program_reply(
+            "exec",
             "ordinary-stat",
             json!({"command":"test -f tracked.txt && printf tracked-ok"}),
         ),
@@ -81,8 +81,8 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         text_reply("failure is isolated", "inspected"),
     );
     let repair = if shell {
-        tool_reply(
-            "exec_command",
+        program_reply(
+            "exec",
             "repair-file",
             json!({"command":format!(
                 "python3 - <<'PY'\nfrom pathlib import Path\nPath({}).write_text({})\nprint({})\nPY",
@@ -100,7 +100,7 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
         let patch = format!(
             "*** Begin Patch\n*** Delete File: {REPAIR_PATH}\n*** Add File: {REPAIR_PATH}\n{added}\n*** End Patch"
         );
-        tool_reply("apply_patch", "repair-file", json!(patch))
+        program_reply("apply_patch", "repair-file", json!(patch))
     };
     steps.push(prompt_step("repair configuration", steps.len(), repair));
     after(
@@ -138,19 +138,29 @@ fn script(configuration: &str, shell: bool) -> Vec<Step> {
     steps.push(prompt_step(
         "query repaired server",
         steps.len(),
-        tool_reply("lsp_status", "mixed-status", json!({})),
+        tool_reply(
+            "discover_tools",
+            "select-repaired-tools",
+            json!({"ids":["lsp_status","lsp_capabilities","lsp_query"]}),
+        ),
     ));
+    after(
+        &mut steps,
+        "select-repaired-tools",
+        "lsp_query",
+        program_reply("lsp_status", "mixed-status", json!({})),
+    );
     after(
         &mut steps,
         "mixed-status",
         "ready",
-        tool_reply("lsp_capabilities", "healthy-capabilities", json!({})),
+        program_reply("lsp_capabilities", "healthy-capabilities", json!({})),
     );
     after(
         &mut steps,
         "healthy-capabilities",
         "fixture",
-        tool_reply(
+        program_reply(
             "lsp_query",
             "real-hover",
             json!({
@@ -273,10 +283,10 @@ async fn wait_thread_lsp(
 fn tool_ids(env: &Environment, call: &str) -> Result<Vec<String>> {
     let result = receipt(&env.root_provider, call)?;
     ensure!(
-        result["truncated"] == false,
-        "narrow LSP search was truncated"
+        result.get("nextCursor").is_some_and(Value::is_null),
+        "narrow LSP search returned another page: {result}"
     );
-    result["candidates"]
+    result["tools"]
         .as_array()
         .context("actual discovery candidates")?
         .iter()
@@ -485,7 +495,7 @@ async fn configuration_journey(shell: bool) -> Result<()> {
             "neighboring server state must remain in the Thread projection"
         );
 
-        // Deferred declarations must really have reached the provider, not just a registry view.
+        // Inspect the exact discovery receipt on the model wire as well as the real LSP exchange.
         let requests = env.root_provider.recorded();
         ensure!(
             requests.iter().any(|request| {

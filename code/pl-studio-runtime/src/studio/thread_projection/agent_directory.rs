@@ -47,7 +47,10 @@ pub(super) fn project_execution(snapshot: &ThreadSnapshot) -> Option<crate::Agen
                 any_agent::thread::ExecutionPhase::AwaitingAdmission => {
                     crate::AgentExecutionPhase::AwaitingAdmission
                 }
-                any_agent::thread::ExecutionPhase::Running => crate::AgentExecutionPhase::Running,
+                // Directory execution remains stoppable while the same Turn
+                // parks at WAIT; the detailed activity carries Waiting.
+                any_agent::thread::ExecutionPhase::Running
+                | any_agent::thread::ExecutionPhase::Waiting => crate::AgentExecutionPhase::Running,
                 any_agent::thread::ExecutionPhase::Stopping => crate::AgentExecutionPhase::Stopping,
             },
             execution.turn_id.clone(),

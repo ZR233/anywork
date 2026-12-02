@@ -8,7 +8,6 @@ pub(crate) fn configured_model(
     route: &ResolvedModelRoute,
     config: &crate::StudioConfig,
     modes: Option<crate::mode::ThreadModeManager>,
-    hosted: Vec<pl_model::runtime::HostedTool>,
     locations: Option<std::sync::Arc<dyn pl_model::files::LocationResolver>>,
 ) -> Result<RuntimeModel> {
     // The key has the existing model-binding identity domain. It never enters model context/logs.
@@ -16,10 +15,6 @@ pub(crate) fn configured_model(
         "account": route.account_id, "endpoint": route.endpoint, "model": route.model.base.slug,
         "effort": route.effort, "pricing": route.pricing_mode, "contextPolicy": route.context,
         "modelDefinition": route.model, "compaction": config.runtime.openai_compaction_mode,
-        "hosted": hosted.iter().map(|tool| match tool {
-            pl_model::runtime::HostedTool::WebSearch(options) => crate::ToolSpec::WebSearch { options: options.clone() },
-            pl_model::runtime::HostedTool::ProgrammaticToolCalling => crate::ToolSpec::ProgrammaticToolCalling,
-        }).collect::<Vec<_>>(),
     });
     if let Some(service_tier) = &route.service_tier {
         identity["serviceTier"] = serde_json::Value::String(service_tier.clone());
@@ -30,7 +25,7 @@ pub(crate) fn configured_model(
         Some(locations) => runtime.with_location_resolver(locations),
         None => runtime,
     };
-    let model = ThreadModel::new(runtime, route.reasoning_config()).with_hosted_tools(hosted);
+    let model = ThreadModel::new(runtime, route.reasoning_config());
     Ok(RuntimeModel::new(
         key,
         ModelFactory::new(model.clone()),

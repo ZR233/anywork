@@ -17,8 +17,6 @@ pub(super) struct PendingCall {
     pub(super) parent_call_id: Option<String>,
     pub(super) nested_plan: Option<Arc<crate::tool::opaque::ToolPlan>>,
     pub(super) discovery_plan: Option<crate::tool::opaque::DiscoveryPlan>,
-    pub(super) restored_wait: Option<barrier::PreparedBarrier>,
-    pub(super) rebound_after_restart: bool,
 }
 
 pub(super) struct NestedScope {
@@ -57,13 +55,6 @@ pub(super) struct Owner {
     pub(super) drain_waiters: Vec<oneshot::Sender<Result<(), ThreadError>>>,
     pub(super) runtime_epoch: current::RuntimeEpoch,
     pub(super) current_call: Option<current::CurrentModelCall>,
-    pub(super) current_plan_wait: Option<barrier::PreparedBarrier>,
-    pub(super) current_plan_tail: Option<current::PlanTailDispatch>,
-    pub(super) current_save_gate: Option<current::CurrentSaveGate>,
-    pub(super) current_tail_save: Option<current::PlanTailSave>,
-    /// The sole batch outside an active run, held for Continue or waiting for the new turn to start.
-    pub(super) parked_tool_batch: Option<(String, super::execution::ToolBatch)>,
-    pub(super) suspending_wait: Option<String>,
     pub(super) current_capture: Option<crate::model::CurrentCaptureHandle>,
     pub(super) current_dirty: watch::Sender<u64>,
     pub(super) current_model_running: bool,
@@ -106,7 +97,6 @@ pub(super) struct Owner {
     /// 第一个原因生效时，旧执行可读取的 inbox 上界。
     pub(super) turn_admission_inbox_through: u64,
     pub(super) driver: input::ExecutionDriver,
-    pub(super) pending_step_preemptions: Vec<StepPreemptionEvent>,
     pub(super) task_commands: mpsc::WeakSender<handle::LoopEvent>,
     pub(super) event_bus: events::EventBatch,
     pub(super) api_stats: Arc<super::api_stats::ApiTelemetryBus>,
@@ -115,10 +105,20 @@ pub(super) struct Owner {
     pub(super) completed_tasks: Arc<std::sync::RwLock<task_access::CompletedTaskLedger>>,
     pub(super) background:
         futures::stream::FuturesUnordered<super::tool_execution::ToolExecutionFuture>,
-    pub(super) nested_sequence: u64,
+    pub(super) program_clocks: std::collections::BTreeMap<String, super::background::ProgramClock>,
+    pub(super) process_delivery: super::process_delivery::ProcessDelivery,
     pub(super) nested_plans: std::collections::BTreeMap<String, NestedScope>,
     pub(super) executions:
         crate::tool::task::ExecutionTasks<super::tool_execution::ToolExecutionCompletion>,
+    pub(super) nested_interactions: std::collections::BTreeMap<
+        String,
+        (
+            super::tool_execution::ToolExecutionCompletion,
+            CancellationToken,
+        ),
+    >,
+    pub(super) interaction_wakes:
+        futures::stream::FuturesUnordered<futures::future::BoxFuture<'static, ()>>,
     pub(super) nested_replies:
         std::collections::BTreeMap<String, oneshot::Sender<Result<ToolCompletion, ThreadError>>>,
     pub(super) interrupt: cancellation::InterruptHandle,
@@ -175,7 +175,6 @@ pub(super) struct Owner {
     pub(super) maintenance: futures::stream::FuturesUnordered<
         futures::future::BoxFuture<'static, super::execution::MaintenanceCompletion>,
     >,
-    pub(super) tool_waiters: std::collections::BTreeMap<String, super::execution::ToolWaiter>,
     /// The attached backend cannot be replaced; never reopen its known-closed notification source.
     pub(super) pressure_watch_closed: bool,
     /// Repaired resource references whose committed result is not resident yet, keyed by call id.
@@ -186,7 +185,7 @@ pub(super) struct Owner {
     /// same call and reference never duplicates. It is released by the commit that applies it, so it
     /// is bounded by the operations still finishing, never by history.
     pub(super) pending_output_repairs:
-        std::collections::BTreeMap<String, Vec<crate::context::ResourceReference>>,
+        std::collections::BTreeMap<String, Vec<cold::PendingOutputRepair>>,
     /// Stable identities of obligations this generation already re-stored.
     ///
     /// A producer reports the same failure twice — once through its live channel and again on the
@@ -403,6 +402,12 @@ impl Owner {
         let settlements = Arc::clone(&self.auxiliary_settlements);
         loop {
             let drained_full = self.drain_ready(&mut user_rx, &mut event_rx);
+            if let Err(error) = self.poll_program_clocks() {
+                self.fail_owner_work(error);
+            }
+            if let Err(error) = self.settle_nested_interactions() {
+                self.fail_owner_work(error);
+            }
             if !pressure_subscribed && self.cold.is_some() {
                 pressure_updates = self.subscribe_pressure();
                 pressure_subscribed = true;
@@ -450,11 +455,11 @@ impl Owner {
                 // 若取消在本轮状态检查后到达，仍需唤醒可以自行收尾的执行。
                 !token.is_cancelled()
                     || (self.primary.is_none()
-                        && self.suspending_wait.is_none()
                         && self.active.as_ref().is_some_and(|run| {
                             !matches!(run.phase, super::execution::RunPhase::Settling(_))
                         }))
             });
+            let program_deadline = self.next_program_deadline();
             tokio::select! {
                 biased;
                 // Tier 0: immediate cancellation
@@ -478,12 +483,11 @@ impl Owner {
                 },
                 Some(completion) = self.background.next(), if !self.background.is_empty() => self.finish_background(completion),
                 Some(completion) = self.maintenance.next(), if !self.maintenance.is_empty() => self.finish_maintenance(completion),
-                result = async {
-                    match self.current_tail_save.as_mut() {
-                        Some(current::PlanTailSave::Pending(save)) => save.await,
-                        _ => std::future::pending().await,
-                    }
-                } => { self.current_tail_save = Some(current::PlanTailSave::Finished(result)); },
+                Some(()) = self.interaction_wakes.next(), if !self.interaction_wakes.is_empty() => {},
+                Some(wait) = self.process_delivery.dropped.next(), if !self.process_delivery.dropped.is_empty() => {
+                    if let Err(error) = self.drop_process_wait(wait) { self.fail_owner_work(error); }
+                },
+                () = async { match program_deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
                 Some(admission) = async { match self.model_members.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.model_members.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_model_member(admission),
                 Some(reply) = async { match self.compaction_call.as_mut() { Some(call) => call.receiver.recv().await, None => std::future::pending().await } }, if self.compaction_call.as_ref().is_some_and(|call| !call.receiver.is_closed() || !call.receiver.is_empty()) => self.admit_context_compaction(reply),
                 changed = async { match self.model_progress.as_mut() { Some((_, receiver)) => receiver.changed().await, None => std::future::pending().await } } => {
@@ -604,11 +608,6 @@ impl Owner {
                     .or_else(|| self.stopping_turn.clone())
                     .or_else(|| self.active.as_ref().map(|run| run.input.turn_id.clone()))
                     .or_else(|| {
-                        self.parked_tool_batch
-                            .as_ref()
-                            .map(|(turn, _)| turn.clone())
-                    })
-                    .or_else(|| {
                         self.state
                             .execution
                             .as_ref()
@@ -628,10 +627,6 @@ impl Owner {
                 let current = self.state.execution.clone();
                 let result = match current {
                     Some(execution) if execution.id == expected => {
-                        if let Some(result) = self.suspend_active_tool_plan(&execution) {
-                            let _ = reply.send(result);
-                            return;
-                        }
                         let turn_id = execution.turn_id.clone();
                         self.note_execution_phase(ExecutionPhase::Stopping);
                         self.pause_execution();
@@ -714,7 +709,7 @@ impl Owner {
                         .state
                         .tasks
                         .values()
-                        .any(|task| task.status == task::TaskStatus::Running)
+                        .any(|task| !task.status.is_terminal())
                     && !self
                         .state
                         .interactions
@@ -766,19 +761,16 @@ impl Owner {
             && matches!(
                 event,
                 LoopEvent::ContextPreparation(_, _)
-                    | LoopEvent::Reveal(_, _)
                     | LoopEvent::RequestInteraction(_, _)
                     | LoopEvent::Application(_, _)
                     | LoopEvent::Resources(_, _)
                     | LoopEvent::Retry { .. }
                     | LoopEvent::AttachHistory(_, _)
-                    | LoopEvent::AttachCurrentSaveGate(_, _)
                     | LoopEvent::Capacity(_, _)
                     | LoopEvent::PatchRuntimeFacts(_, _)
                     | LoopEvent::UpdateFacts(_, _)
                     | LoopEvent::CompactContext(_, _, _)
                     | LoopEvent::ReplaceContext(_, _)
-                    | LoopEvent::Execute(_, _, _)
                     | LoopEvent::Step(_, _)
             )
         {
@@ -788,15 +780,6 @@ impl Owner {
         match event {
             LoopEvent::ReadCurrent { captured, reply } => {
                 let _ = reply.send(self.read_current(captured));
-            }
-            LoopEvent::AttachCurrentSaveGate(gate, reply) => {
-                let result = if self.current_save_gate.is_none() && self.active.is_none() {
-                    self.current_save_gate = Some(gate);
-                    Ok(())
-                } else {
-                    Err(ThreadError::InvalidIdentity)
-                };
-                let _ = reply.send(result);
             }
             LoopEvent::ReadResume(request, reply) => {
                 let _ = reply.send(self.read_resume(&request));
@@ -808,14 +791,90 @@ impl Owner {
                 arguments,
                 cancellation,
                 reply,
-            } => match self.begin_nested(caller, executor, tool_id, arguments, cancellation) {
-                Ok(id) => {
-                    self.nested_replies.insert(id, reply);
+            } => match self.begin_nested(caller, executor, tool_id, arguments, cancellation, false)
+            {
+                Ok(receipt) => {
+                    self.nested_replies.insert(receipt.id, reply);
                 }
                 Err(error) => {
                     let _ = reply.send(Err(error));
                 }
             },
+            LoopEvent::SpawnNested {
+                caller,
+                executor,
+                tool_id,
+                arguments,
+                cancellation,
+                reply,
+            } => {
+                if !reply.is_closed() {
+                    let _ = reply.send(self.begin_nested(
+                        caller,
+                        executor,
+                        tool_id,
+                        arguments,
+                        cancellation,
+                        true,
+                    ));
+                }
+            }
+            LoopEvent::AuthorizeProcess {
+                caller,
+                executor,
+                tool_id,
+                reply,
+            } => {
+                let _ = reply.send(self.authorize_process(&caller, &executor, &tool_id));
+            }
+            LoopEvent::RegisterProcessWait {
+                caller,
+                executor,
+                target,
+                domain,
+                dropped,
+                reply,
+            } => {
+                let _ = reply.send(self.register_process_wait(
+                    caller,
+                    &executor,
+                    target,
+                    domain.as_deref(),
+                    dropped,
+                ));
+            }
+            LoopEvent::ObserveProcessTerminal {
+                caller,
+                executor,
+                observation,
+                reply,
+            } => {
+                self.observe_process_terminal(&caller, executor, observation, reply);
+            }
+            LoopEvent::AttachProcessObservationPersistence { persistence, reply } => {
+                let _ = reply.send(self.attach_process_observation_persistence(persistence));
+            }
+            LoopEvent::CommitProcessObservation(commit) => self.commit_process_observation(commit),
+            LoopEvent::AdmitProcessObservationSave { save, reply } => {
+                self.admit_process_observation_save(&save, reply);
+            }
+            LoopEvent::FinishProcessObservationSave {
+                save,
+                result,
+                reply,
+            } => {
+                let _ = reply.send(self.finish_process_observation_save(&save, result));
+            }
+            LoopEvent::CancelProcess {
+                caller,
+                executor,
+                target,
+                domain,
+                reply,
+            } => {
+                let _ =
+                    reply.send(self.cancel_process(&caller, &executor, &target, domain.as_deref()));
+            }
             LoopEvent::InstallRuntimeBundle(update, batch, reply) => {
                 let result = if self.interrupt.is_closing()
                     || self.state.lifecycle != ThreadLifecycle::Open
@@ -841,10 +900,7 @@ impl Owner {
                         .tools
                         .replace(tools)
                         .and_then(|()| self.revoke_stale_permissions());
-                    result.and_then(|()| {
-                        self.state.discovered_tools = self.tools.discovery();
-                        self.publish()
-                    })
+                    result.and_then(|()| self.publish())
                 } else {
                     Err(ThreadError::Closed)
                 };
@@ -884,13 +940,6 @@ impl Owner {
             } => {
                 let result = self.report_tool_progress(caller, executor, update);
                 let _ = reply.send(result);
-            }
-            LoopEvent::AutomaticHandoff {
-                caller,
-                executor,
-                reply,
-            } => {
-                let _ = reply.send(self.automatic_tool_handoff(&caller, &executor));
             }
             LoopEvent::ToolExecutionMetadata {
                 caller,
@@ -934,7 +983,7 @@ impl Owner {
                     .state
                     .tasks
                     .get(&caller)
-                    .is_some_and(|task| task.status == task::TaskStatus::Running);
+                    .is_some_and(|task| !task.status.is_terminal());
                 let id = format!("tool-observation:{}", payload.format());
                 let result = if running {
                     let expected_revision =
@@ -960,11 +1009,7 @@ impl Owner {
                     || self.interrupt.is_closing()
                 {
                     Err(ThreadError::Closed)
-                } else if !self
-                    .state
-                    .tasks
-                    .get(&caller)
-                    .is_some_and(|task| task.status == task::TaskStatus::Running)
+                } else if !self.executing_authorities.contains_key(&caller)
                     || self
                         .executions
                         .token(&caller)
@@ -973,6 +1018,14 @@ impl Owner {
                     Err(ThreadError::TaskAccessExpired)
                 } else if !executor.remains_authorized(&self.tools) {
                     Err(ThreadError::ToolPermissionRevoked)
+                } else if self
+                    .state
+                    .tasks
+                    .get(&caller)
+                    .is_some_and(|task| task.kind == task::TaskKind::Process)
+                    && let Some(error) = &self.cold_error
+                {
+                    Err(ThreadError::Storage(error.clone()))
                 } else {
                     Ok(discovery
                         .map(|plan| plan.catalog(&self.tools))
@@ -986,18 +1039,32 @@ impl Owner {
                 target,
                 reply,
             } => {
-                let result = match self.state.tasks.get(&caller) {
-                    Some(task) if task.status == task::TaskStatus::Running => {
-                        if self
-                            .tools
-                            .permits_task_cancellation(&task.tool_id, authorization.as_ref())
-                        {
-                            self.cancel_task(&target)
-                        } else {
-                            Err(ThreadError::TaskAccessDenied)
-                        }
-                    }
-                    Some(_) | None => Err(ThreadError::TaskAccessExpired),
+                let result = if self
+                    .executions
+                    .token(&caller)
+                    .is_none_or(|token| token.is_cancelled())
+                {
+                    Err(ThreadError::TaskAccessExpired)
+                } else if !self
+                    .tools
+                    .permits_task_cancellation("task", authorization.as_ref())
+                {
+                    Err(ThreadError::TaskAccessDenied)
+                } else if self
+                    .state
+                    .tasks
+                    .get(&target)
+                    .or_else(|| {
+                        self.state
+                            .terminal_tasks
+                            .iter()
+                            .find(|task| task.id == target)
+                    })
+                    .is_some_and(|task| task.kind != task::TaskKind::Program)
+                {
+                    Err(ThreadError::TaskNotFound { task_id: target })
+                } else {
+                    self.cancel_task(&target)
                 };
                 let _ = reply.send(result);
             }
@@ -1054,17 +1121,6 @@ impl Owner {
             LoopEvent::ContextPreparation(preparation, reply) => {
                 self.context_preparation = preparation;
                 let _ = reply.send(Ok(()));
-            }
-            LoopEvent::Reveal(ids, reply) => {
-                let result = self
-                    .tools
-                    .reveal(&ids)
-                    .map_err(ThreadError::from)
-                    .and_then(|()| {
-                        self.state.discovered_tools = self.tools.discovery();
-                        self.publish()
-                    });
-                let _ = reply.send(result);
             }
             LoopEvent::RequestInteraction(request, reply) => {
                 let _ = reply.send(self.request_interaction(request));
@@ -1132,9 +1188,6 @@ impl Owner {
             LoopEvent::ReplaceContext(replacement, reply) => {
                 let _ = reply.send(self.replace_context(replacement));
             }
-            LoopEvent::Execute(id, cancellation, reply) => {
-                self.schedule_tool(id, cancellation, reply);
-            }
             LoopEvent::Step(input, reply) => {
                 self.schedule_step(input, None, super::execution::RunReply::Step(reply));
             }
@@ -1162,21 +1215,15 @@ impl Owner {
                 && snapshot
                     .tasks
                     .get(id)
-                    .is_some_and(|task| task.status == task::TaskStatus::Running)
+                    .is_some_and(|task| !task.status.is_terminal())
         });
         // 正在被取消或关闭的尝试不产生任何可确认的速度：这类快照保留观察到的内容与失败
         // 观察，但撤销整组 live 用量与耗时，消费者因此回退到 canonical 成对样本。门控在
         // 每次发布时重新计算，所以随后到达的在途观察也无法把这个代次的 pair 复活。
         //
-        // 直接取消或正在软抢占中的尝试不保留活体速度采样；明确停轮、关闭或显式取消的 Turn
-        // 撤回实时测量，让消费者回退到 canonical 样本。
         let live_measurement_withdrawn = self.stopping_turn.is_some()
             || self.interrupt.is_closing()
-            || self.interrupt.active_cancelled()
-            || self
-                .active
-                .as_ref()
-                .is_some_and(|run| run.is_step_preempted(false));
+            || self.interrupt.active_cancelled();
         snapshot.model_progress = self
             .model_progress
             .as_ref()
@@ -1251,6 +1298,10 @@ impl Owner {
                 snapshot,
                 binding: self.runtime_binding.clone(),
             });
+        self.mark_current_dirty();
+    }
+
+    pub(super) fn mark_current_dirty(&self) {
         self.current_dirty.send_modify(|revision| {
             *revision = revision
                 .checked_add(1)
@@ -1317,8 +1368,7 @@ impl Owner {
         )?;
         for (id, progress) in &self.state.tool_progress {
             if let Some(task) = self.state.tasks.get(id)
-                && (self.state.lifecycle != ThreadLifecycle::Open
-                    || task.status != task::TaskStatus::Running)
+                && (self.state.lifecycle != ThreadLifecycle::Open || task.status.is_terminal())
             {
                 self.current_retired_previews.insert(
                     task.call_id.clone(),
@@ -1332,7 +1382,7 @@ impl Owner {
                     .state
                     .tasks
                     .get(id)
-                    .is_some_and(|task| task.status == task::TaskStatus::Running)
+                    .is_some_and(|task| !task.status.is_terminal())
         });
         let sequence = self.state.commit_sequence.saturating_add(1);
         let Some(effect) = ThreadEffectBatch::between(
@@ -1348,7 +1398,7 @@ impl Owner {
                 auxiliary_settlements: self.auxiliary_settlements.take(),
             },
             std::mem::take(&mut self.pending_context_compactions).into(),
-            std::mem::take(&mut self.pending_step_preemptions).into(),
+            Arc::from([]),
         ) else {
             self.pending_output_claim = None;
             return Ok(());
@@ -1388,7 +1438,7 @@ impl Owner {
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for task in effect.tasks.iter() {
-                if task.status != task::TaskStatus::Running {
+                if task.status.is_terminal() {
                     let delivery = effect
                         .deliveries
                         .iter()
@@ -1488,6 +1538,7 @@ impl Owner {
 #[cfg(test)]
 mod close_tests {
     use super::ClosePurpose;
+    use crate::thread::native_tests::{install, install_idle_controls};
     use crate::{
         context::{ContextContent, OpaquePayload},
         model::{
@@ -1505,7 +1556,7 @@ mod close_tests {
         },
         tool::{
             ToolOutput,
-            opaque::{CallContext, Registration, ToolError},
+            opaque::{CallContext, ProcessAdmission, ProcessBootstrap, Registration, ToolError},
         },
     };
     use pl_agent_tool::{Tool, ToolDefinition, ToolHandle};
@@ -1532,8 +1583,13 @@ mod close_tests {
                     presentation_contract: None,
                     rejection: None,
                     call_id: "held-call".into(),
-                    tool_id: "held".into(),
-                    arguments: OpaquePayload::text("held"),
+                    tool_id: "run_code".into(),
+                    arguments: OpaquePayload::new(
+                        "application/json",
+                        1,
+                        r#"{"code":"launch held process","wakeIntervalMs":-1}"#,
+                    )
+                    .unwrap(),
                 }]
             };
             Ok(PreparedModelCall::new(async move {
@@ -1587,6 +1643,14 @@ mod close_tests {
             _: OpaquePayload,
             context: CallContext,
         ) -> Result<ToolOutput, ToolError> {
+            context
+                .tasks
+                .as_ref()
+                .unwrap()
+                .take_process_bootstrap()
+                .expect("reserved process")
+                .into_reservation::<()>()
+                .unwrap();
             self.0.started.cancel();
             context.cancellation.cancelled().await;
             self.0.cancelled.cancel();
@@ -1700,14 +1764,29 @@ mod close_tests {
         let instance = HeldToolInstance(tool.clone());
         let registration =
             Registration::prepare("held".into(), instance.definition().clone(), false).unwrap();
-        thread
-            .register_tools(vec![
+        install(
+            &thread,
+            |_, context| async move {
+                let receipt = context
+                    .tasks
+                    .unwrap()
+                    .spawn_nested("held".into(), OpaquePayload::text("held"))
+                    .await
+                    .map_err(ToolError::new)?;
+                Ok(ToolOutput::json(
+                    serde_json::json!({"output": receipt.id, "error": null}),
+                ))
+            },
+            vec![
                 registration
                     .attach(ToolHandle::new(instance))
-                    .with_background_request(|_| true),
-            ])
-            .await
-            .unwrap();
+                    .with_process_spawn(ProcessAdmission::new(
+                        |_| Ok("workspace".into()),
+                        |_, domain| Ok(ProcessBootstrap::new(domain.to_owned(), ())),
+                    )),
+            ],
+        )
+        .await;
         thread
             .run_turn(TurnInput {
                 turn_id: "background".into(),
@@ -1858,6 +1937,7 @@ mod close_tests {
             }),
         )
         .unwrap();
+        install_idle_controls(&thread).await;
         let store = Arc::new(SaveProbe::default());
         thread
             .attach_history(HistorySinkHandle::new(store.clone()))
@@ -2174,6 +2254,7 @@ mod close_tests {
                 }),
             )
             .unwrap();
+            install_idle_controls(&thread).await;
             let running = tokio::spawn({
                 let thread = thread.clone();
                 async move {

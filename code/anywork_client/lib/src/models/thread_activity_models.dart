@@ -32,6 +32,12 @@ enum ThreadActivityKind {
   /// 工具正在运行（可能并行多条）。
   runningTool,
 
+  /// Owner 已停在 Step 的事件等待点；Program 可继续运行。
+  waiting,
+
+  /// 没有模型请求或活动 Program；独立 Process 仍可存活。
+  idle,
+
   /// 运行中任务存在待审批的权限请求。
   awaitingApproval,
 
@@ -47,6 +53,9 @@ enum ThreadActivityArgumentsKind { commandLine, opaque, streaming, unavailable }
 
 /// 一条活跃工具调用的执行状态；活动条目不会是 [finished]。
 enum ThreadActivityToolState { running, awaitingApproval, cancelling, finished }
+
+/// Owner 的任务类型；来源关系不决定 Process 的生命周期。
+enum ThreadActivityTaskKind { program, process, tool }
 
 /// Target confirmed by the original tool, including local domain aliases.
 final class ToolExecutionMetadata {
@@ -91,6 +100,13 @@ final class ThreadActivityToolEntry {
     this.startedAt,
     this.wait,
     this.backgroundExecution,
+    this.kind = ThreadActivityTaskKind.tool,
+    this.originProgramId,
+    this.originTurnId,
+    this.domain,
+    this.wakeIntervalMs,
+    this.startedAtMs,
+    this.outputPreview,
   });
 
   final String callId;
@@ -103,6 +119,17 @@ final class ThreadActivityToolEntry {
   final int? startedAt;
   final ThreadWaitPresentationView? wait;
   final ToolExecutionMetadata? backgroundExecution;
+  final ThreadActivityTaskKind kind;
+  final String? originProgramId;
+  final String? originTurnId;
+  final String? domain;
+
+  /// Owner 已解析的周期；-1 表示禁用中途唤醒，null 表示不适用或未知。
+  final int? wakeIntervalMs;
+
+  /// Owner 的实际任务开始时间，不从 UI 观察时刻补造。
+  final int? startedAtMs;
+  final String? outputPreview;
 
   /// 单行工具预览：命令行摘要优先，缺完整参数时为工具名称。
   String get singleLineLabel {
@@ -123,7 +150,14 @@ final class ThreadActivityToolEntry {
             ordinal == other.ordinal &&
             startedAt == other.startedAt &&
             wait == other.wait &&
-            backgroundExecution == other.backgroundExecution;
+            backgroundExecution == other.backgroundExecution &&
+            kind == other.kind &&
+            originProgramId == other.originProgramId &&
+            originTurnId == other.originTurnId &&
+            domain == other.domain &&
+            wakeIntervalMs == other.wakeIntervalMs &&
+            startedAtMs == other.startedAtMs &&
+            outputPreview == other.outputPreview;
   }
 
   @override
@@ -138,6 +172,13 @@ final class ThreadActivityToolEntry {
     startedAt,
     wait,
     backgroundExecution,
+    kind,
+    originProgramId,
+    originTurnId,
+    domain,
+    wakeIntervalMs,
+    startedAtMs,
+    outputPreview,
   );
 }
 

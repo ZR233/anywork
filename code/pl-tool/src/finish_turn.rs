@@ -1,4 +1,4 @@
-//! Explicit Turn handoff. Ending a Turn does not assert that the assigned task is complete.
+//! Studio collaboration reports and the role-bound review extension.
 use any_agent::tool::{
     ToolOutput,
     opaque::{CallContext, ToolError},
@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub use serde_json::Error as ReportDecodeError;
 
-pub use any_agent::control::finish_turn::TOOL_FINISH_TURN;
+pub use any_agent::control::submit_report::TOOL_SUBMIT_REPORT;
 
 /// Full report, retained without truncation or whitespace normalization.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
@@ -25,15 +25,13 @@ pub struct FinishTurnInput {
     pub review: Option<ReviewResult>,
 }
 
-pub use any_agent::control::finish_turn::declaration;
-use any_agent::control::finish_turn::{
-    FinishTurnInput as OrdinaryFinishTurnInput, validate_report,
-};
+pub use any_agent::control::submit_report::declaration;
+use any_agent::control::submit_report::{SubmitReportInput as OrdinaryReportInput, report_output};
 
 pub fn review_declaration() -> ToolDefinition {
     ToolDefinition::json(
-        TOOL_FINISH_TURN,
-        "End this review Turn with the full report and an optional structured review conclusion. reviewedVersion must identify the actual reviewed commit or diff/content; it is not a host verification of disk state.",
+        TOOL_SUBMIT_REPORT,
+        "Submit a complete review report. Include disposition, summary and the actual reviewed commit or diff identity in review.",
         pl_agent_tool::typed::input_schema_for::<FinishTurnInput>(),
     ).expect("valid tool definition")
     .with_output_schema(crate::binding::program_schema::<String>())
@@ -100,7 +98,7 @@ pub fn saved_report(
         .transpose()
 }
 
-/// Registers explicit Turn-ending authority.
+/// Registers an ordinary collaboration report author.
 /// The supplied preparation has already validated the registration identity.
 pub fn registration(
     prepared: any_agent::tool::opaque::PreparedRegistration,
@@ -109,19 +107,28 @@ pub fn registration(
     registration_with_review(prepared, None, definition)
 }
 
-/// Registers a host-selected review role alongside explicit Turn-ending authority.
+/// Registers a report author with host-selected review authority.
 /// The supplied definition must match the host-selected ordinary or review role.
 pub fn registration_with_review(
     prepared: any_agent::tool::opaque::PreparedRegistration,
     review: Option<ReviewAuthority>,
     definition: ToolDefinition,
 ) -> Registration {
-    prepared
-        .attach(pl_agent_tool::ToolHandle::new(FinishTurnTool {
-            definition,
-            review,
-        }))
-        .with_turn_completion()
+    let requires_review = review.is_some();
+    let registration = prepared.attach(pl_agent_tool::ToolHandle::new(FinishTurnTool {
+        definition,
+        review,
+    }));
+    if requires_review {
+        registration.with_required_review_report(|output| {
+            saved_report(output.details())
+                .ok()
+                .flatten()
+                .is_some_and(|report| report.review.is_some())
+        })
+    } else {
+        registration
+    }
 }
 
 impl pl_agent_tool::Tool for FinishTurnTool {
@@ -142,14 +149,13 @@ impl pl_agent_tool::Tool for FinishTurnTool {
         let report: FinishTurnInput = if self.review.is_some() {
             pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?
         } else {
-            let ordinary: OrdinaryFinishTurnInput =
+            let ordinary: OrdinaryReportInput =
                 pl_agent_tool::typed::decode_json(input.content()).map_err(ToolError::new)?;
             FinishTurnInput {
                 message: ordinary.message,
                 review: None,
             }
         };
-        validate_report(&report.message)?;
         if let Some(review) = &report.review {
             if self.review.is_none() {
                 return Err(ToolError::new(InvalidReview::Unauthorized));
@@ -185,9 +191,6 @@ impl pl_agent_tool::Tool for FinishTurnTool {
             review: report.review,
         };
         let details = serde_json::to_value(&saved).map_err(ToolError::new)?;
-        Ok(
-            any_agent::control::finish_turn::report_output(saved.message)?
-                .with_details(serde_json::json!({"finishTurn": details})),
-        )
+        Ok(report_output(saved.message)?.with_details(serde_json::json!({"finishTurn": details})))
     }
 }

@@ -1790,23 +1790,29 @@ mod refresh_tests {
                     tool.definition(),
                     ToolCallPolicy::DirectOnly,
                 )?;
+                let call = pl_provider_fixture::RealtimeToolCall {
+                    item_id: "late-call",
+                    call_id: "late-call",
+                    name: &descriptor.exposed_name,
+                    arguments: "{}".into(),
+                }
+                .program(&descriptor.exposed_name);
                 thread = Some(AgentHost::start(
                     owner.thread_id.clone(),
                     DynModelSession::new(binding_host::Calls {
-                        calls: [(descriptor.exposed_name.clone(), "{}".into())].into(),
+                        calls: [(call.name.into(), call.arguments)].into(),
                         requests: Default::default(),
                     }),
                 )?);
                 let current_thread = thread.as_ref().unwrap();
                 let registration = current_thread
-                    .register_tools(vec![tool.registration(prepared)])
+                    .register_tools(binding_host::native_tools(
+                        pl_tool::lua::LuaTool::new(),
+                        [tool.registration(prepared)],
+                    ))
                     .await;
                 if registration.is_ok() {
-                    // If registration regresses, actually try the new invocation and retain the
-                    // peer-call assertion below; an authorization comparison alone is insufficient.
-                    current_thread
-                        .reveal_tools(vec![descriptor.exposed_name])
-                        .await?;
+                    // Try the call through Lua so the peer log exposes any regranted binding.
                     let _outcome = current_thread
                         .run_turn(binding_host::turn("late-call"))
                         .await;
@@ -1907,9 +1913,9 @@ mod refresh_tests {
         use crate::test_support::storage::close_factory;
         use crate::{CreateMcpDocumentRequest, McpScope};
         use any_agent::{
-            context::{ContextContent, ContextSource},
+            context::ContextContent,
             model::DynModelSession,
-            thread::AgentHost,
+            thread::{AgentHost, ToolOutcome},
             tool::opaque::Registration,
         };
         use anyhow::Context;
@@ -1934,28 +1940,13 @@ mod refresh_tests {
             registration: Registration,
             raw: &str,
         ) -> anyhow::Result<String> {
-            use any_agent::tool::opaque::ToolExposure;
-            use pl_agent_tool::{Tool, ToolHandle};
-            use pl_tool::binding::{ToolCallPolicy, prepare_registration};
-
-            let mut call = pl_provider_fixture::RealtimeToolCall {
+            let call = pl_provider_fixture::RealtimeToolCall {
                 item_id: "probe",
                 call_id: "probe",
                 name: tool_id,
                 arguments: raw.to_owned(),
-            };
-            let mut registrations = Vec::new();
-            if matches!(registration.exposure(), ToolExposure::NestedOnly { .. }) {
-                let lua = pl_tool::lua::LuaTool::new();
-                let run_code = prepare_registration(
-                    pl_tool::lua::TOOL_RUN_CODE,
-                    lua.definition(),
-                    ToolCallPolicy::DirectOnly,
-                )?;
-                registrations.push(run_code.attach(ToolHandle::new(lua)).with_nested_calls());
-                call = call.program(tool_id);
             }
-            registrations.push(registration);
+            .program(tool_id);
             let thread = AgentHost::start(
                 id.into(),
                 DynModelSession::new(binding_host::Calls {
@@ -1964,24 +1955,39 @@ mod refresh_tests {
                 }),
             )?;
             let result = async {
-                thread.register_tools(registrations).await?;
-                thread.reveal_tools(vec![tool_id.into()]).await?;
+                thread
+                    .register_tools(binding_host::native_tools(
+                        pl_tool::lua::LuaTool::new(),
+                        [registration],
+                    ))
+                    .await?;
                 thread
                     .run_turn(binding_host::turn("reconnect-proof"))
                     .await?;
-                let snapshot = thread.snapshot();
-                Ok(snapshot
-                    .context
-                    .records
+                let effects = thread.effects().await?;
+                let mut deliveries = effects
                     .iter()
-                    .filter(|record| matches!(record.source, ContextSource::ToolResult { .. }))
-                    .flat_map(|record| &record.content)
-                    .filter_map(|part| match part {
-                        ContextContent::Text { text } => Some(text.as_ref()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n"))
+                    .flat_map(|effect| effect.deliveries.iter())
+                    .filter(|delivery| delivery.tool_id == tool_id);
+                let delivery = deliveries
+                    .next()
+                    .context("original business tool delivery")?;
+                anyhow::ensure!(deliveries.next().is_none(), "business call was repeated");
+                match &delivery.outcome {
+                    // Text-only MCP responses have no Lua data value.
+                    ToolOutcome::Succeeded => Ok(delivery
+                        .output
+                        .content()
+                        .iter()
+                        .filter_map(|part| match part {
+                            ContextContent::Text { text } => Some(text.as_ref()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")),
+                    ToolOutcome::Failed(error) => Ok(error.to_string()),
+                    outcome => anyhow::bail!("unexpected business call outcome: {outcome:?}"),
+                }
             }
             .await;
             thread.close().await?;

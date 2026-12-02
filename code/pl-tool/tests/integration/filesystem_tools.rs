@@ -252,39 +252,125 @@ async fn patch_cancels_while_waiting_for_the_workspace_lock() {
 
 #[tokio::test]
 async fn patch_waiting_for_the_write_lock_rechecks_the_frozen_authority() -> anyhow::Result<()> {
-    use any_agent::tool::opaque::ToolAuthorization;
-    use pl_tool::execution_domain::{ExecutionDomainLease, ThreadExecutionDomains};
+    use crate::binding_host as host;
+    use any_agent::{
+        model::DynModelSession,
+        thread::{AgentHost, ToolOutcome},
+        tool::opaque::{ToolAuthorization, ToolError},
+    };
+    use pl_tool::{
+        binding::{NativeWorkspaceTool, ToolCallPolicy, prepare_registration},
+        execution_domain::{ExecutionDomainError, ExecutionDomainLease, ThreadExecutionDomains},
+        lua::LuaTool,
+    };
+    use std::time::Duration;
 
     let root = tempfile::tempdir()?;
     let backend = ExecutorWorkspaceFileBackend::local(root.path().to_owned(), false).await?;
-    let authority = ToolAuthorization::unique();
-    let domains: ThreadExecutionDomains = ThreadExecutionDomains::single(
-        ToolWorkspace::new(AgentWorkspace::local(root.path())),
-        ExecutionDomainLease::new(backend.binding(), "local", None)
-            .with_authorization(authority.clone()),
-        "Workspace",
-        None,
-    );
-    let guard = domains.workspace().write_lock().await;
+    let text = "*** Begin Patch\n*** Add File: forbidden\n+no\n*** End Patch";
+    let domains = |authority| -> ThreadExecutionDomains {
+        ThreadExecutionDomains::single(
+            ToolWorkspace::new(AgentWorkspace::local(root.path())),
+            ExecutionDomainLease::new(backend.binding(), "local", None)
+                .with_authorization(authority),
+            "Workspace",
+            None,
+        )
+    };
+    let assert_denied = |error: &ToolError, data: &Value| {
+        assert!(matches!(
+            error.source.downcast_ref::<ExecutionDomainError>(),
+            Some(ExecutionDomainError::PermissionDenied(domain)) if domain == "workspace"
+        ));
+        assert_eq!(data["diagnostic"], error.to_string());
+        assert_eq!(data["execution"]["domain"], "workspace");
+        assert_eq!(data["execution"]["cwd"], backend.canonical_path());
+        assert_eq!(data["applied_changes"], json!([]));
+        assert_eq!(data["changes_may_be_incomplete"], false);
+        assert!(!root.path().join("forbidden").exists());
+    };
+
+    // Without the Owner's metadata round trip, the first pending poll is the write lock.
+    let blocked_authority = ToolAuthorization::unique();
+    let blocked_domains = Arc::new(domains(blocked_authority.clone()));
+    let guard = blocked_domains.workspace().write_lock().await;
     let tool = ThreadWorkspaceFileTool::new(
-        Arc::new(domains),
+        blocked_domains,
         WorkspaceFileToolKind::ApplyPatch.definition(),
     );
-    let mut pending = Box::pin(tool.execute(
-        OpaquePayload::text("*** Begin Patch\n*** Add File: forbidden\n+no\n*** End Patch"),
-        context(),
-    ));
-    assert!(futures::poll!(pending.as_mut()).is_pending());
+    let mut blocked = Box::pin(tool.execute(OpaquePayload::text(text), context()));
+    assert!(futures::poll!(blocked.as_mut()).is_pending());
+    blocked_authority.revoke();
+    drop(guard);
+    let error = blocked.await.unwrap_err();
+    assert_denied(&error, error.observed_output().unwrap().data().unwrap());
+
+    let authority = ToolAuthorization::unique();
+    let domains = domains(authority.clone());
+    let workspace = domains.workspace().clone();
+    let definition = WorkspaceFileToolKind::ApplyPatch.definition();
+    let patch = prepare_registration("apply_patch", &definition, ToolCallPolicy::DirectOnly)?
+        .attach(pl_agent_tool::ToolHandle::new(NativeWorkspaceTool::new(
+            ThreadWorkspaceFileTool::new(Arc::new(domains), definition),
+        )));
+    let thread = AgentHost::start(
+        "frozen-patch".into(),
+        DynModelSession::new(host::Calls {
+            calls: [("run_code".into(), json!({
+                "code": "local ok, err = pcall(tools.apply_patch, args.patch); assert(not ok and err.output); return 'patch rejected'",
+                "args": {"patch": text},
+                "wakeIntervalMs": -1
+            }).to_string())].into(),
+            requests: Default::default(),
+        }),
+    )?;
+    thread
+        .register_tools(host::native_tools(LuaTool::new(), [patch]))
+        .await?;
+
+    let guard = workspace.write_lock().await;
+    let mut snapshots = thread.subscribe();
+    let mut run = Box::pin(thread.run_turn(host::turn("patch")));
+    let selected = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let snapshot = tokio::select! {
+                result = &mut run => anyhow::bail!("patch settled before selecting its route: {result:?}"),
+                snapshot = snapshots.next() => snapshot.expect("Thread remains open"),
+            };
+            if let Some(execution) = snapshot.tool_progress.values().find_map(|entry| entry.execution()) {
+                return Ok(execution.clone());
+            }
+        }
+    }).await;
+    // The Native patch has selected and published its frozen lease while the test owns the write lock.
     authority.revoke();
     drop(guard);
-    let error = pending.await.unwrap_err();
-    let data = error.observed_output().unwrap().data().unwrap();
-    assert_eq!(data["code"], "apply_patch.target_unavailable");
-    assert_eq!(data["execution"]["domain"], "workspace");
-    assert_eq!(data["execution"]["cwd"], backend.canonical_path());
-    assert_eq!(data["applied_changes"], json!([]));
-    assert_eq!(data["changes_may_be_incomplete"], false);
-    assert!(!root.path().join("forbidden").exists());
+    let result = async {
+        let execution = selected??;
+        tokio::time::timeout(Duration::from_secs(5), &mut run).await??;
+        Ok::<_, anyhow::Error>((execution, thread.effects().await?))
+    }
+    .await;
+    thread.close().await?;
+    let (execution, effects) = result?;
+    assert_eq!(execution.domain, "workspace");
+    assert_eq!(
+        execution.resolved_cwd.as_deref(),
+        Some(backend.canonical_path())
+    );
+    let deliveries = || effects.iter().flat_map(|effect| effect.deliveries.iter());
+    let patch = deliveries()
+        .find(|delivery| delivery.tool_id == "apply_patch")
+        .unwrap();
+    let ToolOutcome::Failed(error) = &patch.outcome else {
+        panic!("patch ran with a revoked lease");
+    };
+    assert_denied(error, patch.output.data().unwrap());
+    let program = deliveries()
+        .find(|delivery| delivery.tool_id == "run_code")
+        .unwrap();
+    assert!(matches!(program.outcome, ToolOutcome::Succeeded));
+    assert_eq!(program.output.data().unwrap()["output"], "patch rejected");
     Ok(())
 }
 

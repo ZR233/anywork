@@ -30,7 +30,7 @@ pub(super) fn run(context: &WaitEventsScenario<'_>, mut fixture: OwnedProcess) -
     let projects = working.join("wait-events-project");
     let mut runner_exit = None;
     let suite = (|| -> Result<()> {
-        let project = projects.join("sleep-first");
+        let project = projects.join("process-across-turns");
         fs::create_dir_all(&project)?;
         ensure!(
             Command::new("git")
@@ -38,7 +38,7 @@ pub(super) fn run(context: &WaitEventsScenario<'_>, mut fixture: OwnedProcess) -
                 .arg(&project)
                 .status()?
                 .success(),
-            "failed to initialize isolated sleep-first project"
+            "failed to initialize isolated process-across-turns project"
         );
         let log = File::create(&log_path)?;
         let mut command = desktop_test_command(workspace)?;
@@ -54,7 +54,7 @@ pub(super) fn run(context: &WaitEventsScenario<'_>, mut fixture: OwnedProcess) -
             Some(&mut fixture),
             interrupt,
             Duration::from_secs(900),
-            "Waiting integration test",
+            "Process lifecycle integration test",
         )?);
         Ok(())
     })();
@@ -105,15 +105,21 @@ pub(super) fn run(context: &WaitEventsScenario<'_>, mut fixture: OwnedProcess) -
     suite?;
     ensure!(
         fixture_result.is_ok_and(|status| status.success()) && rejected == 0,
-        "Waiting fixture failed or rejected requests"
+        "Process lifecycle fixture failed or rejected requests"
     );
-    // Boundary evidence only, not a replacement for Flutter assertions. This
-    // validates that the retained test consumed the real sleep-first provider
-    // context rather than merely rendering fixture text.
-    ensure!(
-        notes.contains(&"sleep_first_answered"),
-        "missing provider boundary: sleep_first_answered"
+    // Model dispatch and continuation evidence complements the Flutter assertions.
+    for expected in [
+        "process_across_turns_started",
+        "process_across_turns_closed",
+    ] {
+        ensure!(
+            notes.contains(&expected),
+            "missing provider boundary: {expected}"
+        );
+    }
+    println!(
+        "Process lifecycle integration evidence: {}",
+        output.display()
     );
-    println!("Waiting integration evidence: {}", output.display());
     Ok(())
 }

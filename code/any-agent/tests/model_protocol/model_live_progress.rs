@@ -98,7 +98,9 @@ async fn normalized_part_starts_precede_completion_without_ending_prior_reasonin
         .open_session()
         .await
         .unwrap();
-    let thread = AgentHost::start("part-beginnings".into(), session).unwrap();
+    let thread = crate::support::start("part-beginnings".into(), session)
+        .await
+        .unwrap();
     let task = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(user_turn("part beginnings")).await })
@@ -257,7 +259,9 @@ async fn exercise_summary_starts(with_summary: bool) {
         .open_session()
         .await
         .unwrap();
-    let thread = AgentHost::start("summary-beginnings".into(), session).unwrap();
+    let thread = crate::support::start("summary-beginnings".into(), session)
+        .await
+        .unwrap();
     let task = {
         let thread = thread.clone();
         tokio::spawn(async move { thread.run_turn(user_turn("summary beginnings")).await })
@@ -394,12 +398,14 @@ async fn late_commentary_phase_corrects_text_metadata_without_final_authorizatio
                     .open_session()
                     .await
                     .unwrap();
-                let thread = AgentHost::start("late-phase".into(), session).unwrap();
+                let thread = crate::support::start("late-phase".into(), session)
+                    .await
+                    .unwrap();
                 let result = thread.run_turn(user_turn("late phase")).await.unwrap();
                 assert_eq!(
                     result.outcome,
-                    TurnOutcome::StepLimit,
-                    "a Text start is not authorization to finish a commentary-only turn"
+                    TurnOutcome::Completed,
+                    "the Native turn settles when there are no active Programs"
                 );
                 let effects = thread.effects().await.unwrap();
                 assert_eq!(
@@ -485,7 +491,9 @@ async fn authoritative_member_is_reliable_while_provider_stream_is_still_open() 
             .open_session()
             .await
             .unwrap();
-        let thread = AgentHost::start("reliable-thread".into(), session).unwrap();
+        let thread = crate::support::start("reliable-thread".into(), session)
+            .await
+            .unwrap();
         let input = user_turn("reliable member");
         let cancellation = input.cancellation.clone();
         let task = {
@@ -627,7 +635,9 @@ async fn admitted_member_survives_safe_recovery_after_clean_eof() {
         .open_session()
         .await
         .unwrap();
-    let thread = AgentHost::start("clean-eof-recovery".into(), session).unwrap();
+    let thread = crate::support::start("clean-eof-recovery".into(), session)
+        .await
+        .unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         thread.run_turn(user_turn("recover after EOF")),
@@ -915,7 +925,9 @@ async fn admitted_member_survives_early_eof_and_retry_failure() {
         .open_session()
         .await
         .unwrap();
-    let thread = AgentHost::start("retained-member".into(), session).unwrap();
+    let thread = crate::support::start("retained-member".into(), session)
+        .await
+        .unwrap();
     let result = tokio::time::timeout(
         Duration::from_secs(10),
         thread.run_turn(user_turn("retry with retained member")),
@@ -1013,7 +1025,9 @@ async fn reasoning_raw_and_summary_zero_indices_match_reliable_member_and_final_
         .open_session()
         .await
         .unwrap();
-    let thread = AgentHost::start("reasoning-namespaces".into(), session).unwrap();
+    let thread = crate::support::start("reasoning-namespaces".into(), session)
+        .await
+        .unwrap();
     let result = thread.run_turn(user_turn("reasoning namespaces")).await;
     assert!(
         result.is_ok(),
@@ -1112,7 +1126,9 @@ async fn observed_progress(
         .open_session()
         .await
         .expect("model session opens");
-    let thread = AgentHost::start("live-thread".into(), session).expect("thread starts");
+    let thread = crate::support::start("live-thread".into(), session)
+        .await
+        .expect("thread starts");
     let progress = {
         let mut subscription = thread.subscribe();
         let turn = thread.run_turn(user_turn(prompt));
@@ -1279,7 +1295,9 @@ async fn a_held_snapshot_stays_immutable_while_the_same_part_keeps_growing() {
         .open_session()
         .await
         .expect("model session opens");
-    let thread = AgentHost::start("live-thread".into(), session).expect("thread starts");
+    let thread = crate::support::start("live-thread".into(), session)
+        .await
+        .expect("thread starts");
     let mut subscription = thread.subscribe();
     let turn = thread.run_turn(user_turn("live prompt"));
     tokio::pin!(turn);
@@ -1383,7 +1401,9 @@ async fn a_held_snapshot_survives_the_growth_of_a_chunk_it_shared() {
         .open_session()
         .await
         .expect("model session opens");
-    let thread = AgentHost::start("live-thread".into(), session).expect("thread starts");
+    let thread = crate::support::start("live-thread".into(), session)
+        .await
+        .expect("thread starts");
     let mut subscription = thread.subscribe();
     let turn = thread.run_turn(user_turn("live prompt"));
     tokio::pin!(turn);
@@ -1763,13 +1783,14 @@ async fn quota_thread(steps: Vec<Step>, limit: u64) -> QuotaRun {
         .await
         .unwrap();
     let progress = Arc::new(Mutex::new(None));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "retry-quota-thread".into(),
         DynModelSession::new(MeteredSession {
             inner: session,
             progress: progress.clone(),
         }),
     )
+    .await
     .unwrap();
     let charges = Arc::new(Mutex::new(Vec::new()));
     thread
@@ -1917,9 +1938,9 @@ async fn retry_metadata_failed_body_and_new_tool_arguments_share_the_reliable_qu
     let rejected_arguments = "x".repeat(400);
     let (first_cost, retry_cost, recovery_cost) = measure_retry_prefix_cost(&failed_body).await;
     // The first case stops exactly after admitted content: the next recovery metadata must not fit.
-    // The second admits the whole retried prefix, but not its last argument byte. These costs come
-    // from actual Thread output charges, including both starts and their reliable effect envelopes.
-    let retry_limit = retry_cost + rejected_arguments.len() as u64 - 1;
+    // The second admits the whole retried prefix and part of the next argument's byte budget.
+    // Leave room for the serialized timing metadata to vary across the two real HTTP runs.
+    let retry_limit = retry_cost + rejected_arguments.len() as u64 / 2;
     assert!(first_cost < retry_cost);
     assert!(first_cost < recovery_cost && recovery_cost <= retry_cost);
     for (retry, limit) in [(false, first_cost), (true, retry_limit)] {
@@ -2005,7 +2026,9 @@ async fn retry_metadata_failed_body_and_new_tool_arguments_share_the_reliable_qu
                 failed_body
             );
             assert_eq!(progress.parts()[0].text(), "accepted retry body");
-            assert_eq!(charges.lock().unwrap().last().copied(), Some(retry_cost));
+            let accepted_prefix = *charges.lock().unwrap().last().unwrap();
+            assert!(accepted_prefix > first_cost && accepted_prefix <= limit);
+            assert!(limit - accepted_prefix < rejected_arguments.len() as u64);
         }
         assert!(
             snapshot.tasks.is_empty(),
@@ -2103,7 +2126,9 @@ async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_re
         .open_session()
         .await
         .expect("model session opens");
-    let thread = AgentHost::start("quota-thread".into(), session).expect("thread starts");
+    let thread = crate::support::start("quota-thread".into(), session)
+        .await
+        .expect("thread starts");
     thread
         .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
             // Include reliable start metadata, then refuse the oversized second text delta.
@@ -2178,11 +2203,13 @@ async fn fixture_stream_past_the_reliable_output_quota_cancels_with_a_partial_re
 /// executor.
 #[tokio::test]
 async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refused() {
+    const LIMIT: usize = 64 * 1024;
+    let rejected_arguments = "x".repeat(LIMIT);
     let fixture = FixtureServer::start(vec![Step::prompt(
         Protocol::ResponsesHttp,
         "tool budget prompt",
         0,
-        Reply::Sse(vec![
+        Reply::HangingSse(vec![
             json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
             json!({"type":"response.output_item.added","output_index":0,
                 "item":{"id":"message-1","type":"message","role":"assistant","phase":"final_answer","content":[]}}),
@@ -2191,7 +2218,7 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
             json!({"type":"response.output_item.added","output_index":1,
                 "item":{"id":"item-7","type":"function_call","name":"lookup"}}),
             json!({"type":"response.function_call_arguments.delta","item_id":"item-7",
-                "call_id":"call-7","delta":"x".repeat(16 * 1024)}),
+                "output_index":1,"call_id":"call-7","delta":rejected_arguments}),
         ]),
     )])
     .await
@@ -2206,12 +2233,14 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
         .open_session()
         .await
         .expect("model session opens");
-    let thread = AgentHost::start("tool-quota-thread".into(), session).expect("thread starts");
-    // Start metadata and the text delta fit; the oversized argument payload does not.
+    let thread = crate::support::start("tool-quota-thread".into(), session)
+        .await
+        .expect("thread starts");
+    // Leave room for the reliable item and text facts before the argument chunk.
     thread
         .attach_history(any_agent::thread::history_sink::HistorySinkHandle::new(
             OutputQuotaStore {
-                limit: 16 * 1024,
+                limit: LIMIT as u64,
                 ..Default::default()
             },
         ))
@@ -2240,26 +2269,44 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
         Some(any_agent::thread::cold::StorageFaultKind::QueueFull),
         "the refusal travels as the same typed storage fault text does"
     );
-    let _ = tokio::time::timeout(Duration::from_secs(10), runner)
+    let turn_error = tokio::time::timeout(Duration::from_secs(10), runner)
         .await
-        .expect("the refused call ends the Turn");
-    let _ = fixture.shutdown().await;
+        .expect("the refused call ends the Turn")
+        .expect("the Turn task returns")
+        .expect_err("the refused call cannot complete the Turn");
 
     let effects = thread
         .effects()
         .await
         .expect("failure effects remain reliable");
-    let error = effects
+    let attempts = effects
         .iter()
         .filter_map(|effect| effect.attempt.as_ref())
+        .collect::<Vec<_>>();
+    let error = attempts
+        .iter()
         .find_map(|attempt| match &attempt.outcome {
-            any_agent::thread::AttemptOutcome::Failed(error) => Some(error.clone()),
+            any_agent::thread::AttemptOutcome::Failed(error) => Some(error),
             _ => None,
         })
-        .expect("the refused call failed instead of committing a tool call");
-    let receipt = pl_model::runtime::model_failure_receipt(error.as_ref())
+        .unwrap_or_else(|| {
+            panic!(
+                "expected a failed attempt after the argument refusal, got {turn_error:?}; attempts: {:?}",
+                attempts
+                    .iter()
+                    .map(|attempt| &attempt.outcome)
+                    .collect::<Vec<_>>()
+            )
+        });
+    let receipt = model_failure_receipt(error)
         .expect("the receipt decodes")
         .expect("the failure carries a receipt");
+    assert!(
+        !serde_json::to_string(&receipt)
+            .unwrap()
+            .contains(&rejected_arguments),
+        "refused argument bytes must not enter the retained receipt"
+    );
     assert_eq!(
         receipt
             .partial_progress
@@ -2274,7 +2321,28 @@ async fn fixture_stream_past_the_reliable_output_quota_on_tool_arguments_is_refu
         receipt.presentation_items.is_empty(),
         "no incomplete tool call was materialized from the refused arguments"
     );
-    let _ = tokio::time::timeout(Duration::from_secs(10), thread.close()).await;
+    let snapshot = thread.snapshot();
+    assert!(snapshot.tasks.is_empty());
+    assert!(
+        snapshot
+            .context
+            .records
+            .iter()
+            .all(|record| record.tool_calls.is_empty()),
+        "no incomplete call entered canonical context"
+    );
+    tokio::time::timeout(Duration::from_secs(10), thread.close())
+        .await
+        .expect("the Thread closes")
+        .expect("the Thread shuts down cleanly");
+    assert_eq!(
+        fixture
+            .finish()
+            .await
+            .expect("fixture script matched")
+            .len(),
+        1
+    );
 }
 
 /// A provider tool call whose identity is exposed in stages is charged to the quota once.
@@ -2326,11 +2394,11 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         before_terminal.gated(vec![
             json!({"type":"response.created","response":{"id":"live-stream","model":"live-fixture"}}),
             json!({"type":"response.output_item.added","output_index":0,
-                "item":{"id":"item-7","type":"function_call","name":"lookup"}}),
+                "item":{"id":"item-7","type":"function_call","name":"run_code"}}),
             json!({"type":"response.function_call_arguments.delta","item_id":"item-7",
                 "delta":arguments}),
             json!({"type":"response.output_item.done","output_index":0,
-                "item":{"call_id":"call-7","type":"function_call","name":"lookup",
+                "item":{"id":"item-7","call_id":"call-7","type":"function_call","name":"run_code",
                     "arguments":arguments}}),
             // This sample acknowledges that the producer processed both forms of the tool input.
             json!({"type":"response.in_progress","response":{"id":"live-stream",
@@ -2353,13 +2421,14 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         .await
         .expect("model session opens");
     let progress = Arc::new(Mutex::new(None));
-    let thread = AgentHost::start(
+    let thread = crate::support::start(
         "staged-identity".into(),
         DynModelSession::new(MeteredSession {
             inner: session,
             progress: progress.clone(),
         }),
     )
+    .await
     .expect("thread starts");
     let charges = Arc::new(Mutex::new(Vec::new()));
     #[derive(Debug, Default)]
@@ -2386,20 +2455,29 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         .expect("storage attaches");
     let calls = Arc::new(Mutex::new(Vec::new()));
     let definition = ToolDefinition::json(
-        "lookup",
+        "run_code",
         "Look up a term",
         json!({"type": "object", "properties": {"term": {"type": "string"}}}),
     )
     .unwrap();
     thread
-        .register_tools(vec![
-            Registration::prepare("lookup".into(), definition.clone(), false)
-                .expect("valid tool identity")
-                .attach(ToolHandle::new(RecordingLookup {
-                    calls: calls.clone(),
-                    definition,
-                })),
-        ])
+        .register_tools(crate::native_program::controls(vec![
+            any_agent::control::register_run_code(
+                Registration::prepare("run_code".into(), definition.clone(), false)
+                    .unwrap()
+                    .attach(ToolHandle::new(RecordingLookup {
+                        calls: calls.clone(),
+                        definition,
+                    })),
+                |_| {
+                    Ok(any_agent::control::ProgramTiming {
+                        wake_interval: None,
+                        timeout: None,
+                    })
+                },
+            )
+            .unwrap(),
+        ]))
         .await
         .expect("tool registers");
 
@@ -2468,6 +2546,14 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         "the call sink receives one terminal receipt"
     );
     assert_eq!(admitted[0].attempt_id, "live-attempt:0");
+    let call_id = completed.last_output.tool_calls[0].call_id.clone();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        thread.wait_task(&format!("task:{call_id}"), Default::default()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     let snapshot = thread.snapshot();
     assert_eq!(
         snapshot.persistence.fault, None,
@@ -2481,7 +2567,7 @@ async fn a_staged_tool_identity_is_charged_once_against_the_reliable_quota() {
         .flat_map(|record| &record.tool_calls)
         .collect();
     assert_eq!(accepted_calls.len(), 1, "one resolved call was accepted");
-    assert_eq!(accepted_calls[0].tool_id, "lookup");
+    assert_eq!(accepted_calls[0].tool_id, "run_code");
     assert_eq!(
         calls.lock().expect("tool log").as_slice(),
         [accepted_calls[0].call_id.as_str()],

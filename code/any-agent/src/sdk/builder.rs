@@ -1,7 +1,7 @@
 use std::{fmt, sync::Arc};
 
 use futures::future::BoxFuture;
-use pl_model::{PureError, runtime::HostedTool};
+use pl_model::PureError;
 
 use super::compaction::CompactionOptions;
 use super::{Agent, AgentBuildOperation, AgentState, ModelTarget, RunLimits, runtime_fact};
@@ -45,6 +45,8 @@ pub enum AgentBuildError {
     BuildResultTaken,
     #[error("configure either automatic compaction or a custom step hook")]
     ConflictingStepPreparation,
+    #[error("the Native agent requires a registered run_code control")]
+    MissingRunCodeControl,
     #[error(transparent)]
     Model(#[from] PureError),
     #[error(transparent)]
@@ -124,7 +126,6 @@ pub struct AgentBuilder {
     tools: Vec<Registration>,
     tool_error: Option<BindingError>,
     unregistered_tools: Vec<(&'static str, CloseTool)>,
-    hosted_tools: Vec<HostedTool>,
     limits: RunLimits,
     preparation: Option<ContextPreparer>,
     compaction: Option<CompactionOptions>,
@@ -140,7 +141,6 @@ impl AgentBuilder {
             tools: Vec::new(),
             tool_error: None,
             unregistered_tools: Vec::new(),
-            hosted_tools: Vec::new(),
             limits: RunLimits::default(),
             preparation: None,
             compaction: None,
@@ -226,11 +226,6 @@ impl AgentBuilder {
         self
     }
 
-    pub fn hosted_tool(mut self, tool: HostedTool) -> Self {
-        self.hosted_tools.push(tool);
-        self
-    }
-
     pub fn run_limits(mut self, limits: RunLimits) -> Self {
         self.limits = limits;
         self
@@ -278,10 +273,9 @@ impl AgentBuilder {
             target,
             instructions,
             facts,
-            tools,
+            mut tools,
             tool_error,
             unregistered_tools,
-            hosted_tools,
             limits,
             preparation,
             compaction,
@@ -294,7 +288,15 @@ impl AgentBuilder {
             if preparation.is_some() && compaction.is_some() {
                 return Err(AgentBuildError::ConflictingStepPreparation);
             }
-            let model = target.build_runtime_model(hosted_tools, compaction, preparation)?;
+            if !tools.iter().any(|registration| {
+                registration.tool_id() == "run_code"
+                    && registration.exposure() == crate::tool::opaque::ToolExposure::Control
+            }) {
+                return Err(AgentBuildError::MissingRunCodeControl);
+            }
+            tools.push(crate::control::discover_tools::register()?);
+            tools.push(crate::control::task_control::register()?);
+            let model = target.build_runtime_model(compaction, preparation)?;
             let agent = match state {
                 Some(state) => Agent::restore_without_model(state)?,
                 None => Agent::start_without_model(id)?,

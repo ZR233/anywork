@@ -101,7 +101,7 @@ impl Owner {
         if self.active.is_some()
             || self.primary.is_some()
             || self.state.tasks.values().any(|t| {
-                t.status == task::TaskStatus::Running
+                !t.status.is_terminal()
                     && self
                         .executions
                         .token(&t.id)
@@ -192,26 +192,18 @@ impl Owner {
         self.validate_continuation_admission()?;
         let sequence = self.receive_message(message, Some(options), receipt)?;
         self.driver.enable(options);
-        if self.active.is_some() {
-            self.preempt_or_wake_active_run(&format!("message:{sequence}"), false);
-        }
         self.publish_snapshot();
         Ok(sequence)
     }
 
     pub(super) fn cancel_turn_tasks(&mut self, turn_id: &str) -> Result<(), ThreadError> {
-        let original = self
-            .active
-            .as_ref()
-            .filter(|run| run.input.turn_id == turn_id)
-            .and_then(|run| run.source_plan_turn.as_deref());
         let tasks: Vec<_> = self
             .state
             .tasks
             .values()
             .filter(|task| {
-                task.status == task::TaskStatus::Running
-                    && (task.turn_id == turn_id || original == Some(task.turn_id.as_str()))
+                !task.status.is_terminal()
+                    && task.turn_id == turn_id
                     && self.executions.token(&task.id).is_some()
             })
             .map(|task| task.id.clone())
@@ -284,7 +276,7 @@ impl Owner {
             .iter()
             .any(|turn| &turn.turn_id == turn_id && turn.state == TurnState::Running)
             || self.state.tasks.values().any(|task| {
-                task.status == task::TaskStatus::Running
+                !task.status.is_terminal()
                     && self
                         .executions
                         .token(&task.id)

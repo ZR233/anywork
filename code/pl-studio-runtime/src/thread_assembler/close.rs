@@ -94,7 +94,17 @@ impl SessionRuntime {
         let Some((incarnation, thread)) = candidate else {
             return Ok(true);
         };
-        if !thread.close_if_idle().await? {
+        let binding = self.retained_close_storage_binding(id);
+        let closing = thread.snapshot().lifecycle != ThreadLifecycle::Open;
+        if !closing
+            && !close_storage::wait_with_confirmed_current(
+                binding.as_deref(),
+                &thread,
+                thread.close_if_idle(),
+            )
+            .await??
+            && thread.snapshot().lifecycle == ThreadLifecycle::Open
+        {
             let mut state = self.0.state();
             if !state.close.closing
                 && let Some(entry) = state.members.entries.get_mut(id)
@@ -443,7 +453,14 @@ impl SessionRuntime {
         purpose: ClosePurpose,
     ) -> Result<(), ThreadAssemblyError> {
         if purpose == ClosePurpose::Delete {
-            match thread.close_for_deletion().await {
+            let binding = self.retained_close_storage_binding(id);
+            match close_storage::wait_with_confirmed_current(
+                binding.as_deref(),
+                thread,
+                thread.close_for_deletion(),
+            )
+            .await?
+            {
                 Ok(()) => {}
                 Err(ThreadError::Closed)
                     if thread.snapshot().lifecycle == ThreadLifecycle::Closed => {}
@@ -516,7 +533,14 @@ impl SessionRuntime {
         // core/writer is retired; closing the core first would force it to recreate its own source.
         if purpose == ClosePurpose::Preserve && thread.snapshot().lifecycle == ThreadLifecycle::Open
         {
-            match thread.drain_execution().await {
+            let binding = self.close_storage_binding(id)?;
+            match close_storage::wait_with_confirmed_current(
+                binding.as_deref(),
+                &thread,
+                thread.drain_execution(),
+            )
+            .await?
+            {
                 Ok(()) | Err(ThreadError::Closed) => {}
                 Err(error) => return Err(error.into()),
             }

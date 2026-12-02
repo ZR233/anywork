@@ -175,7 +175,7 @@ pub(super) fn child(
             return Ok(Some(decision));
         }
         if marker == "[[delegation:child:rf-executor:illegal]]" {
-            flow.rejected("illegal-review-finish", "finish_turn", json!({"message":"ordinary executor cannot approve", "review":{"disposition":"approved","summary":"illegal ordinary review","reviewedVersion":"not an approval"}}), "unknown field `review`")?;
+            flow.rejected("illegal-review-finish", "submit_report", json!({"message":"ordinary executor cannot approve", "review":{"disposition":"approved","summary":"illegal ordinary review","reviewedVersion":"not an approval"}}), "unknown field `review`")?;
             return Ok(Some(Decision::answer(
                 "rf-illegal-finish-rejected",
                 "ordinary review parameter rejected",
@@ -231,7 +231,7 @@ pub(super) fn finish_review(
     disposition: Disposition,
     note: &str,
 ) -> Progress<Decision> {
-    flow.select("review-file-tools", &["exec_command", "get_tool_task"])?;
+    flow.select("review-file-tools", &["exec"])?;
     // Native acceptance runs on the fixture's host platform, as do the existing
     // tool-scroll commands. Preserve the file's actual newline bytes on Windows.
     let command = if cfg!(windows) {
@@ -245,19 +245,12 @@ pub(super) fn finish_review(
         "reviewer did not read the real complete review surface",
     )?;
     let version = format!("{} {}", SURFACE, digest(&text));
-    let id = format!("{}-review-finish", flow.prefix);
-    require(
-        flow.request.declared("finish_turn"),
-        "review role lacks finish_turn",
-    )?;
-    let mut decision = Decision::call(
+    flow.submit_report(
+        "review-finish",
         note,
-        &id,
-        "finish_turn",
         json!({"message":body(case),"review":{"disposition":disposition,"summary":short,"reviewedVersion":version}}),
-    );
-    decision.text = commentary(case);
-    Ok(decision)
+        &commentary(case),
+    )
 }
 
 pub(super) fn require_no_leak(request: &Request) -> Result<()> {

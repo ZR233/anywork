@@ -26,7 +26,7 @@ TimelineActivityIndicatorStyle resolveLiveHeaderIndicatorStyle(
     return TimelineActivityIndicatorStyle.restingCat;
   }
   if (view.kind == ConversationActivityKind.stopping ||
-      (view.wait == null && view.isRunningExecTool)) {
+      (view.wait == null && view.hasRunningProgram)) {
     return TimelineActivityIndicatorStyle.circularProgress;
   }
   return TimelineActivityIndicatorStyle.restingCat;
@@ -167,6 +167,22 @@ final class LiveStatusHeaderSpec {
         resolveLiveHeaderIndicatorStyle(view),
         false,
         true,
+      ),
+      ConversationActivityKind.waiting => (
+        view.kind.icon,
+        StudioTone.neutral,
+        false,
+        TimelineActivityIndicatorStyle.restingCat,
+        false,
+        false,
+      ),
+      ConversationActivityKind.idle => (
+        view.kind.icon,
+        StudioTone.neutral,
+        false,
+        TimelineActivityIndicatorStyle.restingCat,
+        false,
+        false,
       ),
       ConversationActivityKind.preparing ||
       ConversationActivityKind.thinking => (

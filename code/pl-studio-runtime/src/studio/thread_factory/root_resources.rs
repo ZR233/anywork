@@ -306,7 +306,6 @@ impl StudioThreadFactory {
             id,
             &route,
             &config,
-            prepared.hosted,
             if model_available {
                 super::native_assembly::NativeModelAvailability::Bind
             } else {

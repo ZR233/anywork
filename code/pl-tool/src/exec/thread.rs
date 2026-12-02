@@ -1,14 +1,14 @@
 //! Command execution through the opaque Thread contract.
-use std::{fmt, future::Future, sync::Arc, time::Duration};
+use std::{fmt, future::Future, sync::Arc};
 
 use any_agent::context::{ContextContent, OpaquePayload, ResourceReference};
 use any_agent::thread::cold::{
     ColdStoreError, OutputRepair, OutputRetryFuture, OutputRetryObligation, OutputRetryOutcome,
-    OutputStorageFault, StorageFaultKind,
+    OutputStorageFault, ProcessCaptureHandoff, ProcessCaptureRepair, StorageFaultKind,
 };
 use any_agent::tool::{
     ToolOutput,
-    opaque::{Registration, ToolError},
+    opaque::{ProcessAdmission, ProcessAdmissionError, ProcessBootstrap, Registration, ToolError},
 };
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,6 @@ use crate::command::{
     },
 };
 use pl_tool_command::exec::ExecOutcome;
-use pl_tool_command::process::{InputRequest, InputTarget, ProcessInput};
 
 /// Retains complete captured bytes under a stable, readable resource identity.
 pub trait CommandOutputArchive: fmt::Debug + Send + Sync + 'static {
@@ -103,14 +102,72 @@ impl<B: CommandBackend> ThreadExecTool<B> {
         self,
         prepared: any_agent::tool::opaque::PreparedRegistration,
     ) -> Registration {
+        let admission = self.process_admission();
         prepared
             .attach(pl_agent_tool::ToolHandle::new(
                 crate::binding::NativeWorkspaceTool::new(self),
             ))
             .with_presentation_contract(any_agent::model::ToolPresentationContract::new(
-                "builtin.exec@2",
+                "builtin.exec@3",
             ))
-            .with_background_request(super::requests_background)
+            .with_process_spawn(admission)
+    }
+
+    /// Frozen author-side preflight. It reserves the manager's real Thread/endpoint slot
+    /// before the Owner can publish a pid, without I/O, physical startup or approval.
+    pub fn process_admission(&self) -> ProcessAdmission {
+        let processes = self.processes.clone();
+        let domains = self.domains.clone();
+        ProcessAdmission::new(Self::validate_input, move |context, domain| {
+            let target = Arc::new(domains.command(Some(domain)).map_err(|error| {
+                let permission = matches!(
+                    error,
+                    crate::execution_domain::ExecutionDomainError::PermissionDenied(_)
+                        | crate::execution_domain::ExecutionDomainError::NoCommands(_)
+                );
+                if permission {
+                    ProcessAdmissionError::PermissionDenied(ToolError::new(error))
+                } else {
+                    ProcessAdmissionError::DomainUnavailable(ToolError::new(error))
+                }
+            })?);
+            let prepared = processes
+                .prepare_bound_task(target, context.thread_id, context.task_id)
+                .map_err(|error| {
+                    let failure = error.failure();
+                    let error = ToolError::new(error);
+                    match failure {
+                        crate::command::CommandRunFailure::CapacityUnavailable => {
+                            ProcessAdmissionError::CapacityUnavailable(error)
+                        }
+                        crate::command::CommandRunFailure::PermissionDenied => {
+                            ProcessAdmissionError::PermissionDenied(error)
+                        }
+                        crate::command::CommandRunFailure::TargetUnavailable => {
+                            ProcessAdmissionError::DomainUnavailable(error)
+                        }
+                        _ => ProcessAdmissionError::NotAvailable(error),
+                    }
+                })?;
+            Ok(ProcessBootstrap::new(
+                prepared.target.metadata.domain.clone(),
+                prepared,
+            ))
+        })
+    }
+
+    /// Owner uses this pure validator before Process registration and side effects.
+    pub fn validate_input(input: &OpaquePayload) -> Result<String, ToolError> {
+        if input.format() != "application/json" || input.version() != 1 {
+            return Err(ToolError::new(ExecFailure::InvalidInput));
+        }
+        let input = super::parse_and_validate_exec_input(input.content())
+            .map_err(super::ExecInputError::into_tool_error)?;
+        Ok(input
+            .as_input()
+            .domain
+            .clone()
+            .unwrap_or_else(|| "workspace".into()))
     }
 }
 
@@ -122,6 +179,8 @@ struct ArchiveRetentionObligation {
     binding: String,
     thread_id: String,
     call_id: String,
+    native_domain: Option<String>,
+    handoff: Option<Arc<ProcessCaptureHandoff>>,
     snapshot: CommandOutputSnapshot,
     kind: StorageFaultKind,
     stream: crate::command::CommandCaptureStream,
@@ -142,6 +201,8 @@ impl ArchiveRetentionObligation {
             binding,
             thread_id: thread_id.to_owned(),
             call_id: call_id.to_owned(),
+            native_domain: None,
+            handoff: None,
             snapshot,
             kind,
             stream,
@@ -194,6 +255,25 @@ impl OutputRetryObligation for ArchiveRetentionObligation {
         })
     }
 
+    fn process_capture_repair(&self, repair: &OutputRepair) -> Option<ProcessCaptureRepair> {
+        let domain = self.native_domain.as_ref()?;
+        if repair.call_id != self.call_id {
+            return None;
+        }
+        let proof = ProcessCaptureRepair::new(
+            self.call_id.clone(),
+            self.snapshot.process_id.clone(),
+            domain.clone(),
+            super::capture_retention::process_capture_stream(self.stream),
+            self.received_bytes(),
+            repair.reference.clone(),
+        );
+        Some(match &self.handoff {
+            Some(handoff) => proof.with_handoff(handoff.clone()),
+            None => proof,
+        })
+    }
+
     fn received_bytes(&self) -> u64 {
         self.snapshot
             .confirmed_bytes(self.stream)
@@ -209,80 +289,7 @@ impl OutputRetryObligation for ArchiveRetentionObligation {
     }
 }
 
-/// Input writer paired with an exec instance from the same Thread assembly.
-#[derive(Debug)]
-pub struct ThreadWriteStdinTool<B: CommandBackend> {
-    definition: pl_agent_tool::ToolDefinition,
-    processes: Arc<CommandProcessManager<B>>,
-}
-
-impl<B: CommandBackend> pl_agent_tool::Tool for ThreadWriteStdinTool<B> {
-    type Input = any_agent::context::OpaquePayload;
-    type Context = crate::invocation::WorkspaceInvocation;
-    type Output = any_agent::tool::ToolOutput;
-    type Error = any_agent::tool::opaque::ToolError;
-
-    fn definition(&self) -> &pl_agent_tool::ToolDefinition {
-        &self.definition
-    }
-
-    async fn execute(
-        &self,
-        input: OpaquePayload,
-        context: crate::invocation::WorkspaceInvocation,
-    ) -> Result<ToolOutput, ToolError> {
-        let tool = pl_tool_command::write_stdin::WriteStdinTool::new(self.definition.clone());
-        let result = tool
-            .execute(
-                input.content().to_owned(),
-                pl_tool_command::write_stdin::StdinContext {
-                    processes: ThreadInputPort {
-                        processes: self.processes.clone(),
-                        tasks: context.tasks.clone(),
-                        receipt: super::output::current_receipt(&context),
-                    },
-                    cancellation: context.cancellation.clone(),
-                },
-            )
-            .await
-            .map_err(|error| match error {
-                pl_tool_command::write_stdin::StdinError::InvalidInput(error) => {
-                    super::ExecInputError(error).into_tool_error()
-                }
-                pl_tool_command::write_stdin::StdinError::Process(error) => error,
-                pl_tool_command::write_stdin::StdinError::Cancelled => {
-                    ToolError::new(any_agent::thread::ThreadError::Cancelled)
-                }
-            })?;
-        let output = ToolOutput::new(
-            result
-                .result(super::output::current_receipt(&context).as_deref())
-                .map_content(|text| ContextContent::Text { text: text.into() }),
-        );
-        let pl_tool_command::write_stdin::StdinResult::Observed { outcome, .. } = result else {
-            return Ok(output);
-        };
-        match outcome {
-            pl_tool_command::write_stdin::InputOutcome::Complete => Ok(output),
-            pl_tool_command::write_stdin::InputOutcome::Cancelled => Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).with_output(output)),
-            pl_tool_command::write_stdin::InputOutcome::Incomplete => Err(ToolError::new(ExecFailure::Process("stdin delivery incomplete; inspect accepted and confirmed offsets before continuing".into())).with_output(output)),
-        }
-    }
-}
-
-impl<B: CommandBackend> ThreadWriteStdinTool<B> {
-    pub fn new(
-        processes: Arc<CommandProcessManager<B>>,
-        definition: pl_agent_tool::ToolDefinition,
-    ) -> Self {
-        Self {
-            processes,
-            definition,
-        }
-    }
-}
-
-/// `exec_command`/`write_stdin` 在进程语义之外的结构化失败原因。
+/// exec 在进程语义之外的结构化失败原因。
 ///
 /// 生产者把结构化事实报成 typed 错误而不是只拼一段文本，调用方因此能把"命令按自己声明的输出
 /// 上限被终止"与"退出码失败、超时、取消"分开处理，而不必解析诊断文本。
@@ -291,15 +298,7 @@ pub enum ExecFailure {
     /// The process and capture completed; its nonzero status is business output.
     #[error("command did not complete successfully: Command exited with code {exit_code}")]
     NonzeroExit { exit_code: i32 },
-    #[error(
-        "stdin task {task_id} is not a running exec task: status={status:?}, cancelRequested={cancelled}"
-    )]
-    TaskUnavailable {
-        task_id: String,
-        status: any_agent::thread::task::TaskStatus,
-        cancelled: bool,
-    },
-    #[error("write_stdin requires task access from its owning Thread")]
+    #[error("exec requires application/json@1 with valid process arguments")]
     InvalidInput,
     #[error("command did not complete successfully: {0}")]
     Process(String),
@@ -340,60 +339,94 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
         let validated = super::parse_and_validate_exec_input(input.content())
             .map_err(super::ExecInputError::into_tool_error)?;
         let input = validated.as_input();
-        if input.background
-            && context
-                .tasks
-                .as_ref()
-                .is_some_and(|tasks| tasks.is_nested())
-        {
-            return Err(super::ExecInputError(pl_tool_command::process::input::ExecInputError {
-                code: "exec.nested_background",
-                field: Some("background".into()),
-                detail: "Lua child commands wait for completion; set background on the outer exec program instead.".into(),
-                source: None,
-            }).into_tool_error());
-        }
         let requested = input.domain.as_deref();
-        let target = self
-            .domains
-            .command(requested)
-            .map_err(|error| super::output::domain_error(error, &context))?;
-        let target = Arc::new(target);
-        let task_id = safe_identity(&context.call_id);
+        let native = context
+            .tasks
+            .as_ref()
+            .is_some_and(|tasks| tasks.requires_process_bootstrap());
+        let prepared = context.tasks.as_ref()
+            .and_then(|tasks| tasks.take_process_bootstrap())
+            .map(|bootstrap| bootstrap.into_reservation::<crate::command::process_manager::PreparedCommandAdmission<B>>())
+            .transpose().map_err(ToolError::new)?;
+        if native && prepared.is_none() {
+            return Err(ToolError::new(
+                any_agent::thread::ThreadError::TaskNotAvailable,
+            ));
+        }
+        let target = match &prepared {
+            Some(prepared) => prepared.target.clone(),
+            None => Arc::new(
+                self.domains
+                    .command(requested)
+                    .map_err(|error| super::output::domain_error(error, &context, requested))?,
+            ),
+        };
+        // The Native Owner supplies its Process TaskId. External adapters must supply
+        // a stable same-owner call identity and use the same manager, not an OS pid.
+        let task_id =
+            super::output::current_receipt(&context).unwrap_or_else(|| context.call_id.clone());
+        let capture_key = safe_identity(&task_id);
         let (observer, previews) = super::progress::ExecOutputObserver::channel();
         let (request, requested_body_bytes) =
             validated.into_process_request(context.cancellation.clone());
         let call = crate::command::process_manager::CommandInvocation::new(&context);
-        let execution = self.processes.run_bound_task(
-            target.clone(),
-            &task_id,
-            CommandStartRequest {
-                command: request.command,
-                interactive: request.interactive,
-                cwd: request.cwd,
-                timeout: request.timeout,
-                yield_time: Duration::ZERO,
-                max_output_chars: request.max_output_bytes,
-                session_id: context.owner_id.clone(),
-                tool_id: task_id.clone(),
-                call_id: task_id.clone(),
-                cancellation_token: Some(request.cancellation),
-                output_observer: Some(observer),
-            },
-            Some(&call),
-        );
+        let request = CommandStartRequest {
+            command: request.command,
+            interactive: request.interactive,
+            cwd: request.cwd,
+            timeout: request.timeout,
+            max_output_bytes: request.max_output_bytes,
+            session_id: context.owner_id.clone(),
+            tool_id: capture_key.clone(),
+            call_id: capture_key,
+            cancellation_token: Some(request.cancellation),
+            output_observer: Some(observer),
+        };
+        let execution = async {
+            match prepared {
+                Some(prepared) => {
+                    self.processes
+                        .run_prepared_task(
+                            prepared,
+                            &context.owner_id,
+                            &task_id,
+                            request,
+                            Some(&call),
+                        )
+                        .await
+                }
+                None => {
+                    self.processes
+                        .run_bound_task(target.clone(), &task_id, request, Some(&call))
+                        .await
+                }
+            }
+        };
         let result = super::progress::drive(execution, previews, context.tasks.as_deref()).await;
         let metadata = call.execution();
-        let mut result = pl_tool_command::exec::ExecResult {
-            snapshot: result
-                .map_err(|error| super::output::start_error(error, &context, metadata))?,
+        let result = pl_tool_command::exec::ExecResult {
+            snapshot: result.map_err(|error| {
+                super::output::start_error(error, &context, metadata.or(Some(&target.metadata)))
+            })?,
             requested_body_bytes,
         };
         let archive = target
             .archive
             .as_ref()
             .expect("thread commands have an archive");
-        let snapshot = &mut result.snapshot;
+        let snapshot = &result.snapshot;
+        let handoff = if native {
+            self.processes
+                .prepare_native_capture_handoff(snapshot, &target.metadata.domain)
+                .await
+                .map(|retirement| {
+                    Arc::new(ProcessCaptureHandoff::new(move || {
+                        retirement.acknowledge_native();
+                    }))
+                })
+        } else {
+            None
+        };
         let mut resources = Vec::new();
         let mut archive_error = None;
         for stream in [
@@ -413,10 +446,10 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                         error,
                         archive.clone(),
                         &target,
-                        &context.owner_id,
-                        &context.call_id,
+                        &context,
                         snapshot,
                         stream,
+                        handoff.clone(),
                     );
                     if let Some(fault) = error.source.downcast_ref::<OutputStorageFault>() {
                         report_output_storage_fault(
@@ -445,13 +478,30 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                 target.output_root.as_deref(),
             )
             .map_err(ToolError::new)?;
-        let output = ToolOutput::new(
+        let mut output = ToolOutput::new(
             authored.map_content(|text| ContextContent::Text { text: text.into() }),
-        );
+        )
+        .with_committed_external_effect();
+        if let Some(handoff) = handoff {
+            let retained = resources
+                .iter()
+                .map(|(stream, _)| super::capture_retention::process_capture_stream(*stream))
+                .collect::<Vec<_>>();
+            output =
+                output.with_process_output_handoff(move || handoff.acknowledge_original(&retained));
+        }
         if let Some(error) = archive_error {
             return Err(error.with_output(output));
         }
         match result.outcome() {
+            ExecOutcome::TimedOut => {
+                Err(ToolError::new(any_agent::thread::ThreadError::TaskTimedOut)
+                    .with_output(output))
+            }
+            ExecOutcome::Interrupted => Err(ToolError::new(
+                any_agent::thread::ThreadError::TaskInterrupted,
+            )
+            .with_output(output)),
             ExecOutcome::Cancelled => {
                 Err(ToolError::new(any_agent::thread::ThreadError::Cancelled).with_output(output))
             }
@@ -513,17 +563,17 @@ fn attach_archive_obligation<B>(
     error: ToolError,
     archive: Arc<dyn FrozenCommandOutputArchive>,
     target: &crate::execution_domain::CommandTarget<B>,
-    thread_id: &str,
-    call_id: &str,
+    context: &crate::invocation::WorkspaceInvocation,
     snapshot: &CommandOutputSnapshot,
     stream: crate::command::CommandCaptureStream,
+    handoff: Option<Arc<ProcessCaptureHandoff>>,
 ) -> ToolError {
     let Some(fault) = error.source.downcast_ref::<OutputStorageFault>() else {
         return error;
     };
     let kind = fault.kind;
     let source = fault.source.clone();
-    let obligation: Arc<dyn OutputRetryObligation> = Arc::new(ArchiveRetentionObligation::new(
+    let mut obligation = ArchiveRetentionObligation::new(
         archive,
         serde_json::json!([
             target.metadata.domain,
@@ -531,13 +581,21 @@ fn attach_archive_obligation<B>(
             target.executor.map(|id| id.to_string())
         ])
         .to_string(),
-        thread_id,
-        call_id,
+        &context.owner_id,
+        &context.call_id,
         snapshot.clone(),
         kind,
         stream,
-    ));
-    ToolError::new(OutputStorageFault::new(kind, source).with_obligation(obligation))
+    );
+    if context
+        .tasks
+        .as_ref()
+        .is_some_and(|tasks| tasks.requires_process_bootstrap())
+    {
+        obligation.native_domain = Some(target.metadata.domain.clone());
+        obligation.handoff = handoff;
+    }
+    ToolError::new(OutputStorageFault::new(kind, source).with_obligation(Arc::new(obligation)))
 }
 
 /// Reports one typed output fault through the running call's reliable channel, if it has one.
@@ -561,87 +619,11 @@ fn safe_identity(id: &str) -> String {
     format!("task-{}", hex::encode(digest))
 }
 
-struct ThreadInputPort<B: CommandBackend> {
-    processes: Arc<CommandProcessManager<B>>,
-    tasks: Option<Arc<dyn crate::invocation::CommandTaskAccess>>,
-    receipt: Option<String>,
-}
-impl<B: CommandBackend> ProcessInput for ThreadInputPort<B> {
-    type Target = crate::invocation::CommandTask;
-    type Error = ToolError;
-    fn resolve(
-        &self,
-        receipt: &str,
-        terminal_eof: bool,
-    ) -> Result<InputTarget<Self::Target>, ToolError> {
-        let access = self
-            .tasks
-            .as_ref()
-            .ok_or_else(|| ToolError::new(ExecFailure::InvalidInput))?;
-        let target = access.get(receipt)?;
-        if target.tool_id == super::TOOL_EXEC
-            && target.status != any_agent::thread::task::TaskStatus::Running
-            && terminal_eof
-        {
-            let status = serde_json::to_value(target.status).map_err(ToolError::new)?;
-            let status = status
-                .as_str()
-                .expect("task status serializes as a string")
-                .to_owned();
-            return Ok(InputTarget::Terminal { status });
-        }
-        if target.tool_id != super::TOOL_EXEC
-            || target.status != any_agent::thread::task::TaskStatus::Running
-            || target.cancel_requested
-        {
-            return Err(super::output::stdin_unavailable(
-                self.receipt.clone(),
-                &target,
-            ));
-        }
-        Ok(InputTarget::Live(target))
-    }
-    async fn write(
-        &self,
-        request: InputRequest<Self::Target>,
-    ) -> Result<CommandOutputSnapshot, ToolError> {
-        let process_id = safe_identity(&request.target.call_id);
-        let tasks = self
-            .tasks
-            .as_ref()
-            .ok_or_else(|| ToolError::new(ExecFailure::InvalidInput))?;
-        // Receipt admission precedes backend startup. Observe the original task and the
-        // original manager together; failure or cancellation ends readiness without replay.
-        let entry = tokio::select! {
-            biased;
-            _ = request.cancellation.cancelled() => return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled)),
-            stopped = tasks.wait_until_unavailable(&request.target.task_id) => {
-                return Err(super::output::stdin_unavailable(self.receipt.clone(), &stopped?));
-            }
-            entry = self.processes.wait_for_entry(&process_id) => entry,
-        };
-        tasks.validate_execution().await?;
-        self.processes
-            .write_stdin_entry(
-                entry,
-                crate::command::CommandWriteRequest {
-                    process_id,
-                    chars: request.chars,
-                    close_stdin: request.close_stdin,
-                    cancellation: request.cancellation,
-                    yield_time: Duration::ZERO,
-                    max_output_chars: request.max_output_bytes,
-                },
-            )
-            .await
-            .map_err(ToolError::new)
-    }
-}
-
 #[cfg(all(test, target_os = "linux"))]
 mod archive_tests {
     use super::*;
     use crate::command::{CommandCaptureStream, ExecutorCommandBackend};
+    use std::time::Duration;
 
     #[derive(Debug)]
     struct Archive;
@@ -669,9 +651,8 @@ mod archive_tests {
                     command: "printf test".into(),
                     interactive: false,
                     cwd: None,
-                    timeout: Duration::from_secs(5),
-                    yield_time: Duration::ZERO,
-                    max_output_chars: 4096,
+                    timeout: Some(Duration::from_secs(5)),
+                    max_output_bytes: 4096,
                     session_id: "archive".into(),
                     tool_id: "task-test".into(),
                     call_id: "task-test".into(),

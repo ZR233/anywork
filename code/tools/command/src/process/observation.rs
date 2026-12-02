@@ -79,29 +79,10 @@ impl CommandCaptureResult {
     }
 }
 
-#[derive(Debug, Clone, Copy, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CommandInputOutcome {
-    Complete,
-    Cancelled,
-    Partial,
-    Failed,
-}
-
-#[derive(Debug, Clone, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CommandInputReceipt {
-    pub accepted_bytes: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub close_state: Option<StdinCloseState>,
-    pub outcome: CommandInputOutcome,
-    pub detail: Option<String>,
-}
-
 #[derive(Debug, Clone)]
 pub struct CommandOutputSnapshot {
     pub state: CommandProcessLifecycle,
-    pub process_id: Option<String>,
+    pub process_id: String,
     pub stdout: TruncatedOutput,
     pub stdout_omission_marker: Option<std::ops::Range<usize>>,
     pub stderr_omission_marker: Option<std::ops::Range<usize>>,
@@ -114,7 +95,8 @@ pub struct CommandOutputSnapshot {
     pub output_revision: u64,
     pub exit_code: Option<i32>,
     pub signal: Option<i32>,
-    pub input_receipt: Option<CommandInputReceipt>,
+    pub elapsed_ms: u64,
+    pub cancel_requested: bool,
     pub stdout_text_lossy: bool,
     pub stderr_text_lossy: bool,
     pub output_artifacts: Vec<serde_json::Value>,

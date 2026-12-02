@@ -372,17 +372,6 @@ impl std::error::Error for RecoveryFailure {
     }
 }
 
-#[derive(Deserialize)]
-struct EndedCommand {
-    state: EndedState,
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "camelCase")]
-enum EndedState {
-    Final,
-}
-
 /// A lost/invalid setting result does not prove absence of side effects. Before
 /// any recovery write, require its exact task and a final process projection.
 /// Running/unknown commands remain explicitly unrecovered rather than racing
@@ -414,38 +403,36 @@ fn setting_finished(flow: &Flow<'_>) -> Progress<()> {
         .request
         .tool_call_output(&call_id, "run_code", &arguments)?
         .context("noHEAD setting has no committed output; outcome unknown")?;
-    let task_id = match &output {
-        ToolCallOutput::Immediate(_) => format!("task:{call_id}"),
-        ToolCallOutput::Pending { task_id, .. } => task_id.clone(),
+    let ToolCallOutput::Pending { task_id, .. } = output else {
+        return Err(anyhow::anyhow!("noHEAD setting did not submit a Program").into());
     };
-    let query: ToolTaskQuery = flow.read(
+    let query: ProgramTaskQuery = flow.read(
         "no-head-setting-terminal-status",
-        "get_tool_task",
-        json!({"taskId":task_id}),
+        "task",
+        json!({"op":"get","id":task_id}),
     )?;
     require(
-        query.task.task_id == task_id
-            && query.task.tool_id == "run_code"
-            && query.task.status != ToolTaskStatus::Running,
+        query.id == task_id
+            && query.result_available
+            && matches!(
+                query.status.as_str(),
+                "succeeded" | "failed" | "cancelled" | "timedOut" | "interrupted"
+            ),
         &format!(
             "noHEAD setting task {task_id} has no verified terminal status; restoration refused"
         ),
     )?;
-    let text = match output {
-        ToolCallOutput::Immediate(text) => text,
-        ToolCallOutput::Pending { .. } => {
-            // Observe only the original committed completion; never start a
-            // second waiting path after the setting owner has already failed.
-            flow.request
-                .task_completion_after(index, &task_id, "run_code")?
-                .context("noHEAD setting has no terminal process delivery; restoration unconfirmed/not attempted")?
-                .projection
-        }
-    };
-    let ended: EndedCommand = exec::first(&text).context(
-        "noHEAD setting lacks a final process snapshot; HEAD restoration remains unverified",
+    let terminal = flow.request.task_completion_after(index, &task_id, "run_code")?
+        .context("noHEAD setting has no terminal Program delivery; restoration unconfirmed/not attempted")?;
+    let process: Value = exec::first(&terminal.projection)
+        .context("noHEAD setting lacks a final Process snapshot")?;
+    require(
+        matches!(
+            process["status"].as_str(),
+            Some("exited" | "signaled" | "timed_out" | "failed" | "interrupted")
+        ),
+        "noHEAD setting Process has no terminal state",
     )?;
-    let EndedState::Final = ended.state;
     Ok(())
 }
 
@@ -477,23 +464,8 @@ pub(super) fn observed_failure(
         .tool_call_output(&call_id, tool, &arguments)?
         .context("failed tool evidence lost its actual call/output")?;
     let (task_id, output) = match output {
-        ToolCallOutput::Immediate(text) => {
-            // Same exact core task identity and label already used by Flow::rejected.
-            let task_id = format!("task:{call_id}");
-            let query: ToolTaskQuery = flow.read(
-                &format!("{label}-rejection-task-status"),
-                "get_tool_task",
-                json!({"taskId":task_id}),
-            )?;
-            require(
-                query.task.task_id == task_id
-                    && query.task.tool_id
-                        == flow.request.invocation(tool, serde_json::Value::Null).0
-                    && query.task.status == ToolTaskStatus::Failed
-                    && !query.task.cancel_requested,
-                "negative tool evidence is not the exact real Failed task",
-            )?;
-            (task_id, text)
+        ToolCallOutput::Immediate(_) => {
+            return Err(anyhow::anyhow!("negative tool evidence has no accepted Program").into());
         }
         ToolCallOutput::Pending { task_id, .. } => {
             let completed = flow

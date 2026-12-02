@@ -13,9 +13,11 @@ use any_agent::{
 use anyhow::{Context, Result, ensure};
 use futures::{StreamExt, stream::FuturesUnordered};
 use pl_acp::session::RunId;
-use pl_agent_tool::{ToolDefinition, typed::input_schema_for};
+use pl_agent_tool::{
+    ToolDefinition,
+    typed::{input_schema_for, output_schema_for},
+};
 use pl_studio_mcp::{HostCall, HostCallOutcome, HostCallState, HostError, HostResult};
-use pl_tool::task_control::{CancelTaskInput, QueryTaskInput, TaskControlKind, TaskStatusView};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::json;
@@ -30,11 +32,13 @@ use crate::{
         acp_business::{AcpWorkflowPlanOwner, InteractionStatus},
         acp_workspace_tools::{
             WorkspaceTools,
-            task_contract::{self, QueryOutput, WaitInput, WaitOutput},
+            task_contract::{
+                self, CancelTaskInput, QueryOutput, QueryTaskInput, TaskStatusView, WaitInput,
+                WaitOutput,
+            },
         },
         format_export_utc_rfc3339,
     },
-    thread_assembler::host_task_tools::{self, HostTaskSink},
     tool_json::JsonToolInput,
 };
 use pl_tool::collaboration::control::ControlError;
@@ -833,29 +837,63 @@ impl ListInput {
     }
 }
 
-struct ManagementCatalog<'a>(&'a mut BTreeMap<String, HostBinding>);
-
-impl ManagementCatalog<'_> {
-    fn attach(&mut self, definition: ToolDefinition, kind: Management) -> Result<()> {
-        let definition = match kind {
-            Management::List => ToolDefinition::json(
-                definition.name(),
+impl Management {
+    fn definition(self) -> Result<ToolDefinition> {
+        let (name, description, input, output) = match self {
+            Self::List => (
+                "list_tool_tasks",
                 "Find original host tool calls in this session. Filter by toolId or use scope=turn for only the active prompt. Use exact task IDs to query candidates before repeating an operation.",
                 input_schema_for::<ListInput>(),
-            )?.with_output_schema(definition.output_schema().context("list tasks output schema")?.clone())?,
-            Management::Get => task_contract::definition(definition, "get")?,
-            Management::Wait => task_contract::definition(definition, "wait")?,
-            Management::Cancel => task_contract::definition(definition, "cancel")?,
+                output_schema_for::<Vec<TaskStatusView>>(),
+            ),
+            Self::Get => (
+                "get_tool_task",
+                "Read the status and original result of an ACP task without consuming or repeating it. Omit resultCursor for status only. resultCursor=0 starts UTF-8 pages; append result.content in cursor order until nextCursor is null, then decode the joined HostResult JSON. The author value, when present, is at result.data.value; result.content holds content and is_error records failure. archiveError and outputRepairs report retention failures and subsequent repairs. This cursor does not page raw stdout/stderr files.",
+                input_schema_for::<QueryTaskInput>(),
+                output_schema_for::<QueryOutput>(),
+            ),
+            Self::Wait => (
+                "wait",
+                "Wait for any selected ACP task to reach a terminal state, or for the timeout. Use exact task IDs. Empty taskIds waits for the timeout. The selected tasks continue when this observation is cancelled or times out. Read results with anywork_get_tool_task.",
+                input_schema_for::<WaitInput>(),
+                output_schema_for::<WaitOutput>(),
+            ),
+            Self::Cancel => (
+                "cancel_tool_task",
+                "Request cancellation of one task. Use anywork_wait to observe its terminal result.",
+                input_schema_for::<CancelTaskInput>(),
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "taskId": {"type": "string"},
+                        "cancellation": {"enum": ["requested", "alreadyRequested", "alreadyFinished"]}
+                    },
+                    "required": ["taskId", "cancellation"],
+                    "additionalProperties": false
+                }),
+            ),
         };
+        Ok(ToolDefinition::json(name, description, input)?.with_output_schema(output)?)
+    }
+}
+
+pub(super) fn attach_management(tools: &mut BTreeMap<String, HostBinding>) -> Result<()> {
+    for kind in [
+        Management::List,
+        Management::Wait,
+        Management::Get,
+        Management::Cancel,
+    ] {
+        let definition = kind.definition()?;
         let projection =
-            prepare_binding(self.0, &definition, pl_studio_mcp::JsonInput::Object, true)?;
+            prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
         let projection = if matches!(kind, Management::Wait) {
             projection.with_pending_output_schema()
         } else {
             projection
         };
         let declaration = projection.declaration().clone();
-        let previous = self.0.insert(
+        let previous = tools.insert(
             declaration.tool_id.clone(),
             HostBinding {
                 declaration,
@@ -869,36 +907,8 @@ impl ManagementCatalog<'_> {
             },
         );
         assert!(previous.is_none(), "prepared Host MCP identity changed");
-        Ok(())
     }
-}
-
-impl HostTaskSink for ManagementCatalog<'_> {
-    type Error = anyhow::Error;
-
-    fn list(
-        &mut self,
-        prepared: pl_tool::binding::PreparedNativeTool<pl_tool::task_control::ListTasksTool>,
-    ) -> Result<()> {
-        self.attach(prepared.definition().clone(), Management::List)
-    }
-
-    fn control(&mut self, definition: ToolDefinition, kind: TaskControlKind) -> Result<()> {
-        self.attach(
-            definition,
-            match kind {
-                TaskControlKind::Wait => Management::Wait,
-                TaskControlKind::Query => Management::Get,
-                TaskControlKind::Cancel => Management::Cancel,
-            },
-        )
-    }
-}
-
-pub(super) fn attach_management(tools: &mut BTreeMap<String, HostBinding>) -> Result<()> {
-    let mut catalog = ManagementCatalog(tools);
-    host_task_tools::list(&mut catalog)?;
-    host_task_tools::controls(&mut catalog)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -909,12 +919,7 @@ mod tests {
     fn studio_observation_requires_an_accessible_ordinary_call_origin() {
         let calls = CallRegistry::default();
         for (id, tool, source, ordinary) in [
-            (
-                "task:workspace",
-                "anywork_exec_command",
-                Source::Workspace,
-                true,
-            ),
+            ("task:workspace", "anywork_exec", Source::Workspace, true),
             (
                 "task:direct",
                 "anywork_read_text_file",

@@ -1,6 +1,5 @@
 mod binding;
 mod config;
-mod hosted_options;
 mod plan;
 mod standalone;
 mod thread;

@@ -11,17 +11,18 @@ pub async fn serve(cancel: bool) -> Result<()> {
     let call = RealtimeToolCall {
         item_id: "harbor-write",
         call_id: "harbor-write",
-        name: "exec_command",
+        name: "run_code",
         arguments: serde_json::json!({
-            "command": if cancel {
+            "code": if cancel { "return {pid=tools.exec(args)}" } else { "local result = proc.wait(tools.exec(args)); assert(result.code == 0); return result" },
+            "wakeIntervalMs": -1,
+            "args":{"command": if cancel {
                 "while :; do printf 'ANYWK_HARBOR_OK\\n' >> harbor-result.txt; sleep 0.05; done"
             } else {
                 "printf 'ANYWK_HARBOR_OK\\n' > harbor-result.txt"
-            }
+            }}
         })
         .to_string(),
-    }
-    .native("exec_command");
+    };
     let steps = vec![
         Step::prompt(
             Protocol::ResponsesHttp,

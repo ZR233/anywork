@@ -19288,25 +19288,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadActivityTaskKind dco_decode_bridge_thread_activity_task_kind(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return BridgeThreadActivityTaskKind.values[raw as int];
+  }
+
+  @protected
   BridgeThreadActivityToolEntry dco_decode_bridge_thread_activity_tool_entry(
     dynamic raw,
   ) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 10)
-      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
     return BridgeThreadActivityToolEntry(
       callId: dco_decode_String(arr[0]),
       taskId: dco_decode_opt_String(arr[1]),
-      name: dco_decode_String(arr[2]),
-      summary: dco_decode_String(arr[3]),
-      arguments: dco_decode_bridge_thread_activity_arguments(arr[4]),
-      state: dco_decode_bridge_thread_activity_tool_state(arr[5]),
-      ordinal: dco_decode_opt_box_autoadd_u_64(arr[6]),
-      startedAt: dco_decode_opt_box_autoadd_i_64(arr[7]),
-      wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[8]),
+      kind: dco_decode_bridge_thread_activity_task_kind(arr[2]),
+      originProgramId: dco_decode_opt_String(arr[3]),
+      originTurnId: dco_decode_opt_String(arr[4]),
+      domain: dco_decode_opt_String(arr[5]),
+      wakeIntervalMs: dco_decode_opt_box_autoadd_i_64(arr[6]),
+      startedAtMs: dco_decode_opt_box_autoadd_u_64(arr[7]),
+      outputPreview: dco_decode_opt_String(arr[8]),
+      name: dco_decode_String(arr[9]),
+      summary: dco_decode_String(arr[10]),
+      arguments: dco_decode_bridge_thread_activity_arguments(arr[11]),
+      state: dco_decode_bridge_thread_activity_tool_state(arr[12]),
+      ordinal: dco_decode_opt_box_autoadd_u_64(arr[13]),
+      startedAt: dco_decode_opt_box_autoadd_i_64(arr[14]),
+      wait: dco_decode_opt_box_autoadd_bridge_thread_wait_presentation(arr[15]),
       backgroundExecution:
-          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[9]),
+          dco_decode_opt_box_autoadd_bridge_tool_execution_metadata(arr[16]),
     );
   }
 
@@ -37659,12 +37674,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  BridgeThreadActivityTaskKind sse_decode_bridge_thread_activity_task_kind(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return BridgeThreadActivityTaskKind.values[inner];
+  }
+
+  @protected
   BridgeThreadActivityToolEntry sse_decode_bridge_thread_activity_tool_entry(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_callId = sse_decode_String(deserializer);
     var var_taskId = sse_decode_opt_String(deserializer);
+    var var_kind = sse_decode_bridge_thread_activity_task_kind(deserializer);
+    var var_originProgramId = sse_decode_opt_String(deserializer);
+    var var_originTurnId = sse_decode_opt_String(deserializer);
+    var var_domain = sse_decode_opt_String(deserializer);
+    var var_wakeIntervalMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_startedAtMs = sse_decode_opt_box_autoadd_u_64(deserializer);
+    var var_outputPreview = sse_decode_opt_String(deserializer);
     var var_name = sse_decode_String(deserializer);
     var var_summary = sse_decode_String(deserializer);
     var var_arguments = sse_decode_bridge_thread_activity_arguments(
@@ -37681,6 +37712,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return BridgeThreadActivityToolEntry(
       callId: var_callId,
       taskId: var_taskId,
+      kind: var_kind,
+      originProgramId: var_originProgramId,
+      originTurnId: var_originTurnId,
+      domain: var_domain,
+      wakeIntervalMs: var_wakeIntervalMs,
+      startedAtMs: var_startedAtMs,
+      outputPreview: var_outputPreview,
       name: var_name,
       summary: var_summary,
       arguments: var_arguments,
@@ -56093,6 +56131,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_bridge_thread_activity_task_kind(
+    BridgeThreadActivityTaskKind self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
   void sse_encode_bridge_thread_activity_tool_entry(
     BridgeThreadActivityToolEntry self,
     SseSerializer serializer,
@@ -56100,6 +56147,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_String(self.callId, serializer);
     sse_encode_opt_String(self.taskId, serializer);
+    sse_encode_bridge_thread_activity_task_kind(self.kind, serializer);
+    sse_encode_opt_String(self.originProgramId, serializer);
+    sse_encode_opt_String(self.originTurnId, serializer);
+    sse_encode_opt_String(self.domain, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.wakeIntervalMs, serializer);
+    sse_encode_opt_box_autoadd_u_64(self.startedAtMs, serializer);
+    sse_encode_opt_String(self.outputPreview, serializer);
     sse_encode_String(self.name, serializer);
     sse_encode_String(self.summary, serializer);
     sse_encode_bridge_thread_activity_arguments(self.arguments, serializer);

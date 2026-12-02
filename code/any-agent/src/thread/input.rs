@@ -347,7 +347,9 @@ impl Owner {
         let primary_input_id = self.first_pending_input_id();
         let source = if let Some(input_id) = &primary_input_id {
             format!("input:{input_id}")
-        } else if self.state.wake_messages_through > self.state.consumed_messages {
+        } else if self.state.wake_messages_through > self.state.consumed_messages
+            || self.program_clocks.values().any(|clock| clock.tick_pending)
+        {
             format!("message:{}", self.state.wake_messages_through)
         } else {
             return Ok(false);
@@ -396,16 +398,13 @@ impl Owner {
             return Err(ThreadError::Storage(error.clone()));
         }
         let record = stage_input(&mut self.state, input)?;
-        let waiting_for_runtime = self.bind_input_to_runtime_candidate(&record.input.id);
+        self.bind_input_to_runtime_candidate(&record.input.id);
         if let Some(options) = drive {
             self.driver.enable(options);
         }
         if let Some(run) = &self.active {
             let purpose = record.input.purpose;
-            let stop_turn = purpose == InputPurpose::Interrupt
-                || (purpose == InputPurpose::Message
-                    && !self.turn_admission_held()
-                    && self.has_pending_model_switch());
+            let stop_turn = purpose == InputPurpose::Interrupt;
             if stop_turn && !self.interrupt.is_closing() && self.stopping_turn.is_none() {
                 let turn_id = run.input.turn_id.clone();
                 let replaced_input = (purpose == InputPurpose::Interrupt)
@@ -423,8 +422,6 @@ impl Owner {
                 {
                     self.change_input(&id, InputState::Discarded, false)?;
                 }
-            } else if purpose == InputPurpose::Message && !waiting_for_runtime {
-                self.preempt_or_wake_active_run(&record.input.id, true);
             }
         }
         self.publish()?;

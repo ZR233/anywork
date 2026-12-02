@@ -263,8 +263,15 @@ mod tests {
                         NativeTurn {
                             input_id: id.into(),
                             content: vec![ContextContent::Text { text: text.into() }],
-                            model: configured_model(&route, &config, None, vec![], None)?,
-                            tools: StudioThreadTools::selected(store.clone(), vec![]),
+                            model: configured_model(&route, &config, None, None)?,
+                            tools: StudioThreadTools::selected(
+                                store.clone(),
+                                vec![
+                                    pl_tool::lua::LuaTool::new().registration()?,
+                                    crate::agent_host::tools::discovery()?,
+                                    pl_tool::task_control::register()?,
+                                ],
+                            ),
                             facts: vec![],
                         },
                         &CancellationToken::new(),
@@ -276,15 +283,22 @@ mod tests {
         }
         calls.close().await?;
         assert_eq!(*platform.0.lock().unwrap(), ["first reply", "next reply"]);
-        assert!(
-            provider
-                .finish()
-                .await?
-                .iter()
-                .filter(|request| request.accepted)
-                .count()
-                >= 2
+        let requests = provider.finish().await?;
+        assert_eq!(
+            requests.len(),
+            2,
+            "the cold duplicate must not call the model"
         );
+        for request in requests {
+            let mut tools: Vec<_> = request.body["tools"]
+                .as_array()
+                .expect("Native control declarations")
+                .iter()
+                .map(|tool| tool["name"].as_str().expect("control name"))
+                .collect();
+            tools.sort_unstable();
+            assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+        }
         assert!(session_dir.join("current.json").is_file());
         assert!(session_dir.join("history.sqlite").is_file());
         Ok(())

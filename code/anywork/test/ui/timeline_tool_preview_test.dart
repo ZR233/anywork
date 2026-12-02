@@ -322,6 +322,11 @@ void main() {
         reason: fixture.contract,
       );
       expect(
+        find.textContaining('task:stdin-preview'),
+        findsNothing,
+        reason: '${fixture.contract} 不应泄漏标准输入回执的内部任务标识',
+      );
+      expect(
         find.textContaining('task:preview-child'),
         findsNothing,
         reason: '${fixture.contract} 不应泄漏 wait result 的内部任务标识',

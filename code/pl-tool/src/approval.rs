@@ -110,7 +110,6 @@ fn requested_paths_for_tool(name: &str, arguments: &serde_json::Value) -> Vec<St
         return argument_path(arguments, "filePath").into_iter().collect();
     }
     match name {
-        "write_stdin" => Vec::new(),
         "view_image" => argument_path(arguments, "path").into_iter().collect(),
         "show_files" => {
             serde_json::from_value::<crate::file_display::ShowFilesInput>(arguments.clone())

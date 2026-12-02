@@ -1,11 +1,12 @@
 //! Instance-owned ACP Host MCP transport. Domain authority remains in StudioAgentHost.
 mod calls;
+mod evidence;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use any_agent::tool::task::ExecutionIdentity;
+use any_agent::{thread::task::TaskStatus, tool::task::ExecutionIdentity};
 use anyhow::{Context, Result};
 use axum::{Router, body::Body, middleware::Next, response::Response};
 use http::{Request, StatusCode, header::AUTHORIZATION};
@@ -20,7 +21,9 @@ use rmcp::transport::streamable_http_server::{
     SessionManager, StreamableHttpServerConfig, StreamableHttpService,
     session::local::LocalSessionManager,
 };
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use tokio_util::{
     sync::CancellationToken,
@@ -38,6 +41,245 @@ use calls::{CallRegistry, Disposition};
 
 const SERVER_NAME: &str = "anywork";
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
+const SPAWN_AGENT: &str = "anywork_spawn_agent";
+const WAIT_AGENT: &str = "anywork_wait_agent";
+const CLOSE_AGENT: &str = "anywork_close_agent";
+
+/// Read diagnostic facts from the complete, original task result.
+fn command_task_query_evidence(arguments: &Value, reply: &Value) -> Option<Value> {
+    let task = reply.get("task")?;
+    let task_id = task["taskId"].as_str().filter(|id| !id.is_empty())?;
+    let tool_id = task["toolId"].as_str()?;
+    if arguments["taskId"] != task_id
+        || !matches!(
+            tool_id,
+            pl_tool::exec::TOOL_EXEC | SPAWN_AGENT | WAIT_AGENT | CLOSE_AGENT
+        )
+    {
+        return None;
+    }
+    let status = TaskStatus::deserialize(&task["status"]).ok()?;
+    let archive_error_present = !reply["archiveError"].is_null();
+    let result = reply.get("result").and_then(|page| {
+        let content = page["content"].as_str()?;
+        let next_cursor = page.get("nextCursor")?;
+        if page["format"] != "pl.host.tool-result"
+            || page["version"] != 1
+            || !(next_cursor.is_null() || next_cursor.is_u64())
+        {
+            return None;
+        }
+        Some(json!({
+            "format": "pl.host.tool-result",
+            "version": 1,
+            "nextCursor": next_cursor,
+            "totalBytes": page["totalBytes"].as_u64()?,
+            "contentBytes": content.len(),
+        }))
+    });
+    let terminal = (|| {
+        let facts = result.as_ref()?;
+        let page = reply.get("result")?;
+        if archive_error_present
+            || arguments["resultCursor"] != 0
+            || !status.is_terminal()
+            || !facts["nextCursor"].is_null()
+            || facts["totalBytes"] != facts["contentBytes"]
+        {
+            return None;
+        }
+        let original: HostResult = serde_json::from_str(page["content"].as_str()?).ok()?;
+        if (status == TaskStatus::Succeeded) == original.is_error {
+            return None;
+        }
+        if tool_id == pl_tool::exec::TOOL_EXEC {
+            return command_terminal_evidence(task_id, &original);
+        }
+        let value = collaboration_evidence(tool_id, &original, None)?;
+        Some(json!({"isError": original.is_error, "value": value}))
+    })();
+    let mut task = json!({"taskId": task_id, "status": status});
+    if tool_id != pl_tool::exec::TOOL_EXEC {
+        task["toolId"] = json!(tool_id);
+    }
+    Some(json!({
+        "task": task,
+        "archiveErrorPresent": archive_error_present,
+        "result": result,
+        "terminal": terminal,
+    }))
+}
+
+fn command_terminal_evidence(task_id: &str, original: &HostResult) -> Option<Value> {
+    let process = pl_tool::command::ProcessResult::deserialize(original.result.data()?).ok()?;
+    if task_id != process.info.pid {
+        return None;
+    }
+    Some(json!({
+        "isError": original.is_error,
+        "pid": process.info.pid,
+        "domain": evidence::domain(&process.info.domain),
+        "status": process.info.status,
+        "code": process.info.code,
+        "signal": process.info.signal,
+        "cancelRequested": process.info.cancel_requested,
+        "errorCode": process.error.map(|error| error.code),
+    }))
+}
+
+fn collaboration_evidence(
+    tool_id: &str,
+    original: &HostResult,
+    arguments: Option<&Value>,
+) -> Option<Value> {
+    if original.is_error {
+        return None;
+    }
+    let data = original.result.data()?;
+    match tool_id {
+        SPAWN_AGENT => {
+            let profile_id = evidence::fixture_child_profile_id(&data["profileId"])?;
+            if arguments.is_some_and(|input| input["profileId"] != profile_id) {
+                return None;
+            }
+            Some(json!({
+                "agentId": data["agentId"].as_str()?,
+                "profileId": profile_id,
+                "messageAccepted": data["messageAccepted"].as_bool()?,
+                "messageSequence": nullable(&data["messageSequence"], Value::as_u64)?,
+            }))
+        }
+        WAIT_AGENT => {
+            let target = data["target"].as_str()?;
+            let current = data.get("current")?;
+            let reports = data["reports"].as_array()?;
+            if target.is_empty()
+                || arguments.is_some_and(|input| input["target"] != target)
+                || (!current.is_null() && current["id"] != target)
+                || (current.is_null() && !reports.is_empty())
+            {
+                return None;
+            }
+            let reports = reports
+                .iter()
+                .map(|report| {
+                    if report.get("target").is_some_and(|id| id != target) {
+                        return None;
+                    }
+                    wait_report_evidence(report, &current["lastCompleted"])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(json!({
+                "target": target,
+                "gap": data["gap"].as_bool()?,
+                "timedOut": data["timedOut"].as_bool()?,
+                "cursor": nullable(data.get("cursor")?, Value::as_str)?,
+                "reports": reports,
+                "current": nullable(current, wait_current_evidence)?,
+            }))
+        }
+        CLOSE_AGENT => evidence::close_agent_result(data, arguments),
+        _ => None,
+    }
+}
+
+fn nullable<'a, T>(
+    value: &'a Value,
+    read: impl FnOnce(&'a Value) -> Option<T>,
+) -> Option<Option<T>> {
+    if value.is_null() {
+        Some(None)
+    } else {
+        read(value).map(Some)
+    }
+}
+
+fn wait_run_evidence(run: &Value) -> Option<Value> {
+    Some(json!({
+        "instance": run["instance"].as_u64()?,
+        "sequence": run["sequence"].as_u64()?,
+    }))
+}
+
+fn wait_current_evidence(current: &Value) -> Option<Value> {
+    let host_mcp = nullable(&current["hostMcp"], |host| {
+        Some(json!({
+            "injected": host["injected"].as_bool()?,
+            "observedToolCalls": host["observedToolCalls"].as_u64()?,
+        }))
+    })?;
+    let last_completed = nullable(&current["lastCompleted"], |completed| {
+        Some(json!({
+            "run": wait_run_evidence(&completed["run"])?,
+            "completionSequence": completed["completionSequence"].as_u64()?,
+            "succeeded": result_branch(&completed["result"], "ok").is_some(),
+        }))
+    })?;
+    Some(json!({
+        "id": current["id"].as_str()?,
+        "parentId": nullable(&current["parentId"], Value::as_str)?,
+        "backend": pl_protocol::AgentBackendKind::deserialize(&current["backend"]).ok()?,
+        "activeRun": nullable(&current["activeRun"], wait_run_evidence)?,
+        "hostMcp": host_mcp,
+        "lastCompleted": last_completed,
+    }))
+}
+
+fn result_branch<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
+    let object = result.as_object()?;
+    let value = object.get(key)?;
+    (object.len() == 1 && value.is_object()).then_some(value)
+}
+
+fn wait_report_evidence(report: &Value, current: &Value) -> Option<Value> {
+    let summary = report["summary"].as_str();
+    let summary_matches = summary.is_some() && summary == current["summary"].as_str();
+    // ACP's original report serializes Rust Result. The current member uses lowercase tags.
+    let result_matches = [("Ok", "ok"), ("Err", "error")]
+        .into_iter()
+        .any(|(original, source)| {
+            result_branch(&report["result"], original)
+                .is_some_and(|value| result_branch(&current["result"], source) == Some(value))
+        });
+    Some(json!({
+        "generation": report["generation"].as_str()?,
+        "run": wait_run_evidence(&report["run"])?,
+        "completionSequence": report["completionSequence"].as_u64()?,
+        "truncated": report["truncated"].as_bool()?,
+        "summaryMatchesCurrent": summary_matches,
+        "resultMatchesCurrent": result_matches,
+        "summaryChildMarkerSha256": summary.and_then(child_marker_digest),
+    }))
+}
+
+fn child_marker_digest(summary: &str) -> Option<String> {
+    const PREFIX: &str = "ACP284LIVEOK";
+    const DIGITS: usize = 13;
+    const SUFFIX: &str = "B-child";
+    const MARKER_LEN: usize = PREFIX.len() + DIGITS + SUFFIX.len();
+    let in_token = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-');
+    let mut found = None;
+    for (start, _) in summary.match_indices(PREFIX) {
+        let end = start + MARKER_LEN;
+        let Some(marker) = summary.get(start..end) else {
+            continue;
+        };
+        if !marker.ends_with(SUFFIX)
+            || !marker.as_bytes()[PREFIX.len()..PREFIX.len() + DIGITS]
+                .iter()
+                .all(u8::is_ascii_digit)
+            || summary[..start].chars().next_back().is_some_and(in_token)
+            || summary[end..].chars().next().is_some_and(in_token)
+        {
+            continue;
+        }
+        if found.is_some_and(|previous| previous != marker) {
+            return None;
+        }
+        found = Some(marker);
+    }
+    found.map(|marker| hex::encode(Sha256::digest(marker)))
+}
 
 /// All references held by the protocol callback are weak with respect to its owner.
 pub(crate) async fn prepare_open(
@@ -184,7 +426,7 @@ async fn workspace_instructions(
          These host tools retain the real execution identity, permissions, captures and cleanup owner. \
          Do not infer business paths from host cwd or use local tools for an SSH workspace. \
          Use anywork_view_image for images when present. \
-         Use anywork_exec_command for directory listing, file reading, and search when enabled. \
+         Use anywork_exec for directory listing, file reading, and search when enabled. \
          Absent commands grant no execution capability. Accepted executions remain owned by this instance. \
          Use anywork_wait and anywork_get_tool_task to read results, not another prompt's automatic delivery. \
          Tool permissions are not an OS sandbox and cannot disable the external agent's own host tools.\n",
@@ -1554,12 +1796,17 @@ impl HostTools for Handler {
             call_id: crate::studio::ids::new_id("acp-call"),
             cancellation,
         };
-        // Normal calls retain no payload copy; this evidence is explicitly opt-in.
+        // The raw arguments move into dispatch. Only allowlisted facts reach the trace.
         let evidence = tracing::enabled!(
             target: "pl_studio_runtime::acp_host_call_evidence",
             tracing::Level::TRACE
         )
-        .then(|| (arguments.clone(), context.call_id.clone()));
+        .then(|| {
+            (
+                evidence::arguments(&request.tool_id, &arguments, continued),
+                context.call_id.clone(),
+            )
+        });
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
         // this transport boundary, rather than inlining them through rmcp's request poll
         // frames. This changes allocation, not operation ownership or cancellation.
@@ -1573,51 +1820,57 @@ impl HostTools for Handler {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(HostError::Closed),
         }?;
-        let evidence_result = match &outcome {
-            HostCallOutcome::Direct(result) => Some(result),
+        let (evidence_result, pending_task) = match &outcome {
+            HostCallOutcome::Direct(result) => (Some(result), None),
             HostCallOutcome::Accepted(call) => match &call.state {
                 HostCallState::Complete(result) | HostCallState::AwaitingInteraction(result) => {
-                    Some(result)
+                    (Some(result), None)
                 }
-                HostCallState::Cancelled { partial_result } => partial_result.as_ref(),
-                _ => None,
+                HostCallState::Cancelled { partial_result } => (partial_result.as_ref(), None),
+                HostCallState::Pending => (None, Some(call.call_id.as_str())),
+                HostCallState::Failed(_) => (None, None),
             },
         };
-        if let (Some((arguments, host_call_id)), Some(result)) = (evidence, evidence_result) {
-            let content_summary: Vec<_> = result
-                .result
-                .content()
+        if let Some((arguments, host_call_id)) = evidence
+            && (evidence_result.is_some() || pending_task.is_some())
+        {
+            let content_summary: Vec<_> = evidence_result
+                .map_or(&[][..], |result| result.result.content())
                 .iter()
                 .map(|content| match content {
                     HostContent::Text(text) => {
                         serde_json::json!({"contentType": "text", "bytes": text.len()})
                     }
-                    HostContent::Image { mime_type, .. } => {
-                        serde_json::json!({"contentType": "image", "mimeType": mime_type})
+                    HostContent::Image { .. } => {
+                        serde_json::json!({"contentType": "image"})
                     }
                 })
                 .collect();
-            let is_sensitive = continued
-                || matches!(
-                    request.tool_id.as_str(),
-                    "anywork_request_user_input"
-                        | "anywork_plan_transition"
-                        | "anywork_interaction_status"
-                        | "anywork_get_tool_task"
-                );
+            let data = pending_task.map_or_else(
+                || {
+                    evidence::data(
+                        &request.tool_id,
+                        self.caller.as_str(),
+                        &arguments,
+                        evidence_result?,
+                        continued,
+                    )
+                },
+                |task_id| Some(serde_json::json!({"taskId": task_id, "status": "running"})),
+            );
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
                     "kind": "acp_host_call_result",
-                    "version": 1,
+                    "version": evidence::VERSION,
                     "pid": std::process::id(),
                     "callerAgentId": self.caller.as_str(),
                     "hostCallId": host_call_id,
                     "toolId": request.tool_id,
                     "arguments": arguments,
-                    "data": if is_sensitive { None } else { result.result.data() },
+                    "data": data,
                     "content": content_summary,
-                    "isError": result.is_error,
+                    "isError": evidence_result.is_some_and(|result| result.is_error),
                 }),
                 "host_mcp_call_result"
             );
@@ -2003,6 +2256,458 @@ mod tests {
             .collect()
     }
 
+    fn check_private_text_absent(buffer: &EvidenceBuffer, sentinels: &[&str]) -> Result<()> {
+        let raw = String::from_utf8(buffer.0.lock().unwrap().clone())?;
+        ensure!(
+            sentinels.iter().all(|sentinel| !raw.contains(sentinel)),
+            "private text reached the original tracing output"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn command_query_evidence_reads_the_original_terminal_page_without_logging_its_body()
+    -> Result<()> {
+        let private_text = "private command output";
+        let task_id = "task:process-1";
+        let original = pl_studio_mcp::HostResult::json(
+            json!({
+                "pid": task_id,
+                "domain": "workspace",
+                "status": "failed",
+                "elapsedMs": 10,
+                "cancelRequested": true,
+                "code": null,
+                "signal": null,
+                "stdout": private_text,
+                "stderr": "",
+                "stdoutTruncated": false,
+                "stderrTruncated": false,
+                "error": {"code": "cancelled", "message": "private failure detail"},
+            }),
+            true,
+        );
+        let content = serde_json::to_string(&original)?;
+        let arguments = json!({"taskId": task_id, "resultCursor": 0});
+        let mut reply = json!({
+            "task": {"taskId": task_id, "status": "cancelled", "toolId": "exec"},
+            "result": {
+                "format": "pl.host.tool-result",
+                "version": 1,
+                "content": content,
+                "totalBytes": content.len(),
+                "nextCursor": null,
+            },
+        });
+        let evidence = super::command_task_query_evidence(&arguments, &reply)
+            .context("original command evidence")?;
+        assert_eq!(
+            evidence["terminal"],
+            json!({
+                "pid": task_id,
+                "isError": true,
+                "domain": "workspace",
+                "status": "failed",
+                "code": null,
+                "signal": null,
+                "cancelRequested": true,
+                "errorCode": "cancelled",
+            })
+        );
+        assert_eq!(evidence["archiveErrorPresent"], false);
+        assert_eq!(evidence["result"]["contentBytes"], content.len());
+        assert!(!evidence.to_string().contains(private_text));
+        assert!(!evidence.to_string().contains("private failure detail"));
+
+        reply["result"]["nextCursor"] = json!(content.len());
+        let incomplete = super::command_task_query_evidence(&arguments, &reply)
+            .context("partial command evidence")?;
+        assert!(incomplete["terminal"].is_null());
+        Ok(())
+    }
+
+    const CHILD_MARKER: &str = "ACP284LIVEOK1700000000000B-child";
+    const CHILD_MARKER_DIGEST: &str =
+        "30d25d5e8e5c2b802ff28901145c39a4f1d92a75f142fc3059a438eb41a5d3f2";
+    const PRIVATE_REPORT: &str = "私密 UNRELATED-TOKEN-PRIVATE";
+
+    fn wait_wire_result(summary: &str) -> Result<Value> {
+        use crate::thread_assembler::agent_wait::WaitAgentResult;
+
+        let run = json!({"instance": 7, "sequence": 3});
+        let result = json!({"stopReason": "end_turn", "_meta": {"private": PRIVATE_REPORT}});
+        Ok(serde_json::to_value(WaitAgentResult {
+            target: "child-agent".into(),
+            cursor: Some("cursor-original".into()),
+            reports: vec![json!({
+                "generation": "session-generation",
+                "run": run,
+                "completionSequence": 6,
+                "result": std::result::Result::<_, Value>::Ok(&result),
+                "summary": summary,
+                "truncated": false,
+            })],
+            current: json!({
+                "id": "child-agent",
+                "parentId": "parent-agent",
+                "backend": "acp",
+                "activeRun": null,
+                "hostMcp": {"injected": true, "observedToolCalls": 2},
+                "lastCompleted": {
+                    "run": run,
+                    "completionSequence": 6,
+                    "result": {"ok": result},
+                    "summary": summary,
+                    "truncated": false,
+                },
+                "deliveryError": PRIVATE_REPORT,
+            }),
+            timed_out: false,
+            gap: false,
+        })?)
+    }
+
+    fn collaboration_task_reply(tool: &str, original: &super::HostResult) -> Result<Value> {
+        use crate::studio::runtime::acp_workspace_tools::task_contract::{
+            QueryOutput, TaskStatusView, result_page,
+        };
+
+        let status = if original.is_error {
+            super::TaskStatus::Failed
+        } else {
+            super::TaskStatus::Succeeded
+        };
+        Ok(serde_json::to_value(QueryOutput {
+            task: TaskStatusView {
+                task_id: "acp-call-original".into(),
+                status,
+                tool_id: tool.into(),
+                cancel_requested: false,
+            },
+            result: Some(result_page(&serde_json::to_vec(original)?, 0)?),
+            transfer_progress: None,
+            archive_error: None,
+            output_repairs: Vec::new(),
+        })?)
+    }
+
+    #[test]
+    fn collaboration_evidence_projects_direct_and_archived_wire_results() -> Result<()> {
+        use pl_tool::collaboration::control::SpawnReceipt;
+
+        const FIXTURE_PROFILE: &str = "agy-live-acceptance-child";
+        let spawn = serde_json::to_value(SpawnReceipt {
+            agent_id: "child-agent".into(),
+            profile_id: FIXTURE_PROFILE.into(),
+            model: None,
+            delegation: Default::default(),
+            workspace: None,
+            message_accepted: true,
+            message_sequence: None,
+        })?;
+        assert!(spawn.get("messageSequence").is_none());
+        let mut other_spawn = spawn.clone();
+        other_spawn["profileId"] = json!(NON_FIXTURE_PROFILE_ID);
+        let run = json!({"instance": 7, "sequence": 3});
+        let cases = [
+            (
+                super::SPAWN_AGENT,
+                json!({"profileId": FIXTURE_PROFILE}),
+                spawn,
+                Some(json!({
+                    "agentId": "child-agent",
+                    "profileId": FIXTURE_PROFILE,
+                    "messageAccepted": true,
+                    "messageSequence": null,
+                })),
+            ),
+            (
+                super::SPAWN_AGENT,
+                json!({"profileId": NON_FIXTURE_PROFILE_ID}),
+                other_spawn,
+                None,
+            ),
+            (
+                super::WAIT_AGENT,
+                json!({"target": "child-agent"}),
+                wait_wire_result(&format!("{PRIVATE_REPORT}\nCompleted `{CHILD_MARKER}`."))?,
+                Some(json!({
+                    "target": "child-agent",
+                    "gap": false,
+                    "timedOut": false,
+                    "cursor": "cursor-original",
+                    "reports": [{
+                        "generation": "session-generation",
+                        "run": run,
+                        "completionSequence": 6,
+                        "truncated": false,
+                        "summaryMatchesCurrent": true,
+                        "resultMatchesCurrent": true,
+                        "summaryChildMarkerSha256": CHILD_MARKER_DIGEST,
+                    }],
+                    "current": {
+                        "id": "child-agent",
+                        "parentId": "parent-agent",
+                        "backend": "acp",
+                        "activeRun": null,
+                        "hostMcp": {"injected": true, "observedToolCalls": 2},
+                        "lastCompleted": {"run": run, "completionSequence": 6, "succeeded": true},
+                    },
+                })),
+            ),
+        ];
+        let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
+        for (tool, input, wire, expected) in cases {
+            let original = super::host_result(Ok(any_agent::tool::ToolOutput::json(wire)));
+            let reply = collaboration_task_reply(tool, &original)?;
+            let evidence = super::evidence::data(
+                "anywork_get_tool_task",
+                "caller",
+                &query,
+                &super::HostResult::json(reply, false),
+                false,
+            )
+            .context("archived collaboration evidence")?;
+            let content_bytes = serde_json::to_vec(&original)?.len();
+            assert_eq!(
+                evidence,
+                json!({
+                    "task": {"taskId": "acp-call-original", "toolId": tool, "status": "succeeded"},
+                    "archiveErrorPresent": false,
+                    "result": {
+                        "format": "pl.host.tool-result",
+                        "version": 1,
+                        "nextCursor": null,
+                        "totalBytes": content_bytes,
+                        "contentBytes": content_bytes,
+                    },
+                    "terminal": expected.as_ref().map(|value| json!({"isError": false, "value": value})),
+                })
+            );
+            assert_eq!(
+                super::evidence::data(tool, "caller", &input, &original, false),
+                expected
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn close_agent_evidence_projects_original_terminal_page_without_private_fields() -> Result<()> {
+        use pl_tool::collaboration::control::{
+            AgentCloseOutcome, AgentCloseResult, AgentWorktreeCleanup,
+        };
+
+        const CHILD: &str = "thread-abc-1";
+        let mut wire = serde_json::to_value(AgentCloseOutcome {
+            target: CHILD.into(),
+            agents: vec![AgentCloseResult {
+                agent_id: CHILD.into(),
+                execution_closed: true,
+                worktree_cleanup: AgentWorktreeCleanup::Removed {
+                    path: PRIVATE_REPORT.into(),
+                },
+            }],
+            error: None,
+        })?;
+        let expected = json!({
+            "target": CHILD,
+            "agents": [{"agentId": CHILD, "executionClosed": true}],
+            "errorPresent": false,
+        });
+        let tool = super::CLOSE_AGENT;
+        let input = json!({"target": CHILD});
+        let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
+        let original = super::HostResult::json(wire.clone(), false);
+        assert_eq!(
+            super::evidence::data(tool, "caller", &input, &original, false),
+            Some(expected.clone())
+        );
+        let wrong_target = json!({"target": "thread-abc-2"});
+        assert!(super::evidence::data(tool, "caller", &wrong_target, &original, false).is_none());
+        let mut reply = collaboration_task_reply(tool, &original)?;
+        let archived = super::command_task_query_evidence(&query, &reply)
+            .context("original close archive evidence")?;
+        assert_eq!(archived["task"]["toolId"], tool);
+        assert_eq!(
+            archived["terminal"],
+            json!({"isError": false, "value": expected})
+        );
+        assert!(!archived.to_string().contains(PRIVATE_REPORT));
+
+        reply["result"]["nextCursor"] = json!(1);
+        let partial = super::command_task_query_evidence(&query, &reply)
+            .context("partial close archive evidence")?;
+        assert!(partial["terminal"].is_null());
+
+        wire["error"] =
+            json!({"code": "close_incomplete", "message": PRIVATE_REPORT, "retryable": true});
+        let failed = super::HostResult::json(wire, true);
+        assert!(super::evidence::data(tool, "caller", &input, &failed, false).is_none());
+        let failed = collaboration_task_reply(tool, &failed)?;
+        let archived = super::command_task_query_evidence(&query, &failed)
+            .context("failed close archive metadata")?;
+        assert_eq!(archived["task"]["status"], "failed");
+        assert!(archived["terminal"].is_null());
+        assert!(!archived.to_string().contains(PRIVATE_REPORT));
+        Ok(())
+    }
+
+    #[test]
+    fn collaboration_evidence_rejects_unbound_incomplete_and_error_pages() -> Result<()> {
+        let tool = super::WAIT_AGENT;
+        let wire = wait_wire_result(PRIVATE_REPORT)?;
+        let original = super::HostResult::json(wire.clone(), false);
+        let reply = collaboration_task_reply(tool, &original)?;
+        let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
+
+        for (path, replacement) in [
+            ("/task/status", json!("running")),
+            ("/task/status", json!("failed")),
+            ("/task/toolId", json!(super::SPAWN_AGENT)),
+            ("/result/format", json!(PRIVATE_REPORT)),
+            ("/result/version", json!(2)),
+            ("/result/totalBytes", json!(1)),
+            ("/result/nextCursor", json!(10)),
+            ("/result/content", json!(PRIVATE_REPORT)),
+        ] {
+            let mut malformed = reply.clone();
+            *malformed.pointer_mut(path).context(path)? = replacement;
+            let evidence = super::command_task_query_evidence(&query, &malformed)
+                .with_context(|| format!("metadata at {path}"))?;
+            assert!(evidence["terminal"].is_null(), "{path}");
+            assert!(!evidence.to_string().contains(PRIVATE_REPORT), "{path}");
+        }
+        for (path, replacement) in [
+            ("/task/taskId", json!("different-task")),
+            ("/task/toolId", json!(PRIVATE_REPORT)),
+            ("/task/status", json!(PRIVATE_REPORT)),
+        ] {
+            let mut malformed = reply.clone();
+            *malformed.pointer_mut(path).context(path)? = replacement;
+            assert!(
+                super::command_task_query_evidence(&query, &malformed).is_none(),
+                "{path}"
+            );
+        }
+        let mut continuation = query.clone();
+        continuation["resultCursor"] = json!(1);
+        assert!(
+            super::command_task_query_evidence(&continuation, &reply)
+                .context("nonzero result cursor metadata")?["terminal"]
+                .is_null()
+        );
+        let mut archive_error = reply.clone();
+        archive_error["archiveError"] = json!(PRIVATE_REPORT);
+        let evidence = super::command_task_query_evidence(&query, &archive_error)
+            .context("archive error metadata")?;
+        assert_eq!(evidence["archiveErrorPresent"], true);
+        assert!(evidence["terminal"].is_null());
+        assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+
+        let oversized =
+            super::HostResult::json(wait_wire_result(&PRIVATE_REPORT.repeat(500))?, false);
+        let first_page = collaboration_task_reply(tool, &oversized)?;
+        assert!(first_page["result"]["nextCursor"].is_u64());
+        let evidence = super::command_task_query_evidence(&query, &first_page)
+            .context("actual truncated result metadata")?;
+        assert!(evidence["terminal"].is_null());
+        assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+
+        let failed = super::host_result(Err(any_agent::tool::opaque::ToolError::new(
+            std::io::Error::other(PRIVATE_REPORT),
+        )
+        .with_output(any_agent::tool::ToolOutput::json(wire))));
+        let failed_reply = collaboration_task_reply(tool, &failed)?;
+        let evidence = super::command_task_query_evidence(&query, &failed_reply)
+            .context("failed original result metadata")?;
+        assert_eq!(evidence["task"]["status"], "failed");
+        assert!(evidence["terminal"].is_null());
+        assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+        assert!(
+            super::evidence::data(
+                tool,
+                "caller",
+                &json!({"target": "child-agent"}),
+                &failed,
+                false
+            )
+            .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collaboration_evidence_checks_target_exact_matches_and_fixture_marker_boundaries()
+    -> Result<()> {
+        let tool = super::WAIT_AGENT;
+        let input = json!({"target": "child-agent"});
+        let summary = format!(
+            "{PRIVATE_REPORT} pre{CHILD_MARKER} {CHILD_MARKER}_suffix \
+             _{CHILD_MARKER} {CHILD_MARKER}-suffix 界{CHILD_MARKER} \
+             ACP284LIVEOK_1700000000000B-child ACP284LIVEOK170000000000B-child \
+             ACP284LIVEOK17000000000000B-child"
+        );
+        let mut wire = wait_wire_result(&summary)?;
+        wire["current"]["lastCompleted"]["summary"] = json!(format!("{summary} "));
+        wire["current"]["lastCompleted"]["result"]["ok"]["stopReason"] = json!("refusal");
+        for missing in [false, true] {
+            if missing {
+                for key in ["summary", "result"] {
+                    wire["reports"][0].as_object_mut().unwrap().remove(key);
+                    wire["current"]["lastCompleted"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(key);
+                }
+            }
+            let original = super::HostResult::json(wire.clone(), false);
+            let evidence = super::evidence::data(tool, "caller", &input, &original, false)
+                .context("redacted mismatched current result")?;
+            let report = &evidence["reports"][0];
+            assert_eq!(report["summaryMatchesCurrent"], false);
+            assert_eq!(report["resultMatchesCurrent"], false);
+            assert_eq!(report["summaryChildMarkerSha256"], Value::Null);
+            assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+        }
+        for path in ["/current/id", "/reports/0/target", "/target"] {
+            let mut invalid = wire.clone();
+            if path == "/reports/0/target" {
+                invalid["reports"][0]["target"] = json!("different-agent");
+            } else {
+                *invalid.pointer_mut(path).context(path)? = json!("different-agent");
+            }
+            let original = super::HostResult::json(invalid, false);
+            assert!(
+                super::evidence::data(tool, "caller", &input, &original, false).is_none(),
+                "{path}"
+            );
+        }
+        for (summary, expected) in [
+            (
+                format!("{CHILD_MARKER} {CHILD_MARKER}"),
+                json!(CHILD_MARKER_DIGEST),
+            ),
+            (
+                format!("{CHILD_MARKER} ACP284LIVEOK1700000000001B-child"),
+                Value::Null,
+            ),
+        ] {
+            let wire = wait_wire_result(&summary)?;
+            let evidence = super::evidence::data(
+                tool,
+                "caller",
+                &input,
+                &super::HostResult::json(wire, false),
+                false,
+            )
+            .context("single marker evidence")?;
+            assert_eq!(evidence["reports"][0]["summaryChildMarkerSha256"], expected);
+            assert!(!evidence.to_string().contains(CHILD_MARKER));
+        }
+        Ok(())
+    }
+
     fn check_evidence(
         record: &Value,
         caller: &str,
@@ -2012,7 +2717,10 @@ mod tests {
         is_error: bool,
     ) -> Result<()> {
         ensure!(record.as_object().context("evidence object")?.len() == 10);
-        ensure!(record["kind"] == "acp_host_call_result" && record["version"] == 1);
+        ensure!(
+            record["kind"] == "acp_host_call_result"
+                && record["version"] == super::evidence::VERSION
+        );
         ensure!(record["pid"] == std::process::id());
         ensure!(record["callerAgentId"] == caller);
         ensure!(
@@ -2401,15 +3109,18 @@ mod tests {
         .then_some(task)
     }
 
+    const PRIVATE_PROFILE_DESCRIPTION: &str = "SYNTHETIC-PRIVATE-PROFILE-DESCRIPTION";
+    const NON_FIXTURE_PROFILE_ID: &str = "acp-child";
+
     fn save_acp_child_profile(fixture: &Fixture) -> Result<()> {
         fixture.runtime.save_user_agent_profile(
             "save-http-acp-child".into(),
             None,
-            "acp-child",
+            NON_FIXTURE_PROFILE_ID,
             &crate::config::UserAgentProfile {
                 enabled: true,
                 display_name: "ACP child".into(),
-                description: "Ordinary ACP task".into(),
+                description: PRIVATE_PROFILE_DESCRIPTION.into(),
                 when_to_use: "External coding task".into(),
                 binding: crate::AgentBinding::Acp(crate::AcpAgentConfig {
                     account_id: "business-peer".into(),
@@ -2548,42 +3259,62 @@ mod tests {
     async fn native_transfer_uses_the_thread_factory_registration_and_authoritative_result()
     -> Result<()> {
         use any_agent::{
+            context::ContextContent,
             model::{
                 DynModelSession, ModelError, ModelRequest, ModelSession, ModelStepOutput,
                 ModelToolCall, PreparedModelCall,
             },
-            thread::{AgentHost, StepInput, ToolDispatch, ToolOutcome},
+            thread::{
+                AgentHost, ModelStepLimit, ToolOutcome, TurnInput, TurnOutcome, task::TaskKind,
+            },
         };
-        struct TransferModel(Value);
+        struct TransferModel(Option<Value>);
         impl ModelSession for TransferModel {
             async fn prepare(
                 &mut self,
                 request: ModelRequest,
             ) -> Result<PreparedModelCall, ModelError> {
-                assert!(
-                    request
-                        .tools
-                        .iter()
-                        .any(|tool| tool.tool_id == "transfer_file")
-                );
-                let arguments = any_agent::context::OpaquePayload::new(
-                    "application/json",
-                    1,
-                    self.0.to_string(),
-                )
-                .expect("valid input");
+                let mut tools: Vec<_> = request
+                    .tools
+                    .iter()
+                    .map(|tool| tool.tool_id.as_str())
+                    .collect();
+                tools.sort_unstable();
+                assert_eq!(tools, ["discover_tools", "run_code", "task"]);
+                let (tool_calls, content) = match self.0.take() {
+                    Some(args) => (
+                        vec![ModelToolCall {
+                            call_id: "transfer-program".into(),
+                            tool_id: "run_code".into(),
+                            arguments: any_agent::context::OpaquePayload::new(
+                                "application/json",
+                                1,
+                                json!({
+                                    "code": "return tools.transfer_file(args)",
+                                    "args": args,
+                                    "wakeIntervalMs": -1,
+                                })
+                                .to_string(),
+                            )
+                            .expect("valid input"),
+                            presentation_contract: None,
+                            rejection: None,
+                        }],
+                        vec![],
+                    ),
+                    None => (
+                        vec![],
+                        vec![ContextContent::Text {
+                            text: "Transfer finished".into(),
+                        }],
+                    ),
+                };
                 Ok(PreparedModelCall::new(async move {
                     Ok(ModelStepOutput {
                         attempt_id: request.attempt_id,
                         base_context_revision: request.context.revision,
-                        tool_calls: vec![ModelToolCall {
-                            call_id: "transfer".into(),
-                            tool_id: "transfer_file".into(),
-                            arguments,
-                            presentation_contract: None,
-                            rejection: None,
-                        }],
-                        content: vec![],
+                        tool_calls,
+                        content,
                         turn_action: Default::default(),
                         private_context: None,
                         usage: Default::default(),
@@ -2604,22 +3335,44 @@ mod tests {
             crate::studio::thread_factory::bind_native_transfer(
                 &mut registrations, binding, any_agent::tool::opaque::ToolAuthorization::unique(),
             )?;
-            let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(json!({
+            registrations.push(pl_tool::lua::LuaTool::new().registration()?);
+            registrations.push(any_agent::control::discover_tools::register()?);
+            registrations.push(any_agent::control::task_control::register()?);
+            let host = AgentHost::start(h.target.thread_id.clone(), DynModelSession::new(TransferModel(Some(json!({
                 "action": "start", "source": {"kind":"attached_source", "authorization_id":id},
                 "destination": {"domain":"workspace", "path":"native-delivery.txt"},
-            }))))?;
+            })))))?;
             let outcome = async {
                 host.register_tools(registrations).await?;
-                host.step(StepInput { turn_id: "native-transfer".into(), attempt_id: "start".into(), content: vec![],
-                    cancellation: CancellationToken::new() }).await?;
-                let value = match host.execute_tool("transfer".into(), CancellationToken::new()).await? {
-                    ToolDispatch::Completed(result) => result.data().cloned().context("Native transfer receipt")?,
-                    ToolDispatch::Running(task) => {
-                        let result = host.wait_task(&task.id, CancellationToken::new()).await?;
-                        ensure!(matches!(result.outcome, ToolOutcome::Succeeded), "Native transfer failed: {:?}", result.outcome);
-                        result.output.data().cloned().context("Native transfer receipt")?
-                    }
+                let turn = host.run_turn(TurnInput {
+                    turn_id: "native-transfer".into(),
+                    attempt_prefix: "start".into(),
+                    content: vec![ContextContent::Text { text: "Transfer the authorized file".into() }],
+                    max_model_steps: ModelStepLimit::Limited(std::num::NonZeroU32::new(3).unwrap()),
+                    cancellation: CancellationToken::new(),
+                }).await?;
+                ensure!(turn.outcome == TurnOutcome::Completed && turn.model_steps == 2);
+                let snapshot = host.snapshot();
+                let tasks = || snapshot.tasks.values().chain(snapshot.terminal_tasks.iter());
+                let program = tasks().find(|task| task.kind == TaskKind::Program)
+                    .context("Native transfer program")?;
+                let receipts = crate::test_fixture_program_evidence::program_receipts(&snapshot.context);
+                let [(call, receipt)] = receipts.as_slice() else {
+                    anyhow::bail!("expected one Native transfer Program receipt");
                 };
+                ensure!(*call == "transfer-program" && receipt["id"] == program.id);
+                let reports = crate::test_fixture_program_evidence::program_reports(&snapshot.context);
+                let [report] = reports.as_slice() else {
+                    anyhow::bail!("expected one Native transfer Program completion");
+                };
+                ensure!(report.source_id == program.id && report.event["id"] == program.id);
+                ensure!(!report.content.is_empty());
+                let transfer = tasks().find(|task| {
+                    task.tool_id == "transfer_file" && task.origin_program_id.as_deref() == Some(program.id.as_str())
+                }).context("Transfer invocation owned by the program")?;
+                let result = host.wait_task(&transfer.id, CancellationToken::new()).await?;
+                ensure!(matches!(result.outcome, ToolOutcome::Succeeded), "Native transfer failed: {:?}", result.outcome);
+                let value = result.output.data().context("Native transfer receipt")?;
                 ensure!(value["bytes"] == bytes.len().to_string());
                 ensure!(tokio::fs::read(h.root.join("native-delivery.txt")).await? == bytes);
                 Ok::<_, anyhow::Error>(())
@@ -3493,12 +4246,13 @@ mod tests {
             let config = h.config.clone();
             let catalog = peer.request("tools/list", json!({})).await?;
             let catalog = catalog["result"]["tools"].as_array().context("catalog")?;
-            ensure!(catalog.iter().any(|tool| tool["name"] == "anywork_exec_command"));
+            ensure!(catalog.iter().any(|tool| tool["name"] == "anywork_exec"));
             ensure!(!catalog.iter().any(|tool| {
                 matches!(
                     tool["name"].as_str(),
                     Some(
-                        "anywork_exec"
+                        "anywork_exec_command"
+                            | "anywork_write_stdin"
                             | "anywork_run_code"
                             | "anywork_sleep"
                             | "anywork_read_text_file"
@@ -3513,7 +4267,7 @@ mod tests {
             }));
             let patch = catalog.iter().find(|tool| tool["name"] == "anywork_apply_patch").context("patch declaration")?;
             ensure!(patch["inputSchema"]["properties"]["input"]["type"] == "string");
-            let command = peer.completed_tool("anywork_exec_command", json!({"domain":"host", "command":"touch unexpected-host-command"})).await?;
+            let command = peer.completed_tool("anywork_exec", json!({"domain":"host", "command":"touch unexpected-host-command"})).await?;
             ensure!(command.is_error && !h.root.join("unexpected-host-command").exists());
             let patch = peer.completed_tool("anywork_apply_patch", json!({"input":"*** Begin Patch\n*** Domain: host\n*** Add File: unexpected-host-patch\n+wrong target\n*** End Patch"})).await?;
             ensure!(patch.is_error && !h.root.join("unexpected-host-patch").exists());
@@ -3536,7 +4290,7 @@ mod tests {
             file_config.runtime.tool_capabilities.git = false;
             file_config.runtime.permission_mode = crate::approval::PermissionMode::FullAccess;
             let mut files_peer = h.start(&file_config, h.binding.clone()).await?;
-            let denied = files_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"false"}})).await?;
+            let denied = files_peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"false"}})).await?;
             ensure!(denied["error"]["code"] == -32602);
             let host_target = h.fixture.home.path().join("outside/full-access-forbidden");
             let denied = files_peer.completed_tool("anywork_apply_patch", json!({"input":format!("*** Begin Patch\n*** Domain: host\n*** Add File: {}\n+bad\n*** End Patch", host_target.display())})).await?;
@@ -3554,6 +4308,17 @@ mod tests {
 
     #[tokio::test]
     async fn ssh_workspace_mcp_isolates_owned_tasks_and_retains_command_output() -> Result<()> {
+        use any_agent::context::ResourceReader;
+
+        const PRIVATE_COMMAND: &str = "SYNTHETIC-PRIVATE-COMMAND";
+        const PRIVATE_STDIN: &str = "SYNTHETIC-PRIVATE-STDIN";
+        const PRIVATE_PATCH: &str = "SYNTHETIC-PRIVATE-PATCH";
+        let evidence = EvidenceBuffer::default();
+        let _baseline = capture_evidence(evidence.clone(), "warn");
+        let _capture = capture_evidence(
+            evidence.clone(),
+            "warn,pl_studio_runtime::acp_host_call_evidence=trace",
+        );
         with_ssh_workspace(|h| Box::pin(async move {
             let mut peer = h.start_default().await?;
             let catalog = peer.request("tools/list", json!({})).await?;
@@ -3561,6 +4326,13 @@ mod tests {
             let declared = |name: &str| -> Result<&Value> {
                 tools.iter().find(|tool| tool["name"] == name).context("declared task tool")
             };
+            let exec = &declared("anywork_exec")?["inputSchema"];
+            let fields = exec["properties"].as_object().context("command root fields")?;
+            for name in ["command", "cwd", "interactive", "action", "pid", "data"] {
+                ensure!(fields.contains_key(name), "missing ACP command field {name}");
+            }
+            ensure!(fields["action"]["enum"] == json!(["write", "close"]));
+            ensure!(exec["oneOf"].is_null() && exec["anyOf"].is_null());
             let wait_schemas = &declared("anywork_wait")?["outputSchema"]["properties"]["result"]["anyOf"];
             let wait_schema = &wait_schemas[0];
             ensure!(wait_schema["required"] == json!(["tasks", "timedOut"]), "ACP wait declared Native readiness: {wait_schema}");
@@ -3572,10 +4344,16 @@ mod tests {
             ensure!(declared("anywork_get_tool_task")?["description"].as_str().context("query description")?.contains("result.data.value"));
             let empty_wait = peer.completed_value("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
             ensure!(empty_wait == json!({"tasks":[],"timedOut":true}));
+            let invalid_command = peer.completed_tool("anywork_exec", json!({
+                "command":"printf forbidden > mixed-command",
+                "action":"close",
+                "pid":"unallocated-process",
+            })).await?;
+            ensure!(invalid_command.is_error && !h.root.join("mixed-command").exists());
             let mut files_peer = h.start_default().await?;
             let command = peer.request("tools/call", json!({
-                "name":"anywork_exec_command",
-                "arguments":{"command":"printf ready; cat; printf done","interactive":true}
+                "name":"anywork_exec",
+                "arguments":{"command":format!("printf {PRIVATE_COMMAND}; cat; printf done"),"interactive":true}
             })).await?;
             let task = legacy_pending_task(&command["result"])
                 .context("interactive command did not return a running receipt")?
@@ -3584,17 +4362,44 @@ mod tests {
             ensure!(status_only["task"]["taskId"] == task && status_only.get("result").is_none());
             let foreign = files_peer.request("tools/call", json!({"name":"anywork_get_tool_task","arguments":{"taskId":task,"resultCursor":0}})).await?;
             ensure!(foreign["result"]["isError"] == true, "another task owner accepted an original receipt from this instance");
-            let mut input = peer.tool("anywork_write_stdin", json!({"taskId":task,"chars":"input\n","closeStdin":true})).await?;
-            if input["status"] == "running" {
-                let input_task = input["taskId"].as_str().context("stdin operation receipt")?.to_owned();
-                input = peer.task_result(&input_task).await?;
-            }
-            ensure!(input["targetTaskId"] == task && input["inputReceipt"]["acceptedBytes"] == 6, "stdin did not use the real exec receipt: {input}");
+            let wrong = files_peer.completed_tool("anywork_exec", json!({"action":"write","pid":task,"data":"do-not-send"})).await?;
+            ensure!(wrong.is_error, "foreign task stdin succeeded");
+            let input = peer.completed_value("anywork_exec", json!({"action":"write","pid":task,"data":format!("{PRIVATE_STDIN}\n")})).await?;
+            ensure!(input["writtenBytes"] == PRIVATE_STDIN.len() + 1, "stdin did not accept the full input");
+            let close = peer.completed_value("anywork_exec", json!({"action":"close","pid":task})).await?;
+            ensure!(close["closed"] == true);
             let result = peer.task_result(&task).await?;
-            ensure!(result["stdout"].as_str().context("stdout")?.contains("readyinput\ndone"));
+            ensure!(result["pid"] == task && result["stdout"] == format!("{PRIVATE_COMMAND}{PRIVATE_STDIN}\ndone") && result["code"] == 0);
+            let patch = peer.completed_value("anywork_apply_patch", json!({
+                "input":format!("*** Begin Patch\n*** Add File: {PRIVATE_PATCH}\n+synthetic\n*** End Patch"),
+            })).await?;
+            ensure!(patch["changedFiles"] == json!([PRIVATE_PATCH]));
+            let records = evidence_records(&evidence)?;
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_exec"
+                    && row["arguments"] == json!({"interactive":true})
+                    && row["data"] == json!({"taskId":task,"status":"running"})
+            ));
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_exec"
+                    && row["arguments"] == json!({"action":"write","pid":task,"stdinBytes":PRIVATE_STDIN.len() + 1})
+                    && row["data"] == json!({"writtenBytes":PRIVATE_STDIN.len() + 1})
+            ));
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_get_tool_task"
+                    && row["arguments"] == json!({"taskId":task,"resultCursor":0})
+                    && row["data"]["terminal"]["pid"] == task
+                    && row["data"]["terminal"]["status"] == "exited"
+            ));
+            ensure!(records.iter().any(|row|
+                row["toolId"] == "anywork_apply_patch"
+                    && row["arguments"] == json!({})
+                    && row["data"].is_null()
+            ));
+            check_private_text_absent(&evidence, &[PRIVATE_COMMAND, PRIVATE_STDIN, PRIVATE_PATCH])?;
             let same = json!({"command":"printf 'run\\n' >> identical-runs; cat","interactive":true});
-            peer.discard_tool_response("anywork_exec_command", same.clone()).await?;
-            let second = peer.tool("anywork_exec_command", same).await?;
+            peer.discard_tool_response("anywork_exec", same.clone()).await?;
+            let second = peer.tool("anywork_exec", same).await?;
             let second = second["taskId"].as_str().context("second identical command")?;
             let unfiltered = peer.tool("anywork_list_tool_tasks", json!({})).await?;
             let receipt = unfiltered
@@ -3605,7 +4410,7 @@ mod tests {
                 .context("original receipt for the second identical command")?;
             let tool_id = receipt["toolId"].as_str().context("receipt tool ID")?;
             let listed = peer.tool("anywork_list_tool_tasks", json!({"toolId":tool_id})).await?;
-            let catalog_filter = peer.tool("anywork_list_tool_tasks", json!({"toolId":"anywork_exec_command"})).await?;
+            let catalog_filter = peer.tool("anywork_list_tool_tasks", json!({"toolId":"anywork_exec"})).await?;
             ensure!(listed == catalog_filter, "receipt and catalog tool IDs select different commands");
             let running = listed.as_array().context("command candidates")?.iter()
                 .filter(|task| task["status"] == "running")
@@ -3613,22 +4418,26 @@ mod tests {
                 .collect::<Result<Vec<_>>>()?;
             ensure!(running.len() == 2 && running.contains(&second));
             for id in running {
-                peer.completed_value("anywork_write_stdin", json!({"taskId":id,"chars":"","closeStdin":true})).await?;
+                let closed = peer.completed_value("anywork_exec", json!({"action":"close","pid":id})).await?;
+                ensure!(closed["closed"] == true);
                 peer.task_result(id).await?;
             }
             ensure!(tokio::fs::read_to_string(h.root.join("identical-runs")).await? == "run\nrun\n");
-            let wrong = peer.completed_tool("anywork_write_stdin", json!({"taskId":"task:foreign-instance","chars":"do-not-send"})).await?;
-            ensure!(wrong.is_error, "foreign task stdin succeeded");
 
-            let mut output = peer.tool("anywork_exec_command", json!({"command":"head -c 70000 /dev/zero | tr '\\0' x","maxOutputChars":64})).await?;
-            if output["status"] == "running" {
-                let task = output["taskId"].as_str().context("output command receipt")?.to_owned();
-                output = peer.task_result(&task).await?;
-            }
-            ensure!(output["stdoutWasTruncated"] == true && output["stdout"].as_str().context("preview")?.len() <= 64, "unexpected output preview: {output}");
-            let capture = output["stdoutFile"].as_str().context("capture path")?;
-            ensure!(tokio::fs::metadata(h.root.join(capture)).await?.len() == 70000);
-            let cancelled = peer.tool("anywork_exec_command", json!({"command":"cat","interactive":true})).await?;
+            let output = peer.completed_value("anywork_exec", json!({"command":"head -c 70000 /dev/zero | tr '\\0' x","maxOutputBytes":64})).await?;
+            ensure!(output["stdoutTruncated"] == true && output["stdout"].as_str().context("preview")?.len() <= 64, "unexpected output preview: {output}");
+            let expected = vec![b'x'; 70_000];
+            let capture = any_agent::context::ResourceReference::new(
+                output["stdoutRef"].as_str().context("retained stdout reference")?.into(),
+                any_agent::context::content_hash(&expected),
+                expected.len() as u64,
+                "application/octet-stream".into(),
+            )?;
+            let store = crate::resource_store::FileResourceStore::new(
+                h.fixture.runtime.store.session_resources_dir(&h.target.thread_id)?,
+            );
+            ensure!(store.read(capture, CancellationToken::new()).await?.as_ref() == expected);
+            let cancelled = peer.tool("anywork_exec", json!({"command":"cat","interactive":true})).await?;
             let cancelled = cancelled["taskId"].as_str().context("cancellable receipt")?;
             peer.tool("anywork_cancel_tool_task", json!({"taskId":cancelled})).await?;
             let ready = peer.completed_value("anywork_wait", json!({"taskIds":[cancelled],"timeoutMs":30000})).await?;
@@ -3647,7 +4456,7 @@ mod tests {
             let mut request_peer = peer.clone();
             peer.next_id += 1;
             let pending = tokio::spawn(async move {
-                request_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"printf accepted > started; while test ! -e release; do sleep 0.01; done; printf completed > completed"}})).await
+                request_peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"printf accepted > started; while test ! -e release; do sleep 0.01; done; printf completed > completed"}})).await
             });
             tokio::time::timeout(Duration::from_secs(5), async {
                 while !h.root.join("started").exists() { tokio::task::yield_now().await; }
@@ -3680,11 +4489,14 @@ mod tests {
             };
             let mut failed_peer = h.start(&config, binding).await?;
             let failing = h.services.last().context("failing workspace tools")?.1.clone();
-            let response = failed_peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"printf once >> mutation-count; printf archive-output"}})).await?;
+            let response = failed_peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"printf once >> mutation-count; printf archive-output"}})).await?;
             ensure!(response["error"].is_null(), "MCP protocol failure: {response}");
             let result = &response["result"];
             let receipt = &result["structuredContent"]["result"];
-            let failed_task = receipt["taskId"].as_str().context("original task receipt")?;
+            let failed_task = receipt["taskId"]
+                .as_str()
+                .or_else(|| receipt["pid"].as_str())
+                .context("original pending task ID or terminal process PID")?;
             if receipt["status"] == "running" {
                 ensure!(result["isError"] != true, "running tool reported failure: {response}");
                 failed_peer.completed_value("anywork_wait", json!({"taskIds":[failed_task],"timeoutMs":30000})).await?;
@@ -3720,7 +4532,7 @@ mod tests {
             let mut peer = h.start_with_timeout(&config, binding, Duration::from_secs(30)).await?;
             let owner = h.services.last().context("workspace owner")?.1.clone();
             let observed = async {
-                let valued = peer.request("tools/call", json!({"name":"anywork_exec_command","arguments":{"command":"printf once >> archive-value-count; printf original-output"}})).await?;
+                let valued = peer.request("tools/call", json!({"name":"anywork_exec","arguments":{"command":"printf once >> archive-value-count; printf original-output"}})).await?;
                 ensure!(valued["error"].is_null());
                 let value = &valued["result"];
                 ensure!(value["isError"] == true);
@@ -3728,7 +4540,8 @@ mod tests {
                 ensure!(data["stdout"] == "original-output" && data.get("output").is_none() && data.get("details").is_none(), "archive failure replaced author data: {valued}");
                 let content = value["content"].as_array().context("valued content")?;
                 ensure!(content.iter().any(|part| part["text"].as_str().is_some_and(|text| text.contains("original-output"))));
-                ensure!(content.last().and_then(|part| part["text"].as_str()).is_some_and(|text| text.contains("Result archive failed") && text.contains(data["taskId"].as_str().unwrap_or("missing-task"))));
+                let pid = data["pid"].as_str().context("original process PID")?;
+                ensure!(content.last().and_then(|part| part["text"].as_str()).is_some_and(|text| text.contains("Result archive failed") && text.contains(pid)));
 
                 // A domain-rejected git call fails without producing a program value, preserving absence on archive failure.
                 let absent = peer.request("tools/call", json!({"name":"anywork_git_branch","arguments":{"action":"create","name":""}})).await?;
@@ -3794,7 +4607,7 @@ mod tests {
             peer.initialize().await?;
             let task = peer
                 .tool(
-                    "anywork_exec_command",
+                    "anywork_exec",
                     json!({"command":"printf '%s' $$ > owned-command-pid; cat","interactive":true}),
                 )
                 .await?;
@@ -3998,6 +4811,15 @@ mod tests {
                 !profiles.is_error && profiles.result.data().is_some_and(Value::is_object),
                 "profile domain query failed"
             );
+            ensure!(
+                profiles
+                    .result
+                    .data()
+                    .context("profile data")?
+                    .to_string()
+                    .contains(PRIVATE_PROFILE_DESCRIPTION),
+                "formal response lost the original profile description"
+            );
             let records = evidence_records(&evidence)?;
             ensure!(
                 records.len() == 1,
@@ -4008,15 +4830,16 @@ mod tests {
                 &open.target.agent_id,
                 "anywork_list_agent_profiles",
                 &json!({}),
-                profiles.result.data().context("profile data")?,
+                &Value::Null,
                 profiles.is_error,
             )?;
+            const PRIVATE_INPUT: &str = "SYNTHETIC-IPC-PRIVATE-INPUT";
             let forged = json!({
                 "callerAgentId":"forged-caller",
                 "hostCallId":"forged-host-call",
                 "requestId":"forged-mcp-request",
                 "toolCallId":"forged-acp-tool",
-                "nested":{"text":"first\n第二行","items":[1,true,null]}
+                "nested":{"text":PRIVATE_INPUT,"items":[1,true,null]}
             });
             let failed = ipc
                 .invoke(
@@ -4034,6 +4857,7 @@ mod tests {
                 "invalid original domain arguments unexpectedly succeeded"
             );
             let records = evidence_records(&evidence)?;
+            check_private_text_absent(&evidence, &[PRIVATE_INPUT, PRIVATE_PROFILE_DESCRIPTION])?;
             ensure!(
                 records.len() == 2,
                 "two enabled IPC calls must emit two records"
@@ -4042,8 +4866,8 @@ mod tests {
                 &records[1],
                 &open.target.agent_id,
                 "anywork_list_agents",
-                &forged,
-                failed.result.data().unwrap_or(&Value::Null),
+                &json!({}),
+                &Value::Null,
                 failed.is_error,
             )?;
             ensure!(records[0]["hostCallId"] != records[1]["hostCallId"]);
@@ -4253,7 +5077,7 @@ mod tests {
                 &target.agent_id,
                 "anywork_list_agent_profiles",
                 &json!({}),
-                &profiles["result"]["structuredContent"]["result"],
+                &Value::Null,
                 false,
             )?;
 
@@ -4600,7 +5424,7 @@ mod tests {
                     pre_updates: Vec::new(),
                     tool_call: build_tool_call(
                         "title is not a tool identity",
-                        "anywork_anywork_exec_command",
+                        "anywork_anywork_exec",
                         None,
                         None,
                     ),
@@ -4947,7 +5771,7 @@ mod tests {
             legacy.initialize().await?;
 
             let sent = legacy.request("tools/call", json!({
-                "name":"anywork_exec_command",
+                "name":"anywork_exec",
                 "arguments":{"command":"printf 'once\\n' >> cold-task-side-effect.txt && printf archived-marker"}
             })).await?;
             let old_id = sent["result"]["_meta"]["io.anywork/taskId"].as_str()
@@ -5007,7 +5831,7 @@ mod tests {
             let mut foreign = HttpMcp::from_definition(definition)?;
             foreign.initialize().await?;
             let sent = foreign.request("tools/call", json!({
-                "name":"anywork_exec_command",
+                "name":"anywork_exec",
                 "arguments":{"command":"printf foreign-marker"}
             })).await?;
             let foreign_id = sent["result"]["_meta"]["io.anywork/taskId"].as_str()
@@ -5448,6 +6272,14 @@ mod tests {
     async fn http_spawn_wait_cancellation_and_service_close_preserve_child_run() -> Result<()> {
         use std::time::Duration;
 
+        const PRIVATE_SPAWN_MESSAGE: &str = "SYNTHETIC-PRIVATE-SPAWN-MESSAGE";
+        const PRIVATE_SPAWN_SUMMARY: &str = "SYNTHETIC-PRIVATE-SPAWN-SUMMARY";
+        let evidence = EvidenceBuffer::default();
+        let _baseline = capture_evidence(evidence.clone(), "warn");
+        let _capture = capture_evidence(
+            evidence.clone(),
+            "warn,pl_studio_runtime::acp_host_call_evidence=trace",
+        );
         let fixture = Fixture::new("prompt-hold").await?;
         let mut root_target = None;
         let mut host_service = None;
@@ -5506,23 +6338,70 @@ mod tests {
                 .as_array()
                 .context("Profile-specific input branches")?
                 .iter()
-                .find(|branch| branch["properties"]["profileId"]["const"] == "acp-child")
+                .find(|branch| branch["properties"]["profileId"]["const"] == NON_FIXTURE_PROFILE_ID)
                 .context("ACP child Profile branch")?;
             assert!(schema["properties"].get("acpConfig").is_some());
             assert!(child["properties"].get("acpConfig").is_none());
             assert!(child["properties"].get("message").is_none());
             assert!(child["properties"].get("taskSummary").is_none());
 
-            let spawned = client
-                .completed_value(
-                    "anywork_spawn_agent",
-                    json!({
-                        "profileId": "acp-child",
-                        "taskSummary": "Complete the held ACP task",
-                        "message": "Run the held task"
-                    }),
+            let spawn_gate = owner.agent_operation(&open.target.thread_id).await;
+            let reply = client
+                .request(
+                    "tools/call",
+                    json!({"name": "anywork_spawn_agent", "arguments": {
+                        "profileId": NON_FIXTURE_PROFILE_ID,
+                        "taskSummary": PRIVATE_SPAWN_SUMMARY,
+                        "message": PRIVATE_SPAWN_MESSAGE,
+                    }}),
                 )
                 .await?;
+            drop(spawn_gate);
+            let spawn_task = legacy_pending_task(&reply["result"])
+                .context("gated spawn did not return its original pending receipt")?;
+            let spawned = client.task_result(spawn_task).await?;
+            ensure!(
+                spawned["profileId"] == NON_FIXTURE_PROFILE_ID
+                    && spawned["messageAccepted"] == true,
+                "formal archive must retain the selected Profile ID"
+            );
+            check_private_text_absent(
+                &evidence,
+                &[PRIVATE_SPAWN_MESSAGE, PRIVATE_SPAWN_SUMMARY, NON_FIXTURE_PROFILE_ID],
+            )?;
+            let records = evidence_records(&evidence)?;
+            let mut spawn_records = records
+                .iter()
+                .filter(|row| row["toolId"] == "anywork_spawn_agent");
+            let record = spawn_records.next().context("original spawn trace")?;
+            ensure!(spawn_records.next().is_none());
+            ensure!(record["data"] == json!({"taskId":spawn_task,"status":"running"}));
+            ensure!(
+                record["arguments"]
+                    == json!({
+                        "hasNonAcpOptions": false,
+                        "messageBytes": PRIVATE_SPAWN_MESSAGE.len(),
+                        "taskSummaryBytes": PRIVATE_SPAWN_SUMMARY.len(),
+                    })
+            );
+            let query = records
+                .iter()
+                .find(|row| {
+                    row["toolId"] == "anywork_get_tool_task"
+                        && row["arguments"] == json!({"taskId": spawn_task, "resultCursor": 0})
+                })
+                .context("original spawn archive read trace")?;
+            let facts = &query["data"];
+            let page = &facts["result"];
+            ensure!(facts["task"] == json!({
+                "taskId": spawn_task, "toolId": "anywork_spawn_agent", "status": "succeeded",
+            }));
+            ensure!(facts["archiveErrorPresent"] == false);
+            ensure!(page["format"] == "pl.host.tool-result" && page["version"] == 1);
+            ensure!(page.get("nextCursor") == Some(&Value::Null));
+            ensure!(page["contentBytes"].as_u64().is_some_and(|bytes| bytes > 0)
+                && page["totalBytes"] == page["contentBytes"]);
+            ensure!(facts.get("terminal") == Some(&Value::Null));
             let child_id = spawned["agentId"]
                 .as_str()
                 .context("spawn result agent id")?

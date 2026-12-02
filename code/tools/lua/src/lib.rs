@@ -1,26 +1,38 @@
 //! Bounded Lua orchestration. Hosts retain all tool admission and side-effect ownership.
 mod forwarding;
+mod input;
+mod process;
+#[cfg(test)]
+mod tests;
+
+pub use input::{DEFAULT_WAKE_INTERVAL_MS, ExecInput, ValidatedRunCodeInput};
+pub use process::{ProcessCall, ProcessError, ProcessOutput, ReadEncoding};
 
 use forwarding::Forwarding;
 use futures::{StreamExt, stream::FuturesUnordered};
 use mlua::{Function, HookTriggers, Lua, LuaSerdeExt, StdLib, Value, VmState};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, HashSet},
-    future::Future,
+    collections::HashSet,
+    future::{Future, poll_fn},
+    ops::Range,
     sync::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 pub const TOOL_RUN_CODE: &str = "run_code";
 pub const MAX_CAPTURE_BYTES: usize = 16 * 1024 * 1024;
 pub const DEFAULT_MODEL_OUTPUT_BYTES: usize = 32 * 1024;
+const MAX_LIVE_PREVIEW_BYTES: usize = 4096;
 const COMMAND_EXAMPLE: &str =
-    r#"{"code":"return tools.exec_command(args)","args":{"command":"pwd"}}"#;
+    r#"{"code":"return proc.wait(tools.exec(args))","args":{"command":"pwd"}}"#;
+const HOOK_INSTRUCTIONS: u32 = 10_000;
+const MAX_INSTRUCTION_HOOKS: usize = 10_000;
 
 struct AdmissionPause(Arc<AtomicUsize>);
 impl AdmissionPause {
@@ -37,30 +49,6 @@ impl Drop for AdmissionPause {
 
 async fn invoke_function(index: usize, function: Function) -> (usize, mlua::Result<Value>) {
     (index, function.call_async::<Value>(()).await)
-}
-
-#[pl_agent_tool::tool_args]
-#[derive(Clone)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExecInput {
-    /// Lua 5.4 program. Pass structured inputs in `args` and use `print` or `return` for model output.
-    pub code: String,
-    /// JSON object exposed as `args` (default {}), `args_json` (raw object text), and
-    /// `raw_args.<key>` (raw JSON text of each field).
-    #[serde(default)]
-    pub args: serde_json::Map<String, serde_json::Value>,
-    /// Return a task receipt immediately and let this program continue in the background.
-    #[serde(default)]
-    pub background: bool,
-    /// Positive total execution deadline in milliseconds, including child waits (default 120000).
-    /// Expiry cancels the program and its children. Background delivery is automatic;
-    /// this is not a foreground wait or yield setting.
-    #[serde(default)]
-    pub timeout_ms: Option<u64>,
-    /// Positive UTF-8 model output budget. Default 32768. Full output is retained separately.
-    /// A truncation recovery receipt is never cut to fit this budget.
-    #[serde(default)]
-    pub max_output_bytes: Option<usize>,
 }
 
 /// Wire and Lua conversion contract for a nested host tool binding.
@@ -82,9 +70,11 @@ pub struct Binding {
 }
 
 /// A failed tool can carry its already-observed result without becoming successful.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct CallFailure {
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<serde_json::Value>,
 }
@@ -92,6 +82,7 @@ impl From<String> for CallFailure {
     fn from(message: String) -> Self {
         Self {
             message,
+            code: None,
             output: None,
         }
     }
@@ -110,6 +101,43 @@ pub trait ToolHost: Send + Sync + 'static {
         name: String,
         arguments: String,
     ) -> impl Future<Output = Result<Option<serde_json::Value>, CallFailure>> + Send;
+
+    /// Optionally observes the latest bounded tail of accepted prints while Lua is running.
+    ///
+    /// Use a channel initialized with empty text and copy the shared value out of the receiver
+    /// before awaiting. Publication never waits for the host to deliver a preview.
+    fn output_preview(&self) -> Option<watch::Sender<Arc<str>>> {
+        None
+    }
+
+    /// The host authorizes the process operation against the current Thread.
+    /// Dropping the returned future stops observation without terminating the process.
+    fn process(
+        &self,
+        _call: ProcessCall,
+    ) -> impl Future<Output = Result<ProcessOutput<'_>, ProcessError>> + Send {
+        std::future::ready(Err(ProcessError::new(
+            "not_available",
+            "managed processes are unavailable in this host",
+        )))
+    }
+}
+
+fn lua_error_value(lua: &Lua, error: &impl Serialize) -> mlua::Result<Value> {
+    let value = lua.to_value(error)?;
+    if let Value::Table(table) = &value {
+        set_error_metatable(lua, table)?;
+    }
+    Ok(value)
+}
+
+fn set_error_metatable(lua: &Lua, table: &mlua::Table) -> mlua::Result<()> {
+    let meta = lua.create_table()?;
+    meta.set(
+        "__tostring",
+        lua.create_function(|_, table: mlua::Table| table.get::<String>("message"))?,
+    )?;
+    table.set_metatable(Some(meta))
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -131,59 +159,45 @@ pub enum ExecError {
     Worker(String),
 }
 
-pub fn definition() -> pl_agent_tool::ToolDefinition {
-    pl_agent_tool::ToolDefinition::json(TOOL_RUN_CODE, r#"Run a Lua 5.4 Code Mode program with frozen tool bindings. The sandbox omits `io`, `os` and `require`. Use `exec_command` directly for a single shell command; use `run_code` when orchestrating multiple calls, filtering outputs, or running `parallel(...)`. Use bound tools for workspace I/O, including `tools.exec_command` for shell reads when enabled. Select exact IDs with `discover_tools` for the next invocation's call forms and schemas.
-Pass structured inputs as JSON `args`. Native tools consume Lua values or text as declared and return program data (`nil` if absent). MCP `mcp.call(name, json_text)` accepts raw UTF-8 JSON via `args_json`, `raw_args.<key>`, or `json.encode`. It returns JSON text from `structuredContent`, including `"null"` for JSON null. Missing structure returns `nil` unless an output schema is declared, which makes it an error. `pcall` errors carry `message` and may carry observed `output` (JSON text for MCP). Use the preloaded `json` global directly (`json.decode`, `json.encode`, `json.null`, `json.array`).
-Child calls stay with their original program and wait for terminal results. `parallel` accepts an array of zero-argument functions and preserves result order (`json.null` for `nil`). The host queues the full batch and runs up to four eligible calls at a time. Bindings marked `parallel: false` run serially. Use separate top-level calls for independently managed tasks. Wait on the outer `taskId` and confirm the program has settled before resubmitting child work.
-Use child results for filtering and dependent calls in the same program. Only `print` or `return` the selected output. The host delivers permitted explicit media separately. Ordinary resources require their IDs in the preview. A truncated preview identifies the original task for `get_tool_task` paging. Read that task to recover output. Completed calls are never replayed automatically."#,
-        pl_agent_tool::typed::input_schema_for::<ExecInput>()).expect("static Lua declaration")
+fn input_schema() -> serde_json::Value {
+    let mut schema = pl_agent_tool::typed::input_schema_for::<ExecInput>();
+    let properties = &mut schema["properties"];
+    let wake = &mut properties["wakeIntervalMs"];
+    wake["not"] = serde_json::json!({"const":0});
+    wake["default"] = serde_json::json!(DEFAULT_WAKE_INTERVAL_MS);
+    properties["maxOutputBytes"]["default"] = serde_json::json!(DEFAULT_MODEL_OUTPUT_BYTES);
+    properties["timeoutMs"]
+        .as_object_mut()
+        .expect("timeout has an object schema")
+        .remove("default");
+    schema
+}
+
+/// Native submission declaration. The Thread Owner returns its receipt before running the worker.
+pub fn run_code_definition() -> pl_agent_tool::ToolDefinition {
+    pl_agent_tool::ToolDefinition::json(TOOL_RUN_CODE, r#"Start an asynchronous Lua 5.4 program and return its task ID. The runtime delivers the terminal result automatically. Programs wake the agent every 5 minutes unless wakeIntervalMs sets a different interval or -1 disables intermediate wakeups. A wakeup leaves the program running. Use task to inspect or cancel programs.
+Use discover_tools for authorized call forms and schemas. Ordinary business calls await their results. tools.exec(args) returns a managed process PID. For one command, use `return proc.wait(tools.exec({command="pwd"}))`. Process controls are `proc.ps({pid?,domain?}?)`, `proc.wait(pid,{domain?,timeoutMs?}?)`, `proc.kill(pid,{domain?}?)`, `proc.read(pid,fd,{domain?,cursor?,limit?,encoding?}?)`, `proc.write(pid,0,data,{domain?}?)` and `proc.close(pid,0,{domain?}?)`. Read fd 1 for stdout or 2 for stderr. A PID retains its original domain. `sleep(ms)` suspends the Lua coroutine for a positive integer number of milliseconds.
+Pass structured inputs via args. `mcp.call(name, json_text)` takes raw JSON such as `args_json`, `raw_args.input` or `json.encode(args)` and returns JSON text from structuredContent, or nil when absent and allowed by the tool. Use `json.decode`, `json.encode`, `json.null` and `json.array`. `pcall` catches tool errors and may expose observed output. `parallel({function() return tools.a(args.a) end, function() return tools.b(args.b) end})` preserves result order and runs up to four eligible calls at a time. Use print or return for selected output. The host delivers permitted media separately and retains the full result for task.read."#,
+        input_schema()).expect("static Lua declaration")
         .with_output_schema(serde_json::json!({"type":"object","properties":{
-            "output":{"type":"string"},"error":{"type":["string","null"]}
-        },"required":["output","error"],"additionalProperties":false}))
-        .expect("static Lua output schema")
+            "id":{"type":"string"},"status":{"enum":["queued","running"]}
+        },"required":["id","status"],"additionalProperties":false}))
+        .expect("static Lua receipt schema")
 }
 
-struct RawArgs {
-    whole: String,
-    fields: BTreeMap<String, String>,
-}
-
-impl RawArgs {
-    fn from_wire_json(raw_json: &str) -> Self {
-        #[derive(Deserialize)]
-        #[serde(rename_all = "camelCase")]
-        struct Envelope {
-            #[serde(default)]
-            args: Option<Box<serde_json::value::RawValue>>,
-        }
-        let whole = serde_json::from_str::<Envelope>(raw_json)
-            .ok()
-            .and_then(|env| env.args.map(|raw| raw.get().to_owned()))
-            .unwrap_or_else(|| String::from("{}"));
-        let fields =
-            serde_json::from_str::<BTreeMap<String, Box<serde_json::value::RawValue>>>(&whole)
-                .map(|map| {
-                    map.into_iter()
-                        .map(|(k, v)| (k, v.get().to_owned()))
-                        .collect()
-                })
-                .unwrap_or_default();
-        Self { whole, fields }
-    }
-
-    fn from_map(args: &serde_json::Map<String, serde_json::Value>) -> Self {
-        let whole = serde_json::to_string(args).unwrap_or_else(|_| String::from("{}"));
-        let fields = args
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    serde_json::to_string(v).unwrap_or_else(|_| String::from("null")),
-                )
-            })
-            .collect();
-        Self { whole, fields }
-    }
+/// Declaration for the standalone worker's terminal result.
+pub fn definition() -> pl_agent_tool::ToolDefinition {
+    pl_agent_tool::ToolDefinition::json(
+        TOOL_RUN_CODE,
+        "Execute Lua 5.4 using the supplied host capabilities and return the worker's result.",
+        input_schema(),
+    )
+    .expect("static Lua declaration")
+    .with_output_schema(serde_json::json!({"type":"object","properties":{
+        "output":{"type":"string"},"error":{"type":["string","null"]},
+        "modelOutputBytes":{"type":"integer","minimum":1}
+    },"required":["output","error","modelOutputBytes"],"additionalProperties":false}))
+    .expect("static Lua worker result schema")
 }
 
 pub async fn execute<H: ToolHost>(
@@ -191,42 +205,49 @@ pub async fn execute<H: ToolHost>(
     host: H,
     cancellation: CancellationToken,
 ) -> Result<ExecOutput, ExecError> {
-    let raw_args = RawArgs::from_map(&input.args);
-    execute_with_raw_args(input, raw_args, host, cancellation).await
+    execute_standalone(input.try_into()?, host, cancellation).await
 }
 
-async fn execute_with_raw_args<H: ToolHost>(
-    input: ExecInput,
-    raw_args: RawArgs,
+async fn execute_standalone<H: ToolHost>(
+    input: ValidatedRunCodeInput,
     host: H,
     cancellation: CancellationToken,
 ) -> Result<ExecOutput, ExecError> {
-    let timeout = input.timeout_ms.unwrap_or(120_000);
-    let maximum = input.max_output_bytes.unwrap_or(DEFAULT_MODEL_OUTPUT_BYTES);
-    if input.code.trim().is_empty() || timeout == 0 || maximum == 0 {
-        return Err(ExecError::InvalidInput(
-            "code must be nonblank; timeoutMs and maxOutputBytes must be positive".into(),
-        ));
-    }
-    let deadline = Instant::now()
-        .checked_add(Duration::from_millis(timeout))
-        .ok_or_else(|| {
-            ExecError::InvalidInput("timeoutMs exceeds the system clock range".into())
-        })?;
+    let deadline = input
+        .timeout()
+        .map(|timeout| {
+            Instant::now().checked_add(timeout).ok_or_else(|| {
+                ExecError::InvalidInput("timeoutMs exceeds the system clock range".into())
+            })
+        })
+        .transpose()?;
+    execute_with_deadline(input, host, cancellation, deadline).await
+}
+
+/// Executes an admitted program whose owner enforces its registered deadline via cancellation.
+pub async fn execute_admitted<H: ToolHost>(
+    input: ValidatedRunCodeInput,
+    host: H,
+    cancellation: CancellationToken,
+) -> Result<ExecOutput, ExecError> {
+    execute_with_deadline(input, host, cancellation, None).await
+}
+
+async fn execute_with_deadline<H: ToolHost>(
+    input: ValidatedRunCodeInput,
+    host: H,
+    cancellation: CancellationToken,
+    deadline: Option<Instant>,
+) -> Result<ExecOutput, ExecError> {
+    let maximum = input.max_output_bytes;
+    let cancellation = cancellation.child_token();
     let guard = cancellation.clone().drop_guard();
     let output = tokio::task::spawn_blocking(move || {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .map_err(|e| ExecError::Worker(e.to_string()))?;
-        runtime.block_on(run(
-            input.code,
-            input.args,
-            raw_args,
-            Arc::new(host),
-            cancellation,
-            deadline,
-        ))
+        runtime.block_on(run(input, Arc::new(host), cancellation, deadline))
     })
     .await
     .map_err(|e| ExecError::Worker(e.to_string()))?;
@@ -238,13 +259,18 @@ async fn execute_with_raw_args<H: ToolHost>(
 }
 
 async fn run<H: ToolHost>(
-    code: String,
-    args: serde_json::Map<String, serde_json::Value>,
-    raw_args: RawArgs,
+    input: ValidatedRunCodeInput,
     host: Arc<H>,
     cancellation: CancellationToken,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<ExecOutput, ExecError> {
+    let ValidatedRunCodeInput {
+        code,
+        args,
+        raw_args,
+        max_output_bytes,
+        ..
+    } = input;
     let logs = Arc::new(Mutex::new(Capture::default()));
     let forwarding = Arc::new(Mutex::new(Forwarding::default()));
     let lua = Lua::new_with(
@@ -254,10 +280,19 @@ async fn run<H: ToolHost>(
     .map_err(|e| ExecError::Worker(e.to_string()))?;
     lua.set_memory_limit(64 * 1024 * 1024)
         .map_err(|e| ExecError::Worker(e.to_string()))?;
-    // Yield rather than throwing a catchable hook error: the Rust cancellation boundary owns stop.
-    lua.set_global_hook(HookTriggers::new().every_nth_instruction(10_000), |_, _| {
-        Ok(VmState::Yield)
-    })
+    let instruction_budget_exhausted = CancellationToken::new();
+    let hook_exhausted = instruction_budget_exhausted.clone();
+    let hook_count = AtomicUsize::new(0);
+    // A budget exhausted inside Lua cannot be reset by pcall.
+    lua.set_global_hook(
+        HookTriggers::new().every_nth_instruction(HOOK_INSTRUCTIONS),
+        move |_, _| {
+            if hook_count.fetch_add(1, Ordering::Relaxed) + 1 >= MAX_INSTRUCTION_HOOKS {
+                hook_exhausted.cancel();
+            }
+            Ok(VmState::Yield)
+        },
+    )
     .map_err(|e| ExecError::Worker(e.to_string()))?;
     let result: mlua::Result<usize> = async {
         let globals = lua.globals();
@@ -354,21 +389,16 @@ async fn run<H: ToolHost>(
                             let value = if kind == BindingKind::McpJson {
                                 let table = lua.create_table()?;
                                 table.set("message", error.message.clone())?;
+                                table.set("code", error.code)?;
                                 if let Some(output) = error.output {
                                     let raw = serde_json::to_string(&output).map_err(mlua::Error::external)?;
                                     table.set("output", lua.create_string(&raw)?)?;
                                 }
+                                set_error_metatable(&lua, &table)?;
                                 Value::Table(table)
                             } else {
-                                lua.to_value(&error)?
+                                lua_error_value(&lua, &error)?
                             };
-                            if let Value::Table(table) = &value {
-                                let meta = lua.create_table()?;
-                                meta.set("__tostring", lua.create_function(|_, table: mlua::Table| {
-                                    table.get::<String>("message")
-                                })?)?;
-                                table.set_metatable(Some(meta))?;
-                            }
                             Ok((false, value))
                         }
                     }
@@ -388,10 +418,22 @@ async fn run<H: ToolHost>(
                     "tools[{name:?}] is absent: external MCP tools use mcp.call({name:?}, json_text), never tools.*"
                 )));
             }
-            Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use top-level discover_tools with exact IDs to take available bindings into the next exec.")))
+            Err(mlua::Error::RuntimeError(format!("tools[{name:?}] is absent from this program's frozen bindings. Use discover_tools to inspect available calls.")))
         })?)?;
         tools.set_metatable(Some(tools_meta))?;
         globals.set("tools", tools)?;
+        let handoffs = Arc::new(tokio::sync::RwLock::new(()));
+        let running = Arc::new(tokio::sync::RwLock::new(true));
+        process::install(&lua, host.clone(), handoffs.clone(), running.clone(), cancellation.clone())?;
+        globals.set("sleep", lua.create_async_function(|_, mut args: mlua::MultiValue| async move {
+            if args.len() != 1 {
+                return Err(mlua::Error::external("sleep requires one millisecond argument"));
+            }
+            let value = args.pop_front().expect("sleep received exactly one argument");
+            let duration = process::positive_duration("sleep(ms)", value).map_err(mlua::Error::external)?;
+            tokio::time::sleep(duration).await;
+            Ok(())
+        })?)?;
         let mcp_wrap: Function = lua.load(
             r#"return function(handlers)
                 return function(name, payload)
@@ -400,7 +442,7 @@ async fn run<H: ToolHost>(
                     end
                     local fn = rawget(handlers, name)
                     if fn == nil then
-                        error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use top-level discover_tools with exact IDs to take available bindings into the next exec.", name), 0)
+                        error(string.format("mcp.call(%q, ...) is absent from this program's frozen bindings. Use discover_tools to inspect available calls.", name), 0)
                     end
                     if type(payload) ~= "string" then
                         error("mcp.call requires a raw JSON string argument; pass args_json, raw_args.<key>, [=[...]=], or json.encode(...)", 0)
@@ -479,12 +521,59 @@ async fn run<H: ToolHost>(
         })?)?;
         let evaluation = lua.load(&code).set_name(TOOL_RUN_CODE).set_mode(mlua::chunk::ChunkMode::Text).eval_async::<Value>();
         tokio::pin!(evaluation);
-        let value = tokio::select! {
-            biased;
-            _ = cancellation.cancelled() => return Err(mlua::Error::external("Lua execution cancelled")),
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => return Err(mlua::Error::external("Lua execution timed out")),
-            value = &mut evaluation => value?,
+        let preview = host.output_preview();
+        let preview_bytes = max_output_bytes.min(MAX_LIVE_PREVIEW_BYTES);
+        let mut observed = 0..0;
+        let timeout = async {
+            if let Some(deadline) = deadline {
+                tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
         };
+        let stopped = async {
+            let reason = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => "Lua execution cancelled",
+                _ = timeout => "Lua execution timed out",
+                _ = instruction_budget_exhausted.cancelled() => "Lua instruction budget exhausted",
+            };
+            mlua::Error::external(reason)
+        };
+        let result = {
+            let next_poll = running.write();
+            tokio::pin!(next_poll);
+            let evaluate = poll_fn(|cx| {
+                // Explicit close, GC and all coroutine resumes run inside this poll.
+                // A sealed writer holds a read guard until the replacement is confirmed.
+                let mut alive = std::task::ready!(next_poll.as_mut().poll(cx));
+                let result = evaluation.as_mut().poll(cx);
+                *alive = result.is_pending();
+                drop(alive);
+                next_poll.set(running.write());
+                if result.is_pending() && let Some(preview) = &preview && !preview.is_closed() {
+                    publish_preview(&logs, preview, preview_bytes, &mut observed);
+                }
+                result
+            });
+            tokio::select! {
+                biased;
+                error = stopped => Err(error),
+                value = evaluate => Ok(value),
+            }
+        };
+        let value = match result {
+            Ok(value) => value?,
+            Err(error) => {
+                // The VM poll permit is no longer queued. An already accepted
+                // wait can seal and finish without executing another Lua instruction.
+                let _settled = handoffs.write().await;
+                return Err(error);
+            }
+        };
+        if instruction_budget_exhausted.is_cancelled() {
+            return Err(mlua::Error::external("Lua instruction budget exhausted"));
+        }
         let value: Option<serde_json::Value> = if value.is_nil() {
             None
         } else {
@@ -562,6 +651,39 @@ struct Capture {
     encoded_bytes: usize,
 }
 
+fn publish_preview(
+    logs: &Mutex<Capture>,
+    preview: &watch::Sender<Arc<str>>,
+    maximum: usize,
+    observed: &mut Range<usize>,
+) {
+    let capture = logs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let text = &capture.text;
+    if text.len() == observed.end {
+        return;
+    }
+    if text.len() - observed.start > maximum {
+        // Leave room for appends after rollover instead of replacing the window on every print.
+        let keep = if observed.end == 0 {
+            maximum
+        } else {
+            maximum.div_ceil(2)
+        };
+        observed.start = text.ceil_char_boundary(text.len() - keep);
+    }
+    observed.end = text.len();
+    let tail = &text[observed.clone()];
+    preview.send_if_modified(|previous| {
+        if tail == previous.as_ref() {
+            return false;
+        }
+        *previous = Arc::from(tail);
+        true
+    });
+}
+
 fn append(logs: &Mutex<Capture>, text: &str) -> mlua::Result<()> {
     let mut logs = logs
         .lock()
@@ -617,9 +739,7 @@ impl<H: ToolHost> pl_agent_tool::Tool for ExecTool<H> {
         input: String,
         context: ExecContext<H>,
     ) -> Result<ExecOutput, ExecError> {
-        let raw_args = RawArgs::from_wire_json(&input);
-        let input = pl_agent_tool::typed::decode_json(&input)
-            .map_err(|error| ExecError::InvalidInput(error.to_string()))?;
-        execute_with_raw_args(input, raw_args, context.host, context.cancellation).await
+        let input = ValidatedRunCodeInput::parse(&input)?;
+        execute_standalone(input, context.host, context.cancellation).await
     }
 }

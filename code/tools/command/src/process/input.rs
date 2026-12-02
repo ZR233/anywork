@@ -20,15 +20,6 @@ struct InputRejection<'a> {
     process_started: bool,
 }
 
-pub(crate) fn input_rejection_schema() -> serde_json::Value {
-    schemars::generate::SchemaSettings::draft2020_12()
-        .for_serialize()
-        .with(|settings| settings.inline_subschemas = true)
-        .into_generator()
-        .subschema_for::<InputRejection<'_>>()
-        .to_value()
-}
-
 /// Parameter failure before any business process or permission request.
 #[derive(Debug, thiserror::Error)]
 #[error("{code}: {detail}")]
@@ -85,6 +76,13 @@ pub fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, ExecInputError> {
         .end()
         .map_err(|source| json_error(source, None))?;
     Ok(value)
+}
+
+/// Optional means omitted; a present field must have its declared non-null type.
+pub fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 fn json_error(source: serde_json::Error, field: Option<String>) -> ExecInputError {
