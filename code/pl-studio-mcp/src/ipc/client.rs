@@ -6,7 +6,7 @@ use http::{HeaderValue, Request};
 use tokio_util::sync::CancellationToken;
 
 use super::{platform, wire};
-use crate::{HostCatalog, HostError, HostInvocation, HostResult, HostTools};
+use crate::{HostCall, HostCallOutcome, HostCatalog, HostError, HostInvocation, HostTools};
 
 type Completion = Shared<futures::future::BoxFuture<'static, Result<(), HostError>>>;
 
@@ -139,8 +139,30 @@ impl HostTools for IpcClient {
         &self,
         request: HostInvocation,
         cancellation: CancellationToken,
-    ) -> Result<HostResult, HostError> {
+    ) -> Result<HostCallOutcome, HostError> {
         self.request("/invoke", wire::Envelope::json(&request)?, cancellation)
             .await
+    }
+
+    async fn get_call(
+        &self,
+        call_id: String,
+        cancellation: CancellationToken,
+    ) -> Result<HostCall, HostError> {
+        self.request("/get-call", wire::Envelope::json(&call_id)?, cancellation)
+            .await
+    }
+
+    async fn cancel_call(
+        &self,
+        call_id: String,
+        cancellation: CancellationToken,
+    ) -> Result<(), HostError> {
+        self.request(
+            "/cancel-call",
+            wire::Envelope::json(&call_id)?,
+            cancellation,
+        )
+        .await
     }
 }

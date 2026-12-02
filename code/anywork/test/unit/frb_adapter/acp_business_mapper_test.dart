@@ -80,6 +80,14 @@ void expectMeta(AcpJsonObject? value) =>
     expect((value!.values['key'] as AcpJsonString).value, 'value');
 
 void main() {
+  test('host prompt admission preserves both parts of the SDK run ID', () {
+    final started = event(
+      b.BridgeAcpSessionEvent.hostPromptStarted(run: run),
+    ) as AcpHostPromptStartedEventView;
+    expect(started.run.instance, maxU64 - BigInt.one);
+    expect(started.run.sequence, maxU64 - BigInt.two);
+  });
+
   test(
     'structured JSON preserves signed/unsigned boundaries and nested values',
     () {

@@ -36,7 +36,7 @@ revisionRequested -> drafting                plan_transition(targetState="drafti
 
 每个智能体（包括根线程、Native 子智能体及 ACP 根/子会话）都持有各自独立的 `Plan` 对象与 `plan_*` 工具：子智能体不再依赖父线程句柄，可独立规划与记录自身工作方案；但仅主会话根智能体在非强制切入 `awaitingConfirmation` 且启用用户交互时挂载系统确认交互。
 
-ACP 根会话的确认由原业务会话发布并关联到正在等待的 Host MCP 工具调用。用户决议以当前交互及计划版本为准，由 ACP Plan owner 保存后返回该工具。ACP 的呈现和运行边界见 [28.12](./28-acp.md#2812-host-mcp-与宿主指令)。下文的 Thread 扩展、续接 input 和 Native Turn 提交流程适用于 Native 会话。
+ACP 根会话在发布确认卡之前保存待决交互及其对应的计划版本。宿主按交互身份、计划修订和用户在 Studio 中提交的决定更新同一份计划。外部 agent 可在工具调用结束后查询待决状态及最终决定。MCP 超时、断连及自动续调均不产生批准。会话通知与恢复见 [28.12](./28-acp.md#2812-host-mcp-与宿主指令)。下文的 Thread 扩展、续接 input 和 Native Turn 提交流程适用于 Native 会话。
 
 ### 比较并交换（CAS）与原子确认决议
 

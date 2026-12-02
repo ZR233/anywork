@@ -1166,6 +1166,9 @@ sealed class BridgeAcpSessionEvent with _$BridgeAcpSessionEvent {
   const factory BridgeAcpSessionEvent.gap({
     required BridgeAcpObservationGap gap,
   }) = BridgeAcpSessionEvent_Gap;
+  const factory BridgeAcpSessionEvent.hostPromptStarted({
+    required BridgeAcpRunId run,
+  }) = BridgeAcpSessionEvent_HostPromptStarted;
 }
 
 @freezed

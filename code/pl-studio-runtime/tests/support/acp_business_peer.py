@@ -21,6 +21,10 @@ def update(sid, text):
 def title_update(sid, fields):
     emit({'jsonrpc':'2.0','method':'session/update','params':{
         'sessionId':sid,'update':{'sessionUpdate':'session_info_update', **fields}}})
+def interaction_echo(sid):
+    for notification in json.loads((root / 'interaction-echo.json').read_text()):
+        emit({'jsonrpc':'2.0','method':'session/update','params':{
+            'sessionId':sid, **notification}})
 for line in sys.stdin:
     msg=json.loads(line)
     if 'method' not in msg and msg.get('id') in permission_prompts:
@@ -119,6 +123,8 @@ for line in sys.stdin:
             log.write(json.dumps({'id':sid, 'cwd':msg['params']['cwd'], 'mcp':bool(msg['params'].get('mcpServers', []))}) + '\n')
         if mode in ['replay', 'load-hold']:
             update(sid, 'history before ready')
+        if mode == 'interaction-echo' and method == 'session/load':
+            interaction_echo(sid)
         if mode == 'session-titles' and method == 'session/load' and (root / 'load-title').exists():
             title_update(sid, {'title': (root / 'load-title').read_text()})
         if mode == 'load-hold':
@@ -151,6 +157,8 @@ for line in sys.stdin:
         if sid not in probe_sessions:
             with (root / 'business-prompts.jsonl').open('a') as log:
                 log.write(json.dumps(msg['params']['prompt']) + '\n')
+        if (root / 'mode').read_text() == 'interaction-echo':
+            interaction_echo(sid)
         if (root / 'mode').read_text() == 'mcp-permission':
             permission_id = 'permission-' + str(rid)
             permission_prompts[permission_id] = (sid, rid)
@@ -172,6 +180,8 @@ for line in sys.stdin:
             (root / 'prompting').write_text('received')
             while not (root / 'release').exists():
                 time.sleep(0.01)
+            if (root / 'interaction-echo.json').exists():
+                interaction_echo(sid)
         usage = msg['params']['prompt'] == [{'type':'text','text':'/usage'}]
         if usage:
             with (root / 'usage-sessions').open('a') as log:

@@ -1926,9 +1926,43 @@ async fn project_archive_cancels_unpublished_acp_preparation() -> Result<()> {
     Ok(())
 }
 
+pub(super) async fn enter_acp_planning(owner: &super::AcpWorkflowPlanOwner) -> Result<()> {
+    let current = owner.workflow_current_json().await?;
+    let transition = owner
+        .workflow_transition(
+            serde_json::from_value(serde_json::json!({
+                "expectedRunId": current["runId"],
+                "expectedRevision": current["revision"],
+                "expectedStateId": "triage",
+                "targetStateId": "planning",
+                "force": true,
+                "completion": { "reason": "prepare interactions", "summary": "plan", "evidence": ["e"] }
+            }))?,
+            crate::workflow_tool::machine::WorkflowOperation {
+                turn_id: "prompt".into(),
+                call_id: "enter-planning".into(),
+            },
+            "enter-planning".into(),
+        )
+        .await?;
+    assert_eq!(transition["snapshot"]["currentStateId"], "planning");
+    Ok(())
+}
+
+pub(super) fn restore_acp_plan_file(path: &std::path::Path, saved: &std::path::Path) -> Result<()> {
+    if saved.try_exists()? {
+        // The current-thread fixture cannot poll the writer between removing
+        // the obstruction and putting back the exact original bytes.
+        if path.is_dir() {
+            std::fs::remove_dir(path)?;
+        }
+        std::fs::rename(saved, path)?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
-async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory_row() -> Result<()>
-{
+async fn acp_resolved_interactions_wake_once_after_the_original_prompt_ends() -> Result<()> {
     use super::AcpPlanToolContext;
     use crate::AcpDirectoryActivity::{Cancelling, Running, WaitingInteraction};
     use pl_tool_plan::{PlanState, PlanTransitionArgs};
@@ -1936,6 +1970,7 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
     let fixture = Fixture::new("prompt-hold").await?;
     let release = fixture.home.path().join("release");
     let runtime = &fixture.runtime;
+    let mut plan_backup = None;
     let result = timeout(Duration::from_secs(20), async {
         let mut open = fixture.open().await?;
         Fixture::ready(&mut open).await?;
@@ -1943,7 +1978,13 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
         let target = open.target.clone();
         let row = runtime.observe_thread(target.thread_id.clone())?;
         let initial = row.next().await?.context("initial directory row")?;
-        anyhow::ensure!(initial.row.context("published ACP row")?.acp_activity.is_none());
+        anyhow::ensure!(
+            initial
+                .row
+                .context("published ACP row")?
+                .acp_activity
+                .is_none()
+        );
         let activity = |expected| {
             let row = &row;
             async move {
@@ -1959,33 +2000,24 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
             .sessions
             .get(&crate::SessionId::new(target.session_id.clone())?)
             .context("ACP session owner")?;
-        let resources = owner.resident_acp(&target.thread_id)?.context("ACP resources")?;
-        let plan = resources.workflow_plan.get().context("ACP workflow owner")?;
-        let content = || vec![crate::acp_schema::ContentBlock::Text(
-            crate::acp_schema::TextContent::new("Hold the original ACP prompt"),
-        )];
-        let run = runtime.prompt_acp_session(target.clone(), content()).await?;
+        let resources = owner
+            .resident_acp(&target.thread_id)?
+            .context("ACP resources")?;
+        let plan = resources
+            .workflow_plan
+            .get()
+            .context("ACP workflow owner")?;
+        let content = || {
+            vec![crate::acp_schema::ContentBlock::Text(
+                crate::acp_schema::TextContent::new("Hold the original ACP prompt"),
+            )]
+        };
+        let run = runtime
+            .prompt_acp_session(target.clone(), content())
+            .await?;
         activity(Some(Running)).await?;
 
-        let current = plan.workflow_current_json().await?;
-        let transition = plan
-            .workflow_transition(
-                serde_json::from_value(serde_json::json!({
-                    "expectedRunId": current["runId"],
-                    "expectedRevision": current["revision"],
-                    "expectedStateId": "triage",
-                    "targetStateId": "planning",
-                    "force": true,
-                    "completion": { "reason": "prepare interactions", "summary": "plan", "evidence": ["e"] }
-                }))?,
-                crate::workflow_tool::machine::WorkflowOperation {
-                    turn_id: "prompt".into(),
-                    call_id: "enter-planning".into(),
-                },
-                "enter-planning".into(),
-            )
-            .await?;
-        assert_eq!(transition["snapshot"]["currentStateId"], "planning");
+        enter_acp_planning(plan).await?;
 
         let caller = tokio_util::sync::CancellationToken::new();
         let questions = vec![crate::UserQuestion {
@@ -1995,50 +2027,73 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
             is_secret: false,
             options: None,
         }];
-        let mut old_question = Box::pin(plan.ask_user("old-question".into(), questions.clone(), &caller));
-        tokio::select! {
-            _ = &mut old_question => anyhow::bail!("original question ended before observation loss"),
-            result = activity(Some(WaitingInteraction)) => result?,
-        }
-        // Keep the old waiter alive and unpolled while its SDK qualification is revoked.
+        let (receipt, accepted) = plan
+            .ask_user(
+                "question".into(),
+                questions.clone(),
+                "ask".into(),
+                "question-hash".into(),
+                &caller,
+            )
+            .await?
+            .into_parts()?;
+        assert_eq!(receipt["status"], "pending");
+        assert_eq!(accepted.as_deref(), Some("question"));
+        activity(Some(WaitingInteraction)).await?;
+        // An MCP caller leaving and observation recovery preserve the durable card.
+        caller.cancel();
         drop(open.observation.take());
-        let mut recovered = runtime.open_acp_session(OpenAcpSessionRequest {
-            account_id: "business-peer".into(),
-            expected_connection_revision: fixture.revision,
-            workspace_id: fixture.workspace.id.clone(),
-            thread_id: Some(target.thread_id.clone()),
-            intent: AcpOpenIntent::Recover { session_id: "remote-one".into() },
-        }).await?;
+        let mut recovered = runtime
+            .open_acp_session(OpenAcpSessionRequest {
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                workspace_id: fixture.workspace.id.clone(),
+                thread_id: Some(target.thread_id.clone()),
+                intent: AcpOpenIntent::Recover {
+                    session_id: "remote-one".into(),
+                },
+            })
+            .await?;
         assert_eq!(recovered.target, target);
         assert_eq!(recovered.active_run, Some(run));
-        assert!(recovered.workflow_state.as_ref().context("recovered workflow")?.pending_interaction.is_none());
+        assert!(matches!(
+            recovered.workflow_state.as_ref().context("recovered workflow")?.pending_interaction,
+            Some(crate::AcpPendingInteraction::Question { ref id, .. }) if id == "question"
+        ));
         Fixture::ready(&mut recovered).await?;
+        let caller = tokio_util::sync::CancellationToken::new();
+        let (receipt, accepted) = plan
+            .ask_user(
+                "duplicate-question".into(),
+                questions,
+                "ask".into(),
+                "question-hash".into(),
+                &caller,
+            )
+            .await?
+            .into_parts()?;
+        assert_eq!(receipt["interactionId"], "question");
+        assert!(accepted.is_none());
+        runtime
+            .answer_acp_host_interaction(
+                target.clone(),
+                "question".into(),
+                AcpHostInteractionAnswer::Cancel,
+            )
+            .await?;
+        // The domain can generate a result before MCP hands it to the peer.
+        // Even repeated lookups at this boundary must leave one reminder due.
+        for _ in 0..2 {
+            let (queried, accepted) = plan
+                .interaction_status(Some("question".into()), None, &caller)?
+                .into_parts()?;
+            assert_eq!(queried["status"], "cancelled");
+            assert!(accepted.is_none());
+        }
         activity(Some(Running)).await?;
 
-        let (resolution, answered) = tokio::join!(
-            plan.ask_user("question".into(), questions, &caller),
-            async {
-                activity(Some(WaitingInteraction)).await?;
-                assert!(runtime.answer_acp_host_interaction(
-                    target.clone(), "old-question".into(), AcpHostInteractionAnswer::Cancel,
-                ).await.is_err());
-                drop(old_question);
-                assert!(matches!(
-                    plan.snapshot().pending_interaction,
-                    Some(crate::AcpPendingInteraction::Question { id, .. }) if id == "question"
-                ));
-                runtime
-                    .answer_acp_host_interaction(target.clone(), "question".into(), AcpHostInteractionAnswer::Cancel)
-                    .await?;
-                Ok::<_, anyhow::Error>(())
-            }
-        );
-        answered?;
-        anyhow::ensure!(resolution.is_err_and(|error| error.to_string().contains("user cancelled")));
-        activity(Some(Running)).await?;
-
-        let (decision, ()) = tokio::try_join!(
-            plan.transition_from_tool(
+        let (receipt, accepted) = plan
+            .transition_from_tool(
                 PlanTransitionArgs {
                     target_state: PlanState::AwaitingConfirmation,
                     content: Some("# ACP plan\n\n- Continue work".into()),
@@ -2055,76 +2110,298 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
                 },
                 &caller,
                 true,
+                "plan".into(),
+                "plan-hash".into(),
+            )
+            .await?
+            .into_parts()?;
+        assert_eq!(receipt["status"], "pending");
+        assert_eq!(accepted.as_deref(), Some("plan"));
+        activity(Some(WaitingInteraction)).await?;
+        let plan_file = runtime
+            .store
+            .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+            .join("acp-plan.json");
+        let original = plan_file.with_extension("saved.json");
+        plan_backup = Some((plan_file.clone(), original.clone()));
+        tokio::fs::rename(&plan_file, &original).await?;
+        tokio::fs::create_dir(&plan_file).await?;
+        let failed = runtime
+            .answer_acp_host_interaction(
+                target.clone(),
+                "plan".into(),
+                AcpHostInteractionAnswer::RevisePlan {
+                    feedback: "Keep this feedback on failure".into(),
+                },
+            )
+            .await;
+        restore_acp_plan_file(&plan_file, &original)?;
+        let error = failed.expect_err("blocked Plan write must fail");
+        assert!(error.message.contains("persist ACP state"));
+        let host = runtime
+            .acp_session_snapshot(target.clone())
+            .await?
+            .workflow_state
+            .context("ACP host state")?;
+        assert!(matches!(
+            host.pending_interaction,
+            Some(crate::AcpPendingInteraction::PlanConfirmation { id }) if id == "plan"
+        ));
+        assert_eq!(
+            host.plan.context("pending Plan")?.state,
+            crate::plan_tool::AgentSessionPlanPhase::AwaitingConfirmation
+        );
+        let (first, second) = tokio::join!(
+            runtime.answer_acp_host_interaction(
+                target.clone(),
+                "plan".into(),
+                AcpHostInteractionAnswer::ApprovePlan
             ),
-            async {
-                activity(Some(WaitingInteraction)).await?;
-                let plan_file = runtime
-                    .store
-                    .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
-                    .join("acp-plan.json");
-                let original = plan_file.with_extension("saved.json");
-                tokio::fs::rename(&plan_file, &original).await?;
-                tokio::fs::create_dir(&plan_file).await?;
-                let failed = runtime
-                    .answer_acp_host_interaction(
-                        target.clone(),
-                        "plan".into(),
-                        AcpHostInteractionAnswer::RevisePlan {
-                            feedback: "Keep this feedback on failure".into(),
-                        },
-                    )
-                    .await;
-                tokio::fs::remove_dir(&plan_file).await?;
-                tokio::fs::rename(original, &plan_file).await?;
-                let error = failed.expect_err("blocked Plan write must fail");
-                assert!(error.message.contains("persist ACP state"));
-                let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
-                let host = snapshot.workflow_state.context("ACP host state")?;
-                assert!(matches!(
-                    host.pending_interaction,
-                    Some(crate::AcpPendingInteraction::PlanConfirmation { id }) if id == "plan"
-                ));
-                assert_eq!(
-                    host.plan.context("pending Plan")?.state,
-                    crate::plan_tool::AgentSessionPlanPhase::AwaitingConfirmation
-                );
-                assert_eq!(
-                    runtime
-                        .agent_facility
-                        .product_events
-                        .read_thread_metadata(&target.thread_id, "test")?
-                        .row
-                        .context("ACP waiting row")?
-                        .acp_activity,
-                    Some(WaitingInteraction)
-                );
-                runtime
-                    .answer_acp_host_interaction(target.clone(), "plan".into(), AcpHostInteractionAnswer::ApprovePlan)
-                    .await?;
-                Ok::<_, anyhow::Error>(())
-            }
-        )?;
-        assert_eq!(decision.snapshot.state, PlanState::Approved);
+            runtime.answer_acp_host_interaction(
+                target.clone(),
+                "plan".into(),
+                AcpHostInteractionAnswer::ApprovePlan
+            ),
+        );
+        first?;
+        second?;
         activity(Some(Running)).await?;
 
+        let session = resources.session()?;
+        let mut completions = session.completion_changes();
         runtime.interrupt_acp_session(target.clone(), run).await?;
         activity(Some(Cancelling)).await?;
+        let still_active = session.snapshot().await?;
+        assert_eq!(
+            still_active.active_run.map(|sdk| sdk.sequence),
+            Some(run.sequence)
+        );
+        assert!(still_active.last_completed.is_none());
+        // The answers have committed. Block the worker's first durable
+        // attempt and release the holding peer in that order.
+        let mut wake_errors = resources.interaction_wakeup_errors();
+        tokio::fs::rename(&plan_file, &original).await?;
+        tokio::fs::create_dir(&plan_file).await?;
         tokio::fs::write(&release, b"release").await?;
-        activity(None).await?;
-        tokio::fs::remove_file(&release).await?;
+        let reserve_failed = wake_errors
+            .wait_for(|failure| failure.is_some())
+            .await?
+            .as_deref()
+            .is_some_and(|error| error.contains("reserve attempt"));
+        restore_acp_plan_file(&plan_file, &original)?;
+        assert!(reserve_failed);
+        while *completions.borrow_and_update() < 3 {
+            completions.changed().await?;
+        }
+        let woke = session
+            .snapshot()
+            .await?
+            .last_completed
+            .context("wakeup terminal")?;
+        assert_eq!(woke.run.sequence, run.sequence + 2);
+        assert!(woke.result.is_ok());
+        let (decision, accepted) = plan
+            .interaction_status(Some("plan".into()), None, &caller)?
+            .into_parts()?;
+        assert_eq!(decision["decision"], "approved");
+        assert!(accepted.is_none());
+        let workflow = plan.snapshot();
+        assert!(workflow.pending_interaction.is_none());
+        assert_eq!(workflow.plan.context("approved Plan")?.revision, 2);
+        let closed = runtime.close_acp_session(target).await?;
+        assert!(closed.local_complete);
+        let calls = tokio::fs::read_to_string(fixture.home.path().join("business-calls")).await?;
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|call| *call == "session/prompt")
+                .count(),
+            3
+        );
+        Ok::<_, anyhow::Error>(())
+    })
+    .await;
+    if let Some((path, saved)) = plan_backup {
+        restore_acp_plan_file(&path, &saved)?;
+    }
+    // The peer may still be holding a prompt if an observation or transition failed.
+    tokio::fs::write(&release, b"release").await?;
+    let shutdown = runtime.shutdown_runtime().await;
+    result??;
+    shutdown?;
+    Ok(())
+}
 
-        runtime.prompt_acp_session(target.clone(), content()).await?;
-        activity(Some(Running)).await?;
-        let (closed, ()) = tokio::try_join!(runtime.close_acp_session(target), async {
-            activity(None).await?;
+#[tokio::test]
+async fn acp_cold_reopen_delivers_the_saved_decision_through_the_new_instance() -> Result<()> {
+    let fixture = Fixture::new("prompt-hold").await?;
+    let runtime = &fixture.runtime;
+    let release = fixture.home.path().join("release");
+    let result = timeout(Duration::from_secs(20), async {
+        let mut opened = fixture.open().await?;
+        Fixture::ready(&mut opened).await?;
+        opened.completion.wait().await?;
+        let original = opened.target.clone();
+        let owner = runtime
+            .sessions
+            .get(&crate::SessionId::new(original.session_id.clone())?)
+            .context("original ACP owner")?;
+        let resources = owner
+            .resident_acp(&original.thread_id)?
+            .context("original ACP resources")?;
+        let plan = resources
+            .workflow_plan
+            .get()
+            .context("ACP workflow owner")?;
+        runtime
+            .prompt_acp_session(
+                original.clone(),
+                vec![crate::acp_schema::ContentBlock::Text(
+                    crate::acp_schema::TextContent::new("Hold the original ACP prompt"),
+                )],
+            )
+            .await?;
+        enter_acp_planning(plan).await?;
+        let caller = tokio_util::sync::CancellationToken::new();
+        for id in ["unknown-attempt", "recovered-decision"] {
+            let (receipt, _) = plan
+                .ask_user(
+                    id.into(),
+                    vec![crate::UserQuestion {
+                        id: "choice".into(),
+                        header: "Choice".into(),
+                        question: format!("Continue with {id}?"),
+                        is_secret: false,
+                        options: None,
+                    }],
+                    "ask".into(),
+                    format!("{id}-hash"),
+                    &caller,
+                )
+                .await?
+                .into_parts()?;
+            assert_eq!(receipt["status"], "pending");
+            runtime
+                .answer_acp_host_interaction(
+                    original.clone(),
+                    id.into(),
+                    AcpHostInteractionAnswer::Cancel,
+                )
+                .await?;
+            if id == "unknown-attempt" {
+                // Simulate losing the submission receipt at the durable attempt
+                // boundary. Leave finish uncalled. The active fixture prompt
+                // keeps the original worker parked while we stage the record.
+                assert_eq!(plan.claim_interaction_wake().as_deref(), Some(id));
+                assert!(plan.begin_interaction_wake(id).await?);
+            }
+        }
+        let (closed, ()) = tokio::try_join!(runtime.close_acp_session(original.clone()), async {
+            // Fence the old worker before allowing the original run to settle.
+            resources.cancellation.cancelled().await;
             tokio::fs::write(&release, b"release").await?;
             Ok::<_, anyhow::Error>(())
         })?;
         assert!(closed.local_complete);
+        assert!(
+            plan.answer_interaction("recovered-decision", AcpHostInteractionAnswer::Cancel)
+                .await
+                .is_err(),
+            "the closed instance's retained owner must reject further writes"
+        );
+        let calls_path = fixture.home.path().join("business-calls");
+        let calls = tokio::fs::read_to_string(&calls_path).await?;
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|call| *call == "session/prompt")
+                .count(),
+            1
+        );
+
+        let mut reopened = runtime
+            .open_acp_session(OpenAcpSessionRequest {
+                account_id: "business-peer".into(),
+                expected_connection_revision: fixture.revision,
+                workspace_id: fixture.workspace.id.clone(),
+                thread_id: Some(original.thread_id.clone()),
+                intent: AcpOpenIntent::Load {
+                    session_id: "remote-one".into(),
+                },
+            })
+            .await?;
+        assert_ne!(reopened.target.instance, original.instance);
+        Fixture::ready(&mut reopened).await?;
+        reopened.completion.wait().await?;
+        assert_eq!(
+            runtime
+                .answer_acp_host_interaction(
+                    original,
+                    "recovered-decision".into(),
+                    AcpHostInteractionAnswer::Cancel,
+                )
+                .await
+                .expect_err("an old target cannot answer after reopen")
+                .kind,
+            AcpBusinessFailureKind::Stale
+        );
+        let observer = reopened
+            .observation
+            .as_mut()
+            .context("reopened ACP observation")?;
+        loop {
+            if let AcpSessionEvent::Completed { completed } = observer
+                .recv()
+                .await
+                .context("reopened observation ended before wakeup")?
+            {
+                assert_eq!(completed.run.sequence, 1);
+                assert!(completed.result.is_ok());
+                break;
+            }
+        }
+        let reopened_resources = runtime
+            .sessions
+            .get(&crate::SessionId::new(reopened.target.session_id.clone())?)
+            .context("reopened ACP owner")?
+            .resident_acp(&reopened.target.thread_id)?
+            .context("reopened ACP resources")?;
+        let reopened_plan = reopened_resources
+            .workflow_plan
+            .get()
+            .context("reopened workflow owner")?;
+        let recovered_status = |id: &str| {
+            let (status, _) = reopened_plan
+                .interaction_status(Some(id.into()), None, &caller)?
+                .into_parts()?;
+            Ok::<_, anyhow::Error>(status)
+        };
+        assert_eq!(recovered_status("unknown-attempt")?["status"], "cancelled");
+        assert_eq!(
+            recovered_status("recovered-decision")?["status"],
+            "cancelled"
+        );
+        assert!(
+            runtime
+                .close_acp_session(reopened.target)
+                .await?
+                .local_complete
+        );
+        let calls = tokio::fs::read_to_string(calls_path).await?;
+        assert_eq!(
+            calls.lines().filter(|call| *call == "session/load").count(),
+            1
+        );
+        assert_eq!(
+            calls
+                .lines()
+                .filter(|call| *call == "session/prompt")
+                .count(),
+            2
+        );
         Ok::<_, anyhow::Error>(())
     })
     .await;
-    // The peer may still be holding a prompt if an observation or transition failed.
     tokio::fs::write(&release, b"release").await?;
     let shutdown = runtime.shutdown_runtime().await;
     result??;
@@ -2136,7 +2413,7 @@ async fn acp_activity_follows_held_prompt_and_host_interactions_in_its_directory
 async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Result<()> {
     use super::AcpPlanToolContext;
     use crate::{StudioHostKind, StudioRuntime, StudioRuntimeOptions};
-    use pl_tool_plan::{PlanHost, PlanState, PlanTransitionArgs};
+    use pl_tool_plan::{PlanState, PlanTransitionArgs};
 
     let fixture = Fixture::new("normal").await?;
     let studio_home = fixture.home.path().join("studio");
@@ -2223,7 +2500,7 @@ async fn acp_workflow_and_plan_state_recover_after_shutdown_and_restart() -> Res
     assert_eq!(escalated["snapshot"]["currentStateId"], "planning");
 
     let plan_outcome = wp1
-        .transition(
+        .transition_plan_fixture(
             PlanTransitionArgs {
                 target_state: PlanState::Approved,
                 content: Some("# ACP Restart Plan\n\n- step 1".into()),

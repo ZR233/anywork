@@ -578,6 +578,12 @@ final class AcpPendingPlanConfirmationView extends AcpPendingInteractionView {
   const AcpPendingPlanConfirmationView(super.id);
 }
 
+/// Admission of a host prompt in this observation's original SDK session.
+final class AcpHostPromptStartedEventView extends AcpSessionEventView {
+  const AcpHostPromptStartedEventView(this.run);
+  final AcpRunIdView run;
+}
+
 final class AcpCompletedEventView extends AcpSessionEventView {
   const AcpCompletedEventView(this.completed);
   final AcpCompletedRunView completed;

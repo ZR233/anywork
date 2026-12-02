@@ -202,6 +202,18 @@ async fn serve_stream<B: HostTools>(
                 let result = backend.invoke(request, cancellation.clone()).await?;
                 wire::Envelope::json(&result)
             }
+            Some("/get-call") => {
+                let call = backend
+                    .get_call(envelope.value()?, cancellation.clone())
+                    .await?;
+                wire::Envelope::json(&call)
+            }
+            Some("/cancel-call") => {
+                backend
+                    .cancel_call(envelope.value()?, cancellation.clone())
+                    .await?;
+                wire::Envelope::json(&())
+            }
             _ => Err(HostError::InvalidRequest),
         }
     };

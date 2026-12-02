@@ -72,12 +72,27 @@ pub struct PermissionToolCall<'a> {
 /// Runs under the session lock, so it must be fast and must not reenter the session.
 pub type AllowOnceForTool = Arc<dyn Fn(PermissionToolCall<'_>) -> bool + Send + Sync>;
 
+/// A tool observation about to be published to the host. Permission decisions
+/// still use the original request.
+pub enum ObservedToolCall<'a> {
+    Call(&'a mut ToolCall),
+    Update(&'a mut ToolCallUpdate),
+}
+
+/// Runs in protocol receive order under the session lock, including during load.
+/// The projection remains attached to the SDK instance when observers are replaced.
+/// Return true to clear opaque metadata on the enclosing observation. A projected
+/// full call replaces the displayed value, allowing the projection to remove fields.
+pub type ProjectObservedToolCall =
+    Box<dyn FnMut(Option<RunId>, ObservedToolCall<'_>) -> bool + Send>;
+
 /// Values prepared by the host for this connection; bearer headers must never be logged.
 #[derive(Default)]
 pub struct OpenSetup {
     pub mcp_servers: Vec<McpServer>,
     pub instructions: Option<String>,
     pub allow_once_for_tool: Option<AllowOnceForTool>,
+    pub project_observed_tool_call: Option<ProjectObservedToolCall>,
 }
 
 #[derive(Clone)]
@@ -330,7 +345,7 @@ impl PromptContent {
 }
 
 enum Command {
-    Submit(PromptContent, Reply<RunId>),
+    Submit(PromptContent, PromptOrigin, Reply<RunId>),
     Replace(RunId, PromptContent, Reply<RunId>),
     Interrupt(RunId, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
@@ -338,6 +353,11 @@ enum Command {
     Permission(PermissionId, Option<PermissionOptionId>, Reply<()>),
     List(ListSessionsRequest, Reply<ListSessionsResponse>),
     Close(Reply<()>),
+}
+
+enum PromptOrigin {
+    User,
+    Host(CancellationToken),
 }
 
 /// 有限命令入口；不复制运行状态。队列满时明确 Busy，不建立可靠输入队列。
@@ -459,7 +479,39 @@ impl Session {
             user: content,
             host: host_context,
         };
-        self.call(|reply| Command::Submit(prompt, reply)).await
+        self.call(|reply| Command::Submit(prompt, PromptOrigin::User, reply))
+            .await
+    }
+
+    /// Submit the supplied host content without adding the fallback user-prompt
+    /// instructions. Cancellation ends admission at the driver, even for a
+    /// command that had already entered the channel. After admission, the
+    /// protocol run follows the original session's normal lifecycle.
+    /// `Stale` means the command definitively did not enter a run. `Closed`
+    /// means the driver's admission result could not be obtained.
+    pub async fn submit_host_prompt(
+        &self,
+        content: Vec<ContentBlock>,
+        admission: &CancellationToken,
+    ) -> Result<RunId, Error> {
+        let permit = tokio::select! {
+            biased;
+            () = admission.cancelled() => return Err(Error::Stale),
+            permit = self.commands.reserve() => permit.map_err(|_| Error::Stale)?,
+        };
+        let (tx, rx) = oneshot::channel();
+        permit.send(Command::Submit(
+            PromptContent {
+                user: Vec::new(),
+                host: content,
+            },
+            PromptOrigin::Host(admission.clone()),
+            tx,
+        ));
+        match rx.await.map_err(|_| Error::Closed)? {
+            Err(Error::Closed) => Err(Error::Stale),
+            result => result,
+        }
     }
 
     /// 取消指定运行，等待真实终态，再发出一个替换输入。第二个替换返回 Busy。
@@ -697,6 +749,7 @@ fn make_channel(
         on_text_performance: request.on_text_performance.clone(),
         next_run: 0,
         allow_once_for_tool: None,
+        project_observed_tool_call: None,
         permission_sequence: 0,
         permissions: Vec::new(),
         permission_bytes: Arc::new(Semaphore::new(PERMISSION_BYTES)),
@@ -860,6 +913,7 @@ pub(crate) struct State {
     on_text_performance: Option<OnTextPerformance>,
     next_run: u64,
     allow_once_for_tool: Option<AllowOnceForTool>,
+    project_observed_tool_call: Option<ProjectObservedToolCall>,
     permission_sequence: u64,
     permissions: Vec<Permission>,
     permission_bytes: Arc<Semaphore>,
@@ -1012,7 +1066,7 @@ impl State {
         self.session_id.clone().ok_or(Error::NotReady)
     }
 
-    pub(crate) fn update(&mut self, notification: SessionNotification) {
+    pub(crate) fn update(&mut self, mut notification: SessionNotification) {
         if self.finished
             || !self.accepting_updates
             || self.session_id.as_ref() != Some(&notification.session_id)
@@ -1124,10 +1178,32 @@ impl State {
             }
             _ => {}
         }
-        self.events.update(notification, text_performance);
+        let run = self.tool_observation_run();
+        let projected = self
+            .project_observed_tool_call
+            .as_mut()
+            .is_some_and(|project| match &mut notification.update {
+                SessionUpdate::ToolCall(call) => project(run, ObservedToolCall::Call(call)),
+                SessionUpdate::ToolCallUpdate(update) => {
+                    project(run, ObservedToolCall::Update(update))
+                }
+                _ => false,
+            });
+        if projected {
+            notification.meta = None;
+        }
+        self.events
+            .update(notification, text_performance, projected);
         if self.events.gap().is_some() {
             self.lose_observation();
         }
+    }
+
+    fn tool_observation_run(&self) -> Option<RunId> {
+        self.active
+            .as_ref()
+            .map(|run| run.id)
+            .or_else(|| self.last_completed.as_ref().map(|completed| completed.run))
     }
 
     pub(crate) fn setup(
@@ -1239,7 +1315,7 @@ impl State {
 
     pub(crate) fn permission(
         &mut self,
-        request: RequestPermissionRequest,
+        mut request: RequestPermissionRequest,
         responder: Responder<RequestPermissionResponse>,
     ) {
         if self.session_id.as_ref() == Some(&request.session_id)
@@ -1272,7 +1348,17 @@ impl State {
                 request.tool_call.fields.name.as_deref(),
             );
         }
-        if let Some(option) = self.automatic_permission_option(&request) {
+        let automatic_option = self.automatic_permission_option(&request);
+        let observation_run = self.tool_observation_run();
+        if let Some(project) = self.project_observed_tool_call.as_mut()
+            && project(
+                observation_run,
+                ObservedToolCall::Update(&mut request.tool_call),
+            )
+        {
+            request.meta = None;
+        }
+        if let Some(option) = automatic_option {
             self.reply_permission(
                 responder,
                 RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option)),
@@ -1506,7 +1592,8 @@ impl Driver {
                 } else if owner.active.is_none()
                     && let Some((content, reply)) = owner.replacement.take()
                 {
-                    let result = start_prompt(&connection, &state, &mut owner, content);
+                    let result =
+                        start_prompt(&connection, &state, &mut owner, content, PromptOrigin::User);
                     let _ = reply.send(result);
                 }
                 if owner.events.gap().is_some() {
@@ -1568,6 +1655,7 @@ impl Driver {
             return;
         }
         owner.allow_once_for_tool = setup.allow_once_for_tool;
+        owner.project_observed_tool_call = setup.project_observed_tool_call;
         let instructions = setup.instructions.filter(|text| !text.is_empty());
         let system_prompt = if owner
             .capabilities
@@ -1686,11 +1774,11 @@ impl Driver {
                 begin_close(connection, owner);
                 let _ = reply.send(Ok(()));
             }
-            Command::Submit(content, reply) => {
+            Command::Submit(content, origin, reply) => {
                 let result = if owner.replacement.is_some() {
                     Err(Error::Busy)
                 } else {
-                    start_prompt(connection, &self.state, owner, content)
+                    start_prompt(connection, &self.state, owner, content, origin)
                 };
                 let _ = reply.send(result);
             }
@@ -1788,7 +1876,11 @@ fn start_prompt(
     state: &Shared,
     owner: &mut State,
     prompt: PromptContent,
+    origin: PromptOrigin,
 ) -> Result<RunId, Error> {
+    if matches!(&origin, PromptOrigin::Host(admission) if admission.is_cancelled()) {
+        return Err(Error::Stale);
+    }
     let session_id = owner.ready()?;
     if owner.active.is_some() {
         return Err(Error::Busy);
@@ -1796,7 +1888,9 @@ fn start_prompt(
     prompt.validate(&owner.capabilities.prompt_capabilities)?;
     let user_entry = prompt.user.clone();
     let mut content = prompt.host;
-    if let Some(instructions) = &owner.prompt_instructions {
+    if matches!(origin, PromptOrigin::User)
+        && let Some(instructions) = &owner.prompt_instructions
+    {
         content.insert(
             0,
             ContentBlock::Text(
@@ -1907,6 +2001,11 @@ fn start_prompt(
     if let Err(error) = result {
         owner.active = None;
         return Err(error.into());
+    }
+    if matches!(origin, PromptOrigin::Host(_)) {
+        // The response callback takes the same owner lock before completing
+        // this run, so even a prompt with no updates has an ordered start.
+        owner.emit(Event::HostPromptStarted(id));
     }
     owner.publish_activity();
     Ok(id)
@@ -2133,7 +2232,7 @@ impl Driver {
 
 fn reject_unready(command: Command) {
     match command {
-        Command::Submit(_, reply) | Command::Replace(_, _, reply) => {
+        Command::Submit(_, _, reply) | Command::Replace(_, _, reply) => {
             let _ = reply.send(Err(Error::NotReady));
         }
         Command::Interrupt(_, reply)
@@ -5978,6 +6077,125 @@ mod tests {
             })),
             ..Scenario::default()
         }
+    }
+
+    #[tokio::test]
+    async fn host_prompt_uses_original_peer_session_and_rechecks_queued_admission() {
+        use std::{future::Future, task::Poll};
+
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Fallback for user input".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        let remote_id = harness.ready().await.session_id;
+        let original = harness.session.submit(input("Original")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        let admission = CancellationToken::new();
+        let reminder = input("Call anywork_interaction_status with interactionId `example`.");
+        assert!(matches!(
+            harness
+                .session
+                .submit_host_prompt(reminder.clone(), &admission)
+                .await,
+            Err(Error::Busy)
+        ));
+        assert!(
+            harness
+                .session
+                .snapshot()
+                .await
+                .unwrap()
+                .last_completed
+                .is_none()
+        );
+
+        let mut completions = harness.session.completion_changes();
+        harness
+            .updates(vec![update("business", text("Original reply"))])
+            .await;
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut completions).await.unwrap();
+        assert_eq!(
+            harness
+                .session
+                .snapshot()
+                .await
+                .unwrap()
+                .last_completed
+                .unwrap()
+                .run,
+            original
+        );
+
+        let retired = CancellationToken::new();
+        let session = harness.session.clone();
+        let mut late = Box::pin(session.submit_host_prompt(reminder.clone(), &retired));
+        std::future::poll_fn(|cx| {
+            assert!(late.as_mut().poll(cx).is_pending());
+            retired.cancel();
+            Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(late.await, Err(Error::Stale)));
+
+        let wakeup = harness
+            .session
+            .submit_host_prompt(reminder.clone(), &admission)
+            .await
+            .unwrap();
+        assert_eq!(wakeup.instance, original.instance);
+        assert_eq!(wakeup.sequence, original.sequence + 1);
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        {
+            let peer = peer_lock(&harness.state);
+            assert_eq!(peer.prompt_requests[1].session_id, remote_id);
+            assert_eq!(peer.prompt_requests[1].prompt, reminder);
+        }
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [
+                message_entry(0, 0, EntryKind::User, vec![chunk("Original")]),
+                message_entry(1, 0, EntryKind::Text, vec![chunk("Original reply")]),
+            ]
+        );
+        assert!(matches!(harness.event().await, Event::Completed(done) if done.run == original));
+        assert!(matches!(harness.event().await, Event::HostPromptStarted(run) if run == wakeup));
+        harness
+            .updates(vec![update("business", text("Reminder reply"))])
+            .await;
+        assert_eq!(
+            entry_page(&mut harness.observer).await,
+            [message_entry(
+                2,
+                0,
+                EntryKind::Text,
+                vec![chunk("Reminder reply")]
+            )]
+        );
+        assert!(matches!(
+            harness.session.submit(input("Competing user prompt")).await,
+            Err(Error::Busy)
+        ));
+        harness.session.interrupt(wakeup).await.unwrap();
+        harness.wait(|peer| peer.cancels == 1).await;
+        harness.complete(StopReason::Cancelled).await;
+        assert!(matches!(
+            harness.event().await,
+            Event::Completed(done)
+                if done.run == wakeup
+                    && done.result.as_ref().is_ok_and(|r| r.stop_reason == StopReason::Cancelled)
+        ));
+        harness.finish().await;
     }
 
     fn permission_tool_call(tool_call: ToolCallUpdate) -> PeerCommand {

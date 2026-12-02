@@ -5,12 +5,19 @@ mod support;
 use std::{os::unix::fs::PermissionsExt, path::Path, sync::atomic::Ordering};
 
 use pl_studio_mcp::{
-    HostError, HostTools, MAX_MESSAGE_BYTES,
+    HostCallOutcome, HostCallState, HostError, HostResult, HostTools, MAX_MESSAGE_BYTES,
     ipc::{IpcClient, IpcServer},
 };
 use serde_json::json;
 use support::{Backend, TIMEOUT, invocation};
 use tokio_util::sync::CancellationToken;
+
+fn direct(outcome: HostCallOutcome) -> HostResult {
+    let HostCallOutcome::Direct(result) = outcome else {
+        panic!("unexpected accepted call");
+    };
+    result
+}
 
 #[tokio::test]
 async fn domain_roundtrip_flow_control_limits_authentication_and_join() {
@@ -70,6 +77,7 @@ async fn domain_roundtrip_flow_control_limits_authentication_and_join() {
     .await
     .unwrap()
     .unwrap();
+    let result = direct(result);
     assert_eq!(result.result.data().unwrap()["payload"], payload);
     assert!(!result.is_error);
     let error = client
@@ -79,6 +87,7 @@ async fn domain_roundtrip_flow_control_limits_authentication_and_join() {
         )
         .await
         .unwrap();
+    let error = direct(error);
     assert!(error.is_error);
     assert_eq!(error.result.data().unwrap()["message"], "business failure");
 
@@ -141,7 +150,7 @@ async fn concurrent_streams_do_not_cross_results_or_replay() {
                 .invoke(invocation(json!({"id":id})), CancellationToken::new())
                 .await
                 .unwrap();
-            assert_eq!(result.result.data().unwrap()["id"], id);
+            assert_eq!(direct(result).result.data().unwrap()["id"], id);
         });
     }
     tokio::time::timeout(TIMEOUT, async {
@@ -154,6 +163,71 @@ async fn concurrent_streams_do_not_cross_results_or_replay() {
     assert_eq!(backend.0.calls.load(Ordering::SeqCst), 64);
     assert_eq!(backend.0.echoes.lock().unwrap().len(), 64);
     client.close().await.unwrap();
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn accepted_call_survives_ipc_client_disconnect_and_query_uses_instance_capability() {
+    let backend = Backend::default();
+    let mut server = IpcServer::bind(backend.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let client = IpcClient::connect(server.endpoint().into(), server.capability().into())
+        .await
+        .unwrap();
+    let HostCallOutcome::Accepted(call) = client
+        .invoke(
+            invocation(json!({"track":"pending"})),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("fixture owner did not accept the call");
+    };
+    assert!(matches!(call.state, HostCallState::Pending));
+    client.close().await.unwrap();
+
+    let wrong = IpcClient::connect(server.endpoint().into(), uuid::Uuid::new_v4().to_string())
+        .await
+        .unwrap();
+    assert!(matches!(
+        wrong
+            .get_call(call.call_id.clone(), CancellationToken::new())
+            .await,
+        Err(HostError::Unauthorized)
+    ));
+    assert!(matches!(
+        wrong
+            .cancel_call(call.call_id.clone(), CancellationToken::new())
+            .await,
+        Err(HostError::Unauthorized)
+    ));
+    wrong.close().await.unwrap();
+
+    let peer = IpcClient::connect(server.endpoint().into(), server.capability().into())
+        .await
+        .unwrap();
+    let pending = peer
+        .get_call(call.call_id.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(matches!(pending.state, HostCallState::Pending));
+    assert_eq!(pending.call_id, call.call_id);
+    backend.settle(
+        &call.call_id,
+        HostCallState::Complete(HostResult::json(json!({"value":"complete"}), false)),
+    );
+    let completed = peer
+        .get_call(call.call_id, CancellationToken::new())
+        .await
+        .unwrap();
+    let HostCallState::Complete(result) = completed.state else {
+        panic!("original accepted call did not survive");
+    };
+    assert_eq!(result.result.data(), Some(&json!({"value":"complete"})));
+    assert_eq!(backend.0.calls.load(Ordering::SeqCst), 1);
+    peer.close().await.unwrap();
     server.close().await.unwrap();
 }
 

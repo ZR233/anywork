@@ -93,6 +93,7 @@ enum Entry {
 pub(super) struct Thread {
     entries: Vec<Entry>,
     tool_indices: HashMap<ToolCallId, usize>,
+    message_boundary: usize,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -146,10 +147,17 @@ impl Thread {
         ));
     }
 
+    pub(super) fn start_prompt_without_user_entry(&mut self) {
+        self.message_boundary = self.entries.len();
+    }
+
     pub(super) fn message(&mut self, position: Position, kind: EntryKind, chunk: ContentChunk) {
         let id = chunk.message_id.as_ref();
+        let tail = (self.entries.len() > self.message_boundary)
+            .then(|| self.entries.last_mut())
+            .flatten();
         if kind == EntryKind::User {
-            if let Some(Entry::User { part, optimistic }) = self.entries.last_mut()
+            if let Some(Entry::User { part, optimistic }) = tail
                 && part.accepts(id)
             {
                 if *optimistic
@@ -170,7 +178,7 @@ impl Thread {
                 part: Part::new(kind, position, chunk),
                 optimistic: false,
             });
-        } else if let Some(Entry::Assistant(parts)) = self.entries.last_mut() {
+        } else if let Some(Entry::Assistant(parts)) = tail {
             if let Some(part) = parts
                 .last_mut()
                 .filter(|part| part.kind == kind && part.accepts(id))
@@ -213,6 +221,13 @@ impl Thread {
         if patch.meta.is_some() {
             call.meta = patch.meta;
         }
+    }
+
+    pub(super) fn replace_tool(&mut self, index: usize, replacement: ToolCall) {
+        let Entry::Tool(call) = &mut self.entries[index] else {
+            unreachable!("tool index points to its entry");
+        };
+        call.value = Arc::new(replacement);
     }
 
     pub(super) fn tool_item(&self, index: usize) -> Item {

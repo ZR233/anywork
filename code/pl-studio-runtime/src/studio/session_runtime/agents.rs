@@ -116,6 +116,25 @@ impl StudioAgentHost {
         self.validate_instance()
     }
 
+    pub(in crate::studio) async fn acp_host_run(
+        &self,
+    ) -> Result<Option<pl_acp::session::RunId>, ControlError> {
+        let AgentHostResources::Acp(resources) = &self.resources else {
+            return Err(ControlError::Closed);
+        };
+        let resources = resources.upgrade().ok_or(ControlError::Closed)?;
+        let session = resources
+            .session()
+            .map_err(|error| ControlError::service(super::owner::ServiceError(error)))?;
+        let run = session
+            .snapshot()
+            .await
+            .map_err(ControlError::service)?
+            .active_run;
+        self.validate_instance()?;
+        Ok(run)
+    }
+
     pub(crate) fn target_identity(
         &self,
         target: &str,

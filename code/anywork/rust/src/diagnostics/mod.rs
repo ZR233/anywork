@@ -12,6 +12,7 @@ use std::sync::{Mutex, Once, OnceLock};
 use tracing::Level;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::writer::MakeWriterExt;
+use tracing_subscriber::prelude::*;
 
 use self::retention::RetentionGuard;
 use self::writer::{RollingLogWriter, SyncErrorMakeWriter};
@@ -211,6 +212,10 @@ fn initialize_once() {
         .with_target(true)
         .with_thread_ids(true)
         .with_writer(main_writer.and(error_writer.with_max_level(Level::ERROR)))
+        .finish()
+        .with(tracing_subscriber::filter::filter_fn(
+            pl_studio_runtime::diagnostics::allow_studio_diagnostic,
+        ))
         .try_init()
         .is_ok();
 

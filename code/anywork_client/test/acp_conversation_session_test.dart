@@ -1209,6 +1209,95 @@ void main() {
     },
   );
 
+  for (final hostCompletesFirst in [false, true]) {
+    test('a delayed send receipt cannot restore a previous run '
+        '(host completion first: $hostCompletesFirst)', () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final receipt = Completer<AcpRunIdView>();
+      final port = _port(source)..promptResult = receipt;
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+
+      final sending = owner.send(_input);
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      _push(source, _event(AcpHostPromptStartedEventView(_nextRun)));
+      if (hostCompletesFirst) {
+        _push(source, _event(AcpCompletedEventView(_completion(_nextRun))));
+        await owner.source.waitFor((s) => s.lastCompleted?.run == _nextRun);
+      } else {
+        await owner.source.waitFor((s) => s.activeRun == _nextRun);
+      }
+
+      receipt.complete(_run);
+      expect(await sending, _run);
+      expect(owner.state.activeRun, hostCompletesFirst ? null : _nextRun);
+    });
+  }
+
+  test('a host prompt completion leaves a competing send pending', () async {
+    final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+    final receipt = Completer<AcpRunIdView>();
+    final client = AcpSessionClient(
+      port: _port(source)..promptResult = receipt,
+    );
+    addTearDown(client.dispose);
+    final owner = await _open(client);
+
+    final sending = owner.send(_input);
+    _push(source, _event(AcpHostPromptStartedEventView(_run)));
+    _push(source, _text('host prompt output'));
+    _push(source, _event(AcpCompletedEventView(_completion(_run))));
+    await owner.source.waitFor((s) => s.lastCompleted?.run == _run);
+    expect(owner.state.sendPending, isTrue);
+
+    receipt.complete(_nextRun);
+    expect(await sending, _nextRun);
+    expect(owner.state.activeRun, _nextRun);
+    expect(owner.state.sendPending, isFalse);
+    _push(
+      source,
+      _page([_message(1, _input.single.text, kind: AcpEntryKindView.user)]),
+    );
+    final state = await owner.source.waitFor((s) => s.content.length == 2);
+    final echoed = state.content.last as AcpConversationMessageItem;
+    expect(echoed.kind, AcpConversationMessageKind.user);
+    expect(
+      echoed.chunks.single.content,
+      isA<AcpTextContentView>().having(
+        (chunk) => chunk.text,
+        'text',
+        _input.single.text,
+      ),
+    );
+  });
+
+  test(
+    'an old interrupt receipt keeps the next host prompt permission',
+    () async {
+      final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
+      final receipt = Completer<void>();
+      final port = _port(source)..interruptResult = receipt;
+      final client = AcpSessionClient(port: port);
+      addTearDown(client.dispose);
+      final owner = await _open(client);
+
+      _push(source, _event(AcpHostPromptStartedEventView(_run)));
+      await owner.source.waitFor((s) => s.activeRun == _run);
+      final stopping = owner.interrupt();
+      _push(source, _event(AcpCompletedEventView(_completion(_run))));
+      _push(source, _event(AcpHostPromptStartedEventView(_nextRun)));
+      final permission = _permission();
+      _push(source, _event(permission));
+      await owner.source.waitFor((s) => s.pendingPermissions.isNotEmpty);
+
+      receipt.complete();
+      await stopping;
+      expect(owner.state.activeRun, _nextRun);
+      expect(owner.state.pendingPermissions, [permission]);
+    },
+  );
+
   test('only initialized capabilities enable nontext blocks; capabilities stay nullable', () async {
     final source = ControlledAcpObservation([_accepted, _ready(), _settled]);
     final port = _port(source);

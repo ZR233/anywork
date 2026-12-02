@@ -1,5 +1,7 @@
 mod close;
+mod interaction_projection;
 mod throughput;
+mod wakeup;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -51,6 +53,9 @@ struct Owned {
     title_join: Option<JoinHandle<()>>,
     report_join: Option<JoinHandle<()>>,
     throughput_join: Option<JoinHandle<()>>,
+    interaction_wakeup_join: Option<JoinHandle<Result<()>>>,
+    workflow_persistence_close: Option<JoinHandle<Result<()>>>,
+    workflow_persistence_closed: bool,
     workspace_closed: bool,
 }
 
@@ -78,6 +83,7 @@ pub(crate) struct AcpResources {
     cleanup: pl_acp::auth::CleanupBudget,
     owned: Mutex<Owned>,
     measured_throughput: watch::Sender<Option<crate::AcpMeasuredThroughput>>,
+    interaction_wakeup_error: watch::Sender<Option<String>>,
     association_gate: Mutex<()>,
     obligations: AtomicBool,
     host_mcp: Mutex<Option<HostMcp>>,
@@ -134,9 +140,13 @@ impl AcpResources {
                 title_join: None,
                 report_join: None,
                 throughput_join: None,
+                interaction_wakeup_join: None,
+                workflow_persistence_close: None,
+                workflow_persistence_closed: false,
                 workspace_closed: false,
             }),
             measured_throughput: watch::channel(None).0,
+            interaction_wakeup_error: watch::channel(None).0,
             obligations: AtomicBool::new(true),
             association_gate: Mutex::new(()),
             host_mcp: Mutex::new(None),
@@ -287,6 +297,10 @@ impl AcpResources {
             mcp_servers: vec![definition],
             allow_once_for_tool: Some(service.permission_filter()),
             instructions: Some(instructions),
+            project_observed_tool_call: Some(interaction_projection::project_tool_calls(
+                self.workflow_plan.get().map(Arc::downgrade),
+                service.ordinary_task_observation(),
+            )),
         })
     }
 
@@ -624,6 +638,7 @@ impl AcpResources {
                 use pl_acp::session::PromptActivity;
 
                 let mut changes = session.activity_changes();
+                let mut workflow = self.subscribe_workflow();
                 let close = self.cancellation.clone();
                 owned.activity_join = Some(tokio::spawn(async move {
                     loop {
@@ -631,17 +646,33 @@ impl AcpResources {
                             break;
                         }
                         let activity = *changes.borrow_and_update();
-                        observation.update(activity.map(|activity| match activity {
-                            PromptActivity::Running => AcpDirectoryActivity::Running,
-                            PromptActivity::WaitingInteraction => {
-                                AcpDirectoryActivity::WaitingInteraction
+                        let pending = workflow.as_mut().is_some_and(|changes| {
+                            changes
+                                .borrow_and_update()
+                                .as_ref()
+                                .is_some_and(|snapshot| snapshot.pending_interaction.is_some())
+                        });
+                        observation.update(match activity {
+                            Some(PromptActivity::Cancelling) => {
+                                Some(AcpDirectoryActivity::Cancelling)
                             }
-                            PromptActivity::Cancelling => AcpDirectoryActivity::Cancelling,
-                        }));
+                            Some(PromptActivity::WaitingInteraction) => {
+                                Some(AcpDirectoryActivity::WaitingInteraction)
+                            }
+                            _ if pending => Some(AcpDirectoryActivity::WaitingInteraction),
+                            Some(PromptActivity::Running) => Some(AcpDirectoryActivity::Running),
+                            None => None,
+                        });
                         tokio::select! {
                             biased;
                             () = close.cancelled() => break,
                             result = changes.changed() => if result.is_err() { break; },
+                            result = async {
+                                match workflow.as_mut() {
+                                    Some(changes) => changes.changed().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => if result.is_err() { workflow = None; },
                         }
                     }
                 }));
@@ -690,6 +721,9 @@ impl Drop for AcpResources {
         }
         if let Some(activity) = &self.owned.get_mut().activity_join {
             activity.abort();
+        }
+        if let Some(wakeup) = &self.owned.get_mut().interaction_wakeup_join {
+            wakeup.abort();
         }
     }
 }
