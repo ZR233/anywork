@@ -866,7 +866,19 @@ impl TaskAccess {
         domain: Option<&str>,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<ProcessWait, ThreadError> {
-        let token = CancellationToken::new();
+        self.wait_terminal_with_lifetime(id, domain, deadline, CancellationToken::new())
+            .await
+    }
+
+    /// Registers the calling frame's lifetime with the Owner before waiting for
+    /// the process. Closing that frame releases only its own wait registration.
+    pub async fn wait_terminal_with_lifetime(
+        &self,
+        id: &str,
+        domain: Option<&str>,
+        deadline: Option<tokio::time::Instant>,
+        token: CancellationToken,
+    ) -> Result<ProcessWait, ThreadError> {
         let dropped = token.clone().drop_guard();
         let commands = self.commands.upgrade().ok_or(ThreadError::Closed)?;
         let (reply, response) = oneshot::channel();
@@ -876,7 +888,7 @@ impl TaskAccess {
                 executor: self.executor.clone(),
                 target: id.to_owned(),
                 domain: domain.map(str::to_owned),
-                dropped: token,
+                dropped: token.clone(),
                 reply,
             })
             .await
@@ -927,6 +939,7 @@ impl TaskAccess {
             }
             tokio::select! {
                 biased;
+                () = token.cancelled() => return Err(ThreadError::Cancelled),
                 () = self.cancellation.cancelled() => return Err(ThreadError::Cancelled),
                 result = snapshots.changed() => result.map_err(|_| ThreadError::Closed)?,
                 () = async { match deadline { Some(deadline) => tokio::time::sleep_until(deadline).await, None => std::future::pending().await } } => {},
@@ -1116,7 +1129,7 @@ impl ProcessObservation {
     }
 
     pub(super) fn validate_receiver(&self) -> Result<(), ThreadError> {
-        if self.access.cancellation.is_cancelled() {
+        if self.access.cancellation.is_cancelled() || self.dropped.token().is_cancelled() {
             return Err(ThreadError::Cancelled);
         }
         self.access

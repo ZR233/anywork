@@ -254,6 +254,17 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         domain: Option<&str>,
         timeout: Option<Duration>,
     ) -> Result<ThreadProcessWait, ProcessError> {
+        self.wait_with_lifetime(pid, domain, timeout, CancellationToken::new())
+            .await
+    }
+
+    pub(crate) async fn wait_with_lifetime(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+        timeout: Option<Duration>,
+        lifetime: CancellationToken,
+    ) -> Result<ThreadProcessWait, ProcessError> {
         if timeout.is_some_and(|timeout| timeout.is_zero()) {
             return Err(ProcessError::new(
                 ProcessErrorCode::InvalidArgument,
@@ -275,7 +286,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
         self.authorize_process(pid, domain).await?;
         match self
             .tasks
-            .wait_terminal(pid, domain, deadline)
+            .wait_terminal_with_lifetime(pid, domain, deadline, lifetime)
             .await
             .map_err(owner_error)?
         {

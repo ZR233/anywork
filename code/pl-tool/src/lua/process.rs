@@ -45,6 +45,7 @@ impl ProcessBackend {
             host.tasks.clone(),
         )
         .with_resources(self.resources.clone());
+        let wait_lifetime = call.wait_lifetime();
         let value = match call {
             ProcessCall::Ps { pid, domain } => {
                 let domain = domain.as_deref();
@@ -67,7 +68,12 @@ impl ProcessBackend {
                 timeout,
             } => {
                 match processes
-                    .wait(&pid, domain.as_deref(), timeout)
+                    .wait_with_lifetime(
+                        &pid,
+                        domain.as_deref(),
+                        timeout,
+                        wait_lifetime.unwrap_or_default(),
+                    )
                     .await
                     .map_err(backend_error)?
                 {

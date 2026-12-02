@@ -118,6 +118,28 @@ impl<'a> ProcessOutput<'a> {
     }
 }
 
+// ToolHost::process receives the public process request unchanged. Scope the
+// lifetime to polling this one host future, including manually resumed coroutines.
+// An adapter can clone it before the first suspension or before dispatch to another task.
+tokio::task_local! { static WAIT_LIFETIME: CancellationToken; }
+
+impl ProcessCall {
+    /// The invoking Lua wait frame's close token, inside its host callback.
+    pub fn wait_lifetime(&self) -> Option<CancellationToken> {
+        match self {
+            Self::Wait { .. } => WAIT_LIFETIME.try_get().ok(),
+            _ => None,
+        }
+    }
+}
+
+fn release_on_close(lua: &Lua, token: CancellationToken) -> mlua::Result<Function> {
+    lua.create_function(move |_, ()| {
+        token.cancel();
+        Ok(())
+    })
+}
+
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PsOptions {
@@ -186,7 +208,8 @@ pub(crate) fn install<H: ToolHost>(
             r#"
             local raise, setmeta = error, setmetatable
             local frame = {__close = function(slot)
-                if slot.release then slot.release() end
+                if slot.releaseWait then slot.releaseWait() end
+                if slot.releaseObservation then slot.releaseObservation() end
             end}
             return function(call)
                 return function(...)
@@ -218,9 +241,19 @@ pub(crate) fn install<H: ToolHost>(
                 let cancellation = cancellation.clone();
                 let running = running.clone();
                 async move {
-                    let result = match method.parse(&lua, args) {
-                        Ok(call) => host.process(call).await,
-                        Err(error) => Err(error),
+                    let call = match method.parse(&lua, args) {
+                        Ok(call) => call,
+                        Err(error) => return Ok((false, super::lua_error_value(&lua, &error)?)),
+                    };
+                    let lifetime =
+                        matches!(call, ProcessCall::Wait { .. }).then(CancellationToken::new);
+                    let result = if let Some(wait) = &lifetime {
+                        slot.raw_set("releaseWait", release_on_close(&lua, wait.clone())?)?;
+                        WAIT_LIFETIME
+                            .scope(wait.clone(), async { host.process(call).await })
+                            .await
+                    } else {
+                        host.process(call).await
                     };
                     let result = match result {
                         Ok(result) => result,
@@ -230,14 +263,11 @@ pub(crate) fn install<H: ToolHost>(
                     // The private slot belongs to this exact Lua call frame (including
                     // parallel coroutines). Installing the real value can fail before receipt.
                     slot.raw_set(1, value)?;
-                    if let Some(wait) = result.wait_lifetime {
-                        slot.raw_set(
-                            "release",
-                            lua.create_function(move |_, ()| {
-                                wait.cancel();
-                                Ok(())
-                            })?,
-                        )?;
+                    if let Some(wait) = result
+                        .wait_lifetime
+                        .filter(|wait| Some(wait) != lifetime.as_ref())
+                    {
+                        slot.raw_set("releaseObservation", release_on_close(&lua, wait)?)?;
                     }
                     if let Some(observe) = result.observation {
                         let confirmed = observe(handoffs, running).await;

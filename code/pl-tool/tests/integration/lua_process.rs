@@ -1754,3 +1754,143 @@ async fn exercise_manual_wait_frame(
     processes.close(&thread).await;
     Ok(())
 }
+
+#[tokio::test]
+async fn closing_a_running_process_wait_releases_only_its_own_registration() -> anyhow::Result<()> {
+    use any_agent::thread::current::ProcessObservationPersistence;
+
+    let observer = r#"
+        -- The test must observe the effect of closing the frame before any GC cycle.
+        collectgarbage('stop')
+        local pid = args.pid
+        local function wait() return proc.wait(pid).stdout end
+        local first = coroutine.create(wait)
+        local other = args.keep and coroutine.create(wait)
+        for _ = 1, 20 do
+            assert(coroutine.resume(first))
+            if other then assert(coroutine.resume(other)) end
+            assert(proc.ps({pid=pid}).pid == pid)
+            sleep(1)
+        end
+        assert(coroutine.close(first) and coroutine.status(first) == 'dead')
+        tools.exec({command='touch closed'})
+        if other then
+            local value
+            repeat
+                local ok
+                ok, value = coroutine.resume(other)
+                assert(ok, tostring(value))
+                if coroutine.status(other) ~= 'dead' then sleep(1) end
+            until coroutine.status(other) == 'dead'
+            assert(value == 'original')
+        end
+        local page
+        repeat page = proc.read(pid, 1); if not page.eof then sleep(1) end until page.eof
+        assert(page.data == 'original')
+        local gate = tools.exec({command='touch blocked; while [ ! -f release ]; do sleep 0.01; done', timeoutMs=10000})
+        while not proc.read(gate, 1).eof do sleep(1) end
+        return 'observer ended'
+    "#;
+    for keep in [false, true] {
+        let root = tempfile::tempdir()?;
+        let processes = Processes::local(root.path());
+        let creator = program(
+            "return tools.exec(args)",
+            json!({
+                "command":"while [ ! -f finish ]; do sleep 0.01; done; printf original", "timeoutMs":10000
+            }),
+        );
+        let model = Followup {
+            model: calls([creator]),
+            steps: [(
+                "run_code",
+                Box::new(move |request: &ModelRequest| {
+                    let reports = crate::program_evidence::program_reports(&request.context);
+                    let [report] = reports.as_slice() else {
+                        panic!("creator did not settle")
+                    };
+                    let [ContextContent::Text { text: pid }] = report.content else {
+                        panic!("missing PID")
+                    };
+                    program(observer, json!({"pid":pid,"keep":keep})).1
+                }) as NextArgs,
+            )]
+            .into(),
+        };
+        let id = "early-close";
+        let thread = processes.start(id, model, []).await;
+        let (writer, mut saves) = mpsc::unbounded_channel();
+        thread
+            .attach_process_observation_persistence(ProcessObservationPersistence::new(
+                move |save| {
+                    writer.send(save).unwrap();
+                    std::future::pending()
+                },
+            ))
+            .await?;
+        let driver = thread.clone();
+        let turn = tokio::spawn(async move { run(&driver, id).await });
+        let marker = |name: &str| {
+            let path = root.path().join(name);
+            tokio::time::timeout(TEST_TIMEOUT, async move {
+                while !path.exists() {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            })
+        };
+        marker("closed").await?;
+        let effects = thread.effects().await?;
+        let creator = deliveries(&effects)
+            .find(|d| d.tool_id == "run_code")
+            .unwrap();
+        let pid = result(creator)["output"].as_str().unwrap();
+        assert!(!thread.snapshot().tasks[pid].status.is_terminal());
+        std::fs::write(root.path().join("finish"), b"")?;
+        if keep {
+            for _ in 0..2 {
+                let save = tokio::time::timeout(TEST_TIMEOUT, saves.recv())
+                    .await?
+                    .unwrap();
+                assert_eq!(save.pid(), pid);
+                assert!(thread.admit_process_observation_save(save.clone()).await?);
+                thread.finish_process_observation_save(save, Ok(())).await?;
+            }
+        }
+        marker("blocked").await?;
+        thread.wait_task(pid, CancellationToken::new()).await?;
+        let notices = |effects: &[Arc<ThreadEffectBatch>]| {
+            effects
+                .iter()
+                .flat_map(|e| e.inbox.iter())
+                .filter(|entry| entry.message.source_id == pid)
+                .count()
+        };
+        let online = thread.effects().await?;
+        assert_eq!(
+            deliveries(&online)
+                .filter(|d| d.tool_id == "run_code")
+                .count(),
+            1
+        );
+        assert!(
+            online
+                .iter()
+                .flat_map(|e| e.tasks.iter())
+                .any(|task| task.id == pid && task.status.is_terminal())
+        );
+        let before_release = notices(&online);
+        std::fs::write(root.path().join("release"), b"")?;
+        turn.await??;
+        let final_effects = thread.effects().await?;
+        assert!(saves.try_recv().is_err());
+        processes.close(&thread).await;
+        assert_eq!(before_release, usize::from(!keep));
+        assert_eq!(notices(&final_effects), before_release);
+        let last = deliveries(&final_effects)
+            .filter(|d| d.tool_id == "run_code")
+            .last()
+            .unwrap();
+        assert_eq!(result(last)["output"], "observer ended");
+    }
+    Ok(())
+}
