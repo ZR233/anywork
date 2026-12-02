@@ -416,6 +416,22 @@ async fn production_stdio_hands_off_only_when_modern_requests_declare_tasks() {
             service.get_task(GetTaskParams::new(ordinary_ids[0].clone())).await,
             Err(ServiceError::McpError(error)) if error.code == ErrorCode::MISSING_REQUIRED_CLIENT_CAPABILITY
         ));
+        for (id, message) in [
+            ("", "invalid host request"),
+            (
+                "task:missing",
+                "No original task with this ID is available in this session. Its result cannot be recovered here.",
+            ),
+        ] {
+            let mut get = GetTaskParams::new(id);
+            get.meta = Some(with_tasks_meta());
+            let Err(ServiceError::McpError(error)) = service.get_task(get).await else {
+                panic!("unresolvable task query must return a top-level protocol error");
+            };
+            assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
+            assert_eq!(error.message, message);
+            assert!(error.data.is_none());
+        }
 
         let mut modern = legacy;
         modern.meta = Some(with_tasks_meta());

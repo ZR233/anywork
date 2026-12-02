@@ -39,6 +39,7 @@ impl Envelope {
                 HostError::InvalidRequest => 4,
                 HostError::TooLarge => 5,
                 HostError::ResultUnavailable => 6,
+                HostError::CallUnavailable => 7,
             },
         }
     }
@@ -52,6 +53,7 @@ impl Envelope {
             4 => Err(HostError::InvalidRequest),
             5 => Err(HostError::TooLarge),
             6 => Err(HostError::ResultUnavailable),
+            7 => Err(HostError::CallUnavailable),
             _ => Err(HostError::InvalidRequest),
         }
     }
@@ -118,6 +120,34 @@ mod tests {
     use super::*;
     use crate::{HostCall, HostCallState, HostInvocation, HostResult};
     use serde_json::json;
+
+    #[test]
+    fn error_status_codes_preserve_existing_assignments() {
+        for (status, error) in [
+            (1, HostError::Closed),
+            (2, HostError::Transport),
+            (3, HostError::Unauthorized),
+            (4, HostError::InvalidRequest),
+            (5, HostError::TooLarge),
+            (6, HostError::ResultUnavailable),
+            (7, HostError::CallUnavailable),
+        ] {
+            let encoded = Envelope::failure(error.clone());
+            assert_eq!(encoded.error, status);
+            assert!(encoded.payload.is_empty());
+            let decoded = Envelope {
+                payload: Vec::new(),
+                error: status,
+            }
+            .value::<()>()
+            .unwrap_err();
+            assert_eq!(
+                std::mem::discriminant(&decoded),
+                std::mem::discriminant(&error),
+                "IPC status {status}"
+            );
+        }
+    }
 
     #[test]
     fn protobuf_overhead_counts_toward_the_message_limit() {

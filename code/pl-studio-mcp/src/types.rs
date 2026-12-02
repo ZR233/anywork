@@ -151,6 +151,11 @@ pub enum HostError {
     TooLarge,
     #[error("the original host result is no longer available")]
     ResultUnavailable,
+    /// The current session cannot locate or recover the original task.
+    #[error(
+        "No original task with this ID is available in this session. Its result cannot be recovered here."
+    )]
+    CallUnavailable,
 }
 
 /// Direct management replies and calls admitted by the original session owner.

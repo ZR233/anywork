@@ -92,6 +92,8 @@ pub(super) struct CallRegistry {
     pub(super) workflow: Option<std::sync::Arc<AcpWorkflowPlanOwner>>,
     #[cfg(test)]
     pub(super) interaction_wait_ready: tokio::sync::Notify,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) interaction_dispatch_gate: std::sync::OnceLock<CancellationToken>,
 }
 
 impl Default for CallRegistry {
@@ -104,6 +106,8 @@ impl Default for CallRegistry {
             workflow: None,
             #[cfg(test)]
             interaction_wait_ready: tokio::sync::Notify::new(),
+            #[cfg(all(test, target_os = "linux"))]
+            interaction_dispatch_gate: std::sync::OnceLock::new(),
         }
     }
 }
@@ -363,10 +367,10 @@ impl CallRegistry {
                 }
             };
         }
-        let interaction = interaction_id(id).ok_or(HostError::InvalidRequest)?;
+        let interaction = interaction_id(id).ok_or(HostError::CallUnavailable)?;
         self.interaction(id, interaction, false, &observer)
             .await?
-            .ok_or(HostError::InvalidRequest)
+            .ok_or(HostError::CallUnavailable)
     }
 
     async fn status(&self, id: &str) -> Result<TaskStatusView, HostError> {
@@ -392,7 +396,9 @@ impl CallRegistry {
                         None => TaskStatus::Running,
                         Some(Ok(result)) => match &result.result {
                             CompletionResult::Interaction { id, .. } => {
-                                self.interaction_status(id).await?.status
+                                self.interaction_status(id, HostError::ResultUnavailable)
+                                    .await?
+                                    .status
                             }
                             CompletionResult::Tool(result) if !result.is_error => {
                                 TaskStatus::Succeeded
@@ -411,14 +417,19 @@ impl CallRegistry {
                 }
             };
         }
-        self.interaction_status(interaction_id(id).ok_or(HostError::InvalidRequest)?)
-            .await
+        self.interaction_status(
+            interaction_id(id).ok_or(HostError::CallUnavailable)?,
+            HostError::CallUnavailable,
+        )
+        .await
     }
 
-    async fn interaction_status(&self, id: &str) -> Result<TaskStatusView, HostError> {
-        self.find_interaction_status(id)
-            .await?
-            .ok_or(HostError::InvalidRequest)
+    async fn interaction_status(
+        &self,
+        id: &str,
+        unavailable: HostError,
+    ) -> Result<TaskStatusView, HostError> {
+        self.find_interaction_status(id).await?.ok_or(unavailable)
     }
 
     async fn find_interaction_status(&self, id: &str) -> Result<Option<TaskStatusView>, HostError> {
@@ -458,7 +469,10 @@ impl CallRegistry {
                     if let Some(Ok(result)) = lease.result()
                         && let CompletionResult::Interaction { id, .. } = &result.result
                     {
-                        return self.cancel_interaction(id).await;
+                        return cancel_interaction(
+                            self.interaction_status(id, HostError::ResultUnavailable)
+                                .await?,
+                        );
                     }
                     return self
                         .owned
@@ -467,12 +481,13 @@ impl CallRegistry {
                 }
             }
         }
-        self.cancel_interaction(interaction_id(id).ok_or(HostError::InvalidRequest)?)
-            .await
-    }
-
-    async fn cancel_interaction(&self, id: &str) -> Result<TaskCancellationReceipt, HostError> {
-        cancel_interaction(self.interaction_status(id).await?)
+        cancel_interaction(
+            self.interaction_status(
+                interaction_id(id).ok_or(HostError::CallUnavailable)?,
+                HostError::CallUnavailable,
+            )
+            .await?,
+        )
     }
 
     async fn list(
@@ -542,12 +557,7 @@ impl CallRegistry {
                 .await?
                 .context(HostError::ResultUnavailable);
         }
-        let task = self.status(id).await.map_err(|error| match error {
-            HostError::InvalidRequest => anyhow::anyhow!(
-                "No original task with this ID is available in this session. Its result cannot be recovered here."
-            ),
-            error => error.into(),
-        })?;
+        let task = self.status(id).await?;
         let result = if let Some(cursor) = input.result_cursor {
             match self.get(id, cancellation).await?.state {
                 HostCallState::Complete(result)
@@ -587,30 +597,49 @@ impl CallRegistry {
                     if let Ok(result) = lease.wait().await
                         && let CompletionResult::Interaction { id, .. } = &result.result
                     {
-                        return self.wait_interaction(id, cancellation).await;
+                        return self
+                            .wait_interaction(id, cancellation, HostError::ResultUnavailable)
+                            .await;
                     }
                     if may_interact
                         && let Some(interaction) = interaction_id(id)
                         && self.find_interaction_status(interaction).await?.is_some()
                     {
-                        return self.wait_interaction(interaction, cancellation).await;
+                        return self
+                            .wait_interaction(
+                                interaction,
+                                cancellation,
+                                HostError::ResultUnavailable,
+                            )
+                            .await;
                     }
                     return Ok(());
                 }
             }
         }
         self.wait_interaction(
-            interaction_id(id).context(HostError::InvalidRequest)?,
+            interaction_id(id).context(HostError::CallUnavailable)?,
             cancellation,
+            HostError::CallUnavailable,
         )
         .await
     }
 
-    async fn wait_interaction(&self, id: &str, cancellation: CancellationToken) -> Result<()> {
-        let owner = self.workflow.as_ref().context(HostError::InvalidRequest)?;
+    async fn wait_interaction(
+        &self,
+        id: &str,
+        cancellation: CancellationToken,
+        unavailable: HostError,
+    ) -> Result<()> {
+        let owner = self.workflow.as_ref().context(unavailable.clone())?;
         let mut changes = owner.subscribe_interaction_wake();
         loop {
-            if self.interaction_status(id).await?.status != TaskStatus::Running {
+            if self
+                .interaction_status(id, unavailable.clone())
+                .await?
+                .status
+                != TaskStatus::Running
+            {
                 return Ok(());
             }
             #[cfg(test)]

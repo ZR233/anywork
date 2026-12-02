@@ -26,7 +26,9 @@ use crate::workflow_tool::{
 mod interaction;
 mod persistence;
 
-pub(in crate::studio::runtime) use interaction::InteractionStatus;
+pub(in crate::studio::runtime) use interaction::{
+    AcpInteractionRun, AcpPlanConfirmation, InteractionStatus,
+};
 use interaction::{InteractionRecord, WakeClaim};
 
 const WORKFLOW_FILE_NAME: &str = "acp-workflow.json";

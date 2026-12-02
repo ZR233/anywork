@@ -162,18 +162,23 @@ impl HostTools for Backend {
     }
 
     async fn get_call(&self, call_id: String, _: CancellationToken) -> Result<HostCall, HostError> {
+        if call_id.is_empty() {
+            return Err(HostError::InvalidRequest);
+        }
         self.0
             .records
             .lock()
             .unwrap()
             .get(&call_id)
             .cloned()
-            .ok_or(HostError::InvalidRequest)
+            .ok_or(HostError::CallUnavailable)
     }
 
     async fn cancel_call(&self, call_id: String, _: CancellationToken) -> Result<(), HostError> {
         let mut records = self.0.records.lock().unwrap();
-        let call = records.get_mut(&call_id).ok_or(HostError::InvalidRequest)?;
+        let call = records
+            .get_mut(&call_id)
+            .ok_or(HostError::CallUnavailable)?;
         if matches!(call.state, HostCallState::Pending) {
             call.updated_at = CALL_UPDATED_AT.into();
             let mut partial = HostResult::json(json!({"output":"partial"}), true);

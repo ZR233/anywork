@@ -257,13 +257,14 @@ fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
         unconfirmed_write: None,
     };
     let request = question("retry");
-    let mut admission = InteractionAdmission {
+    let caller = CancellationToken::new();
+    let mut admission = AcpInteractionRun {
+        owner: Weak::new(),
         run: Some(run),
-        prompt: Err(SessionError::Stale),
-        caller: CancellationToken::new(),
+        lifetime: Err(SessionError::Stale),
     };
     let (reply, first_acceptance) = admission
-        .check(&guard, &request)?
+        .check(&guard, &request, &caller)?
         .context("same run must reuse the earlier decision")?
         .into_parts()?;
     assert_eq!(reply["interactionId"], "original");
@@ -277,13 +278,173 @@ fn a_decided_question_is_replayed_only_in_its_origin_run() -> Result<()> {
     // A new run reaches the normal prompt admission check. The synthetic
     // admission here has no live SDK prompt and must fail that check.
     let rejected = admission
-        .check(&guard, &request)
+        .check(&guard, &request, &caller)
         .err()
         .context("a different run must qualify its own prompt")?;
     assert!(matches!(
         rejected.downcast_ref::<SessionError>(),
         Some(SessionError::Stale)
     ));
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_origin_can_replay_its_receipt_but_cannot_borrow_the_next_run() -> Result<()> {
+    const ASK: &str = "anywork_request_user_input";
+    const PLAN: &str = "anywork_plan_transition";
+    let dir = tempfile::tempdir()?;
+    let owner = load_root(dir.path(), "interaction-origin").await?;
+    owner.reconcile_run_for_turn().await?;
+    let workflow = owner.workflow_current_json().await?;
+    let planning = owner
+        .workflow_transition(
+            crate::workflow_tool::machine::TransitionInput {
+                expected_run_id: workflow["runId"]
+                    .as_str()
+                    .context("workflow run ID")?
+                    .into(),
+                expected_revision: workflow["revision"].as_u64().context("workflow revision")?,
+                expected_state_id: "triage".into(),
+                target_state_id: "planning".into(),
+                force: true,
+                completion: crate::workflow_tool::machine::CompletionInput {
+                    reason: "prepare owner test".into(),
+                    summary: "enter planning".into(),
+                    evidence: Vec::new(),
+                },
+            },
+            crate::workflow_tool::machine::WorkflowOperation {
+                turn_id: "setup".into(),
+                call_id: "setup".into(),
+            },
+            "setup".into(),
+        )
+        .await?;
+    assert_eq!(planning["accepted"], true);
+    let caller = CancellationToken::new();
+    let original_lifetime = CancellationToken::new();
+    let original = AcpInteractionRun {
+        owner: Arc::downgrade(&owner.inner),
+        run: Some(RunId {
+            instance: 1,
+            sequence: 1,
+        }),
+        lifetime: Ok(original_lifetime.clone()),
+    };
+    let next = AcpInteractionRun {
+        run: Some(RunId {
+            instance: 1,
+            sequence: 2,
+        }),
+        lifetime: Ok(CancellationToken::new()),
+        ..original.clone()
+    };
+    let question = crate::UserQuestion {
+        id: "choice".into(),
+        header: "Choice".into(),
+        question: "Continue?".into(),
+        is_secret: false,
+        options: None,
+    };
+    let first = owner
+        .ask_user_for_run(
+            "original".into(),
+            vec![question.clone()],
+            ASK.into(),
+            "original-hash".into(),
+            &caller,
+            &original,
+        )
+        .await?
+        .into_parts()?;
+    assert_eq!(first.1.as_deref(), Some("original"));
+    owner
+        .answer_interaction("original", AcpHostInteractionAnswer::Cancel)
+        .await?;
+    original_lifetime.cancel();
+
+    let replay = owner
+        .ask_user_for_run(
+            "retry".into(),
+            vec![question.clone()],
+            ASK.into(),
+            "original-hash".into(),
+            &caller,
+            &original,
+        )
+        .await?
+        .into_parts()?;
+    assert_eq!(replay.0["interactionId"], "original");
+    assert_eq!(replay.0["status"], "cancelled");
+    assert!(replay.1.is_none());
+
+    let path = dir.path().join(super::super::PLAN_FILE_NAME);
+    let before = tokio::fs::read(&path).await?;
+    let ask = |id: &str, origin| {
+        owner.ask_user_for_run(
+            id.into(),
+            vec![question.clone()],
+            ASK.into(),
+            "fresh-hash".into(),
+            &caller,
+            origin,
+        )
+    };
+    let plan = |id: &str, origin| {
+        owner.transition_from_tool_for_run(
+            PlanTransitionArgs {
+                target_state: PlanState::AwaitingConfirmation,
+                content: Some("# Current Plan".into()),
+                feedback: None,
+                reason: None,
+                force: false,
+                expected_revision: Some(0),
+                idempotency_key: None,
+            },
+            AcpPlanToolContext {
+                call_id: id.into(),
+                turn_id: "prompt".into(),
+                now_ms: 1,
+            },
+            &caller,
+            AcpPlanConfirmation::Enabled(origin),
+            PLAN.into(),
+            "plan-hash".into(),
+        )
+    };
+    for result in [
+        ask("late-question", &original).await.map(|_| ()),
+        plan("late-plan", &original).await.map(|_| ()),
+    ] {
+        assert!(
+            result
+                .expect_err("the original run has ended")
+                .to_string()
+                .contains("original ACP prompt")
+        );
+    }
+    assert_eq!(owner.list_interaction_receipts().await?.len(), 1);
+    assert_eq!(owner.snapshot().plan.context("current plan")?.revision, 0);
+    assert_eq!(tokio::fs::read(&path).await?, before);
+
+    let next_question = ask("next-question", &next).await?.into_parts()?;
+    assert_eq!(next_question.1.as_deref(), Some("next-question"));
+    assert!(
+        ask("late-question", &original).await.is_err(),
+        "a stale request must not return the next run's pending receipt"
+    );
+    owner
+        .answer_interaction("next-question", AcpHostInteractionAnswer::Cancel)
+        .await?;
+    let next_plan = plan("next-plan", &next).await?.into_parts()?;
+    assert_eq!(next_plan.1.as_deref(), Some("next-plan"));
+    assert!(
+        plan("late-plan", &original).await.is_err(),
+        "a stale Plan must not return the next run's pending receipt"
+    );
+    assert!(
+        matches!(owner.snapshot().pending_interaction, Some(AcpPendingInteraction::PlanConfirmation { id }) if id == "next-plan")
+    );
     Ok(())
 }
 

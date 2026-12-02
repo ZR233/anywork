@@ -46,7 +46,8 @@ impl<B: HostTools> HostMcpService<B> {
 
 fn protocol_error(error: HostError) -> ErrorData {
     match error {
-        HostError::InvalidRequest | HostError::TooLarge => {
+        // SEP-2663 uses INVALID_PARAMS for an invalid or nonexistent task ID.
+        HostError::InvalidRequest | HostError::TooLarge | HostError::CallUnavailable => {
             ErrorData::invalid_params(error.to_string(), None)
         }
         _ => ErrorData::internal_error(error.to_string(), None),
