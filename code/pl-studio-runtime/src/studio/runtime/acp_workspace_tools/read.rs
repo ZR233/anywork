@@ -60,8 +60,7 @@ pub(super) fn bind(
         ),
     ];
     for (kind, definition) in definitions {
-        let projection = prepare_binding(sink.tools, &definition, JsonInput::Object, true)?
-            .with_pending_output_schema();
+        let projection = prepare_binding(sink.tools, &definition, JsonInput::Object, true)?;
         let tool = ReadTool {
             definition,
             kind,

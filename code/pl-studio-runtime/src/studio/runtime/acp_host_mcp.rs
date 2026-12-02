@@ -2216,7 +2216,11 @@ mod tests {
                 None
             };
             if let Some(task) = pending_id {
-                Ok(serde_json::from_value(self.task_reply(task).await?)?)
+                let original = self
+                    .task_reply(task)
+                    .await
+                    .with_context(|| format!("waiting for {name} task {task}"))?;
+                Ok(serde_json::from_value(original)?)
             } else {
                 let response: rmcp::model::CallToolResult = serde_json::from_value(result.clone())?;
                 let data = response
@@ -2534,14 +2538,31 @@ mod tests {
                 config.runtime.tool_capabilities.exec = false;
                 let mut peer = h.start(&config, h.binding.clone()).await?;
                 let listed = peer.request("tools/list", json!({})).await?;
-                let names = listed["result"]["tools"].as_array().context("workspace catalog")?
-                    .iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>();
+                let tools = listed["result"]["tools"].as_array().context("workspace catalog")?;
+                let names = tools.iter().filter_map(|tool| tool["name"].as_str()).collect::<Vec<_>>();
                 for name in ["anywork_apply_patch", "anywork_stat_path", "anywork_git_status"] {
                     assert!(names.contains(&name), "{name}");
                 }
                 for name in ["anywork_exec", "anywork_exec_command", "anywork_write_stdin"] {
                     assert!(!names.contains(&name), "{name}");
                 }
+                let text = tools.iter().find(|tool| tool["name"] == "anywork_read_text_file")
+                    .context("text read declaration")?;
+                let schema = &text["outputSchema"]["properties"]["result"];
+                let branches = schema["anyOf"].as_array().context("text read result branches")?;
+                let [author, pending] = branches.as_slice() else {
+                    anyhow::bail!("expected two text read result branches: {schema}");
+                };
+                ensure!(author["type"] == "string" && author.get("anyOf").is_none(), "original text schema: {author}");
+                ensure!(
+                    pending["type"] == "object"
+                        && pending.get("anyOf").is_none()
+                        && pending["required"] == json!(["taskId", "status", "message"])
+                        && pending["properties"]["taskId"]["type"] == "string"
+                        && pending["properties"]["status"]["const"] == "running"
+                        && pending["properties"]["message"]["type"] == "string",
+                    "pending text read schema: {pending}"
+                );
                 let mut png = std::io::Cursor::new(Vec::new());
                 image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
                     10,
@@ -2692,7 +2713,7 @@ mod tests {
             ensure!(query_schema["properties"].get("archiveError").is_some());
             ensure!(query_schema["properties"].get("outputRepairs").is_some());
             ensure!(declared("anywork_get_tool_task")?["description"].as_str().context("query description")?.contains("result.data.value"));
-            let empty_wait = peer.tool("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
+            let empty_wait = peer.completed_value("anywork_wait", json!({"taskIds":[],"timeoutMs":1})).await?;
             ensure!(empty_wait == json!({"tasks":[],"timedOut":true}));
             let mut files_peer = h.start_default().await?;
             let command = peer.tool("anywork_exec_command", json!({"command":"printf ready; cat; printf done","interactive":true})).await?;
@@ -2748,7 +2769,7 @@ mod tests {
             let cancelled = peer.tool("anywork_exec_command", json!({"command":"cat","interactive":true})).await?;
             let cancelled = cancelled["taskId"].as_str().context("cancellable receipt")?;
             peer.tool("anywork_cancel_tool_task", json!({"taskId":cancelled})).await?;
-            let ready = peer.tool("anywork_wait", json!({"taskIds":[cancelled],"timeoutMs":30000})).await?;
+            let ready = peer.completed_value("anywork_wait", json!({"taskIds":[cancelled],"timeoutMs":30000})).await?;
             ensure!(ready["tasks"][0]["status"] == "cancelled");
 
             Ok(())
@@ -2779,7 +2800,7 @@ mod tests {
             let listed = peer.tool("anywork_list_tool_tasks", json!({})).await?;
             let listed = listed.as_array().context("task list")?;
             let running = listed.iter().filter_map(|task| task["taskId"].as_str()).map(str::to_owned).collect::<Vec<_>>();
-            peer.tool("anywork_wait", json!({"taskIds":running,"timeoutMs":30000})).await?;
+            peer.completed_value("anywork_wait", json!({"taskIds":running,"timeoutMs":30000})).await?;
             Ok(())
         })).await
     }
@@ -2804,7 +2825,7 @@ mod tests {
             let failed_task = receipt["taskId"].as_str().context("original task receipt")?;
             if receipt["status"] == "running" {
                 ensure!(result["isError"] != true, "running tool reported failure: {response}");
-                failed_peer.tool("anywork_wait", json!({"taskIds":[failed_task],"timeoutMs":30000})).await?;
+                failed_peer.completed_value("anywork_wait", json!({"taskIds":[failed_task],"timeoutMs":30000})).await?;
             } else {
                 ensure!(result["isError"] == true && result["content"].as_array().is_some_and(|content| content.iter().any(|part| part["text"].as_str().is_some_and(|text| text.contains("Result archive failed")))), "missing archive failure: {response}");
                 ensure!(receipt.get("output").is_none(), "archive envelope replaced the author value");
@@ -4570,17 +4591,27 @@ mod tests {
             .await?;
 
             wp.fail_next_install_confirmation();
-            let failed = root_peer
-                .completed_tool(
-                    "anywork_request_user_input",
-                    json!({"questions":[
+            let response = root_peer
+                .request(
+                    "tools/call",
+                    json!({"name":"anywork_request_user_input","arguments":{"questions":[
                         {"id":"next","header":"Next","question":"Continue?"}
-                    ]}),
+                    ]}}),
                 )
                 .await?;
+            ensure!(response["error"].is_null(), "question submission failed at the protocol boundary: {response}");
+            let crate::AcpPendingInteraction::Question { id, questions } =
+                next_host_interaction(open.observation.as_mut().context("original ACP observer")?).await?
+            else {
+                anyhow::bail!("expected the repaired original question");
+            };
+            ensure!(questions.len() == 1 && questions[0].id == "next");
+            let receipt = &response["result"];
             ensure!(
-                failed.is_error,
-                "registration must report the injected failure"
+                receipt["isError"] == true
+                    || (receipt["structuredContent"]["result"]["status"] == "running"
+                        && receipt["structuredContent"]["result"]["taskId"] == format!("task:{id}")),
+                "registration must report the injected failure or hand off the same task: {response}"
             );
             let installed: Value = serde_json::from_slice(&tokio::fs::read(&plan_file).await?)?;
             let installed_id = installed["interactions"]
@@ -4589,7 +4620,7 @@ mod tests {
                 .and_then(|record| record["view"]["id"].as_str())
                 .context("newly installed question ID")?;
             let pending = root_peer
-                .completed_value("anywork_interaction_status", json!({}))
+                .completed_value("anywork_interaction_status", json!({"interactionId":id}))
                 .await?;
             ensure!(pending["interactionId"] == installed_id && pending["status"] == "pending");
             let interrupted_id = pending["interactionId"]
@@ -4827,11 +4858,19 @@ mod tests {
             persisted.contains(&id),
             "card appeared before its ID was saved"
         );
-        ensure!(
-            peer.completed_value("anywork_request_user_input", question.clone())
-                .await?
-                == result
-        );
+        let duplicate = peer
+            .tool("anywork_request_user_input", question.clone())
+            .await?;
+        let duplicate_task = if duplicate["status"] == "running" {
+            Some(
+                duplicate["taskId"]
+                    .as_str()
+                    .context("duplicate question call ID")?,
+            )
+        } else {
+            ensure!(duplicate == result);
+            None
+        };
         let valid_resume = peer
             .request(
                 "tools/call",
@@ -4902,6 +4941,9 @@ mod tests {
                 == json!({"scope":{"answers":["This project"]},"secret":{"answers":["fixture-secret-answer"]}})
         );
         ensure!(peer.task_result(&task_id).await? == decided);
+        if let Some(duplicate) = duplicate_task {
+            ensure!(peer.task_result(duplicate).await? == decided);
+        }
         let persisted = tokio::fs::read_to_string(plan_file).await?;
         ensure!(persisted.contains("This project"));
         ensure!(!persisted.contains("fixture-secret-answer"));
@@ -4998,60 +5040,89 @@ mod tests {
                 "expectedRevision": expected_revision,
                 "content": "# Plan\n\nVerify rollback checks."
             });
-            let receipt = if expected_revision < 4 {
-                if expected_revision == 0 {
-                    modern
-                        .discard_tool_response("anywork_plan_transition", args.clone())
-                        .await?;
+            let initial = if expected_revision == 0 {
+                modern
+                    .discard_tool_response("anywork_plan_transition", args.clone())
+                    .await?;
+                None
+            } else {
+                let client = if expected_revision == 2 {
+                    &mut modern
                 } else {
-                    let response = modern
+                    &mut *peer
+                };
+                Some(
+                    client
                         .request(
                             "tools/call",
                             json!({
                                 "name":"anywork_plan_transition", "arguments":args
                             }),
                         )
-                        .await?;
-                    let state = response["result"]["requestState"]
-                        .as_str()
-                        .context("modern request state")?;
-                    ensure!(
-                        response["result"]
-                            == json!({"resultType":"input_required","requestState":state})
-                    );
-                    let recovered = modern
-                        .completed_value("anywork_interaction_status", json!({}))
-                        .await?;
-                    ensure!(recovered["interactionId"] == state);
-                }
-                let current = modern
-                    .completed_value("anywork_interaction_status", json!({}))
-                    .await?;
-                let state = current["interactionId"]
-                    .as_str()
-                    .context("recovered modern interaction ID")?;
-                let resumed = modern
-                    .request(
-                        "tools/call",
-                        json!({
-                            "name":"anywork_plan_transition", "requestState":state
-                        }),
-                    )
-                    .await?;
-                ensure!(resumed["result"]["structuredContent"]["result"] == current);
-                current
-            } else {
-                peer.completed_value("anywork_plan_transition", args.clone())
-                    .await?
+                        .await?,
+                )
             };
             let AcpPendingInteraction::PlanConfirmation { id } =
                 next_host_interaction(observer).await?
             else {
                 anyhow::bail!("expected a Plan confirmation card");
             };
+            let task_id = format!("task:{id}");
+            let receipt = peer
+                .completed_value("anywork_interaction_status", json!({}))
+                .await?;
+            if let Some(initial) = initial {
+                ensure!(
+                    initial["error"].is_null() && initial["result"]["isError"] != true,
+                    "Plan submission failed: {initial}"
+                );
+                let initial = &initial["result"];
+                match initial["resultType"].as_str() {
+                    Some("input_required") => {
+                        ensure!(
+                            expected_revision == 2
+                                && *initial
+                                    == json!({"resultType":"input_required","requestState":id})
+                        );
+                    }
+                    Some("task") => ensure!(
+                        expected_revision == 2
+                            && initial["taskId"] == task_id
+                            && initial["status"] == "working"
+                    ),
+                    _ => {
+                        ensure!(
+                            expected_revision == 4,
+                            "modern Plan submission omitted its request state or task: {initial}"
+                        );
+                        let value = &initial["structuredContent"]["result"];
+                        if value["status"] == "running" {
+                            ensure!(value["taskId"] == task_id);
+                        } else {
+                            ensure!(
+                                *value == receipt,
+                                "wrong Plan submission receipt: {initial}"
+                            );
+                        }
+                    }
+                }
+            }
+            if expected_revision < 4 {
+                let resumed = modern
+                    .request(
+                        "tools/call",
+                        json!({
+                            "name":"anywork_plan_transition", "requestState":id
+                        }),
+                    )
+                    .await?;
+                ensure!(
+                    resumed["result"]["structuredContent"]["result"] == receipt,
+                    "requestState recheck did not observe the original Plan: {resumed}"
+                );
+            }
             ensure!(receipt["status"] == "pending" && receipt["interactionId"] == id);
             ensure!(receipt["submittedPlanRevision"] == expected_revision + 1);
-            let task_id = format!("task:{id}");
             let pending_task = modern
                 .request("tasks/get", json!({"taskId":task_id}))
                 .await?;

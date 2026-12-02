@@ -236,18 +236,27 @@ impl InteractionProjection {
         raw_output: Option<&Value>,
         content: &[ToolCallContent],
     ) -> Option<QuestionEcho> {
-        let tool = self.effective_tool(identity);
+        // Structured question receipts carry private results regardless of how
+        // the peer names the tool or whether the original owner can still be read.
         if let Some(id) = raw_output.and_then(question_result_id) {
-            let public_receipt = self.observed_receipt(id);
-            // A provider-specific tool name can still wrap a result known by this owner.
-            if tool != ToolIdentity::Other || public_receipt.is_some() {
-                return Some(QuestionEcho { public_receipt });
-            }
+            return Some(QuestionEcho {
+                public_receipt: self.observed_receipt(id),
+            });
         }
-        if tool == ToolIdentity::Other {
-            return None;
+        // HostResult's text fallback can be echoed as an independent ACP block.
+        // Only inspect blocks that decode as complete, structured receipts.
+        if let Some(echo) = content
+            .iter()
+            .filter_map(tool_content_json)
+            .find_map(|value| {
+                question_result_id(&value).map(|id| QuestionEcho {
+                    public_receipt: self.observed_receipt(id),
+                })
+            })
+        {
+            return Some(echo);
         }
-        if tool == ToolIdentity::Query
+        if self.effective_tool(identity) == ToolIdentity::Query
             && let Some(id) = raw_input
                 .and_then(|input| input.get("taskId"))
                 .and_then(interaction_task_id)
@@ -259,16 +268,7 @@ impl InteractionProjection {
                 public_receipt: Some(public_receipt),
             });
         }
-        // HostResult's text fallback can be echoed as an independent ACP block.
-        // Only inspect blocks that decode as complete, structured receipts.
-        content
-            .iter()
-            .filter_map(tool_content_json)
-            .find_map(|value| {
-                question_result_id(&value).map(|id| QuestionEcho {
-                    public_receipt: self.observed_receipt(id),
-                })
-            })
+        None
     }
 
     fn private_tool(

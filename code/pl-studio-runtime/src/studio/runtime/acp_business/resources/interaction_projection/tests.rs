@@ -26,6 +26,56 @@ fn opaque_question_echo(task: &str) -> Value {
     ])
 }
 
+fn structured_task_echo(id: &str) -> [Value; 5] {
+    let receipt = json!({
+        "resultType":"complete", "status":"completed", "result":{
+            "resultType":"complete", "structuredContent":{"result":{
+                "interactionId":id, "kind":"question", "status":"resolved", "decision":"answered",
+                "answers":{"private":{"answers":[SECRET]}}
+            }}
+        }
+    });
+    [
+        json!({"update":{
+            "sessionUpdate":"tool_call","toolCallId":"modern-task",
+            "name":"tasks/get","title":"Read task","rawOutput":receipt
+        }}),
+        json!({"update":{
+            "sessionUpdate":"tool_call","toolCallId":"vendor-receipt",
+            "name":"provider_result_wrapper","title":"Read task"
+        }}),
+        json!({"update":{
+            "sessionUpdate":"tool_call_update","toolCallId":"vendor-receipt",
+            "name":"provider_result_wrapper","status":"completed",
+            "content":[{"type":"content","content":{"type":"text","text":receipt.to_string()}}]
+        }}),
+        json!({"update":{
+            "sessionUpdate":"tool_call_update","toolCallId":"vendor-receipt",
+            "rawOutput":SECRET
+        }}),
+        json!({"update":{
+            "sessionUpdate":"tool_call","toolCallId":"ordinary-vendor",
+            "name":"provider_result_wrapper","title":"Read ordinary data",
+            "content":[{"type":"content","content":{"type":"text","text":"ordinary vendor output"}}],
+            "rawOutput":{"status":"completed","result":{"value":"ordinary vendor result"}}
+        }}),
+    ]
+}
+
+fn check_structured_task_echo<'a>(call: impl Fn(&str) -> Option<&'a Value>) -> Result<()> {
+    let modern = call("modern-task").context("standard tasks/get entry")?;
+    ensure!(modern["rawOutput"].is_null());
+    ensure!(modern["title"] == super::INTERACTION);
+    let vendor = call("vendor-receipt").context("provider receipt entry")?;
+    ensure!(vendor["rawOutput"] == super::REDACTED);
+    ensure!(vendor["content"].as_array().is_none_or(Vec::is_empty));
+    ensure!(vendor["status"] == "completed");
+    let ordinary = call("ordinary-vendor").context("ordinary provider entry")?;
+    ensure!(ordinary["rawOutput"]["result"]["value"] == "ordinary vendor result");
+    ensure!(ordinary["content"][0]["content"]["text"] == "ordinary vendor output");
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -> Result<()> {
     use crate::studio::runtime::acp_business::session_tests::enter_acp_planning;
@@ -100,9 +150,12 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             .context("model-readable original receipt")?
             .into_parts()?;
         ensure!(model["answers"]["private"]["answers"][0] == SECRET);
+        let opaque = opaque_question_echo(&format!("task:{id}"));
+        let mut updates = opaque.as_array().unwrap().clone();
+        updates.extend(structured_task_echo(id));
         std::fs::write(
             fixture.home.path().join("interaction-echo.json"),
-            serde_json::to_vec(&opaque_question_echo(&format!("task:{id}")))?,
+            serde_json::to_vec(&updates)?,
         )?;
 
         let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
@@ -122,17 +175,17 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
             );
             std::fs::write(&release, "release original prompt")?;
             let observer = open.observation.as_mut().context("original observer")?;
-            let mut echo = None;
+            let mut echoes = BTreeMap::new();
             loop {
                 match observer.recv().await.context("ACP observation ended")? {
                     AcpSessionEvent::EntryPage { changes } => {
+                        ensure!(!serde_json::to_string(&changes)?.contains(SECRET));
                         for change in changes {
-                            if let AcpEntryChange::Tool { call, .. } = change
-                                && call.tool_call_id.to_string() == "opaque-query"
-                            {
-                                let call = serde_json::to_value(call)?;
-                                ensure!(!serde_json::to_string(&call)?.contains(SECRET));
-                                echo = Some(call);
+                            if let AcpEntryChange::Tool { call, .. } = change {
+                                echoes.insert(
+                                    call.tool_call_id.to_string(),
+                                    serde_json::to_value(call)?,
+                                );
                             }
                         }
                     }
@@ -143,14 +196,17 @@ async fn live_query_echo_cannot_expose_an_answer_when_the_owner_lock_is_busy() -
                     _ => {}
                 }
             }
-            echo.context("redacted query entry")
+            Ok::<_, anyhow::Error>(echoes)
         })
         .await;
         let _ = unlock_tx.send(());
         locker.await?;
-        let echo = observed??;
+        let echoes = observed??;
+        ensure!(echoes.len() == 4, "{echoes:?}");
+        let echo = echoes.get("opaque-query").context("redacted query entry")?;
         ensure!(echo["rawOutput"] == super::REDACTED);
         ensure!(echo["status"] == "completed");
+        check_structured_task_echo(|id| echoes.get(id))?;
         ensure!(runtime.close_acp_session(target).await?.local_complete);
         Ok::<_, anyhow::Error>(())
     }
@@ -340,6 +396,7 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
         }}
     ]);
     let mut updates = updates.as_array().unwrap().clone();
+    updates.extend(structured_task_echo("acp-call-no-longer-in-owner"));
     let opaque = opaque_question_echo("task:acp-call-missing-from-cold-owner");
     updates.extend(opaque.as_array().unwrap().iter().cloned());
     std::fs::write(
@@ -394,7 +451,7 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                     _ => {}
                 }
             }
-            ensure!(seen.len() == 9, "{seen:?}");
+            ensure!(seen.len() == 12, "{seen:?}");
             let call = |id: &str| &seen[id].1;
             let ask = call("ask");
             ensure!(ask["name"] == super::ASK);
@@ -436,6 +493,7 @@ async fn structured_host_echo_is_hidden_in_live_and_loaded_tool_details() -> Res
                 );
             }
             ensure!(call("opaque-query")["status"] == "completed");
+            check_structured_task_echo(|id| seen.get(id).map(|(_, call)| call))?;
             ensure!(
                 fixture
                     .runtime
