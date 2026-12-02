@@ -114,7 +114,7 @@ impl Drop for ResetOnDrop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::HostInvocation;
+    use crate::{HostInvocation, HostResult};
     use serde_json::json;
 
     #[test]
@@ -135,6 +135,7 @@ mod tests {
         for request in [
             json!({"tool_id":"anywork_wait_agent","arguments":{},"caller":"forged"}),
             json!({"tool_id":"anywork_wait_agent","arguments":{},"call_id":"forged"}),
+            json!({"tool_id":"anywork_wait_agent","arguments":{},"input_responses":{"decision":"approve"}}),
             json!({"operation":"wait_agent","arguments":{}}),
         ] {
             assert!(matches!(
@@ -142,13 +143,31 @@ mod tests {
                 Err(HostError::InvalidRequest),
             ));
         }
-        let request = Envelope::json(&json!({
+        let payload = json!({
             "tool_id":"anywork_fixture_echo","arguments":{"nested":{"value":42}}
-        }))
-        .unwrap()
-        .value::<HostInvocation>()
-        .unwrap();
+        });
+        let request = Envelope::json(&payload)
+            .unwrap()
+            .value::<HostInvocation>()
+            .unwrap();
         assert_eq!(request.tool_id, "anywork_fixture_echo");
         assert_eq!(request.arguments["nested"]["value"], 42);
+        assert!(request.request_state.is_none());
+        assert_eq!(serde_json::to_value(request).unwrap(), payload);
+    }
+
+    #[test]
+    fn original_domain_receipt_without_interaction_id_keeps_its_wire_shape() {
+        let payload = json!({
+            "is_error":false,
+            "result":{"data":{"value":{"answer":42}},"content":[{"text":"{\"answer\":42}"}]}
+        });
+        let result = Envelope::json(&payload)
+            .unwrap()
+            .value::<HostResult>()
+            .unwrap();
+        assert!(result.interaction_id.is_none());
+        assert_eq!(result.result.data(), Some(&json!({"answer":42})));
+        assert_eq!(serde_json::to_value(result).unwrap(), payload);
     }
 }

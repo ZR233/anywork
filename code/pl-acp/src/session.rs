@@ -314,7 +314,7 @@ fn deliver<T>(slot: &ReplySlot<T>, result: Result<T, Error>) {
 }
 
 enum Command {
-    Submit(Vec<ContentBlock>, Reply<RunId>),
+    Submit(Vec<ContentBlock>, PromptOrigin, Reply<RunId>),
     Replace(RunId, Vec<ContentBlock>, Reply<RunId>),
     Interrupt(RunId, Reply<()>),
     Config(SessionConfigId, SessionConfigOptionValue, Reply<()>),
@@ -322,6 +322,11 @@ enum Command {
     Permission(PermissionId, Option<PermissionOptionId>, Reply<()>),
     List(ListSessionsRequest, Reply<ListSessionsResponse>),
     Close(Reply<()>),
+}
+
+enum PromptOrigin {
+    User,
+    Host(CancellationToken),
 }
 
 /// 有限命令入口；不复制运行状态。队列满时明确 Busy，不建立可靠输入队列。
@@ -430,7 +435,36 @@ impl Session {
 
     /// 接纳一次新 prompt；仅真实 PromptResponse/error 完成运行。
     pub async fn submit(&self, content: Vec<ContentBlock>) -> Result<RunId, Error> {
-        self.call(|reply| Command::Submit(content, reply)).await
+        self.call(|reply| Command::Submit(content, PromptOrigin::User, reply))
+            .await
+    }
+
+    /// Submit the supplied host content without adding the fallback user-prompt
+    /// instructions. Cancellation ends admission at the driver, even for a
+    /// command that had already entered the channel. After admission, the
+    /// protocol run follows the original session's normal lifecycle.
+    /// `Stale` means the command definitively did not enter a run. `Closed`
+    /// means the driver's admission result could not be obtained.
+    pub async fn submit_host_prompt(
+        &self,
+        content: Vec<ContentBlock>,
+        admission: &CancellationToken,
+    ) -> Result<RunId, Error> {
+        let permit = tokio::select! {
+            biased;
+            () = admission.cancelled() => return Err(Error::Stale),
+            permit = self.commands.reserve() => permit.map_err(|_| Error::Stale)?,
+        };
+        let (tx, rx) = oneshot::channel();
+        permit.send(Command::Submit(
+            content,
+            PromptOrigin::Host(admission.clone()),
+            tx,
+        ));
+        match rx.await.map_err(|_| Error::Closed)? {
+            Err(Error::Closed) => Err(Error::Stale),
+            result => result,
+        }
     }
 
     /// 取消指定运行，等待真实终态，再发出一个替换输入。第二个替换返回 Busy。
@@ -1463,7 +1497,8 @@ impl Driver {
                 } else if owner.active.is_none()
                     && let Some((content, reply)) = owner.replacement.take()
                 {
-                    let result = start_prompt(&connection, &state, &mut owner, content);
+                    let result =
+                        start_prompt(&connection, &state, &mut owner, content, PromptOrigin::User);
                     let _ = reply.send(result);
                 }
                 if owner.events.gap().is_some() {
@@ -1638,11 +1673,11 @@ impl Driver {
                 begin_close(connection, owner);
                 let _ = reply.send(Ok(()));
             }
-            Command::Submit(content, reply) => {
+            Command::Submit(content, origin, reply) => {
                 let result = if owner.replacement.is_some() {
                     Err(Error::Busy)
                 } else {
-                    start_prompt(connection, &self.state, owner, content)
+                    start_prompt(connection, &self.state, owner, content, origin)
                 };
                 let _ = reply.send(result);
             }
@@ -1740,13 +1775,19 @@ fn start_prompt(
     state: &Shared,
     owner: &mut State,
     mut content: Vec<ContentBlock>,
+    origin: PromptOrigin,
 ) -> Result<RunId, Error> {
+    if matches!(&origin, PromptOrigin::Host(admission) if admission.is_cancelled()) {
+        return Err(Error::Stale);
+    }
     let session_id = owner.ready()?;
     if owner.active.is_some() {
         return Err(Error::Busy);
     }
     validate_content(&owner.capabilities.prompt_capabilities, &content)?;
-    if let Some(instructions) = &owner.prompt_instructions {
+    if matches!(origin, PromptOrigin::User)
+        && let Some(instructions) = &owner.prompt_instructions
+    {
         content.insert(
             0,
             ContentBlock::Text(
@@ -2094,7 +2135,7 @@ impl Driver {
 
 fn reject_unready(command: Command) {
     match command {
-        Command::Submit(_, reply) | Command::Replace(_, _, reply) => {
+        Command::Submit(_, _, reply) | Command::Replace(_, _, reply) => {
             let _ = reply.send(Err(Error::NotReady));
         }
         Command::Interrupt(_, reply)
@@ -5007,6 +5048,89 @@ mod tests {
             })),
             ..Scenario::default()
         }
+    }
+
+    #[tokio::test]
+    async fn host_prompt_uses_original_peer_session_and_rechecks_queued_admission() {
+        use std::{future::Future, task::Poll};
+
+        let mut harness = Harness::new(
+            Open::New,
+            Scenario {
+                prepare: Some(Arc::new(|_| {
+                    Box::pin(async {
+                        Ok(OpenSetup {
+                            instructions: Some("Fallback for user input".into()),
+                            ..OpenSetup::default()
+                        })
+                    })
+                })),
+                ..Scenario::default()
+            },
+        );
+        let remote_id = harness.ready().await.session_id;
+        let original = harness.session.submit(input("Original")).await.unwrap();
+        harness.wait(|peer| peer.prompt_requests.len() == 1).await;
+        let admission = CancellationToken::new();
+        let reminder = input("Call anywork_interaction_status with interactionId `example`.");
+        assert!(matches!(
+            harness
+                .session
+                .submit_host_prompt(reminder.clone(), &admission)
+                .await,
+            Err(Error::Busy)
+        ));
+        assert!(
+            harness
+                .session
+                .snapshot()
+                .await
+                .unwrap()
+                .last_completed
+                .is_none()
+        );
+
+        let mut completions = harness.session.completion_changes();
+        harness.complete(StopReason::EndTurn).await;
+        completion_changed(&mut completions).await.unwrap();
+        assert_eq!(
+            harness
+                .session
+                .snapshot()
+                .await
+                .unwrap()
+                .last_completed
+                .unwrap()
+                .run,
+            original
+        );
+
+        let retired = CancellationToken::new();
+        let session = harness.session.clone();
+        let mut late = Box::pin(session.submit_host_prompt(reminder.clone(), &retired));
+        std::future::poll_fn(|cx| {
+            assert!(late.as_mut().poll(cx).is_pending());
+            retired.cancel();
+            Poll::Ready(())
+        })
+        .await;
+        assert!(matches!(late.await, Err(Error::Stale)));
+
+        let wakeup = harness
+            .session
+            .submit_host_prompt(reminder.clone(), &admission)
+            .await
+            .unwrap();
+        assert_eq!(wakeup.instance, original.instance);
+        assert_eq!(wakeup.sequence, original.sequence + 1);
+        harness.wait(|peer| peer.prompt_requests.len() == 2).await;
+        {
+            let peer = peer_lock(&harness.state);
+            assert_eq!(peer.prompt_requests[1].session_id, remote_id);
+            assert_eq!(peer.prompt_requests[1].prompt, reminder);
+        }
+        harness.complete(StopReason::EndTurn).await;
+        harness.finish().await;
     }
 
     fn permission_tool_call(tool_call: ToolCallUpdate) -> PeerCommand {

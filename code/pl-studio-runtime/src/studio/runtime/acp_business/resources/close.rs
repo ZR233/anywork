@@ -18,6 +18,8 @@ impl AcpResources {
         let mut host_mcp = self.host_mcp.lock().await;
         self.close_host_transport(&mut owned, &mut host_mcp).await;
         self.join_driver_and_reports(&mut owned).await;
+        self.join_interaction_wakeup(&mut owned).await;
+        let persistence_complete = self.close_workflow_persistence(&mut owned).await;
         let workspace_complete = self.join_workspace_close(&mut owned).await;
         if workspace_complete {
             self.close_host_tools(&mut owned, &mut host_mcp).await;
@@ -29,6 +31,7 @@ impl AcpResources {
             && owned.title_join.is_none()
             && owned.report_join.is_none()
             && owned.throughput_join.is_none()
+            && persistence_complete
             && host_mcp.is_none()
             && workspace_complete;
         let closed_account = if local_complete {
@@ -53,6 +56,43 @@ impl AcpResources {
             account.notify_member_closed();
         }
         outcome
+    }
+
+    async fn close_workflow_persistence(&self, owned: &mut Owned) -> bool {
+        // A running wakeup may still need to settle a known unsent attempt.
+        // Keep the old owner until both that settlement and any earlier writes drain.
+        if owned.interaction_wakeup_join.is_some() {
+            return false;
+        }
+        let Some(owner) = self.workflow_plan.get() else {
+            return true;
+        };
+        if tokio::time::timeout_at(self.cleanup.deadline(), owner.close_persistence())
+            .await
+            .is_err()
+        {
+            owned
+                .driver_error
+                .get_or_insert_with(|| "ACP workflow persistence shutdown is pending".into());
+            return false;
+        }
+        true
+    }
+
+    async fn join_interaction_wakeup(&self, owned: &mut Owned) {
+        if let Some(join) = owned.interaction_wakeup_join.as_mut()
+            && let Ok(result) = tokio::time::timeout_at(self.cleanup.deadline(), join).await
+        {
+            owned.interaction_wakeup_join = None;
+            if let Err(error) = result
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result)
+            {
+                owned
+                    .driver_error
+                    .get_or_insert_with(|| format!("ACP interaction wakeup failed: {error}"));
+            }
+        }
     }
 
     async fn close_unpublished_and_projections(&self, owned: &mut Owned) {

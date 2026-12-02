@@ -1,5 +1,6 @@
 mod close;
 mod throughput;
+mod wakeup;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -51,6 +52,7 @@ struct Owned {
     title_join: Option<JoinHandle<()>>,
     report_join: Option<JoinHandle<()>>,
     throughput_join: Option<JoinHandle<()>>,
+    interaction_wakeup_join: Option<JoinHandle<Result<()>>>,
     workspace_closed: bool,
 }
 
@@ -134,6 +136,7 @@ impl AcpResources {
                 title_join: None,
                 report_join: None,
                 throughput_join: None,
+                interaction_wakeup_join: None,
                 workspace_closed: false,
             }),
             measured_throughput: watch::channel(None).0,
@@ -624,6 +627,7 @@ impl AcpResources {
                 use pl_acp::session::PromptActivity;
 
                 let mut changes = session.activity_changes();
+                let mut workflow = self.subscribe_workflow();
                 let close = self.cancellation.clone();
                 owned.activity_join = Some(tokio::spawn(async move {
                     loop {
@@ -631,17 +635,33 @@ impl AcpResources {
                             break;
                         }
                         let activity = *changes.borrow_and_update();
-                        observation.update(activity.map(|activity| match activity {
-                            PromptActivity::Running => AcpDirectoryActivity::Running,
-                            PromptActivity::WaitingInteraction => {
-                                AcpDirectoryActivity::WaitingInteraction
+                        let pending = workflow.as_mut().is_some_and(|changes| {
+                            changes
+                                .borrow_and_update()
+                                .as_ref()
+                                .is_some_and(|snapshot| snapshot.pending_interaction.is_some())
+                        });
+                        observation.update(match activity {
+                            Some(PromptActivity::Cancelling) => {
+                                Some(AcpDirectoryActivity::Cancelling)
                             }
-                            PromptActivity::Cancelling => AcpDirectoryActivity::Cancelling,
-                        }));
+                            Some(PromptActivity::WaitingInteraction) => {
+                                Some(AcpDirectoryActivity::WaitingInteraction)
+                            }
+                            _ if pending => Some(AcpDirectoryActivity::WaitingInteraction),
+                            Some(PromptActivity::Running) => Some(AcpDirectoryActivity::Running),
+                            None => None,
+                        });
                         tokio::select! {
                             biased;
                             () = close.cancelled() => break,
                             result = changes.changed() => if result.is_err() { break; },
+                            result = async {
+                                match workflow.as_mut() {
+                                    Some(changes) => changes.changed().await,
+                                    None => std::future::pending().await,
+                                }
+                            } => if result.is_err() { workflow = None; },
                         }
                     }
                 }));
@@ -690,6 +710,9 @@ impl Drop for AcpResources {
         }
         if let Some(activity) = &self.owned.get_mut().activity_join {
             activity.abort();
+        }
+        if let Some(wakeup) = &self.owned.get_mut().interaction_wakeup_join {
+            wakeup.abort();
         }
     }
 }

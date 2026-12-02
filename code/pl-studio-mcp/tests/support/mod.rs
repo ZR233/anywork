@@ -16,6 +16,7 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 pub const TIMEOUT: Duration = Duration::from_secs(15);
+pub const INTERACTION_ID: &str = "fixture:opaque/+state=第二行";
 
 #[derive(Default)]
 pub struct State {
@@ -60,6 +61,18 @@ impl HostTools for Backend {
         self.0.calls.fetch_add(1, Ordering::SeqCst);
         self.0.active.fetch_add(1, Ordering::SeqCst);
         let _active = Active(self.0.clone());
+        if request.arguments.get("registerInteraction") == Some(&Value::Bool(true)) {
+            let phase = match request.request_state.as_deref() {
+                None => "registered",
+                Some(INTERACTION_ID) => "pending",
+                Some(_) => return Err(HostError::InvalidRequest),
+            };
+            let mut result =
+                HostResult::json(json!({"phase":phase,"interactionId":INTERACTION_ID}), false);
+            // Keep the marker on a retry to exercise the transport's one-round limit.
+            result.interaction_id = Some(INTERACTION_ID.into());
+            return Ok(result);
+        }
         if request.arguments.get("wait") == Some(&json!(true)) {
             *self.0.wait_token.lock().unwrap() = Some(cancellation.clone());
             self.0.started.notify_one();
@@ -101,6 +114,7 @@ impl HostTools for Backend {
         Ok(HostResult {
             is_error: request.arguments.get("error") == Some(&json!(true)),
             result: ToolResult::new(data, content),
+            interaction_id: None,
         })
     }
 }
@@ -109,5 +123,6 @@ pub fn invocation(arguments: Value) -> HostInvocation {
     HostInvocation {
         tool_id: "anywork_fixture_echo".into(),
         arguments: arguments.as_object().unwrap().clone(),
+        request_state: None,
     }
 }

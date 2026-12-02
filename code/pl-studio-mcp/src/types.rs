@@ -21,11 +21,23 @@ pub struct HostTool {
 pub type HostCatalog = Vec<HostTool>;
 
 /// A domain invocation. Trusted identity and call IDs are assigned inside the runtime.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostInvocation {
     pub tool_id: String,
     pub arguments: Map<String, Value>,
+    /// Opaque continuation identity supplied by the client and validated by the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_state: Option<String>,
+}
+
+impl fmt::Debug for HostInvocation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HostInvocation")
+            .field("tool_id", &self.tool_id)
+            .field("arguments", &self.arguments)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One explicitly authored MCP content block.
@@ -54,6 +66,9 @@ impl fmt::Debug for HostContent {
 pub struct HostResult {
     pub result: ToolResult<HostContent>,
     pub is_error: bool,
+    /// Session-bound identity supplied by the owner after registering an interaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction_id: Option<String>,
 }
 
 impl HostResult {
@@ -63,6 +78,7 @@ impl HostResult {
         Self {
             result: ToolResult::from_data(value, content),
             is_error,
+            interaction_id: None,
         }
     }
 }

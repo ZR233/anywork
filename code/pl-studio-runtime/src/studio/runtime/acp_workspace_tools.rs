@@ -482,6 +482,7 @@ impl WorkspaceTools {
                             "Result archive failed for task {task_id}: {error}. The observed result is retained by this owner; query the same task with anywork_get_tool_task. Do not repeat the operation."
                         ))),
                         is_error: true,
+                        interaction_id: None,
                     });
                 }
                 Ok(reply)

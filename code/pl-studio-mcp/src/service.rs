@@ -4,7 +4,8 @@ use rmcp::{
     RoleServer, ServerHandler,
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ErrorData,
-        ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool,
+        InputRequiredResult, ListToolsResult, PaginatedRequestParams, ProtocolVersion,
+        ServerCapabilities, ServerConfig, Tool,
     },
     service::RequestContext,
 };
@@ -77,6 +78,15 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // Studio owns the user's response. This protocol continuation only observes it.
+        if request.input_responses.is_some() {
+            return Err(ErrorData::invalid_params(
+                "host tools do not accept inputResponses",
+                None,
+            ));
+        }
+        let can_return_request_state = request.request_state.is_none()
+            && context.protocol_version() == Some(ProtocolVersion::V_2026_07_28);
         let tool_id = self
             .backend
             .catalog()
@@ -94,11 +104,17 @@ impl<B: HostTools> ServerHandler for HostMcpService<B> {
                 HostInvocation {
                     tool_id,
                     arguments: request.arguments.unwrap_or_default(),
+                    request_state: request.request_state,
                 },
                 cancellation,
             )
             .await
             .map_err(protocol_error)?;
+        if can_return_request_state && let Some(interaction_id) = result.interaction_id {
+            return Ok(CallToolResponse::InputRequired(
+                InputRequiredResult::from_request_state(interaction_id),
+            ));
+        }
         // MCP structuredContent is an object. Keep the author value under a
         // fixed transport field; ToolProjection applies the matching schema.
         let structured_content = result

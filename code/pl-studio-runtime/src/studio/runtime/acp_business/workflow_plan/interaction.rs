@@ -1,0 +1,850 @@
+//! Durable business interactions owned by the original ACP session.
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+
+use anyhow::{Context, Result, ensure};
+use pl_acp::session::{Error as SessionError, PromptInput, RunId};
+use pl_tool_plan::{
+    Plan, PlanActor, PlanRecord, PlanState, PlanTransitionArgs, PlanTransitionOutcome,
+};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    AcpPlanToolContext, AcpWorkflowPlanOwner, AcpWorkflowStateInner, PlanPublication,
+    PreparedRecord, apply_plan_transition, write_plan,
+};
+use crate::protocol::{AcpHostInteractionAnswer, AcpPendingInteraction};
+use crate::{
+    InteractionCommand, InteractionRequest, InteractionScope, ResolveUserInput, UserInputAnswer,
+};
+
+const MAX_INTERACTIONS: usize = 32;
+
+// Keep the Plan fields at the top level so legacy files remain readable. The same atomic
+// replace commits a Plan revision and its interaction, including the user's decision.
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct PersistedAcpPlan {
+    #[serde(flatten)]
+    pub plan: PlanRecord,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interactions: Vec<InteractionRecord>,
+}
+
+impl PersistedAcpPlan {
+    pub async fn load(path: &Path, thread_id: &str, is_root: bool) -> Result<Self> {
+        let bytes = match tokio::fs::read(path).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Self::default());
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("read ACP plan state `{}`", path.display()));
+            }
+        };
+        let state: Self = serde_json::from_slice(&bytes)
+            .with_context(|| format!("decode ACP plan state `{}`", path.display()))?;
+        Plan::from_record(state.plan.clone())
+            .map_err(|error| anyhow::anyhow!("invalid persisted ACP plan: {error}"))?;
+        ensure!(
+            state.interactions.len() <= MAX_INTERACTIONS,
+            "too many persisted ACP interactions"
+        );
+        let mut ids = HashSet::new();
+        for (index, record) in state.interactions.iter().enumerate() {
+            ensure!(
+                is_root && record.thread_id == thread_id && ids.insert(record.id()),
+                "invalid persisted ACP interaction owner or identity"
+            );
+            if record.is_pending() {
+                ensure!(
+                    index + 1 == state.interactions.len() && record.matches_plan(&state.plan),
+                    "invalid persisted ACP pending interaction or Plan revision"
+                );
+            }
+        }
+        Ok(state)
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InteractionRecord {
+    pub(super) view: AcpPendingInteraction,
+    thread_id: String,
+    tool_id: String,
+    argument_hash: String,
+    // A live run cannot survive a cold reopen. Its persisted receipt remains
+    // discoverable by ID, even after this in-memory deduplication scope ends.
+    #[serde(skip)]
+    origin_run: Option<RunId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_version: Option<PlanVersion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolution: Option<Resolution>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    wake_pending: bool,
+    #[serde(skip)]
+    secret_answers: BTreeMap<String, UserInputAnswer>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct PlanVersion {
+    revision: u64,
+    document_hash: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(
+    tag = "decision",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Resolution {
+    Answered {
+        answers: BTreeMap<String, UserInputAnswer>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        redacted_question_ids: Vec<String>,
+    },
+    Approved {
+        plan_revision: u64,
+    },
+    RevisionRequested {
+        feedback: String,
+        plan_revision: u64,
+    },
+    Cancelled {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_revision: Option<u64>,
+    },
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Status {
+    Pending,
+    Resolved,
+    Cancelled,
+    NotFound,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(in crate::studio::runtime) struct InteractionReply {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interaction_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<&'static str>,
+    status: Status,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    submitted_plan_revision: Option<u64>,
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    resolution: Option<Resolution>,
+    #[serde(skip)]
+    first_acceptance: bool,
+}
+
+impl InteractionReply {
+    fn missing(id: Option<String>) -> Self {
+        Self {
+            interaction_id: id,
+            kind: None,
+            status: Status::NotFound,
+            submitted_plan_revision: None,
+            resolution: None,
+            first_acceptance: false,
+        }
+    }
+
+    pub(in crate::studio::runtime) fn into_parts(
+        self,
+    ) -> serde_json::Result<(serde_json::Value, Option<String>)> {
+        let accepted = self
+            .interaction_id
+            .clone()
+            .filter(|_| self.first_acceptance);
+        Ok((serde_json::to_value(self)?, accepted))
+    }
+}
+
+pub(in crate::studio::runtime) enum PlanToolReply {
+    Transition(Box<PlanTransitionOutcome>),
+    Interaction(InteractionReply),
+}
+
+impl PlanToolReply {
+    pub(in crate::studio::runtime) fn into_parts(
+        self,
+    ) -> serde_json::Result<(serde_json::Value, Option<String>)> {
+        match self {
+            Self::Transition(result) => Ok((serde_json::to_value(result)?, None)),
+            Self::Interaction(reply) => reply.into_parts(),
+        }
+    }
+}
+
+impl InteractionRecord {
+    fn new(
+        view: AcpPendingInteraction,
+        thread_id: String,
+        tool_id: String,
+        argument_hash: String,
+    ) -> Self {
+        Self {
+            view,
+            thread_id,
+            tool_id,
+            argument_hash,
+            origin_run: None,
+            plan_version: None,
+            resolution: None,
+            wake_pending: false,
+            secret_answers: BTreeMap::new(),
+        }
+    }
+
+    fn id(&self) -> &str {
+        match &self.view {
+            AcpPendingInteraction::Question { id, .. }
+            | AcpPendingInteraction::PlanConfirmation { id } => id,
+        }
+    }
+
+    pub fn is_pending(&self) -> bool {
+        self.resolution.is_none()
+    }
+
+    fn matches_plan(&self, plan: &PlanRecord) -> bool {
+        match &self.view {
+            AcpPendingInteraction::Question { .. } => self.plan_version.is_none(),
+            AcpPendingInteraction::PlanConfirmation { .. } => {
+                self.plan_version.as_ref().is_some_and(|version| {
+                    plan.state == PlanState::AwaitingConfirmation
+                        && plan.revision == version.revision
+                        && plan
+                            .document
+                            .as_ref()
+                            .is_some_and(|document| document.hash == version.document_hash)
+                })
+            }
+        }
+    }
+
+    fn needs_wake(&self, plan: &PlanRecord) -> bool {
+        let decision_revision = match &self.resolution {
+            Some(
+                Resolution::Approved { plan_revision }
+                | Resolution::RevisionRequested { plan_revision, .. },
+            ) => Some(*plan_revision),
+            Some(Resolution::Cancelled { plan_revision }) => *plan_revision,
+            _ => None,
+        };
+        self.wake_pending && decision_revision.is_none_or(|revision| revision == plan.revision)
+    }
+
+    fn reply(&self, first_acceptance: bool) -> InteractionReply {
+        let mut resolution = self.resolution.clone();
+        if let Some(Resolution::Answered {
+            answers,
+            redacted_question_ids,
+        }) = &mut resolution
+        {
+            answers.extend(self.secret_answers.clone());
+            redacted_question_ids.retain(|id| !self.secret_answers.contains_key(id));
+        }
+        let status = match resolution {
+            None => Status::Pending,
+            Some(Resolution::Cancelled { .. }) => Status::Cancelled,
+            Some(_) => Status::Resolved,
+        };
+        let kind = match self.view {
+            AcpPendingInteraction::Question { .. } => "question",
+            AcpPendingInteraction::PlanConfirmation { .. } => "planConfirmation",
+        };
+        InteractionReply {
+            interaction_id: Some(self.id().into()),
+            kind: Some(kind),
+            status,
+            submitted_plan_revision: self.plan_version.as_ref().map(|version| version.revision),
+            resolution,
+            first_acceptance,
+        }
+    }
+
+    fn matches_request(&self, thread: &str, tool: &str, argument_hash: &str) -> bool {
+        self.thread_id == thread && self.tool_id == tool && self.argument_hash == argument_hash
+    }
+
+    pub fn withdraw(&mut self, plan_revision: u64) {
+        self.resolution = Some(Resolution::Cancelled {
+            plan_revision: Some(plan_revision),
+        });
+    }
+
+    fn matches_answer(&self, answer: &AcpHostInteractionAnswer) -> bool {
+        match (&self.resolution, answer) {
+            (Some(Resolution::Cancelled { .. }), AcpHostInteractionAnswer::Cancel)
+            | (Some(Resolution::Approved { .. }), AcpHostInteractionAnswer::ApprovePlan) => true,
+            (
+                Some(Resolution::RevisionRequested { feedback, .. }),
+                AcpHostInteractionAnswer::RevisePlan { feedback: retried },
+            ) => feedback == retried.trim(),
+            (
+                Some(Resolution::Answered {
+                    answers,
+                    redacted_question_ids,
+                }),
+                AcpHostInteractionAnswer::Question { answers: retried },
+            ) => {
+                redacted_question_ids.len() == self.secret_answers.len()
+                    && retried.len() == answers.len() + self.secret_answers.len()
+                    && answers
+                        .iter()
+                        .chain(&self.secret_answers)
+                        .all(|(id, answer)| retried.get(id) == Some(answer))
+            }
+            _ => false,
+        }
+    }
+
+    fn record_answers(
+        &mut self,
+        questions: &[crate::UserQuestion],
+        answers: HashMap<String, UserInputAnswer>,
+    ) -> Result<Resolution> {
+        ensure!(!answers.is_empty(), "Answers are empty");
+        ensure!(
+            answers
+                .keys()
+                .all(|id| questions.iter().any(|question| question.id == *id)),
+            "Answers contain an unknown question"
+        );
+        // Use the same typed user-input transition as the Native owner.
+        let request = InteractionRequest::user_input(
+            self.id(),
+            InteractionScope {
+                thread_id: self.thread_id.clone(),
+                turn_id: self.id().into(),
+                tool_id: Some(self.tool_id.clone()),
+                item_id: None,
+                agent_path: None,
+                purpose: Default::default(),
+            },
+            questions.to_vec(),
+            0,
+        );
+        let now = crate::studio::unix_seconds();
+        request.decide(InteractionCommand::ResolveUserInput(ResolveUserInput {
+            interaction_id: self.id().into(),
+            expected_revision: request.revision,
+            operation_id: self.id().into(),
+            resolved_at: now,
+            answers: answers.clone(),
+        }))?;
+        let mut public = BTreeMap::new();
+        for (id, answer) in answers {
+            if questions
+                .iter()
+                .any(|question| question.id == id && question.is_secret)
+            {
+                self.secret_answers.insert(id, answer);
+            } else {
+                public.insert(id, answer);
+            }
+        }
+        Ok(Resolution::Answered {
+            answers: public,
+            redacted_question_ids: self.secret_answers.keys().cloned().collect(),
+        })
+    }
+}
+
+pub(super) struct WakeClaim {
+    id: String,
+    sending: bool,
+}
+
+impl AcpWorkflowPlanOwner {
+    pub(in crate::studio::runtime) async fn ask_user(
+        &self,
+        id: String,
+        questions: Vec<crate::UserQuestion>,
+        tool_id: String,
+        argument_hash: String,
+        caller: &CancellationToken,
+    ) -> Result<InteractionReply> {
+        ensure!(
+            !questions
+                .iter()
+                .any(|question| question.id == crate::AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID),
+            "The Plan confirmation question ID is reserved"
+        );
+        let mut record = InteractionRecord::new(
+            AcpPendingInteraction::Question { id, questions },
+            self.thread_id.clone(),
+            tool_id,
+            argument_hash,
+        );
+        let admission = self.interaction_admission(caller).await?;
+        record.origin_run = admission.run;
+        let modes = self.thread_modes.snapshot();
+        self.commit_record(move |guard| {
+            if let Some(reply) = admission.check(guard, &record)? {
+                return Ok(PreparedRecord::Ready(reply));
+            }
+            let reply = record.reply(true);
+            let interactions = append(guard, record)?;
+            write_plan(
+                guard.workflow.as_ref(),
+                guard.plan.clone(),
+                interactions,
+                &modes,
+                PlanPublication::Snapshot,
+                reply,
+            )
+        })
+        .await
+    }
+
+    pub(in crate::studio::runtime) async fn transition_from_tool(
+        &self,
+        args: PlanTransitionArgs,
+        context: AcpPlanToolContext,
+        caller: &CancellationToken,
+        allow_confirmation: bool,
+        tool_id: String,
+        argument_hash: String,
+    ) -> Result<PlanToolReply> {
+        use pl_tool_plan::PlanHost;
+        ensure!(
+            !matches!(
+                args.target_state,
+                PlanState::Approved | PlanState::RevisionRequested
+            ),
+            "Plan approval and revision require a user decision"
+        );
+        ensure!(!args.force, "ACP Plan transitions do not support force");
+        if args.target_state != PlanState::AwaitingConfirmation || !allow_confirmation {
+            return Ok(PlanToolReply::Transition(Box::new(
+                self.transition(args, context).await?,
+            )));
+        }
+        let mut record = InteractionRecord::new(
+            AcpPendingInteraction::PlanConfirmation {
+                id: context.call_id.clone(),
+            },
+            self.thread_id.clone(),
+            tool_id,
+            argument_hash,
+        );
+        let admission = self.interaction_admission(caller).await?;
+        record.origin_run = admission.run;
+        let modes = self.thread_modes.snapshot();
+        self.commit_record(move |guard| {
+            if let Some(reply) = admission.check(guard, &record)? {
+                return Ok(PreparedRecord::Ready(PlanToolReply::Interaction(reply)));
+            }
+            let (plan, outcome) = apply_plan_transition(
+                &guard.plan,
+                args,
+                context.call_id,
+                PlanActor::Agent,
+                context.now_ms,
+            )?;
+            if !outcome.accepted || outcome.replayed {
+                return Ok(PreparedRecord::Ready(PlanToolReply::Transition(Box::new(
+                    outcome,
+                ))));
+            }
+            record.plan_version = Some(PlanVersion {
+                revision: plan.revision,
+                document_hash: plan
+                    .document
+                    .as_ref()
+                    .context("Submitted ACP Plan has no document")?
+                    .hash
+                    .clone(),
+            });
+            let reply = PlanToolReply::Interaction(record.reply(true));
+            let interactions = append(guard, record)?;
+            write_plan(
+                guard.workflow.as_ref(),
+                plan,
+                interactions,
+                &modes,
+                PlanPublication::Snapshot,
+                reply,
+            )
+        })
+        .await
+    }
+
+    async fn interaction_admission(
+        &self,
+        caller: &CancellationToken,
+    ) -> Result<InteractionAdmission> {
+        ensure!(
+            self.is_root,
+            "Only the ACP root session can request user input"
+        );
+        let session = self.session.get().context("ACP session is unavailable")?;
+        let run = session.snapshot().await?.active_run;
+        let prompt = session.active_prompt_input();
+        // Qualify the handle and the run ID together. An SDK run ID is not reused
+        // even if the original prompt is interrupted during these reads.
+        let (run, prompt) = if run == session.snapshot().await?.active_run {
+            (run, prompt)
+        } else {
+            (None, Err(SessionError::Stale))
+        };
+        Ok(InteractionAdmission {
+            run,
+            prompt,
+            caller: caller.clone(),
+        })
+    }
+
+    /// Read the decision without settling a reminder. Neither MCP nor IPC
+    /// acknowledges that an external agent received this particular result.
+    pub(in crate::studio::runtime) fn interaction_status(
+        &self,
+        id: Option<String>,
+        resumed: Option<(String, String)>,
+        cancellation: &CancellationToken,
+    ) -> Result<InteractionReply> {
+        ensure!(
+            !cancellation.is_cancelled(),
+            "ACP interaction query cancelled"
+        );
+        let guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let record = match id.as_deref() {
+            Some(id) => guard.interactions.iter().find(|record| record.id() == id),
+            None => guard.interactions.last(),
+        };
+        if let Some((tool, hash)) = resumed {
+            ensure!(
+                id.is_some()
+                    && record.is_some_and(|record| {
+                        record.matches_request(&self.thread_id, &tool, &hash)
+                    }),
+                "ACP request state does not match this session, tool and arguments"
+            );
+        }
+        Ok(record.map_or_else(
+            || InteractionReply::missing(id),
+            |record| record.reply(false),
+        ))
+    }
+
+    pub(in crate::studio::runtime::acp_business) async fn answer_interaction(
+        &self,
+        id: &str,
+        answer: AcpHostInteractionAnswer,
+    ) -> Result<()> {
+        let id = id.to_owned();
+        let modes = self.thread_modes.snapshot();
+        self.commit_record(move |guard| {
+            let mut interactions = guard.interactions.clone();
+            let record = interactions
+                .iter_mut()
+                .find(|record| record.id() == id)
+                .context("ACP interaction is no longer active")?;
+            if !record.is_pending() {
+                ensure!(
+                    record.matches_answer(&answer),
+                    "ACP interaction already has a different decision"
+                );
+                return Ok(PreparedRecord::Ready(()));
+            }
+            ensure!(
+                record.matches_plan(&guard.plan),
+                "ACP interaction no longer matches this Plan revision"
+            );
+            let mut plan = guard.plan.clone();
+            record.resolution = Some(match (&record.view.clone(), answer) {
+                (
+                    AcpPendingInteraction::Question { questions, .. },
+                    AcpHostInteractionAnswer::Question { answers },
+                ) => record.record_answers(questions, answers)?,
+                (AcpPendingInteraction::Question { .. }, AcpHostInteractionAnswer::Cancel) => {
+                    Resolution::Cancelled {
+                        plan_revision: None,
+                    }
+                }
+                (AcpPendingInteraction::PlanConfirmation { .. }, answer) => {
+                    let feedback = match &answer {
+                        AcpHostInteractionAnswer::RevisePlan { feedback } => {
+                            Some(feedback.trim().to_owned())
+                        }
+                        _ => None,
+                    };
+                    let target_state = match answer {
+                        AcpHostInteractionAnswer::ApprovePlan => PlanState::Approved,
+                        AcpHostInteractionAnswer::RevisePlan { .. } => PlanState::RevisionRequested,
+                        AcpHostInteractionAnswer::Cancel => PlanState::Drafting,
+                        AcpHostInteractionAnswer::Question { .. } => {
+                            anyhow::bail!("Answer does not match the ACP interaction")
+                        }
+                    };
+                    let args = PlanTransitionArgs {
+                        target_state,
+                        content: None,
+                        feedback: feedback.clone(),
+                        reason: (target_state == PlanState::Drafting)
+                            .then(|| "The user cancelled Plan confirmation".into()),
+                        force: false,
+                        expected_revision: record
+                            .plan_version
+                            .as_ref()
+                            .map(|version| version.revision),
+                        idempotency_key: None,
+                    };
+                    let outcome;
+                    (plan, outcome) = apply_plan_transition(
+                        &guard.plan,
+                        args,
+                        format!("{id}/user-decision"),
+                        PlanActor::User,
+                        crate::studio::unix_seconds() * 1000,
+                    )?;
+                    ensure!(
+                        outcome.accepted && !outcome.replayed,
+                        "Could not record the user's Plan decision: {}",
+                        outcome
+                            .error
+                            .as_ref()
+                            .map_or("already applied", |error| error.message.as_str())
+                    );
+                    match answer {
+                        AcpHostInteractionAnswer::ApprovePlan => Resolution::Approved {
+                            plan_revision: outcome.snapshot.revision,
+                        },
+                        AcpHostInteractionAnswer::RevisePlan { .. } => {
+                            Resolution::RevisionRequested {
+                                feedback: feedback.context("Missing Plan feedback")?,
+                                plan_revision: outcome.snapshot.revision,
+                            }
+                        }
+                        _ => Resolution::Cancelled {
+                            plan_revision: Some(outcome.snapshot.revision),
+                        },
+                    }
+                }
+                _ => anyhow::bail!("Answer does not match the ACP interaction"),
+            });
+            record.wake_pending = true;
+            write_plan(
+                guard.workflow.as_ref(),
+                plan,
+                interactions,
+                &modes,
+                PlanPublication::Decision,
+                (),
+            )
+        })
+        .await
+    }
+
+    /// Subscribe before looking for a claim so a concurrent decision cannot be missed.
+    pub(in crate::studio::runtime) fn subscribe_interaction_wake(&self) -> watch::Receiver<u64> {
+        self.interaction_wakes.subscribe()
+    }
+
+    pub(in crate::studio::runtime) fn claim_interaction_wake(&self) -> Option<String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.wake_claim.is_some() {
+            return None;
+        }
+        let id = guard
+            .interactions
+            .iter()
+            .find(|record| record.needs_wake(&guard.plan))?
+            .id()
+            .to_owned();
+        guard.wake_claim = Some(WakeClaim {
+            id: id.clone(),
+            sending: false,
+        });
+        Some(id)
+    }
+
+    /// Durably reserve the one send attempt before handing it to ACP.
+    pub(in crate::studio::runtime) async fn begin_interaction_wake(
+        &self,
+        id: &str,
+    ) -> Result<bool> {
+        let modes = self.thread_modes.snapshot();
+        let id = id.to_owned();
+        self.commit_record(move |guard| {
+            let Some(index) = guard
+                .interactions
+                .iter()
+                .position(|record| record.id() == id && record.needs_wake(&guard.plan))
+            else {
+                return Ok(PreparedRecord::Ready(false));
+            };
+            let Some(claim) = guard
+                .wake_claim
+                .as_mut()
+                .filter(|claim| claim.id == id && !claim.sending)
+            else {
+                return Ok(PreparedRecord::Ready(false));
+            };
+            claim.sending = true;
+            let mut interactions = guard.interactions.clone();
+            interactions[index].wake_pending = false;
+            write_plan(
+                guard.workflow.as_ref(),
+                guard.plan.clone(),
+                interactions,
+                &modes,
+                PlanPublication::Quiet,
+                true,
+            )
+        })
+        .await
+    }
+
+    /// Reopen the attempt only when the sender knows ACP rejected it locally.
+    pub(in crate::studio::runtime) async fn finish_interaction_wake(
+        &self,
+        id: &str,
+        sent: bool,
+    ) -> Result<()> {
+        let modes = self.thread_modes.snapshot();
+        let id_owned = id.to_owned();
+        let result = if !sent {
+            self.commit_record(move |guard| {
+                if !guard
+                    .wake_claim
+                    .as_ref()
+                    .is_some_and(|claim| claim.id == id_owned && claim.sending)
+                {
+                    return Ok(PreparedRecord::Ready(()));
+                }
+                let mut interactions = guard.interactions.clone();
+                let Some(record) = interactions
+                    .iter_mut()
+                    .find(|record| record.id() == id_owned && !record.wake_pending)
+                else {
+                    return Ok(PreparedRecord::Ready(()));
+                };
+                record.wake_pending = true;
+                write_plan(
+                    guard.workflow.as_ref(),
+                    guard.plan.clone(),
+                    interactions,
+                    &modes,
+                    PlanPublication::Quiet,
+                    (),
+                )
+            })
+            .await
+        } else {
+            Ok(())
+        };
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard
+            .wake_claim
+            .as_ref()
+            .is_some_and(|claim| claim.id == id)
+        {
+            guard.wake_claim = None;
+        }
+        result
+    }
+}
+
+struct InteractionAdmission {
+    run: Option<RunId>,
+    prompt: Result<PromptInput, SessionError>,
+    caller: CancellationToken,
+}
+
+impl InteractionAdmission {
+    fn check(
+        &self,
+        guard: &AcpWorkflowStateInner,
+        request: &InteractionRecord,
+    ) -> Result<Option<InteractionReply>> {
+        ensure!(
+            !self.caller.is_cancelled(),
+            "ACP interaction call cancelled"
+        );
+        let matches = |record: &InteractionRecord| {
+            record.matches_request(&request.thread_id, &request.tool_id, &request.argument_hash)
+        };
+        if let Some(run) = self.run
+            && let Some(original) = guard
+                .interactions
+                .iter()
+                .rev()
+                .find(|record| record.origin_run == Some(run) && matches(record))
+        {
+            return Ok(Some(original.reply(false)));
+        }
+        if let Some(pending) = guard.active_interaction() {
+            ensure!(
+                matches(pending),
+                "Another ACP interaction is already pending; read anywork_interaction_status"
+            );
+            return Ok(Some(pending.reply(false)));
+        }
+        let prompt = self.prompt.as_ref().map_err(Clone::clone)?;
+        ensure!(
+            self.run.is_some() && !prompt.cancellation().is_cancelled(),
+            "The original ACP prompt can no longer request user input"
+        );
+        if let Some(workflow) = &guard.workflow
+            && workflow.mode_id == crate::mode::ThreadModeId::auto()
+        {
+            ensure!(
+                workflow
+                    .state
+                    .current_run
+                    .as_ref()
+                    .is_some_and(|run| run.current_state_id == "planning"),
+                "Advance the ACP workflow to planning before requesting user input or Plan confirmation"
+            );
+        }
+        Ok(None)
+    }
+}
+
+fn append(
+    guard: &AcpWorkflowStateInner,
+    record: InteractionRecord,
+) -> Result<Vec<InteractionRecord>> {
+    let mut interactions = guard.interactions.clone();
+    if interactions.len() >= MAX_INTERACTIONS {
+        let obsolete = interactions
+            .iter()
+            .position(|previous| {
+                previous.origin_run != record.origin_run
+                    && !previous.needs_wake(&guard.plan)
+                    && guard
+                        .wake_claim
+                        .as_ref()
+                        .is_none_or(|claim| claim.id != previous.id())
+            })
+            .context("Finish the ACP turn before submitting more interactions")?;
+        interactions.remove(obsolete);
+    }
+    interactions.push(record);
+    Ok(interactions)
+}
+
+#[cfg(test)]
+mod tests;

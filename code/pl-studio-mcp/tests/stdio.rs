@@ -9,14 +9,14 @@ use rmcp::{
     RoleClient, ServiceExt,
     model::{
         CallToolRequest, CallToolRequestParams, CallToolResponse, ClientCapabilities,
-        ClientJsonRpcMessage, ClientRequest, Implementation, InitializeRequest,
-        InitializeRequestParams, ProtocolVersion, RequestId,
+        ClientJsonRpcMessage, ClientRequest, ErrorCode, Implementation, InitializeRequest,
+        InitializeRequestParams, ProtocolVersion, RequestId, RequestMetaObject,
     },
-    service::PeerRequestOptions,
+    service::{PeerRequestOptions, ServiceError},
     transport::{Transport, async_rw::AsyncRwTransport},
 };
 use serde_json::{Value, json};
-use support::{Backend, TIMEOUT, invocation};
+use support::{Backend, INTERACTION_ID, TIMEOUT, invocation};
 use tokio::{
     io::AsyncReadExt,
     process::{Child, Command},
@@ -241,6 +241,90 @@ async fn production_stdio_returns_single_native_content_block_over_ipc() {
         json!([{"type":"text","text":"first line\n第二行"}])
     );
 
+    service.close().await.unwrap();
+    assert!(reap(&mut child).await.success());
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn production_stdio_interaction_state_uses_the_current_request_version() {
+    let backend = Backend::default();
+    let mut server = IpcServer::bind(backend.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let mut child = child(&server);
+    let mut service = tokio::time::timeout(
+        TIMEOUT,
+        ().serve((child.stdout.take().unwrap(), child.stdin.take().unwrap())),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        service
+            .peer_info()
+            .unwrap()
+            .protocol_version
+            .has_initialize()
+    );
+
+    let legacy = call(json!({"registerInteraction":true}));
+    let mut modern = legacy.clone();
+    modern.meta = Some(RequestMetaObject::with_client_context(
+        ProtocolVersion::V_2026_07_28,
+        Implementation::default(),
+        ClientCapabilities::default(),
+    ));
+
+    tokio::time::timeout(TIMEOUT, async {
+        let CallToolResponse::InputRequired(first) =
+            service.call_tool_once(modern.clone()).await.unwrap()
+        else {
+            panic!("modern first call must return request state");
+        };
+        assert_eq!(
+            serde_json::to_value(&first).unwrap(),
+            json!({"resultType":"input_required","requestState":INTERACTION_ID})
+        );
+        let retry = modern.with_request_state(first.request_state.unwrap());
+
+        for responses in [
+            Default::default(),
+            [("decision".into(), json!("approve"))].into(),
+        ] {
+            assert!(matches!(
+                service
+                    .call_tool_once(retry.clone().with_input_responses(responses))
+                    .await,
+                Err(ServiceError::McpError(error)) if error.code == ErrorCode::INVALID_PARAMS
+            ));
+        }
+        assert_eq!(backend.0.calls.load(Ordering::SeqCst), 1);
+
+        // The fixture owner rejects a changed token. A valid token returns the
+        // original interaction's pending receipt over the same IPC connection.
+        assert!(matches!(
+            service
+                .call_tool_once(retry.clone().with_request_state("different state"))
+                .await,
+            Err(ServiceError::McpError(error)) if error.code == ErrorCode::INVALID_PARAMS
+        ));
+        for (request, phase) in [(retry, "pending"), (legacy, "registered")] {
+            let CallToolResponse::Complete(result) = service.call_tool_once(request).await.unwrap()
+            else {
+                panic!("{phase} must return a complete receipt");
+            };
+            assert_eq!(result.is_error, Some(false));
+            assert_eq!(
+                result.structured_content,
+                Some(json!({"result":{"phase":phase,"interactionId":INTERACTION_ID}}))
+            );
+        }
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(backend.0.calls.load(Ordering::SeqCst), 4);
     service.close().await.unwrap();
     assert!(reap(&mut child).await.success());
     server.close().await.unwrap();

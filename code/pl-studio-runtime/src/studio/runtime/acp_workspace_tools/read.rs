@@ -91,6 +91,7 @@ pub(super) fn bind(
                                 vec![content],
                             ),
                             is_error: false,
+                            interaction_id: None,
                         },
                         Err(error) => super::super::acp_host_mcp::host_result(Err(error)),
                     })

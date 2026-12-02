@@ -325,7 +325,9 @@ impl StudioRuntime {
         resources
             .commit_draft(&self.agent_facility.product_events, first_prompt_text)
             .await
-            .map_err(|error| projection::preparation(&error.to_string()))
+            .map_err(|error| projection::preparation(&error.to_string()))?;
+        resources.start_interaction_wakeups().await;
+        Ok(())
     }
 
     pub async fn prompt_acp_session(
@@ -355,7 +357,7 @@ impl StudioRuntime {
                 Some(reference)
             });
         let Some(reference) = first else {
-            return submit_acp_prompt(&resources, content)
+            return submit_acp_prompt(&resources, AcpPrompt::User(content))
                 .await
                 .map(projection::run);
         };
@@ -372,7 +374,7 @@ impl StudioRuntime {
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            let result = submit_acp_prompt(&resources, content).await;
+            let result = submit_acp_prompt(&resources, AcpPrompt::User(content)).await;
             if result.is_ok()
                 && let Some(_gate) = resources.title_update_admission().await
             {
@@ -811,17 +813,30 @@ async fn inject_workflow_prompt(
     Ok(())
 }
 
-async fn submit_acp_prompt(
+pub(super) enum AcpPrompt {
+    User(Vec<ContentBlock>),
+    InteractionWakeup(ContentBlock),
+}
+
+pub(super) async fn submit_acp_prompt(
     resources: &AcpResources,
-    mut content: Vec<ContentBlock>,
+    prompt: AcpPrompt,
 ) -> Result<sdk::RunId, AcpBusinessFailure> {
-    inject_workflow_prompt(resources, &mut content).await?;
-    resources
+    let session = resources
         .session()
-        .map_err(|_| projection::failure(sdk::Error::NotReady))?
-        .submit(content)
-        .await
-        .map_err(projection::failure)
+        .map_err(|_| projection::failure(sdk::Error::NotReady))?;
+    match prompt {
+        AcpPrompt::User(mut content) => {
+            inject_workflow_prompt(resources, &mut content).await?;
+            session.submit(content).await
+        }
+        AcpPrompt::InteractionWakeup(content) => {
+            session
+                .submit_host_prompt(vec![content], &resources.cancellation)
+                .await
+        }
+    }
+    .map_err(projection::failure)
 }
 
 fn target(

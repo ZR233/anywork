@@ -434,10 +434,14 @@ impl HostMcp {
                 "\nCall `anywork_request_user_input` for questions requiring the user's answer. \
                  Submit a Plan with `anywork_plan_transition`: set `targetState` to \
                  `awaitingConfirmation` and send Markdown `content` and the current \
-                 `expectedRevision`. Call each interactive tool on its own and wait for the \
-                 host card decision. Continue dependent work after an accepted \
-                 `snapshot.state=approved`. Apply revision feedback and resubmit. If \
-                 the prompt ended before a decision, move the Plan to `drafting` first.\n",
+                 `expectedRevision`. Submit each interaction once, on its own. A pending \
+                 receipt means Studio is showing the card. End this turn and wait for Studio \
+                 to notify this session when the user responds. On notification, read \
+                 `anywork_interaction_status` with the interaction ID. If submission timed out \
+                 before you received an ID, call `anywork_interaction_status` without an ID \
+                 before submitting again. Use the recorded answer or revision feedback. \
+                 Continue work that requires Plan approval only after `anywork_plan_current` \
+                 shows the submitted version approved.\n",
             );
         }
         if !self.tools.contains_key("anywork_spawn_agent") {
@@ -553,6 +557,7 @@ type DomainInvocation = dyn Fn(
         Arc<StudioAgentHost>,
         any_agent::context::OpaquePayload,
         AgentCallContext,
+        Option<String>,
     ) -> futures::future::BoxFuture<'static, DomainResult>
     + Send
     + Sync;
@@ -632,7 +637,12 @@ pub(super) fn attach_binding<C, O, T, F>(
     let binding = HostBinding {
         declaration,
         projection,
-        invoke: Box::new(move |host, input, context| invoke(handle.clone(), host, input, context)),
+        invoke: Box::new(move |host, input, context, request_state| {
+            if request_state.is_some() {
+                return Box::pin(async { Err(ControlError::service(HostError::InvalidRequest)) });
+            }
+            invoke(handle.clone(), host, input, context)
+        }),
         close: Box::new(move || {
             let handle = closing.clone();
             Box::pin(async move { handle.close().await })
@@ -719,7 +729,11 @@ pub(super) fn host_result(
     if let Some(details) = observed.and_then(|output| output.details()) {
         result = result.with_details(details.clone());
     }
-    HostResult { result, is_error }
+    HostResult {
+        result,
+        is_error,
+        interaction_id: None,
+    }
 }
 
 struct AgentMcpTools<'a>(&'a mut BTreeMap<String, HostBinding>);
@@ -843,6 +857,7 @@ fn compact_workflow_transition_declaration(definition: &ToolDefinition) -> Resul
 #[derive(Debug, Clone, Copy)]
 enum AcpPlanToolKind {
     AskUser,
+    InteractionStatus,
     Current,
     Next,
     History,
@@ -884,35 +899,57 @@ impl From<AcpPlanTransitionInput> for pl_tool_plan::PlanTransitionArgs {
     }
 }
 
-struct AcpPlanBindingTool {
-    definition: ToolDefinition,
-    kind: AcpPlanToolKind,
-    owner: Arc<super::acp_business::AcpWorkflowPlanOwner>,
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct InteractionStatusInput {
+    /// ID from the receipt. Omit to read the latest interaction in this session.
+    #[serde(default)]
+    #[schemars(with = "String", transform = omit_plan_argument_default)]
+    interaction_id: Option<String>,
 }
 
-impl pl_agent_tool::Tool for AcpPlanBindingTool {
-    type Input = any_agent::context::OpaquePayload;
-    type Context = AgentCallContext;
-    type Output = any_agent::tool::ToolOutput;
-    type Error = any_agent::tool::opaque::ToolError;
-
-    fn definition(&self) -> &ToolDefinition {
-        &self.definition
-    }
-
+impl AcpPlanToolKind {
     async fn execute(
-        &self,
-        input: any_agent::context::OpaquePayload,
+        self,
+        owner: &super::acp_business::AcpWorkflowPlanOwner,
+        tool_id: String,
+        payload: any_agent::context::OpaquePayload,
         context: AgentCallContext,
-    ) -> Result<any_agent::tool::ToolOutput, any_agent::tool::opaque::ToolError> {
-        use crate::tool_json::{JsonToolInput, json_output};
+        request_state: Option<String>,
+    ) -> Result<HostResult, any_agent::tool::opaque::ToolError> {
+        use crate::tool_json::JsonToolInput;
         use any_agent::tool::opaque::ToolError;
         use pl_tool_plan::PlanHost;
 
         if context.cancellation.is_cancelled() {
             return Err(ToolError::new(any_agent::thread::ThreadError::Cancelled));
         }
-        let input = JsonToolInput::new(&input)?;
+        let domain_error = |error: anyhow::Error| ToolError::new(std::io::Error::other(error));
+        let input = JsonToolInput::new(&payload)?;
+        let argument_hash = || -> Result<String, ToolError> {
+            let args: Value = input.decode()?;
+            Ok(crate::hash::canonical_json_hash(&args))
+        };
+        if let Some(id) = request_state {
+            if !matches!(
+                self,
+                Self::AskUser
+                    | Self::Transition {
+                        allow_confirmation: true
+                    }
+            ) {
+                return Err(ToolError::new(HostError::InvalidRequest));
+            }
+            let reply = owner
+                .interaction_status(
+                    Some(id),
+                    Some((tool_id, argument_hash()?)),
+                    &context.cancellation,
+                )
+                .map_err(domain_error)?;
+            let (value, _) = reply.into_parts().map_err(ToolError::new)?;
+            return Ok(HostResult::json(value, false));
+        }
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -922,56 +959,72 @@ impl pl_agent_tool::Tool for AcpPlanBindingTool {
             turn_id: context.call_id,
             now_ms,
         };
-        let value = match self.kind {
-            AcpPlanToolKind::AskUser => {
+        let mut interaction_id = None;
+        let value = match self {
+            Self::AskUser => {
                 let args: pl_tool::request_user_input::AskUserInput = input.decode()?;
-                let resolution = self
-                    .owner
+                let reply = owner
                     .ask_user(
                         plan_ctx.call_id,
                         args.into_questions()?,
+                        tool_id,
+                        argument_hash()?,
                         &context.cancellation,
                     )
                     .await
-                    .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
-                serde_json::to_value(resolution).map_err(ToolError::new)?
+                    .map_err(domain_error)?;
+                let (value, accepted) = reply.into_parts().map_err(ToolError::new)?;
+                interaction_id = accepted;
+                value
             }
-            AcpPlanToolKind::Current => {
+            Self::InteractionStatus => {
+                let args: InteractionStatusInput = input.decode()?;
+                let reply = owner
+                    .interaction_status(args.interaction_id, None, &context.cancellation)
+                    .map_err(domain_error)?;
+                reply.into_parts().map_err(ToolError::new)?.0
+            }
+            Self::Current => {
                 let _: pl_tool_plan::PlanEmptyArgs = input.decode()?;
-                serde_json::to_value(self.owner.current(plan_ctx).await.map_err(ToolError::new)?)
+                serde_json::to_value(owner.current(plan_ctx).await.map_err(ToolError::new)?)
                     .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::Next => {
+            Self::Next => {
                 let _: pl_tool_plan::PlanEmptyArgs = input.decode()?;
-                serde_json::to_value(self.owner.next(plan_ctx).await.map_err(ToolError::new)?)
+                serde_json::to_value(owner.next(plan_ctx).await.map_err(ToolError::new)?)
                     .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::History => {
+            Self::History => {
                 let args: pl_tool_plan::PlanHistoryArgs = input.decode()?;
                 serde_json::to_value(
-                    self.owner
+                    owner
                         .history(args, plan_ctx)
                         .await
                         .map_err(ToolError::new)?,
                 )
                 .map_err(ToolError::new)?
             }
-            AcpPlanToolKind::Transition { allow_confirmation } => {
+            Self::Transition { allow_confirmation } => {
                 let args: AcpPlanTransitionInput = input.decode()?;
-                let outcome = self
-                    .owner
+                let outcome = owner
                     .transition_from_tool(
                         args.into(),
                         plan_ctx,
                         &context.cancellation,
                         allow_confirmation,
+                        tool_id,
+                        argument_hash()?,
                     )
                     .await
-                    .map_err(|error| ToolError::new(std::io::Error::other(error)))?;
-                serde_json::to_value(&outcome).map_err(ToolError::new)?
+                    .map_err(domain_error)?;
+                let (value, accepted) = outcome.into_parts().map_err(ToolError::new)?;
+                interaction_id = accepted;
+                value
             }
         };
-        json_output(&value)
+        let mut result = HostResult::json(value, false);
+        result.interaction_id = interaction_id;
+        Ok(result)
     }
 }
 
@@ -1073,12 +1126,43 @@ fn attach_workflow_and_plan_tools(
     };
 
     type Owner = super::acp_business::AcpWorkflowPlanOwner;
-    let question = allow_interaction.then(|| {
-        (
-            AcpPlanToolKind::AskUser,
-            pl_tool::request_user_input::ask_user_tool_definition(),
-        )
-    });
+    let interactions = if allow_interaction {
+        let question = pl_tool::request_user_input::ask_user_tool_definition();
+        Some([
+            (
+                AcpPlanToolKind::AskUser,
+                ToolDefinition::json(
+                    question.name(),
+                    "Ask structured questions and receive a pending interaction receipt. End the turn while waiting for the user.",
+                    input_schema_for::<pl_tool::request_user_input::AskUserInput>(),
+                )?,
+            ),
+            (
+                AcpPlanToolKind::InteractionStatus,
+                ToolDefinition::json(
+                    "interaction_status",
+                    "Read the status or decision for an interaction in this session. Omit interactionId to find the latest request when the original reply was lost.",
+                    input_schema_for::<InteractionStatusInput>(),
+                )?,
+            ),
+        ])
+    } else {
+        None
+    };
+    let transition = ToolDefinition::json(
+        PlanTransitionTool::<Owner>::NAME,
+        if allow_interaction {
+            "Submit Markdown with targetState=awaitingConfirmation and content. End the turn after a pending receipt. Read the decision with anywork_interaction_status. Use targetState=drafting to withdraw."
+        } else {
+            "Record or update this agent's Plan. User confirmation is unavailable in this session."
+        },
+        input_schema_for::<AcpPlanTransitionInput>(),
+    )?;
+    let transition = if allow_interaction {
+        transition
+    } else {
+        transition.with_output_schema(output_schema_for::<pl_tool_plan::PlanTransitionOutcome>())?
+    };
     let plan_defs = [
         (
             AcpPlanToolKind::Current,
@@ -1111,29 +1195,36 @@ fn attach_workflow_and_plan_tools(
             AcpPlanToolKind::Transition {
                 allow_confirmation: allow_interaction,
             },
-            ToolDefinition::json(
-                PlanTransitionTool::<Owner>::NAME,
-                if allow_interaction {
-                    "Submit Markdown for host confirmation with targetState=awaitingConfirmation and content. Use targetState=drafting to withdraw or revise."
-                } else {
-                    "Record or update this agent's Plan. User confirmation is unavailable in this session."
-                },
-                input_schema_for::<AcpPlanTransitionInput>(),
-            )?
-            .with_output_schema(output_schema_for::<pl_tool_plan::PlanTransitionOutcome>())?,
+            transition,
         ),
     ];
-    for (kind, definition) in question.into_iter().chain(plan_defs) {
+    for (kind, definition) in interactions.into_iter().flatten().chain(plan_defs) {
         let projection =
             prepare_binding(tools, &definition, pl_studio_mcp::JsonInput::Object, true)?;
-        attach_direct(
-            tools,
+        let declaration = projection.declaration().clone();
+        let tool_id = declaration.tool_id.clone();
+        let id = tool_id.clone();
+        let owner = Arc::clone(&owner);
+        let binding = HostBinding {
+            declaration,
             projection,
-            AcpPlanBindingTool {
-                definition,
-                kind,
-                owner: Arc::clone(&owner),
-            },
+            invoke: Box::new(move |host, input, context, request_state| {
+                let owner = Arc::clone(&owner);
+                let tool_id = tool_id.clone();
+                Box::pin(async move {
+                    host.authorize_workspace_call(&context).await?;
+                    Ok(kind
+                        .execute(&owner, tool_id, input, context, request_state)
+                        .await
+                        .unwrap_or_else(|error| host_result(Err(error))))
+                })
+            }),
+            close: Box::new(|| Box::pin(async { Ok(()) })),
+            closed: tokio::sync::Mutex::new(false),
+        };
+        assert!(
+            tools.insert(id, binding).is_none(),
+            "prepared Host MCP identity changed"
         );
     }
 
@@ -1231,7 +1322,12 @@ impl HostTools for Handler {
         // Keep the dispatch union's large retirement/cold-activation states on the heap at
         // this transport boundary, rather than inlining them through rmcp's request poll
         // frames. This changes allocation, not operation ownership or cancellation.
-        let invoke = Box::pin(self.invoke_domain(&request.tool_id, arguments, context));
+        let invoke = Box::pin(self.invoke_domain(
+            &request.tool_id,
+            arguments,
+            context,
+            request.request_state,
+        ));
         let result = tokio::select! {
             result = invoke => result,
             () = self.domain_closed.cancelled() => Err(ControlError::Closed),
@@ -1253,7 +1349,10 @@ impl HostTools for Handler {
                     }
                 })
                 .collect();
-            let is_question = request.tool_id == "anywork_request_user_input";
+            let is_sensitive = matches!(
+                request.tool_id.as_str(),
+                "anywork_request_user_input" | "anywork_interaction_status"
+            );
             tracing::trace!(
                 target: "pl_studio_runtime::acp_host_call_evidence",
                 record_json = %serde_json::json!({
@@ -1264,7 +1363,7 @@ impl HostTools for Handler {
                     "hostCallId": host_call_id,
                     "toolId": request.tool_id,
                     "arguments": arguments,
-                    "data": if is_question { None } else { result.result.data() },
+                    "data": if is_sensitive { None } else { result.result.data() },
                     "content": content_summary,
                     "isError": result.is_error,
                 }),
@@ -1281,6 +1380,7 @@ impl Handler {
         tool_id: &str,
         arguments: Value,
         context: AgentCallContext,
+        request_state: Option<String>,
     ) -> DomainResult {
         let binding = self.tools.get(tool_id).ok_or(ControlError::Closed)?;
         let Value::Object(arguments) = arguments else {
@@ -1290,7 +1390,13 @@ impl Handler {
             .projection
             .decode(arguments)
             .map_err(ControlError::service)?;
-        (binding.invoke)(self.host.clone(), projected_input(input), context).await
+        (binding.invoke)(
+            self.host.clone(),
+            projected_input(input),
+            context,
+            request_state,
+        )
+        .await
     }
 }
 
@@ -1600,6 +1706,26 @@ mod tests {
             Ok(result)
         }
 
+        async fn discard_tool_response(&mut self, name: &str, arguments: Value) -> Result<()> {
+            let id = self.next_id;
+            self.next_id += 1;
+            let response = self
+                .post(
+                    json!({
+                        "jsonrpc":"2.0", "id":id, "method":"tools/call",
+                        "params":{"name":name,"arguments":arguments}
+                    }),
+                    Some(&self.bearer),
+                )
+                .await?;
+            ensure!(
+                response.status().is_success(),
+                "MCP request did not reach the service"
+            );
+            drop(response);
+            Ok(())
+        }
+
         async fn tool(&mut self, name: &str, arguments: Value) -> Result<Value> {
             let response = self
                 .request("tools/call", json!({"name":name,"arguments":arguments}))
@@ -1667,6 +1793,7 @@ mod tests {
                 Ok(pl_studio_mcp::HostResult {
                     result: pl_agent_tool::ToolResult::new(data, content),
                     is_error: response.is_error.unwrap_or(false),
+                    interaction_id: None,
                 })
             }
         }
@@ -2426,6 +2553,7 @@ mod tests {
                     HostInvocation {
                         tool_id: "anywork_list_agents".into(),
                         arguments: Default::default(),
+                        request_state: None,
                     },
                     CancellationToken::new(),
                 )
@@ -2453,6 +2581,7 @@ mod tests {
                     HostInvocation {
                         tool_id: "anywork_list_agent_profiles".into(),
                         arguments: Default::default(),
+                        request_state: None,
                     },
                     CancellationToken::new(),
                 )
@@ -2487,6 +2616,7 @@ mod tests {
                     HostInvocation {
                         tool_id: "anywork_list_agents".into(),
                         arguments: forged.as_object().unwrap().clone(),
+                        request_state: None,
                     },
                     CancellationToken::new(),
                 )
@@ -3623,11 +3753,10 @@ mod tests {
         ] {
             ensure!(child_names.iter().any(|name| name == expected));
         }
-        ensure!(
-            !child_names
-                .iter()
-                .any(|name| name == "anywork_request_user_input")
-        );
+        ensure!(!child_names.iter().any(|name| matches!(
+            name.as_str(),
+            "anywork_request_user_input" | "anywork_interaction_status"
+        )));
         ensure!(
             !child_names
                 .iter()
@@ -3705,8 +3834,57 @@ mod tests {
         ensure!(
             escalate["accepted"] == true && escalate["snapshot"]["currentStateId"] == "planning"
         );
-        let interactions =
-            exercise_host_interactions(&fixture.runtime, &mut open, run, &mut root_peer).await;
+        let plan_file = fixture
+            .runtime
+            .store
+            .session_resources_dir_for(&fixture.workspace.id, &target.thread_id)?
+            .join("acp-plan.json");
+        let interactions = async {
+            exercise_host_interactions(
+                &fixture.runtime,
+                &mut open,
+                &mut root_peer,
+                &plan_file,
+                &wp,
+            )
+            .await?;
+
+            let pending = root_peer
+                .completed_value(
+                    "anywork_request_user_input",
+                    json!({"questions":[
+                        {"id":"next","header":"Next","question":"Continue?"}
+                    ]}),
+                )
+                .await?;
+            let interrupted_id = pending["interactionId"]
+                .as_str()
+                .context("interrupted question ID")?;
+            fixture
+                .runtime
+                .interrupt_acp_session(target.clone(), run)
+                .await?;
+            let recovered = root_peer
+                .completed_value("anywork_interaction_status", json!({}))
+                .await?;
+            ensure!(recovered == pending && recovered["status"] == "pending");
+            fixture
+                .runtime
+                .answer_acp_host_interaction(
+                    target.clone(),
+                    interrupted_id.into(),
+                    crate::AcpHostInteractionAnswer::Cancel,
+                )
+                .await?;
+            let cancelled = root_peer
+                .completed_value("anywork_interaction_status", json!({}))
+                .await?;
+            ensure!(
+                cancelled["status"] == "cancelled" && cancelled["interactionId"] == interrupted_id
+            );
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
         tokio::fs::write(fixture.home.path().join("release"), b"complete").await?;
         interactions?;
 
@@ -3774,8 +3952,9 @@ mod tests {
     async fn exercise_host_interactions(
         runtime: &crate::StudioRuntime,
         open: &mut crate::AcpSessionOpen,
-        run: crate::AcpRunId,
         peer: &mut HttpMcp,
+        plan_file: &std::path::Path,
+        owner: &super::super::acp_business::AcpWorkflowPlanOwner,
     ) -> Result<()> {
         use crate::{AcpHostInteractionAnswer as Answer, AcpPendingInteraction, UserInputAnswer};
 
@@ -3783,57 +3962,125 @@ mod tests {
         let observer = open.observation.as_mut().context("original ACP observer")?;
         let question = json!({"questions":[
             {"id":"scope","header":"Scope","question":"Which scope?"},
-            {"id":"optional","header":"Notes","question":"Anything else?"}
+            {"id":"secret","header":"Secret","question":"What is the token?","isSecret":true}
         ]});
-        let (result, ()) = tokio::try_join!(
-            peer.completed_value("anywork_request_user_input", question.clone()),
-            async {
-                let AcpPendingInteraction::Question { id, questions } =
-                    next_host_interaction(observer).await?
-                else {
-                    anyhow::bail!("expected a question card");
-                };
-                ensure!(
-                    questions
-                        .iter()
-                        .map(|q| q.id.as_str())
-                        .eq(["scope", "optional"])
-                );
-                ensure!(
-                    runtime
-                        .answer_acp_host_interaction(
-                            target.clone(),
-                            id.clone(),
-                            Answer::ApprovePlan
-                        )
-                        .await
-                        .is_err()
-                );
-                runtime
-                    .answer_acp_host_interaction(
-                        target.clone(),
-                        id,
-                        Answer::Question {
-                            answers: [
-                                (
-                                    "scope".into(),
-                                    UserInputAnswer {
-                                        answers: vec!["This project".into()],
-                                    },
-                                ),
-                                ("optional".into(), UserInputAnswer { answers: vec![] }),
-                            ]
-                            .into(),
-                        },
-                    )
-                    .await?;
-                Ok(())
-            }
-        )?;
+        peer.discard_tool_response("anywork_request_user_input", question.clone())
+            .await?;
+        let AcpPendingInteraction::Question { id, questions } =
+            next_host_interaction(observer).await?
+        else {
+            anyhow::bail!("expected a question card");
+        };
         ensure!(
-            result
-                == json!({"answers":{"scope":{"answers":["This project"]},"optional":{"answers":[]}}})
+            questions
+                .iter()
+                .map(|q| q.id.as_str())
+                .eq(["scope", "secret"])
         );
+        let result = peer
+            .completed_value("anywork_interaction_status", json!({}))
+            .await?;
+        ensure!(result["status"] == "pending" && result["interactionId"] == id);
+        let persisted = tokio::fs::read_to_string(plan_file).await?;
+        ensure!(
+            persisted.contains(&id),
+            "card appeared before its ID was saved"
+        );
+        ensure!(
+            peer.completed_value("anywork_request_user_input", question.clone())
+                .await?
+                == result
+        );
+        let valid_resume = peer
+            .request(
+                "tools/call",
+                json!({
+                    "name":"anywork_request_user_input", "arguments":question, "requestState":id
+                }),
+            )
+            .await?;
+        ensure!(valid_resume["result"]["structuredContent"]["result"] == result);
+        for (tool, args) in [
+            (
+                "anywork_request_user_input",
+                json!({"questions":[{"id":"different"}]}),
+            ),
+            ("anywork_plan_transition", question.clone()),
+        ] {
+            let forged = peer
+                .request(
+                    "tools/call",
+                    json!({"name":tool,"arguments":args,"requestState":id}),
+                )
+                .await?;
+            ensure!(
+                forged["result"]["isError"] == true,
+                "different tool or arguments accepted the receipt"
+            );
+        }
+        ensure!(
+            runtime
+                .answer_acp_host_interaction(target.clone(), id.clone(), Answer::ApprovePlan)
+                .await
+                .is_err()
+        );
+        runtime
+            .answer_acp_host_interaction(
+                target.clone(),
+                id.clone(),
+                Answer::Question {
+                    answers: [
+                        (
+                            "scope".into(),
+                            UserInputAnswer {
+                                answers: vec!["This project".into()],
+                            },
+                        ),
+                        (
+                            "secret".into(),
+                            UserInputAnswer {
+                                answers: vec!["fixture-secret-answer".into()],
+                            },
+                        ),
+                    ]
+                    .into(),
+                },
+            )
+            .await?;
+        let decided = peer
+            .completed_value("anywork_request_user_input", question)
+            .await?;
+        ensure!(
+            decided["status"] == "resolved"
+                && decided["decision"] == "answered"
+                && decided["interactionId"] == id
+        );
+        ensure!(owner.snapshot().pending_interaction.is_none());
+        ensure!(
+            decided["answers"]
+                == json!({"scope":{"answers":["This project"]},"secret":{"answers":["fixture-secret-answer"]}})
+        );
+        let persisted = tokio::fs::read_to_string(plan_file).await?;
+        ensure!(persisted.contains("This project"));
+        ensure!(!persisted.contains("fixture-secret-answer"));
+        let persisted: Value = serde_json::from_str(&persisted)?;
+        ensure!(
+            persisted["interactions"]
+                .as_array()
+                .context("saved interactions")?
+                .len()
+                == 1
+        );
+
+        // Dropping a terminal query response must not settle the only reminder.
+        let claim = owner
+            .claim_interaction_wake()
+            .context("claim question reminder")?;
+        ensure!(claim == id);
+        peer.discard_tool_response("anywork_interaction_status", json!({"interactionId": id}))
+            .await?;
+        ensure!(owner.begin_interaction_wake(&id).await?);
+        owner.finish_interaction_wake(&id, false).await?;
 
         for args in [
             json!({"targetState":"approved","force":true}),
@@ -3847,88 +4094,91 @@ mod tests {
             );
         }
 
-        for (expected_revision, answer, expected_state) in [
+        let stale = peer
+            .completed_value(
+                "anywork_plan_transition",
+                json!({
+                    "targetState":"awaitingConfirmation", "expectedRevision":99, "content":"# Stale"
+                }),
+            )
+            .await?;
+        ensure!(stale["accepted"] == false && stale["error"]["code"] == "staleRevision");
+        ensure!(
+            peer.completed_value("anywork_interaction_status", json!({}))
+                .await?
+                == decided
+        );
+
+        for (expected_revision, answer, expected_state, expected_decision) in [
             (
                 0,
                 Answer::RevisePlan {
                     feedback: "Include rollback checks".into(),
                 },
                 "revisionRequested",
+                "revisionRequested",
             ),
-            (2, Answer::Cancel, "drafting"),
-            (4, Answer::ApprovePlan, "approved"),
+            (2, Answer::Cancel, "drafting", "cancelled"),
+            (4, Answer::ApprovePlan, "approved", "approved"),
         ] {
-            let (result, ()) = tokio::try_join!(
-                peer.completed_tool(
+            let receipt = peer
+                .completed_value(
                     "anywork_plan_transition",
                     json!({
                         "targetState": "awaitingConfirmation",
                         "expectedRevision": expected_revision,
                         "content": "# Plan\n\nVerify rollback checks."
-                    })
-                ),
-                async {
-                    let AcpPendingInteraction::PlanConfirmation { id } =
-                        next_host_interaction(observer).await?
-                    else {
-                        anyhow::bail!("expected a Plan confirmation card");
-                    };
-                    let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
-                    let plan = snapshot
-                        .workflow_state
-                        .and_then(|state| state.plan)
-                        .context("submitted Plan")?;
-                    ensure!(plan.revision == expected_revision + 1 && plan.document.is_some());
+                    }),
+                )
+                .await?;
+            let AcpPendingInteraction::PlanConfirmation { id } =
+                next_host_interaction(observer).await?
+            else {
+                anyhow::bail!("expected a Plan confirmation card");
+            };
+            ensure!(receipt["status"] == "pending" && receipt["interactionId"] == id);
+            ensure!(receipt["submittedPlanRevision"] == expected_revision + 1);
+            let persisted: Value = serde_json::from_slice(&tokio::fs::read(plan_file).await?)?;
+            ensure!(persisted["revision"] == expected_revision + 1);
+            let records = persisted["interactions"]
+                .as_array()
+                .context("saved ACP interactions")?;
+            ensure!(records.last().context("saved Plan interaction")?["view"]["id"] == id);
+            if expected_revision == 0 {
+                ensure!(
                     runtime
-                        .answer_acp_host_interaction(target.clone(), id, answer)
-                        .await?;
-                    Ok(())
-                },
-            )?;
-            if expected_state == "drafting" {
-                ensure!(result.is_error && result.result.data().is_none());
-            } else {
-                let value = result.result.data().context("user's Plan decision")?;
-                ensure!(!result.is_error && value["accepted"] == true);
-                ensure!(value["snapshot"]["state"] == expected_state);
-                ensure!(value["record"]["actor"] == "user" && value["record"]["forced"] == false);
-                if expected_state == "revisionRequested" {
-                    ensure!(value["snapshot"]["lastRevisionFeedback"] == "Include rollback checks");
-                }
+                        .answer_acp_host_interaction(
+                            target.clone(),
+                            id.clone(),
+                            Answer::RevisePlan {
+                                feedback: "  ".into()
+                            }
+                        )
+                        .await
+                        .is_err()
+                );
             }
+            runtime
+                .answer_acp_host_interaction(target.clone(), id.clone(), answer.clone())
+                .await?;
+            runtime
+                .answer_acp_host_interaction(target.clone(), id.clone(), answer)
+                .await?;
             let plan = peer
                 .completed_value("anywork_plan_current", json!({}))
                 .await?;
             ensure!(plan["state"] == expected_state && plan["revision"] == expected_revision + 2);
+            let value = peer
+                .completed_value("anywork_interaction_status", json!({"interactionId": id}))
+                .await?;
+            ensure!(
+                value["decision"] == expected_decision
+                    && value["planRevision"] == expected_revision + 2
+            );
+            if expected_state == "revisionRequested" {
+                ensure!(value["feedback"] == "Include rollback checks");
+            }
         }
-
-        let (interrupted, stale_id) = tokio::try_join!(
-            peer.completed_tool("anywork_request_user_input", question),
-            async {
-                let AcpPendingInteraction::Question { id, .. } =
-                    next_host_interaction(observer).await?
-                else {
-                    anyhow::bail!("expected a question card");
-                };
-                runtime.interrupt_acp_session(target.clone(), run).await?;
-                Ok(id)
-            },
-        )?;
-        ensure!(interrupted.is_error);
-        let snapshot = runtime.acp_session_snapshot(target.clone()).await?;
-        ensure!(
-            snapshot
-                .workflow_state
-                .context("workflow snapshot")?
-                .pending_interaction
-                .is_none()
-        );
-        ensure!(
-            runtime
-                .answer_acp_host_interaction(target.clone(), stale_id, Answer::Cancel)
-                .await
-                .is_err()
-        );
         Ok(())
     }
 }
@@ -3959,7 +4209,7 @@ mod host_mcp_match {
                 HostBinding {
                     declaration,
                     projection,
-                    invoke: Box::new(|_, _, _| {
+                    invoke: Box::new(|_, _, _, _| {
                         Box::pin(async { unreachable!("matcher catalog is not invoked") })
                     }),
                     close: Box::new(|| Box::pin(async { Ok(()) })),
@@ -4133,7 +4383,7 @@ mod future_sizes {
     fn host_mcp_handler_future_sizes() {
         bounded(
             |(handler, value, context): (&'static Handler, Value, AgentCallContext)| {
-                handler.invoke_domain("anywork_wait_agent", value, context)
+                handler.invoke_domain("anywork_wait_agent", value, context, None)
             },
         );
         let request = bounded(

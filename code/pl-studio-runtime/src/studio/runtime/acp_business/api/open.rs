@@ -425,6 +425,9 @@ impl AcpBusinessOwner {
                         .bind_acp_result_delivery(&identity, &resources)
                         .await
                         .map_err(|error| projection::preparation(&error.to_string()))?;
+                    if !draft && identity.parent_agent_id.is_none() {
+                        resources.start_interaction_wakeups().await;
+                    }
                     Ok::<_, AcpBusinessFailure>(())
                 })
                 .catch_unwind();
