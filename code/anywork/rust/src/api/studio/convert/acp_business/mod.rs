@@ -1051,7 +1051,7 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(mapped, BridgeAcpSessionFrame::Event { event }
-            if matches!(*event, BridgeAcpSessionEvent::TextPerformance { performance, run }
+            if matches!(&*event, BridgeAcpSessionEvent::TextPerformance { performance, run }
                 if performance.estimated_output_tokens == 11 && performance.response_millis == 456
                     && run.instance == 9 && run.sequence == 2)));
     }
