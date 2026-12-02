@@ -82,10 +82,13 @@ final class _Api implements RustLibApi {
     expect(threadId, 'thread');
     if (attachmentId == 'snapshot') return null;
     if (attachmentId == 'unknown') throw StateError('Unknown attachment');
+    final workspace = attachmentId.startsWith('workspace');
     return wire.BridgeThreadAttachmentLocation(
-      domain: wire.BridgeAttachmentDomain.host,
-      displayPath: '/original/file.txt',
-      localPath: attachmentId == 'missing' ? null : '/original/file.txt',
+      domain: workspace
+          ? wire.BridgeAttachmentDomain.workspace
+          : wire.BridgeAttachmentDomain.host,
+      displayPath: workspace ? '/workspace/file.txt' : '/original/file.txt',
+      localPath: attachmentId.endsWith('missing') ? null : '/original/file.txt',
     );
   }
 
@@ -230,17 +233,34 @@ void main() {
     );
     expect(await transport.cancelComposerOperation('cancel-operation'), isTrue);
     expect(api.cancelled, 'cancel-operation');
-    final location = await transport.threadAttachmentLocation('thread', 'file');
-    expect(location!.domain, AttachmentDomain.host);
-    expect(location.displayPath, '/original/file.txt');
-    expect(location.localPath, '/original/file.txt');
-    expect(
-      (await transport.threadAttachmentLocation(
-        'thread',
-        'missing',
-      ))!.localPath,
-      isNull,
-    );
+    for (final (id, domain, displayPath, localPath) in [
+      (
+        'file',
+        AttachmentDomain.host,
+        '/original/file.txt',
+        '/original/file.txt',
+      ),
+      ('missing', AttachmentDomain.host, '/original/file.txt', null),
+      (
+        'workspace',
+        AttachmentDomain.workspace,
+        '/workspace/file.txt',
+        '/original/file.txt',
+      ),
+      (
+        'workspace-missing',
+        AttachmentDomain.workspace,
+        '/workspace/file.txt',
+        null,
+      ),
+    ]) {
+      final location = await transport.threadAttachmentLocation('thread', id);
+      expect(
+        (location?.domain, location?.displayPath, location?.localPath),
+        (domain, displayPath, localPath),
+        reason: id,
+      );
+    }
     expect(
       await transport.threadAttachmentLocation('thread', 'snapshot'),
       isNull,

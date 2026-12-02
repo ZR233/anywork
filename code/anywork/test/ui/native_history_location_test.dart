@@ -3,8 +3,6 @@ import 'dart:io';
 import 'package:anywork/src/features/conversation/timeline/connectors/timeline_media_connector.dart';
 import 'package:anywork/src/features/conversation/timeline/state/timeline_image_resources.dart';
 import 'package:anywork/src/l10n/app_localizations.dart';
-import 'package:anywork/src/rust/api/studio/types/attachment.dart' as wire;
-import 'package:anywork/src/rust/frb_generated.dart' show RustLibApi;
 import 'package:anywork_client/studio_client.dart';
 import 'package:anywork_client/lifecycle.dart';
 import 'package:flutter/services.dart';
@@ -12,20 +10,21 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../support/chat_fixtures.dart';
-import '../support/frb_test_lifecycle.dart';
 import '../support/pump_client_future.dart';
 
-// Only the generated API and platform action are substituted. History decoding,
-// Client query lifetime, FRB mapping and the production connector are real.
-final class _Api implements RustLibApi {
-  late wire.BridgeThreadAttachmentLocation location;
+// History decoding, Client query lifetime and the production connector use the
+// Client transport's current location projection.
+final class _LocationTransport implements StudioTransport {
+  _LocationTransport(this.location);
+
+  AttachmentLocationView location;
   final requests = <(String, String)>[];
+
   @override
-  Future<wire.BridgeThreadAttachmentLocation?>
-  crateApiStudioHandlersAttachmentThreadAttachmentLocation({
-    required String threadId,
-    required String attachmentId,
-  }) async {
+  Future<AttachmentLocationView?> threadAttachmentLocation(
+    String threadId,
+    String attachmentId,
+  ) async {
     requests.add((threadId, attachmentId));
     return location;
   }
@@ -63,13 +62,13 @@ void main() {
           final path = domain == AttachmentDomain.host
               ? file.path
               : '/workspace/original/history.txt';
-          final api = _Api()
-            ..location = wire.BridgeThreadAttachmentLocation(
-              domain: wire.BridgeAttachmentDomain.values[domain.index],
+          final transport = _LocationTransport(
+            AttachmentLocationView(
+              domain: domain,
               displayPath: path,
               localPath: reachable ? file.path : null,
-            );
-          final transport = TestFrbStudioTransport(mockApi: api);
+            ),
+          );
           final scope = ClientScope(owner: 'history-location');
           final client = AnyworkClient(
             transport: transport,
@@ -129,7 +128,7 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
-          expect(api.requests, [('history-thread', 'owned-attachment')]);
+          expect(transport.requests, [('history-thread', 'owned-attachment')]);
           expect(find.text('位置引用 · ${domain.name}'), findsOneWidget);
           expect(find.text(path), findsOneWidget);
           final locate = find.byWidgetPredicate(
@@ -145,7 +144,7 @@ void main() {
             await tester.runAsync(action);
             await tester.pumpAndSettle();
             expect(
-              api.requests,
+              transport.requests,
               hasLength(2),
               reason: 'The real locate action must re-query backend authority',
             );
@@ -155,10 +154,9 @@ void main() {
               reason: 'The platform action must not fail before reveal',
             );
             expect(reveals, [file.path]);
-            expect(api.requests, hasLength(2));
             // The file still exists, but the backend no longer grants a local path.
-            api.location = wire.BridgeThreadAttachmentLocation(
-              domain: wire.BridgeAttachmentDomain.host,
+            transport.location = AttachmentLocationView(
+              domain: AttachmentDomain.host,
               displayPath: path,
             );
             await tester.pumpAndSettle();
@@ -176,7 +174,7 @@ void main() {
               () => find.text('文件缺失或当前设备不可达').evaluate().isNotEmpty,
               'revoked backend location rendered',
             );
-            expect(api.requests, hasLength(3));
+            expect(transport.requests, hasLength(3));
             expect(reveals, [file.path]);
             expect(find.text('文件缺失或当前设备不可达'), findsOneWidget);
             expect(tester.widget<IconButton>(locate).onPressed, isNull);
