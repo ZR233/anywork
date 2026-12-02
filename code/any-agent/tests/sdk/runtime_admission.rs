@@ -271,6 +271,81 @@ impl Model for FailingCandidate {
     }
 }
 
+#[tokio::test]
+async fn reused_model_candidate_keeps_immediate_input_in_the_running_turn() {
+    const FIRST: &str = "hold the first request";
+    const SECOND: &str = "consume this input in the same Turn";
+    let stage = ReplyStage::new();
+    let mut events = responses_text("first response", "reuse-model-first", MODEL);
+    let suffix = events.split_off(1);
+    let fixture = FixtureServer::start(vec![
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            FIRST,
+            0,
+            stage.gated(events, suffix),
+        ),
+        Step::prompt(
+            Protocol::ResponsesHttp,
+            SECOND,
+            1,
+            Reply::Sse(responses_text(
+                "second response",
+                "reuse-model-second",
+                MODEL,
+            )),
+        ),
+    ])
+    .await
+    .unwrap();
+    let agent = native_program::builder(target(&fixture))
+        .build()
+        .await
+        .unwrap();
+    let host = agent.host();
+    let (_, mut commits) = host.observe();
+    let first = agent.submit(FIRST).await.unwrap();
+    tokio::time::timeout(DEADLINE, stage.wait_reached())
+        .await
+        .unwrap();
+
+    let live = host.snapshot();
+    let identity = live.runtime_bundle.model_identity.as_deref().unwrap();
+    let unused_factory = FailingCandidate::default();
+    let opened = unused_factory.entered.clone();
+    unused_factory.finish.cancel();
+    let mut candidate = RuntimeBundle::model_only(
+        host,
+        &live,
+        RuntimeModel::new(identity.to_owned(), ModelFactory::new(unused_factory), None),
+    );
+    // A host can have prepared the candidate from an earlier availability observation.
+    candidate.wait_for_model_before_input = true;
+    let installation = host.apply_runtime_update(candidate).await.unwrap();
+    let second = agent.submit(SECOND).await.unwrap();
+    assert_eq!(second.state, InputState::Pending);
+    stage.release();
+
+    let turn = next_finished_turn(&mut commits).await;
+    assert_eq!(turn.input_id.as_deref(), Some(first.input.id.as_str()));
+    assert_eq!(turn.state, TurnState::Finished(TurnOutcome::Completed));
+    assert_eq!(
+        turn.model_steps, 2,
+        "the running Turn must take both inputs"
+    );
+    assert!(host.snapshot().terminal_inputs.iter().any(|record| {
+        record.id == second.input.id
+            && matches!(&record.state, InputState::Consumed { turn_id, .. } if turn_id == &turn.turn_id)
+    }));
+    tokio::time::timeout(DEADLINE, installation.installed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!opened.is_cancelled());
+    agent.close().await.unwrap();
+    assert_eq!(fixture.finish().await.unwrap().len(), 2);
+}
+
 #[derive(Clone, Copy)]
 enum CandidateLoss {
     OpenFailed,
