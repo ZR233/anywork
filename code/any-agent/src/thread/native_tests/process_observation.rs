@@ -102,7 +102,7 @@ impl ObservationScenario {
         let ProcessWait::Terminal(observation) = wait else {
             panic!("the Process already completed");
         };
-        observation
+        *observation
     }
 
     async fn capture(&self) -> ThreadCurrent {

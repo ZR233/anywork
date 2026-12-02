@@ -1,5 +1,4 @@
 use crate::support;
-use crate::tool_support::prepare_text;
 
 use std::sync::Mutex;
 
@@ -174,6 +173,7 @@ async fn cancelling_a_running_tool_retains_its_result_as_a_cancelled_delivery() 
 #[cfg(unix)]
 mod nested_cancel {
     use super::*;
+    use crate::tool_support::prepare_text;
     use any_agent::thread::{
         ToolCompletion, ToolDeliveryTarget, extensions::ExtensionMutation, task,
     };

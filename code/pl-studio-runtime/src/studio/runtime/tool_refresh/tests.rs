@@ -6,14 +6,10 @@ use pl_provider_fixture::FixtureServer;
 use super::*;
 use crate::config::{ConfigPaths, ConfigStore};
 use crate::studio::bot_archive_test_host::BotArchiveTestHost;
+use crate::studio::runtime::discovery_fixture::{self, Probe};
 use crate::studio::runtime::thread_service::test_support::options;
 use crate::thread_assembler::ThreadAssemblyError;
 use crate::{BotSecretUpdate, SaveBotRequest};
-
-#[path = "../mcp_api/discovery_fixture.rs"]
-mod discovery_fixture;
-
-use discovery_fixture::Probe;
 
 const BOT_TOOL_IDS: [&str; 4] = [
     "list_bots",

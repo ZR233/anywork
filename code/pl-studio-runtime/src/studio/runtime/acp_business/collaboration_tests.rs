@@ -1,5 +1,6 @@
 //! Real collaboration paths; only the external ACP peer is replaced.
 use crate::acp_transport_fixture::AcpTransportFixture as Fixture;
+use crate::studio::runtime::discovery_fixture;
 use crate::thread_assembler::agent_wait::{WaitAgentRequest, WaitAgentResult};
 use crate::thread_assembler::{SessionRuntime, StudioAgentHost};
 use crate::{AcpOpenIntent, OpenAcpSessionRequest};
@@ -9,9 +10,6 @@ use pl_tool::collaboration::control::AgentCallContext;
 use pl_tool::collaboration::thread::{AgentControlHost, AgentMessage, AgentSpawn};
 use std::sync::Arc;
 use std::time::Duration;
-
-#[path = "../mcp_api/discovery_fixture.rs"]
-mod discovery_fixture;
 
 async fn peer_opening(fixture: &Fixture) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(20), async {

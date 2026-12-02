@@ -265,11 +265,9 @@ async fn run_context_repair(change_skill: bool, with_mode: bool) -> Result<()> {
                 .await?;
         }
         release_compaction.notify_one();
-        Ok::<_, anyhow::Error>(
-            timeout(Duration::from_secs(5), run)
-                .await
-                .context("waiting for the repaired Turn")?,
-        )
+        timeout(Duration::from_secs(5), run)
+            .await
+            .context("waiting for the repaired Turn")
     }
     .await;
     let snapshot = thread.snapshot();

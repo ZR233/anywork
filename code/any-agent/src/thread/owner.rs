@@ -1638,7 +1638,7 @@ mod close_tests {
             _: OpaquePayload,
             context: CallContext,
         ) -> Result<ToolOutput, ToolError> {
-            let _reservation = context
+            context
                 .tasks
                 .as_ref()
                 .unwrap()

@@ -2,6 +2,7 @@
 use super::*;
 use crate::ThreadMcpLifecycleKind as Lifecycle;
 use crate::config::{ConfigPaths, ConfigStore};
+use crate::studio::runtime::discovery_fixture::{self, Discovery, Probe};
 use crate::studio::runtime::thread_service::test_support::{options, request};
 use anyhow::Context;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,10 +10,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_util::sync::CancellationToken;
-
-#[path = "discovery_fixture.rs"]
-mod discovery_fixture;
-use discovery_fixture::{Discovery, Probe};
 
 #[derive(Clone)]
 struct Gate {

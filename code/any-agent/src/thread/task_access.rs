@@ -872,7 +872,7 @@ impl TaskAccess {
             }
             if let Some(record) = record.filter(|task| !task.status.is_terminal()) {
                 if deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now()) {
-                    return Ok(ProcessWait::TimedOut(record));
+                    return Ok(ProcessWait::TimedOut(Box::new(record)));
                 }
             } else {
                 let fact = self
@@ -883,13 +883,13 @@ impl TaskAccess {
                 self.authorize_process(&fact.task.tool_id).await?;
                 super::process_delivery::validate_target(&fact.task, domain)?;
                 let delivery = fact.delivery.ok_or(ThreadError::TaskNotAvailable)?;
-                return Ok(ProcessWait::Terminal(ProcessObservation {
+                return Ok(ProcessWait::Terminal(Box::new(ProcessObservation {
                     task: fact.task,
                     delivery,
                     observation,
                     access: self.clone(),
                     _dropped: dropped,
-                }));
+                })));
             }
             tokio::select! {
                 biased;
@@ -923,8 +923,8 @@ impl TaskAccess {
 /// A settled Process or the last observation at the waiter's own deadline.
 #[derive(Debug)]
 pub enum ProcessWait {
-    Terminal(ProcessObservation),
-    TimedOut(task::TaskRecord),
+    Terminal(Box<ProcessObservation>),
+    TimedOut(Box<task::TaskRecord>),
 }
 
 /// Terminal delivery offered to one live Lua observer. Dropping it releases only this wait.

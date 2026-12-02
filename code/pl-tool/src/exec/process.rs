@@ -26,8 +26,8 @@ pub struct ThreadProcessControl<B: CommandBackend = crate::command::ExecutorComm
 #[derive(Debug)]
 pub enum ThreadProcessWait {
     Terminal {
-        result: ProcessResult,
-        observation: ProcessObservation,
+        result: Box<ProcessResult>,
+        observation: Box<ProcessObservation>,
     },
     Timeout(ProcessWaitTimeout),
 }
@@ -241,7 +241,7 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
                 self.authorize_record(observation.task()).await?;
                 let result = saved_process_result(observation.task(), observation.delivery())?;
                 Ok(ThreadProcessWait::Terminal {
-                    result,
+                    result: Box::new(result),
                     observation,
                 })
             }

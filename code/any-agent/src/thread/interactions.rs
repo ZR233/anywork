@@ -325,10 +325,10 @@ impl Owner {
                             serde_json::Value::String(response.payload.content().to_owned())
                         });
                     let mut output = crate::tool::ToolOutput::from_data(data, response.context);
-                    if let Ok(original) = &completion.output {
-                        if let Some(details) = original.details() {
-                            output = output.with_details(details.clone());
-                        }
+                    if let Ok(original) = &completion.output
+                        && let Some(details) = original.details()
+                    {
+                        output = output.with_details(details.clone());
                     }
                     Ok(output)
                 }
