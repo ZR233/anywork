@@ -915,7 +915,9 @@ mod tests {
     #[tokio::test]
     async fn request_tiers_keep_independent_weights_and_one_account_model_total()
     -> anyhow::Result<()> {
-        use crate::studio::storage::calls::{AcpPerformanceObservation, CallsStore};
+        use crate::studio::storage::calls::{
+            AcpEstimateSample, AcpTerminalFact, CallAgentKey, CallsStore,
+        };
 
         let temp = tempfile::tempdir()?;
         let path = temp.path().join("calls.sqlite");
@@ -951,18 +953,26 @@ mod tests {
                 CallRetention::Turn,
             )?;
         }
-        store.record_acp_performance(AcpPerformanceObservation {
+        // ACP 正文估算随同一 prompt 的终态写入：与 Native 样本同账号/模型/档位，但来源是
+        // 估算，必须留在模型性能汇总之外。
+        store.admit_acp_terminal(AcpTerminalFact {
+            agent: CallAgentKey::new("session", "agent")?,
+            instance_id: "instance".into(),
+            root_thread_id: "root".into(),
             thread_id: "thread".into(),
-            call_id: "acp".into(),
-            account_id: "account".into(),
-            account_name: "Account".into(),
-            model: Some("model".into()),
-            effort: Some("high".into()),
-            performance: crate::AcpTextPerformance {
-                estimated_output_tokens: 9_999,
+            run_id: None,
+            record_id: "acp".into(),
+            completed_at: unix_seconds(),
+            observation_json: r#"{"recordId":"acp","outcome":"succeeded"}"#.into(),
+            estimate: Some(AcpEstimateSample {
+                account_id: "account".into(),
+                account_display_name: "Account".into(),
+                model_id: Some("model".into()),
+                effort: Some("high".into()),
+                output_tokens: 9_999,
                 response_millis: 1,
-            },
-        });
+            }),
+        })?;
         store.close().await?;
         assert_eq!(store.last_error(), None);
         let store = CallsStore::open(&path).await?;

@@ -85,14 +85,12 @@ mod updater;
 
 pub(crate) use account_usage::AccountUsageCacheMigrationError;
 pub(crate) use account_usage::AccountUsageRuntime;
-pub(crate) use statistics::{GlobalStatisticsProjection, StatisticsService};
-/// 过渡别名：`session_runtime`/benchmark 等尚未接入统计服务的调用方仍按旧名引用同一
-/// 全局投影；下一轮接线时随调用方一并删除。
-pub(crate) type ModelPerformanceOwner = GlobalStatisticsProjection;
 pub(crate) use shutdown_progress::ShutdownProgressBus;
 pub(crate) use skill_catalog::SkillCatalogRuntime;
 pub use skill_catalog::{SkillSearchResult, SkillsStateSnapshot};
 pub use ssh::{SshPasswordUpdate, SshServerRuntimeEntry};
+pub use statistics::{AgentStatisticsEvent, AgentStatisticsFeed};
+pub(crate) use statistics::{GlobalStatisticsProjection, StatisticsService};
 use thread_title::ThreadTitleTasks;
 pub(crate) use updater::StudioUpdateRuntime;
 pub use updater::{

@@ -253,16 +253,6 @@ pub(crate) struct CallsStatisticsRead {
     pub(crate) summary: Option<Vec<PerformanceSummaryRow>>,
 }
 
-pub(crate) struct AcpPerformanceObservation {
-    pub(crate) thread_id: String,
-    pub(crate) call_id: String,
-    pub(crate) account_id: String,
-    pub(crate) account_name: String,
-    pub(crate) model: Option<String>,
-    pub(crate) effort: Option<String>,
-    pub(crate) performance: crate::AcpTextPerformance,
-}
-
 mod batch;
 mod queue;
 mod worker;
@@ -452,7 +442,9 @@ impl CallsStore {
         Ok(())
     }
 
-    /// Permanently removes only these stopped Thread identities from the shared writer.
+    /// 测试夹具：只按 thread 删除、不带 Agent 墓碑的入口；生产的永久删除先解析 Agent 并
+    /// 撤销租约，再经 [`Self::delete_threads_and_agents`]。
+    #[cfg(test)]
     pub(crate) async fn delete_threads(&self, thread_ids: &[String]) -> Result<()> {
         self.delete_threads_and_agents(thread_ids, &[]).await
     }
@@ -687,36 +679,6 @@ impl CallsStore {
         self.enqueue_best_effort(CallMutation::Records(records));
     }
 
-    pub(crate) fn record_acp_performance(&self, sample: AcpPerformanceObservation) {
-        let sample = performance::PerformanceSample {
-            thread_id: sample.thread_id,
-            call_id: sample.call_id,
-            purpose: Some(performance::ACP_TEXT_ESTIMATE.into()),
-            usage_status: any_agent::usage::UsageStatus::Partial,
-            first_output_source: crate::FirstOutputSource::Unobserved,
-            throughput_valid: true,
-            completed_at: crate::studio::unix_seconds(),
-            account_id: Some(sample.account_id),
-            account_display_name: Some(sample.account_name),
-            model_id: sample.model,
-            sent_model: None,
-            reported_model: None,
-            effort: sample.effort,
-            requested_service_tier: Some("notApplicable".into()),
-            output_tokens: opt_i64(sample.performance.estimated_output_tokens),
-            ttft_millis: None,
-            decode_millis: None,
-            response_millis: opt_i64(sample.performance.response_millis),
-            session_id: None,
-            agent_id: None,
-            source: performance::SOURCE_ACP_TEXT_ESTIMATE,
-            evidence: performance::EVIDENCE_ESTIMATED,
-            unit: performance::UNIT_ACP_PROMPT,
-            call_count: None,
-        };
-        self.enqueue_best_effort(CallMutation::AcpPerformance(Box::new(sample)));
-    }
-
     /// 受理一个 ACP prompt 终态；受理只入队，durability 由 writer 提交后推进。
     pub(crate) fn admit_acp_terminal(&self, fact: AcpTerminalFact) -> Result<u64> {
         fact.validate()?;
@@ -838,6 +800,9 @@ impl CallsStore {
         agent_read::read_unattributed_threads(&self.writer.db).await
     }
 
+    /// 尽力入队；生产写端只经带结果的 `admit_mutation`，这里只服务测试夹具的
+    /// [`Self::record_effect`]。
+    #[cfg(test)]
     fn enqueue_best_effort(&self, mutation: CallMutation) {
         let bytes = mutation.estimated_bytes();
         let admitted = {

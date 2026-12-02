@@ -46,6 +46,8 @@ use agent_projection::{AgentProjection, Publication, cold_snapshot, fold_materia
 use ingress::Ingress;
 use sink::Lease;
 
+use crate::{StudioError, StudioErrorCode, StudioResult};
+
 /// 每次物化执行唯一的实例 id；禁止用可重复的小序号。
 fn new_instance_id() -> String {
     crate::studio::new_id("statistics-execution")
@@ -56,6 +58,61 @@ impl super::StudioRuntime {
     /// 作为统计入口。
     pub(crate) fn statistics(&self) -> &StatisticsService {
         &self.statistics
+    }
+
+    /// 按 Agent 的统计快照：已提交材料加可选的最新实时观测，同版本发布。
+    ///
+    /// 未知 Agent 返回 `NotFound`；存在但无数据返回空快照（未知用量/费用，不伪造零消耗）。
+    /// 冷查询不激活 Agent、不启动进程。
+    pub async fn query_agent_statistics(
+        &self,
+        agent: AgentKey,
+    ) -> StudioResult<AgentStatisticsSnapshot> {
+        self.statistics
+            .query_agent(agent)
+            .await
+            .map(|snapshot| (*snapshot).clone())
+            .map_err(StudioError::from)
+    }
+
+    /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
+    pub async fn query_agent_cost(&self, agent: AgentKey) -> StudioResult<AgentCostSummary> {
+        self.statistics
+            .query_cost(agent)
+            .await
+            .map_err(StudioError::from)
+    }
+
+    /// 按 Agent 的 keyset 历史页：`recorded_at DESC, kind ASC, record_id DESC` 稳定排序，
+    /// cursor 为上一页最后一条，limit 默认 64、上限 128。
+    pub async fn query_agent_statistics_history(
+        &self,
+        agent: AgentKey,
+        query: HistoryQuery,
+    ) -> StudioResult<AgentStatisticsPage> {
+        self.statistics
+            .query_history(agent, query)
+            .await
+            .map_err(StudioError::from)
+    }
+
+    /// 打开一个 Agent 的 latest-value 只读订阅；首帧是注册时同 revision 的完整基线。
+    pub async fn open_agent_statistics_feed(
+        &self,
+        agent: AgentKey,
+    ) -> StudioResult<AgentStatisticsFeed> {
+        let subscription = self
+            .statistics
+            .subscribe_agent(agent.clone())
+            .await
+            .map_err(StudioError::from)?;
+        Ok(AgentStatisticsFeed {
+            inner: Arc::new(AgentStatisticsFeedInner {
+                agent,
+                subscription: tokio::sync::Mutex::new(Some(subscription)),
+                cancellation: CancellationToken::new(),
+            }),
+        })
     }
 }
 
@@ -138,10 +195,51 @@ pub(crate) enum StatisticsQueryError {
 }
 
 /// 订阅者得到的已处理事件；`Deleted` 之后流结束。
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum AgentStatisticsEvent {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AgentStatisticsEvent {
     Snapshot(Arc<AgentStatisticsSnapshot>),
     Deleted { agent: AgentKey, revision: u64 },
+}
+
+impl From<StatisticsQueryError> for StudioError {
+    fn from(error: StatisticsQueryError) -> Self {
+        match error {
+            StatisticsQueryError::NotFound {
+                session_id,
+                agent_id,
+            } => StudioError::new(
+                StudioErrorCode::NotFound,
+                format!("agent {session_id}/{agent_id} has no statistics identity"),
+                false,
+            )
+            .with_details(serde_json::json!({ "sessionId": session_id, "agentId": agent_id })),
+            StatisticsQueryError::Closed => {
+                StudioError::new(StudioErrorCode::RuntimeStopped, error.to_string(), false)
+            }
+            StatisticsQueryError::Storage(error) => {
+                crate::error_mapping::studio_error_from_anyhow(error)
+            }
+            StatisticsQueryError::History(error) => error.into(),
+        }
+    }
+}
+
+/// 统计读端的类型化失败 → 共享的 Studio 错误分类；不解析提示文本。
+impl From<StatisticsError> for StudioError {
+    fn from(error: StatisticsError) -> Self {
+        let code = match error {
+            StatisticsError::Closed => StudioErrorCode::RuntimeStopped,
+            StatisticsError::InvalidPageLimit | StatisticsError::InvalidReference => {
+                StudioErrorCode::InvalidArgument
+            }
+            StatisticsError::NextInFlight
+            | StatisticsError::PageInFlight
+            | StatisticsError::ScopeCapacity
+            | StatisticsError::PageCapacity => StudioErrorCode::Internal,
+        };
+        StudioError::new(code, error.to_string(), false)
+    }
 }
 
 /// 一个 Agent 的 latest-value 订阅：首帧是注册时同 revision 的完整基线，之后只推送
@@ -151,6 +249,54 @@ pub(crate) struct AgentStatisticsSubscription {
     receiver: tokio::sync::watch::Receiver<Publication>,
     baseline: Option<Arc<AgentStatisticsSnapshot>>,
     last_revision: Option<u64>,
+}
+
+/// 一个 Agent 的 latest-value 只读订阅句柄：首帧是注册时同 revision 的完整基线，之后只
+/// 推送更新的快照，永久删除以 `Deleted` 结束。关闭或释放句柄只结束本订阅，不取消 Agent、
+/// 采集、持久化或其他订阅。
+#[derive(Clone)]
+pub struct AgentStatisticsFeed {
+    inner: Arc<AgentStatisticsFeedInner>,
+}
+
+struct AgentStatisticsFeedInner {
+    agent: AgentKey,
+    subscription: tokio::sync::Mutex<Option<AgentStatisticsSubscription>>,
+    cancellation: CancellationToken,
+}
+
+impl AgentStatisticsFeed {
+    /// 本订阅观察的 Agent。
+    pub fn agent(&self) -> &AgentKey {
+        &self.inner.agent
+    }
+
+    /// 等待下一帧；`Ok(None)` 表示订阅已关闭、运行时已关闭或已收到 `Deleted`。
+    pub async fn next(&self) -> StudioResult<Option<AgentStatisticsEvent>> {
+        let mut subscription = self.inner.subscription.lock().await;
+        tokio::select! {
+            biased;
+            () = self.inner.cancellation.cancelled() => Ok(None),
+            event = async {
+                match subscription.as_mut() {
+                    Some(subscription) => subscription.next().await.map_err(StudioError::from),
+                    None => Ok(None),
+                }
+            } => event,
+        }
+    }
+
+    /// 同步封闭本订阅并唤醒等待者；之后的 `next` 返回 `None`。
+    pub fn request_close(&self) {
+        self.inner.cancellation.cancel();
+    }
+
+    /// 封闭并释放订阅；可重复调用。
+    pub async fn close(&self) -> StudioResult<()> {
+        self.request_close();
+        self.inner.subscription.lock().await.take();
+        Ok(())
+    }
 }
 
 impl AgentStatisticsSubscription {
@@ -533,13 +679,6 @@ impl StatisticsService {
 
     /// 永久删除：撤销该 Agent 全部租约、发布 `Deleted` 并结束订阅；账本行由调用方随后
     /// 经 `CallsStore::delete_threads_and_agents` 删除，墓碑同时拒绝迟到写入。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) fn revoke_agent(&self, agent: &AgentKey) {
         let revoked: Vec<Arc<Lease>> = {
             let mut leases = self
@@ -560,6 +699,45 @@ impl StatisticsService {
         }
         self.inner.projection.deleted(agent);
         self.inner.wake.notify_one();
+    }
+
+    /// 永久删除前的屏障：按目录把受控 thread 集合解析成 Agent，撤销其全部 producer 租约并
+    /// 发布 `Deleted`，返回存储删除所需的归属键。
+    ///
+    /// 调用方必须先调用本入口，再经 `CallsStore::delete_threads_and_agents` 删除账本行；
+    /// 租约拒绝新的受理，写入器墓碑丢弃已入队的迟到事实，二者共同保证删除不被复活。
+    /// 目录不认识的 thread（私有准备身份、迁移后仍无法归属的旧行）不产生 Agent，只随
+    /// thread 删除；会话归档与成员普通关闭不走这里。
+    pub(crate) fn revoke_threads(&self, thread_ids: &[String]) -> Vec<CallAgentKey> {
+        let mut agents = Vec::<AgentKey>::new();
+        for thread_id in thread_ids {
+            match self.inner.directory.resolve(thread_id) {
+                Ok(Some(resolved)) => {
+                    if !agents.contains(&resolved.agent) {
+                        agents.push(resolved.agent);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => tracing::warn!(
+                    %error,
+                    thread = thread_id,
+                    "statistics identity resolution failed before deletion"
+                ),
+            }
+        }
+        for agent in &agents {
+            self.revoke_agent(agent);
+        }
+        agents
+            .iter()
+            .filter_map(|agent| match storage_key(agent) {
+                Ok(key) => Some(key),
+                Err(error) => {
+                    tracing::warn!(%error, agent = %agent.agent_id, "deleted agent has no storage identity");
+                    None
+                }
+            })
+            .collect()
     }
 
     fn known(&self, agent: &AgentKey, exists_in_storage: bool) -> bool {
@@ -646,13 +824,6 @@ impl StatisticsService {
     }
 
     /// 当前快照；未知 Agent 为 NotFound，存在但无数据为空快照（未知用量/费用，不伪造 0）。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) async fn query_agent(
         &self,
         agent: AgentKey,
@@ -684,13 +855,6 @@ impl StatisticsService {
     }
 
     /// 只读已保存的费用事实；不访问供应商、不按当前价目表重算。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) async fn query_cost(
         &self,
         agent: AgentKey,
@@ -706,13 +870,6 @@ impl StatisticsService {
     }
 
     /// Keyset 历史页：稳定排序，cursor 为最后一条，limit 默认 64、上限 128。
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "producers and readers are wired by the next stage"
-        )
-    )]
     pub(crate) async fn query_history(
         &self,
         agent: AgentKey,

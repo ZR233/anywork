@@ -1,3 +1,7 @@
+//! Statistics-only DTOs: the global feed contract and the per-agent read model.
+
+pub mod agent;
+
 use serde::{Deserialize, Serialize};
 
 use crate::api::studio::types::{

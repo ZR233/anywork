@@ -1079,6 +1079,82 @@ async fn ended_deleted_and_closed_executions_reject_every_input() -> Result<()> 
     fixture.close().await
 }
 
+/// 永久删除入口使用的屏障：按目录把 thread 解析成 Agent，撤销其全部租约并向订阅者发布
+/// `Deleted`，返回的归属键去重后交给 `CallsStore::delete_threads_and_agents`；目录不认识的
+/// thread 不产生 Agent，只随 thread 删除。
+#[tokio::test]
+async fn revoke_threads_resolves_each_agent_once_and_publishes_deleted() -> Result<()> {
+    let first = member("session-a", "agent-1", "thread-1", "root-1");
+    let sibling = member("session-a", "agent-1", "thread-2", "root-1");
+    let unrelated = member("session-a", "agent-2", "thread-3", "root-1");
+    let fixture = fixture(&[first.clone(), sibling.clone(), unrelated.clone()]).await?;
+    let revoked = fixture.service.bind(first.execution("instance-1"));
+    let sibling_revoked = fixture.service.bind(sibling.execution("instance-2"));
+    let kept = fixture.service.bind(unrelated.execution("instance-3"));
+    let mut subscription = fixture.service.subscribe_agent(first.agent.clone()).await?;
+    let mut sibling_subscription = fixture.service.subscribe_agent(first.agent.clone()).await?;
+    next_snapshot(&mut subscription).await?;
+    next_snapshot(&mut sibling_subscription).await?;
+    let mut kept_subscription = fixture
+        .service
+        .subscribe_agent(unrelated.agent.clone())
+        .await?;
+    next_snapshot(&mut kept_subscription).await?;
+
+    let keys = fixture.service.revoke_threads(&[
+        first.thread_id.as_str().to_owned(),
+        sibling.thread_id.as_str().to_owned(),
+        "unknown-thread".to_owned(),
+        first.thread_id.as_str().to_owned(),
+    ]);
+    assert_eq!(keys, vec![first.storage_key()], "one storage key per agent");
+    for subscription in [&mut subscription, &mut sibling_subscription] {
+        assert!(matches!(
+            subscription.next().await?,
+            Some(AgentStatisticsEvent::Deleted { ref agent, revision }) if *agent == first.agent && revision > 0
+        ));
+        assert!(
+            subscription.next().await?.is_none(),
+            "Deleted ends the stream"
+        );
+    }
+    let live = || StatisticsInput::Live(live_at("instance-1", 1, 1, 1, 1));
+    assert_eq!(
+        revoked.try_submit(live()),
+        Err(StatisticsAdmissionError::Closed),
+        "every lease of the revoked agent rejects input"
+    );
+    assert_eq!(
+        sibling_revoked.try_submit(live()),
+        Err(StatisticsAdmissionError::Closed)
+    );
+    // 调用方契约：revoke 在前，再由唯一 writer 登记墓碑并删除账本行；两步之后的新绑定
+    // 同样被拒绝，迟到写入不复活数据。
+    fixture
+        .store
+        .calls()
+        .delete_threads_and_agents(
+            &[
+                first.thread_id.as_str().to_owned(),
+                sibling.thread_id.as_str().to_owned(),
+            ],
+            &keys,
+        )
+        .await?;
+    assert_eq!(
+        fixture
+            .service
+            .bind(first.execution("instance-4"))
+            .try_submit(StatisticsInput::Live(live_at("instance-4", 1, 1, 1, 1))),
+        Err(StatisticsAdmissionError::Closed),
+        "a late rebind cannot revive the deleted agent"
+    );
+    kept.try_submit(StatisticsInput::Live(live_at("instance-3", 1, 1, 1, 1)))
+        .expect("the unrelated agent keeps its lease");
+    drop((revoked, sibling_revoked, kept, kept_subscription));
+    fixture.close().await
+}
+
 #[tokio::test]
 async fn writes_without_observers_never_read_the_database() -> Result<()> {
     let watched = member("session-a", "watched", "thread-1", "root-1");

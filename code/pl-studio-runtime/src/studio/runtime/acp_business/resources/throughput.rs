@@ -10,34 +10,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use pl_acp::session::{Session, Snapshot, SuccessfulPromptWindow};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::super::agy_telemetry;
 use super::AcpResources;
 use super::statistics::{AcpStatistics, MeasurementRequest};
-use crate::AcpMeasuredThroughput;
 use crate::studio::runtime::acp_launch::{AcpThroughputSource, AntigravityArchive};
 
 /// 每个执行实例待处理的测量申请上限；与统计租约保留的候选终态数同量级。
 pub(super) const MEASUREMENT_QUEUE: usize = 32;
 
 impl AcpResources {
-    /// 下一阶段删除：独立累计已停止，这个 watch 不再有数据来源，也永远不会发布。
-    pub(in crate::studio::runtime::acp_business) fn subscribe_throughput(
-        &self,
-    ) -> watch::Receiver<Option<AcpMeasuredThroughput>> {
-        watch::channel(None).1
-    }
-
-    /// 下一阶段删除：实测由统计服务在同一 record 上补全，这里不再持有独立快照。
-    pub(in crate::studio::runtime::acp_business) fn throughput_snapshot(
-        &self,
-        _snapshot: &Snapshot,
-    ) -> Option<AcpMeasuredThroughput> {
-        None
-    }
-
     /// 远端会话建立后安装测量 worker：解析可识别的 AGY 库，再把队列交给适配器。
     /// 源不可识别（版本、名称或会话 id 不匹配）时不安装，估算保持原样且不算缺口。
     pub(in crate::studio::runtime::acp_business) async fn start_measurement_worker(

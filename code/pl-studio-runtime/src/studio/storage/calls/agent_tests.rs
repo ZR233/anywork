@@ -556,18 +556,26 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
             .publish(native_event(&format!("{thread}-call"), 10, 1.0)?);
     }
     settle(&store, 2).await?;
-    store.record_acp_performance(AcpPerformanceObservation {
+    // 新 ACP 终态在受理时就绑定 Agent 身份：账本行与文本估算样本一同归属，不再产生
+    // 可被后续回填的未归属 ACP 样本；`NULL` 身份只属于迁移保全的旧记录。
+    store.admit_acp_terminal(AcpTerminalFact {
+        agent: agent("session-1", "agent-3")?,
+        instance_id: "instance-3".into(),
+        root_thread_id: "root-c".into(),
         thread_id: "thread-c".into(),
-        call_id: "acp:gen:1".into(),
-        account_id: "agy".into(),
-        account_name: "Agy".into(),
-        model: None,
-        effort: None,
-        performance: crate::AcpTextPerformance {
-            estimated_output_tokens: 80,
+        run_id: None,
+        record_id: "acp:gen:1".into(),
+        completed_at: 1_700_000_000,
+        observation_json: r#"{"recordId":"acp:gen:1","outcome":"succeeded"}"#.into(),
+        estimate: Some(AcpEstimateSample {
+            account_id: "agy".into(),
+            account_display_name: "Agy".into(),
+            model_id: None,
+            effort: None,
+            output_tokens: 80,
             response_millis: 2_000,
-        },
-    });
+        }),
+    })?;
     flush(&store).await?;
     let db = &store.writer.db;
     assert!(!store.statistics_gap(), "{:?}", store.last_error());
@@ -588,15 +596,16 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         expected(&[
             &["ledger", "'thread-a'", "NULL", "NULL"],
             &["ledger", "'thread-b'", "NULL", "NULL"],
+            &["ledger", "'thread-c'", "'session-1'", "'agent-3'"],
             &["samples", "'thread-a'", "NULL", "NULL"],
             &["samples", "'thread-b'", "NULL", "NULL"],
-            &["samples", "'thread-c'", "NULL", "NULL"],
+            &["samples", "'thread-c'", "'session-1'", "'agent-3'"],
             &["summary", "'thread-a'", "NULL", "NULL"],
             &["summary", "'thread-b'", "NULL", "NULL"],
             &["totals", "'thread-a'", "NULL", "NULL"],
             &["totals", "'thread-b'", "NULL", "NULL"],
         ]),
-        "new writes without a bound identity stay unattributed"
+        "native writes without a bound identity stay unattributed; ACP terminals carry theirs"
     );
     let mappings = [
         ThreadAgentMapping::new("thread-a", agent("session-1", "agent-1")?)?,
@@ -608,15 +617,16 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         expected(&[
             &["ledger", "'thread-a'", "'session-1'", "'agent-1'"],
             &["ledger", "'thread-b'", "'session-1'", "'agent-2'"],
+            &["ledger", "'thread-c'", "'session-1'", "'agent-3'"],
             &["samples", "'thread-a'", "'session-1'", "'agent-1'"],
             &["samples", "'thread-b'", "'session-1'", "'agent-2'"],
-            &["samples", "'thread-c'", "NULL", "NULL"],
+            &["samples", "'thread-c'", "'session-1'", "'agent-3'"],
             &["summary", "'thread-a'", "'session-1'", "'agent-1'"],
             &["summary", "'thread-b'", "'session-1'", "'agent-2'"],
             &["totals", "'thread-a'", "'session-1'", "'agent-1'"],
             &["totals", "'thread-b'", "'session-1'", "'agent-2'"],
         ]),
-        "every identity table of a mapped thread is filled; unmapped rows stay NULL"
+        "every identity table of a mapped thread is filled; rows admitted with an identity keep it"
     );
     assert_eq!(
         store.backfill_agent_identity(&mappings).await?,
@@ -637,19 +647,28 @@ async fn identity_backfill_fills_only_unattributed_rows_and_refuses_reassignment
         ThreadAgentMapping::new("thread-c", agent("session-1", "agent-2")?)?,
     ];
     assert!(store.backfill_agent_identity(&ambiguous).await.is_err());
-    assert_eq!(
+    assert!(
         store
             .backfill_agent_identity(&[ThreadAgentMapping::new(
                 "thread-c",
                 agent("session-1", "agent-1")?
             )?])
-            .await?,
-        1,
-        "a later explicit binding fills the remaining ACP sample"
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("already attributed"),
+        "an ACP terminal attributed at admission cannot be reassigned by backfill"
     );
+    let owners = owners().await?;
     assert_eq!(
-        owners().await?[4],
-        expected(&[&["samples", "'thread-c'", "'session-1'", "'agent-1'"]])[0]
+        owners[2..6].to_vec(),
+        expected(&[
+            &["ledger", "'thread-c'", "'session-1'", "'agent-3'"],
+            &["samples", "'thread-a'", "'session-1'", "'agent-1'"],
+            &["samples", "'thread-b'", "'session-1'", "'agent-2'"],
+            &["samples", "'thread-c'", "'session-1'", "'agent-3'"],
+        ]),
+        "the refused reassignment left every attributed row unchanged"
     );
     store.close().await?;
     Ok(())

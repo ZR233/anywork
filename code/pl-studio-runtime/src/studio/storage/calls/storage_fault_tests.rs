@@ -1099,24 +1099,49 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
     let path = directory.path().join("calls.sqlite");
     let store = CallsStore::open(&path).await?;
     let mut progress = store.subscribe_materials();
-    for _ in 0..2 {
-        store.record_acp_performance(AcpPerformanceObservation {
-            thread_id: "text-thread".into(),
-            call_id: "acp:generation:1".into(),
+    // 同一 prompt 的终态（含正文估算）重放两次：只允许一条账本终态与一个估算样本。
+    let terminal = AcpTerminalFact {
+        agent: CallAgentKey::new("session-1", "agent-1")?,
+        instance_id: "instance-1".into(),
+        root_thread_id: "root".into(),
+        thread_id: "text-thread".into(),
+        run_id: None,
+        record_id: "acp:generation:1".into(),
+        completed_at: 1_700_000_000,
+        observation_json: r#"{"recordId":"acp:generation:1","outcome":"succeeded"}"#.into(),
+        estimate: Some(AcpEstimateSample {
             account_id: "agy".into(),
-            account_name: "Agy".into(),
-            model: Some("gemini".into()),
+            account_display_name: "Agy".into(),
+            model_id: Some("gemini".into()),
             effort: None,
-            performance: crate::AcpTextPerformance {
-                estimated_output_tokens: 50,
-                response_millis: 2_000,
-            },
-        });
+            output_tokens: 50,
+            response_millis: 2_000,
+        }),
+    };
+    for _ in 0..2 {
+        store.admit_acp_terminal(terminal.clone())?;
     }
     wait_material_ticket(&mut progress, store.admitted_ticket()).await?;
+    assert!(!store.statistics_gap(), "{:?}", store.last_error());
     store.close().await?;
 
     let reopened = CallsStore::open(&path).await?;
+    let ledger = reopened
+        .writer
+        .db
+        .query_all_raw(statement(
+            "SELECT kind,inference_id,session_id,agent_id FROM api_call_ledger",
+            vec![],
+        ))
+        .await?;
+    assert_eq!(ledger.len(), 1, "one prompt settles exactly one terminal");
+    assert_eq!(ledger[0].try_get::<String>("", "kind")?, "acp");
+    assert_eq!(
+        ledger[0].try_get::<String>("", "inference_id")?,
+        "acp:generation:1"
+    );
+    assert_eq!(ledger[0].try_get::<String>("", "session_id")?, "session-1");
+    assert_eq!(ledger[0].try_get::<String>("", "agent_id")?, "agent-1");
     let statistics = reopened
         .read_statistics(StatisticsReadRequest {
             costs: true,
@@ -1125,12 +1150,23 @@ async fn acp_text_performance_is_durable_and_stays_out_of_native_summary() -> Re
         .await?;
     let history = statistics.history.unwrap();
     assert_eq!(history.len(), 1);
+    assert_eq!(history[0].call_id, "acp:generation:1");
     assert_eq!(
         history[0].purpose.as_deref(),
         Some(performance::ACP_TEXT_ESTIMATE)
     );
     assert_eq!(history[0].completion_tokens, Some(50));
     assert_eq!(history[0].response_millis, Some(2_000));
+    assert_eq!(history[0].source, performance::SOURCE_ACP_TEXT_ESTIMATE);
+    assert_eq!(history[0].evidence, performance::EVIDENCE_ESTIMATED);
+    assert_eq!(history[0].unit, performance::UNIT_ACP_PROMPT);
+    assert_eq!(
+        (
+            history[0].session_id.as_deref(),
+            history[0].agent_id.as_deref()
+        ),
+        (Some("session-1"), Some("agent-1"))
+    );
     assert!(history[0].has_throughput_sample);
     assert!(statistics.summary.unwrap().is_empty());
     assert!(statistics.costs.unwrap().is_empty());

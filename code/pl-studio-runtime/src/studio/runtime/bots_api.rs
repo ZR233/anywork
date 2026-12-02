@@ -14,7 +14,6 @@ fn bot_err(error: crate::connectors::manager::FeishuError) -> anyhow::Error {
 }
 
 impl StudioRuntime {
-
     pub(crate) async fn connector_skills(
         &self,
         root: &std::path::Path,

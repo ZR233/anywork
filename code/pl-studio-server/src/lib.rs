@@ -10,6 +10,7 @@ mod routes;
 mod security;
 mod skills_schema;
 mod sse;
+mod statistics;
 mod timeline;
 
 use std::net::SocketAddr;
@@ -126,6 +127,7 @@ async fn limit_normal_requests(
 ) -> Response {
     let path = request.uri().path();
     if path == "/api/v1/events/product"
+        || (path.starts_with("/api/v1/statistics/agents/") && path.ends_with("/feed"))
         || (path.starts_with("/api/v1/threads/")
             && (path.ends_with("/history/changed")
                 || path.ends_with("/current/watch")

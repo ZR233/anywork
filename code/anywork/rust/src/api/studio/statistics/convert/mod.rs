@@ -1,5 +1,9 @@
 //! Typed bridge conversions for the statistics-only feed protocol.
 
+mod agent;
+
+pub(super) use agent::*;
+
 use super::types::{
     BridgeStatisticsEffortPage, BridgeStatisticsEffortSummary, BridgeStatisticsFeedHeader,
     BridgeStatisticsHistoryPage, BridgeStatisticsModelMatchState, BridgeStatisticsSample,

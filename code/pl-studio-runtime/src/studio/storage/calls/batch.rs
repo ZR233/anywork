@@ -46,7 +46,6 @@ pub(super) async fn apply_material_batch(
                 records.first().map(|record| record.thread_id.as_str())
             }
             CallMutation::Billing(record) => Some(record.thread_id.as_str()),
-            CallMutation::AcpPerformance(sample) => Some(sample.thread_id.as_str()),
             CallMutation::AcpTerminal(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpMeasurement(fact) => Some(fact.thread_id.as_str()),
             CallMutation::AcpCost(_) => None,
@@ -60,7 +59,6 @@ pub(super) async fn apply_material_batch(
             CallMutation::AcpCost(fact) => Some(&fact.agent),
             #[cfg(test)]
             CallMutation::Records(_) => None,
-            CallMutation::AcpPerformance(_) => None,
         };
         if thread_id.is_some_and(|id| deleted(shared, id))
             || agent.is_some_and(|agent| deleted_agent(shared, agent))
@@ -163,14 +161,6 @@ async fn apply_mutation(
                 observation,
             )
             .await
-        }
-        CallMutation::AcpPerformance(sample) => {
-            performance::record(&tx, sample)
-                .await
-                .map(|()| MaterialChanges {
-                    performance: true,
-                    ..Default::default()
-                })
         }
         CallMutation::AcpTerminal(fact) => acp::apply_terminal(&tx, fact).await,
         CallMutation::AcpMeasurement(fact) => acp::apply_measurement(&tx, fact).await,

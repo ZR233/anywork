@@ -52,30 +52,6 @@ pub(super) struct PerformanceSample {
     pub(super) call_count: Option<i64>,
 }
 
-impl PerformanceSample {
-    pub(super) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            + self.thread_id.len()
-            + self.call_id.len()
-            + [
-                &self.purpose,
-                &self.account_id,
-                &self.account_display_name,
-                &self.model_id,
-                &self.sent_model,
-                &self.reported_model,
-                &self.effort,
-                &self.requested_service_tier,
-                &self.session_id,
-                &self.agent_id,
-            ]
-            .into_iter()
-            .flatten()
-            .map(String::len)
-            .sum::<usize>()
-    }
-}
-
 /// 已验证的 AGY 实测：替换同一 `(thread_id,call_id)` 的估算样本，或在估算缺失时补建样本。
 #[derive(Debug, Clone)]
 pub(super) struct MeasuredAcpSample {

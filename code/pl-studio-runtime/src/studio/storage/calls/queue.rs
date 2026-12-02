@@ -6,7 +6,6 @@ pub(super) enum CallMutation {
     #[cfg(test)]
     Records(Vec<PreparedRecord>),
     Billing(Box<PreparedRecord>),
-    AcpPerformance(Box<performance::PerformanceSample>),
     /// 一个 ACP prompt 的终态（含可选正文估算样本）。
     AcpTerminal(Box<acp::AcpTerminalFact>),
     /// 同一 ACP 终态的 AGY 实测补全。
@@ -27,7 +26,6 @@ impl CallMutation {
                     .sum::<usize>()
             }
             Self::Billing(record) => record.retained_bytes(),
-            Self::AcpPerformance(sample) => sample.retained_bytes(),
             Self::AcpTerminal(fact) => fact.retained_bytes(),
             Self::AcpMeasurement(fact) => fact.retained_bytes(),
             Self::AcpCost(fact) => fact.retained_bytes(),

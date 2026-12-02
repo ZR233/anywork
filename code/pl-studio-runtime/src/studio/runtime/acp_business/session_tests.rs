@@ -1026,7 +1026,6 @@ async fn slow_observation_replays_complete_content_without_losing_publication_or
                 | AcpSessionEvent::TextPerformance { .. }
                 | AcpSessionEvent::WorkflowStateUpdated { .. }
                 | AcpSessionEvent::ActiveSkillsUpdated { .. }
-                | AcpSessionEvent::MeasuredThroughputUpdated { .. }
                 | AcpSessionEvent::Update { .. } => {}
                 other => anyhow::bail!("permission path lost after replay: {other:?}"),
             }

@@ -30,7 +30,7 @@ pub(crate) struct StudioSessionOwner {
     pub(crate) config: crate::config::ConfigRuntime,
     pub(crate) store: crate::studio::StudioStore,
     pub(crate) events: crate::studio::ProductEventBus,
-    pub(crate) performance: crate::studio::ModelPerformanceOwner,
+    pub(crate) performance: crate::studio::GlobalStatisticsProjection,
     /// 唯一的统计服务：Native 成员执行装配在此绑定写端与 Live 转发。
     pub(crate) statistics: crate::studio::runtime::StatisticsService,
     pub(crate) recovery: crate::studio::StudioRecoveryRegistry,
@@ -276,7 +276,7 @@ impl StudioSessionOwner {
 /// 模型调用的两级核算 owner，装配时成对传递：性能样本投影与唯一统计服务。
 #[derive(Clone)]
 pub(crate) struct CallStatistics {
-    pub(crate) performance: crate::studio::ModelPerformanceOwner,
+    pub(crate) performance: crate::studio::GlobalStatisticsProjection,
     pub(crate) statistics: crate::studio::runtime::StatisticsService,
 }
 

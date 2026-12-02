@@ -226,7 +226,7 @@ fn topic_token(topic: &pl_studio_runtime::StudioProductTopic) -> &'static str {
 }
 
 /// Lossless send for baseline and non-coalescable frames.
-async fn send_json(
+pub(crate) async fn send_json(
     sender: &mpsc::Sender<Result<Event, Infallible>>,
     shutdown: &CancellationToken,
     event_name: &'static str,

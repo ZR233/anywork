@@ -70,20 +70,20 @@ pub use protocol::*;
 
 pub(crate) use studio::StudioDatabaseError;
 pub use studio::{
-    AttachmentRecord, DisplayDownloadOutcome, DisplayDownloadRequest, PersistenceState,
-    PersistenceStateSnapshot, ProductEventBus, ProductTopicReceiver, ProductTopicRecvError,
-    ProductTopicTryRecvError, SkillSearchResult, SkillsStateSnapshot, SshPasswordUpdate,
-    SshServerRuntimeEntry, StudioHostKind, StudioInstance, StudioInstanceLease,
-    StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact, StudioRecoveryIssue,
-    StudioRecoveryIssueAction, StudioRecoveryIssueCategory, StudioRecoveryIssueScope,
-    StudioRecoveryWorktreeOwner, StudioRuntime, StudioRuntimeLifecycleState, StudioRuntimeOptions,
-    StudioRuntimeSnapshot, StudioRuntimeStateKind, StudioStartNewThreadRequest,
-    StudioStartNewThreadResponse, StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy,
-    StudioStartupRecovery, StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest,
-    StudioSubmitPromptResponse, StudioUpdateActivity, StudioUpdatePreparationResult,
-    StudioUpdateStateSnapshot, StudioWorktreeInspection, StudioWorktreeRecoveryPreview,
-    ThreadMetadataObservation, ThreadPreparationObserver, ThreadRecord, ThreadsObservation,
-    WorkspaceRecord,
+    AgentStatisticsEvent, AgentStatisticsFeed, AttachmentRecord, DisplayDownloadOutcome,
+    DisplayDownloadRequest, PersistenceState, PersistenceStateSnapshot, ProductEventBus,
+    ProductTopicReceiver, ProductTopicRecvError, ProductTopicTryRecvError, SkillSearchResult,
+    SkillsStateSnapshot, SshPasswordUpdate, SshServerRuntimeEntry, StudioHostKind, StudioInstance,
+    StudioInstanceLease, StudioProductTopicSubscription, StudioReadyUpdate, StudioRecoveryImpact,
+    StudioRecoveryIssue, StudioRecoveryIssueAction, StudioRecoveryIssueCategory,
+    StudioRecoveryIssueScope, StudioRecoveryWorktreeOwner, StudioRuntime,
+    StudioRuntimeLifecycleState, StudioRuntimeOptions, StudioRuntimeSnapshot,
+    StudioRuntimeStateKind, StudioStartNewThreadRequest, StudioStartNewThreadResponse,
+    StudioStartupError, StudioStartupErrorKind, StudioStartupPolicy, StudioStartupRecovery,
+    StudioStore, StudioSubmitPromptOptions, StudioSubmitPromptRequest, StudioSubmitPromptResponse,
+    StudioUpdateActivity, StudioUpdatePreparationResult, StudioUpdateStateSnapshot,
+    StudioWorktreeInspection, StudioWorktreeRecoveryPreview, ThreadMetadataObservation,
+    ThreadPreparationObserver, ThreadRecord, ThreadsObservation, WorkspaceRecord,
 };
 pub use studio::{
     BuildInfoV3, ChatItemHeaderExportV3, CompletionCursorV3, ConfigInputEntryV3, EventBodyV3,
@@ -133,13 +133,17 @@ pub use pl_protocol::{
     AgentBackendKind, AgentId, AgentWorkspaceAssignmentSnapshot, AgentWorkspaceMode,
     DelegationMode, DelegationPreference, DelegationSettings, FirstOutputSource,
     NewThreadModelRoute, ProviderFailureKind, ProviderFailureStage, ProviderRecovery, PureError,
-    Result, RetryDisposition, StateError, UnknownLabelError,
+    Result, RetryDisposition, SessionId, StateError, UnknownLabelError,
 };
 pub(crate) use pl_protocol::{
     AgentReviewBaseline, AgentReviewFeedback, AgentReviewTargetSnapshot, AgentThreadIdentity,
-    AgentWorktreeSnapshot, LabeledEnum, SessionId, ThreadId,
+    AgentWorktreeSnapshot, LabeledEnum, ThreadId,
 };
-pub use pl_studio_statistics::{MetricAvailability, ModelMatchState, UsageReportStatus};
+pub use pl_studio_statistics::{
+    AgentCostSummary, AgentKey, AgentStatisticsPage, AgentStatisticsSnapshot,
+    DEFAULT_HISTORY_LIMIT, Evidence, HistoryCursor, HistoryQuery, MetricAvailability,
+    ModelMatchState, ObservationUnit, Source, StatisticsRecordKind, UsageReportStatus,
+};
 pub use pl_tool::mcp::{McpAvailabilityDescriptor, McpHealthSnapshot, McpServerDescriptor};
 pub(crate) use pl_tool::request_user_input::UserQuestionOption;
 pub use pl_tool::request_user_input::{AGENT_SESSION_PLAN_CONFIRMATION_QUESTION_ID, UserQuestion};

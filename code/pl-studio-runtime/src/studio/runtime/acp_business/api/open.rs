@@ -68,7 +68,6 @@ impl PendingOpen {
                 self.resources.completion.clone(),
                 workflow_updates,
                 skill_updates,
-                self.resources.subscribe_throughput(),
             )),
             completion: self.resources.completion.clone(),
             history_incomplete: false,

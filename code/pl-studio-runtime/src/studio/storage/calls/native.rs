@@ -52,6 +52,13 @@ pub(crate) struct RunLedgerEntry {
 
 impl CallsStore {
     /// 未绑定 Agent 身份的 Native 入口；账本仍写 `kind='native'`，身份列留待回填。
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "测试夹具用的无身份入口；生产只经 native_call_sink_for_agent"
+        )
+    )]
     pub(crate) fn native_call_sink(
         &self,
         root: &str,

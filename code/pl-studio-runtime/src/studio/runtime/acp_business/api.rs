@@ -593,8 +593,7 @@ impl StudioRuntime {
             .await
             .map(|snapshot| {
                 let (active_skills, _) = resources.observe_active_skills();
-                let measured = resources.throughput_snapshot(&snapshot);
-                projection::snapshot(target, snapshot, workflow_state, active_skills, measured)
+                projection::snapshot(target, snapshot, workflow_state, active_skills)
             })
             .map_err(projection::failure)
     }
@@ -714,7 +713,6 @@ async fn observe_resident(
     observation: Option<sdk::Observer>,
     reattached: Option<sdk::Snapshot>,
 ) -> AcpSessionOpen {
-    let throughput_updates = acp.subscribe_throughput();
     let active_run = reattached
         .as_ref()
         .and_then(|snapshot| snapshot.active_run)
@@ -729,9 +727,7 @@ async fn observe_resident(
     let history_incomplete = snapshot
         .as_ref()
         .is_some_and(|snapshot| snapshot.resumed_without_history);
-    let info_snapshot = snapshot.as_ref().and_then(|snapshot| {
-        projection::info_snapshot(snapshot, acp.throughput_snapshot(snapshot))
-    });
+    let info_snapshot = snapshot.as_ref().and_then(projection::info_snapshot);
     let workflow_updates = acp.subscribe_workflow();
     let workflow_state = acp.workflow_snapshot();
     let (active_skills, skill_updates) = acp.observe_active_skills();
@@ -743,7 +739,6 @@ async fn observe_resident(
                 acp.completion.clone(),
                 workflow_updates,
                 skill_updates,
-                throughput_updates,
             )
         }),
         completion: acp.completion.clone(),

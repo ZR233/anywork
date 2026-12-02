@@ -28,9 +28,7 @@ use crate::{
     history::{HistoryLimits, HistoryStore},
     resource_store::FileResourceStore,
     studio::runtime::StatisticsService,
-    studio::storage::thread_writer::{
-        FileDisplayFact, HistoryChannel, ThreadStorageSink,
-    },
+    studio::storage::thread_writer::{FileDisplayFact, HistoryChannel, ThreadStorageSink},
     thread_assembler::{ClosePurpose, StudioThreadTools},
 };
 
@@ -123,7 +121,9 @@ impl ComposedAgentSession {
         let execution = statistics.isolated_execution(&id)?;
         let native = statistics
             .bind_native_execution(execution.clone(), &thread, None)
-            .map_err(|error| anyhow::Error::from(error).context("bind isolated Native statistics sink"))?;
+            .map_err(|error| {
+                anyhow::Error::from(error).context("bind isolated Native statistics sink")
+            })?;
         thread.install_api_call_sink(Arc::new(native));
         let current = CurrentWriter::with_saved_hook(current_file, || {}, |_| {});
         let epoch = thread.runtime_epoch();
@@ -469,7 +469,8 @@ mod tests {
     #[tokio::test]
     async fn connector_receives_exact_terminal_after_history_releases_window() -> Result<()> {
         let directory = tempfile::tempdir()?;
-        let store = crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
+        let store =
+            crate::studio::StudioStore::open(directory.path().join("data/studio.sqlite")).await?;
         let statistics = crate::studio::runtime::StatisticsService::open(
             store.clone(),
             "connector-session-test".into(),

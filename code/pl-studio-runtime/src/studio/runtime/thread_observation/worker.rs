@@ -4,14 +4,14 @@ use super::directory;
 use super::live_owner::{HandoffMode, LiveOwner, PendingHandoff};
 use super::registry::ObservationServices;
 use super::slot::ObservationSlot;
+use crate::studio::runtime::statistics::{AgentStatisticsEvent, AgentStatisticsSubscription};
 use crate::studio::storage::thread_writer::HistoryChannel;
 use crate::{ThreadRuntimeLiveUsage, ThreadRuntimeUsageState};
 use any_agent::thread::{
     AgentHost, AttemptStatus, ExecutionPhase, HistoryExport, ThreadLifecycle, ThreadSnapshot,
 };
-use crate::studio::runtime::statistics::{AgentStatisticsEvent, AgentStatisticsSubscription};
-use pl_studio_statistics::AgentStatisticsSnapshot;
 use anyhow::{Context, Result};
+use pl_studio_statistics::AgentStatisticsSnapshot;
 use std::sync::Arc;
 use tokio::sync::{Notify, broadcast, watch};
 
@@ -208,7 +208,12 @@ pub(super) async fn run(
             None
         };
         if agent_statistics.is_none() && !statistics_closed {
-            match worker.services.statistics.subscribe_thread(&worker.id).await {
+            match worker
+                .services
+                .statistics
+                .subscribe_thread(&worker.id)
+                .await
+            {
                 Ok(Some(subscription)) => agent_statistics = Some(subscription),
                 Ok(None) => {}
                 Err(crate::studio::runtime::statistics::StatisticsQueryError::Closed) => {
