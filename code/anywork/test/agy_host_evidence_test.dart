@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:anywork_client/acp_sessions.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -759,15 +760,18 @@ void main() {
     },
   );
   test('original child report uses real spawn result caller, not args, with interleaving', () async {
+    const childMarker = 'ACP284LIVEOK1770000000000B';
     final run = {'instance': 1, 'sequence': 1};
-    final ok = {'stopReason': 'endTurn'};
     final report = {
       'generation': 'g1',
       'run': run,
       'completionSequence': 1,
-      'result': {'Ok': ok},
-      'summary': '$marker-child',
       'truncated': false,
+      'summaryMatchesCurrent': true,
+      'resultMatchesCurrent': true,
+      'summaryChildMarkerSha256': [
+        sha256.convert(utf8.encode('$childMarker-child')).toString(),
+      ],
     };
     final rows = [
       rec('r1', 'anywork_list_agent_profiles', {}, []),
@@ -776,13 +780,10 @@ void main() {
         'anywork_spawn_agent',
         {'profileId': 'profile', 'callerAgentId': 'forged'},
         {
-          'messageError': null,
-          'receipt': {
-            'agentId': child,
-            'profileId': 'profile',
-            'messageAccepted': true,
-            'messageSequence': 1,
-          },
+          'agentId': child,
+          'profileId': 'profile',
+          'messageAccepted': true,
+          'messageSequence': 1,
         },
       ),
       rec(
@@ -803,8 +804,7 @@ void main() {
             'lastCompleted': {
               'run': run,
               'completionSequence': 1,
-              'result': {'ok': ok},
-              'summary': '$marker-child',
+              'succeeded': true,
             },
           },
           'cursor': 'cursor-original',
@@ -855,7 +855,7 @@ void main() {
     );
     final r = reader(h);
     final calls = await r.matchPhase(await acp(rows), root);
-    final actual = calls.verifyChild('profile', marker, root);
+    final actual = calls.verifyChild('profile', childMarker, root);
     expect(actual['agentId'], child);
     r.bindCaller(actual['agentId'] as String);
     final owned = await r.claimChild(
@@ -897,11 +897,327 @@ void main() {
           ),
       ]);
       expect(
-        () => invalidCalls.verifyChild('profile', marker, root),
+        () => invalidCalls.verifyChild('profile', childMarker, root),
         throwsA(isA<TestFailure>()),
       );
     }
+    expect(
+      () => AgyHostRecord.parse(
+        {
+          ...rows[2],
+          'data': {
+            ...(rows[2]['data'] as Map<String, dynamic>),
+            'reports': [
+              {...report, 'summary': secret},
+            ],
+          },
+        },
+        gui,
+        'studio.log',
+        1,
+      ),
+      throwsStateError,
+    );
   });
+  test(
+    'pending spawn and wait_agent use their own complete original pages',
+    () async {
+      const spawnId = 'task:spawn',
+          reportId = 'task:report',
+          observerId = 'task:observer';
+      const spawn = 'anywork_spawn_agent', waitAgent = 'anywork_wait_agent';
+      const childMarker = 'ACP284LIVEOK1770000000000B';
+      const run = {'instance': 2, 'sequence': 1};
+      final markerDigest = sha256
+          .convert(utf8.encode('$childMarker-child'))
+          .toString();
+      final spawnValue = {
+        'agentId': child,
+        'profileId': 'profile',
+        'messageAccepted': true,
+        'messageSequence': null,
+      };
+      final report = {
+        'generation': 'generation-original',
+        'run': run,
+        'completionSequence': 3,
+        'truncated': false,
+        'summaryMatchesCurrent': true,
+        'resultMatchesCurrent': true,
+        'summaryChildMarkerSha256': [markerDigest],
+      };
+      final current = {
+        'id': child,
+        'parentId': root,
+        'backend': 'acp',
+        'activeRun': null,
+        'hostMcp': {'injected': true, 'observedToolCalls': 2},
+        'lastCompleted': {
+          'run': run,
+          'completionSequence': 3,
+          'succeeded': true,
+        },
+      };
+      final waitValue = {
+        'target': child,
+        'gap': false,
+        'timedOut': false,
+        'cursor': 'cursor-original',
+        'reports': [report],
+        'current': current,
+      };
+      Map<String, Object?> task(String id, String tool) => {
+        'taskId': id,
+        'status': 'succeeded',
+        'toolId': tool,
+      };
+      const page = {
+        'format': 'pl.host.tool-result',
+        'version': 1,
+        'nextCursor': null,
+        'totalBytes': 640,
+        'contentBytes': 640,
+      };
+      Map<String, dynamic> archived(
+        String id,
+        String tool,
+        Map<String, Object?> value,
+      ) => {
+        'task': task(id, tool),
+        'archiveErrorPresent': false,
+        'result': page,
+        'terminal': {'isError': false, 'value': value},
+      };
+      final archivedReport = archived(reportId, waitAgent, waitValue);
+      final rows = [
+        rec('r1', 'anywork_list_agent_profiles', {}, []),
+        rec(
+          'r2',
+          spawn,
+          {'profileId': 'profile'},
+          {'taskId': spawnId, 'status': 'running'},
+        ),
+        rec(
+          'r3',
+          'anywork_wait',
+          {
+            'taskIds': [spawnId],
+          },
+          {
+            'timedOut': false,
+            'tasks': [task(spawnId, spawn)],
+          },
+        ),
+        rec('r4', 'anywork_get_tool_task', {
+          'taskId': spawnId,
+          'resultCursor': 0,
+        }, archived(spawnId, spawn, spawnValue)),
+        rec(
+          'r5',
+          waitAgent,
+          {'target': child},
+          {'taskId': reportId, 'status': 'running'},
+        ),
+        rec(
+          'r6',
+          'anywork_wait',
+          {
+            'taskIds': [reportId],
+          },
+          {'taskId': observerId, 'status': 'running'},
+        ),
+        rec(
+          'r7',
+          'anywork_get_tool_task',
+          {'taskId': reportId},
+          {'task': task(reportId, waitAgent), 'archiveErrorPresent': false},
+        ),
+        rec('r8', 'anywork_get_tool_task', {
+          'taskId': reportId,
+          'resultCursor': 0,
+        }, archivedReport),
+        rec(
+          'r9',
+          'anywork_close_agent',
+          {'target': child},
+          {
+            'target': child,
+            'agents': [
+              {'agentId': child, 'executionClosed': true},
+            ],
+            'error': null,
+          },
+        ),
+      ];
+      final children = [
+        rec(
+          'c1',
+          'anywork_exec',
+          {'command': 'cat input-token.txt'},
+          {},
+          caller: child,
+        ),
+        rec('c2', 'anywork_apply_patch', {}, {}, caller: child),
+      ];
+      final h = await home();
+      await log(h).writeAsString(
+        [...rows.take(5), ...children, ...rows.skip(5)].map(frame).join(),
+      );
+      final r = reader(h);
+      final calls = await r.matchPhase(await acp(rows), root);
+      final verified = calls.verifyChild('profile', childMarker, root);
+      expect(verified['spawnTaskId'], spawnId);
+      expect(verified['waitAgentTaskId'], reportId);
+      expect(verified['cursor'], 'cursor-original');
+      expect(verified['agentId'], child);
+      r.bindCaller(verified['agentId'] as String);
+      (await r.claimChild(
+        child,
+        verified['childObservedHostToolCalls'] as int,
+      )).verifyGeneratedResults();
+      await r.verifyDrained();
+
+      AgyHostCalls projected(List<Map<String, dynamic>> events) =>
+          AgyHostCalls([
+            for (final (index, event) in events.indexed)
+              AgyHostRecord.parse(event, gui, 'studio.log', index + 1),
+          ]);
+      for (final (label, altered) in [
+        (
+          'observer page in place of original',
+          archived(observerId, waitAgent, waitValue),
+        ),
+        ('wrong operation', archived(reportId, spawn, spawnValue)),
+        (
+          'incomplete page',
+          {
+            ...archivedReport,
+            'result': {...page, 'nextCursor': 640},
+          },
+        ),
+        ('archive failed', {...archivedReport, 'archiveErrorPresent': true}),
+        (
+          'original tool error',
+          {
+            ...archivedReport,
+            'terminal': {'isError': true, 'value': waitValue},
+          },
+        ),
+        (
+          'marker missing',
+          archived(reportId, waitAgent, {
+            ...waitValue,
+            'reports': [
+              {...report, 'summaryChildMarkerSha256': []},
+            ],
+          }),
+        ),
+        (
+          'summary differs',
+          archived(reportId, waitAgent, {
+            ...waitValue,
+            'reports': [
+              {...report, 'summaryMatchesCurrent': false},
+            ],
+          }),
+        ),
+        (
+          'result differs',
+          archived(reportId, waitAgent, {
+            ...waitValue,
+            'reports': [
+              {...report, 'resultMatchesCurrent': false},
+            ],
+          }),
+        ),
+        (
+          'wrong parent',
+          archived(reportId, waitAgent, {
+            ...waitValue,
+            'current': {...current, 'parentId': 'other'},
+          }),
+        ),
+      ]) {
+        final invalid = projected([
+          ...rows.take(7),
+          {...rows[7], 'data': altered},
+          rows.last,
+        ]);
+        expect(
+          () => invalid.verifyChild('profile', childMarker, root),
+          throwsA(isA<TestFailure>()),
+          reason: label,
+        );
+      }
+      for (final invalid in [
+        [
+          ...rows.take(7),
+          rows.last,
+        ], // status-only read cannot stand in for the full page
+        [
+          ...rows.take(5),
+          ...rows.skip(6),
+        ], // missing the original agent wait observation
+        [
+          ...rows,
+          {...rows[1], 'hostCallId': 'replayed-spawn'},
+        ],
+        [
+          ...rows,
+          {...rows[4], 'hostCallId': 'replayed-agent-wait'},
+        ],
+      ]) {
+        expect(
+          () => projected(invalid).verifyChild('profile', childMarker, root),
+          throwsA(anyOf(isA<TestFailure>(), isA<StateError>())),
+        );
+      }
+      expect(
+        () => calls.verifyChild('profile', 'ACP284LIVEOK1770000000000_B', root),
+        throwsA(
+          isA<StateError>().having(
+            (error) => error.message,
+            'reason',
+            'Invalid Phase B fixture marker format',
+          ),
+        ),
+      );
+      for (final invalidReport in [
+        {...report, 'summary': secret},
+        {...report}..remove('summaryMatchesCurrent'),
+        {...report}..remove('resultMatchesCurrent'),
+        {
+          ...report,
+          'summaryChildMarkerSha256': [secret],
+        },
+        {
+          ...report,
+          'summaryChildMarkerSha256': [markerDigest, markerDigest],
+        },
+        {
+          ...report,
+          'summaryChildMarkerSha256': [
+            for (var index = 0; index < 9; index++)
+              index.toRadixString(16).padLeft(64, '0'),
+          ],
+        },
+      ]) {
+        expect(
+          () => projected([
+            {
+              ...rows[7],
+              'data': archived(reportId, waitAgent, {
+                ...waitValue,
+                'reports': [invalidReport],
+              }),
+            },
+          ]),
+          throwsStateError,
+        );
+      }
+    },
+  );
+
   test(
     'C task remains running at exact 1ms observation under same validator',
     () async {

@@ -87,11 +87,17 @@ final class AgyHostRecord {
     )) {
       throw StateError('Host domain argument conflicts with agy toolSummary');
     }
+    final tool = data['toolId'];
     final payload = data['data'];
-    if (data['toolId'] == 'anywork_get_tool_task' &&
-        payload != null &&
-        !_isTaskReadProjection(payload)) {
-      throw StateError('Invalid redacted Host task read projection');
+    if (payload != null) {
+      if (tool == 'anywork_get_tool_task' && !_isTaskReadProjection(payload)) {
+        throw StateError('Invalid redacted Host task read projection');
+      }
+      if ((tool == 'anywork_spawn_agent' || tool == 'anywork_wait_agent') &&
+          !_isCollaborationResult(tool, payload) &&
+          !_isPendingReceipt(payload)) {
+        throw StateError('Invalid redacted Host collaboration projection');
+      }
     }
     return AgyHostRecord._(
       expectedPid,
@@ -148,9 +154,21 @@ bool _isTaskReadProjection(dynamic data) {
       data['archiveErrorPresent'] is! bool) {
     return false;
   }
-  if (data['task'] case {'taskId': final String id, 'status': String()}) {
-    if (id.isEmpty || (data['task'] as Map).length != 2) return false;
-  } else {
+  final task = data['task'];
+  if (task is! Map<String, dynamic> ||
+      task['taskId'] is! String ||
+      (task['taskId'] as String).isEmpty ||
+      task['status'] is! String ||
+      !task.keys.every(const {'taskId', 'status', 'toolId'}.contains)) {
+    return false;
+  }
+  final tool = task['toolId'];
+  if (tool != null &&
+      !const {
+        'exec',
+        'anywork_spawn_agent',
+        'anywork_wait_agent',
+      }.contains(tool)) {
     return false;
   }
   final page = data['result'];
@@ -167,27 +185,143 @@ bool _isTaskReadProjection(dynamic data) {
     }
   }
   final terminal = data['terminal'];
-  return terminal == null ||
-      (page != null &&
-          terminal is Map<String, dynamic> &&
-          terminal.length == 7 &&
-          terminal['isError'] is bool &&
-          terminal['pid'] is String &&
-          terminal['status'] is String &&
-          terminal['cancelRequested'] is bool &&
-          terminal.containsKey('code') &&
-          (terminal['code'] == null || terminal['code'] is int) &&
-          terminal.containsKey('signal') &&
-          (terminal['signal'] == null || terminal['signal'] is int) &&
-          terminal.containsKey('errorCode') &&
-          (terminal['errorCode'] == null || terminal['errorCode'] is String));
+  if (terminal == null) return true;
+  if (page == null || terminal is! Map<String, dynamic>) return false;
+  if (tool == 'anywork_spawn_agent' || tool == 'anywork_wait_agent') {
+    return terminal.length == 2 &&
+        terminal['isError'] is bool &&
+        _isCollaborationResult(tool, terminal['value']);
+  }
+  return terminal.length == 7 &&
+      terminal['isError'] is bool &&
+      terminal['pid'] is String &&
+      terminal['status'] is String &&
+      terminal['cancelRequested'] is bool &&
+      terminal.containsKey('code') &&
+      (terminal['code'] == null || terminal['code'] is int) &&
+      terminal.containsKey('signal') &&
+      (terminal['signal'] == null || terminal['signal'] is int) &&
+      terminal.containsKey('errorCode') &&
+      (terminal['errorCode'] == null || terminal['errorCode'] is String);
 }
+
+bool _exactFields(dynamic data, Set<String> fields) =>
+    data is Map<String, dynamic> &&
+    data.length == fields.length &&
+    data.keys.every(fields.contains);
+
+bool _isPendingReceipt(dynamic data) =>
+    _exactFields(data, const {'taskId', 'status'}) &&
+    data['status'] == 'running' &&
+    data['taskId'] is String &&
+    (data['taskId'] as String).isNotEmpty;
+
+bool _isRun(dynamic run) =>
+    _exactFields(run, const {'instance', 'sequence'}) &&
+    run['instance'] is int &&
+    run['sequence'] is int;
+
+bool _isCollaborationResult(Object? tool, dynamic value) {
+  if (tool == 'anywork_spawn_agent') {
+    return value is Map<String, dynamic> &&
+        value.keys.every(
+          const {
+            'agentId',
+            'profileId',
+            'messageAccepted',
+            'messageSequence',
+          }.contains,
+        ) &&
+        value['agentId'] is String &&
+        value['profileId'] is String &&
+        value['messageAccepted'] is bool &&
+        (value['messageSequence'] == null || value['messageSequence'] is int);
+  }
+  if (!_exactFields(value, const {
+        'target',
+        'gap',
+        'timedOut',
+        'cursor',
+        'reports',
+        'current',
+      }) ||
+      value['target'] is! String ||
+      value['gap'] is! bool ||
+      value['timedOut'] is! bool ||
+      (value['cursor'] != null && value['cursor'] is! String) ||
+      value['reports'] is! List ||
+      !(value['reports'] as List).every(_isReportProjection)) {
+    return false;
+  }
+  final current = value['current'];
+  if (current == null) return true;
+  if (!_exactFields(current, const {
+        'id',
+        'parentId',
+        'backend',
+        'activeRun',
+        'hostMcp',
+        'lastCompleted',
+      }) ||
+      current['id'] is! String ||
+      (current['parentId'] != null && current['parentId'] is! String) ||
+      current['backend'] is! String ||
+      (current['activeRun'] != null && !_isRun(current['activeRun']))) {
+    return false;
+  }
+  final host = current['hostMcp'];
+  final latest = current['lastCompleted'];
+  return (host == null ||
+          (_exactFields(host, const {'injected', 'observedToolCalls'}) &&
+              host['injected'] is bool &&
+              host['observedToolCalls'] is int)) &&
+      (latest == null ||
+          (_exactFields(latest, const {
+                'run',
+                'completionSequence',
+                'succeeded',
+              }) &&
+              _isRun(latest['run']) &&
+              latest['completionSequence'] is int &&
+              latest['succeeded'] is bool));
+}
+
+final _sha256Hex = RegExp(r'^[0-9a-f]{64}$');
+
+bool _isChildMarkerDigests(dynamic data) =>
+    data is List &&
+    data.length <= agyChildMarkerDigestLimit &&
+    data.every(
+      (hash) =>
+          hash is String && hash.length == 64 && _sha256Hex.hasMatch(hash),
+    ) &&
+    data.toSet().length == data.length;
+
+bool _isReportProjection(dynamic report) =>
+    _exactFields(report, const {
+      'generation',
+      'run',
+      'completionSequence',
+      'truncated',
+      'summaryMatchesCurrent',
+      'resultMatchesCurrent',
+      'summaryChildMarkerSha256',
+    }) &&
+    report['generation'] is String &&
+    _isRun(report['run']) &&
+    report['completionSequence'] is int &&
+    report['truncated'] is bool &&
+    report['summaryMatchesCurrent'] is bool &&
+    report['resultMatchesCurrent'] is bool &&
+    _isChildMarkerDigests(report['summaryChildMarkerSha256']);
 
 final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
   AgyHostCalls(Iterable<AgyHostRecord> records, {this.collectionEvidence})
     : records = List.unmodifiable(records);
   final List<AgyHostRecord> records;
   final Map<String, Object?>? collectionEvidence;
+  @override
+  bool get collaborationIsProjected => true;
   @override
   List<AgyHostRecord> named(String name) =>
       records.where((r) => r.toolId == name).toList();
@@ -221,6 +355,22 @@ final class AgyHostCalls extends AgyCallValidator<AgyHostRecord> {
       throw StateError('Missing projected facts from the original HostResult');
     }
     return terminal;
+  }
+
+  @override
+  Map<String, dynamic> collaborationFacts(
+    Map<String, dynamic> response,
+    Map<String, dynamic> page,
+  ) {
+    final terminal = terminalFacts(response, page);
+    expect(terminal['isError'], isFalse);
+    final value = terminal['value'];
+    if (value is! Map<String, dynamic>) {
+      throw StateError(
+        'Missing collaboration facts from the original HostResult',
+      );
+    }
+    return value;
   }
 
   List<Map<String, Object?>> diagnostics(

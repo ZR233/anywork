@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use any_agent::tool::task::ExecutionIdentity;
+use any_agent::{thread::task::TaskStatus, tool::task::ExecutionIdentity};
 use anyhow::{Context, Result};
 use axum::{Router, body::Body, middleware::Next, response::Response};
 use http::{Request, StatusCode, header::AUTHORIZATION};
@@ -20,7 +20,9 @@ use rmcp::transport::streamable_http_server::{
     SessionManager, StreamableHttpServerConfig, StreamableHttpService,
     session::local::LocalSessionManager,
 };
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
 use tokio_util::{
     sync::CancellationToken,
@@ -38,58 +40,264 @@ use calls::{CallRegistry, Disposition};
 
 const SERVER_NAME: &str = "anywork";
 const MCP_NAME_SEPARATORS: [&str; 6] = ["__", "_", ":", "/", ".", "-"];
+const SPAWN_AGENT: &str = "anywork_spawn_agent";
+const WAIT_AGENT: &str = "anywork_wait_agent";
 
-/// Trace only typed command facts from the original reply page, without its contents.
+/// Read diagnostic facts from the complete, original task result.
 fn command_task_query_evidence(arguments: &Value, reply: &Value) -> Option<Value> {
     let task = reply.get("task")?;
-    if task["toolId"] != pl_tool::exec::TOOL_EXEC {
+    let task_id = task["taskId"].as_str().filter(|id| !id.is_empty())?;
+    let tool_id = task["toolId"].as_str()?;
+    if arguments["taskId"] != task_id
+        || !matches!(tool_id, pl_tool::exec::TOOL_EXEC | SPAWN_AGENT | WAIT_AGENT)
+    {
         return None;
     }
-    let archive_error_present = reply["archiveError"].is_string();
+    let status = TaskStatus::deserialize(&task["status"]).ok()?;
+    let archive_error_present = !reply["archiveError"].is_null();
     let result = reply.get("result").and_then(|page| {
         let content = page["content"].as_str()?;
-        Some(serde_json::json!({
-            "format": page["format"],
-            "version": page["version"],
-            "nextCursor": page["nextCursor"],
-            "totalBytes": page["totalBytes"],
+        let next_cursor = page.get("nextCursor")?;
+        if page["format"] != "pl.host.tool-result"
+            || page["version"] != 1
+            || !(next_cursor.is_null() || next_cursor.is_u64())
+        {
+            return None;
+        }
+        Some(json!({
+            "format": "pl.host.tool-result",
+            "version": 1,
+            "nextCursor": next_cursor,
+            "totalBytes": page["totalBytes"].as_u64()?,
             "contentBytes": content.len(),
         }))
     });
     let terminal = (|| {
+        let facts = result.as_ref()?;
         let page = reply.get("result")?;
-        let content = page["content"].as_str()?;
         if archive_error_present
             || arguments["resultCursor"] != 0
-            || page["format"] != "pl.host.tool-result"
-            || page["version"] != 1
-            || !page.get("nextCursor")?.is_null()
-            || page["totalBytes"].as_u64()? != content.len() as u64
+            || !status.is_terminal()
+            || !facts["nextCursor"].is_null()
+            || facts["totalBytes"] != facts["contentBytes"]
         {
             return None;
         }
-        let original: HostResult = serde_json::from_str(content).ok()?;
-        let process: pl_tool::command::ProcessResult =
-            serde_json::from_value(original.result.data()?.clone()).ok()?;
-        if task["taskId"] != process.info.pid {
+        let original: HostResult = serde_json::from_str(page["content"].as_str()?).ok()?;
+        if (status == TaskStatus::Succeeded) == original.is_error {
             return None;
         }
-        Some(serde_json::json!({
-            "isError": original.is_error,
-            "pid": process.info.pid,
-            "status": process.info.status,
-            "code": process.info.code,
-            "signal": process.info.signal,
-            "cancelRequested": process.info.cancel_requested,
-            "errorCode": process.error.map(|error| error.code),
-        }))
+        if tool_id == pl_tool::exec::TOOL_EXEC {
+            return command_terminal_evidence(task_id, &original);
+        }
+        let value = collaboration_evidence(tool_id, &original, None)?;
+        Some(json!({"isError": original.is_error, "value": value}))
     })();
-    Some(serde_json::json!({
-        "task": {"taskId": task["taskId"], "status": task["status"]},
+    let mut task = json!({"taskId": task_id, "status": status});
+    if tool_id != pl_tool::exec::TOOL_EXEC {
+        task["toolId"] = json!(tool_id);
+    }
+    Some(json!({
+        "task": task,
         "archiveErrorPresent": archive_error_present,
         "result": result,
         "terminal": terminal,
     }))
+}
+
+fn command_terminal_evidence(task_id: &str, original: &HostResult) -> Option<Value> {
+    let process = pl_tool::command::ProcessResult::deserialize(original.result.data()?).ok()?;
+    if task_id != process.info.pid {
+        return None;
+    }
+    Some(json!({
+        "isError": original.is_error,
+        "pid": process.info.pid,
+        "status": process.info.status,
+        "code": process.info.code,
+        "signal": process.info.signal,
+        "cancelRequested": process.info.cancel_requested,
+        "errorCode": process.error.map(|error| error.code),
+    }))
+}
+
+fn collaboration_evidence(
+    tool_id: &str,
+    original: &HostResult,
+    arguments: Option<&Value>,
+) -> Option<Value> {
+    if original.is_error {
+        return None;
+    }
+    let data = original.result.data()?;
+    match tool_id {
+        SPAWN_AGENT => {
+            let profile_id = data["profileId"].as_str()?;
+            if arguments.is_some_and(|input| input["profileId"] != profile_id) {
+                return None;
+            }
+            Some(json!({
+                "agentId": data["agentId"].as_str()?,
+                "profileId": profile_id,
+                "messageAccepted": data["messageAccepted"].as_bool()?,
+                "messageSequence": nullable(&data["messageSequence"], Value::as_u64)?,
+            }))
+        }
+        WAIT_AGENT => {
+            let target = data["target"].as_str()?;
+            let current = data.get("current")?;
+            let reports = data["reports"].as_array()?;
+            if target.is_empty()
+                || arguments.is_some_and(|input| input["target"] != target)
+                || (!current.is_null() && current["id"] != target)
+                || (current.is_null() && !reports.is_empty())
+            {
+                return None;
+            }
+            let reports = reports
+                .iter()
+                .map(|report| {
+                    if report.get("target").is_some_and(|id| id != target) {
+                        return None;
+                    }
+                    wait_report_evidence(report, &current["lastCompleted"])
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(json!({
+                "target": target,
+                "gap": data["gap"].as_bool()?,
+                "timedOut": data["timedOut"].as_bool()?,
+                "cursor": nullable(data.get("cursor")?, Value::as_str)?,
+                "reports": reports,
+                "current": nullable(current, wait_current_evidence)?,
+            }))
+        }
+        _ => None,
+    }
+}
+
+fn nullable<'a, T>(
+    value: &'a Value,
+    read: impl FnOnce(&'a Value) -> Option<T>,
+) -> Option<Option<T>> {
+    if value.is_null() {
+        Some(None)
+    } else {
+        read(value).map(Some)
+    }
+}
+
+fn wait_run_evidence(run: &Value) -> Option<Value> {
+    Some(json!({
+        "instance": run["instance"].as_u64()?,
+        "sequence": run["sequence"].as_u64()?,
+    }))
+}
+
+fn wait_current_evidence(current: &Value) -> Option<Value> {
+    let host_mcp = nullable(&current["hostMcp"], |host| {
+        Some(json!({
+            "injected": host["injected"].as_bool()?,
+            "observedToolCalls": host["observedToolCalls"].as_u64()?,
+        }))
+    })?;
+    let last_completed = nullable(&current["lastCompleted"], |completed| {
+        Some(json!({
+            "run": wait_run_evidence(&completed["run"])?,
+            "completionSequence": completed["completionSequence"].as_u64()?,
+            "succeeded": result_branch(&completed["result"], "ok").is_some(),
+        }))
+    })?;
+    Some(json!({
+        "id": current["id"].as_str()?,
+        "parentId": nullable(&current["parentId"], Value::as_str)?,
+        "backend": current["backend"].as_str()?,
+        "activeRun": nullable(&current["activeRun"], wait_run_evidence)?,
+        "hostMcp": host_mcp,
+        "lastCompleted": last_completed,
+    }))
+}
+
+fn result_branch<'a>(result: &'a Value, key: &str) -> Option<&'a Value> {
+    let object = result.as_object()?;
+    let value = object.get(key)?;
+    (object.len() == 1 && value.is_object()).then_some(value)
+}
+
+fn wait_report_evidence(report: &Value, current: &Value) -> Option<Value> {
+    let summary = report["summary"].as_str();
+    let summary_matches = summary.is_some() && summary == current["summary"].as_str();
+    // ACP's original report serializes Rust Result. The current member uses lowercase tags.
+    let result_matches = [("Ok", "ok"), ("Err", "error")]
+        .into_iter()
+        .any(|(original, source)| {
+            result_branch(&report["result"], original)
+                .is_some_and(|value| result_branch(&current["result"], source) == Some(value))
+        });
+    Some(json!({
+        "generation": report["generation"].as_str()?,
+        "run": wait_run_evidence(&report["run"])?,
+        "completionSequence": report["completionSequence"].as_u64()?,
+        "truncated": report["truncated"].as_bool()?,
+        "summaryMatchesCurrent": summary_matches,
+        "resultMatchesCurrent": result_matches,
+        "summaryChildMarkerSha256": summary.map_or_else(Vec::new, child_marker_digests),
+    }))
+}
+
+fn child_marker_digests(summary: &str) -> Vec<String> {
+    const PREFIX: &str = "ACP284LIVEOK";
+    const DIGITS: usize = 13;
+    const SUFFIX: &str = "B-child";
+    const MARKER_LEN: usize = PREFIX.len() + DIGITS + SUFFIX.len();
+    const LIMIT: usize = 8;
+
+    let in_token = |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-');
+    let mut digests = Vec::new();
+    for (start, _) in summary.match_indices(PREFIX) {
+        let end = start + MARKER_LEN;
+        let Some(marker) = summary.get(start..end) else {
+            continue;
+        };
+        if !marker.ends_with(SUFFIX)
+            || !marker.as_bytes()[PREFIX.len()..PREFIX.len() + DIGITS]
+                .iter()
+                .all(u8::is_ascii_digit)
+            || summary[..start].chars().next_back().is_some_and(in_token)
+            || summary[end..].chars().next().is_some_and(in_token)
+        {
+            continue;
+        }
+        let digest = hex::encode(Sha256::digest(marker));
+        if !digests.contains(&digest) {
+            digests.push(digest);
+            if digests.len() == LIMIT {
+                break;
+            }
+        }
+    }
+    digests
+}
+
+fn host_call_data_evidence(
+    tool_id: &str,
+    arguments: &Value,
+    result: &HostResult,
+    continued: bool,
+) -> Option<Value> {
+    match (continued, tool_id) {
+        (true, _)
+        | (
+            _,
+            "anywork_request_user_input" | "anywork_plan_transition" | "anywork_interaction_status",
+        ) => None,
+        (_, "anywork_get_tool_task") if result.is_error => None,
+        (_, "anywork_get_tool_task") => {
+            command_task_query_evidence(arguments, result.result.data()?)
+        }
+        (_, SPAWN_AGENT | WAIT_AGENT) => collaboration_evidence(tool_id, result, Some(arguments)),
+        _ => result.result.data().cloned(),
+    }
 }
 
 /// All references held by the protocol callback are weak with respect to its owner.
@@ -1654,20 +1862,12 @@ impl HostTools for Handler {
                 .collect();
             let data = pending_task.map_or_else(
                 || {
-                    let data = evidence_result.and_then(|result| result.result.data())?;
-                    match (continued, request.tool_id.as_str()) {
-                        (true, _)
-                        | (
-                            _,
-                            "anywork_request_user_input"
-                            | "anywork_plan_transition"
-                            | "anywork_interaction_status",
-                        ) => None,
-                        (_, "anywork_get_tool_task") => {
-                            command_task_query_evidence(&arguments, data)
-                        }
-                        _ => Some(data.clone()),
-                    }
+                    host_call_data_evidence(
+                        &request.tool_id,
+                        &arguments,
+                        evidence_result?,
+                        continued,
+                    )
                 },
                 |task_id| Some(serde_json::json!({"taskId": task_id, "status": "running"})),
             );
@@ -2126,6 +2326,318 @@ mod tests {
         let incomplete = super::command_task_query_evidence(&arguments, &reply)
             .context("partial command evidence")?;
         assert!(incomplete["terminal"].is_null());
+        Ok(())
+    }
+
+    const CHILD_MARKER: &str = "ACP284LIVEOK1700000000000B-child";
+    const CHILD_MARKER_DIGEST: &str =
+        "30d25d5e8e5c2b802ff28901145c39a4f1d92a75f142fc3059a438eb41a5d3f2";
+    const PRIVATE_REPORT: &str = "私密 UNRELATED-TOKEN-PRIVATE";
+
+    fn wait_wire_result(summary: &str) -> Result<Value> {
+        use crate::thread_assembler::agent_wait::WaitAgentResult;
+
+        let run = json!({"instance": 7, "sequence": 3});
+        let result = json!({"stopReason": "end_turn", "_meta": {"private": PRIVATE_REPORT}});
+        Ok(serde_json::to_value(WaitAgentResult {
+            target: "child-agent".into(),
+            cursor: Some("cursor-original".into()),
+            reports: vec![json!({
+                "generation": "session-generation",
+                "run": run,
+                "completionSequence": 6,
+                "result": std::result::Result::<_, Value>::Ok(&result),
+                "summary": summary,
+                "truncated": false,
+            })],
+            current: json!({
+                "id": "child-agent",
+                "parentId": "parent-agent",
+                "backend": "acp",
+                "activeRun": null,
+                "hostMcp": {"injected": true, "observedToolCalls": 2},
+                "lastCompleted": {
+                    "run": run,
+                    "completionSequence": 6,
+                    "result": {"ok": result},
+                    "summary": summary,
+                    "truncated": false,
+                },
+                "deliveryError": PRIVATE_REPORT,
+            }),
+            timed_out: false,
+            gap: false,
+        })?)
+    }
+
+    fn collaboration_task_reply(tool: &str, original: &super::HostResult) -> Result<Value> {
+        use crate::studio::runtime::acp_workspace_tools::task_contract::{
+            QueryOutput, TaskStatusView, result_page,
+        };
+
+        let status = if original.is_error {
+            super::TaskStatus::Failed
+        } else {
+            super::TaskStatus::Succeeded
+        };
+        Ok(serde_json::to_value(QueryOutput {
+            task: TaskStatusView {
+                task_id: "acp-call-original".into(),
+                status,
+                tool_id: tool.into(),
+                cancel_requested: false,
+            },
+            result: Some(result_page(&serde_json::to_vec(original)?, 0)?),
+            transfer_progress: None,
+            archive_error: None,
+            output_repairs: Vec::new(),
+        })?)
+    }
+
+    #[test]
+    fn collaboration_evidence_projects_direct_and_archived_wire_results() -> Result<()> {
+        use pl_tool::collaboration::control::SpawnReceipt;
+
+        let spawn = serde_json::to_value(SpawnReceipt {
+            agent_id: "child-agent".into(),
+            profile_id: "agy-profile".into(),
+            model: None,
+            delegation: Default::default(),
+            workspace: None,
+            message_accepted: true,
+            message_sequence: None,
+        })?;
+        assert!(spawn.get("messageSequence").is_none());
+        let run = json!({"instance": 7, "sequence": 3});
+        let cases = [
+            (
+                super::SPAWN_AGENT,
+                json!({"profileId": "agy-profile"}),
+                spawn,
+                json!({
+                    "agentId": "child-agent",
+                    "profileId": "agy-profile",
+                    "messageAccepted": true,
+                    "messageSequence": null,
+                }),
+            ),
+            (
+                super::WAIT_AGENT,
+                json!({"target": "child-agent"}),
+                wait_wire_result(&format!("{PRIVATE_REPORT}\nCompleted `{CHILD_MARKER}`."))?,
+                json!({
+                    "target": "child-agent",
+                    "gap": false,
+                    "timedOut": false,
+                    "cursor": "cursor-original",
+                    "reports": [{
+                        "generation": "session-generation",
+                        "run": run,
+                        "completionSequence": 6,
+                        "truncated": false,
+                        "summaryMatchesCurrent": true,
+                        "resultMatchesCurrent": true,
+                        "summaryChildMarkerSha256": [CHILD_MARKER_DIGEST],
+                    }],
+                    "current": {
+                        "id": "child-agent",
+                        "parentId": "parent-agent",
+                        "backend": "acp",
+                        "activeRun": null,
+                        "hostMcp": {"injected": true, "observedToolCalls": 2},
+                        "lastCompleted": {"run": run, "completionSequence": 6, "succeeded": true},
+                    },
+                }),
+            ),
+        ];
+        let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
+        for (tool, input, wire, expected) in cases {
+            let original = super::host_result(Ok(any_agent::tool::ToolOutput::json(wire)));
+            let reply = collaboration_task_reply(tool, &original)?;
+            let evidence = super::host_call_data_evidence(
+                "anywork_get_tool_task",
+                &query,
+                &super::HostResult::json(reply, false),
+                false,
+            )
+            .context("archived collaboration evidence")?;
+            let content_bytes = serde_json::to_vec(&original)?.len();
+            assert_eq!(
+                evidence,
+                json!({
+                    "task": {"taskId": "acp-call-original", "toolId": tool, "status": "succeeded"},
+                    "archiveErrorPresent": false,
+                    "result": {
+                        "format": "pl.host.tool-result",
+                        "version": 1,
+                        "nextCursor": null,
+                        "totalBytes": content_bytes,
+                        "contentBytes": content_bytes,
+                    },
+                    "terminal": {"isError": false, "value": expected},
+                })
+            );
+            assert_eq!(
+                super::host_call_data_evidence(tool, &input, &original, false),
+                Some(expected)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn collaboration_evidence_rejects_unbound_incomplete_and_error_pages() -> Result<()> {
+        let tool = super::WAIT_AGENT;
+        let wire = wait_wire_result(PRIVATE_REPORT)?;
+        let original = super::HostResult::json(wire.clone(), false);
+        let reply = collaboration_task_reply(tool, &original)?;
+        let query = json!({"taskId": "acp-call-original", "resultCursor": 0});
+
+        for (path, replacement) in [
+            ("/task/status", json!("running")),
+            ("/task/status", json!("failed")),
+            ("/task/toolId", json!(super::SPAWN_AGENT)),
+            ("/result/format", json!(PRIVATE_REPORT)),
+            ("/result/version", json!(2)),
+            ("/result/totalBytes", json!(1)),
+            ("/result/nextCursor", json!(10)),
+            ("/result/content", json!(PRIVATE_REPORT)),
+        ] {
+            let mut malformed = reply.clone();
+            *malformed.pointer_mut(path).context(path)? = replacement;
+            let evidence = super::command_task_query_evidence(&query, &malformed)
+                .with_context(|| format!("metadata at {path}"))?;
+            assert!(evidence["terminal"].is_null(), "{path}");
+            assert!(!evidence.to_string().contains(PRIVATE_REPORT), "{path}");
+        }
+        for (path, replacement) in [
+            ("/task/taskId", json!("different-task")),
+            ("/task/toolId", json!(PRIVATE_REPORT)),
+            ("/task/status", json!(PRIVATE_REPORT)),
+        ] {
+            let mut malformed = reply.clone();
+            *malformed.pointer_mut(path).context(path)? = replacement;
+            assert!(
+                super::command_task_query_evidence(&query, &malformed).is_none(),
+                "{path}"
+            );
+        }
+        let mut continuation = query.clone();
+        continuation["resultCursor"] = json!(1);
+        assert!(
+            super::command_task_query_evidence(&continuation, &reply)
+                .context("nonzero result cursor metadata")?["terminal"]
+                .is_null()
+        );
+        let mut archive_error = reply.clone();
+        archive_error["archiveError"] = json!(PRIVATE_REPORT);
+        let evidence = super::command_task_query_evidence(&query, &archive_error)
+            .context("archive error metadata")?;
+        assert_eq!(evidence["archiveErrorPresent"], true);
+        assert!(evidence["terminal"].is_null());
+        assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+
+        let oversized =
+            super::HostResult::json(wait_wire_result(&PRIVATE_REPORT.repeat(500))?, false);
+        let first_page = collaboration_task_reply(tool, &oversized)?;
+        assert!(first_page["result"]["nextCursor"].is_u64());
+        let evidence = super::command_task_query_evidence(&query, &first_page)
+            .context("actual truncated result metadata")?;
+        assert!(evidence["terminal"].is_null());
+        assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+
+        let failed = super::host_result(Err(any_agent::tool::opaque::ToolError::new(
+            std::io::Error::other(PRIVATE_REPORT),
+        )
+        .with_output(any_agent::tool::ToolOutput::json(wire))));
+        let failed_reply = collaboration_task_reply(tool, &failed)?;
+        let evidence = super::command_task_query_evidence(&query, &failed_reply)
+            .context("failed original result metadata")?;
+        assert_eq!(evidence["task"]["status"], "failed");
+        assert!(evidence["terminal"].is_null());
+        assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+        assert!(
+            super::host_call_data_evidence(tool, &json!({"target": "child-agent"}), &failed, false)
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn collaboration_evidence_checks_target_exact_matches_and_fixture_marker_boundaries()
+    -> Result<()> {
+        let tool = super::WAIT_AGENT;
+        let input = json!({"target": "child-agent"});
+        let summary = format!(
+            "{PRIVATE_REPORT} pre{CHILD_MARKER} {CHILD_MARKER}_suffix \
+             _{CHILD_MARKER} {CHILD_MARKER}-suffix 界{CHILD_MARKER} \
+             ACP284LIVEOK_1700000000000B-child ACP284LIVEOK170000000000B-child \
+             ACP284LIVEOK17000000000000B-child"
+        );
+        let mut wire = wait_wire_result(&summary)?;
+        wire["current"]["lastCompleted"]["summary"] = json!(format!("{summary} "));
+        wire["current"]["lastCompleted"]["result"]["ok"]["stopReason"] = json!("refusal");
+        for missing in [false, true] {
+            if missing {
+                for key in ["summary", "result"] {
+                    wire["reports"][0].as_object_mut().unwrap().remove(key);
+                    wire["current"]["lastCompleted"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(key);
+                }
+            }
+            let original = super::HostResult::json(wire.clone(), false);
+            let evidence = super::host_call_data_evidence(tool, &input, &original, false)
+                .context("redacted mismatched current result")?;
+            let report = &evidence["reports"][0];
+            assert_eq!(report["summaryMatchesCurrent"], false);
+            assert_eq!(report["resultMatchesCurrent"], false);
+            assert_eq!(report["summaryChildMarkerSha256"], json!([]));
+            assert!(!evidence.to_string().contains(PRIVATE_REPORT));
+        }
+        for path in ["/current/id", "/reports/0/target", "/target"] {
+            let mut invalid = wire.clone();
+            if path == "/reports/0/target" {
+                invalid["reports"][0]["target"] = json!("different-agent");
+            } else {
+                *invalid.pointer_mut(path).context(path)? = json!("different-agent");
+            }
+            let original = super::HostResult::json(invalid, false);
+            assert!(
+                super::host_call_data_evidence(tool, &input, &original, false).is_none(),
+                "{path}"
+            );
+        }
+        let markers = (0..=8)
+            .map(|index| format!("ACP284LIVEOK{:013}B-child", 1_700_000_000_000u64 + index))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let wire = wait_wire_result(&format!("{CHILD_MARKER} {markers} {CHILD_MARKER}"))?;
+        let evidence = super::host_call_data_evidence(
+            tool,
+            &input,
+            &super::HostResult::json(wire, false),
+            false,
+        )
+        .context("bounded marker evidence")?;
+        let digests = evidence["reports"][0]["summaryChildMarkerSha256"]
+            .as_array()
+            .context("marker digests")?;
+        assert_eq!(digests.len(), 8);
+        assert_eq!(digests[0], CHILD_MARKER_DIGEST);
+        assert_eq!(
+            digests[1],
+            "c3efe89ab4816a8302a9dd0376227dd83485fa61ac0b6b2e13fde9e0c5dea7c4"
+        );
+        assert_eq!(
+            digests
+                .iter()
+                .filter(|value| **value == CHILD_MARKER_DIGEST)
+                .count(),
+            1
+        );
+        assert!(!evidence.to_string().contains(CHILD_MARKER));
         Ok(())
     }
 
