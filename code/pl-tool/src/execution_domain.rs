@@ -482,7 +482,7 @@ impl<B: CommandBackend> ThreadExecutionDomains<B> {
         let admission = DomainAdmission {
             domain: requested.unwrap_or(summary.id.as_str()).into(),
             authorization: lease.authorization.clone(),
-            executor: lease.executor().clone(),
+            executor: lease.binding.executor_lease().clone(),
         };
         admission.check()?;
         Ok((summary, lease, workspace, admission))
@@ -552,7 +552,7 @@ impl ExecutionDomainSummary {
 pub(crate) struct DomainAdmission {
     domain: String,
     authorization: ToolAuthorization,
-    executor: Executor,
+    executor: Arc<Executor>,
 }
 
 impl DomainAdmission {
@@ -596,6 +596,12 @@ pub(crate) struct CommandTarget<B> {
 }
 
 impl<B> CommandTarget<B> {
+    pub(crate) fn observe_executor_lease(&self) -> Option<std::sync::Weak<Executor>> {
+        self.admission
+            .as_ref()
+            .map(|admission| Arc::downgrade(&admission.executor))
+    }
+
     pub(crate) fn authorization(&self) -> Option<&ToolAuthorization> {
         self.admission
             .as_ref()

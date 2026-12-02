@@ -12,6 +12,7 @@ use any_agent::{
 use pl_studio_mcp::{HostCall, HostCallOutcome, HostCallState, HostContent, HostError, HostResult};
 use pl_tool::{
     collaboration::control::{AgentCallContext, ControlError},
+    command::CommandTerminalHandoff,
     invocation::{CommandTaskAccess, WorkspaceInvocation},
 };
 use std::{
@@ -56,6 +57,26 @@ pub(super) struct Completion {
     finished_at: SystemTime,
     archive: Mutex<Archive>,
     archive_error: Option<String>,
+    process_handoff: std::sync::Mutex<Option<CommandTerminalHandoff>>,
+}
+
+impl Completion {
+    fn acknowledge_process_archive(&self) {
+        let handoff = self
+            .process_handoff
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(handoff) = handoff {
+            handoff.acknowledge();
+        }
+    }
+
+    fn published(&self) {
+        if self.archive_error.is_none() {
+            self.acknowledge_process_archive();
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -119,7 +140,7 @@ impl WorkspaceTools {
                 operation(input, invocation).await
             }
             .await;
-            owner.complete(output).await
+            owner.complete(&name, &task_port.current, output).await
         };
         let created_at = SystemTime::now();
         let lease = {
@@ -129,7 +150,7 @@ impl WorkspaceTools {
                 .unwrap_or_else(PoisonError::into_inner);
             let lease = self
                 .tasks
-                .start(identity, cancellation, work)
+                .start_with_publication(identity, cancellation, work, Completion::published)
                 .map_err(ControlError::service)?;
             times.insert(task_id.clone(), created_at);
             lease
@@ -147,7 +168,12 @@ impl WorkspaceTools {
         Ok(HostCallOutcome::Accepted(call))
     }
 
-    async fn complete(&self, output: Result<HostResult, ToolError>) -> Completion {
+    async fn complete(
+        &self,
+        tool_id: &str,
+        task_id: &str,
+        output: Result<HostResult, ToolError>,
+    ) -> Completion {
         let (status, reply) = match output {
             Ok(reply) => (TaskStatus::Succeeded, reply),
             Err(error) => {
@@ -164,6 +190,13 @@ impl WorkspaceTools {
                 };
                 (status, super::super::acp_host_mcp::host_result(Err(error)))
             }
+        };
+        let process_handoff = if tool_id == pl_tool::exec::TOOL_EXEC {
+            self.commands
+                .prepare_terminal_handoff(task_id, reply.result.data(), reply.result.details())
+                .await
+        } else {
+            None
         };
         // The same original HostResult is read on direct return and through either query protocol.
         let bytes: Arc<[u8]> = serde_json::to_vec(&reply).expect("JSON host result").into();
@@ -185,6 +218,7 @@ impl WorkspaceTools {
             finished_at: SystemTime::now(),
             archive: Mutex::new(archive),
             archive_error,
+            process_handoff: std::sync::Mutex::new(process_handoff),
         }
     }
 
@@ -402,6 +436,8 @@ impl WorkspaceTools {
                         .retain_bytes(bytes.clone(), "application/json")
                         .await?;
                     *archive = Archive::Stored(reference);
+                    drop(archive);
+                    completion.acknowledge_process_archive();
                 }
             }
         }

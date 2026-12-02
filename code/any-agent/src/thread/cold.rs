@@ -268,6 +268,38 @@ pub struct DurableToolTask {
     pub delivery: Option<ToolDelivery>,
 }
 
+impl ThreadEffectBatch {
+    /// Acknowledges physical output handoff for terminal Process facts in this original batch.
+    ///
+    /// Call after the original History writer confirms a durable write, outside its queue locks.
+    /// Admission, projection and Current checkpoints are independent of this receipt.
+    pub fn acknowledge_durable_process_outputs(&self) {
+        for delivery in self
+            .deliveries
+            .iter()
+            .filter(|delivery| delivery.output.has_process_output_handoff())
+        {
+            let Some(data) = delivery.output.data() else {
+                continue;
+            };
+            if self.tasks.iter().any(|task| {
+                task.kind == task::TaskKind::Process
+                    && task.status.is_terminal()
+                    && task.status == task::TaskStatus::from_outcome(&delivery.outcome)
+                    && task.call_id == delivery.call_id
+                    && task.tool_id == delivery.tool_id
+                    && data["pid"].as_str() == Some(task.id.as_str())
+                    && task
+                        .process_domain
+                        .as_deref()
+                        .is_some_and(|domain| data["domain"].as_str() == Some(domain))
+            }) {
+                delivery.output.acknowledge_process_output();
+            }
+        }
+    }
+}
+
 async fn verify_saved_delivery(
     store: &StorageHandle,
     thread_id: &str,
@@ -1249,7 +1281,7 @@ impl Owner {
             .min(self.state.persistence.admitted_sequence);
         if receipt > self.state.persistence.durable_sequence {
             self.state.persistence.durable_sequence = receipt;
-            self.effect_window.release_through(receipt);
+            self.effect_window.acknowledge_durable_through(receipt);
         }
     }
 

@@ -7,9 +7,10 @@ use crate::{
 use any_agent::tool::ToolOutput;
 use anyhow::{Context, Result, ensure};
 use pl_tool::{
-    command::WorkspaceExecutionBinding,
-    environment::ExecutionEnvironment,
-    exec::TOOL_EXEC,
+    command::{ProcessControl, WorkspaceExecutionBinding},
+    environment::{ExecutionEnvironment, ShellDialect},
+    exec::{TOOL_EXEC, ThreadExecTool},
+    execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
     workspace::{AgentWorkspace, ToolWorkspace},
 };
 use serde_json::{Value, json};
@@ -79,28 +80,7 @@ async fn read_pages(owner: &WorkspaceTools, id: &str) -> Result<(String, Value)>
     Ok((joined, value))
 }
 
-#[cfg(target_os = "linux")]
-#[tokio::test]
-async fn anywork_exec_first_pipe_call_waits_for_the_original_pid_registration() -> Result<()> {
-    use crate::studio::runtime::{
-        acp_host_mcp::{data_output, host_result},
-        acp_workspace_tools::command,
-    };
-    use pl_agent_tool::Tool;
-    use pl_studio_mcp::{JsonInput, ProjectedInput, ToolProjection};
-    use pl_tool::{
-        exec::ThreadExecTool,
-        execution_domain::{ExecutionDomainLease, ThreadExecutionDomains},
-    };
-
-    let root = tempfile::tempdir()?;
-    let config = StudioConfig::default_config()?;
-    let owner = WorkspaceTools::new_with_handoff(
-        "workspace-member".into(),
-        binding(root.path())?,
-        &config,
-        Duration::ZERO,
-    );
+fn command_author(owner: &WorkspaceTools) -> ThreadExecTool {
     let binding = &owner.binding;
     let domains = Arc::new(ThreadExecutionDomains::single(
         binding.workspace.clone(),
@@ -116,11 +96,36 @@ async fn anywork_exec_first_pipe_call_waits_for_the_original_pid_registration() 
         Some("local".into()),
     ));
     let definition = domains.exec_definition();
-    let projection =
-        ToolProjection::prepare(&command::definition(&definition)?, JsonInput::Object, false)?;
+    ThreadExecTool::from_process_manager(owner.commands.clone(), domains, definition)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn anywork_exec_first_pipe_call_waits_for_the_original_pid_registration() -> Result<()> {
+    use crate::studio::runtime::{
+        acp_host_mcp::{data_output, host_result},
+        acp_workspace_tools::command,
+    };
+    use pl_agent_tool::Tool;
+    use pl_studio_mcp::{JsonInput, ProjectedInput, ToolProjection};
+
+    let root = tempfile::tempdir()?;
+    let config = StudioConfig::default_config()?;
+    let owner = WorkspaceTools::new_with_handoff(
+        "workspace-member".into(),
+        binding(root.path())?,
+        &config,
+        Duration::ZERO,
+    );
+    let author = command_author(&owner);
+    let projection = ToolProjection::prepare(
+        &command::definition(author.definition())?,
+        JsonInput::Object,
+        false,
+    )?;
     assert_eq!(projection.declaration().tool_id, "anywork_exec");
     let exec = Arc::new(command::Exec {
-        author: ThreadExecTool::from_process_manager(owner.commands.clone(), domains, definition),
+        author,
         processes: owner.commands.clone(),
     });
 
@@ -258,7 +263,129 @@ async fn anywork_exec_first_pipe_call_waits_for_the_original_pid_registration() 
             return Err(error);
         }
     }
-    owner.close().await
+    owner.tasks.stop_admission();
+    owner.tasks.join().await;
+    let entries = owner.commands.ps(None, None).await?;
+    owner.close().await?;
+    ensure!(
+        entries.is_empty(),
+        "archived ACP results left physical entries: {entries:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn failed_acp_result_archive_keeps_original_process_until_retry_stores_it() -> Result<()> {
+    use crate::studio::runtime::acp_host_mcp::host_result;
+    use pl_agent_tool::Tool;
+
+    let root = tempfile::tempdir()?;
+    let mut config = StudioConfig::default_config()?;
+    config.runtime.permission_mode = crate::approval::PermissionMode::FullAccess;
+    let owner = WorkspaceTools::new_with_handoff(
+        "workspace-member".into(),
+        binding(root.path())?,
+        &config,
+        Duration::ZERO,
+    );
+    let author = command_author(&owner);
+    let resources = root.path().join("resources");
+    let parked = root.path().join("parked-resources");
+    let command = match owner.binding.environment.shell {
+        ShellDialect::Bash | ShellDialect::Sh => "printf stdout; printf stderr >&2",
+        ShellDialect::Pwsh | ShellDialect::PowerShell => {
+            "[Console]::Out.Write('stdout'); [Console]::Error.Write('stderr')"
+        }
+        ShellDialect::Cmd => r#"<nul set /p "=stdout"&<nul set /p "=stderr" 1>&2&exit /b 0"#,
+    };
+    let exercise = async {
+        let outcome = owner
+            .clone()
+            .invoke(
+                context("acp-command-archive-retry")?,
+                TOOL_EXEC.into(),
+                OpaquePayload::new(
+                    "application/json",
+                    1,
+                    json!({"command":command}).to_string(),
+                )?,
+                InvocationPolicy {
+                    domain: OperationDomain::Command,
+                    authorization: None,
+                },
+                {
+                    let (resources, parked) = (resources.clone(), parked.clone());
+                    move |input, invocation| async move {
+                        let output = author.execute(input, invocation).await?;
+                        // The two captures succeeded. Block just the subsequent HostResult archive.
+                        std::fs::rename(&resources, &parked).map_err(ToolError::new)?;
+                        std::fs::write(&resources, b"blocked result archive")
+                            .map_err(ToolError::new)?;
+                        Ok(host_result(Ok(output)))
+                    }
+                },
+            )
+            .await?;
+        let HostCallOutcome::Accepted(call) = outcome else {
+            anyhow::bail!("ACP command was not admitted");
+        };
+        let pid = call.call_id;
+        owner.wait_task(&pid, CancellationToken::new()).await?;
+        owner.tasks.stop_admission();
+        owner.tasks.join().await;
+        let pending = owner
+            .query_task(&pid, Some(0), CancellationToken::new())
+            .await?
+            .context("original ACP task")?;
+        ensure!(
+            pending.archive_error.is_some(),
+            "expected the result archive to fail"
+        );
+        ensure!(
+            owner.commands.process_metadata(&pid).await.is_some(),
+            "pending result lost its original process"
+        );
+        let (original, _) = read_pages(&owner, &pid).await?;
+        assert!(owner.close().await.is_err());
+        ensure!(
+            owner.commands.process_metadata(&pid).await.is_some(),
+            "failed retry lost its original process"
+        );
+
+        std::fs::remove_file(&resources)?;
+        std::fs::rename(&parked, &resources)?;
+        owner.retry_result_archives().await?;
+        owner.retry_result_archives().await?;
+        assert!(owner.commands.ps(None, None).await?.is_empty());
+        let (archived, result) = read_pages(&owner, &pid).await?;
+        assert_eq!(archived, original);
+        let saved = serde_json::from_value::<HostResult>(result)?.result;
+        assert_eq!(
+            saved.data().context("original command receipt")?["pid"],
+            pid
+        );
+        let references = pl_tool::exec::saved_command_resources(saved.details())?;
+        assert_eq!(references.len(), 2);
+        for (reference, expected) in references.into_iter().zip([b"stdout", b"stderr"]) {
+            let bytes = owner
+                .binding
+                .store
+                .read(reference, CancellationToken::new())
+                .await?;
+            assert_eq!(&*bytes, expected);
+        }
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(10), exercise).await;
+    if parked.exists() {
+        if resources.is_file() {
+            std::fs::remove_file(&resources)?;
+        }
+        std::fs::rename(&parked, &resources)?;
+    }
+    let closed = owner.close().await;
+    result??;
+    closed
 }
 
 #[tokio::test]

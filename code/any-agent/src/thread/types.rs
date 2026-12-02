@@ -130,7 +130,23 @@ impl EffectWindow {
     /// A consumer that has not consumed them yet observes an explicit gap and resynchronizes from
     /// history instead of reading a stale body or losing the fact.
     pub(super) fn release_through(&self, durable_sequence: u64) {
-        self.write().release_through(durable_sequence);
+        self.write().release_through(durable_sequence, drop);
+    }
+
+    pub(super) fn acknowledge_durable_through(&self, through: u64) {
+        let mut outputs = Vec::new();
+        self.write().release_through(through, |batch| {
+            if batch
+                .deliveries
+                .iter()
+                .any(|delivery| delivery.output.has_process_output_handoff())
+            {
+                outputs.push(batch);
+            }
+        });
+        for batch in outputs {
+            batch.acknowledge_durable_process_outputs();
+        }
     }
 
     /// Export publication precedes the coalescing Current snapshot. Validate
@@ -140,7 +156,7 @@ impl EffectWindow {
         if through > state.published_through() {
             return Err(ThreadError::InvalidContext);
         }
-        state.release_through(through);
+        state.release_through(through, drop);
         Ok(())
     }
 
@@ -203,14 +219,14 @@ impl EffectWindowState {
         })
     }
 
-    fn release_through(&mut self, through: u64) {
+    fn release_through(&mut self, through: u64, mut released: impl FnMut(Arc<ThreadEffectBatch>)) {
         self.durable_through = self.durable_through.max(through);
         while self
             .batches
             .front()
             .is_some_and(|batch| batch.sequence <= self.durable_through)
         {
-            self.batches.pop_front();
+            released(self.batches.pop_front().expect("checked the batch head"));
         }
         self.current_exports
             .retain(|sequence, _| *sequence > through);

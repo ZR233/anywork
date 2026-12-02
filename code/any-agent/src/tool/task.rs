@@ -139,7 +139,20 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
         cancellation: CancellationToken,
         future: impl Future<Output = R> + Send + 'static,
     ) -> Result<ExecutionLease<R>, ExecutionError> {
-        let (lease, work) = self.prepare(identity, cancellation, future)?;
+        self.start_with_publication(identity, cancellation, future, |_| {})
+    }
+
+    /// Publishes the original result before acknowledging an adapter's resource handoff.
+    /// The acknowledgement runs inside the same tracked execution and must not block.
+    pub fn start_with_publication(
+        &self,
+        identity: ExecutionIdentity,
+        cancellation: CancellationToken,
+        future: impl Future<Output = R> + Send + 'static,
+        published: impl FnOnce(&R) + Send + 'static,
+    ) -> Result<ExecutionLease<R>, ExecutionError> {
+        let (lease, work) =
+            self.prepare_with_publication(identity, cancellation, future, published)?;
         tokio::spawn(work);
         Ok(lease)
     }
@@ -150,6 +163,17 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
         identity: ExecutionIdentity,
         cancellation: CancellationToken,
         future: impl Future<Output = R> + Send + 'static,
+    ) -> Result<(ExecutionLease<R>, impl Future<Output = ()> + Send + 'static), ExecutionError>
+    {
+        self.prepare_with_publication(identity, cancellation, future, |_| {})
+    }
+
+    fn prepare_with_publication(
+        &self,
+        identity: ExecutionIdentity,
+        cancellation: CancellationToken,
+        future: impl Future<Output = R> + Send + 'static,
+        published: impl FnOnce(&R) + Send + 'static,
     ) -> Result<(ExecutionLease<R>, impl Future<Output = ()> + Send + 'static), ExecutionError>
     {
         let mut state = self
@@ -179,7 +203,10 @@ impl<R: Send + Sync + 'static> ExecutionTasks<R> {
                 .await
                 .map(Arc::new)
                 .map_err(|_| ExecutionError::Panicked);
-            result.send_replace(Some(output));
+            result.send_replace(Some(output.clone()));
+            if let Ok(output) = output {
+                published(&output);
+            }
             changes.send_replace(());
         });
         self.changes.send_replace(());

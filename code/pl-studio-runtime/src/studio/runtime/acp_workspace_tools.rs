@@ -148,7 +148,7 @@ impl WorkspaceTools {
     pub(super) async fn close(&self) -> Result<()> {
         self.stop();
         self.tasks.join().await;
-        self.commands.close().await;
+        self.commands.stop_and_join().await;
         let lsp_closed = match &self.binding.lsp {
             Some(lsp) => lsp.lease.close().await,
             None => Ok(()),
@@ -186,6 +186,7 @@ impl WorkspaceTools {
         }
         self.retry_result_archives().await?;
         lsp_closed?;
+        self.commands.close().await;
         Ok(())
     }
 

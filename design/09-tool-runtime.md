@@ -125,6 +125,10 @@ Native 工具执行沿用现有 Thread effect window 和 Current owner。每个�
 
 PID 永远绑定已登记的域与连接租约。省略 `domain` 时跟随原身份，显式域不符返回 `domain_mismatch`。访问前核对 Thread、当前授权和域权限。远端断开后原进程结算 `interrupted`，可读已保留事实。会话关闭和域撤销回收所辖资源。各进程的物理状态、管道、双流捕获和退出由同一个 `CommandProcessManager` 持有。Owner 发布相应任务投影与可靠结果。恢复历史不重新挂接物理 PID。
 
+PID 已受理且物理启动尚未完成时，已授权的 `proc.read` 在两路输出的游标起点返回空页、原游标和 `eof=false`。启动完成后可沿同一游标继续读取。
+
+进程退出后归还原并发名额。Native 的原 History 提交或 ACP 的原任务结果归档确认同一 PID 的终态与两路可回读捕获后，进程管理器释放物理条目和缓冲。归档未确认时继续保留原捕获供重试。后续 `proc.wait`、`proc.read` 和 `proc.ps` 使用原任务与归档，继续受同一域和租约权限约束。
+
 `proc.wait` 返回 `ProcessResult`，其中 `status` 为 starting、running、exited、signaled、timed_out、failed 或 interrupted 的实际事实。所有正常退出保留 shell 的 `code`，真实观测到的信号进入 `signal`。已登记的非零退出、启动失败和超时都是可处理的结构化终态。句柄、参数和权限错误通过 Lua 错误返回。等待超时返回当时仍运行的状态和 `timedOut=true`。重复等待读取同一终态。
 
 双流捕获使用独立原始字节游标。运行中暂时读到末尾时 `eof=false`，终态且捕获排空后到达末尾才是 EOF。UTF-8 页不切断可确认的完整字符，base64 页保留精确字节。多读取者各持游标，截断和缺失显式表明。远端捕获和可靠归档使用原始执行租约。归档失败保留可用证据和原写入义务。临时文件布局见 [17](./17-studio-storage.md)。

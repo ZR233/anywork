@@ -443,10 +443,18 @@ impl<B: CommandBackend> pl_agent_tool::Tool for ThreadExecTool<B> {
                 target.output_root.as_deref(),
             )
             .map_err(ToolError::new)?;
-        let output = ToolOutput::new(
+        let mut output = ToolOutput::new(
             authored.map_content(|text| ContextContent::Text { text: text.into() }),
         )
         .with_committed_external_effect();
+        if native
+            && let Some(handoff) = self
+                .processes
+                .prepare_terminal_handoff(&task_id, output.data(), output.details())
+                .await
+        {
+            output = output.with_process_output_handoff(|| handoff.acknowledge_native());
+        }
         if let Some(error) = archive_error {
             return Err(error.with_output(output));
         }

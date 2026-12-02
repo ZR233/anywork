@@ -553,6 +553,9 @@ pub(super) async fn step(inner: &Inner) -> Result<Step> {
         }
     };
     batch::persist(inner, &selected).await?;
+    for candidate in &selected {
+        candidate.write.effect.acknowledge_durable_process_outputs();
+    }
     acknowledge_batch(inner, &selected)?;
     Ok(Step::Progressed)
 }

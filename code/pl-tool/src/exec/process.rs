@@ -98,7 +98,15 @@ impl<B: CommandBackend> ThreadProcessControl<B> {
                         results.push(result.info);
                     }
                     Err(error) if error.code == ProcessErrorCode::NotFound => {
-                        results.push(starting_info(&record))
+                        // The original terminal fact may win while the physical lookup is in flight.
+                        let latest = self
+                            .authorize_process(&record.id, record.process_domain.as_deref())
+                            .await?;
+                        results.push(if latest.status.is_terminal() {
+                            self.terminal_result(&latest).await?.info
+                        } else {
+                            starting_info(&latest)
+                        });
                     }
                     Err(error) => return Err(error),
                 }
@@ -369,12 +377,17 @@ async fn read_retained(
     options: ProcessReadOptions,
     resources: &any_agent::context::ResourceAccess,
 ) -> Result<ProcessReadPage, ProcessError> {
-    use any_agent::context::ResourceReference;
     use tokio::io::AsyncReadExt;
     let result = saved_process_result(task, delivery)?;
-    let (key, expected_id) = match fd {
-        1 => ("stdoutResource", result.stdout_ref.as_deref()),
-        2 => ("stderrResource", result.stderr_ref.as_deref()),
+    let (stream, expected_id) = match fd {
+        1 => (
+            crate::command::CommandCaptureStream::Stdout,
+            result.stdout_ref.as_deref(),
+        ),
+        2 => (
+            crate::command::CommandCaptureStream::Stderr,
+            result.stderr_ref.as_deref(),
+        ),
         _ => {
             return Err(ProcessError::new(
                 ProcessErrorCode::InvalidArgument,
@@ -389,29 +402,11 @@ async fn read_retained(
             "limit must be in 1..65536",
         ));
     }
-    let reference: ResourceReference = delivery
-        .output
-        .details()
-        .and_then(|details| details.get("command"))
-        .and_then(|capture| capture.get(key))
-        .filter(|value| !value.is_null())
-        .ok_or_else(|| {
-            ProcessError::new(
-                ProcessErrorCode::NotAvailable,
-                "process has no retained raw capture for this fd",
-            )
-        })
-        .and_then(|value| {
-            serde_json::from_value(value.clone()).map_err(|error| {
-                ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
-            })
-        })?;
-    if expected_id != Some(reference.id()) {
-        return Err(ProcessError::new(
-            ProcessErrorCode::NotAvailable,
-            "capture reference differs from process result",
-        ));
-    }
+    let reference = crate::command::process_manager::retained_capture_reference(
+        delivery.output.details(),
+        stream,
+        expected_id,
+    )?;
     let cursor = options.cursor.unwrap_or(0);
     if cursor > 9_007_199_254_740_991 || cursor > reference.byte_len() {
         return Err(ProcessError::new(

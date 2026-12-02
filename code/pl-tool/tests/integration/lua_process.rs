@@ -6,7 +6,10 @@ use any_agent::{
     },
     model::{DynModelSession, ModelError, ModelRequest, ModelSession, PreparedModelCall},
     thread::{
-        AgentHost, ModelStepLimit, ThreadEffectBatch, ToolDelivery, ToolOutcome,
+        AgentHost, HistoryExport, ModelStepLimit, ThreadEffectBatch, ToolDelivery, ToolOutcome,
+        UsageSummary,
+        cold::{ColdStoreError, DurableToolTask, StorageIdleStatus, StoragePressure},
+        history_sink::{HistorySink, HistorySinkHandle},
         task::{LifetimeOwner, TaskKind, TaskStatus},
     },
     tool::execution_policy::{ExecutionGrant, ExecutionPolicy, ExecutionPolicyHandle},
@@ -30,11 +33,15 @@ use pl_tool::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -253,6 +260,294 @@ fn result(delivery: &ToolDelivery) -> &Value {
     let body = delivery.output.data().unwrap();
     assert!(body["error"].is_null(), "{body}");
     body
+}
+
+#[derive(Debug, Clone)]
+struct ProcessHistoryGate {
+    directory: PathBuf,
+    admitted: mpsc::UnboundedSender<Arc<HistoryExport>>,
+    commits: Option<Arc<Mutex<ProcessHistoryAdmission>>>,
+    cold_reads: Arc<AtomicUsize>,
+}
+
+#[derive(Debug, Default)]
+struct ProcessHistoryAdmission {
+    latest: u64,
+    blocked: BTreeSet<u64>,
+}
+
+impl ProcessHistoryGate {
+    fn path(&self, pid: &str) -> PathBuf {
+        self.directory.join(hex::encode(Sha256::digest(pid)))
+    }
+
+    fn save(&self, export: &HistoryExport, pid: &str) -> anyhow::Result<()> {
+        let task = export
+            .effect
+            .tasks
+            .iter()
+            .find(|task| task.id == pid)
+            .expect("terminal Process Task");
+        let delivery = process_delivery(std::slice::from_ref(&export.effect), pid);
+        let file = std::fs::File::create(self.path(pid))?;
+        serde_json::to_writer(&file, &(task, delivery))?;
+        file.sync_all()?;
+        std::fs::File::open(&self.directory)?.sync_all()?;
+        let mut commits = self
+            .commits
+            .as_ref()
+            .expect("write-side gate")
+            .lock()
+            .unwrap();
+        assert!(commits.blocked.remove(&export.effect.sequence));
+        Ok(())
+    }
+}
+
+impl HistorySink for ProcessHistoryGate {
+    fn fold_usage(&self, _: &mut UsageSummary, _: &ThreadEffectBatch) {}
+
+    fn reserve_observed_item(&self, _: &str, _: &str, _: &str) -> Result<(), ColdStoreError> {
+        Ok(())
+    }
+
+    fn reserve_operation_output(&self, _: &str, _: &str, max: u64) -> Result<u64, ColdStoreError> {
+        Ok(max)
+    }
+
+    fn charge_operation_output(&self, _: &str, _: &str, _: u64) -> Result<(), ColdStoreError> {
+        Ok(())
+    }
+
+    fn release_operation_output(&self, _: &str, _: &str) {}
+
+    fn pressure(&self, _: &str) -> StoragePressure {
+        StoragePressure {
+            durable_sequence: self.commits.as_ref().map_or(0, |commits| {
+                let commits = commits.lock().unwrap();
+                commits
+                    .blocked
+                    .first()
+                    .map_or(commits.latest, |sequence| sequence - 1)
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn idle_status(&self, thread_id: &str) -> StorageIdleStatus {
+        StorageIdleStatus {
+            pressure: self.pressure(thread_id),
+            reclaimable_thread_bytes: None,
+        }
+    }
+
+    fn subscribe_pressure(&self, _: &str) -> Option<watch::Receiver<()>> {
+        None // `flush` is the Owner's storage safety point in this fixture.
+    }
+
+    fn admit(&self, _: &str, export: Arc<HistoryExport>) -> Result<(), ColdStoreError> {
+        let Some(commits) = &self.commits else {
+            return Ok(());
+        };
+        let mut commits = commits.lock().unwrap();
+        commits.latest = export.effect.sequence;
+        if export
+            .effect
+            .tasks
+            .iter()
+            .any(|task| task.kind == TaskKind::Process && task.status.is_terminal())
+            && export
+                .effect
+                .deliveries
+                .iter()
+                .any(|delivery| delivery.tool_id == "exec")
+        {
+            commits.blocked.insert(export.effect.sequence);
+            self.admitted
+                .send(export)
+                .map_err(|source| ColdStoreError {
+                    source: Box::new(source),
+                })?;
+        }
+        Ok(())
+    }
+
+    async fn read_saved_tool_task(
+        &self,
+        _: &str,
+        pid: &str,
+    ) -> Result<Option<DurableToolTask>, ColdStoreError> {
+        let bytes = match tokio::fs::read(self.path(pid)).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(source) => {
+                return Err(ColdStoreError {
+                    source: Box::new(source),
+                });
+            }
+        };
+        let (task, delivery) = serde_json::from_slice(&bytes).map_err(|source| ColdStoreError {
+            source: Box::new(source),
+        })?;
+        self.cold_reads.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(DurableToolTask {
+            task,
+            delivery: Some(delivery),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn durable_process_handoff_releases_each_entry_and_preserves_original_cold_pages()
+-> anyhow::Result<()> {
+    use pl_tool::command::ProcessControl;
+    const OWNER: &str = "process-handoff";
+    const COMMANDS: usize = 8;
+    let root = tempfile::tempdir()?;
+    let processes = Processes::local(root.path());
+    let (admitted, mut pending) = mpsc::unbounded_channel();
+    let history = ProcessHistoryGate {
+        directory: root.path().join("history"),
+        admitted,
+        commits: Some(Arc::default()),
+        cold_reads: Arc::default(),
+    };
+    std::fs::create_dir(&history.directory)?;
+    let thread = processes
+        .start(
+            OWNER,
+            calls([program(
+                r#"
+        for i=1,args.count do
+          local cmd = ({"cat; printf stdout; printf stderr >&2",
+                        "cat; printf stderr >&2", "cat; printf stdout"})[(i-1)%3+1]
+          local pid = tools.exec({command=cmd,interactive=true})
+          assert(proc.close(pid, 0).closed)
+          assert(proc.wait(pid).code==0)
+        end
+        return 'commands complete'
+        "#,
+                json!({"count":COMMANDS}),
+            )]),
+            [],
+        )
+        .await;
+    thread
+        .attach_history(HistorySinkHandle::new(history.clone()))
+        .await?;
+    let exercise = async {
+        let mut pids = Vec::new();
+        for _ in 0..COMMANDS {
+            let export = pending
+                .recv()
+                .await
+                .expect("original terminal export awaiting save");
+            let task = export
+                .effect
+                .tasks
+                .iter()
+                .find(|task| task.kind == TaskKind::Process && task.status.is_terminal())
+                .expect("expected original Process Task");
+            let pid = &task.id;
+            assert!(
+                processes.manager.process_metadata(pid).await.is_some(),
+                "{pid} released before History acknowledgement"
+            );
+            history.save(&export, pid)?;
+            thread.flush().await?;
+            assert!(
+                processes.manager.process_metadata(pid).await.is_none(),
+                "{pid} survived History acknowledgement"
+            );
+            // The terminal owner can still confirm the same explicitly closed stdin.
+            assert!(
+                ProcessControl::close(
+                    processes.manager.as_ref(),
+                    pid,
+                    0,
+                    Some("workspace"),
+                    CancellationToken::new()
+                )
+                .await?
+                .closed
+            );
+            pids.push(pid.clone());
+        }
+        Ok::<_, anyhow::Error>(pids)
+    };
+    let completed = tokio::time::timeout(TEST_TIMEOUT, async {
+        tokio::try_join!(run(&thread, OWNER), exercise).map(|(_, pids)| pids)
+    })
+    .await;
+    let closed = thread.close().await;
+    let pids = completed??;
+    closed?;
+    assert!(processes.manager.ps(None, None).await?.is_empty());
+    processes
+        .domains
+        .lease("workspace")?
+        .executor()
+        .close()
+        .await?;
+    let pipe_error = processes
+        .manager
+        .write(
+            &pids[0],
+            0,
+            b"late stdin",
+            Some("workspace"),
+            CancellationToken::new(),
+        )
+        .await
+        .expect_err("retired process must still report its original executor's close");
+    assert_eq!(
+        pipe_error.code,
+        pl_tool::command::ProcessErrorCode::DomainUnavailable
+    );
+
+    // A fresh owner has no hot Task/Delivery cache and can only answer from saved History.
+    let cold = processes
+        .start(
+            OWNER,
+            calls([program(
+                r#"
+        for i,pid in ipairs(args.pids) do
+          local info = proc.ps({pid=pid})
+          assert(info.pid==pid and info.domain=='workspace' and info.status=='exited')
+          assert(proc.wait(pid).code==0)
+          local stdout = (i-1)%3==1 and '' or 'stdout'
+          local stderr = (i-1)%3==2 and '' or 'stderr'
+          for fd, expected in ipairs({stdout,stderr}) do
+            local first = proc.read(pid, fd, {limit=2})
+            assert(first.data==expected:sub(1,2))
+            assert(first.eof == (#expected==0))
+            local rest = proc.read(pid, fd, {cursor=first.nextCursor})
+            assert(first.data..rest.data==expected and rest.nextCursor==#expected and rest.eof)
+          end
+          assert(proc.close(pid, 0).closed)
+        end
+        return 'original streams'
+        "#,
+                json!({"pids":pids}),
+            )]),
+            [],
+        )
+        .await;
+    cold.attach_history(HistorySinkHandle::new(ProcessHistoryGate {
+        commits: None,
+        ..history.clone()
+    }))
+    .await?;
+    let read = run(&cold, "cold-read").await;
+    let effects = cold.effects().await?;
+    processes.close(&cold).await;
+    read?;
+    let delivery = deliveries(&effects)
+        .find(|delivery| delivery.tool_id == "run_code")
+        .expect("cold Lua delivery");
+    assert_eq!(result(delivery)["output"], "original streams");
+    assert!(history.cold_reads.load(Ordering::Relaxed) >= COMMANDS);
+    Ok(())
 }
 
 #[derive(Debug)]

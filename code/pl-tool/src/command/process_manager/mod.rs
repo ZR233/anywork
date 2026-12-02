@@ -33,7 +33,8 @@ pub use pl_tool_command::process::{
     ProcessErrorCode, ProcessInfo, ProcessReadOptions, ProcessReadPage, ProcessResult,
     ProcessStatus, ProcessWaitResult, ProcessWaitTimeout, ProcessWriteReceipt,
 };
-pub(crate) use proc::capture_page;
+pub use proc::CommandTerminalHandoff;
+pub(crate) use proc::{capture_page, retained_capture_reference};
 use snapshot::message_for_state;
 use state::CommandProcessTransition;
 pub use state::{
@@ -98,6 +99,17 @@ struct CommandProcessManagerState<B> {
     lifecycle: ProcessManagerLifecycle,
     entries: HashMap<String, Arc<CommandProcessEntry<B>>>,
     occupied: HashMap<String, ReservedProcess>,
+    retired_access: HashMap<String, RetiredProcessAccess>,
+}
+
+/// The original permission and pipe policy must outlive the physical Native entry.
+#[derive(Debug, Clone)]
+struct RetiredProcessAccess {
+    domain: String,
+    authorization: Option<ToolAuthorization>,
+    executor: Option<Weak<pl_remote_helper::Executor>>,
+    interactive: bool,
+    stdin_closed: bool,
 }
 
 #[derive(Debug)]
@@ -304,6 +316,7 @@ where
                 lifecycle: ProcessManagerLifecycle::Open,
                 entries: HashMap::new(),
                 occupied: HashMap::new(),
+                retired_access: HashMap::new(),
             })),
             backend: None,
             limits: Arc::new(limits),
@@ -320,9 +333,9 @@ where
             .lifecycle
     }
 
-    /// Terminates every running command process tree and waits for all monitor and IO reader tasks.
-    /// Safe to invoke concurrently or repeatedly; no-op once `Closed`.
-    pub async fn close(&self) {
+    /// Ends admission and joins the physical process trees and I/O while preserving their entries.
+    /// The result owner can still retry retention before releasing the manager.
+    pub async fn stop_and_join(&self) {
         {
             let mut state = self
                 .state
@@ -336,12 +349,19 @@ where
         self.lifetime.0.cancel();
         self.tasks.close();
         self.tasks.wait().await;
+    }
+
+    /// Joins the physical work and clears the manager at final owner retirement.
+    /// Safe to invoke concurrently or repeatedly.
+    pub async fn close(&self) {
+        self.stop_and_join().await;
         let entries = {
             let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             state.occupied.clear();
+            state.retired_access.clear();
             state.lifecycle = ProcessManagerLifecycle::Closed;
             std::mem::take(&mut state.entries)
         };
@@ -731,7 +751,10 @@ where
         if task_id.is_empty() || task_id.len() > 4096 {
             return Err(tool_error("exec", "invalid session task ID").into());
         }
-        if state.entries.contains_key(task_id) || state.occupied.contains_key(task_id) {
+        if state.entries.contains_key(task_id)
+            || state.occupied.contains_key(task_id)
+            || state.retired_access.contains_key(task_id)
+        {
             return Err(tool_error("exec", "session task already owns a process").into());
         }
         let id = task_id.to_owned();

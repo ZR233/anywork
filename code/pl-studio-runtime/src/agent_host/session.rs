@@ -336,7 +336,7 @@ impl ComposedAgentSession {
             })
             .await?
             .context("close isolated Core owner")?;
-        self.commands.close().await;
+        self.commands.stop_and_join().await;
         self.current
             .close(self.thread.runtime_epoch(), ClosePurpose::Preserve)
             .await?;
@@ -344,6 +344,7 @@ impl ComposedAgentSession {
         // Detect a checkpoint fault while the store is still open and can retry it.
         self.history.flush().await?;
         self.channel.stop_and_join().await?;
+        self.commands.close().await;
         // HistoryStore marks itself closed before the final physical close. Cache its actual
         // outcome, since a subsequent Ok would not settle a failed checkpoint or lease release.
         let outcome = self.history.close().await.map_err(Arc::new);

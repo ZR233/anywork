@@ -1,7 +1,24 @@
 //! Physical process operations. The caller owns Task authorization, reliable results and observers.
 use super::*;
+use crate::command::CommandCaptureStream;
+use any_agent::context::ResourceReference;
 use base64::Engine;
 use pl_tool_command::process::MAX_MODEL_BODY_BYTES;
+
+/// A one-shot capability for the exact physical entry underlying a retained result.
+#[must_use]
+pub struct CommandTerminalHandoff(Box<dyn FnOnce(bool) + Send>);
+
+impl CommandTerminalHandoff {
+    /// Only the Workspace Task owner may call this after storing and publishing its original result.
+    pub fn acknowledge(self) {
+        (self.0)(false);
+    }
+
+    pub(crate) fn acknowledge_native(self) {
+        (self.0)(true);
+    }
+}
 
 impl<B: CommandBackend> CommandProcessManager<B> {
     pub(crate) fn authorize_bound_process(
@@ -18,7 +35,13 @@ impl<B: CommandBackend> CommandProcessManager<B> {
             None => state
                 .occupied
                 .get(pid)
-                .and_then(|reservation| reservation.authorization.as_ref()),
+                .and_then(|reservation| reservation.authorization.as_ref())
+                .or_else(|| {
+                    state
+                        .retired_access
+                        .get(pid)
+                        .and_then(|access| access.authorization.as_ref())
+                }),
         };
         if authorization.is_some_and(|authorization| !authorization.is_active()) {
             return Err(ProcessError::new(
@@ -71,23 +94,119 @@ impl<B: CommandBackend> CommandProcessManager<B> {
         self.entry(pid).await.map(|entry| entry.execution.clone())
     }
 
-    /// Called only after the Owner has durably retained the terminal result and capture references.
-    /// Further queries for this pid must then use the Owner's saved result.
-    pub async fn forget_terminal(&self, pid: &str) -> bool {
-        let Some(entry) = self.entry(pid).await else {
-            return false;
-        };
-        if !entry.is_final().await {
-            return false;
+    /// Prepares an acknowledgement for an original terminal result that can serve both raw fds.
+    /// The result owner holds the capability until reliable storage and terminal publication.
+    pub async fn prepare_terminal_handoff(
+        &self,
+        pid: &str,
+        data: Option<&serde_json::Value>,
+        details: Option<&serde_json::Value>,
+    ) -> Option<CommandTerminalHandoff> {
+        let data = data?;
+        let entry = self.entry(pid).await?;
+        if data["pid"].as_str()? != pid
+            || data["domain"].as_str()? != entry.execution.domain
+            || !matches!(
+                data["status"].as_str()?,
+                "exited" | "signaled" | "timed_out" | "failed" | "interrupted"
+            )
+        {
+            return None;
         }
-        let removed = self
+        let stdout = retained_capture_reference(
+            details,
+            CommandCaptureStream::Stdout,
+            data["stdoutRef"].as_str(),
+        )
+        .ok()?;
+        let stderr = retained_capture_reference(
+            details,
+            CommandCaptureStream::Stderr,
+            data["stderrRef"].as_str(),
+        )
+        .ok()?;
+        {
+            let state = entry.state.lock().await;
+            let capture = state.capture_result.as_ref()?;
+            if !state.is_final()
+                || capture.stream(CommandCaptureStream::Stdout).confirmed_bytes
+                    != Some(stdout.byte_len())
+                || capture.stream(CommandCaptureStream::Stderr).confirmed_bytes
+                    != Some(stderr.byte_len())
+            {
+                return None;
+            }
+        }
+        let access = RetiredProcessAccess {
+            domain: entry.execution.domain.clone(),
+            authorization: entry.target.authorization().cloned(),
+            executor: entry.target.observe_executor_lease(),
+            interactive: entry.interactive,
+            stdin_closed: entry.stdin.lock().await.close_state
+                == crate::command::StdinCloseState::Closed,
+        };
+        let manager = Arc::downgrade(&self.state);
+        let original = Arc::downgrade(&entry);
+        let pid = pid.to_owned();
+        Some(CommandTerminalHandoff(Box::new(move |keep_access| {
+            let Some(manager) = manager.upgrade() else {
+                return;
+            };
+            let removed = {
+                let mut state = manager
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !state
+                    .entries
+                    .get(&pid)
+                    .is_some_and(|entry| original.as_ptr() == Arc::as_ptr(entry))
+                {
+                    return;
+                }
+                let removed = state.entries.remove(&pid);
+                if keep_access {
+                    state.retired_access.insert(pid, access);
+                }
+                removed
+            };
+            // Dropping the backend and any reservation may reenter the manager.
+            drop(removed);
+        })))
+    }
+
+    fn retired_pipe_access(
+        &self,
+        pid: &str,
+        domain: Option<&str>,
+    ) -> Result<RetiredProcessAccess, ProcessError> {
+        let state = self
             .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entries
-            .remove(pid);
-        drop(removed);
-        true
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let access = state
+            .retired_access
+            .get(pid)
+            .ok_or_else(Self::missing_process)?;
+        if domain.is_some_and(|domain| domain != access.domain) {
+            return Err(ProcessError::new(
+                ProcessErrorCode::DomainMismatch,
+                "pid is bound to another domain",
+            ));
+        }
+        if access
+            .authorization
+            .as_ref()
+            .is_some_and(|authorization| !authorization.is_active())
+        {
+            return Err(ProcessError::new(
+                ProcessErrorCode::PermissionDenied,
+                format!(
+                    "execution domain {:?} permission was revoked",
+                    access.domain
+                ),
+            ));
+        }
+        Ok(access.clone())
     }
 
     /// Current physical observation. It neither consumes output nor marks a Lua wait observed.
@@ -261,7 +380,32 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
                 "stdin write exceeds 65536 bytes",
             ));
         }
-        let entry = self.proc_entry(pid, domain).await?;
+        let Some(entry) = self.find_proc_entry(pid, domain).await? else {
+            let access = self.retired_pipe_access(pid, domain)?;
+            if cancellation.is_cancelled() {
+                return Err(ProcessError::new(
+                    ProcessErrorCode::Cancelled,
+                    "stdin write cancelled",
+                ));
+            }
+            if access
+                .executor
+                .is_some_and(|lease| lease.upgrade().is_none_or(|executor| executor.is_closed()))
+            {
+                return Err(ProcessError::new(
+                    ProcessErrorCode::DomainUnavailable,
+                    crate::execution_domain::ExecutionDomainError::Unavailable {
+                        id: access.domain,
+                        reason: "executor is closed".into(),
+                    }
+                    .to_string(),
+                ));
+            }
+            return Err(ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "stdin is closed or process exited",
+            ));
+        };
         let mut input = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(ProcessError::new(ProcessErrorCode::Cancelled, "stdin write cancelled")),
@@ -307,7 +451,26 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
                 "close requires fd 0",
             ));
         }
-        let entry = self.proc_entry(pid, domain).await?;
+        let Some(entry) = self.find_proc_entry(pid, domain).await? else {
+            let access = self.retired_pipe_access(pid, domain)?;
+            if cancellation.is_cancelled() {
+                return Err(ProcessError::new(
+                    ProcessErrorCode::Cancelled,
+                    "stdin close cancelled",
+                ));
+            }
+            return match (access.stdin_closed, access.interactive) {
+                (true, true) => Ok(ProcessCloseReceipt { closed: true }),
+                (true, false) => Err(ProcessError::new(
+                    ProcessErrorCode::NotAvailable,
+                    "process has no interactive stdin",
+                )),
+                (false, _) => Err(ProcessError::new(
+                    ProcessErrorCode::NotAvailable,
+                    "process has exited",
+                )),
+            };
+        };
         let mut input = tokio::select! {
             biased;
             _ = cancellation.cancelled() => return Err(ProcessError::new(ProcessErrorCode::Cancelled, "stdin close cancelled")),
@@ -412,6 +575,43 @@ impl<B: CommandBackend> ProcessControl for CommandProcessManager<B> {
             })?;
         }
     }
+}
+
+/// Resolves the exact reference used by the original fd, independently of preview truncation.
+pub(crate) fn retained_capture_reference(
+    details: Option<&serde_json::Value>,
+    stream: CommandCaptureStream,
+    expected_id: Option<&str>,
+) -> Result<ResourceReference, ProcessError> {
+    let key = match stream {
+        CommandCaptureStream::Stdout => "stdoutResource",
+        CommandCaptureStream::Stderr => "stderrResource",
+    };
+    let reference: ResourceReference = details
+        .and_then(|details| details.get("command"))
+        .and_then(|capture| capture.get(key))
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| {
+            ProcessError::new(
+                ProcessErrorCode::NotAvailable,
+                "process has no retained raw capture for this fd",
+            )
+        })
+        .and_then(|value| {
+            serde_json::from_value(value.clone()).map_err(|error| {
+                ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string())
+            })
+        })?;
+    reference
+        .validate()
+        .map_err(|error| ProcessError::new(ProcessErrorCode::NotAvailable, error.to_string()))?;
+    if expected_id != Some(reference.id()) {
+        return Err(ProcessError::new(
+            ProcessErrorCode::NotAvailable,
+            "capture reference differs from process result",
+        ));
+    }
+    Ok(reference)
 }
 
 /// The same byte-cursor/encoding rules apply to live capture and immutable retained resources.

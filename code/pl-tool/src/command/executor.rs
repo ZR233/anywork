@@ -7,9 +7,10 @@ use pl_remote_helper::{Executor, TargetPath};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 #[derive(Debug, Clone)]
 pub struct WorkspaceExecutionBinding {
-    executor: Executor,
+    executor: Arc<Executor>,
     root: TargetPath,
 }
 
@@ -20,13 +21,20 @@ impl WorkspaceExecutionBinding {
     ) -> std::result::Result<Self, pl_remote_helper::ExecutionError> {
         Ok(Self {
             root: executor.path(root)?,
-            executor,
+            executor: Arc::new(executor),
         })
     }
     pub(crate) fn from_target(executor: Executor, root: TargetPath) -> Self {
-        Self { executor, root }
+        Self {
+            executor: Arc::new(executor),
+            root,
+        }
     }
     pub fn executor(&self) -> &Executor {
+        &self.executor
+    }
+    /// The original workspace lease can be observed without keeping its connection alive.
+    pub(crate) fn executor_lease(&self) -> &Arc<Executor> {
         &self.executor
     }
     pub fn root(&self) -> &str {
@@ -37,7 +45,7 @@ impl WorkspaceExecutionBinding {
     }
     pub fn files(&self) -> crate::workspace_file::ExecutorWorkspaceFileBackend {
         crate::workspace_file::ExecutorWorkspaceFileBackend::from_binding(
-            self.executor.clone(),
+            self.executor().clone(),
             self.root.clone(),
         )
     }
@@ -45,10 +53,10 @@ impl WorkspaceExecutionBinding {
         &self,
         environment: crate::environment::ExecutionEnvironment,
     ) -> ExecutorCommandBackend {
-        ExecutorCommandBackend::from_target(self.executor.clone(), self.root.clone(), environment)
+        ExecutorCommandBackend::from_target(self.executor().clone(), self.root.clone(), environment)
     }
     pub fn git(&self) -> crate::execution::ExecutorExecutionBackend {
-        crate::execution::ExecutorExecutionBackend::new(self.executor.clone())
+        crate::execution::ExecutorExecutionBackend::new(self.executor().clone())
     }
     pub fn resolve_protocol_cwd(&self, cwd: Option<&Path>) -> Result<String> {
         let path = cwd
@@ -168,10 +176,7 @@ impl ExecutorCommandBackend {
         self
     }
     pub fn binding(&self) -> WorkspaceExecutionBinding {
-        WorkspaceExecutionBinding {
-            executor: self.executor.clone(),
-            root: self.root.clone(),
-        }
+        WorkspaceExecutionBinding::from_target(self.executor.clone(), self.root.clone())
     }
     pub fn executor(&self) -> &Executor {
         &self.executor
