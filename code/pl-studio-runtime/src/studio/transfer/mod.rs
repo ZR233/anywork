@@ -49,6 +49,7 @@ pub(in crate::studio) enum Remote {
         host_root: std::path::PathBuf,
         pause: Option<Arc<TestPause>>,
         drop_checkpoint_ack: Option<Arc<std::sync::atomic::AtomicBool>>,
+        cancel_after_bind: Option<Arc<std::sync::atomic::AtomicBool>>,
     },
 }
 
@@ -585,7 +586,19 @@ impl TransferPort for Port {
 
     async fn bind(&self, transfer: BoundTransfer) -> pl_tool_transfer::Result<()> {
         let published = transfer.target.state == TransferState::Published;
-        match self.bind_record(transfer).await {
+        let result = self.bind_record(transfer).await;
+        #[cfg(all(test, target_os = "linux"))]
+        if result.is_ok()
+            && let Remote::Test {
+                cancel_after_bind: Some(armed),
+                ..
+            } = &self.binding.remote
+            && armed.swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            // The author continues this poll before its outer observer can forward cancellation.
+            self.invocation.cancellation.cancel();
+        }
+        match result {
             Err(error) if published => {
                 // The helper has already returned an authoritative published receipt.
                 // The original binding and helper proof still permit reconciliation.
@@ -606,6 +619,13 @@ impl TransferPort for Port {
             }
             host_error(error)
         })
+    }
+
+    fn resume_preparation_cancelled(&self) -> pl_tool_transfer::Result<bool> {
+        let cancelled = self.invocation.cancellation.is_cancelled();
+        // Owner shutdown is signalled before it cancels the owner's task tokens.
+        self.ensure_owner_open().map_err(host_error)?;
+        Ok(cancelled)
     }
 
     async fn load_source_checkpoint(

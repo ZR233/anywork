@@ -2465,6 +2465,7 @@ mod tests {
                         .join("transfer-host"),
                     pause,
                     drop_checkpoint_ack: None,
+                    cancel_after_bind: None,
                 },
             });
             Ok(binding)
@@ -2734,6 +2735,7 @@ mod tests {
         use crate::studio::transfer::{Remote, TestPause, TestPauseAt};
         use pl_remote_helper::fs::transfer::{CHECKPOINT_BYTES, StatusRequest, TransferState};
         use sha2::{Digest, Sha256};
+        use std::sync::atomic::{AtomicBool, Ordering};
         with_ssh_workspace(|h| {
             Box::pin(async move {
                 let source = h.fixture.home.path().join("large.bin");
@@ -2747,7 +2749,7 @@ mod tests {
                     used: Default::default(),
                 });
                 let mut binding = h.transfer_binding(Some(pause.clone()))?;
-                let arm = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let arm = Arc::new(AtomicBool::new(false));
                 let (faulty, relay, target) =
                     transfer_relay_connection(TransferRelayFault::DropCheckpointAck(arm.clone()))
                         .await?;
@@ -2852,18 +2854,26 @@ mod tests {
                         release: Default::default(),
                         used: Default::default(),
                     });
+                    let cancel_on_bind = Arc::new(AtomicBool::new(false));
                     let mut resume_binding = binding.clone();
                     if let Some(transfer) = &mut resume_binding.transfer
-                        && let Remote::Test { pause, .. } = &mut transfer.remote
+                        && let Remote::Test { pause, cancel_after_bind, .. } = &mut transfer.remote
                     {
                         *pause = Some(resume_pause.clone());
+                        *cancel_after_bind = Some(cancel_on_bind.clone());
                     }
                     let mut resume_peer = h.start(&config, resume_binding).await?;
                     let resume = json!({"action":"resume","transfer_id":transfer});
-                    for (stage, reached, release, writer_request_sent) in [
-                        ("before request", &resume_pause.reached, &resume_pause.release, false),
-                        ("request held", &writer_pause.reached, &writer_pause.release, true),
+                    let mut writer_epoch = interrupted.writer_epoch;
+                    for (stage, reached, release, writer_should_advance, cancel_after_bind) in [
+                        ("before request", &resume_pause.reached, &resume_pause.release, false, false),
+                        ("request held", &writer_pause.reached, &writer_pause.release, true, false),
+                        ("bind completed before forwarding", &resume_pause.reached, &resume_pause.release, true, true),
                     ] {
+                        if cancel_after_bind {
+                            resume_pause.used.store(false, Ordering::Relaxed);
+                            cancel_on_bind.store(true, Ordering::Relaxed);
+                        }
                         let pending = resume_peer.tool("anywork_transfer_file", resume.clone()).await?;
                         let task = pending["taskId"].as_str().context("preparation task")?;
                         ensure!(pending["status"] == "running");
@@ -2875,17 +2885,19 @@ mod tests {
                             acquire_writer: false,
                         }).await?;
                         ensure!(
-                            held.writer_epoch == interrupted.writer_epoch
+                            held.writer_epoch == writer_epoch
                                 && held.durable_offset == CHECKPOINT_BYTES,
                             "{stage}: writer acquisition took effect before release: {held:?}"
                         );
-                        let cancel = resume_peer
-                            .completed_value("anywork_cancel_tool_task", json!({"taskId":task}))
-                            .await?;
-                        ensure!(
-                            cancel["taskId"] == task && cancel["cancellation"] == "requested",
-                            "{stage}: cancellation was not registered while paused: {cancel}"
-                        );
+                        if !cancel_after_bind {
+                            let cancel = resume_peer
+                                .completed_value("anywork_cancel_tool_task", json!({"taskId":task}))
+                                .await?;
+                            ensure!(
+                                cancel["taskId"] == task && cancel["cancellation"] == "requested",
+                                "{stage}: cancellation was not registered while paused: {cancel}"
+                            );
+                        }
                         release.notify_one();
                         let wait = resume_peer
                             .completed_value("anywork_wait", json!({"taskIds":[task],"timeoutMs":30000}))
@@ -2900,6 +2912,7 @@ mod tests {
                         ensure!(
                             terminal["task"]["taskId"] == task
                                 && terminal["task"]["status"] == "cancelled"
+                                && terminal["task"]["cancelRequested"] == true
                                 && terminal.get("archiveError").is_none(),
                             "{stage}: cancelled resume lost its original archived task: {terminal}"
                         );
@@ -2915,15 +2928,16 @@ mod tests {
                                 && retained.durable_offset == CHECKPOINT_BYTES,
                             "{stage}: cancelled resume lost the confirmed checkpoint: {retained:?}"
                         );
-                        let expected_epoch_advance = if writer_request_sent {
-                            retained.writer_epoch > interrupted.writer_epoch
+                        let epoch_matches = if writer_should_advance {
+                            retained.writer_epoch > writer_epoch
                         } else {
-                            retained.writer_epoch == interrupted.writer_epoch
+                            retained.writer_epoch == writer_epoch
                         };
                         ensure!(
-                            expected_epoch_advance,
+                            epoch_matches,
                             "{stage}: unexpected writer epoch after cancellation: {retained:?}"
                         );
+                        writer_epoch = retained.writer_epoch;
                         let archived_json = terminal["result"]["content"]
                             .as_str()
                             .context("archived resume result")?;

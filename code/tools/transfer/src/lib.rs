@@ -178,6 +178,12 @@ pub trait TransferPort: Send + Sync + 'static {
     /// Called before acquiring a writer and at each chunk. Return `Error::Cancelled`
     /// when the host observes explicit cancellation.
     fn check(&self, transfer: &BoundTransfer) -> impl Future<Output = Result<()>> + Send;
+    /// Read the host's live cancellation after the resume binding is saved.
+    /// Explicit cancellation returns `true`; owner shutdown returns a host error.
+    /// Hosts that use the execution token directly may use the default.
+    fn resume_preparation_cancelled(&self) -> Result<bool> {
+        Ok(false)
+    }
     fn load_source_checkpoint(
         &self,
         transfer_id: &str,
@@ -356,9 +362,12 @@ impl<P: TransferPort> TypedTool for TransferFileTool<P> {
                 }
                 bound.target = status;
                 self.port.bind(bound.clone()).await?;
-                // Acquisition may have advanced the epoch while cancellation was pending.
-                // Retain that binding and its confirmed prefix until copying begins.
-                if bound.target.state == TransferState::InProgress && cancel.is_cancelled() {
+                // The host's cancellation relay can lag behind the original task token.
+                // Read the live state after binding, at the transition to copying.
+                let cancellation_notified = cancel.is_cancelled();
+                if bound.target.state == TransferState::InProgress
+                    && (self.port.resume_preparation_cancelled()? || cancellation_notified)
+                {
                     return Err(Error::ResumeCancelled { transfer_id });
                 }
                 bound
